@@ -585,3 +585,17 @@ fn browser_page_turns_share_the_toolbar_only_when_each_target_fits() {
         }
     }
 }
+
+#[test]
+fn address_keeps_the_host_when_the_path_does_not_fit() {
+    let short = "https://weblog.rogueamoeba.com/";
+    let width = measure_text(&format!("{short}2026…"), FontSize::Body).0;
+    let line = address_line(&format!("{short}2026/12/very-long-path"), width);
+    assert!(line.starts_with(short), "{line}");
+    assert!(line.ends_with('…'));
+    assert!(measure_text(&line, FontSize::Body).0 <= width);
+    let long = format!("https://{}.example.org/path", "host".repeat(30));
+    let line = address_line(&long, width);
+    assert!(line.ends_with(".example.org"), "{line}");
+    assert!(measure_text(&line, FontSize::Body).0 <= width);
+}

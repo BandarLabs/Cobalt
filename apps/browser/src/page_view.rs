@@ -54,6 +54,9 @@ pub(crate) struct PageFontAdapter {
 // Reflows overlap while a sheet or image replaces the previous layout.
 // Share the live faces, but let them go with the last tab using them.
 thread_local! {
+            static HAN_FACES: std::cell::RefCell<std::rc::Weak<PageFontSession>> = const {
+                std::cell::RefCell::new(std::rc::Weak::new())
+            };
     static PAGE_FACES: std::cell::RefCell<std::rc::Weak<PageFontSession>> = const {
         std::cell::RefCell::new(std::rc::Weak::new())
     };
@@ -67,6 +70,7 @@ pub(crate) fn install_optional_font(bytes: Vec<u8>) -> bool {
         return false;
     }
     PAGE_FACES.with(|slot| *slot.borrow_mut() = std::rc::Weak::new());
+    HAN_FACES.with(|slot| *slot.borrow_mut() = std::rc::Weak::new());
     OPTIONAL_FONT.with(|slot| *slot.borrow_mut() = Some(bytes));
     true
 }
@@ -74,7 +78,14 @@ impl PageFontAdapter {
     /// The bundled licensed faces (Atkinson regular and bold). Complex
     /// scripts need a fallback face added on the session first.
     pub(crate) fn bundled() -> Option<Self> {
-        if let Some(session) = PAGE_FACES.with(|slot| slot.borrow().upgrade()) {
+        Self::for_page(&[])
+    }
+
+    pub(crate) fn for_page(bytes: &[u8]) -> Option<Self> {
+        let needs_han = std::str::from_utf8(bytes)
+            .is_ok_and(|source| source.chars().any(kobo_text::is_han_or_kana));
+        let faces = if needs_han { &HAN_FACES } else { &PAGE_FACES };
+        if let Some(session) = faces.with(|slot| slot.borrow().upgrade()) {
             return Some(Self { session });
         }
         let mut session = PageFontSession::bundled().ok()?;
@@ -87,8 +98,11 @@ impl PageFontAdapter {
         } else {
             session.add_optional_fallback_file(&path);
         }
+        if needs_han {
+            session.add_optional_fallback_bytes(kobo_text::HAN_FONT.to_vec());
+        }
         let session = std::rc::Rc::new(session);
-        PAGE_FACES.with(|slot| *slot.borrow_mut() = std::rc::Rc::downgrade(&session));
+        faces.with(|slot| *slot.borrow_mut() = std::rc::Rc::downgrade(&session));
         Some(Self { session })
     }
 
@@ -224,6 +238,8 @@ impl FontProvider for PageFontAdapter {
 
 /// A painted page, laid out once and rastered per screen.
 pub(crate) struct PageView {
+    // Two four-bit panel pixels per byte, accepted from the paired helper only.
+    capture: Option<Vec<u8>>,
     pub(crate) faces: Option<[PageFontAdapter; 2]>,
     commands: Vec<Command>,
     stats: PartialStats,
@@ -256,6 +272,35 @@ fn page_snapshot() -> SnapshotState {
 }
 
 impl PageView {
+    pub(crate) fn captured(
+        width: u32,
+        height: u32,
+        count: u32,
+        pixels: Vec<u8>,
+        links: Vec<String>,
+        targets: Vec<(Rect, usize)>,
+    ) -> Self {
+        Self {
+            capture: Some(pixels),
+            faces: None,
+            commands: Vec::new(),
+            stats: PartialStats::default(),
+            images: std::collections::BTreeMap::new(),
+            bg_bitmaps: std::collections::BTreeMap::new(),
+            links,
+            targets,
+            content_height: count * height,
+            css_width: width,
+            scale: 1,
+            page_height_css: height,
+            cuts: (0..count).map(|i| i * height).collect(),
+        }
+    }
+
+    pub(crate) fn is_capture(&self) -> bool {
+        self.capture.is_some()
+    }
+
     /// Paints `bytes` (already fetched; linked sheets the caller already
     /// holds are passed in) at `css_width` and cuts the column into
     /// screens of `page_height_css`.
@@ -474,6 +519,7 @@ impl PageView {
         let bg_bitmaps = crate::page_images::bg_bitmaps(&tree, &commands, external, &mut stats);
         let (links, targets) = link_targets(&tree, &mut commands);
         Ok(Self {
+            capture: None,
             faces: None,
             commands,
             stats,
@@ -630,6 +676,20 @@ impl PageView {
     )]
     pub(crate) fn raster_at(&self, top: u32, bottom: u32, panel: (u32, u32)) -> Vec<u8> {
         let (width, height) = panel;
+        if let Some(packed) = &self.capture {
+            let mut rgb = vec![255; width as usize * height as usize * 3];
+            if panel == self.screen_device_px() {
+                let offset = top as usize * width as usize / 2;
+                for (pair, &ink) in rgb
+                    .chunks_exact_mut(6)
+                    .zip(packed.get(offset..).unwrap_or_default())
+                {
+                    pair[..3].fill((ink >> 4) * 17);
+                    pair[3..].fill((ink & 15) * 17);
+                }
+            }
+            return rgb;
+        }
         let grid = Grid {
             panel,
             css: (self.css_width, self.page_height_css),
@@ -981,7 +1041,7 @@ fn text_needs_reflow(commands: &[Command], width: u32, height: u32) -> bool {
     width >= 320
         && columns
             .values()
-            .any(|(left, right, lines)| lines.len() >= 8 && (right - left) * 3 < i64::from(width))
+            .any(|(left, right, lines)| lines.len() >= 5 && (right - left) * 3 < i64::from(width))
 }
 
 /// The fallback decision on a census alone, so the app can ask before it
@@ -1474,7 +1534,9 @@ mod tests {
         };
         assert!(text_needs_reflow(&lines(true), 536, 524));
         assert!(!text_needs_reflow(&lines(false), 536, 524));
-        assert!(!text_needs_reflow(&lines(true), 536, 100));
+        assert!(!text_needs_reflow(&lines(true), 536, 80));
+        assert!(text_needs_reflow(&lines(true), 536, 100));
+        assert!(!text_needs_reflow(&lines(true), 299, 524));
     }
 
     #[test]
@@ -1508,6 +1570,7 @@ mod tests {
         let commands = vec![fill(0, 0, 100, 200, None), glyph_line(80, 30)];
         assert_eq!(paginate(&commands, 200, 100), vec![0, 80, 180]);
         let view = PageView {
+            capture: None,
             faces: None,
             commands,
             stats: PartialStats::default(),
@@ -1529,6 +1592,7 @@ mod tests {
     #[test]
     fn raster_scales_fills_and_upsizes_the_screen() {
         let view = PageView {
+            capture: None,
             faces: None,
             commands: vec![fill(5, 5, 10, 10, None)],
             stats: PartialStats::default(),
@@ -1557,6 +1621,7 @@ mod tests {
     #[test]
     fn raster_translates_the_second_screen() {
         let view = PageView {
+            capture: None,
             faces: None,
             commands: vec![fill(0, 60, 20, 10, None)],
             stats: PartialStats::default(),
@@ -1582,6 +1647,7 @@ mod tests {
         assert_eq!(luma(255, 255, 255), 255);
         assert_eq!(luma(0, 0, 0), 0);
         let grey = PageView {
+            capture: None,
             faces: None,
             commands: vec![fill(0, 0, 4, 4, None)],
             stats: PartialStats::default(),
@@ -2271,6 +2337,7 @@ mod picture_region_tests {
     #[test]
     fn page_cuts_scale_and_keyboard_crop_keep_links_on_visible_pixels() {
         let view = PageView {
+            capture: None,
             faces: None,
             commands: Vec::new(),
             images: std::collections::BTreeMap::default(),

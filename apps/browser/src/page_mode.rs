@@ -14,6 +14,7 @@ pub(crate) const HANDLE: PictureHandle = PictureHandle(0x7fff_0001);
 
 pub(crate) struct PageMode {
     pub(crate) view: PageView,
+    pub(crate) encoded_index: Option<Vec<u8>>,
     pub(crate) page: usize,
     pub(crate) metrics: DisplayMetrics,
     viewport: (u32, u32),
@@ -182,14 +183,7 @@ impl PageMode {
         )
     }
 
-    pub(crate) fn build_zoom_with_resources(
-        bytes: &[u8],
-        sheets: &[Vec<u8>],
-        external: &crate::page_images::External,
-        title: &str,
-        metrics: &DisplayMetrics,
-        zoom: u16,
-    ) -> Option<Self> {
+    pub(crate) fn viewport(metrics: &DisplayMetrics, title: &str, zoom: u16) -> Option<(u32, u32)> {
         let width = u32::try_from(metrics.width).ok()?;
         let height = u32::try_from(metrics.height).ok()?;
         // Measure actual chrome, never subtract remembered toolbar dimensions.
@@ -219,9 +213,33 @@ impl PageMode {
         if u64::from(room_width) * u64::from(room_height) > 3 * 1024 * 1024 {
             return None;
         }
+        Some((room_width, room_height))
+    }
+
+    pub(crate) fn captured(view: PageView, metrics: DisplayMetrics, encoded: &[u8]) -> Self {
+        Self {
+            viewport: view.screen_device_px(),
+            encoded_index: (view.links().len() >= 8).then(|| encoded.to_vec()),
+            view,
+            page: 0,
+            metrics,
+            scroll_top: None,
+            reading_anchor: None,
+        }
+    }
+
+    pub(crate) fn build_zoom_with_resources(
+        bytes: &[u8],
+        sheets: &[Vec<u8>],
+        external: &crate::page_images::External,
+        title: &str,
+        metrics: &DisplayMetrics,
+        zoom: u16,
+    ) -> Option<Self> {
+        let (room_width, room_height) = Self::viewport(metrics, title, zoom)?;
         #[cfg(debug_assertions)]
         let profile_start = std::time::Instant::now();
-        let face = PageFontAdapter::bundled()?;
+        let face = PageFontAdapter::for_page(bytes)?;
         let mono = PageFontAdapter::monospace()?;
         let mut view = PageView::paint_with_resources(
             bytes,
@@ -248,6 +266,7 @@ impl PageMode {
             page: 0,
             metrics: *metrics,
             viewport: (room_width, room_height),
+            encoded_index: None,
             scroll_top: None,
             reading_anchor: None,
         })
@@ -276,6 +295,13 @@ impl PageMode {
     }
     pub(crate) fn restore_scroll(&mut self, top: u32) {
         self.reading_anchor = None;
+        // The last paginated screen may be shorter than the viewport. Its
+        // exact cut is valid even beyond the continuous scrolling limit.
+        let page = self.view.page_at(top);
+        if self.view.page_top(page) == top {
+            self.turn_to(page);
+            return;
+        }
         let top = top.min(self.view.max_scroll());
         self.page = self.view.page_at(top);
         // A page-button boundary must use its complete-line pagination again,

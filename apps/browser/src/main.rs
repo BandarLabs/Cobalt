@@ -95,6 +95,7 @@ type ReadingAnchor = (usize, usize, u32);
 /// A document on screen.
 struct Loaded {
     page_source: Option<Vec<u8>>,
+    resource_width: Option<u32>,
     linked_sheets: Vec<Vec<u8>>,
     /// Fetched external image bodies keyed by authored `src`; empty until the image supply settles.
     linked_images: page_images::External,
@@ -156,8 +157,82 @@ struct Pending {
     stepped_from: Option<usize>,
 }
 
+/// One index for Back. Native resources share the automatic page budget.
+/// A paired index retains only its bounded wire packet, never decoded pixels.
+struct IndexSnapshot {
+    url: Url,
+    content: IndexContent,
+}
+
+enum IndexContent {
+    Native(Vec<u8>, Option<IndexAssets>),
+    Capture(Vec<u8>),
+}
+
+enum InitialView {
+    Index(IndexAssets),
+    Capture(Box<page_mode::PageMode>),
+}
+
+struct IndexAssets {
+    width: u32,
+    sheets: Vec<Vec<u8>>,
+    images: page_images::External,
+}
+
+impl IndexSnapshot {
+    fn take(old: &mut Loaded) -> Option<Self> {
+        if old.note.is_some() || old.document.links.len() < 8 || !can_start_painted(&old.document) {
+            return None;
+        }
+        let page = old.painted.as_mut()?;
+        if page.view.is_capture() {
+            return Some(Self {
+                url: old.url.clone(),
+                content: IndexContent::Capture(page.encoded_index.take()?),
+            });
+        }
+        let source = old.page_source.take()?;
+        if source.len() > AUTO_PAGE_BYTES {
+            return None;
+        }
+        let assets = old
+            .resource_width
+            .filter(|_| {
+                let sheets: usize = old.linked_sheets.iter().map(Vec::len).sum();
+                let images: usize = old
+                    .linked_images
+                    .iter()
+                    .map(|(key, body)| key.len() + body.len())
+                    .sum();
+                source.len() + sheets + images <= AUTO_PAGE_BYTES && !old.styling_limited
+            })
+            .map(|width| IndexAssets {
+                width,
+                sheets: std::mem::take(&mut old.linked_sheets),
+                images: std::mem::take(&mut old.linked_images),
+            });
+        Some(Self {
+            url: old.url.clone(),
+            content: IndexContent::Native(source, assets),
+        })
+    }
+
+    fn restore(self, metrics: DisplayMetrics) -> Option<(Vec<u8>, Option<InitialView>)> {
+        match self.content {
+            IndexContent::Native(source, assets) => Some((source, assets.map(InitialView::Index))),
+            IndexContent::Capture(packet) => {
+                let (source, page) = renderer::capture(&packet, metrics)?;
+                Some((source, Some(InitialView::Capture(Box::new(page)))))
+            }
+        }
+    }
+}
+
 struct Browser {
     history: History,
+    /// One small painted index, so Back returns to the links in their original order.
+    previous_index: Option<IndexSnapshot>,
     downloads: downloads::Downloads,
     companion: renderer::Companion,
     optional_font: Option<kobo_sdk::ShelfDownload>,
@@ -221,6 +296,7 @@ impl Default for Browser {
     fn default() -> Self {
         Self {
             history: History::new(),
+            previous_index: None,
             downloads: downloads::Downloads::default(),
             companion: renderer::Companion::default(),
             optional_font: None,
@@ -368,6 +444,18 @@ impl Browser {
             self.show_document(context, url, html.as_bytes());
         } else {
             let from = self.stepped_from.take();
+            if from.is_some_and(|position| position > self.history.position()) {
+                if let Some((source, initial)) = self
+                    .previous_index
+                    .take()
+                    .filter(|index| index.url == *url)
+                    .and_then(|index| index.restore(context.metrics()))
+                {
+                    self.show_document_noted(context, url, &source, None, initial);
+                    self.previous_index = None;
+                    return;
+                }
+            }
             self.fetch(context, url, from);
         }
     }
@@ -404,7 +492,7 @@ impl Browser {
             Self::direct(context, url)
         } else {
             self.companion
-                .start(context, url)
+                .start(context, url, !self.pictures.colour())
                 .or_else(|| Self::direct(context, url))
         };
         match task {
@@ -451,6 +539,23 @@ impl Browser {
         self.retry = Some(url.clone());
         self.css.clear();
         self.view = View::Failed(url.clone(), failure);
+    }
+
+    fn show_capture(&mut self, context: &mut Context, html: &[u8], page: Box<page_mode::PageMode>) {
+        let pending = self.pending.take().expect("active companion request");
+        self.clock.stop(context);
+        if pending.stepped_from.is_none() {
+            let _ = self.history.navigate(pending.url.clone());
+        }
+        self.view = View::Page;
+        self.show_document_noted(
+            context,
+            &pending.url,
+            html,
+            None,
+            Some(InitialView::Capture(page)),
+        );
+        self.saved.keep(context, &cache_key(&pending.url), html);
     }
 
     fn arrived(&mut self, context: &mut Context, pending: &Pending, body: &[u8]) {
@@ -505,14 +610,14 @@ impl Browser {
                                 wrapped_len: html.len(),
                             });
                     }
-                    self.show_document_noted(context, &url, html.as_bytes(), note);
+                    self.show_document_noted(context, &url, html.as_bytes(), note, None);
                 } else {
                     #[cfg(test)]
                     {
                         self.observation_input =
                             Some(arrival_observation::ObservationInput::Markup { len: body.len() });
                     }
-                    self.show_document_noted(context, &url, body, note);
+                    self.show_document_noted(context, &url, body, note, None);
                 }
                 self.view = View::Page;
                 true
@@ -617,7 +722,7 @@ impl Browser {
             self.observation_input =
                 Some(arrival_observation::ObservationInput::Markup { len: bytes.len() });
         }
-        self.show_document_noted(context, url, bytes, None);
+        self.show_document_noted(context, url, bytes, None, None);
     }
 
     #[expect(
@@ -630,6 +735,7 @@ impl Browser {
         url: &Url,
         bytes: &[u8],
         note: Option<String>,
+        initial: Option<InitialView>,
     ) {
         // Each arriving native document starts at actual size. Painted zoom is
         // an explicit page operation, never a label carried onto native prose.
@@ -722,8 +828,14 @@ impl Browser {
         }
         self.editing = None;
         self.form_entry.close();
+        // Wait until the next document arrives. A failed or cancelled
+        // navigation still needs the current page intact.
+        if let Some(old) = self.loaded.as_mut().filter(|old| old.url != *url) {
+            self.previous_index = IndexSnapshot::take(old);
+        }
         self.loaded = Some(Loaded {
             page_source: page_mode::retain_source(bytes, &document),
+            resource_width: None,
             linked_sheets: Vec::new(),
             linked_images: page_images::External::new(),
             styling_limited: false,
@@ -769,47 +881,73 @@ impl Browser {
         };
         // Choose the initial presentation before starting native image work.
         self.turn_to_with_native_fetch(context, page, false);
-        // Reader is cheaper for prose. Preserve the layout of link-heavy
-        // indexes on monochrome readers and authored RGB on colour panels.
-        // Keep native forms, fragment/history positions and saved-copy notices
-        // until those semantics have a matching painted presentation.
-        if bytes.len() <= AUTO_PAGE_BYTES
-            && (self.pictures.colour()
-                || (sample(url).is_none()
-                    && self
-                        .loaded
-                        .as_ref()
-                        .is_some_and(|page| page.document.links.len() >= 8)))
-            && restore == 0
-            && url.fragment().is_none()
-            && self
-                .loaded
-                .as_ref()
-                .is_some_and(|loaded| loaded.note.is_none())
-        {
-            if let Some(loaded) = self.loaded.as_mut() {
-                if can_start_painted(&loaded.document) {
-                    loaded.paint_requested = true;
-                    loaded.painted = loaded.page_source.as_deref().and_then(|source| {
-                        page_mode::PageMode::build(source, &loaded.title, &metrics)
-                    });
-                    loaded.paint_refused = loaded.painted.is_none();
+        let restored = match initial {
+            Some(InitialView::Index(bundle)) => self.restore_index(&metrics, bundle),
+            Some(InitialView::Capture(mut page))
+                if self
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|loaded| can_start_painted(&loaded.document)) =>
+            {
+                let key = url.to_string();
+                if let Some((100, top)) = self.scroll_places.get(&key) {
+                    page.restore_scroll(*top);
+                }
+                if let Some(loaded) = self.loaded.as_mut() {
+                    loaded.painted = Some(*page);
+                }
+                true
+            }
+            Some(InitialView::Capture(_)) | None => false,
+        };
+        if !restored {
+            // Reader is cheaper for prose. Preserve the layout of link-heavy
+            // indexes on monochrome readers and authored RGB on colour panels.
+            // Keep native forms, fragment/history positions and saved-copy notices
+            // until those semantics have a matching painted presentation.
+            if bytes.len() <= AUTO_PAGE_BYTES
+                && (self.pictures.colour()
+                    || (sample(url).is_none()
+                        && self
+                            .loaded
+                            .as_ref()
+                            .is_some_and(|page| page.document.links.len() >= 8)))
+                && restore == 0
+                && url.fragment().is_none()
+                && self
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|loaded| loaded.note.is_none())
+            {
+                if let Some(loaded) = self.loaded.as_mut() {
+                    if can_start_painted(&loaded.document) {
+                        loaded.paint_requested = true;
+                        loaded.painted = loaded.page_source.as_deref().and_then(|source| {
+                            page_mode::PageMode::build(source, &loaded.title, &metrics)
+                        });
+                        loaded.paint_refused = loaded.painted.is_none();
+                    }
                 }
             }
-        }
-        if let Some((zoom, top)) = self.scroll_places.get(&url.to_string()).copied() {
-            if url.fragment().is_none() {
-                if let Some(loaded) = self.loaded.as_mut() {
-                    if loaded.note.is_none() && can_start_painted(&loaded.document) {
-                        loaded.paint_requested = true;
-                        loaded.style_scroll = Some(top);
-                        self.zoom = zoom;
-                        loaded.painted = loaded.page_source.as_deref().and_then(|bytes| {
-                            page_mode::PageMode::build_zoom(bytes, &loaded.title, &metrics, zoom)
-                        });
-                        if let Some(painted) = loaded.painted.as_mut() {
-                            painted.restore_scroll(top);
+            if let Some((zoom, top)) = self.scroll_places.get(&url.to_string()).copied() {
+                if url.fragment().is_none() {
+                    if let Some(loaded) = self.loaded.as_mut() {
+                        if loaded.note.is_none() && can_start_painted(&loaded.document) {
+                            loaded.paint_requested = true;
+                            loaded.style_scroll = Some(top);
                             self.zoom = zoom;
+                            loaded.painted = loaded.page_source.as_deref().and_then(|bytes| {
+                                page_mode::PageMode::build_zoom(
+                                    bytes,
+                                    &loaded.title,
+                                    &metrics,
+                                    zoom,
+                                )
+                            });
+                            if let Some(painted) = loaded.painted.as_mut() {
+                                painted.restore_scroll(top);
+                                self.zoom = zoom;
+                            }
                         }
                     }
                 }
@@ -826,6 +964,39 @@ impl Browser {
             self.library.visit(loaded.url.without_fragment(), title);
             self.save_library(context);
         }
+    }
+
+    fn restore_index(&mut self, metrics: &DisplayMetrics, assets: IndexAssets) -> bool {
+        let Some(loaded) = self.loaded.as_mut() else {
+            return false;
+        };
+        let key = loaded.url.to_string();
+        let (zoom, top) = self.scroll_places.get(&key).copied().unwrap_or((100, 0));
+        if page_mode::PageMode::css_width(metrics, zoom) != Some(assets.width) {
+            return false;
+        }
+        let Some(mut painted) = loaded.page_source.as_deref().and_then(|source| {
+            page_mode::PageMode::build_zoom_with_resources(
+                source,
+                &assets.sheets,
+                &assets.images,
+                &loaded.title,
+                metrics,
+                zoom,
+            )
+        }) else {
+            return false;
+        };
+        painted.restore_scroll(top);
+        loaded.linked_sheets = assets.sheets;
+        loaded.linked_images = assets.images;
+        loaded.resource_width = Some(assets.width);
+        loaded.paint_requested = true;
+        loaded.painted = Some(painted);
+        self.zoom = zoom;
+        self.sheet_owner = Some((key, assets.width));
+        self.image_owner.clone_from(&self.sheet_owner);
+        true
     }
 
     /// Begin only after the first readable frame is ready. Identity includes the painter's CSS width.
@@ -871,6 +1042,7 @@ impl Browser {
         self.images.clear(context);
         self.image_owner = None;
         if let Some(loaded) = self.loaded.as_mut() {
+            loaded.resource_width = None;
             loaded.linked_sheets.clear();
             loaded.linked_images.clear();
             loaded.styling_limited = false;
@@ -1028,6 +1200,7 @@ impl Browser {
         {
             return;
         }
+        loaded.resource_width = Some(*width);
         loaded.linked_images = bodies.clone();
         let anchor = loaded
             .painted
@@ -2200,10 +2373,25 @@ impl Browser {
             .loaded
             .as_ref()
             .is_some_and(|l| self.library.contains(&l.url.without_fragment()));
+        let mode = self.companion.local_only();
+        let switch = mode.map(|local| {
+            (
+                "toggle-companion",
+                if local {
+                    "Use computer"
+                } else {
+                    "Use Kobo only"
+                },
+            )
+        });
         ScreenBuilder::new("browser-navigate")
             .top_bar("Navigate")
             .top_bar_action("return", "Done")
-            .text(if self.loaded.as_ref().is_some_and(|l| l.styling_limited) {
+            .text(if mode == Some(true) {
+                "Kobo only for this session. Reload to fetch this page locally."
+            } else if mode == Some(false) {
+                "Public pages can use computer snapshots. Forms stay on Kobo."
+            } else if self.loaded.as_ref().is_some_and(|l| l.styling_limited) {
                 "Styling limited: external styles unavailable or unsupported."
             } else if self.loaded.as_ref().is_some_and(|l| l.paint_refused) {
                 "Reader kept: page paint was incomplete."
@@ -2223,7 +2411,9 @@ impl Browser {
                     ("bookmarks", "Bookmarks"),
                     ("recent", "History"),
                     ("downloads", "Downloads"),
-                ],
+                ]
+                .into_iter()
+                .chain(switch),
             )
     }
 
@@ -2246,6 +2436,15 @@ impl Browser {
     fn library_action(&mut self, context: &mut Context, action: ActionId) -> bool {
         if action == action_id("back") || action == action_id("return") {
             return false;
+        }
+        if action == action_id("toggle-companion")
+            && matches!(self.view, View::Navigate)
+            && self.companion.local_only().is_some()
+        {
+            self.companion.toggle_local();
+            self.previous_index = None;
+            self.show(context);
+            return true;
         }
         if action == action_id("mark") && matches!(self.view, View::Navigate) {
             if let Some(loaded) = &self.loaded {
@@ -3014,6 +3213,11 @@ impl KoboApp for Browser {
         if let Some(pending) = &mut self.pending {
             match self.companion.reply(context, &pending.url, task, &outcome) {
                 renderer::Reply::Ignore | renderer::Reply::Rendered => {}
+                renderer::Reply::Captured(html, page) => {
+                    self.show_capture(context, &html, page);
+                    self.show(context);
+                    return;
+                }
                 renderer::Reply::Retry(next) => {
                     pending.task = next;
                     return;
@@ -3343,6 +3547,7 @@ fn sections_pages(
 }
 
 fn main() -> ExitCode {
+    kobo_text::enable_han_fallback();
     match kobo_sdk::run("browser", Browser::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

@@ -3656,6 +3656,42 @@ const fn bar_mark_hang(control: i32) -> BarHang {
     }
 }
 
+// Paragraph wrapping can break right after the scheme, hiding the entire
+// hostname. Fit addresses by glyph width and keep the end of long hosts.
+fn address_line(value: &str, width: i32) -> String {
+    let size = FontSize::Body;
+    let Some((scheme, rest)) = value
+        .split_once("://")
+        .filter(|(scheme, _)| matches!(*scheme, "http" | "https"))
+    else {
+        return one_line(value, width, size);
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let fits = |line: &str| measure_text(line, size).0 <= width;
+    if fits(value) {
+        return value.to_owned();
+    }
+    if !fits(&format!("{scheme}://{host}…")) {
+        let mut suffix = String::new();
+        for c in host.chars().rev() {
+            if !fits(&format!("{scheme}://…{c}{suffix}")) {
+                break;
+            }
+            suffix.insert(0, c);
+        }
+        return format!("{scheme}://…{suffix}");
+    }
+    let mut line = format!("{scheme}://{host}");
+    for c in rest[host.len()..].chars() {
+        if !fits(&format!("{line}{c}…")) {
+            break;
+        }
+        line.push(c);
+    }
+    line.push('…');
+    line
+}
+
 // Only an explicitly declared, standalone address field can occupy the title.
 // On narrow screens or at large type sizes keep the ordinary full-width field.
 fn layout_address_bar(
@@ -3709,11 +3745,11 @@ fn layout_address_bar(
             height: line,
         },
         kind: LayoutKind::FieldValue(empty),
-        text_lines: vec![one_line(
-            if empty { placeholder } else { value },
-            width,
-            FontSize::Body,
-        )],
+        text_lines: vec![if empty {
+            one_line(placeholder, width, FontSize::Body)
+        } else {
+            address_line(value, width)
+        }],
     });
     true
 }

@@ -1083,6 +1083,7 @@ dependencies = [
  "kobo-ui",
  "kobo-web-document",
  "kobo-web-layout",
+ "miniz_oxide 0.9.1",
  "roxmltree",
  "rustls",
  "svgtypes",

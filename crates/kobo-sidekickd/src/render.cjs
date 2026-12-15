@@ -108,7 +108,89 @@ function snapshot(stillLoading) {
   if (html.length < 512 * 1024) return { url: location.href, html };
 }
 
+// Keep the Chrome renderer isolated. Only monochrome pixels and regular
+// navigable links leave it. Dynamic controls stay in the HTML reader.
+function geometry() {
+  const root = document.scrollingElement;
+  if (!root || root.scrollWidth > innerWidth + 2 || scrollY || scrollX) return;
+  // Only anchors have hit targets in a capture. Prefer native forms if an
+  // editable control is visible. An index with a search box below the fold
+  // still offers the form through Reader.
+  for (const field of document.querySelectorAll("input,textarea,select,[contenteditable=true]")) {
+    const box = field.getBoundingClientRect();
+    if (box.width && box.height && box.top < innerHeight && box.bottom > 0) return;
+  }
+  const links = [];
+  for (const a of document.querySelectorAll("a[href]")) {
+    if (!/^https?:$/.test(a.protocol) || a.href.length > 4096 || a.username || a.password) continue;
+    for (const box of a.getClientRects()) {
+      const { x, y, width, height } = box;
+      if (width < 1 || height < 1 || x < 0 || y < 0 || x >= innerWidth || y >= root.scrollHeight) continue;
+      if (y + height / 2 < innerHeight &&
+          !a.contains(document.elementFromPoint(x + width / 2, y + height / 2))) continue;
+      links.push([Math.round(x*2),Math.round(y*2),Math.round(width*2),Math.round(height*2),a.href]);
+      if (links.length > 512) return;
+    }
+  }
+  return { height: root.scrollHeight, links, url: location.href };
+}
+
+// Screen captures contain the page only. Convert in the isolated world,
+// without injecting script into the site or trusting any page functions.
+async function eink(data, width, height) {
+  const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+  const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+  if (image.width !== width || image.height !== height) return;
+  const ctx = new OffscreenCanvas(width, height).getContext("2d");
+  ctx.drawImage(image, 0, 0); image.close();
+  const rgb = ctx.getImageData(0, 0, width, height).data;
+  const grey = i => Math.round((77*rgb[i] + 150*rgb[i+1] + 29*rgb[i+2]) / 4352);
+  const packed = new Uint8Array(width * height / 2);
+  for (let i=0; i<packed.length; i++) packed[i] = (grey(8*i)<<4) | grey(8*i+4);
+  let result = "";
+  for (let i=0; i<packed.length; i+=8192) result += String.fromCharCode(...packed.subarray(i, i+8192));
+  return btoa(result);
+}
+
+async function capture(tab, contextId, viewport, html, final) {
+  const { deflateSync } = require("node:zlib");
+  const evaluate = async expression => (await tab("Runtime.evaluate", {
+    expression, contextId, awaitPromise: true, returnByValue: true,
+  })).result.value;
+  const measure = () => evaluate("(" + geometry.toString() + ")()");
+  const layout = await measure();
+  if (!layout || layout.url !== final) return;
+  const [w, h] = viewport;
+  const count = Math.ceil(layout.height * 2 / h);
+  if (count < 1 || count > 10 || w*h*count > 16*1024*1024) return;
+  const meta = Buffer.from(JSON.stringify({w,h,count,links:layout.links}));
+  if (meta.length > 65536) return;
+  const body = deflateSync(Buffer.from(html));
+  const header = Buffer.alloc(12);
+  header.write("CBP1"); header.writeUInt32LE(meta.length, 4); header.writeUInt32LE(body.length, 8);
+  const parts = [header,meta,body];
+  let total = header.length + meta.length + body.length;
+  for (let i=0; i<count; i++) {
+    const { data } = await tab("Page.captureScreenshot", {
+      format: "png", captureBeyondViewport: true,
+      clip: { x:0, y:i*h/2, width:w/2, height:h/2, scale:1 },
+    });
+    const pixels = await evaluate("(" + eink.toString() + ")(" + JSON.stringify(data) + "," + w + "," + h + ")");
+    if (!pixels) return;
+    const chunk = deflateSync(Buffer.from(pixels, "base64"));
+    total += 4 + chunk.length;
+    if (total > 512*1024) return;
+    const len = Buffer.alloc(4); len.writeUInt32LE(chunk.length);
+    parts.push(len,chunk);
+  }
+  if (JSON.stringify(layout) !== JSON.stringify(await measure())) return;
+  return Buffer.concat(parts);
+}
+
 async function page(child, url) {
+  const dims = (process.env.KOBO_VIEWPORT || "").split("x").map(Number);
+  const viewport = dims.length === 2 && dims.every(n => Number.isInteger(n) && n >= 320 && n <= 2400 && !(n%2)) &&
+    dims[0]*dims[1] <= 3*1024*1024 ? dims : null;
   const documents = new Map();
   const send = protocol(child, ({ method, params }) => {
     if (method === "Network.responseReceived" && params.type === "Document")
@@ -119,7 +201,10 @@ async function page(child, url) {
   const tab = (method, params) => send(method, params, sessionId);
   await send("Browser.setDownloadBehavior", { behavior: "deny" });
   await tab("Network.enable");
-  await tab("Network.setBlockedURLs", { urls: ["*.woff*", "*.mp4", "*.webm"] });
+  await tab("Network.setBlockedURLs", { urls: viewport ? ["*.mp4", "*.webm"] : ["*.woff*", "*.mp4", "*.webm"] });
+  if (viewport) await tab("Emulation.setDeviceMetricsOverride", {
+    width: viewport[0]/2, height: viewport[1]/2, deviceScaleFactor: 2, mobile: false,
+  });
   const { frameId, errorText } = await tab("Page.navigate", { url: url.href });
   if (errorText) throw Error();
   for (let attempt = 0; attempt < 12; attempt++) {
@@ -134,6 +219,10 @@ async function page(child, url) {
     if (!(status >= 200 && status < 300)) return "";
     const { url: final, html } = result.value;
     if (new URL(final).origin !== url.origin || Buffer.byteLength(html) > 512 * 1024) return "";
+    if (viewport) {
+      const visual = await capture(tab, executionContextId, viewport, html, final).catch(() => null);
+      if (visual) return visual;
+    }
     return html;
   }
   // The computer is reachable, but this page needs a native fetch.

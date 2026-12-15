@@ -2551,6 +2551,7 @@ fn late_native_colour_keeps_saved_notice_fragment_place_and_reader_view() {
             &Url::parse("https://example.com/article#end").unwrap(),
             html.as_bytes(),
             Some("Saved copy: test notice.".into()),
+            None,
         );
         if reader {
             runner.action(action_id("reader"));
@@ -5641,5 +5642,100 @@ fn index_search_is_available_without_replacing_the_painted_links() {
         assert_eq!(r.app().view, View::Forms(0));
         r.action(action_id("form-0"));
         assert_eq!(r.app().view, View::Form(0, 0));
+    }
+}
+
+#[test]
+fn back_restores_the_small_painted_index_but_reload_fetches_it() {
+    let mut r = runner(TextScale::Default);
+    let mut html = String::from("<title>Headlines</title>");
+    for n in 0..60 {
+        write!(html, "<p><a href='/story/{n}'>Story {n}</a></p>").unwrap();
+    }
+    open_web_page(&mut r, &html);
+    r.action(action_id("next-page"));
+    let page = |r: &AppRunner<Browser>| {
+        r.app()
+            .loaded
+            .as_ref()
+            .unwrap()
+            .painted
+            .as_ref()
+            .unwrap()
+            .page
+    };
+    assert!(page(&r) > 0);
+    let before = page(&r);
+    r.action(link_to(&r, "Story 23"));
+    let complete = r.task_outcome(
+        pending_task(&r),
+        TaskOutcome::Completed(b"<title>Article</title><p>Body</p>".to_vec()),
+    );
+    for command in complete {
+        if let kobo_sdk::Command::Cancel(task) = command {
+            r.task_outcome(task, TaskOutcome::Cancelled);
+        }
+    }
+    assert_eq!(title(&r), "Article");
+    let commands = r.action(action_id("back"));
+    assert!(fetches(&commands).is_empty());
+    assert_eq!(title(&r), "Headlines");
+    assert_eq!(page(&r), before);
+    let commands = r.action(action_id("reload"));
+    assert_eq!(fetches(&commands)[0].1, "https://example.com/");
+    r.task_outcome(
+        pending_task(&r),
+        TaskOutcome::Completed(b"<title>Updated</title><p>Fresh</p>".to_vec()),
+    );
+    assert_eq!(title(&r), "Updated");
+}
+
+#[test]
+fn back_preserves_a_short_last_screen_below_the_scroll_limit() {
+    let _runner = runner(TextScale::Default);
+    let source = format!(
+        "<html><body>{}</body></html>",
+        "<p>Read the next chapter.</p>".repeat(65)
+    );
+    let mut page =
+        page_mode::PageMode::build(source.as_bytes(), "Index", &kobo_ui::CLARA_BW_METRICS).unwrap();
+    let last = page.view.pages() - 1;
+    let cut = page.view.page_top(last);
+    assert!(cut > page.view.max_scroll());
+    page.restore_scroll(cut);
+    assert_eq!(page.page, last);
+    assert_eq!(page.scroll_position(), cut);
+}
+
+#[test]
+fn local_only_does_not_share_a_reload_or_repeat_the_last_navigation() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(&mut r, "<html><title>Article</title><p>Hello</p></html>");
+    r.store_result(StoreResult::Loaded {
+        key: "chromium".into(),
+        value: Some(format!("{}\n192.168.1.9:9331", "x".repeat(44)).into_bytes()),
+    });
+    let posted = |cmd: &kobo_sdk::Command| {
+        matches!(
+            cmd,
+            kobo_sdk::Command::Spawn {
+                work: Task::Post { .. },
+                ..
+            }
+        )
+    };
+    for local in [true, false] {
+        r.action(action_id("navigate"));
+        let toggle = r.action(action_id("toggle-companion"));
+        assert_eq!(r.app().companion.local_only(), Some(local));
+        assert!(fetches(&toggle).is_empty() && !toggle.iter().any(posted));
+        r.action(action_id("return"));
+        let reload = r.action(action_id("reload"));
+        assert_eq!(reload.iter().any(posted), !local);
+        assert_eq!(fetches(&reload).len(), usize::from(local));
+        r.task_outcome(
+            pending_task(&r),
+            TaskOutcome::Completed(b"<html><title>Article</title><p>Hello</p></html>".to_vec()),
+        );
     }
 }
