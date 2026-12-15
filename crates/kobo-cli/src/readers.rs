@@ -968,7 +968,7 @@ mod tests {
         let error = resolve_saved(&mut store, "clara", |_| None, Vec::new, || false).unwrap_err();
         assert!(error.starts_with("target: "), "{error}");
         assert!(error.contains("\"clara\" is not answering"), "{error}");
-        assert!(error.contains("Wake it (press power)"), "{error}");
+        assert!(error.contains("Wake your Kobo"), "{error}");
         assert!(error.contains("Cobalt Settings"), "{error}");
         assert!(!error.contains("router"), "{error}");
     }

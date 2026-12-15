@@ -7,6 +7,7 @@ struct CommandReference: View {
     @EnvironmentObject private var desk: Desk
     @State private var commands: [CommandGuide] = []
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
     @State private var selected: String?
     @State private var help = ""
     @State private var problem = ""
@@ -15,7 +16,10 @@ struct CommandReference: View {
                                    home: FileManager.default.homeDirectoryForCurrentUser)
 
     private var matches: [CommandGuide] {
-        query.isEmpty ? commands : commands.filter { $0.summary.localizedCaseInsensitiveContains(query) }
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return search.isEmpty ? commands : commands.filter {
+            $0.id.localizedCaseInsensitiveContains(search) || $0.summary.localizedCaseInsensitiveContains(search)
+        }
     }
 
     private var entry: CommandGuide? { matches.first { $0.id == selected } ?? matches.first }
@@ -25,7 +29,24 @@ struct CommandReference: View {
             HStack {
                 Text("Command Reference").font(.headline)
                 Spacer()
-                TextField("Find a command or task", text: $query).frame(width: 230)
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField("Find a command or task", text: $query)
+                        .textFieldStyle(.plain)
+                        .focused($searchFocused)
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                            searchFocused = true
+                        } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .frame(width: 244)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
             }.padding(14)
             Divider()
             HStack(spacing: 0) {
@@ -46,10 +67,12 @@ struct CommandReference: View {
                         } else if commands.isEmpty {
                             ProgressView().controlSize(.small)
                         } else {
-                            Text("No commands match “\(query)”.")
+                            Text("No matching commands").font(.headline)
+                            Button("Clear Search") { query = ""; searchFocused = true }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
                 }
+                .id(entry?.id)
             }
             Divider()
             HStack {
@@ -80,6 +103,7 @@ struct CommandReference: View {
         }
         .frame(width: 740, height: 490)
         .task {
+            searchFocused = true
             do {
                 commands = CommandGuide.parse(try await CommandGuide.help(at: executable))
                 if commands.isEmpty { problem = "This version of kobo has no command reference." }

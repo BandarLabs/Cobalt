@@ -14,7 +14,7 @@ private struct SetupFlow<Content: View, Buttons: View>: View {
     var body: some View {
         Page {
             ReaderHeader(screen: screen) {
-                Text(title).font(Faces.reader(26)).accessibilityAddTraits(.isHeader)
+                Text(title).font(Faces.reader(26)).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                 if !subtitle.isEmpty { Text(subtitle).font(.headline).foregroundStyle(.secondary) }
             }
             VStack(alignment: .leading, spacing: 16) { content }
@@ -57,7 +57,7 @@ struct PlanPane: View {
 
     private var title: String {
         if plan.undo { return "Remove Cobalt?" }
-        if linking { return "Link this Mac?" }
+        if linking { return "Pair this Mac?" }
         if reader.standing == .current { return "Reinstall Cobalt?" }
         return reader.cobalt == nil ? "Install Cobalt on your Kobo?" : "Update Cobalt?"
     }
@@ -67,7 +67,7 @@ struct PlanPane: View {
     /// an update.
     private var verb: String {
         if plan.undo { return "Remove Cobalt" }
-        if linking { return "Link This Computer" }
+        if linking { return "Pair This Mac" }
         guard reader.cobalt != nil else { return "Install Cobalt \(release)" }
         return reader.standing == .current ? "Install Again" : "Update to \(release)"
     }
@@ -87,7 +87,7 @@ struct PlanPane: View {
                 VStack(alignment: .leading, spacing: 14) {
                     installFact("book", "Keep your library", "Your books and Kobo software stay in place. Cobalt opens from the Kobo menu.")
                     installFact("lock", "Pair this Mac", "Your Kobo will trust this Mac for Wi-Fi access. If macOS asks for local network access, choose Allow.")
-                    installFact("cable.connector", "Keep the cable connected", "Wait until it’s safe to unplug. We’ll guide you through the restart and Wi-Fi setup.")
+                    installFact("cable.connector", "Keep the cable connected", "Wait for the eject prompt before unplugging your Kobo.")
                 }
                 Divider()
             } else {
@@ -107,7 +107,7 @@ struct PlanPane: View {
             Button("Cancel", role: .cancel) { store.closePlan() }
                 .keyboardShortcut(.cancelAction)
                 .disabled(starting)
-            Button(verb) {
+            Button(verb, role: plan.undo ? .destructive : nil) {
                 starting = true
                 Task {
                     await store.agreeToPlan()
@@ -115,7 +115,7 @@ struct PlanPane: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .keyboardShortcut(caution == nil ? .defaultAction : nil)
+            .keyboardShortcut(caution == nil && !plan.undo ? .defaultAction : nil)
             .disabled(starting || reader.writable == false || store.reader.ejecting || (!plan.undo && !reader.supported))
         }
     }
@@ -159,7 +159,7 @@ struct RepairPane: View {
     @State private var starting = false
 
     var body: some View {
-        Flow("What repairing changes", subtitle: reader.model) {
+        Flow("Repair Cobalt", subtitle: reader.model) {
             ReaderDrawing(model: reader.model, screen: screen(of: reader))
         } content: {
             SaidView(blocks: plan.said.map { .item($0) })
@@ -289,7 +289,7 @@ struct JobPane: View {
             // A reader still mounted after a finished job has not seen what
             // was written to it, and pulling the cable now can lose the end
             // of it.
-            Notice("The reader is still connected. Eject it before you unplug it.") {
+            Notice("Eject your Kobo before unplugging it.") {
                 if store.computer?.ejects == true {
                     Button("Eject Now") { Task { await store.eject(volume: reader.volume) } }
                         .disabled(store.reader.ejecting)
@@ -416,11 +416,11 @@ struct SetupPane: View {
         switch setup.stage {
         case .eject: return mounted == nil ? "Unplug your Kobo" : "Eject your Kobo"
         case .finding: return "Open Cobalt on your Kobo"
-        case .securing: return "Saving your Kobo"
+        case .securing: return "Pairing with this Mac"
         case .ready: return readyHeading
         case .notFound: return "Couldn’t find your Kobo"
-        case .several: return "More than one reader answered."
-        case .noNetwork: return "This computer is not on a network."
+        case .several: return "Found more than one Kobo"
+        case .noNetwork: return "This Mac is offline"
         default: return scene.heading
         }
     }
@@ -473,7 +473,7 @@ struct SetupPane: View {
                     if mounted != nil {
                         Prose(store.computer?.ejects == true ? "Cobalt is installed. Eject your Kobo before you unplug it." : "Eject your Kobo in Finder, then unplug it.")
                     } else {
-                        Prose("After your Kobo restarts, connect it to the same Wi-Fi as this Mac and open Cobalt.")
+                        Prose("After your Kobo restarts, wait one minute on the home screen. Join the same Wi-Fi as this Mac and open Cobalt.")
                     }
                 case .finding:
                     finding
@@ -541,7 +541,7 @@ struct SetupPane: View {
         if setup.waited * 2 >= setup.limit {
             // Half the time has gone. What is most often missing is said
             // while there is still time to do it.
-            Notice("It has not answered yet. It has to be awake, on the same Wi-Fi as this computer, and showing Cobalt.")
+            Notice("Keep Cobalt open on your Kobo and check that it’s on the same Wi-Fi as this Mac.")
         }
     }
 
@@ -561,7 +561,7 @@ struct SetupPane: View {
                     Section {
                         notes
                         if setup.secured == false {
-                            Notice("This computer could not confirm that it is the only one allowed to manage the reader.", kind: .caution)
+                            Notice("Couldn’t verify whether other computers can manage this Kobo.", kind: .caution)
                         }
                     }
                 }

@@ -347,13 +347,13 @@ public enum StoreWords {
     /// What stands in the way when no reader is within reach. A reader on
     /// Wi-Fi with Cobalt open will do as well as one on the cable, so the
     /// sentence never asks for the cable alone.
-    public static let noReader = "Installing needs your Kobo on Wi-Fi with Cobalt open, or plugged in."
+    public static let noReader = "Open Cobalt on your Kobo over Wi-Fi or connect it by USB to install apps."
 
     /// Why an app cannot be installed from here as things stand, or nothing
     /// when it can. One sentence, and always a reason.
     public static func obstacle(to entry: StoreEntry, target: AppsTarget?, hasCatalog: Bool) -> String {
         guard let target else { return noReader }
-        guard target.hasCobalt else { return "Installing needs Cobalt on the reader." }
+        guard target.hasCobalt else { return "Install Cobalt on your Kobo first." }
         if entry.isInstalled && !entry.updateAvailable { return "" }
         if !entry.runsOnThisReader {
             let wanted = entry.minimumCobaltVersion ?? ""
@@ -364,7 +364,7 @@ public enum StoreWords {
             return "Needs \(Advice.fileSize(entry.bytes))\(free)."
         }
         if !entry.offered, !entry.isInstalled {
-            return hasCatalog ? "The catalog for this reader does not offer it." : ""
+            return hasCatalog ? "This app isn’t available for your Kobo." : ""
         }
         return ""
     }

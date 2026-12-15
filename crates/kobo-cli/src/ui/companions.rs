@@ -137,7 +137,7 @@ pub(super) fn run_json(program: &Path, line: &[String]) -> Result<Value, Respons
         .args(line)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|error| failed(&format!("Could not run the kobo command: {error}")))?;
+        .map_err(|error| failed(&format!("Couldn’t start the Cobalt helper. {error}")))?;
     if !output.status.success() {
         return Err(command_failed(&output));
     }
@@ -148,7 +148,9 @@ pub(super) fn run_json(program: &Path, line: &[String]) -> Result<Value, Respons
         .find(|line| line.trim_start().starts_with('{'));
     let value: Value = last
         .and_then(|line| serde_json::from_str(line).ok())
-        .ok_or_else(|| failed("The kobo command did not answer in JSON."))?;
+        .ok_or_else(|| {
+            failed("Cobalt couldn’t read the helper’s response. Check for updates and try again.")
+        })?;
     Ok(match value.get("data") {
         Some(data) if value.get("command").is_some() => data.clone(),
         _ => value,
@@ -161,7 +163,7 @@ fn run_change(program: &Path, line: &[String]) -> Result<String, Response> {
         .args(line)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|error| failed(&format!("Could not run the kobo command: {error}")))?;
+        .map_err(|error| failed(&format!("Couldn’t start the Cobalt helper. {error}")))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {

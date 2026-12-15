@@ -62,7 +62,7 @@ struct ErrandPane: View {
             FactGrid(facts: [("Reader", only.name)])
         }
         if nobody {
-            Notice("No reader is saved on this computer, so there is none to check. Installing Cobalt on one from here saves it.")
+            Notice("Set up your Kobo in Reader before checking its connection.")
         } else {
             SaidView(blocks: scene.points.map { .item($0) })
         }
@@ -85,7 +85,7 @@ struct ErrandPane: View {
         if scene.newer != nil {
             // The window that ran the update is the release it replaced.
             // Nothing is wrong with it; it is only not the new one.
-            Notice("This window is still Cobalt \(store.computer?.kobo ?? "").")
+            Notice("You’re still running Cobalt \(store.computer?.kobo ?? "").")
         }
         details(scene)
     }

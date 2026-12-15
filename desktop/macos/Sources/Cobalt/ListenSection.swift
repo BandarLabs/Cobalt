@@ -22,7 +22,7 @@ struct ListenSection: View {
     private var ready: Bool { models.map { band ? $0.solo && $0.band : $0.solo } ?? false }
 
     var body: some View {
-        Section("Listen") {
+        Section("Transcribe Audio") {
             if let made = store.panels.draft?.made {
                 madeRows(made)
             } else {
@@ -47,7 +47,7 @@ struct ListenSection: View {
 
     @ViewBuilder
     private var recordRows: some View {
-        Picker("Listen to", selection: $listener.source) {
+        Picker("Audio source", selection: $listener.source) {
             Text("Microphone").tag(Listener.Source.microphone)
             if Listener.canHearThisMac {
                 Text("This Mac").tag(Listener.Source.mac)
@@ -90,14 +90,14 @@ struct ListenSection: View {
         if let clip = listener.clip {
             LabeledContent("Recording", value: "\(clip.lastPathComponent), \(Said.elapsed(listener.seconds))")
         }
-        Picker("Hear", selection: $band) {
+        Picker("Instruments", selection: $band) {
             Text("One instrument").tag(false)
             Text("Whole band").tag(true)
         }
         .pickerStyle(.segmented)
-        Picker("Write", selection: $part) {
-            Text(band ? "Every part, as piano" : "Every note").tag("all")
-            Text("The tune only").tag("melody")
+        Picker("Sheet music", selection: $part) {
+            Text(band ? "Piano arrangement" : "All notes").tag("all")
+            Text("Melody only").tag("melody")
         }
         TextField("Title", text: $title, prompt: Text("Required"))
         if let models, !ready {
@@ -109,7 +109,7 @@ struct ListenSection: View {
                     listener.forget()
                     title = ""
                 }
-                Button("Make Score") { make() }
+                Button("Create Score") { make() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(cleanTitle.isEmpty || models == nil)
@@ -131,20 +131,20 @@ struct ListenSection: View {
     private func setupNotice(_ models: ScoreModels) -> some View {
         if !models.solo {
             Notice(
-                "Making a score needs a model that hears notes and a program that draws them, about 360 MB.",
-                detail: band ? "Hearing a whole band needs a larger model as well, about 740 MB more. Some of the music it learned from may only be used non-commercially." : "They are downloaded once, into a folder of their own."
+                "Transcribing music requires a one-time download of about 360 MB.",
+                detail: band ? "Full-band transcription needs another 740 MB. Some training music is licensed for noncommercial use only." : "The tools are saved on this Mac."
             ) {
-                Button("Install") {
+                Button("Download and Install") {
                     Task { await store.helper(.musicstand, "models", flags: ["band": band]) }
                 }
                 .disabled(busy)
             }
         } else {
             Notice(
-                "Hearing a whole band needs a larger model, about 740 MB more.",
-                detail: "Some of the music it learned from may only be used non-commercially."
+                "Full-band transcription needs another 740 MB.",
+                detail: "Some training music is licensed for noncommercial use only."
             ) {
-                Button("Install") {
+                Button("Download and Install") {
                     Task { await store.helper(.musicstand, "models", flags: ["band": true]) }
                 }
                 .disabled(busy)
@@ -168,7 +168,7 @@ struct ListenSection: View {
         if made.parts.count > 1 {
             Picker("Part", selection: $part) {
                 Text("Every part, as piano").tag("all")
-                Text("The tune only").tag("melody")
+                Text("Melody only").tag("melody")
                 ForEach(made.parts, id: \.self) { name in
                     Text(name.capitalized).tag(name)
                 }

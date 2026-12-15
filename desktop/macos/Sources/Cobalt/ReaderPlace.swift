@@ -24,7 +24,7 @@ struct ReaderPlace: View {
                 // Cobalt was installed from here and the reader has not
                 // been found since. The window was closed in between, and
                 // this is where it was.
-                Flow("The reader has not been found on Wi-Fi yet.") {
+                Flow("Reconnect your Kobo") {
                     ReaderDrawing(model: "", screen: .blank, present: false)
                 } content: {
                     LookAgainCauses(stage: .notFound)
@@ -85,7 +85,7 @@ struct ReaderPlace: View {
                     } label: {
                         Label("Choose Another Reader", systemImage: "arrow.left.arrow.right")
                     }
-                    .help("Choose another of the readers that are connected")
+                    .help("Choose a different Kobo")
                 }
                 if let reader = store.chosen.reader, store.computer?.ejects == true {
                     Button {
@@ -192,7 +192,7 @@ private struct OneReader: View {
                     Text("Saved as “\(name)”").foregroundStyle(.secondary)
                 }
                 if advice.primary == .install, reader.cobalt == nil, !locked {
-                    Text("You’ll review the installation before anything changes on your Kobo.")
+                    Text("Review what Cobalt will install before making changes.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -264,7 +264,7 @@ private struct OneReader: View {
                     }
                 }
                 if linking {
-                    Notice("This computer has not been linked to this reader, so it cannot send to it.")
+                    Notice("Pair this Mac with your Kobo to send files.")
                 }
                 if !untested.isEmpty {
                     Notice(Said.sentence(untested), kind: .caution)
@@ -273,7 +273,7 @@ private struct OneReader: View {
                     Notice(Storage.readOnly, kind: .caution)
                 }
                 if another {
-                    Notice("Another Kobo is plugged in and has not connected. Tap Connect on its screen to see it here.")
+                    Notice("Tap Connect on your other Kobo to see it here.")
                 }
                 if let finding {
                     Notice(finding.said, kind: .caution)
@@ -371,14 +371,14 @@ private struct OneReader: View {
                     .disabled(locked)
             case nil:
                 if linking {
-                    Button("Link This Computer…") { plan(false) }
+                    Button("Pair This Mac…") { plan(false) }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                         .disabled(locked)
                 }
             }
             if updatesComputer {
-                Button("Update This Computer…") { store.open(errand: .update) }
+                Button("Update Cobalt on This Mac…") { store.open(errand: .update) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
@@ -503,8 +503,8 @@ struct KeepWifiOn: View {
     private var reason: String? {
         switch setting {
         case .unread(let sentence): return sentence
-        case .read(let wifi) where !wifi.supported: return "This reader's firmware has no such setting."
-        case .read(let wifi) where wifi.on == nil: return "The reader answered, and the setting could not be read."
+        case .read(let wifi) where !wifi.supported: return "This Kobo’s firmware doesn’t support this setting."
+        case .read(let wifi) where wifi.on == nil: return "Couldn’t read the Wi-Fi setting. Try again."
         default: return nil
         }
     }
@@ -512,7 +512,7 @@ struct KeepWifiOn: View {
     /// What the switch does, and when a change is still waiting for the
     /// Kobo reader to start, that too.
     private var said: String {
-        let what = "Lets sends arrive while the reader is idle in the Kobo reader. Uses more battery."
+        let what = "Receive files while the Kobo reader is idle. This uses more battery."
         guard read?.pendingRestart == true else { return what }
         return what + " Takes effect the next time the Kobo reader starts."
     }
@@ -584,7 +584,7 @@ extension Questions {
     static func forgetting(_ name: String) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = "Forget “\(name)”?"
-        alert.informativeText = "Cobalt stays on the reader. This computer stops sending to it."
+        alert.informativeText = "This Mac will stop sending files to your Kobo. Cobalt will stay installed."
         alert.addButton(withTitle: "Forget")
         alert.addButton(withTitle: "Cancel")
         alert.buttons.first?.hasDestructiveAction = true

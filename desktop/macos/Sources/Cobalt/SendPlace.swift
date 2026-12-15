@@ -62,7 +62,7 @@ struct SendPlace: View {
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Looking for saved readers.").foregroundStyle(.secondary)
+                    Text("Looking for saved readers…").foregroundStyle(.secondary)
                 }
                 .padding(Metrics.margin)
             }
@@ -80,7 +80,7 @@ struct SendPlace: View {
                 } label: {
                     Label("Send File", systemImage: "doc.badge.plus")
                 }
-                .help("Choose a file to send to the reader")
+                .help("Choose a file to send to your Kobo")
                 .disabled(busy || store.send.info?.readers.isEmpty != false)
             }
         }
@@ -232,7 +232,7 @@ private struct FileWell: View {
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
                 if let chosen, let replaces = chosen.replaces {
-                    Text("\(chosen.title) keeps one \(replaces) at a time, so this replaces the \(replaces) on the reader.")
+                    Text("Sending this file replaces the current \(replaces) in \(chosen.title).")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -245,7 +245,7 @@ private struct FileWell: View {
                 }
             } else if let app = upload.app {
                 let replaces = app.replaces ?? "file"
-                Text("\(app.title) keeps one \(replaces) at a time, so sending \(upload.name) replaces the \(replaces) on the reader.")
+                Text("Sending \(upload.name) replaces the current \(replaces) in \(app.title).")
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
@@ -281,7 +281,7 @@ private struct WaitingSection: View {
                     Button("Send Now") { Task { await store.sendQueue() } }
                         .controlSize(.small)
                         .disabled(busy)
-                        .help("Send what is waiting. The reader has to be awake and on Wi-Fi.")
+                        .help("Send queued items now. Wake your Kobo and connect it to Wi-Fi first.")
                 }
             }
         } footer: {
@@ -321,7 +321,7 @@ private struct WaitingSection: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(busy || store.send.removing != nil)
-                .help("Take it out of the queue. It is not sent.")
+                .help("Remove this item without sending it.")
                 .accessibilityLabel("Remove \(item.title) from the queue")
             }
         }

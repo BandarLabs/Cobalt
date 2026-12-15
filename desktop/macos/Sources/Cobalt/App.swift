@@ -123,7 +123,7 @@ enum Questions {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.message = "Choose a file to send to the reader."
+        panel.message = "Choose a file to send to your Kobo."
         panel.prompt = "Send"
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         panel.beginSheetModal(for: window) { response in
@@ -532,18 +532,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 let panel = NSSavePanel()
                 panel.nameFieldStringValue = "cobalt-report.txt"
                 panel.allowedContentTypes = [.plainText]
-                panel.message = "Versions, counts and kinds. No file contents, keys, full serial numbers or paths."
+                panel.message = "Includes version numbers, item counts and file types. Excludes file contents, keys, full serial numbers and paths."
                 panel.prompt = "Save"
                 panel.beginSheetModal(for: window) { [weak self] response in
                     guard response == .OK, let url = panel.url else { return }
                     do {
                         try text.write(to: url, atomically: true, encoding: .utf8)
                     } catch {
-                        self?.say("The report could not be saved.", error.localizedDescription)
+                        self?.say("Couldn’t save the report.", error.localizedDescription)
                     }
                 }
             case .failure(let failure):
-                say("The report could not be made.", failure.sentence)
+                say("Couldn’t create the report.", failure.sentence)
             }
         }
     }
@@ -619,7 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return working && appsTarget != nil && !store.storefront.updates.isEmpty
         case #selector(getOpenApp(_:)):
             let offer = openApp.map { StoreWords.offer(for: $0, target: store.storeTarget, hasCatalog: store.apps.catalog != nil) }
-            item.title = offer == .update ? "Update" : "Get"
+            item.title = offer == .update ? "Update" : "Install"
             return working && appsTarget != nil && (offer == .get || offer == .update)
         case #selector(removeOpenApp(_:)):
             return working && appsTarget != nil && openApp?.isInstalled == true
@@ -652,7 +652,7 @@ enum Menus {
 
         let app = menu("Cobalt", in: bar)
         app.addItem(withTitle: "About Cobalt", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        app.addItem(item("Update This Computer…", #selector(AppDelegate.updateComputer(_:)), "", target: delegate))
+        app.addItem(item("Update Cobalt on This Mac…", #selector(AppDelegate.updateComputer(_:)), "", target: delegate))
         app.addItem(.separator())
         app.addItem(item("Settings…", #selector(AppDelegate.showSettings(_:)), ",", target: delegate))
         app.addItem(.separator())
@@ -726,7 +726,7 @@ enum Menus {
         apps.addItem(.separator())
         apps.addItem(item("Update All", #selector(AppDelegate.updateAllApps(_:)), "", target: delegate))
         apps.addItem(.separator())
-        apps.addItem(item("Get", #selector(AppDelegate.getOpenApp(_:)), "", target: delegate))
+        apps.addItem(item("Install", #selector(AppDelegate.getOpenApp(_:)), "", target: delegate))
         apps.addItem(item("Remove…", #selector(AppDelegate.removeOpenApp(_:)), "", target: delegate))
 
         let window = menu("Window", in: bar)

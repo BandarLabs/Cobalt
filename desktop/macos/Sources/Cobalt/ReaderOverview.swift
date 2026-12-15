@@ -190,8 +190,8 @@ struct ConnectReader: View {
                 Text(tap ? "Tap Connect on your Kobo" : desk.addingReader ? "Add a Kobo" : "Set up your Kobo")
                     .font(Faces.reader(26))
                     .accessibilityAddTraits(.isHeader)
-                Text(tap ? "Your Mac detected a Kobo. Tap Connect on its screen to give Cobalt access." :
-                     "Connect your Kobo to this Mac with a USB data cable, then tap Connect on your Kobo.")
+                Text(tap ? "Your Mac found a Kobo. Allow USB access on its screen to continue." :
+                     "Use a USB data cable to connect your Kobo to this Mac. Tap Connect on the Kobo screen.")
                     .fixedSize(horizontal: false, vertical: true)
                 Label(tap ? "Waiting for access" : "Waiting for a USB connection",
                       systemImage: tap ? "hand.tap" : "cable.connector")
@@ -200,9 +200,9 @@ struct ConnectReader: View {
             }
             Sections {
                 Section("What happens next") {
-                    step("arrow.down.circle", "Check compatibility", "Cobalt checks your model and firmware. You’ll review the changes before anything is installed.")
-                    step("wifi", "Open Cobalt on your Kobo", "After installation, unplug when prompted. Open Cobalt from the Kobo menu and join the same Wi-Fi as this Mac.")
-                    step("paperplane", "Send books and install apps", "Once paired, you can send files, install apps and change reader settings over Wi-Fi.")
+                    step("arrow.down.circle", "Check compatibility", "Review your model, firmware and installation details before making changes.")
+                    step("wifi", "Open Cobalt on your Kobo", "Unplug when prompted. Wait one minute after restart, then connect to Wi-Fi and open Cobalt.")
+                    step("paperplane", "Send books and install apps", "Manage books, apps and settings from this Mac over Wi-Fi.")
                 }
                 Section {
                     DisclosureGroup("Kobo not showing up?", isExpanded: $help) {
@@ -227,7 +227,7 @@ struct ConnectReader: View {
                     Button("Cancel Setup", role: .cancel) { desk.arrival = nil }
                         .keyboardShortcut(.cancelAction)
                 } else {
-                    Button("Browse Apps While You Wait") { store.place = .apps }
+                    Button("Browse Apps") { store.place = .apps }
                         .buttonStyle(.link)
                 }
             }

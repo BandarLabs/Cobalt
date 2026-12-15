@@ -348,22 +348,22 @@ public final class Companion: ObservableObject {
     public var quitQuestion: QuitQuestion? {
         if case .uploading(let name, _, _) = send.file {
             return QuitQuestion(
-                title: "\(name) has not all been handed over.",
-                detail: "Quitting now stops it and nothing is sent.",
+                title: "\(name) is still uploading.",
+                detail: "Quitting cancels the upload. The file won’t be sent.",
                 stay: "Keep Open",
                 leave: "Quit"
             )
         }
         guard let job = running.first else { return nil }
-        var detail = "It finishes by itself if you quit."
+        var detail = "The operation continues if you quit."
         if job.kind == .reader, job.volume == nil, job.title.contains("app") {
-            detail += " Keep the reader awake, on Wi-Fi with Cobalt open, until it has."
+            detail += " Keep your Kobo awake and connected to Wi-Fi with Cobalt open."
         } else if job.kind == .reader {
-            detail += " Leave the reader plugged in until it has."
+            detail += " Keep your Kobo plugged in until it finishes."
             if job.title.contains("Cobalt"), !job.title.hasPrefix("Removing") {
                 detail += jobsEchoInTerminal
-                    ? " The steps for the reader will also be in the terminal that started Cobalt."
-                    : " The steps for the reader appear only in this window."
+                    ? " You can follow the remaining steps in the terminal that opened Cobalt."
+                    : " Keep Cobalt open to see the next steps."
             }
         }
         return QuitQuestion(title: "\(job.title) is still running.", detail: detail, stay: "Keep Open", leave: "Quit")

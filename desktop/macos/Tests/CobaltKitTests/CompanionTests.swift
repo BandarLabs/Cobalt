@@ -99,12 +99,12 @@ struct ConnectionTests {
         // The owner is sent to the installer, not shown a path they cannot act on.
         #expect(Lost(.missing(path: "/Applications/kobo")).detail == "Install Cobalt again from https://bandarlabs.github.io/Cobalt/.")
         #expect(Lost(.exited(said: "kobo: the port could not be opened")).detail == "The port could not be opened.")
-        #expect(Lost(.exited(said: "")).detail == "It did not say why.")
+        #expect(Lost(.exited(said: "")).detail == "Try opening Cobalt again.")
         // Where the headline and the button say everything, nothing is added.
         #expect(Lost(.stopped).detail == "")
         #expect(Lost(.refused).detail == "")
         #expect(Lost(.silent(seconds: 10)).detail == "")
-        #expect(Lost(.silent(seconds: 10)).headline == "The kobo command did not answer within 10 seconds.")
+        #expect(Lost(.silent(seconds: 10)).headline == "Cobalt’s helper timed out after 10 seconds.")
     }
 
     @Test("Starting again after the server has gone connects to the new one")
@@ -218,7 +218,7 @@ struct ConnectionTests {
         await mixed.start()
         #expect(mixed.versionTrouble == .release(app: "0.3.37", kobo: "0.3.36"))
         #expect(mixed.versionTrouble?.blocks == false)
-        #expect(mixed.versionTrouble?.detail == "This window is Cobalt 0.3.37 and the kobo command is 0.3.36. Run kobo update in a terminal, then open Cobalt again.")
+        #expect(mixed.versionTrouble?.detail == "Cobalt 0.3.37 · kobo 0.3.36. Run kobo update in Terminal, then reopen Cobalt.")
 
         // A build run outside its bundle has no version of its own to compare.
         let bare = companion(behind, appVersion: nil)
@@ -456,9 +456,9 @@ struct ReaderPlaceTests {
         await store.agreeToPlan()
         let scene = JobScene.scene(for: store.reader.job!, state: store.state, now: Date())
         #expect(scene.phase == .failed)
-        #expect(scene.heading == "Updating Cobalt did not finish.")
+        #expect(scene.heading == "Cobalt update failed")
         #expect(scene.reason == "Cobalt-0.3.37-KoboRoot.tgz is truncated: manifest says 27699108 bytes, found 9000000.")
-        #expect(scene.aftermath == "The reader is still connected and has Cobalt 0.3.30 on it.")
+        #expect(scene.aftermath == "Cobalt 0.3.30 is on your Kobo.")
 
         // Trying again runs the same thing without going back through the plan.
         board["GET /api/job"] = .json(200, jobJSON(id: 5, title: "Updating Cobalt", running: true, next: 0))
@@ -489,7 +489,7 @@ struct ReaderPlaceTests {
         var wordless = FollowedJob(id: 1, kind: .reader, title: "Removing Cobalt", volume: nil, began: Date())
         wordless.running = false
         wordless.ok = false
-        #expect(JobScene.scene(for: wordless, state: nil, now: Date()).reason == "The command stopped without saying why.")
+        #expect(JobScene.scene(for: wordless, state: nil, now: Date()).reason == "The operation stopped unexpectedly.")
     }
 
     @Test("With several readers saved a send always names one, and with one or none it names nobody")
@@ -551,7 +551,9 @@ struct ReaderPlaceTests {
         await store.refresh()
         let pulled = JobScene.scene(for: store.reader.job!, state: store.state, now: clock.now)
         #expect(pulled.phase == .running)
-        #expect(pulled.pulled.hasPrefix("The reader was unplugged."))
+        #expect(pulled.pulled.hasPrefix("Your Kobo disconnected."))
+        #expect(pulled.waiting.isEmpty)
+        #expect(pulled.quiet.isEmpty)
 
         await store.tick()
         let ejected = JobScene.scene(for: store.reader.job!, state: store.state, now: clock.now)
@@ -580,11 +582,11 @@ struct ReaderPlaceTests {
         #expect(scene.waiting == "Leave the reader plugged in.")
         clock.pass(80)
         scene = JobScene.scene(for: store.reader.job!, state: store.state, now: clock.now)
-        #expect(scene.quiet == "Nothing new for 2 min 5 s. It is still running.")
+        #expect(scene.quiet == "Still working. Last update 2 min 5 s ago.")
         clock.pass(600)
         scene = JobScene.scene(for: store.reader.job!, state: store.state, now: clock.now)
-        #expect(scene.quiet.contains("longer than any step should take"))
-        #expect(scene.quiet.contains("Activity Monitor"))
+        #expect(scene.quiet.contains("No progress for 12 min 5 s"))
+        #expect(scene.quiet.contains("Closing Cobalt won’t stop this operation"))
     }
 
     @Test("Ejecting says the reader can be unplugged, and a reader that will not eject says why")
@@ -621,17 +623,17 @@ struct ReaderPlaceTests {
         #expect(alone.quitQuestion == nil)
         await alone.start()
         #expect(alone.quitQuestion?.title == "Installing Cobalt is still running.")
-        #expect(alone.quitQuestion?.detail == "It finishes by itself if you quit. Leave the reader plugged in until it has. The steps for the reader appear only in this window.")
+        #expect(alone.quitQuestion?.detail == "The operation continues if you quit. Keep your Kobo plugged in until it finishes. Keep Cobalt open to see the next steps.")
 
         let fromTerminal = companion(stage, origin: .terminal)
         await fromTerminal.start()
-        #expect(fromTerminal.quitQuestion?.detail.hasSuffix("will also be in the terminal that started Cobalt.") == true)
+        #expect(fromTerminal.quitQuestion?.detail.hasSuffix("remaining steps in the terminal that opened Cobalt.") == true)
 
         // A removal has no steps afterwards to miss.
         board["GET /api/state"] = .json(200, stateJSON(readers: readerJSON(), jobs: #"{"id": 4, "kind": "reader", "title": "Removing Cobalt", "running": true, "ok": null}"#))
         let removing = companion(stage)
         await removing.start()
-        #expect(removing.quitQuestion?.detail == "It finishes by itself if you quit. Leave the reader plugged in until it has.")
+        #expect(removing.quitQuestion?.detail == "The operation continues if you quit. Keep your Kobo plugged in until it finishes.")
     }
 
     @Test("Keeping Wi-Fi on is read from the reader, changed with what it then says, and a reader that stops answering offers no change")
@@ -657,7 +659,7 @@ struct ReaderPlaceTests {
         let body = try JSONSerialization.jsonObject(with: try #require(stage.asked.last).body) as? [String: AnyHashable]
         #expect(body == ["on": true, "reader": "kobo"])
 
-        let silent = "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer."
+        let silent = "Couldn’t reach your Kobo. Wake it and check that both devices are on the same Wi-Fi network."
         board["POST /api/reader/wifi/set"] = .json(502, refusal("unreachable", silent))
         await store.setWifi(false, of: "kobo")
         #expect(store.reader.error == silent)
@@ -666,7 +668,7 @@ struct ReaderPlaceTests {
 
     @Test("A reader that does not answer when asked leaves the switch unread and the place without an error")
     func wifiUnanswered() async {
-        let silent = "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer."
+        let silent = "Couldn’t reach your Kobo. Wake it and check that both devices are on the same Wi-Fi network."
         let board = Board([
             "GET /api/state": .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.37", more: #""saved_as": "kobo""#))),
             "GET /api/reader/wifi": .json(502, refusal("unreachable", silent)),
@@ -781,7 +783,7 @@ struct AppsPlaceTests {
         defer { stage.close() }
         let store = companion(stage, place: .apps)
         await store.start()
-        #expect(store.quitQuestion?.detail == "It finishes by itself if you quit. Keep the reader awake, on Wi-Fi with Cobalt open, until it has.")
+        #expect(store.quitQuestion?.detail == "The operation continues if you quit. Keep your Kobo awake and connected to Wi-Fi with Cobalt open.")
     }
 
     @Test("A reader without Cobalt has no apps to list and none are asked for")
@@ -1157,9 +1159,9 @@ struct SendPlaceTests {
         let store = companion(stage, place: .send)
         await store.start()
         await store.offer(file: try file("Everything.cbz", bytes: 11))
-        #expect(store.send.file == .idle(problem: "Everything.cbz is 11 bytes. The most this window sends is 10 bytes; use kobo send in a terminal for larger files."))
+        #expect(store.send.file == .idle(problem: "Everything.cbz is too large to send here. Use kobo send in Terminal for files over 10 bytes."))
         await store.offer(file: try file("empty.md", bytes: 0))
-        #expect(store.send.file == .idle(problem: "empty.md is empty, so there is nothing to send."))
+        #expect(store.send.file == .idle(problem: "empty.md is empty. Choose a different file."))
         await store.offer(file: FileManager.default.temporaryDirectory)
         if case .idle(let problem) = store.send.file { #expect(problem.hasSuffix("is a folder. Send the files in it one at a time.")) } else { Issue.record("a folder is turned away") }
         await store.offer(file: URL(fileURLWithPath: "/nonexistent/cobalt-test/Gone.pdf"))
@@ -1204,7 +1206,7 @@ struct SendPlaceTests {
         await store.offer(file: try file("empty.md", bytes: 0))
         #expect(store.send.job == nil)
         #expect(store.send.jobFor == nil)
-        #expect(store.send.file == .idle(problem: "empty.md is empty, so there is nothing to send."))
+        #expect(store.send.file == .idle(problem: "empty.md is empty. Choose a different file."))
     }
 
     @Test("A file more than one app could take waits for the owner to choose, and one that replaces something waits to be told it may")
@@ -1392,8 +1394,8 @@ struct SendPlaceTests {
         let url = try file("Winter.cbz", bytes: 5)
         let sending = Task { await store.offer(file: url) }
         for _ in 0..<50 where store.quitQuestion == nil { try await Task.sleep(nanoseconds: 10_000_000) }
-        #expect(store.quitQuestion?.title == "Winter.cbz has not all been handed over.")
-        #expect(store.quitQuestion?.detail == "Quitting now stops it and nothing is sent.")
+        #expect(store.quitQuestion?.title == "Winter.cbz is still uploading.")
+        #expect(store.quitQuestion?.detail == "Quitting cancels the upload. The file won’t be sent.")
         await sending.value
         // The upload timed out, which is said where the file was offered.
         #expect(store.send.file == .idle(problem: "Cobalt’s helper took too long to respond. Try again."))
@@ -1403,10 +1405,10 @@ struct SendPlaceTests {
     @Test("macOS keeping the reader or the network away is put into words that name the right switch")
     func privacy() {
         let own = Privacy.blocked(volume: "/Volumes/KOBOeReader", origin: .finder)
-        #expect(own.headline == "macOS is keeping Cobalt from reading this reader.")
-        #expect(own.detail == "In System Settings, go to Privacy & Security, then Files and Folders, and turn on Removable Volumes for Cobalt.")
+        #expect(own.headline == "macOS blocked USB access for Cobalt.")
+        #expect(own.detail == "In System Settings → Privacy & Security → Files and Folders, allow Cobalt to access removable volumes.")
         let terminal = Privacy.blocked(volume: "/Volumes/KOBOeReader", origin: .terminal)
-        #expect(terminal.detail.contains("turn on Removable Volumes for that terminal"))
+        #expect(terminal.detail.contains("allow that terminal to access removable volumes"))
         #expect(Privacy.looksKeptOffNetwork("kobo: could not reach 192.168.1.20: No route to host (os error 65)"))
         #expect(!Privacy.looksKeptOffNetwork("kobo: No reader is saved yet."))
         #expect(Privacy.localNetwork(origin: .finder).detail.contains("Local Network"))
@@ -1436,7 +1438,7 @@ struct InstallStageTests {
         #expect(states(ejected) == [.done, .done, .done, .current])
         #expect(states(setupSaid) == [.done, .done, .done, .done])
         #expect(JobScene.scene(for: job("Updating Cobalt", said: ""), state: nil, now: Date()).stages.map(\.title) == [
-            "Reading the reader", "Copying Cobalt to the reader", "Ejecting the reader", "Finding the reader on Wi-Fi",
+            "Checking your Kobo", "Copying Cobalt to your Kobo", "Ejecting your Kobo", "Finding your Kobo on Wi-Fi",
         ])
     }
 
@@ -1509,7 +1511,7 @@ struct FirstRunTests {
         await store.tick()
         #expect(states() == [.done, .done, .done, .done])
         #expect(store.reader.job?.setup?.savedAs == "kobo")
-        #expect(JobScene.scene(for: store.reader.job!, state: store.state, now: Date()).stages.map(\.title) == ["Copying Cobalt to the reader", "Ejecting the reader", "Finding the reader on Wi-Fi", "Saving it on this computer"])
+        #expect(JobScene.scene(for: store.reader.job!, state: store.state, now: Date()).stages.map(\.title) == ["Copying Cobalt to your Kobo", "Ejecting your Kobo", "Finding your Kobo on Wi-Fi", "Pairing with this Mac"])
     }
 
     @Test("Finishing setup selects the newly paired Kobo and its Wi-Fi app list")

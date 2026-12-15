@@ -89,7 +89,7 @@ private struct Found: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 Text(entry.title)
-                    .font(.largeTitle.weight(.bold))
+                    .font(Faces.reader(26))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 if !entry.summary.isEmpty {
@@ -103,12 +103,12 @@ private struct Found: View {
                 HStack(spacing: 10) {
                     switch offer {
                     case .get:
-                        Button("Get") { install() }
+                        Button("Install") { install() }
                             .buttonStyle(.borderedProminent)
                             .pill()
                             .controlSize(.large)
                             .disabled(store.appsBusy || locked)
-                            .accessibilityLabel("Get \(entry.title)")
+                            .accessibilityLabel("Install \(entry.title)")
                     case .update:
                         Button("Update") { install() }
                             .buttonStyle(.borderedProminent)

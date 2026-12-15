@@ -38,17 +38,17 @@ private struct ToolHeader: View {
     private var introduction: (title: String, detail: String) {
         switch app {
         case .frame:
-            return ("Photo albums", "Choose photos, then set the album name and how images fit your Kobo’s screen.")
+            return ("Photo albums", "Create an album and choose how photos fit your Kobo’s screen.")
         case .musicstand:
             return ("Sheet music", "Add a PDF or images of sheet music, or turn a recording into a score.")
         case .vault:
-            return ("Markdown notes", "Choose a folder on this Mac to send its notes to your Kobo. Preview changes before sending.")
+            return ("Markdown notes", "Preview and send Markdown files from a folder on this Mac.")
         case .flashcards:
-            return ("Study decks", "Find a shared Anki deck or import one you already have on this Mac.")
+            return ("Study decks", "Find a shared Anki deck or import one from this Mac.")
         case .birds:
             return ("Bird sightings", "Connect to a bird station to display its latest collage on your Kobo.")
         case .paperterm:
-            return ("Terminal session", "Open a session on this Mac, then open Paperterm on your Kobo to follow along.")
+            return ("Terminal session", "Start a session here, then open Paperterm on your Kobo.")
         case .syncthing:
             return ("Folder sync", "Choose which folders to share with your Kobo, then turn on Sync.")
         }
@@ -56,11 +56,18 @@ private struct ToolHeader: View {
 
     var body: some View {
         let intro = introduction
-        VStack(alignment: .leading, spacing: 6) {
-            Text(intro.title).font(Faces.reader(23)).accessibilityAddTraits(.isHeader)
-            Text(intro.detail)
+        HStack(spacing: 16) {
+            Image(systemName: app.symbol)
+                .font(.system(size: 29, weight: .light))
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 40)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(intro.title).font(Faces.reader(23)).accessibilityAddTraits(.isHeader)
+                Text(intro.detail)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Metrics.margin)
@@ -142,25 +149,33 @@ struct ReadAtRow<Value: Equatable & Sendable>: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            if reading.busy {
-                ProgressView().controlSize(.small)
-                Text(reading.at == nil ? "Loading…" : "Refreshing…").foregroundStyle(.secondary)
-            } else if let at = reading.at {
-                Text(reading.problem.isEmpty ? readAt(at) : "Last successful refresh · " + at.formatted(date: .abbreviated, time: .shortened))
-                    .foregroundStyle(.secondary)
+        if !reading.busy, !reading.problem.isEmpty {
+            let last = reading.at.map { "Last updated " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
+            Notice(reading.problem, detail: last, kind: .caution) {
+                Button("Try Again") { Task { await again() } }
             }
-            Spacer(minLength: 8)
-            Button {
-                Task { await again() }
-            } label: {
-                Label(reading.problem.isEmpty ? "Refresh" : "Try Again", systemImage: "arrow.clockwise")
+        } else {
+            HStack(spacing: 8) {
+                if reading.busy {
+                    ProgressView().controlSize(.small)
+                    Text(reading.at == nil ? "Loading…" : "Refreshing…")
+                } else if let at = reading.at {
+                    Text(readAt(at))
+                }
+                Spacer(minLength: 8)
+                if !reading.busy {
+                    Button {
+                        Task { await again() }
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .fixedSize()
+                }
             }
-            .buttonStyle(.borderless)
-            .disabled(reading.busy)
-            .help(reading.problem.isEmpty ? "Refresh" : "Try Again")
+            .font(.callout)
+            .foregroundStyle(.secondary)
         }
-        .font(.callout)
     }
 }
 
@@ -295,7 +310,7 @@ private struct FramePanel: View {
                         Text("Fit to Screen").tag("pad")
                     }
                     .pickerStyle(.segmented)
-                    Toggle("Replace what is on the reader", isOn: $replace)
+                    Toggle("Replace all photos on your Kobo", isOn: $replace)
                     HStack {
                         Spacer(minLength: 0)
                         Button("Cancel") { reset() }
@@ -347,9 +362,9 @@ private struct FramePanel: View {
     /// panel knows what is there.
     static func replacing(_ onReader: Int?) -> String {
         switch onReader {
-        case .some(1): return "The photo on it now is removed unless it is in this send."
-        case .some(let count) where count > 1: return "The \(count) photos on it now are removed unless they are in this send."
-        default: return "The photos on it now are removed unless they are in this send."
+        case .some(1): return "This replaces the current photo with your selection."
+        case .some(let count) where count > 1: return "Only the photos you’re sending will remain. Your Kobo currently has \(count) photos."
+        default: return "Only the photos you’re sending will remain on your Kobo."
         }
     }
 
@@ -425,11 +440,10 @@ private struct FrameShelfSection: View {
                 }
             }
             if let waiting = store.panels.frameWaiting {
-                Text("Your Kobo did not answer, so \(waiting) waits in Send to Kobo until it is next on Wi-Fi.")
+                Text("\(waiting) is queued in Send to Kobo until your Kobo reconnects.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ProblemRow(text: store.panels.frame.problem)
             ReadAtRow(reading: store.panels.frame) { await store.loadFrame() }
         } header: {
             Text("On Your Kobo")
@@ -511,6 +525,9 @@ private struct MusicStandPanel: View {
     @State private var askingReader = false
 
     private var busy: Bool { store.panels.job?.running == true }
+    @State private var confirmingReplace = false
+    private let replaceWarning = "Scores on your Kobo that aren’t in this selection will be deleted."
+
     private var pages: [URL] { files.filter { $0.pathExtension.lowercased() != "pdf" } }
 
     var body: some View {
@@ -530,19 +547,26 @@ private struct MusicStandPanel: View {
                     if !pages.isEmpty {
                         TextField("Title", text: $title, prompt: Text("Required for images"))
                     }
-                    Toggle("Replace what is on the reader", isOn: $replace)
+                    Toggle("Replace all scores on your Kobo", isOn: $replace)
                     HStack {
                         Spacer(minLength: 0)
                         Button("Cancel") { reset() }
-                        Button("Send") {
-                            if store.sendableReaders.count > 1 { askingReader = true } else { send() }
+                        Button(replace ? "Review and Send…" : "Send Scores") {
+                            if store.sendableReaders.count > 1 { askingReader = true }
+                            else if replace { confirmingReplace = true }
+                            else { send() }
                         }
-                            .buttonStyle(.borderedProminent)
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(!pages.isEmpty && cleanTitle.isEmpty)
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!pages.isEmpty && cleanTitle.isEmpty)
                     }
                     .disabled(busy)
-                    .whichKobo(asking: $askingReader) { reader in send(to: reader) }
+                    .whichKobo(asking: $askingReader, title: replace ? "Replace scores on which Kobo?" : WhichKobo.sendTitle,
+                               message: replace ? replaceWarning : nil, destructive: replace) { reader in send(to: reader) }
+                    .confirmationDialog("Replace all scores on your Kobo?", isPresented: $confirmingReplace) {
+                        Button("Replace Scores", role: .destructive) { send() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: { Text(replaceWarning) }
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
@@ -565,7 +589,6 @@ private struct MusicStandPanel: View {
                         Notice("Couldn’t open \(failure.input).", detail: failure.reason, kind: .caution)
                     }
                 }
-                ProblemRow(text: store.panels.scores.problem)
                 ReadAtRow(reading: store.panels.scores) { await store.loadScores() }
             }
         }
@@ -695,7 +718,6 @@ private struct VaultPanel: View {
                         }
                     }
                 }
-                ProblemRow(text: store.panels.notes.problem)
                 ReadAtRow(reading: store.panels.notes) { await store.loadNotes() }
             }
         }
@@ -782,12 +804,13 @@ private struct FlashcardsPanel: View {
         Sections {
             Section("Find Decks") {
                 HStack(spacing: 8) {
-                    TextField("Search", text: $search, prompt: Text("Spanish, anatomy, capitals"))
+                    TextField("Search AnkiWeb", text: $search, prompt: Text("Search decks by topic"))
+                        .textFieldStyle(.roundedBorder)
                         .labelsHidden()
                         .onSubmit(find)
                     Button("Find on AnkiWeb", action: find)
                 }
-                Text("Opens in your browser. Download a deck, then import it here.")
+                Text("Download a deck from AnkiWeb, then import the .apkg or .colpkg file here.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -798,6 +821,8 @@ private struct FlashcardsPanel: View {
                             Task { await store.offer(file: deck) }
                         }
                     }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .disabled(sending?.running == true)
                     Spacer(minLength: 0)
                 }
@@ -920,7 +945,7 @@ private struct BirdsPanel: View {
             Section("Station") {
                 TextField("Address", text: $address, prompt: Text("http://localhost:8080"))
                     .disabled(listener?.running == true)
-                Toggle("Listen", isOn: Binding(
+                Toggle("Send new collages automatically", isOn: Binding(
                     get: { listener?.running == true },
                     set: { on in
                         Task {
@@ -936,12 +961,11 @@ private struct BirdsPanel: View {
                 if let listener, listener.running {
                     LabeledContent("Status", value: status(listener))
                     if listener.state == "failing", let cause = listener.cause {
-                        Notice("Can’t reach your Kobo.", detail: cause, kind: .caution)
+                        Notice("Couldn’t update the collage.", detail: cause, kind: .caution)
                     }
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
-                ProblemRow(text: store.panels.birds.problem)
                 ReadAtRow(reading: store.panels.birds) { await store.loadBirds() }
             }
             // The station draws the collage the reader is sent, so while
@@ -978,7 +1002,7 @@ private struct BirdsPanel: View {
     private func status(_ listener: BirdsListener) -> String {
         switch listener.state {
         case "starting": return "Starting"
-        case "failing": return "Not delivering"
+        case "failing": return "Update failed"
         default:
             guard let at = listener.deliveredAt else { return "Listening" }
             let ago = store.clock.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(at)))
@@ -1017,7 +1041,7 @@ private struct PapertermPanel: View {
                         Notice("Port \(String(state.port)) is in use. Close the app using it, then refresh.", kind: .caution)
                     }
                     if store.panels.streamInTheWay, state.running != nil {
-                        Notice("A stream is already sharing on port \(String(state.port)).", detail: "Stop it to open a new one.", kind: .caution) {
+                        Notice("A session is using port \(String(state.port)).", detail: "Stop it to open a new one.", kind: .caution) {
                             Button("Stop Stream") { Task { await store.stopStreamAndOpen() } }
                             Button("Cancel") { store.keepStream() }
                         }
@@ -1033,7 +1057,6 @@ private struct PapertermPanel: View {
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
-                ProblemRow(text: store.panels.paperterm.problem)
                 ReadAtRow(reading: store.panels.paperterm) { await store.loadPaperterm() }
             }
         }
@@ -1132,7 +1155,6 @@ private struct SyncPanel: View {
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
-                ProblemRow(text: store.panels.sync.problem)
                 ReadAtRow(reading: store.panels.sync) { await store.loadSync() }
             }
         }

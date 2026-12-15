@@ -46,7 +46,8 @@ struct ReaderSettingsSheet: View {
     private var unanswered: Bool {
         let panels = store.panels
         return panels.sleep.value == nil && panels.updates.value == nil && panels.zone.value == nil
-            && !panels.sleep.busy && !panels.sleep.problem.isEmpty
+            && !panels.sleep.busy && !panels.updates.busy && !panels.zone.busy
+            && !panels.sleep.problem.isEmpty
     }
 
     var body: some View {
@@ -110,8 +111,8 @@ struct ReaderSettingsSheet: View {
                     Text("Saving on \(name)…").foregroundStyle(.secondary)
                 } else if !store.panels.problem.isEmpty {
                     ProblemRow(text: store.panels.problem)
-                } else if !unanswered {
-                    Label("Settings sync over Wi-Fi", systemImage: "wifi")
+                } else if !unanswered, let status = syncStatus {
+                    Label(status.text, systemImage: status.symbol)
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -123,6 +124,20 @@ struct ReaderSettingsSheet: View {
         // Only the one notice when the Kobo did not answer, so the sheet
         // is no taller than that.
         .frame(width: 560, height: unanswered ? 260 : min(590, max(360, (NSApp.mainWindow?.contentLayoutRect.height ?? 650) - 32)))
+    }
+
+    private var syncStatus: (text: String, symbol: String)? {
+        func status<T>(_ reading: Reading<T>) -> (String, String)? {
+            if reading.busy { return ("Checking settings…", "arrow.triangle.2.circlepath") }
+            if !reading.problem.isEmpty { return ("Couldn’t refresh settings", "wifi.exclamationmark") }
+            return reading.value == nil ? nil : ("Changes save to your Kobo over Wi-Fi", "wifi")
+        }
+        switch desk.settingsTab {
+        case .display: return status(store.panels.sleep)
+        case .updates: return status(store.panels.updates)
+        case .general: return status(store.panels.zone)
+        case .backups: return nil
+        }
     }
 
     private func refreshVisible() async {
@@ -169,7 +184,7 @@ struct ReaderSettings: View {
                                     Text("Dark from sunset to sunrise.").foregroundStyle(.secondary)
                                 }
                             } else {
-                                Text("Screen appearance requires Cobalt 0.3.73 or later on your Kobo and Mac.")
+                                Text("Screen appearance is unavailable. Check for updates on your Kobo and Mac, then refresh.")
                                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -239,7 +254,6 @@ private struct SleepSection: View {
                     .disabled(changing)
                 }
             }
-            ProblemRow(text: store.panels.sleep.problem)
             ReadAtRow(reading: store.panels.sleep) { await store.loadSleep() }
         }
     }
@@ -409,17 +423,16 @@ private struct UpdatesSection: View {
                 .pickerStyle(.segmented)
                 .disabled(changing || store.panels.updates.busy)
                 Text(updates.channel == "beta"
-                     ? "Beta includes early changes. Switching to stable keeps your current version until stable catches up."
-                     : "Stable delivers tested releases. This applies only to your Kobo.")
+                     ? "Your Kobo gets new features early. Switching to Stable won’t downgrade the installed version."
+                     : "Your Kobo gets stable releases. This Mac’s update channel is unchanged.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            ProblemRow(text: store.panels.updates.problem)
             ReadAtRow(reading: store.panels.updates) { await store.loadUpdates() }
         }
         .confirmationDialog("Switch to beta updates?", isPresented: $askingBeta) {
             Button("Switch to Beta") { Task { await store.changeReader("updates.channel", to: "beta") } }
         } message: {
-            Text("Beta updates arrive earlier and are less tested. If you switch back, you stay on beta until stable catches up.")
+            Text("Beta releases may have bugs. If you switch back, your Kobo keeps this version until a newer stable release is available.")
         }
     }
 }
@@ -448,7 +461,6 @@ private struct SoftwareUpdateSection: View {
                     }
                 }
             }
-            ProblemRow(text: reading.problem)
             ReadAtRow(reading: reading) { await store.loadReleases() }
         }
         // The channel decides which releases count, so a change of it asks again.
@@ -587,9 +599,9 @@ private struct BackupSection: View {
             }
         } message: {
             if asking == "restore" {
-                Text("Apps' data on the Kobo goes back to the backup from \(backup?.takenDate?.formatted(date: .abbreviated, time: .shortened) ?? "before"). The Kobo is backed up first. Close Cobalt on the Kobo first, with Wi-Fi left on.")
+                Text("Restore app data from \(backup?.takenDate?.formatted(date: .abbreviated, time: .shortened) ?? "before"). Close Cobalt on your Kobo and leave Wi-Fi on. Cobalt will back up the current data before restoring.")
             } else {
-                Text("Repair fixes what stops Cobalt from starting from the Kobo's menu. Your data is backed up first, and apps' data is never changed.")
+                Text("Repair restores the Cobalt shortcut in the Kobo menu. Cobalt backs up your data first and leaves app data intact.")
             }
         }
     }
@@ -631,7 +643,6 @@ private struct TimeZoneSection: View {
                     }
                 }
             }
-            ProblemRow(text: store.panels.zone.problem)
             ReadAtRow(reading: store.panels.zone) { await store.loadZone() }
         }
     }

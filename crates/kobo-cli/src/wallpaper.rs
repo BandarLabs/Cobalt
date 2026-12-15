@@ -241,9 +241,14 @@ pub fn appearance_command(arguments: &[String]) -> Result<(), String> {
         let choice = if word == "status" {
             appearance(target)?
         } else {
-            let choice = kobod::appearance::Choice::from_word(word)
-                .filter(|_| !as_json)
-                .ok_or_else(|| APPEARANCE_USAGE.to_owned())?;
+            if as_json {
+                return Err(crate::console::usage(
+                    "Use --json with 'kobo appearance status'. Omit it when changing appearance.",
+                ));
+            }
+            let choice = kobod::appearance::Choice::from_word(word).ok_or_else(|| {
+                crate::console::usage("Choose light, dark or auto for screen appearance.")
+            })?;
             check_appearance(target)?;
             Files::of(target).write(
                 Place::State,
@@ -302,18 +307,21 @@ pub fn sleep_command(arguments: &[String]) -> Result<(), String> {
             Ok(())
         }
         "stay" => one(SLEEP_USAGE, rest, |target, word| {
-            let stay = match word {
-                "on" => true,
-                "off" => false,
-                _ => return Err(SLEEP_USAGE.to_owned()),
-            };
+            let stay =
+                match word {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(crate::console::usage(
+                        "Use on or off to choose whether your Kobo stays in Cobalt during sleep.",
+                    )),
+                };
             set_stay(target, stay)?;
             println!(
                 "{}",
                 if stay {
                     "The reader stays in Cobalt when asleep and wakes on the same screen."
                 } else {
-                    "The reader goes back to the Kobo reader to sleep."
+                    "Your Kobo leaves Cobalt when it goes to sleep."
                 }
             );
             Ok(())
@@ -323,9 +331,11 @@ pub fn sleep_command(arguments: &[String]) -> Result<(), String> {
                 .parse::<u16>()
                 .ok()
                 .filter(|minutes| SLEEP_AFTER_CHOICES.contains(minutes))
-                .ok_or_else(|| SLEEP_USAGE.to_owned())?;
+                .ok_or_else(|| {
+                    crate::console::usage("Choose a sleep timer of 5, 15, 30 or 60 minutes.")
+                })?;
             set_sleep_after(target, minutes)?;
-            println!("An untouched reader sleeps after {minutes} min.");
+            println!("Your Kobo will sleep after {minutes} minutes of inactivity.");
             Ok(())
         }),
         _ => Err(SLEEP_USAGE.to_owned()),
@@ -484,11 +494,13 @@ pub fn updates_command(arguments: &[String]) -> Result<(), String> {
     let on_off = |word: &str| match word {
         "on" => Ok(true),
         "off" => Ok(false),
-        _ => Err(UPDATES_USAGE.to_owned()),
+        _ => Err(crate::console::usage(
+            "Choose on or off for automatic updates.",
+        )),
     };
     let say = |chosen: Updates| {
         println!(
-            "Cobalt updates by itself: {}\nApps update by themselves: {}\nChannel: {}",
+            "Automatic Cobalt updates: {}\nAutomatic app updates: {}\nKobo update channel: {}",
             if chosen.cobalt { "on" } else { "off" },
             if chosen.apps { "on" } else { "off" },
             if chosen.beta { "beta" } else { "stable" }
@@ -543,7 +555,11 @@ pub fn updates_command(arguments: &[String]) -> Result<(), String> {
             let beta = match word {
                 "beta" => true,
                 "stable" => false,
-                _ => return Err(UPDATES_USAGE.to_owned()),
+                _ => {
+                    return Err(crate::console::usage(
+                        "Choose stable or beta for your Kobo’s update channel.",
+                    ))
+                }
             };
             say(change_updates(target, |chosen| chosen.beta = beta)?);
             Ok(())

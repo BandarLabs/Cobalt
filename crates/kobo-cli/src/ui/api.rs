@@ -536,15 +536,9 @@ fn release_here(named: Option<&Path>) -> Result<String, String> {
         .or_else(crate::managed_release_directory)
     else {
         return Err(if cfg!(windows) {
-            "There is no installer for the kobo command on Windows yet, so this copy has no \
-             Cobalt release to put on a reader. The browser installer does the same job: \
-             https://bandarlabs.github.io/Cobalt/install/"
-                .to_owned()
+            "Use the browser installer to set up your Kobo on Windows. https://bandarlabs.github.io/Cobalt/install/".to_owned()
         } else {
-            "This copy of the kobo command was not installed with a Cobalt release, so it has \
-             nothing to put on a reader. Install it from https://bandarlabs.github.io/Cobalt/ \
-             and open this window again."
-                .to_owned()
+            "The Kobo installer is missing. Reinstall Cobalt from https://bandarlabs.github.io/Cobalt/ and reopen the app.".to_owned()
         });
     };
     let read = |name: &str| {
@@ -558,20 +552,17 @@ fn release_here(named: Option<&Path>) -> Result<String, String> {
     let manifest = read("cobalt-host-manifest.txt")?;
     let signature = String::from_utf8_lossy(&read("cobalt-host-manifest.txt.sig")?).into_owned();
     let manifest = crate::host_release::verify_manifest(&manifest, &signature)
-        .map_err(|error| format!("The Cobalt release on this computer was refused: {error}."))?;
+        .map_err(|error| format!("Couldn’t verify the Cobalt installer. Download a fresh copy and try again. ({error})"))?;
     let channel = String::from_utf8_lossy(&read("channel")?).trim().to_owned();
     if channel != "stable" || !manifest.allows_channel("stable") {
         return Err(
-            "The release on this computer is not a stable one, and only stable releases are \
-             installed over USB. Beta updates are turned on later, in Cobalt Settings on the \
-             reader."
+            "USB setup requires a stable release. After installation, choose Beta in your Kobo’s update settings."
                 .to_owned(),
         );
     }
     if !kobo_app_store::cobalt_version_at_least(env!("CARGO_PKG_VERSION"), &manifest.version) {
         return Err(format!(
-            "The release on this computer, {}, is newer than this kobo command, {}. Run kobo \
-             update, then open this window again.",
+            "Installer {} requires a newer Cobalt helper than {}. Run kobo update, then reopen Cobalt.",
             manifest.version,
             env!("CARGO_PKG_VERSION")
         ));
@@ -769,8 +760,7 @@ fn reader_json(machine: &Machine, saved: &readers::Store, reader: &setup::Mounte
         Err(_) => (
             None,
             Some(
-                "The Cobalt on this reader does not say which release it is. Installing it \
-                 again puts that right, and apps and their data are kept."
+                "Couldn’t identify the installed Cobalt version. Reinstall Cobalt to keep your apps and their data."
                     .to_owned(),
             ),
         ),
@@ -1678,7 +1668,7 @@ fn clip_command(shared: &Arc<Shared>, request: &mut Request<'_>, verb: &str) -> 
         .output();
     let output = match output {
         Ok(output) => output,
-        Err(error) => return failed(&format!("Could not run the kobo command: {error}")),
+        Err(error) => return failed(&format!("Couldn’t start the Cobalt helper. {error}")),
     };
     let said = format!(
         "{}{}",
@@ -2245,7 +2235,7 @@ fn remove_dictionary(shared: &Arc<Shared>, request: &mut Request<'_>) -> Respons
             shelf.name,
             console::display(String::from_utf8_lossy(&output.stderr).trim())
         )),
-        Err(error) => failed(&format!("Could not run the kobo command: {error}")),
+        Err(error) => failed(&format!("Couldn’t start the Cobalt helper. {error}")),
     }
 }
 
@@ -2267,17 +2257,14 @@ fn update(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     let Some(host) = (shared.machine.host)() else {
         return conflict(
             "refused",
-            "This copy of the kobo command was not put here by Cobalt's installer, so an \
-             update has nothing to replace. Install Cobalt from \
-             https://bandarlabs.github.io/Cobalt/ and it is kept up to date from here.",
+            "This copy can’t update itself. Install Cobalt from https://bandarlabs.github.io/Cobalt/ to enable updates.",
         );
     };
     if !host.running {
         return conflict(
             "refused",
             &format!(
-                "Cobalt {} is already installed on this computer. Close this window and open \
-                 Cobalt again to use it.",
+                "Cobalt {} is installed. Reopen Cobalt to use the new version.",
                 host.version
             ),
         );
@@ -2395,7 +2382,7 @@ fn session_command(machine: &Machine, name: &str, flags: &[&str]) -> Result<Stri
         .args(flags)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|error| failed(&format!("Could not run the kobo command: {error}")))?;
+        .map_err(|error| failed(&format!("Couldn’t start the Cobalt helper. {error}")))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }

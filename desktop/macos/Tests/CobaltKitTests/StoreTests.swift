@@ -50,8 +50,8 @@ struct StoreTests {
         #expect(front.entry("rss")?.offered == false)
         #expect(front.total == 3)
         let page = front.entry("rss")
-        #expect(StoreWords.obstacle(to: page!, target: nil, hasCatalog: false) == "Installing needs your Kobo on Wi-Fi with Cobalt open, or plugged in.")
-        #expect(StoreWords.obstacle(to: page!, target: .cable(reader()), hasCatalog: false) == "Installing needs Cobalt on the reader.")
+        #expect(StoreWords.obstacle(to: page!, target: nil, hasCatalog: false) == "Open Cobalt on your Kobo over Wi-Fi or connect it by USB to install apps.")
+        #expect(StoreWords.obstacle(to: page!, target: .cable(reader()), hasCatalog: false) == "Install Cobalt on your Kobo first.")
     }
 
     @Test("What the reader holds comes first, each app shown once, with the store's pictures and the catalog's facts")
@@ -79,7 +79,7 @@ struct StoreTests {
         #expect(front.entry("vault")?.offered == true)
         // Known to the store, not offered to this reader: readable, not installable.
         #expect(front.entry("tide-table")?.offered == false)
-        #expect(StoreWords.obstacle(to: front.entry("tide-table")!, target: .cable(readerWithCobalt("0.3.37", "current")), hasCatalog: true) == "The catalog for this reader does not offer it.")
+        #expect(StoreWords.obstacle(to: front.entry("tide-table")!, target: .cable(readerWithCobalt("0.3.37", "current")), hasCatalog: true) == "This app isn’t available for your Kobo.")
         // Offered by the catalog and unknown to the store: listed apart, with no pictures.
         let atlas = front.sections[2].entries[0]
         #expect(atlas.id == "atlas")

@@ -114,7 +114,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         Some(("watch", rest)) => watch(rest),
         Some(("background", rest)) => background(rest),
         Some((other, _)) => Err(console::usage(format!(
-            "kobo queue does not know {other}\n\n{USAGE}"
+            "Unknown queue command {other:?}.\n\n{USAGE}"
         ))),
     }
 }

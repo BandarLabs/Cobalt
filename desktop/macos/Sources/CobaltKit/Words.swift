@@ -38,12 +38,12 @@ public struct Lost: Error, Equatable, Sendable {
 
     public var headline: String {
         switch reason {
-        case .stopped: return "The kobo command has stopped."
-        case .refused: return "The kobo command no longer accepts this window."
-        case .missing: return "Cobalt cannot find the kobo command."
-        case .exited: return "The kobo command stopped as soon as it started."
-        case .silent(let seconds): return "The kobo command did not answer within \(seconds) seconds."
-        case .garbled: return "The kobo command answered in a way this window does not understand."
+        case .stopped: return "Cobalt lost its connection to the helper."
+        case .refused: return "Your Cobalt session expired."
+        case .missing: return "Cobalt’s helper is missing."
+        case .exited: return "Cobalt’s helper couldn’t start."
+        case .silent(let seconds): return "Cobalt’s helper timed out after \(seconds) seconds."
+        case .garbled: return "Cobalt couldn’t read the helper’s response."
         }
     }
 
@@ -62,9 +62,9 @@ public struct Lost: Error, Equatable, Sendable {
             let reason = Said.failure(said)
             if !reason.isEmpty { return Said.sentence(reason) }
             let last = said.split(separator: "\n").last.map(String.init) ?? ""
-            return last.isEmpty ? "It did not say why." : Said.sentence(last)
+            return last.isEmpty ? "Try opening Cobalt again." : Said.sentence(last)
         case .garbled:
-            return "Run kobo update in a terminal, then open Cobalt again."
+            return "Run kobo update in Terminal, then reopen Cobalt."
         }
     }
 }
@@ -85,15 +85,15 @@ public enum VersionTrouble: Equatable, Sendable {
     }
 
     public var headline: String {
-        "This window and the kobo command are from different releases."
+        "Cobalt and its helper have different versions."
     }
 
     public var detail: String {
         switch self {
         case .contract(let app, let kobo):
-            return "\(app.map { "This window is Cobalt \($0)" } ?? "This window is a different release") and the kobo command is \(kobo). Run kobo update in a terminal, then open Cobalt again."
+            return "\(app.map { "Cobalt \($0)" } ?? "Unknown Cobalt version") · kobo \(kobo). Run kobo update in Terminal, then reopen Cobalt."
         case .release(let app, let kobo):
-            return "This window is Cobalt \(app) and the kobo command is \(kobo). Run kobo update in a terminal, then open Cobalt again."
+            return "Cobalt \(app) · kobo \(kobo). Run kobo update in Terminal, then reopen Cobalt."
         }
     }
 }
@@ -120,8 +120,8 @@ public enum Privacy {
         let who = origin == .finder ? "Cobalt" : "the terminal that started Cobalt"
         let entry = origin == .finder ? "Cobalt" : "that terminal"
         return Advice(
-            headline: "macOS is keeping \(who) from reading this reader.",
-            detail: "In System Settings, go to Privacy & Security, then Files and Folders, and turn on Removable Volumes for \(entry).",
+            headline: "macOS blocked USB access for \(who).",
+            detail: "In System Settings → Privacy & Security → Files and Folders, allow \(entry) to access removable volumes.",
             button: "Open Privacy & Security",
             settings: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!
         )
@@ -138,8 +138,8 @@ public enum Privacy {
     public static func localNetwork(origin: Origin) -> Advice {
         let who = origin == .finder ? "Cobalt" : "the terminal that started Cobalt"
         return Advice(
-            headline: "macOS may be keeping \(who) off the local network.",
-            detail: "In System Settings, go to Privacy & Security, then Local Network, and turn it on for \(who). If it is already on, the reader is on a different network from this computer.",
+            headline: "Check local network access for \(who).",
+            detail: "In System Settings → Privacy & Security → Local Network, turn on \(who). Check that your Kobo and Mac are on the same Wi-Fi network.",
             button: "Open Local Network Settings",
             settings: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!
         )
@@ -155,9 +155,9 @@ public enum FirstRun {
     public static func plan(undo: Bool) -> [String] {
         undo
             ? [
-                "Cobalt and its entry in the reader's menu are taken off.",
-                "The settings Cobalt changed are put back.",
-                "Your books are left as they are, and so is anything you made in Cobalt's apps.",
+                "Remove Cobalt and its Kobo menu item.",
+                "Restore the settings Cobalt changed.",
+                "Keep your books and Cobalt app data.",
             ]
             : [
                 "Cobalt is added to your Kobo’s storage and menu.",
@@ -174,15 +174,15 @@ public enum FirstRun {
     /// has had time to be tapped. There are two real causes and both are
     /// said, because the owner is the only one who can tell which.
     public static let connectCauses = [
-        "The cable may only charge. Use the one that came with the reader, plugged straight into the computer.",
+        "Some cables only charge. Connect your Kobo directly to this Mac with a USB data cable.",
         "On a new Kobo, finish choosing a language, joining Wi-Fi and signing in before connecting to your Mac.",
     ]
 
     /// What the owner does with the reader once Cobalt is on it.
     public static func onTheReader(menuCorner: String?) -> [String] {
         [
-            "Unplug the reader. It restarts and shows Updating for about a minute.",
-            "Join it to Wi-Fi if it is not on it already.",
+            "Unplug your Kobo. If it shows “Updating”, let it restart. Otherwise, restart it with the power button.",
+            "Wait one minute on the home screen, then join the same Wi-Fi as this Mac.",
             "Open the menu at the \(menuCorner ?? "bottom right") of its screen and choose Cobalt.",
         ]
     }
@@ -193,12 +193,12 @@ public enum FirstRun {
         case .several:
             return ["Put the others to sleep and scan again."]
         case .noNetwork:
-            return ["Join the Wi-Fi the reader is on and scan again."]
+            return ["Connect this Mac to your Kobo’s Wi-Fi network and scan again."]
         default:
             return [
-                "The reader may be asleep. Wake it and choose Cobalt from its menu.",
-                "It may be on a different Wi-Fi network from this computer, or on a guest network that keeps devices apart.",
-                "macOS may not have allowed Cobalt onto the local network. Allow it in System Settings, under Privacy & Security, Local Network.",
+                "Wake your Kobo and open Cobalt from its menu.",
+                "Use the same Wi-Fi network on both devices. Some guest networks block connections between devices.",
+                "Allow Cobalt in System Settings → Privacy & Security → Local Network.",
             ]
         }
     }
@@ -219,5 +219,5 @@ public enum Storage {
     /// button that can only fail.
     /// The remedy is the server's own, word for word, so the owner reads
     /// one piece of advice whichever of the two says it.
-    public static let readOnly = "This reader's storage is mounted read-only, so nothing can be written to it. Eject it, unplug it, restart the reader and connect it again."
+    public static let readOnly = "Your Kobo’s storage is read-only. Eject it, unplug it, then restart it and reconnect."
 }

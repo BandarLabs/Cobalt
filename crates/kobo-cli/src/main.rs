@@ -476,7 +476,7 @@ fn main() -> ExitCode {
         let arguments = match with_default_reader(&arguments) {
             Ok(filled) => filled,
             Err(error) => {
-                eprintln!("kobo: {}", console::display(&error));
+                eprintln!("kobo: {}", diagnostic(&arguments, &error));
                 return ExitCode::from(console::category_of(&error));
             }
         };
@@ -491,10 +491,83 @@ fn main() -> ExitCode {
     match run(&arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("kobo: {}", console::display(&error));
+            eprintln!("kobo: {}", diagnostic(&arguments, &error));
             ExitCode::from(console::category_of(&error))
         }
     }
+}
+
+/// Keep the exit category and the original error for callers. Only the
+/// terminal presentation gets a shorter usage and a link to the full help.
+fn diagnostic(arguments: &[String], error: &str) -> String {
+    let message = console::display(error);
+    let Some(word) = arguments.first() else {
+        return message.to_owned();
+    };
+    if error.starts_with("unknown command '") {
+        let hint = nearest_command(word).map_or_else(
+            || "Run 'kobo --help' to list commands.".to_owned(),
+            |name| format!("Did you mean 'kobo {name}'?"),
+        );
+        return format!("Unknown command {word:?}. {hint}");
+    }
+    let command = canonical(word);
+    if !is_command(command) || !error.starts_with(console::USAGE_PREFIX) {
+        return message.to_owned();
+    }
+
+    let mut body = message;
+    while let Some(rest) = body.strip_prefix(console::USAGE_PREFIX) {
+        body = rest;
+    }
+    // A specific parser error often precedes a copy of the whole manual.
+    // Keep the cause, including any continuation lines.
+    let (cause, _) = body.split_once("\n\nusage: kobo ").unwrap_or((body, ""));
+    let help = format!("kobo {command} --help");
+    if cause.contains(&help) && !cause.contains("\n\n") {
+        return cause.to_owned();
+    }
+    let synopsis = format!("kobo {command} ");
+    if cause.starts_with(&synopsis) && cause.contains("\n\n") {
+        let forms = cause.split_once("\n\n").map_or(cause, |(forms, _)| forms);
+        let requested = arguments.get(1).map(String::as_str);
+        let mut lines = forms
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with(&synopsis));
+        // Prefer a matching subcommand. Showing only the first form would
+        // suggest "status" for a missing channel or sleep timer.
+        let relevant = lines
+            .clone()
+            .find(|line| line.split_whitespace().nth(2) == requested);
+        let usage = relevant.map_or_else(
+            || lines.by_ref().take(3).collect::<Vec<_>>().join("\n       "),
+            str::to_owned,
+        );
+        return format!("Usage: {usage}\nRun '{help}' for all options.");
+    }
+    if cause.starts_with(&synopsis) && !cause.contains(": ") && !cause.contains('\n') {
+        return format!("Usage: {cause}\nRun '{help}' for details.");
+    }
+    format!("{cause}\nRun '{help}' for details.")
+}
+
+/// Only suggest an unambiguous public command. Never run a correction.
+fn nearest_command(word: &str) -> Option<&'static str> {
+    if !(3..=32).contains(&word.len())
+        || !word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    let limit = if word.len() < 4 { 1 } else { 2 };
+    let mut candidates = COMMAND_REFERENCE.lines().filter_map(reference_command);
+    let (name, distance) = candidates
+        .clone()
+        .map(|name| (name, apps::distance(name, word)))
+        .min_by_key(|(_, distance)| *distance)?;
+    (distance <= limit
+        && !candidates.any(|other| other != name && apps::distance(other, word) == distance))
+    .then_some(name)
 }
 
 /// Other names for commands that already exist.
@@ -643,7 +716,7 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     let options = SendOptions::parse(&rest)?;
     let file = options
         .file
-        .ok_or_else(|| console::usage("kobo send FILE [--to APP]: name the file to send"))?;
+        .ok_or_else(|| console::usage("Choose a file to send. Example: kobo send book.epub"))?;
     let path = Path::new(&file);
     let folder = path.is_dir();
     let Some(chosen) = send_companion(&file, options.app.as_deref())? else {
@@ -902,7 +975,9 @@ fn send_companion(file: &str, named: Option<&str>) -> Result<Option<detect::Comp
     let path = Path::new(file);
     let folder = path.is_dir();
     if !folder && !path.is_file() {
-        return Err(format!("{file} is not a file or folder on this computer."));
+        return Err(format!(
+            "Can't open {file:?}. Check the path and file permissions."
+        ));
     }
     let candidates = if folder {
         detect::folder_candidates(path)
@@ -1333,11 +1408,10 @@ impl SendOptions {
                 _ if options.file.is_none() && !argument.starts_with('-') => {
                     options.file = Some(argument.clone());
                 }
-                other => {
-                    return Err(console::usage(format!(
-                        "kobo send does not know {other}. See kobo send --help."
-                    )))
+                other if other.starts_with('-') => {
+                    return Err(console::usage(format!("Unknown send option {other:?}.")))
                 }
+                _ => return Err(console::usage("Send one file or folder at a time.")),
             }
         }
         Ok(options)
@@ -6239,15 +6313,9 @@ fn build_package_bytes() -> Result<BuiltPackage, String> {
 
 /// What to say when the cable is in but nothing usable is behind it.
 const NO_READER_FOUND: &str = "\
-No mounted reader found. A Kobo appears as a removable drive holding a
-.kobo/version file, and only while it is showing 'Connected' on its own
-screen.
-
-  1. Plug the cable into the reader and this machine directly, not through a
-     hub or a charger-only cable.
-  2. The reader asks whether to connect. Tap 'Connect'. It will not mount
-     until you do.
-  3. If it is already mounted somewhere unusual, name it: kobo setup --volume /path";
+No mounted reader found. Connect your Kobo with a USB data cable and tap Connect.
+If it doesn't appear, try a different cable or plug directly into this computer.
+For a custom mount point, use 'kobo setup --volume /path/to/Kobo'.";
 
 /// Which direction `kobo setup` was pointed in.
 ///
@@ -6404,16 +6472,21 @@ fn parse_setup(arguments: &[String]) -> Result<SetupOptions, String> {
             "--no-sample" => options.sample = false,
             "--no-backup" => options.backup = false,
             "--dry-run" => options.dry_run = true,
+            "--beta" => {
+                return Err(console::usage(
+                    "USB setup installs Stable. After pairing, run 'kobo updates channel beta' to switch your Kobo to Beta.",
+                ));
+            }
             other => {
                 return Err(crate::console::usage(format!(
-                    "{SETUP_OPTIONS}\nunknown option '{other}'"
+                    "Unknown setup option {other:?}.\n\nusage: {SETUP_OPTIONS}"
                 )));
             }
         }
         index += 1;
     }
     if options.source && options.release_dir.is_some() {
-        return Err("--source and --release-dir are mutually exclusive".to_owned());
+        return Err("Choose either --source or --release-dir.".to_owned());
     }
     if options.non_interactive && !options.yes && !options.dry_run {
         return Err(crate::console::usage(
@@ -6428,7 +6501,7 @@ fn chosen_reader(volume: Option<&Path>) -> Result<setup::Mounted, String> {
     if let Some(path) = volume {
         return setup::read_reader(path).ok_or_else(|| {
             format!(
-                "{} is not a mounted reader: no {}/version naming a Kobo serial",
+                "{} is not a mounted reader. Select the Kobo drive containing {}/version.",
                 path.display(),
                 setup::SYSTEM_FOLDER
             )
@@ -6442,8 +6515,8 @@ fn wait_for_mounted_reader(volume: Option<&Path>, wait: bool) -> Result<setup::M
         return chosen_reader(volume);
     }
     println!(
-        "Connect a charged Kobo with a data-capable USB cable, tap Connect on the reader,\n\
-             and leave the mounted volume connected. Waiting up to 10 minutes..."
+        "Connect your Kobo with a USB data cable and tap Connect on its screen.\n\
+             Waiting up to 10 minutes for your Kobo…"
     );
     let deadline = Instant::now() + Duration::from_secs(600);
     loop {
@@ -10113,12 +10186,17 @@ fn unanswered_help(arguments: &[String]) -> Option<String> {
 /// command cannot be added to one and forgotten in the other; a test holds
 /// the two together.
 fn is_command(word: &str) -> bool {
-    COMMAND_REFERENCE.lines().any(|line| {
-        line.strip_prefix("  ")
-            .filter(|text| !text.starts_with(' '))
-            .and_then(|text| text.split_whitespace().next())
-            .is_some_and(|first| first == word)
-    }) || matches!(word, "shell" | "stop" | "present" | "tap" | "smoke-display")
+    COMMAND_REFERENCE
+        .lines()
+        .filter_map(reference_command)
+        .any(|name| name == word)
+        || matches!(word, "shell" | "stop" | "present" | "tap" | "smoke-display")
+}
+
+fn reference_command(line: &str) -> Option<&str> {
+    line.strip_prefix("  ")
+        .filter(|text| !text.starts_with(' '))
+        .and_then(|text| text.split_whitespace().next())
 }
 
 /// One command's lines from the reference, as a usage.

@@ -59,7 +59,7 @@ struct AppsPlace: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .help("Show every app, the apps on the reader, or the apps that can be updated")
+                    .help("Filter by installed apps or available updates")
                 }
             }
             ToolbarItem(placement: .primaryAction) {
@@ -71,7 +71,7 @@ struct AppsPlace: View {
                 } label: {
                     Label("Check Again", systemImage: "arrow.clockwise")
                 }
-                .help("Read the reader’s apps and fetch the catalog again")
+                .help("Refresh installed apps and the catalog")
                 .disabled(store.apps.loading || store.apps.job?.running == true)
             }
         }
@@ -156,7 +156,7 @@ struct StoreNotes: View {
                         Notice(Storage.readOnly, kind: .caution)
                     }
                     if ejectDue, let reader = store.appsReader {
-                        Notice("Eject the reader before you unplug it.") {
+                        Notice("Eject your Kobo before unplugging it.") {
                             if store.computer?.ejects == true {
                                 Button("Eject Now") { Task { await store.eject(volume: reader.volume, from: .apps) } }
                                     .disabled(store.reader.ejecting)
@@ -178,7 +178,7 @@ private struct AppsJob: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text(job.running ? job.title : job.ok == true ? "Finished." : "Not everything was installed.")
+                Text(job.running ? job.title : job.ok == true ? "Finished." : "Some apps couldn’t be installed.")
                     .font(.headline)
                 Spacer(minLength: 8)
                 if !job.running {
@@ -191,7 +191,7 @@ private struct AppsJob: View {
                     .progressViewStyle(.linear)
                     .accessibilityLabel(job.title)
                 if job.readerPulled(in: store.state) {
-                    Text("The reader was unplugged. This stops on its own and says how far it got.")
+                    Text("Your Kobo disconnected. Wait for the current step to stop before reconnecting.")
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -397,7 +397,7 @@ private struct AppCell: View {
             Button("Show Details") { store.open(app: entry.id) }
             switch offer {
             case .get:
-                Button("Get") { install() }.disabled(store.appsBusy || locked)
+                Button("Install") { install() }.disabled(store.appsBusy || locked)
             case .update:
                 Button("Update") { install() }.disabled(store.appsBusy || locked)
             case .installed, .none:
@@ -427,12 +427,12 @@ private struct AppCell: View {
         } else {
             switch offer {
             case .get:
-                Button("Get") { install() }
+                Button("Install") { install() }
                     .buttonStyle(.bordered)
                     .pill()
                     .controlSize(.small)
                     .disabled(store.appsBusy || locked)
-                    .accessibilityLabel("Get \(entry.title)")
+                    .accessibilityLabel("Install \(entry.title)")
             case .update:
                 Button("Update") { install() }
                     .buttonStyle(.bordered)

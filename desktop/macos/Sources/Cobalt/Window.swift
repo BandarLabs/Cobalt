@@ -113,7 +113,7 @@ struct RootView: View {
                         // in a terminal. It is said in every place because
                         // it is true in every place, and left out only
                         // where the finished update is on screen saying it.
-                        Banner(symbol: "arrow.down.circle.fill", caution: false, text: "Cobalt \(newer.installed) is installed on this computer. This window is still \(store.computer?.kobo ?? "the release before it").") {
+                        Banner(symbol: "arrow.down.circle.fill", caution: false, text: "Reopen Cobalt to use version \(newer.installed).") {
                             if newer.app != nil {
                                 Button("Open Cobalt \(newer.installed)") { Relaunch.open(newer) }
                                     .fixedSize()
@@ -185,7 +185,7 @@ struct DropOverlay: View {
     /// A reader the owner named is called by that name. One saved under the
     /// name every first reader gets is spoken of as the reader.
     private var words: String {
-        guard let reader, reader.lowercased() != "kobo" else { return "Drop to send to the reader" }
+        guard let reader, reader.lowercased() != "kobo" else { return "Drop to send to your Kobo" }
         return "Drop to send to “\(reader)”"
     }
 }
@@ -207,8 +207,8 @@ private struct Banner<Action: View>: View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: symbol)
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(caution ? Color.yellow : Color.secondary)
+                    .symbolRenderingMode(.monochrome)
+                    .foregroundStyle(caution ? Color.orange : Color.secondary)
                     .accessibilityHidden(true)
                 Text(text)
                     .font(.callout)
@@ -222,7 +222,7 @@ private struct Banner<Action: View>: View {
             Divider()
         }
         .background(.bar)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -267,8 +267,13 @@ struct Sidebar: View {
             if store.panelReader != nil, !store.panelApps.isEmpty {
                 Section("Reader Tools") {
                     ForEach(store.panelApps) { app in
-                        Label(app.title, systemImage: app.symbol)
-                            .tag(SidebarItem.panel(app))
+                        Label {
+                            Text(app.title)
+                        } icon: {
+                            Image(systemName: app.symbol)
+                                .foregroundStyle(.secondary)
+                        }
+                        .tag(SidebarItem.panel(app))
                     }
                 }
             }

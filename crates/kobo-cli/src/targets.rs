@@ -131,7 +131,7 @@ pub fn not_answering(name: Option<&str>, waited: bool) -> String {
         (None, false) => "No reader is answering.".to_owned(),
     };
     crate::console::target(format!(
-        "{silence} Wake it (press power), check Wi-Fi in Cobalt Settings, and run this again."
+        "{silence} Wake your Kobo. In Cobalt Settings, check that it’s on the same Wi-Fi network as this computer."
     ))
 }
 
@@ -911,7 +911,7 @@ mod tests {
         let error = not_answering(Some("study"), true);
         assert_eq!(console::category_of(&error), console::EXIT_TARGET);
         assert!(error.contains("did not answer within 60 s"), "{error}");
-        assert!(error.contains("Wake it (press power)"), "{error}");
+        assert!(error.contains("Wake your Kobo"), "{error}");
         assert!(!error.contains("router"), "{error}");
         let quick = not_answering(Some("study"), false);
         assert!(quick.contains("\"study\" is not answering."), "{quick}");

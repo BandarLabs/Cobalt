@@ -73,7 +73,7 @@ struct ReaderAdviceTests {
         let ahead = Advice.standing(of: readerWithCobalt("0.4.0", "ahead"), on: withRelease)
         #expect(ahead.primary == nil)
         #expect(ahead.repair == false)
-        #expect(ahead.reason.contains("newer than the 0.3.37 on this computer"))
+        #expect(ahead.reason.contains("newer version of Cobalt than this Mac (0.3.37)"))
         #expect(ahead.reason.contains("kobo update"))
 
         let unknown = Advice.standing(of: readerWithCobalt("0.3.30", "unknown"), on: withoutRelease)
@@ -112,13 +112,13 @@ struct ReaderAdviceTests {
     @Test("After a job that did not finish the owner is told what the reader has now")
     func afterFailure() {
         let gone = state(#""readers": []"#)
-        #expect(Advice.afterFailure(volume: "/Volumes/KOBOeReader", state: gone).hasPrefix("The reader is no longer connected, so what is on it cannot be read."))
+        #expect(Advice.afterFailure(volume: "/Volumes/KOBOeReader", state: gone) == "Reconnect your Kobo and tap Connect to check the installation.")
         let bare = state(#""readers": [{"volume": "/Volumes/KOBOeReader", "model": "Kobo Clara BW", "supported": true, "standing": "absent"}]"#)
-        #expect(Advice.afterFailure(volume: "/Volumes/KOBOeReader", state: bare) == "The reader is still connected and has no Cobalt on it.")
+        #expect(Advice.afterFailure(volume: "/Volumes/KOBOeReader", state: bare) == "Cobalt isn’t installed on your Kobo.")
         let kept = state(#""readers": [{"volume": "/Volumes/KOBOeReader", "model": "Kobo Clara BW", "supported": true, "standing": "behind", "cobalt": {"cobalt_version": "0.3.30", "channel": "stable"}}]"#)
-        #expect(Advice.afterFailure(volume: "/Volumes/KOBOeReader", state: kept) == "The reader is still connected and has Cobalt 0.3.30 on it.")
+        #expect(Advice.afterFailure(volume: "/Volumes/KOBOeReader", state: kept) == "Cobalt 0.3.30 is on your Kobo.")
         let damaged = state(#""readers": [{"volume": "/Volumes/KOBOeReader", "model": "Kobo Clara BW", "supported": true, "standing": "unknown", "cobalt_problem": "It does not say which release it is."}]"#)
-        #expect(Advice.afterFailure(volume: "/Volumes/KOBOeReader", state: damaged) == "The reader is still connected. The Cobalt on it is damaged; installing again replaces it.")
+        #expect(Advice.afterFailure(volume: "/Volumes/KOBOeReader", state: damaged) == "Cobalt is damaged. Reinstall it while your Kobo is connected.")
         // A job that named no reader has nothing to say about one.
         #expect(Advice.afterFailure(volume: nil, state: gone) == "")
     }
@@ -292,8 +292,8 @@ struct SendingTests {
         #expect(Advice.uploadRefusal(name: "Winter.cbz", size: 48_300_000, limit: limit) == "")
         #expect(Advice.uploadRefusal(name: "Winter.cbz", size: limit, limit: limit) == "")
         #expect(Advice.uploadRefusal(name: nil, size: 0, limit: limit) == "Choose a file to send.")
-        #expect(Advice.uploadRefusal(name: "empty.md", size: 0, limit: limit) == "empty.md is empty, so there is nothing to send.")
-        #expect(Advice.uploadRefusal(name: "Everything.cbz", size: limit + 1, limit: limit) == "Everything.cbz is 537 MB. The most this window sends is 537 MB; use kobo send in a terminal for larger files.")
+        #expect(Advice.uploadRefusal(name: "empty.md", size: 0, limit: limit) == "empty.md is empty. Choose a different file.")
+        #expect(Advice.uploadRefusal(name: "Everything.cbz", size: limit + 1, limit: limit) == "Everything.cbz is too large to send here. Use kobo send in Terminal for files over 537 MB.")
         // A server that names no limit is one the app does not second-guess.
         #expect(Advice.uploadRefusal(name: "Everything.cbz", size: limit + 1, limit: nil) == "")
     }
@@ -376,10 +376,10 @@ struct SendingTests {
         #expect(photos.app == "frame")
         #expect(Advice.waitingFacts(photos, readers: 2, now: now) == "4.2 MB · for “study” · 1 hour ago")
         let scores: WaitingItem = decoded(#"{"id": "f", "title": "Etude.pdf for Music Stand", "kind": "app", "app": "musicstand", "bytes": 900, "refused": "Music Stand is not installed on this reader."}"#)
-        #expect(Advice.waitingFacts(scores, readers: 1, now: now) == "900 bytes · Not taken: Music Stand is not installed on this reader")
+        #expect(Advice.waitingFacts(scores, readers: 1, now: now) == "900 bytes · Couldn’t send · Music Stand is not installed on this reader")
         let away = "Your Kobo did not answer. It may be asleep or away from Wi-Fi."
         #expect(Advice.keptWaiting("Waiting for your Kobo: 12 photos for Frame (4.2 MB). \(away) It goes over later.\n")
-            == "The reader did not answer, so 12 photos for Frame (4.2 MB) is waiting for it.")
+            == "Queued until your Kobo reconnects · 12 photos for Frame (4.2 MB)")
         #expect(Advice.keptName("Waiting for your Kobo: 2 photos to take off Frame. \(away) It goes over later.\n") == "2 photos to take off Frame")
     }
 
@@ -406,13 +406,13 @@ struct SendingTests {
         let goes = "It goes over when the reader is next on Wi-Fi, if background sending is on or Cobalt is open, and at once with kobo queue send."
         let away = "Your Kobo did not answer. It may be asleep or away from Wi-Fi."
         #expect(Advice.keptWaiting("preparing Middlemarch.epub for Books\nWaiting for your Kobo: Middlemarch.epub (1.2 MB). \(away) \(goes)\n")
-            == "The reader did not answer, so Middlemarch.epub (1.2 MB) is waiting for it.")
+            == "Queued until your Kobo reconnects · Middlemarch.epub (1.2 MB)")
         #expect(Advice.keptWaiting("Waiting for your Kobo: Mr. Fox and the U.S. Mail. \(away) \(goes)\n")
-            == "The reader did not answer, so Mr. Fox and the U.S. Mail is waiting for it.")
-        #expect(Advice.keptWaiting("Waiting for your Kobo: Tides.epub (1 KB). \(goes)\n") == "Tides.epub (1 KB) is waiting for the reader.")
+            == "Queued until your Kobo reconnects · Mr. Fox and the U.S. Mail")
+        #expect(Advice.keptWaiting("Waiting for your Kobo: Tides.epub (1 KB). \(goes)\n") == "Queued for your Kobo · Tides.epub (1 KB)")
         #expect(Advice.keptWaiting("Waiting for your Kobo: Tides. No reader is saved on this computer yet. Run kobo setup with the reader plugged in. \(goes)\n")
-            == "No reader is saved on this computer yet, so Tides is waiting for one.")
-        #expect(Advice.keptWaiting("Tides.epub is already waiting for your Kobo. \(goes)\n") == "Tides.epub was already waiting for the reader.")
+            == "Set up a Kobo to send this item · Tides")
+        #expect(Advice.keptWaiting("Tides.epub is already waiting for your Kobo. \(goes)\n") == "Tides.epub is already in the queue.")
         // Anything that went is not a thing that waits.
         #expect(Advice.keptWaiting("Sent Tides.epub to Books on \"kobo\".\n") == nil)
         #expect(Advice.keptWaiting("Landed on your Kobo: Tides (2 pictures, 412 KB).\n") == nil)

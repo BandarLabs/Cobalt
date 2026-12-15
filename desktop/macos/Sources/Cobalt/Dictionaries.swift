@@ -35,7 +35,7 @@ struct DictionariesSection: View {
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Reading the reader’s dictionaries.").foregroundStyle(.secondary)
+                    Text("Loading dictionaries…").foregroundStyle(.secondary)
                 }
             }
             work
@@ -79,13 +79,13 @@ struct DictionariesSection: View {
         if let name = desk.adding, desk.job == nil {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Handing over \(name).")
+                Text("Preparing \(name)…")
             }
         } else if let job = desk.job {
             if job.running {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Installing a dictionary. Leave the reader plugged in.")
+                    Text("Installing the dictionary. Keep your Kobo connected.")
                 }
             } else if job.failed {
                 Notice(job.whyFailed, kind: .caution) {
@@ -95,7 +95,7 @@ struct DictionariesSection: View {
                 // Cobalt reads its dictionaries when it starts, and the
                 // reader starts it afresh once it is unplugged, so there is
                 // nothing to do on the reader but that.
-                Notice("The dictionary is installed. Eject the reader before you unplug it.", kind: .done) {
+                Notice("Dictionary installed. Eject your Kobo before unplugging it.", kind: .done) {
                     Button("Dismiss") { store.dismissDictionaryJob() }
                 }
             }
@@ -107,7 +107,7 @@ extension Questions {
     static func removal(ofDictionary name: String) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = "Remove “\(name)” from this reader?"
-        alert.informativeText = "Words are no longer looked up in it."
+        alert.informativeText = "Your Kobo will stop using this dictionary for lookups."
         alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")
         alert.buttons.first?.hasDestructiveAction = true

@@ -495,8 +495,7 @@ fn said_of(refusal: &kobo_article::Refusal) -> String {
         // download here could get: a subscriber's browser shows the whole
         // of a story behind a paywall.
         Refusal::Blocked | Refusal::NotAnArticle | Refusal::Paywalled => format!(
-            "{refusal} Open it in Chrome, Edge, Brave or Firefox and use Send to Kobo there, \
-             which sends the page as you see it."
+            "{refusal} Open the full article in your browser, then use the Send to Kobo extension."
         ),
         _ => refusal.to_string(),
     }
@@ -746,7 +745,9 @@ fn parse(arguments: &[String]) -> Result<Request, String> {
             "--colour" | "--color" => options.colour = true,
             "--no-pictures" => options.pictures = false,
             flag if flag.starts_with("--") => {
-                return Err(format!("kobo clip does not know {flag}\n\n{USAGE}"));
+                return Err(format!(
+                    "Unknown clip option {flag:?}. Run 'kobo clip --help' for details."
+                ));
             }
             _ if source.is_none() => source = Some(word.clone()),
             _ => return Err(USAGE.to_owned()),
@@ -1036,7 +1037,7 @@ mod tests {
             panic!("an unknown flag was accepted");
         };
         assert!(
-            said.starts_with("kobo clip does not know --kindle"),
+            said.starts_with("Unknown clip option \"--kindle\""),
             "{said}"
         );
     }
