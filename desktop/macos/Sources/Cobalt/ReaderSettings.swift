@@ -263,10 +263,68 @@ private struct SleepSection: View {
     }
 }
 
+private struct NewspaperEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var country: String
+    @State private var selected: [String]
+    @State private var preferCoverage: Bool
+    let wallpaper: Wallpapers
+    let save: (String) -> Void
+
+    init(wallpaper: Wallpapers, save: @escaping (String) -> Void) {
+        self.wallpaper = wallpaper
+        self.save = save
+        let parts = (wallpaper.edition ?? "IN:top").split(separator: ":")
+        _country = State(initialValue: parts.first.map(String.init) ?? "IN")
+        _selected = State(initialValue: parts.dropFirst().first?.split(separator: ",").map(String.init) ?? [])
+        _preferCoverage = State(initialValue: parts.last != "feed")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("The Morning Paper").font(.title2.bold())
+            Picker("English edition", selection: $country) {
+                ForEach((wallpaper.countries ?? []).filter { $0.count == 2 }, id: \.self) { pair in
+                    Text(pair[1]).tag(pair[0])
+                }
+            }
+            Text("Choose one to three sections in reading order.").font(.headline)
+            ForEach(wallpaper.sections ?? [], id: \.self) { topic in
+                Toggle(topic.capitalized, isOn: Binding(
+                    get: { selected.contains(topic) },
+                    set: { on in
+                        if on { selected.append(topic) }
+                        else { selected.removeAll { $0 == topic } }
+                    }
+                ))
+                .disabled(selected.count >= 3 && !selected.contains(topic))
+            }
+            Toggle("Prefer stories listed by more publishers", isOn: $preferCoverage)
+            Text("Google News receives your country and sections. For personal, non-commercial use only.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Use This Edition") {
+                    save(country + ":" + selected.joined(separator: ",") + (preferCoverage ? "" : ":feed"))
+                    dismiss()
+                }
+                .disabled(selected.isEmpty || selected.count > 3)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 400)
+    }
+}
+
 private struct WallpaperSection: View {
     @EnvironmentObject private var store: Companion
     @State private var photos: [PhotosPickerItem] = []
 
+    @State private var editingPaper = false
+    @State private var category: Bool?
     private var wallpaper: Wallpapers? { store.panels.sleep.value?.wallpaper }
     private var changing: Bool { store.panels.changing != nil }
     private var busy: Bool { store.panels.job?.running == true }
@@ -276,16 +334,41 @@ private struct WallpaperSection: View {
     var body: some View {
         Section("Sleep Wallpaper") {
             if let wallpaper {
-                if wallpaper.pictures.contains(where: { $0.name == "moons-night" || $0.name == "moons-paper" }) {
-                    Label("The Moons wallpapers show this month’s lunar calendar each time your Kobo sleeps.",
-                          systemImage: "moon.stars")
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                let selected = wallpaper.pictures.first(where: { $0.chosen })
+                let dynamic = category ?? selected?.isDynamic ?? false
+                Picker("Collection", selection: Binding(
+                    get: { dynamic }, set: { category = $0 }
+                )) {
+                    Text("Static").tag(false)
+                    Text("Dynamic").tag(true)
+                }
+                .pickerStyle(.segmented)
+                Text(dynamic
+                     ? "These scenes refresh while your Kobo sleeps in Cobalt. Some use Wi-Fi. Previews show example data."
+                     : "One picture per sleep. Random pictures includes photos you sent as wallpapers.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if dynamic, wallpaper.mode != nil {
+                    Picker("Refresh", selection: Binding(
+                        get: { wallpaper.mode ?? "auto" },
+                        set: { mode in Task { await store.changeReader("wallpaper.mode", to: mode) } }
+                    )) {
+                        Text("Desk mode on power").tag("auto")
+                        Text("Always save battery").tag("battery")
+                    }
+                    .disabled(changing)
+                }
+                if let selected, selected.isDynamic == dynamic, let hint = selected.hint {
+                    Text(hint).font(.callout)
                 }
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-                    ForEach(wallpaper.pictures) { picture in
+                    ForEach(wallpaper.pictures.filter { $0.isDynamic == dynamic }) { picture in
                         Tile(picture: picture, data: store.panels.pictures[picture.name]) {
-                            Task { await store.changeReader("wallpaper.choose", to: picture.name) }
+                            if picture.name == "newspaper" {
+                                editingPaper = true
+                            } else {
+                                Task { await store.changeReader("wallpaper.choose", to: picture.name) }
+                            }
                         }
                         .disabled(changing)
                         .contextMenu {
@@ -295,28 +378,36 @@ private struct WallpaperSection: View {
                                 }
                             }
                         }
+                        .help(picture.hint ?? picture.title)
                         .task { await store.loadSleepPicture(picture.name) }
                     }
                 }
+                .sheet(isPresented: $editingPaper) {
+                    NewspaperEditor(wallpaper: wallpaper) { value in
+                        Task { await store.changeReader("wallpaper.edition", to: value) }
+                    }
+                }
                 .padding(.vertical, 4)
-                Picker("Scaling", selection: Binding(
-                    get: { wallpaper.border },
-                    set: { border in Task { await store.changeReader("wallpaper.border", to: border ? "on" : "off") } }
-                )) {
-                    Text("Fill Screen").tag(false)
-                    Text("Fit to Screen").tag(true)
+                if !dynamic {
+                    Picker("Scaling", selection: Binding(
+                        get: { wallpaper.border },
+                        set: { border in Task { await store.changeReader("wallpaper.border", to: border ? "on" : "off") } }
+                    )) {
+                        Text("Fill Screen").tag(false)
+                        Text("Fit to Screen").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(changing)
+                    Picker("Cobalt logo", selection: Binding(
+                        get: { wallpaper.logo },
+                        set: { at in Task { await store.changeReader("wallpaper.logo", to: at) } }
+                    )) {
+                        Text("Top").tag("top")
+                        Text("Bottom").tag("bottom")
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(changing)
                 }
-                .pickerStyle(.segmented)
-                .disabled(changing)
-                Picker("Cobalt logo", selection: Binding(
-                    get: { wallpaper.logo },
-                    set: { at in Task { await store.changeReader("wallpaper.logo", to: at) } }
-                )) {
-                    Text("Top").tag("top")
-                    Text("Bottom").tag("bottom")
-                }
-                .pickerStyle(.segmented)
-                .disabled(changing)
             }
             HStack(spacing: 8) {
                 Spacer(minLength: 0)

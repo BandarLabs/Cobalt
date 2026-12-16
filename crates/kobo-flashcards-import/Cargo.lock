@@ -1650,6 +1650,7 @@ dependencies = [
 name = "kobo-ui"
 version = "0.3.74"
 dependencies = [
+ "kobo-image",
  "qrcodegen",
  "unicode-segmentation",
  "unicode-width",

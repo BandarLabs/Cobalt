@@ -81,10 +81,10 @@ pub const SETTLE: Duration = Duration::from_secs(2);
 /// counts as one.
 pub const RETRY_AFTER: Duration = Duration::from_secs(2);
 
-/// Attempts on a `MediaTek` reader before the sleep is given up. Four span
-/// about eight seconds, which outlasts the display's longest measured refusal
-/// after a refresh.
-pub const ATTEMPTS: u32 = 4;
+/// The Clara BW display controller can still have its power-off timer
+/// pending on the fourth attempt after a wallpaper refresh. Allow two more
+/// attempts, checking for input and due alarms before each one.
+pub const ATTEMPTS: u32 = 6;
 
 /// Attempts on an i.MX reader. Its display driver refuses deep sleep until a
 /// fixed interval after the panel's supply went off, and the driver sets that
@@ -1017,6 +1017,32 @@ mod tests {
             fs::read_to_string(root.join("power/state")).unwrap(),
             "freeze mem"
         );
+        assert_eq!(
+            fs::read_to_string(root.join("power/state-extended")).unwrap(),
+            "0"
+        );
+    }
+
+    #[test]
+    fn a_clara_can_sleep_after_four_display_timer_refusals() {
+        let root = root("display-timer");
+        let sleep = kernel(&root, "freeze mem").expect("a kernel");
+        let state = root.join("power/state");
+        fs::remove_file(&state).unwrap();
+        fs::create_dir(&state).unwrap();
+        let mut waits = 0;
+        let result = sleep.enter(
+            |_| {
+                waits += 1;
+                if waits == 5 {
+                    fs::remove_dir(&state).unwrap();
+                }
+            },
+            || false,
+        );
+        assert!(result.is_ok());
+        assert_eq!(waits, 5);
+        assert_eq!(fs::read_to_string(state).unwrap(), "mem");
         assert_eq!(
             fs::read_to_string(root.join("power/state-extended")).unwrap(),
             "0"

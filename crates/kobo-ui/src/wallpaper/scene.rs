@@ -1,57 +1,134 @@
-//! What every sleeping picture that is drawn afresh at each sleep shares.
-//!
-//! A chosen photograph is prepared once and copied to the panel. A scene is
-//! drawn at the moment the reader falls asleep, from what the reader knows
-//! then, so it can say something about the day. That brings one rule the
-//! photograph never needed: the reader does not wake to redraw, so the
-//! picture may be looked at days after it was drawn, and nothing on it may
-//! become false in that time. A scene shows what holds for as long as it is
-//! likely to be up, and the one thing that is about the moment itself, when
-//! the reader fell asleep, is said in those words at the foot.
-//!
-//! Each scene is a function of the same few things: the panel, whether it
-//! shows colour, a [`SleepMoment`] and a note. What they share is here: the
-//! moment and its calendar, type set at a share of the panel rather than at
-//! the interface's sizes, and the foot of the page.
+//! Sleep pictures can be redrawn without waking the foreground app.
+//! All calendar fields, including the ring and footer, use one snapshot.
 
 use super::almanac::{draw_almanac, Ground};
 use super::{draw_logo_at, luminance, pixels, whole, LOGO};
 use crate::{with_typesetter, Face, Surface};
 
-/// A sleeping picture Cobalt draws afresh each time the reader falls asleep.
-///
-/// A closed set, as the accents are: the runtime draws what it is named,
-/// and a name it does not know is no scene, so a choice written by a newer
-/// Settings falls back to the usual picture and never to a blank panel.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SleepScene {
-    /// The month and its moons on the dark of the sky.
-    MoonsNight,
-    /// The same on paper.
-    MoonsPaper,
+/// The stored identifier, title and picker explanation live together.
+macro_rules! scenes {
+    ($($variant:ident => ($id:literal, $title:literal, $hint:literal)),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum SleepScene { $($variant),+ }
+        impl SleepScene {
+            pub const ALL: [Self; [$(Self::$variant),+].len()] = [$(Self::$variant),+];
+            #[must_use]
+            pub const fn name(self) -> &'static str { match self { $(Self::$variant => $id),+ } }
+            #[must_use]
+            pub const fn title(self) -> &'static str { match self { $(Self::$variant => $title),+ } }
+            #[must_use]
+            pub const fn hint(self) -> &'static str { match self { $(Self::$variant => $hint),+ } }
+        }
+    };
+}
+
+scenes! {
+    Random => ("random", "Random", "Shuffle offline scenes every few hours. Personal content stays private."),
+    Weather => ("weather", "Weather window", "Open-Meteo uses your chosen city. Change it with kobo wallpaper location."),
+    Daylight => ("daylight", "Daylight", "The sun’s path, sunrise and sunset for your city."),
+    Museum => ("museum", "The daily print", "A new work from The Met each day, even offline."),
+    Archive => ("space", "Space archive", "From the NASA collection, with a new caption each day."),
+    Agenda => ("agenda", "The day ahead", "Today’s appointments from kobo wallpaper agenda. Visible while asleep."),
+    MoonsNight => ("moons-night", "Moons, night", "Moves the ring at midnight and turns the month automatically."),
+    MoonsPaper => ("moons-paper", "Moons, paper", "Moves the ring at midnight and turns the month automatically."),
+    Earth => ("earth", "Earth from space", "The latest available NASA EPIC photograph, dated at capture."),
+    Astronomy => ("astronomy", "Astronomy", "A new astronomy photograph and a little of its story each day."),
+    News => ("paper", "NASA News", "Photography and headlines from NASA, twice daily."),
+    Newspaper => ("newspaper", "Morning paper", "Choose an English edition and up to three sections. Personal use only."),
+    Family => ("family", "Family frame", "Rotates through your Frame photos, visible while asleep."),
+    History => ("history", "On this day", "An event from this date in Wikipedia’s history feed."),
+    Botanical => ("botanical", "Botanical almanac", "A different illustrated plant study each day."),
+    Year => ("year", "Year in dots", "One dot for each day, including leap day."),
+    Reading => ("reading", "Reading life", "Your Books cover, progress, streak and chosen line. Visible while asleep."),
+    Sky => ("sky", "Tonight’s sky", "Stars and planets at 9 pm, with approximate local moonrise."),
+    Postcards => ("postcards", "Postcards", "A new landscape and place each day."),
+    Schedule => ("schedule", "Through the day", "Weather at dawn, art by day, sunset at dusk, stars at night."),
+    StaticRandom => ("random-static", "Random pictures", "A different wallpaper on each sleep. Includes your sent pictures."),
 }
 
 impl SleepScene {
-    /// Every scene, in the order they are offered.
-    pub const ALL: [Self; 2] = [Self::MoonsNight, Self::MoonsPaper];
-
-    /// The name a choice of this scene is kept under, where a chosen
-    /// picture's file name would be.
     #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub const fn dynamic(self) -> bool {
+        !matches!(self, Self::StaticRandom)
+    }
+
+    /// Stable within a time slot. A different slot in the same block cannot
+    /// repeat a scene. The order changes each block and excludes private data.
+    #[must_use]
+    pub fn resolve(self, moment: SleepMoment, desk: bool) -> Self {
+        let (hour, _) = moment.clock();
         match self {
-            Self::MoonsNight => "moons-night",
-            Self::MoonsPaper => "moons-paper",
+            Self::Random => {
+                let mut choices = [
+                    Self::Daylight,
+                    Self::Museum,
+                    Self::Archive,
+                    Self::MoonsPaper,
+                    Self::MoonsNight,
+                    Self::Astronomy,
+                    Self::Botanical,
+                    Self::Year,
+                    Self::Sky,
+                    Self::Postcards,
+                ];
+                let slot = moment.local().div_euclid(if desk { 7200 } else { 14400 });
+                let n = choices.len() as i64;
+                let mut seed = (slot.div_euclid(n) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                for i in (1..choices.len()).rev() {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    choices.swap(i, ((seed >> 32) as usize) % (i + 1));
+                }
+                choices[slot.rem_euclid(n) as usize]
+            }
+            Self::Schedule => match hour {
+                0..=5 => Self::MoonsNight,
+                6..=9 => Self::Weather,
+                10..=15 => Self::Museum,
+                16..=18 => Self::Daylight,
+                _ => Self::Sky,
+            },
+            _ => self,
         }
     }
 
-    /// What the owner sees it called.
+    /// Next local boundary, in seconds on the reader clock. Re-evaluate
+    /// after every refresh instead of adding 24 h to a previous alarm.
     #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::MoonsNight => "Moons, night",
-            Self::MoonsPaper => "Moons, paper",
-        }
+    pub fn next_refresh(self, now: SleepMoment, desk: bool) -> Option<i64> {
+        let period = match self {
+            Self::StaticRandom => return None,
+            Self::Random => {
+                if desk {
+                    7200
+                } else {
+                    14400
+                }
+            }
+            Self::Schedule => {
+                let next = [6, 10, 16, 19, 24]
+                    .into_iter()
+                    .find(|h| *h > now.clock().0)
+                    .unwrap_or(24);
+                return Some(now.instant(now.day_number(), i64::from(next)));
+            }
+            Self::Weather | Self::Agenda => {
+                if desk {
+                    1800
+                } else {
+                    10800
+                }
+            }
+            Self::Daylight | Self::Family => {
+                if desk {
+                    3600
+                } else {
+                    21600
+                }
+            }
+            Self::News | Self::Newspaper => 43200,
+            _ => 86400,
+        };
+        Some(now.unix + period - now.local().rem_euclid(period))
     }
 
     /// The scene `name` names, if it names one.
@@ -77,9 +154,22 @@ impl SleepScene {
         moment: SleepMoment,
         note: Option<&str>,
     ) {
+        self.draw_with(surface, colour, moment, note, &super::DeskData::default());
+    }
+
+    /// Paints from local data only. No network access on the drawing path.
+    pub fn draw_with(
+        self,
+        surface: &mut Surface,
+        colour: bool,
+        moment: SleepMoment,
+        note: Option<&str>,
+        data: &super::DeskData,
+    ) {
         let ground = match self {
             Self::MoonsNight => Ground::Night,
             Self::MoonsPaper => Ground::Paper,
+            _ => return super::desk::draw(self, surface, colour, moment, note, data),
         };
         draw_almanac(surface, colour, moment, note, ground);
     }
@@ -137,17 +227,25 @@ impl SleepMoment {
     }
 
     /// The reader's own day, counted from the first of 1970.
-    pub(super) fn day_number(self) -> i64 {
+    #[must_use]
+    pub fn day_number(self) -> i64 {
         self.local().div_euclid(86_400)
     }
 
     /// The hour and minute on the reader's own clock.
-    pub(super) fn clock(self) -> (u8, u8) {
+    #[must_use]
+    pub fn clock(self) -> (u8, u8) {
         let seconds = self.local().rem_euclid(86_400);
         (
             u8::try_from(seconds / 3600).unwrap_or(0),
             u8::try_from(seconds % 3600 / 60).unwrap_or(0),
         )
+    }
+
+    #[must_use]
+    pub fn date(self) -> String {
+        let d = day_of(self.day_number());
+        format!("{:04}-{:02}-{:02}", d.year, d.month, d.date)
     }
 
     /// The instant the reader's clock reads `hour` on the day numbered
@@ -303,7 +401,7 @@ pub(super) fn text_centred(
     );
 }
 
-/// The foot every scene shares: when the reader fell asleep on the left,
+/// The foot every scene shares: the last refresh on the left,
 /// with `note` under it when there is one, and the logo on the right.
 ///
 /// The words are what keep a scene honest. Everything above them was true
@@ -325,7 +423,7 @@ pub(super) fn foot(
     let day = day_of(moment.day_number());
     let (hour, minute) = moment.clock();
     let asleep = format!(
-        "Asleep since {} {} {}, {hour:02}:{minute:02}",
+        "Updated {} {} {}, {hour:02}:{minute:02}",
         WEEKDAYS[weekday(moment.day_number())],
         day.date,
         MONTHS[usize::from(day.month) - 1],
@@ -364,6 +462,29 @@ pub(super) fn foot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shuffle_changes_at_boundaries_and_never_discloses_private_data() {
+        let mut at = SleepMoment {
+            unix: 1_797_413_400,
+            offset_minutes: 330,
+        };
+        for desk in [true, false] {
+            for _ in 0..32 {
+                let scene = SleepScene::Random.resolve(at, desk);
+                assert!(!matches!(
+                    scene,
+                    SleepScene::Agenda | SleepScene::Family | SleepScene::Reading
+                ));
+                let end = SleepScene::Random.next_refresh(at, desk).unwrap();
+                assert!(end > at.unix);
+                at.unix = end - 1;
+                assert_eq!(scene, SleepScene::Random.resolve(at, desk));
+                at.unix = end;
+            }
+        }
+        assert!(SleepScene::StaticRandom.next_refresh(at, true).is_none());
+    }
 
     #[test]
     fn a_scene_is_found_by_the_name_it_is_kept_under_and_nothing_else_is() {

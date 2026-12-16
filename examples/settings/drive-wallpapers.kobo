@@ -1,0 +1,43 @@
+# Static changes on sleep. Dynamic changes on a schedule.
+wait-for Settings
+tap-paged Power & Battery
+wait-for Charge
+tap-id sleep-in-place
+wait-for Wakes on the same screen
+tap-paged Sleep wallpaper
+wait-for Static
+expect Dynamic
+expect Random pictures
+expect-missing Weather window
+shot wallpapers-static
+tap-id wall-dynamic
+wait-for Weather window
+expect-missing Random pictures
+expect Battery saver
+shot wallpapers-dynamic
+tap Random
+wait-for Shuffle offline scenes
+tap-id wall-battery
+shot wallpapers-shuffle
+tap-id sleep-picture-next
+wait-for Moons, paper
+tap Moons, paper
+wait-for Moves the ring
+shot wallpapers-moons
+tap Morning paper
+wait-for English edition
+tap-id edition-in
+tap-id edition-science
+tap-id edition-business
+expect Prefer wider coverage
+tap-id edition-coverage
+tap-id edition-coverage
+shot wallpapers-edition
+tap-id edition-save
+wait-for Choose an English edition
+shot wallpapers-newspaper
+tap-id wall-static
+wait-for Random pictures
+tap Random pictures
+expect-missing Battery saver
+shot wallpapers-static-shuffle
