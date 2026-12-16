@@ -2888,12 +2888,9 @@ impl ScreenBuilder {
     /// than the verb written out, because the reader now has to decode the
     /// icon *and* read the label to check they agree.
     ///
-    /// The cell is drawn as the picture alone, and the label is carried
-    /// rather than set under it: a mark that has to be checked against a word
-    /// beneath it is slower to read than either on its own. The label is still
-    /// required, because it is the name of the action and the only thing a
-    /// reader could be told out loud, which is why the picture has to be one
-    /// nobody needs the word to understand.
+    /// A docked reading menu shows the label under the picture. Tapping
+    /// either activates the control. Elsewhere the picture stands alone,
+    /// and the label still names the action for accessibility and testing.
     #[must_use]
     pub fn controls<I, N, L>(mut self, columns: u8, cells: I) -> Self
     where
@@ -2922,11 +2919,9 @@ impl ScreenBuilder {
     /// Shows the control named `name`, in the row of controls just declared,
     /// as switched on or off.
     ///
-    /// For a control whose state is the point of it: the bookmark on a page
-    /// that is bookmarked, the heart on a favorite. The cell is drawn as its
-    /// picture alone, so a label that changes with the state is never seen;
-    /// a bookmark or a heart that is on is drawn filled instead. A runtime
-    /// older than protocol 13 draws it as it always did.
+    /// A bookmark or heart that is on is drawn filled. Keep its label in
+    /// sync with the mark for menus that show both. Runtimes older than
+    /// protocol 13 ignore this state.
     #[must_use]
     pub fn control_on(mut self, name: impl AsRef<str>, on: bool) -> Self {
         let action = action_id(name.as_ref());

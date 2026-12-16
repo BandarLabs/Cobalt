@@ -3165,6 +3165,25 @@ fn layout_overlay(
         }
         let previous = position.checked_sub(1).map(|before| &overlay.nodes[before]);
         cursor = cursor.saturating_add(space_before(previous, node, metrics, prose));
+        if let Node::Grid {
+            id,
+            square: false,
+            columns,
+            cells,
+        } = node
+        {
+            if docked && !cells.is_empty() && cells.iter().all(|cell| cell.glyph.is_some()) {
+                let bounds = Rect {
+                    x: padding,
+                    y: cursor,
+                    width: inner,
+                    height: overlay_bottom - cursor,
+                };
+                cursor = layout_reading_tools(*id, *columns, cells, bounds, metrics, &mut scratch)
+                    .saturating_add(gap);
+                continue;
+            }
+        }
         let bottom = flow_node_bottom(
             node,
             &overlay.nodes[position + 1..],
@@ -3377,6 +3396,101 @@ fn layout_overlay(
         }
         layout.nodes.push(node);
     }
+}
+
+/// A reader can have both a bookmark and a list of saved places, or both
+/// contents and links. Give each mark its name and one uninterrupted target
+/// for the pair. Other popovers and media controls keep their usual grids.
+fn layout_reading_tools(
+    id: NodeId,
+    columns: u8,
+    cells: &[Cell],
+    bounds: Rect,
+    metrics: &DisplayMetrics,
+    layout: &mut Layout,
+) -> i32 {
+    let gap = metrics.space(Space::Tight);
+    let line = FontSize::Caption.line_height();
+    let mark = metrics.touch_target_minimum() * 3 / 5;
+    let height = metrics.touch_target_default().max(mark + line + 3 * gap);
+    let needs: Vec<_> = cells
+        .iter()
+        .map(|cell| {
+            let width = measure_text(&cell.label, FontSize::Caption).0;
+            metrics
+                .touch_target_minimum()
+                .max(width.saturating_add(2 * gap))
+        })
+        .collect();
+    // Balance the rows when the labels cannot share one line. Seven tools
+    // become four and three, rather than six and a lone final button.
+    let columns = (1..=cells.len())
+        .find_map(|rows| {
+            let count = cells.len().div_ceil(rows);
+            (count <= usize::from(columns)
+                && needs
+                    .chunks(count)
+                    .all(|row| row.iter().copied().fold(0, i32::saturating_add) <= bounds.width))
+            .then_some(count)
+        })
+        .unwrap_or(1);
+
+    let mut y = bounds.y;
+    for (row, widths) in cells.chunks(columns).zip(needs.chunks(columns)) {
+        if y + height > bounds.y + bounds.height {
+            note_cut_short();
+            break;
+        }
+        let mut x = bounds.x;
+        for (cell, width) in row.iter().zip(shared_slot_widths(widths, bounds.width)) {
+            if layout.nodes.len() + 3 > MAX_LAYOUT_NODES {
+                note_cut_short();
+                return y;
+            }
+            let Some(glyph) = cell.glyph else { continue };
+            let top = y + (height - mark - gap - line) / 2;
+            layout.nodes.push(LayoutNode {
+                id,
+                rect: Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+                kind: LayoutKind::Cell(cell.action, CellStyle::Plain, cell.selected),
+                text_lines: Vec::new(),
+            });
+            layout.nodes.push(LayoutNode {
+                id,
+                rect: Rect {
+                    x: x + (width - mark) / 2,
+                    y: top,
+                    width: mark,
+                    height: mark,
+                },
+                kind: if cell.selected && vector::held(glyph).is_some() {
+                    LayoutKind::HeldGlyph(glyph)
+                } else {
+                    LayoutKind::InlineGlyph(glyph, false)
+                },
+                text_lines: Vec::new(),
+            });
+            layout.nodes.push(LayoutNode {
+                id,
+                rect: Rect {
+                    x,
+                    y: top + mark + gap,
+                    width,
+                    height: line,
+                },
+                kind: LayoutKind::TileLabel,
+                text_lines: vec![one_line(&cell.label, width, FontSize::Caption)],
+            });
+            x += width;
+        }
+        y += height;
+    }
+    y
 }
 
 /// Sets a popover that is nothing but ordinary buttons as a menu: each
@@ -4314,8 +4428,6 @@ fn layout_nav_bar(
 /// slots whose words are short, and the rest stay equal. The last slot
 /// absorbs the division remainder so the bar spans the panel exactly.
 fn nav_slot_widths(visible: &[BarAction], metrics: &DisplayMetrics) -> Vec<i32> {
-    let count = visible.len().max(1);
-    let total = metrics.width;
     let margin = metrics.space(Space::Small);
     let needed: Vec<i32> = visible
         .iter()
@@ -4325,6 +4437,11 @@ fn nav_slot_widths(visible: &[BarAction], metrics: &DisplayMetrics) -> Vec<i32> 
                 .saturating_add(2 * margin)
         })
         .collect();
+    shared_slot_widths(&needed, metrics.width)
+}
+
+fn shared_slot_widths(needed: &[i32], total: i32) -> Vec<i32> {
+    let count = needed.len().max(1);
     let mut fixed = vec![false; count];
     let mut widths = vec![total / count as i32; count];
     // Each pass fixes the slots whose word is wider than the share left for

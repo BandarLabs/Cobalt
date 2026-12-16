@@ -2220,11 +2220,8 @@ impl Reader {
                     .unwrap_or(100),
             );
 
-        // Everything else the panel holds is one tap that does one thing, and
-        // each of them has a picture the reader has already met somewhere: a
-        // ribbon for a bookmark, a pen for a mark, a book for its own contents.
-        // Set as a row of pictures rather than a column of sentences, the whole
-        // panel now ends about where the type size used to.
+        // Keep the names short enough to read alongside one another. The
+        // shelf gives the icon and its name the same touch target.
         panel = panel.divider();
         let mut row = vec![(
             action::BOOKMARK.to_owned(),
@@ -2236,7 +2233,7 @@ impl Reader {
             Glyph::Bookmark,
         )];
         if !self.markable().is_empty() {
-            row.push((action::MARKING.to_owned(), "Mark", Glyph::Tag));
+            row.push((action::MARKING.to_owned(), "Mark text", Glyph::Tag));
         }
         // Offered only for a book that published its own contents. A button
         // that opens an empty list is a dead end somebody has to back out of,
@@ -2250,7 +2247,7 @@ impl Reader {
         if !self.links_here().is_empty() {
             row.push((action::LINKS.to_owned(), "Links", Glyph::Globe));
         }
-        row.push((action::HIGHLIGHTS.to_owned(), "Notes", Glyph::Note));
+        row.push((action::HIGHLIGHTS.to_owned(), "Saved", Glyph::Note));
         // A lens, which is what every search anywhere is drawn as. The words
         // to look for are typed, so this is the one control here that leads
         // to a keyboard, and it says nothing until it has been asked.
@@ -2271,10 +2268,9 @@ impl Reader {
             Glyph::Reader,
         ));
         // Use a single line across the reading shelf when the panel allows.
-        // The grid wraps cells at the runtime's minimum target width.
+        // The runtime wraps the row when its labels need more room.
         let columns = u8::try_from(row.len()).unwrap_or(5);
-        // The ribbon is drawn filled on a bookmarked page. Its label changes
-        // too, but the cell shows the picture alone.
+        // A filled ribbon confirms the bookmark even on icon-only runtimes.
         panel
             .controls(columns, row)
             .control_on(action::BOOKMARK, self.is_bookmarked())
@@ -2538,7 +2534,7 @@ impl Reader {
             entries,
             bar: vec![
                 (action::BOOK, "Back to the book"),
-                (action::HIGHLIGHTS, "Notes"),
+                (action::HIGHLIGHTS, "Saved"),
             ],
             top: None,
             current: 0,
@@ -6865,6 +6861,73 @@ mod tests {
         );
     }
 
+    #[test]
+    fn reading_tool_icons_and_names_open_the_same_action() {
+        use kobo_ui::LayoutKind;
+        let mut doc = two_chapters();
+        doc.anchors.insert("second".into(), 15);
+        doc.links.push(kobo_doc::Link {
+            block: 1,
+            text: "Paragraph".into(),
+            target: "second".into(),
+        });
+        for (width, height, dpi) in [
+            (758, 1024, 212),
+            (1072, 1448, 300),
+            (1264, 1680, 300),
+            (1448, 1072, 300),
+        ] {
+            for scale in TextScale::STEPS {
+                let panel = DisplayMetrics::for_panel(width, height, dpi, scale);
+                let mut reader = Reader::open(doc.clone(), Memory::default(), &panel);
+                reader.act(action::CONTROLS, &panel);
+                reader.act(action::BOOKMARK, &panel);
+                let screen = reader.screen("A Book");
+                let layout = screen.layout_with(&panel, &kobo_ui::Chrome::with_back(true));
+                for (name, label) in [
+                    (action::BOOKMARK, "Bookmarked"),
+                    (action::MARKING, "Mark text"),
+                    (action::CONTENTS, "Contents"),
+                    (action::LINKS, "Links"),
+                    (action::HIGHLIGHTS, "Saved"),
+                    (action::FIND, "Find"),
+                    (action::FULL_PAGE, "Show bar"),
+                ] {
+                    let action = kobo_sdk::action_id(name);
+                    let caption = layout
+                        .nodes
+                        .iter()
+                        .find(|node| {
+                            node.kind == LayoutKind::TileLabel && node.text_lines == [label]
+                        })
+                        .unwrap_or_else(|| panic!("missing {label} on {panel:?}"));
+                    let icon = layout
+                        .nodes
+                        .iter()
+                        .find(|node| {
+                            matches!(
+                                node.kind,
+                                LayoutKind::InlineGlyph(..) | LayoutKind::HeldGlyph(_)
+                            ) && caption
+                                .rect
+                                .contains(node.rect.x + node.rect.width / 2, caption.rect.y)
+                                && node.rect.y + node.rect.height <= caption.rect.y
+                                && caption.rect.y - node.rect.y < panel.touch_target_default()
+                        })
+                        .expect("icon above the name");
+                    for rect in [icon.rect, caption.rect] {
+                        assert_eq!(
+                            layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+                            Some(action),
+                            "{label} on {panel:?}"
+                        );
+                    }
+                    assert_ne!(reader.clone().act_on(action, &panel), Outcome::Elsewhere);
+                }
+            }
+        }
+    }
+
     /// Every control the two panels draw is one the reader answers.
     ///
     /// The defect this covers: the reverse lookup from a tapped identifier to
@@ -9509,8 +9572,7 @@ mod tests {
 
     #[test]
     fn the_bookmark_control_shows_whether_this_page_is_bookmarked() {
-        // The cell draws only its picture, so the state has to be in the
-        // cell rather than in a label nobody sees.
+        // The ribbon and its label both follow the saved state.
         let bookmark_cell = |reader: &Reader| {
             let screen = reader.screen("A book");
             let overlay = screen.overlay.expect("the controls are open");
