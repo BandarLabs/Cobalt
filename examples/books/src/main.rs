@@ -4641,7 +4641,7 @@ mod tests {
         let members: Vec<_> = archive
             .names()
             .map(|name| {
-                let bytes = if name == "OEBPS/one.xhtml" {
+                let bytes = if name == "oebps/one.xhtml" {
                     br#"<p><img src="cover.png" alt="The sea"/></p>"#.to_vec()
                 } else {
                     archive.read(name).expect("EPUB member")
