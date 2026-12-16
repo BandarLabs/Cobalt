@@ -707,7 +707,7 @@ impl DisplaySession {
         };
         let (translated, submit) = match self.backend {
             Backend::Hwtcon => {
-                let mut update = plan.hwtcon_update_data(marker);
+                let mut update = plan.hwtcon_update_data_for(marker, self.colour().is_some());
                 let started = Instant::now();
                 let result = hwtcon::send_update(&self.framebuffer, &mut update);
                 let elapsed = started.elapsed();

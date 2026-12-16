@@ -639,6 +639,38 @@ fn legacy_nav_glyph_is_half_a_touch_target() {
 }
 
 #[test]
+fn a_hidden_bar_stays_drawn_while_the_menu_is_docked_on_the_bar_at_the_foot() {
+    // The stock reader's menu hangs from the bar of actions at the foot,
+    // and the light and the type are in the bar at the top. Put away, the
+    // menu opened without either.
+    let chrome = Chrome::with_back(true);
+    let open = Screen::new(1, Vec::new())
+        .with_top_bar(TopBar::new(NodeId(3), "Alice").action(ActionId(9), "Aa"))
+        .with_nav_bar(NavBar::actions(
+            NodeId(5),
+            vec![
+                BarAction::new(ActionId(20), "Contents"),
+                BarAction::new(ActionId(21), "Notes"),
+            ],
+        ))
+        .with_overlay(Overlay {
+            id: NodeId(4),
+            kind: OverlayKind::Popover {
+                anchor: ActionId(21),
+            },
+            title: String::new(),
+            nodes: Vec::new(),
+        })
+        .with_auto_hidden_top_bar(true);
+    assert!(bar_holds_open_panel(&open));
+    let drawn = ensure_way_back_revealed(open, &chrome, "Books", TopBarState::Hidden);
+    assert!(
+        drawn.top_bar.is_some(),
+        "the menu opened without its top bar"
+    );
+}
+
+#[test]
 fn a_hidden_bar_stays_drawn_over_the_page_while_a_panel_hangs_from_it() {
     // A reading page opens its type panel from a control in the bar. With
     // the bar put away the panel pointed at nothing, and with the bar laid

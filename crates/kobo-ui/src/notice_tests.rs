@@ -250,3 +250,25 @@ fn drawing_the_notice_changes_only_the_pixels_inside_its_card() {
     }
     assert!(inside > 0, "the card drew nothing");
 }
+
+/// Dark mode turns every pixel of a reading page over, bars and all.
+#[test]
+fn a_dark_page_is_the_plain_page_turned_over() {
+    let metrics = CLARA_BW_METRICS;
+    let size = (
+        usize::try_from(metrics.width).expect("width"),
+        usize::try_from(metrics.height).expect("height"),
+    );
+    let page = underneath().with_page_turns(OPEN, OPEN);
+    let mut dark_page = page.clone();
+    dark_page.page_turns = dark_page.page_turns.map(PageTurns::with_dark);
+    let mut plain = Surface::new(size.0, size.1);
+    let mut dark = Surface::new(size.0, size.1);
+    render_all(&page, &metrics, &chrome(LONG), &(), &mut plain, None);
+    render_all(&dark_page, &metrics, &chrome(LONG), &(), &mut dark, None);
+    assert!(plain
+        .pixels
+        .iter()
+        .zip(&dark.pixels)
+        .all(|(light, dark)| u16::from(*light) + u16::from(*dark) == 255));
+}
