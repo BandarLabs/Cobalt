@@ -24,6 +24,15 @@ wait-for Moons, paper
 tap Moons, paper
 wait-for Moves the ring
 shot wallpapers-moons
+tap Morning paper
+wait-for English edition
+tap-id edition-in
+tap-id edition-science
+tap-id edition-business
+shot wallpapers-edition
+tap-id edition-save
+wait-for Choose an English edition
+shot wallpapers-newspaper
 tap-id wall-static
 wait-for Random pictures
 tap Random pictures

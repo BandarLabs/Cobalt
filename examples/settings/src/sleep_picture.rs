@@ -10,6 +10,7 @@
 //! panel at every sleep. Sleep has to be quick and certain, so Settings does the slow part once.
 //! Dynamic scenes and shuffle are rendered by the runtime as needed.
 
+use kobo_sdk::NewsEdition;
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, ChosenPicture, Context, Glyph, LogoPlace, PictureHandle,
     Screen, ScreenBuilder, ShelfDownload, ShelfProgress, ShelfUpload, SleepMoment, SleepScene,
@@ -154,6 +155,8 @@ pub struct Picker {
     page: usize,
     dynamic: bool,
     battery_only: bool,
+    edition: NewsEdition,
+    editor: Option<NewsEdition>,
     thumbnails: BTreeMap<String, TilePicture>,
     unreadable: BTreeSet<String>,
     reading: Option<(Reading, ShelfDownload)>,
@@ -188,7 +191,9 @@ impl Picker {
         // The choices first: answers come back in order, so the fit is
         // known before the first thumbnail is drawn for it.
         context.store().load(CHOICE);
+        self.editor = None;
         context.store().load(MODE);
+        context.store().load(NewsEdition::KEY);
         context.store().load(FIT);
         context.store().load(LOGO);
         context.shelf().list();
@@ -226,6 +231,13 @@ impl Picker {
             } => Some(value.as_slice()),
             _ => None,
         };
+        if key == NewsEdition::KEY {
+            self.edition = kept
+                .and_then(|v| std::str::from_utf8(v).ok())
+                .and_then(NewsEdition::parse)
+                .unwrap_or_default();
+            return true;
+        }
         if key == MODE {
             self.battery_only = kept == Some(b"battery");
             return true;
@@ -311,8 +323,75 @@ impl Picker {
         }
     }
 
+    pub fn close_edition(&mut self) -> bool {
+        self.editor.take().is_some()
+    }
+
+    fn edit_edition(&mut self, context: &mut Context, action: ActionId) -> bool {
+        let Some(draft) = self.editor.as_mut() else {
+            return false;
+        };
+        if action == action_id("edition-save") {
+            self.edition = draft.clone();
+            self.editor = None;
+            context.store().save(NewsEdition::KEY, self.edition.kept());
+            self.choose(context, "newspaper");
+        } else if let Some((code, _)) = NewsEdition::COUNTRIES.into_iter().find(|(code, _)| {
+            action == action_id(&format!("edition-{}", code.to_ascii_lowercase()))
+        }) {
+            draft.country = code;
+        } else if let Some(section) = NewsEdition::SECTIONS
+            .into_iter()
+            .find(|key| action == action_id(&format!("edition-{key}")))
+        {
+            if draft.sections.contains(&section) {
+                if draft.sections.len() > 1 {
+                    draft.sections.retain(|&s| s != section);
+                }
+            } else if draft.sections.len() < 3 {
+                draft.sections.push(section);
+            }
+        }
+        true
+    }
+
+    fn edition_screen(draft: &NewsEdition) -> Screen {
+        let countries = NewsEdition::COUNTRIES.map(|(code, label)| {
+            (
+                format!("edition-{}", code.to_ascii_lowercase()),
+                label,
+                draft.country == code,
+            )
+        });
+        let topics = NewsEdition::SECTIONS.map(|key| {
+            let mut label = key.to_owned();
+            label[..1].make_ascii_uppercase();
+            if let Some(order) = draft.sections.iter().position(|&s| s == key) {
+                label = format!("{}  {label}", order + 1);
+            }
+            (
+                format!("edition-{key}"),
+                label,
+                draft.sections.contains(&key),
+            )
+        });
+        ScreenBuilder::new("settings-newspaper")
+            .top_bar("The Morning Paper")
+            .owns_back(true)
+            .section("English edition")
+            .chips(countries)
+            .section("Choose one to three sections in reading order")
+            .chips(topics)
+            .secondary("Google News receives your country and sections. For personal, non-commercial use only.")
+            .bottom_action("edition-save", "Use this edition")
+            .build()
+    }
+
     /// Answers a tap on this page. True when it was this page's.
     pub fn on_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if self.edit_edition(context, action) {
+            return true;
+        }
         if let Some(i) = TABS.iter().position(|(name, _)| action == action_id(name)) {
             if !self.busy() {
                 self.dynamic = i == 1;
@@ -379,7 +458,11 @@ impl Picker {
         else {
             return false;
         };
-        self.choose(context, &candidate.name);
+        if candidate.name == "newspaper" && !self.busy() {
+            self.editor = Some(self.edition.clone());
+        } else {
+            self.choose(context, &candidate.name);
+        }
         true
     }
 
@@ -412,6 +495,9 @@ impl Picker {
 
     #[must_use]
     pub fn screen(&self) -> Screen {
+        if let Some(draft) = &self.editor {
+            return Self::edition_screen(draft);
+        }
         let mut screen = ScreenBuilder::new("settings-sleep-picture")
             .top_bar("Sleep wallpaper")
             .owns_back(true);
@@ -1097,6 +1183,30 @@ mod tests {
         assert!(commands.contains("ShelfRemove"), "{commands}");
         assert!(commands.contains("sleep-picture-choice"), "{commands}");
         assert_eq!(picker.summary(), "Cobalt");
+    }
+
+    #[test]
+    fn the_paper_only_saves_an_edition_on_apply() {
+        let mut picker = Picker::default();
+        let mut context = Context::default();
+        picker.on_shelf(&mut context, &StoreResult::Shelf(Vec::new()));
+        let _ = context.take_commands();
+        let tile = action_id(&tile_action("newspaper"));
+        assert!(picker.on_action(&mut context, tile));
+        assert!(picker.on_action(&mut context, action_id("edition-us")));
+        assert!(picker.close_edition());
+        assert!(context.take_commands().is_empty());
+        assert!(picker.on_action(&mut context, tile));
+        assert_eq!(picker.editor.as_ref().unwrap().country, "IN");
+        for key in ["gb", "science", "world", "health", "top", "sports", "save"] {
+            assert!(picker.on_action(&mut context, action_id(&format!("edition-{key}"))));
+        }
+        assert_eq!(picker.edition.kept(), "GB:science,world,sports");
+        assert!(picker.editor.is_none());
+        assert_eq!(picker.chosen.as_deref(), Some("newspaper"));
+        let commands = format!("{:?}", context.take_commands());
+        assert!(commands.contains(NewsEdition::KEY));
+        assert!(commands.contains(CHOICE));
     }
 
     #[test]

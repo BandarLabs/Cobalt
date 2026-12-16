@@ -39,7 +39,7 @@ fn clock(minutes: i32) -> String {
 }
 
 pub(super) fn daylight(p: &mut Page<'_>, at: SleepMoment, date: &str, place: Option<&Place>) {
-    p.label(date, 112, 33, TEAL);
+    p.pair(date, place.map_or("", |city| &city.name), 93, INK);
     let (rise, set) = place.map_or((360, 1080), |v| sun(at, v));
     let span = set - rise;
     let (h, m) = at.clock();
@@ -51,26 +51,14 @@ pub(super) fn daylight(p: &mut Page<'_>, at: SleepMoment, date: &str, place: Opt
         (_, 1440) => "Midnight sun".into(),
         _ => clock(set),
     };
-    p.center(&title, 385, 187, INK);
-    p.center(
-        &place.map_or_else(
-            || "Set a city with kobo wallpaper location".into(),
-            |v| {
-                if span == 0 || span == 1440 {
-                    v.name.clone()
-                } else {
-                    format!("Sunset in {}", v.name)
-                }
-            },
-        ),
-        502,
-        49,
-        TEAL,
-    );
+    p.center(&title, 334, 151, INK);
+    if span > 0 && span < 1440 {
+        p.center("Sunset", 426, 46, TEAL);
+    }
     let point = |t: f64| {
         (
             (65. + 870. * t) as i32,
-            (1020. - 1550. * t * (1. - t)) as i32,
+            (939. - 1510. * t * (1. - t)) as i32,
         )
     };
     for i in 0..=74 {
@@ -79,39 +67,62 @@ pub(super) fn daylight(p: &mut Page<'_>, at: SleepMoment, date: &str, place: Opt
     }
     let (x, y) = point(if place.is_none() { 0.71 } else { pos });
     if span > 0 {
-        p.dot(x, y, 65, RUST);
+        p.dot(x, y, 81, PAPER);
+        p.dot(x, y, 75, RUST);
     }
-    for x in 0..1000 {
-        let t = f64::from(x) / 1000.;
-        for (base, amp, phase, tone) in &[
-            (876., 67., 1.1, [204, 204, 153]),
-            (951., 85., 4.0, [119, 170, 153]),
-            (1026., 74., 4.9, [51, 119, 119]),
-            (1092., 58., 3.5, [34, 68, 85]),
-            (1155., 39., 4.4, INK),
-        ] {
-            let y = (*base
-                + amp * (t * 6. + phase).sin()
-                + 17. * (t * 13. + phase).cos()
-                + 6. * (t * 33. + phase).sin()) as i32;
-            p.rect(x, y, 1, 1350 - y, *tone);
-        }
-    }
-    p.rect(0, 1200, 1000, 150, INK);
+    hills(p);
     if place.is_some() && span > 0 && span < 1440 {
-        p.label(
-            &format!(
-                "Sunrise {}     /     {}h {:02}m daylight",
-                clock(rise),
-                span / 60,
-                span % 60
-            ),
-            1291,
-            32,
+        p.pair(
+            &format!("Sunrise  {}", clock(rise)),
+            &format!("{}h {:02}m daylight", span / 60, span % 60),
+            1285,
             PAPER,
         );
-    } else {
-        p.label(date, 1291, 30, PAPER);
+    }
+}
+
+// Successive ridgelines become darker and more detailed towards the
+// foreground. The stable grain keeps the horizon still as the sun moves.
+fn hills(p: &mut Page<'_>) {
+    let mut seed = 23_u32;
+    let mut grain = |n: i32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((seed >> 16) as i32) % n
+    };
+    for (layer, (base, amp, phase, tone)) in [
+        (806., 72., 0.9, [221, 204, 170]),
+        (895., 100., 4.2, [153, 187, 170]),
+        (964., 74., 5.2, [85, 136, 136]),
+        (1060., 85., 2.0, [51, 85, 102]),
+        (1156., 65., 4.7, INK),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for x in 0..1000 {
+            let t = f64::from(x) / 1000.;
+            let y = (base
+                + amp * (t * 5. + phase).sin()
+                + 22. * (t * 14. + phase).cos()
+                + 10. * (t * 31. + phase).sin()
+                + 5. * (t * 69. + phase).cos()
+                + 2. * (t * 135. + phase).sin()) as i32
+                + grain(4);
+            p.rect(x, y, 1, 1350 - y, tone);
+            if layer >= 2 && grain(7) == 0 {
+                let height = match layer {
+                    2 => 9 + grain(16),
+                    3 => 15 + grain(34),
+                    _ => 25 + grain(88),
+                };
+                p.rect(x, y - height, 2, height + 5, tone);
+                for row in 2..height {
+                    let branch = (row + (row * 6 % height) / 2) / 6;
+                    let half = grain(branch.max(1)) + branch / 2;
+                    p.rect(x - half, y - height + row, 2 * half + 1, 1, tone);
+                }
+            }
+        }
     }
 }
 
@@ -277,9 +288,9 @@ fn planets(p: &mut Page<'_>, days: f64, place: &Place) {
     }
     if !names.is_empty() {
         p.label(
-            &format!("Rings    /    {}", names.join("   ·   ")),
-            1205,
-            24,
+            &format!("Planets    {}", names.join("   ·   ")),
+            1230,
+            21,
             PAPER,
         );
     }
@@ -320,14 +331,40 @@ fn moonrise(midnight: f64, place: &Place) -> Option<i32> {
 
 pub(super) fn stars(p: &mut Page<'_>, at: SleepMoment, date: &str, place: Option<&Place>) {
     let gold = [255, 204, 102];
-    p.center("Tonight’s sky", 120, 82, PAPER);
-    p.label(date, 196, 27, gold);
+    p.pair(date, "21:00", 82, PAPER);
+    p.center("Tonight’s sky", 177, 53, PAPER);
     p.dot(500, 663, 411, [136, 170, 187]);
     p.dot(500, 663, 408, INK);
     p.dot(500, 663, 287, [68, 102, 119]);
     p.dot(500, 663, 285, INK);
     p.rect(97, 663, 806, 2, [68, 102, 119]);
     p.rect(500, 260, 2, 807, [68, 102, 119]);
+    // Each long tick marks 15° in azimuth. East is on the left
+    // when holding the chart above your head, facing north.
+    for tick in 0..120 {
+        let angle = TAU * f64::from(tick) / 120.;
+        let (sin, cos) = angle.sin_cos();
+        let mark = |r: f64| {
+            (
+                500 + (r * sin).round() as i32,
+                663 - (r * cos).round() as i32,
+            )
+        };
+        let long = tick % 5 == 0;
+        p.line(
+            mark(416.),
+            mark(if long { 432. } else { 421. }),
+            if long { gold } else { [136, 170, 187] },
+        );
+    }
+    for (key, x, y) in [
+        ("N", 500, 219),
+        ("E", 45, 675),
+        ("W", 955, 675),
+        ("S", 500, 1137),
+    ] {
+        p.type_at(key, (x - 30, 60), y, 22, crate::Face::Text, gold);
+    }
     let unix = at.instant(at.day_number(), 21);
     let days = unix as f64 / 86400. - 10957.5;
     if let Some(place) = place {
@@ -359,12 +396,7 @@ pub(super) fn stars(p: &mut Page<'_>, at: SleepMoment, date: &str, place: Option
             }
         }
         planets(p, days, place);
-        p.label(
-            &format!("{}    /    21:00    /    North up", place.name),
-            1139,
-            30,
-            PAPER,
-        );
+        p.center(&place.name, 1189, 27, PAPER);
     } else {
         p.center("Choose a location", 634, 69, PAPER);
         p.label("kobo wallpaper location", 746, 28, gold);
@@ -372,17 +404,17 @@ pub(super) fn stars(p: &mut Page<'_>, at: SleepMoment, date: &str, place: Option
     let rise = place
         .and_then(|city| moonrise(days - 21. / 24., city))
         .map_or_else(String::new, |minutes| {
-            format!("    /    Moonrise ≈ {}", clock(minutes))
+            format!("     Moonrise ≈ {}", clock(minutes))
         });
     let lit = super::moon::lit_at(unix);
     p.label(
         &format!(
-            "{} moon    /    {:.0}% lit{rise}",
+            "{} moon, {:.0}% lit{rise}",
             if lit.waxing { "Waxing" } else { "Waning" },
             100. * lit.fraction
         ),
-        1280,
-        29,
+        1302,
+        23,
         gold,
     );
 }

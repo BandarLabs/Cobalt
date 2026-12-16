@@ -76,7 +76,7 @@ pub use kobo_ui::{with_room_given_up, Typography};
 /// A sleeping picture the runtime draws afresh at each sleep, and the moment
 /// one is drawn for: what Settings names in the owner's choice and draws
 /// small to show it.
-pub use kobo_ui::{DeskData, DeskPlace, DeskWeather, SleepMoment, SleepScene};
+pub use kobo_ui::{DeskData, DeskPlace, DeskWeather, NewsEdition, SleepMoment, SleepScene};
 pub use kobo_ui::{PencilBoard, PencilEdge, PencilMark, PencilMarkKind};
 use std::collections::BTreeMap;
 use std::collections::VecDeque;

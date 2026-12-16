@@ -83,3 +83,9 @@ On this day excerpts are from Wikipedia contributors via the
 shortened to fit, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 Change the final two path components to the displayed month and day for
 the events and linked articles. Excerpts retain that licence.
+
+NASA News reads [NASA’s news feed](https://www.nasa.gov/feed/).
+Morning paper is an opt-in personal reader for [Google News RSS](https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en).
+The feed’s copyright notice restricts use to personal, non-commercial
+reading. Headlines belong to their publishers. The bundled previews use
+sample text. No publisher images or article bodies are bundled.

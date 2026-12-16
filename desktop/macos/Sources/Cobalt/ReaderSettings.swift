@@ -263,10 +263,64 @@ private struct SleepSection: View {
     }
 }
 
+private struct NewspaperEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var country: String
+    @State private var selected: [String]
+    let wallpaper: Wallpapers
+    let save: (String) -> Void
+
+    init(wallpaper: Wallpapers, save: @escaping (String) -> Void) {
+        self.wallpaper = wallpaper
+        self.save = save
+        let parts = (wallpaper.edition ?? "IN:top").split(separator: ":")
+        _country = State(initialValue: parts.first.map(String.init) ?? "IN")
+        _selected = State(initialValue: parts.last?.split(separator: ",").map(String.init) ?? [])
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("The Morning Paper").font(.title2.bold())
+            Picker("English edition", selection: $country) {
+                ForEach((wallpaper.countries ?? []).filter { $0.count == 2 }, id: \.self) { pair in
+                    Text(pair[1]).tag(pair[0])
+                }
+            }
+            Text("Choose one to three sections in reading order.").font(.headline)
+            ForEach(wallpaper.sections ?? [], id: \.self) { topic in
+                Toggle(topic.capitalized, isOn: Binding(
+                    get: { selected.contains(topic) },
+                    set: { on in
+                        if on { selected.append(topic) }
+                        else { selected.removeAll { $0 == topic } }
+                    }
+                ))
+                .disabled(selected.count >= 3 && !selected.contains(topic))
+            }
+            Text("Google News receives your country and sections. For personal, non-commercial use only.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Use This Edition") {
+                    save(country + ":" + selected.joined(separator: ","))
+                    dismiss()
+                }
+                .disabled(selected.isEmpty || selected.count > 3)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 400)
+    }
+}
+
 private struct WallpaperSection: View {
     @EnvironmentObject private var store: Companion
     @State private var photos: [PhotosPickerItem] = []
 
+    @State private var editingPaper = false
     @State private var category: Bool?
     private var wallpaper: Wallpapers? { store.panels.sleep.value?.wallpaper }
     private var changing: Bool { store.panels.changing != nil }
@@ -307,7 +361,11 @@ private struct WallpaperSection: View {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                     ForEach(wallpaper.pictures.filter { $0.isDynamic == dynamic }) { picture in
                         Tile(picture: picture, data: store.panels.pictures[picture.name]) {
-                            Task { await store.changeReader("wallpaper.choose", to: picture.name) }
+                            if picture.name == "newspaper" {
+                                editingPaper = true
+                            } else {
+                                Task { await store.changeReader("wallpaper.choose", to: picture.name) }
+                            }
                         }
                         .disabled(changing)
                         .contextMenu {
@@ -319,6 +377,11 @@ private struct WallpaperSection: View {
                         }
                         .help(picture.hint ?? picture.title)
                         .task { await store.loadSleepPicture(picture.name) }
+                    }
+                }
+                .sheet(isPresented: $editingPaper) {
+                    NewspaperEditor(wallpaper: wallpaper) { value in
+                        Task { await store.changeReader("wallpaper.edition", to: value) }
                     }
                 }
                 .padding(.vertical, 4)

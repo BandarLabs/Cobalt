@@ -33,7 +33,8 @@ scenes! {
     MoonsPaper => ("moons-paper", "Moons, paper", "Moves the ring at midnight and turns the month automatically."),
     Earth => ("earth", "Earth from space", "The latest available NASA EPIC photograph, dated at capture."),
     Astronomy => ("astronomy", "Astronomy", "A new astronomy photograph and a little of its story each day."),
-    News => ("paper", "Morning paper", "Three NASA headlines, refreshed twice a day over Wi-Fi."),
+    News => ("paper", "NASA News", "Photography and headlines from NASA, twice daily."),
+    Newspaper => ("newspaper", "Morning paper", "Choose an English edition and up to three sections. Personal use only."),
     Family => ("family", "Family frame", "Rotates through your Frame photos, visible while asleep."),
     History => ("history", "On this day", "An event from this date in Wikipedia’s history feed."),
     Botanical => ("botanical", "Botanical almanac", "A different illustrated plant study each day."),
@@ -124,7 +125,7 @@ impl SleepScene {
                     21600
                 }
             }
-            Self::News => 43200,
+            Self::News | Self::Newspaper => 43200,
             _ => 86400,
         };
         Some(now.unix + period - now.local().rem_euclid(period))

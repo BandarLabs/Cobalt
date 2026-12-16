@@ -40,6 +40,11 @@ fn request(choice: SleepScene, at: SleepMoment) -> Option<Request> {
     }
     let root = Path::new(COBALT_ROOT);
     let current = scene(choice, at);
+    if current == SleepScene::Newspaper {
+        let file = root.join("state/settings").join(kobo_ui::NewsEdition::KEY);
+        let edition = fs::read_to_string(file).ok()?;
+        return Request::newspaper(at, powered(), &edition);
+    }
     Request::new(
         current,
         at,

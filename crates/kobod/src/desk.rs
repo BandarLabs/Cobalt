@@ -229,7 +229,7 @@ fn family(root: &Path, now: SleepMoment, desk: bool, data: &mut DeskData) {
                         .collect();
                     data.credit = f[2].parse().ok().map_or_else(
                         || f[3].to_owned(),
-                        |unix| format!("{}   /   {}", f[3], SleepMoment { unix, ..now }.date()),
+                        |unix| format!("{}     {}", f[3], SleepMoment { unix, ..now }.date()),
                     );
                     break;
                 }

@@ -18,7 +18,8 @@ pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
 pub use notice::notice_rect;
 pub use wallpaper::{
     draw_chosen, draw_chosen_noted, draw_sleeping, draw_sleeping_noted, ChosenPicture, DeskData,
-    LogoPlace, Place as DeskPlace, SleepMoment, SleepScene, Weather as DeskWeather, SLEEPING,
+    LogoPlace, NewsEdition, Place as DeskPlace, SleepMoment, SleepScene, Weather as DeskWeather,
+    SLEEPING,
 };
 pub mod keyboard;
 mod pencil;

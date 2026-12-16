@@ -3329,6 +3329,13 @@ impl KoboApp for Settings {
         if self.time_zone_action(context, action) {
             return;
         }
+        if action == ActionId::BACK
+            && self.view == View::SleepPicture
+            && self.sleep_picture.close_edition()
+        {
+            self.show(context);
+            return;
+        }
         if action == ActionId::BACK {
             self.view = match self.view {
                 View::UpdateChannelConfirm => View::UpdateOptions,

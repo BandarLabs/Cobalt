@@ -267,6 +267,9 @@ fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), S
                 .ok_or_else(wrong)?;
             words(&["sleep", "after", minutes])
         }
+        "wallpaper.edition" if kobo_ui::NewsEdition::parse(value).is_some() => {
+            words(&["wallpaper", "edition", value])
+        }
         "wallpaper.mode" if matches!(value, "auto" | "battery") => {
             words(&["wallpaper", "mode", value])
         }
@@ -933,6 +936,11 @@ mod tests {
             assert_eq!(change_line("sleep.appearance", mode).unwrap().1, "sleep");
         }
         assert!(line("sleep.appearance", "unknown").is_err());
+        assert_eq!(
+            line("wallpaper.edition", "IN:top,science").unwrap(),
+            "wallpaper edition IN:top,science"
+        );
+        assert!(line("wallpaper.edition", "IN:top,--sim").is_err());
         assert_eq!(line("wallpaper.logo", "top").unwrap(), "wallpaper logo top");
         assert_eq!(
             line("wallpaper.choose", "picture-harbour.jpg").unwrap(),

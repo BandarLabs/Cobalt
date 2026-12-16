@@ -77,6 +77,7 @@ const USAGE: &str = concat!(
      \x20                 changes the picture at each sleep.\n\
      \x20 mode auto|battery   Desk refresh on power, or save battery always.\n\
      \x20 location LAT,LON,CITY|clear   Weather sends coordinates to Open-Meteo.\n\
+     \x20 edition IN:top,business,science   Choose the personal Google News paper.\n\
      \x20 highlight TEXT|clear   A favourite line for Reading life.\n\
      \x20 agenda FILE|clear   Tab-separated local date, HH:MM and event.\n\
      \x20 border on|off   Keep all of the picture inside a white border, or\n\
@@ -100,6 +101,17 @@ pub enum Target {
 
 fn desk_option(verb: &str, rest: &[String]) -> Result<(), String> {
     match verb {
+        "edition" => one(USAGE, rest, |target, word| {
+            let edition = kobo_ui::NewsEdition::parse(word).ok_or(
+                "Choose a country and one to three different sections, such as IN:world,sports,science.",
+            )?;
+            Files::of(target).write(
+                Place::State,
+                kobo_ui::NewsEdition::KEY,
+                edition.kept().as_bytes(),
+            )?;
+            choose(target, "newspaper").map(|_| ())
+        }),
         "mode" => one(USAGE, rest, |target, word| {
             if !matches!(word, "auto" | "battery") {
                 return Err("Choose auto or battery.".into());
@@ -156,7 +168,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     };
     match verb.as_str() {
         "ls" => list(rest),
-        "mode" | "location" | "highlight" | "agenda" => desk_option(verb, rest),
+        "edition" | "mode" | "location" | "highlight" | "agenda" => desk_option(verb, rest),
         "add" => add(rest),
         "choose" => one(USAGE, rest, |target, name| {
             let chosen = choose(target, name)?;
@@ -1089,6 +1101,7 @@ pub struct Wallpapers {
     pub border: bool,
     pub logo_top: bool,
     pub battery_only: bool,
+    pub edition: Option<kobo_ui::NewsEdition>,
     pub pictures: Vec<Wallpaper>,
 }
 
@@ -1165,6 +1178,7 @@ pub fn wallpapers(target: &Target) -> Result<Wallpapers, String> {
         border: record(FIT)? == "whole",
         logo_top: record(LOGO)? == "top",
         battery_only: record("desk-mode")? == "battery",
+        edition: kobo_ui::NewsEdition::parse(&record(kobo_ui::NewsEdition::KEY)?),
         pictures,
     })
 }
@@ -1190,6 +1204,9 @@ pub fn wallpapers_json(wallpapers: &Wallpapers) -> serde_json::Value {
     serde_json::json!({
         "chosen": wallpapers.chosen,
         "border": wallpapers.border,
+        "edition":wallpapers.edition.as_ref().map(kobo_ui::NewsEdition::kept),
+        "countries":kobo_ui::NewsEdition::COUNTRIES,
+        "sections":kobo_ui::NewsEdition::SECTIONS,
         "mode": if wallpapers.battery_only {"battery"}else{"auto"},
         "logo": if wallpapers.logo_top { "top" } else { "bottom" },
         "pictures": pictures,
@@ -1465,6 +1482,9 @@ fn find<'a>(wallpapers: &'a Wallpapers, word: &str) -> Result<&'a Wallpaper, Str
 pub fn choose(target: &Target, word: &str) -> Result<Wallpaper, String> {
     let wallpapers = wallpapers(target)?;
     let picture = find(&wallpapers, word)?.clone();
+    if picture.name == "newspaper" && wallpapers.edition.is_none() {
+        return Err("Choose your personal edition first with kobo wallpaper edition IN:top,business,science".into());
+    }
     let files = Files::of(target);
     if is_drawn(&picture.name) {
         files.remove(Place::Settings, PREPARED)?;
@@ -1909,6 +1929,7 @@ mod tests {
             border: false,
             logo_top: false,
             battery_only: false,
+            edition: None,
             pictures: vec![
                 Wallpaper {
                     name: "cobalt.great-wave.jpg".to_owned(),

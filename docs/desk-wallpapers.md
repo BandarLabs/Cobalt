@@ -23,7 +23,7 @@ Through the day shows moons before 06:00, weather from 06:00, art from
 | --- | --- | --- |
 | Weather window, The day ahead | 30 minutes | 3 hours |
 | Family frame, Daylight | Hourly | 6 hours |
-| Morning paper | Midnight and noon | Midnight and noon |
+| Morning paper, NASA News | Midnight and noon | Midnight and noon |
 | Both moon calendars, The daily print, Space archive, Astronomy, Earth from space, On this day, Botanical almanac, Year in dots, Reading life, Tonight’s sky, Postcards | Local midnight | Local midnight |
 
 Auto switches to the slower schedule when unplugged. Battery saver keeps
@@ -67,12 +67,36 @@ The reader never chooses an annotation for you. The three personal scenes
 are visible to anyone who can see the reader. Use `clear` in place of the
 city, file or quotation to remove it.
 
+## Choose a newspaper
+
+Choose **Dynamic → Morning paper** on the reader or Mac. Pick an English
+edition, then one to three sections in the order you want to read them.
+Tap **Use this edition**. On a paired computer, this example selects the
+India edition with Top, Science and Business in that order.
+
+```sh
+kobo wallpaper edition IN:top,science,business
+```
+
+Editions are India (IN), US, UK (GB), Canada (CA), Australia (AU),
+New Zealand (NZ), Ireland (IE), Singapore (SG), South Africa (ZA) and
+the Philippines (PH). Choose from top, world, business, technology,
+sports, science, health and entertainment.
+
+Google News receives the edition and sections. Its RSS feed is for
+personal, non-commercial reading only. Cobalt requests headline feeds,
+shows publishers and skips duplicate titles. It favours headlines that fit
+the printed columns. It does not open the articles
+or download publishers’ photos. Switching wallpapers stops those requests.
+**NASA News** is a separate edition from NASA’s own feed.
+
 ## Online sources
 
 The daily print uses The Met’s Open Access collection. Space archive
 uses NASA’s Image of the Day, Astronomy rotates curated NASA images,
-and Earth from space dates the latest available EPIC photograph. Morning
-paper shows NASA headlines. On this day uses Wikipedia and only displays Commons images marked public domain or CC0. No API keys are
+and Earth from space dates the latest available EPIC photograph.
+On this day uses Wikipedia and only displays Commons images marked
+public domain or CC0. No API keys are
 needed. See [credits and terms](../licenses/WALLPAPERS.md#desk-editions),
 including the personal, non-commercial limit on free weather requests.
 

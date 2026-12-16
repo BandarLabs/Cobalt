@@ -46,6 +46,9 @@ public struct Wallpapers: Decodable, Equatable, Sendable {
     /// "top" or "bottom".
     public var logo: String
     public var mode: String?
+    public var edition: String?
+    public var countries: [[String]]?
+    public var sections: [String]?
     public var pictures: [SleepPicture]
 
     public init(chosen: String, border: Bool, logo: String, pictures: [SleepPicture]) {

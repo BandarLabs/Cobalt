@@ -1,7 +1,7 @@
 //! Fixed HTTPS sources. A feed cannot choose an arbitrary host for the
 //! second request. Every download shares a cancellation flag and byte caps.
 use kobo_json::Value;
-use kobo_ui::{DeskData, DeskPlace, DeskWeather, SleepMoment, SleepScene as Scene};
+use kobo_ui::{DeskData, DeskPlace, DeskWeather, NewsEdition, SleepMoment, SleepScene as Scene};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -96,7 +96,7 @@ fn earth(get: &Get<'_>, data: &mut DeskData) -> Option<()> {
             day_path.replace('-', "/")
         ),
     )?);
-    data.caption = format!("NASA   /   {} UTC", stamp.get(..16)?);
+    data.caption = format!("NASA     {} UTC", stamp.get(..16)?);
     Some(())
 }
 
@@ -138,9 +138,14 @@ fn rss_title(item: &str) -> Option<String> {
         &title
             .replace("&#8217;", "’")
             .replace("&#8211;", "–")
-            .replace("&amp;", "&")
-            .replace("&quot;", "\""),
-        140,
+            .replace("&#8216;", "‘")
+            .replace("&#8220;", "“")
+            .replace("&#8221;", "”")
+            .replace("&#39;", "’")
+            .replace("&apos;", "’")
+            .replace("&quot;", "\"")
+            .replace("&amp;", "&"),
+        320,
     );
     (!title.is_empty()).then_some(title)
 }
@@ -203,10 +208,75 @@ fn history(get: &Get<'_>, now: SleepMoment, day: usize, data: &mut DeskData) -> 
     let event = events.get(day.checked_rem(events.len())?)?;
     data.history = Some((
         event.get("year")?.as_i64()?.to_string(),
-        short(event.get("text")?.as_str()?, 380),
+        short(
+            &event
+                .get("text")?
+                .as_str()?
+                .replace(" (audio featured)", "")
+                .replace(" (pictured)", ""),
+            380,
+        ),
     ));
     data.image = historical_photo(get, event);
     Some(())
+}
+
+// Titles and publisher names only. No article links, tracking redirects,
+// publisher images or HTML from the description are loaded.
+fn newspaper(edition: &NewsEdition, get: &Get<'_>) -> Option<DeskData> {
+    let mut columns = Vec::new();
+    for &topic in &edition.sections {
+        let path = if topic == "top" {
+            String::new()
+        } else {
+            format!("/headlines/section/topic/{}", topic.to_ascii_uppercase())
+        };
+        let country = edition.country;
+        let url = format!(
+            "https://news.google.com/rss{path}?hl=en-{country}&gl={country}&ceid={country}:en"
+        );
+        let rss = String::from_utf8(get(&url, TEXT)?).ok()?;
+        let stories = rss
+            .split("<item>")
+            .skip(1)
+            .filter_map(|item| {
+                let item = item.split_once("</item>")?.0;
+                let title = rss_title(item)?;
+                let source = between(item, "<source ", "</source>")?.split_once('>')?.1;
+                let publisher = short(&source.replace("&amp;", "&"), 45);
+                if publisher.is_empty() {
+                    return None;
+                }
+                let text = title
+                    .strip_suffix(&format!(" - {publisher}"))
+                    .unwrap_or(&title)
+                    .trim();
+                if text.is_empty() || text.chars().count() >= 320 {
+                    return None;
+                }
+                Some((text.to_owned(), (topic.to_owned(), publisher)))
+            })
+            .take(8)
+            .collect::<Vec<_>>();
+        columns.push(stories);
+    }
+    let mut data = DeskData {
+        caption: edition.title().to_owned(),
+        ..DeskData::default()
+    };
+    for n in 0..3 {
+        // Preserve feed order among titles that will fit the column.
+        // A long wire title can still be used if no shorter one is available.
+        let limit = if n == 0 { 105 } else { 80 };
+        let (title, source) = columns
+            .get(n % columns.len())?
+            .iter()
+            .filter(|(title, _)| !data.headlines.iter().any(|s| s.eq_ignore_ascii_case(title)))
+            .min_by_key(|(title, _)| title.chars().count().saturating_sub(limit))?;
+        data.headlines.push(title.clone());
+        data.sources.push(source.clone());
+    }
+    Some(data)
 }
 
 fn update(
@@ -236,7 +306,7 @@ fn update(
             }
             data.caption = rss_title(item)?;
             data.credit = format!(
-                "NASA  /  {}",
+                "NASA     {}",
                 between(item, "<pubDate>", "</pubDate>")?.get(..16)?
             );
             data.image = Some(photo(get, &format!("{url}?w=1024"))?);
@@ -280,9 +350,17 @@ fn update(
                 .split("<item>")
                 .skip(1)
                 .filter_map(rss_title)
+                .map(|title| {
+                    if title.starts_with("APOD:") {
+                        if let Some((_, subject)) = title.split_once(" – ") {
+                            return subject.to_owned();
+                        }
+                    }
+                    title
+                })
                 .take(3)
                 .collect();
-            if data.headlines.is_empty() {
+            if data.headlines.len() < 3 {
                 return None;
             }
             data.credit = between(&rss, "<lastBuildDate>", "</lastBuildDate>")?
@@ -298,6 +376,7 @@ fn update(
 #[derive(Clone, PartialEq)]
 pub struct Request {
     scene: Scene,
+    edition: Option<NewsEdition>,
     place: Option<DeskPlace>,
     now: SleepMoment,
     until: i64,
@@ -331,7 +410,20 @@ impl Request {
         };
         Some(Self {
             scene,
+            edition: None,
             place,
+            now,
+            until: scene.next_refresh(now, desk)?,
+        })
+    }
+    #[must_use]
+    pub fn newspaper(now: SleepMoment, desk: bool, edition: &str) -> Option<Self> {
+        let scene = Scene::Newspaper;
+        let edition = NewsEdition::parse(edition)?;
+        Some(Self {
+            scene,
+            edition: Some(edition),
+            place: None,
             now,
             until: scene.next_refresh(now, desk)?,
         })
@@ -342,6 +434,7 @@ impl Request {
         let (key, data) = guard.as_ref()?;
         (key.scene == self.scene
             && key.place == self.place
+            && key.edition == self.edition
             && key.now.offset_minutes == self.now.offset_minutes
             && (key.now.unix..key.until.min(self.until)).contains(&self.now.unix))
         .then(|| data.clone())
@@ -365,7 +458,11 @@ impl Request {
             )
             .ok()
         };
-        let Some(data) = update(self.scene, self.now, self.place.as_ref(), &get) else {
+        let response = match &self.edition {
+            Some(edition) => newspaper(edition, &get),
+            None => update(self.scene, self.now, self.place.as_ref(), &get),
+        };
+        let Some(data) = response else {
             return false;
         };
         if cancel.load(Ordering::Acquire) {
@@ -386,6 +483,36 @@ mod tests {
         unix: 1_797_413_400,
         offset_minutes: 330,
     };
+    #[test]
+    fn regional_paper_requires_a_complete_attributed_edition() {
+        let edition = NewsEdition::parse("IN:top,science").unwrap();
+        let result = newspaper(&edition, &|url, _| {
+            use std::fmt::Write as _;
+            assert!(url.starts_with("https://news.google.com/rss"));
+            assert!(url.ends_with("hl=en-IN&gl=IN&ceid=IN:en"));
+            let long = "Long story ".repeat(18);
+            let titles = if url.contains("/SCIENCE?") {
+                ["Same", long.as_str(), "Space"]
+            } else {
+                ["Same", "Markets", "Travel"]
+            };
+            let mut rss = String::new();
+            for title in titles {
+                write!(rss, r#"<item><title>{title} - Daily</title><source url="https://invalid.example">Daily</source></item>"#).unwrap();
+            }
+            Some(rss.into_bytes())
+        }).unwrap();
+        assert_eq!(result.headlines, ["Same", "Space", "Markets"]);
+        assert_eq!(result.sources[1], ("science".into(), "Daily".into()));
+        assert!(newspaper(&edition, &|_, _| Some(
+            b"<item><title>Missing source</title></item>".to_vec()
+        ))
+        .is_none());
+        assert!(Request::new(Scene::Newspaper, NOW, false, None).is_none());
+        assert!(Request::newspaper(NOW, false, "IN:").is_none());
+        assert!(Request::newspaper(NOW, false, "IN:business").is_some());
+    }
+
     #[test]
     fn reject_nonpublic_art_and_offsite_images_before_fetching_pixels() {
         for object in [

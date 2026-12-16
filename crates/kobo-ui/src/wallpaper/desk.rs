@@ -10,7 +10,7 @@ use super::{SleepMoment, SleepScene};
 use crate::{Face, Surface};
 
 type Rgb = [u8; 3];
-pub(super) const PAPER: Rgb = [255, 255, 238];
+pub(super) const PAPER: Rgb = [255; 3];
 pub(super) const INK: Rgb = [17, 34, 51];
 pub(super) const RUST: Rgb = [170, 51, 17];
 pub(super) const TEAL: Rgb = [0, 102, 102];
@@ -76,6 +76,8 @@ pub struct DeskData {
     pub weather: Option<Weather>,
     pub events: Vec<(String, String)>,
     pub headlines: Vec<String>,
+    /// Section and publisher of each regional headline in reading order.
+    pub sources: Vec<(String, String)>,
     pub history: Option<(String, String)>,
     pub book: Option<(String, u32, u32)>,
     pub streak: u32,
@@ -92,7 +94,8 @@ impl DeskData {
         match scene {
             S::Weather => self.weather.is_some() && self.place.is_some(),
             S::Daylight | S::Sky => self.place.is_some(),
-            S::News => !self.headlines.is_empty(),
+            S::News => self.headlines.len() >= 3,
+            S::Newspaper => self.headlines.len() >= 3 && self.sources.len() >= 3,
             S::History => self.history.is_some(),
             S::Reading => self.book.is_some(),
             S::Family => self.image.is_some(),
@@ -128,13 +131,32 @@ impl DeskData {
             ]
             .map(|(a, b)| (a.into(), b.into()))
             .to_vec(),
-            headlines: [
-                "A new eye on the southern sky",
-                "The long return of the river otter",
-                "Inside the library that travels by boat",
-            ]
+            headlines: if scene == SleepScene::News {
+                [
+                    "A new eye on the southern sky",
+                    "Mapping the ice beneath the surface of Mars",
+                    "A lunar rover takes its first steps",
+                ]
+            } else {
+                [
+                    "A new eye on the southern sky",
+                    "The long return of the river otter",
+                    "Inside the library that travels by boat",
+                ]
+            }
             .map(String::from)
             .to_vec(),
+            sources: if scene == SleepScene::Newspaper {
+                [
+                    ("Science", "Observatory"),
+                    ("World", "River Journal"),
+                    ("Top", "The Gazette"),
+                ]
+                .map(|(section, source)| (section.into(), source.into()))
+                .to_vec()
+            } else {
+                Vec::new()
+            },
             history: Some((
                 "1775".into(),
                 concat!(
@@ -153,12 +175,19 @@ impl DeskData {
                 String::new()
             },
             credit: if family {
-                "Ansel Adams  /  1942".into()
+                "Ansel Adams, 1942".into()
             } else {
                 String::new()
             },
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Align {
+    Left,
+    Center,
+    Right,
 }
 
 pub(super) struct Page<'a> {
@@ -205,7 +234,26 @@ impl Page<'_> {
             self.dot(a.0 + (b.0 - a.0) * t / n, a.1 + (b.1 - a.1) * t / n, 2, c);
         }
     }
-    fn type_at(&mut self, words: &str, span: (i32, i32), base: i32, size: i32, face: Face, c: Rgb) {
+    pub(super) fn type_at(
+        &mut self,
+        words: &str,
+        span: (i32, i32),
+        base: i32,
+        size: i32,
+        face: Face,
+        c: Rgb,
+    ) {
+        self.typeset(words, span, base, (size, face, c), Align::Center);
+    }
+    fn typeset(
+        &mut self,
+        words: &str,
+        span: (i32, i32),
+        base: i32,
+        style: (i32, Face, Rgb),
+        align: Align,
+    ) {
+        let (size, face, c) = style;
         let (x, w) = span;
         let mut cap = self.px(size).max(1);
         let room = self.px(w);
@@ -222,7 +270,14 @@ impl Page<'_> {
             }
             label.push('…');
         }
-        let left = self.x0 + self.px(x) + (room - text_width(&label, face, cap)) / 2;
+        let spare = room - text_width(&label, face, cap);
+        let left = self.x0
+            + self.px(x)
+            + match align {
+                Align::Left => 0,
+                Align::Center => spare / 2,
+                Align::Right => spare,
+            };
         text(
             self.surface,
             &label,
@@ -232,12 +287,107 @@ impl Page<'_> {
             c,
         );
     }
+    pub(super) fn pair(&mut self, left: &str, right: &str, base: i32, c: Rgb) {
+        self.typeset(left, (62, 496), base, (24, Face::Text, c), Align::Left);
+        self.typeset(right, (562, 376), base, (24, Face::Text, c), Align::Right);
+    }
+
+    fn caption(&mut self, title: &str, detail: &str, base: i32, c: Rgb, accent: Rgb) {
+        self.typeset(title, (62, 876), base, (46, Face::Reading, c), Align::Left);
+        self.typeset(
+            detail,
+            (63, 874),
+            base + 69,
+            (25, Face::Text, accent),
+            Align::Left,
+        );
+    }
+
     pub(super) fn center(&mut self, words: &str, y: i32, size: i32, c: Rgb) {
         self.type_at(words, (56, 888), y, size, Face::Reading, c);
     }
     pub(super) fn label(&mut self, words: &str, y: i32, size: i32, c: Rgb) {
         self.type_at(&words.to_uppercase(), (52, 896), y, size, Face::Text, c);
     }
+    // Fit each headline independently, preserving the hierarchy between
+    // the lead and the two narrower columns. Shrink before dropping words.
+    fn headline(&mut self, words: &str, bounds: (i32, i32, i32, i32), max: i32) {
+        let (x, y, width, height) = bounds;
+        let mut size = max;
+        loop {
+            let mut rows = vec![String::new()];
+            let pitch = size * 3 / 2;
+            let mut full = false;
+            for word in words.split_whitespace() {
+                let row = rows.len() - 1;
+                let next = format!("{} {word}", rows[row]);
+                if rows[row].is_empty()
+                    || text_width(&next, Face::Reading, self.px(size)) <= self.px(width)
+                {
+                    rows[row] = next.trim_start().to_owned();
+                } else if (row as i32 + 2) * pitch <= height {
+                    rows.push(word.to_owned());
+                } else {
+                    full = true;
+                    rows[row].push('…');
+                    break;
+                }
+            }
+            if full && size > 24 {
+                size -= 2;
+                continue;
+            }
+            let base = y + (height - rows.len() as i32 * pitch) / 2 + size;
+            for (n, row) in rows.iter().enumerate() {
+                self.type_at(
+                    row,
+                    (x, width),
+                    base + n as i32 * pitch,
+                    size,
+                    Face::Reading,
+                    INK,
+                );
+            }
+            break;
+        }
+    }
+
+    fn newspaper(&mut self, data: &DeskData, dateline: &str) {
+        self.center("The Morning Paper", 138, 89, INK);
+        self.rect(48, 179, 904, 6, INK);
+        let edition = if data.sample { "Sample" } else { &data.caption };
+        self.label(&format!("{edition} edition      {dateline}"), 235, 24, INK);
+        self.rect(48, 261, 904, 2, INK);
+        self.rect(48, 269, 904, 2, INK);
+        // The first selected section leads. The remaining two follow
+        // left to right, with the publisher directly under each story.
+        for (i, (section, source)) in data.sources.iter().take(3).enumerate() {
+            let (x, width, top, height, size) = match i {
+                0 => (58, 884, 328, 300, 54),
+                1 => (50, 415, 803, 336, 36),
+                _ => (535, 415, 803, 336, 36),
+            };
+            let span = (x, width);
+            self.type_at(&section.to_uppercase(), span, top, 23, Face::Text, RUST);
+            self.headline(&data.headlines[i], (x, top + 24, width, height), size);
+            self.type_at(source, span, top + height + 68, 22, Face::Text, TEAL);
+        }
+        self.rect(48, 739, 904, 3, INK);
+        self.rect(499, 772, 2, 452, INK);
+        self.rect(48, 1251, 904, 2, INK);
+        self.rect(48, 1259, 904, 5, INK);
+        self.label(
+            if data.sample {
+                "Sample headlines"
+            } else {
+                "Via Google News"
+            },
+            1315,
+            19,
+            INK,
+        );
+    }
+
     fn paragraph(&mut self, s: &str, base: i32, size: i32, lines: usize, c: Rgb) {
         let mut rows = vec![String::new()];
         for word in s.split_whitespace() {
@@ -262,14 +412,31 @@ impl Page<'_> {
             self.center(row, base + i as i32 * size * 17 / 10, size, c);
         }
     }
-    fn image(&mut self, bytes: &[u8], (x, y, w, h): (i32, i32, i32, i32)) -> bool {
+    fn image(&mut self, bytes: &[u8], bounds: (i32, i32, i32, i32)) -> bool {
+        self.picture(bytes, bounds, kobo_image::sleep::Border::None)
+    }
+    fn print(&mut self, bytes: &[u8], height: i32) -> bool {
+        // Keep every edge of the original. The mat absorbs the difference
+        // between the aspect ratio of a portrait and a landscape.
+        self.picture(
+            bytes,
+            (0, 0, 1000, height),
+            kobo_image::sleep::Border::White(0),
+        )
+    }
+    fn picture(
+        &mut self,
+        bytes: &[u8],
+        (x, y, w, h): (i32, i32, i32, i32),
+        border: kobo_image::sleep::Border,
+    ) -> bool {
         let (left, top) = (self.x0 + self.px(x), self.y0 + self.px(y));
         let (width, height) = (self.px(x + w) - self.px(x), self.px(y + h) - self.px(y));
         let Ok(pic) = kobo_image::sleep::prepare(
             bytes,
             (width as u32, height as u32),
             self.surface.chroma.is_some(),
-            kobo_image::sleep::Border::None,
+            border,
         ) else {
             return false;
         };
@@ -357,8 +524,9 @@ pub(super) fn draw(
     let ordinal = day - day_number(d.year, 1, 1);
     let total = day_number(d.year + 1, 1, 1) - day_number(d.year, 1, 1);
     let month = MONTHS[usize::from(d.month) - 1];
-    let weekday = WEEKDAYS[weekday(day)];
-    let dateline = format!("{weekday}    /    {} {month}", d.date);
+    let day_index = weekday(day);
+    let weekday = WEEKDAYS[day_index];
+    let dateline = format!("{weekday}, {} {month}", d.date);
     let index = day.unsigned_abs() as usize;
     let place = data
         .place
@@ -373,17 +541,14 @@ pub(super) fn draw(
                 Some(2..=48) => CLOUDS,
                 _ => TETONS,
             };
-            p.image(photo, (0, 0, 1000, 864));
-            p.label(&format!("{place}     /     {dateline}"), 944, 30, TEAL);
-            p.rect(58, 980, 884, 4, INK);
+            p.image(photo, (0, 0, 1000, 908));
             if let Some(w) = &data.weather {
-                p.type_at(
+                p.typeset(
                     &format!("{}°", w.temperature),
-                    (38, 392),
-                    1202,
-                    177,
-                    Face::Reading,
-                    INK,
+                    (54, 365),
+                    1150,
+                    (166, Face::Reading, INK),
+                    Align::Left,
                 );
                 let condition = match w.code {
                     0 => "Clear",
@@ -396,24 +561,31 @@ pub(super) fn draw(
                     95.. => "Storms",
                     _ => "Rain",
                 };
-                let message = w
+                p.typeset(
+                    place,
+                    (430, 510),
+                    1028,
+                    (47, Face::Reading, INK),
+                    Align::Left,
+                );
+                p.typeset(
+                    condition,
+                    (430, 510),
+                    1106,
+                    (33, Face::Text, TEAL),
+                    Align::Left,
+                );
+                let rain = w
                     .rain
-                    .map_or_else(|| condition.to_owned(), |h| format!("Rain from {h:02}:00"));
-                p.type_at(&message, (420, 528), 1093, 53, Face::Reading, INK);
-                p.type_at(
-                    &format!("HIGH {}°     LOW {}°", w.high, w.low),
-                    (420, 528),
-                    1185,
-                    33,
-                    Face::Text,
-                    RUST,
+                    .map_or_else(String::new, |h| format!("    Rain from {h:02}:00"));
+                p.typeset(
+                    &format!("High {}°    Low {}°{rain}", w.high, w.low),
+                    (430, 510),
+                    1165,
+                    (25, Face::Text, INK),
+                    Align::Left,
                 );
-                p.label(
-                    &format!("{condition}    /    Open-Meteo    /    {}", w.time),
-                    1300,
-                    22,
-                    TEAL,
-                );
+                p.pair(&dateline, &format!("Open-Meteo    {}", w.time), 1283, INK);
             }
         }
         S::Museum | S::StaticRandom => {
@@ -445,28 +617,26 @@ pub(super) fn draw(
                 ),
             ];
             let (photo, artist, title, medium) = art[(index + 2) % art.len()];
-            p.label(
-                &format!("The daily print    /    {} {month}", d.date),
-                81,
-                31,
+            let live = data
+                .image
+                .as_ref()
+                .is_some_and(|bytes| p.print(bytes, 1080));
+            if !live {
+                p.print(photo, 1080);
+            }
+            let by = if live { &data.credit } else { artist };
+            let detail = if live {
+                format!("{by}     The Met")
+            } else {
+                format!("{by}     {medium}     The Met")
+            };
+            p.caption(
+                if live { &data.caption } else { title },
+                &detail,
+                1170,
+                INK,
                 TEAL,
             );
-            let live = p.plate(data, photo, (60, 387, 880, 615));
-            p.rect(60, 119, 880, 4, INK);
-            p.center(if live { &data.credit } else { artist }, 321, 144, INK);
-            p.center(if live { &data.caption } else { title }, 1094, 44, INK);
-            p.label(
-                if live {
-                    "Open access collection"
-                } else {
-                    medium
-                },
-                1169,
-                25,
-                RUST,
-            );
-            p.rect(60, 1225, 880, 3, INK);
-            p.label("The Metropolitan Museum of Art", 1297, 26, INK);
         }
         S::Archive | S::Astronomy => {
             let archive = scene == S::Archive;
@@ -497,116 +667,198 @@ pub(super) fn draw(
             } else {
                 1 + index % 2
             }];
-            p.label(
-                if archive {
-                    "NASA    /    Space archive"
-                } else {
-                    "Astronomy    /    NASA"
-                },
-                76,
-                32,
-                GOLD,
-            );
             let live = if data.image.is_none() && std::ptr::eq(photo, APOLLO) {
-                p.image(photo, (180, 123, 640, 866));
+                p.image(photo, (109, 59, 782, 1058));
                 false
             } else {
-                p.plate(data, photo, (0, 123, 1000, 866))
+                p.plate(data, photo, (0, 0, 1000, 1090))
             };
-            p.center(if live { &data.caption } else { title }, 1125, 85, PAPER);
-            p.paragraph(if live { &data.credit } else { fact }, 1220, 32, 2, GOLD);
+            let detail = if live {
+                data.credit.clone()
+            } else {
+                format!("NASA     {fact}")
+            };
+            p.caption(
+                if live { &data.caption } else { title },
+                &detail,
+                1201,
+                PAPER,
+                GOLD,
+            );
         }
         S::Earth => {
-            p.label("DSCOVR     /     EPIC", 93, 36, GOLD);
-            let live = p.plate(data, EARTH, (18, 138, 964, 964));
-            p.center("Earth from space", 1190, 64, PAPER);
-            p.label(
+            let live = p.plate(data, EARTH, (0, 130, 1000, 1000));
+            p.pair("DSCOVR", "EPIC", 83, PAPER);
+            p.caption(
+                "Earth from space",
                 if live {
                     &data.caption
                 } else {
-                    "NASA    /    13 Dec 2026    /    00:59 UTC"
+                    "NASA     13 Dec 2026 at 00:59 UTC"
                 },
-                1287,
-                27,
+                1200,
+                PAPER,
                 GOLD,
             );
         }
         S::Family => {
             if p.plate(data, TETONS, (0, 0, 1000, 1080)) {
-                p.center(&data.caption, 1192, 55, INK);
-                p.label(&data.credit, 1283, 29, TEAL);
+                p.caption(&data.caption, &data.credit, 1192, INK, TEAL);
             } else {
                 S::MoonsPaper.draw(p.surface, colour, at, note);
                 return;
             }
         }
         S::Agenda => {
-            p.label(&format!("{month}    /    {}", d.year), 92, 41, TEAL);
-            p.center(&d.date.to_string(), 532, 351, INK);
-            p.center(weekday, 696, 96, RUST);
-            p.rect(62, 765, 876, 5, INK);
+            let detail = [CYPRESS, WAVE, ORCHARD, TOLEDO, IRIS, ROSE, SUNFLOWER];
+            p.image(detail[index % detail.len()], (0, 0, 1000, 520));
+            p.typeset(
+                weekday,
+                (58, 502),
+                657,
+                (66, Face::Reading, INK),
+                Align::Left,
+            );
+            p.typeset(
+                &format!("{} {month}", d.date),
+                (575, 363),
+                654,
+                (41, Face::Reading, TEAL),
+                Align::Right,
+            );
+            for col in 0..7 {
+                let x = 110 + col * 130;
+                let cell = day_of(day - day_index as i64 + i64::from(col));
+                p.type_at(
+                    &WEEKDAYS[col as usize][..3],
+                    (x - 49, 98),
+                    736,
+                    20,
+                    Face::Text,
+                    TEAL,
+                );
+                if col as usize == day_index {
+                    p.dot(x, 805, 49, RUST);
+                    p.dot(x, 805, 45, PAPER);
+                }
+                p.type_at(
+                    &cell.date.to_string(),
+                    (x - 49, 98),
+                    821,
+                    34,
+                    Face::Reading,
+                    INK,
+                );
+            }
             if data.events.is_empty() {
-                p.center("No events for today", 964, 54, INK);
+                p.center("No events for today", 1029, 40, INK);
             }
             for (i, (time, event)) in data.events.iter().take(3).enumerate() {
-                let base = 881 + i as i32 * 111;
-                p.type_at(time, (50, 218), base, 38, Face::Mono, TEAL);
-                p.type_at(event, (275, 655), base, 50, Face::Reading, INK);
+                let base = 940 + i as i32 * 112;
+                p.typeset(time, (62, 183), base, (32, Face::Text, TEAL), Align::Left);
+                p.typeset(
+                    event,
+                    (260, 679),
+                    base,
+                    (43, Face::Reading, INK),
+                    Align::Left,
+                );
             }
-            p.rect(62, 1173, 876, 5, INK);
-            p.label(
-                &data.weather.as_ref().map_or_else(
-                    || format!("Day {} of {total}", ordinal + 1),
-                    |w| {
-                        format!(
-                            "{place}   /   {}°C   ·   High {}°   Low {}°",
-                            w.temperature, w.high, w.low
-                        )
-                    },
-                ),
-                1280,
-                32,
-                TEAL,
+            let footer = data.weather.as_ref().map_or_else(
+                || format!("Day {} of {total}", ordinal + 1),
+                |w| {
+                    format!(
+                        "{place}   {}°C    High {}°   Low {}°",
+                        w.temperature, w.high, w.low
+                    )
+                },
             );
+            p.pair(&footer, "The Met", 1292, TEAL);
         }
         S::Year => {
-            p.center(&d.year.to_string(), 213, 141, INK);
-            p.label(&dateline, 310, 34, TEAL);
-            for i in 0..total {
-                let x = 82 + (i % 20) as i32 * 44;
-                let y = 402 + (i / 20) as i32 * 43;
-                if i == ordinal {
-                    p.dot(x, y, 21, RUST);
-                    p.dot(x, y, 11, PAPER);
-                    p.dot(x, y, 6, INK);
+            p.typeset(
+                &d.year.to_string(),
+                (56, 397),
+                146,
+                (101, Face::Reading, INK),
+                Align::Left,
+            );
+            p.typeset(
+                &dateline,
+                (457, 481),
+                143,
+                (33, Face::Reading, INK),
+                Align::Right,
+            );
+            for (m, name) in MONTHS.iter().enumerate() {
+                let start = day_number(d.year, m as u8 + 1, 1);
+                let end = if m == 11 {
+                    day_number(d.year + 1, 1, 1)
                 } else {
-                    p.dot(x, y, 15, if i < ordinal { TEAL } else { [204, 204, 187] });
+                    day_number(d.year, m as u8 + 2, 1)
+                };
+                let x = 88 + m as i32 % 3 * 316;
+                let y = 251 + m as i32 / 3 * 254;
+                let active = (start..end).contains(&day);
+                p.type_at(
+                    name,
+                    (x - 24, 240),
+                    y,
+                    28,
+                    Face::Reading,
+                    if active { RUST } else { INK },
+                );
+                for n in start..end {
+                    let slot = super::scene::weekday(start) as i32 + (n - start) as i32;
+                    let (cx, cy) = (x + slot % 7 * 32, y + 44 + slot / 7 * 29);
+                    if n == day {
+                        p.dot(cx, cy, 15, RUST);
+                        p.dot(cx, cy, 11, PAPER);
+                        p.dot(cx, cy, 7, RUST);
+                    } else {
+                        p.dot(cx, cy, 10, if n < day { TEAL } else { [204; 3] });
+                    }
                 }
             }
-            p.label(
-                &format!(
-                    "Day {} of {total}    /    {} days left",
-                    ordinal + 1,
-                    total - ordinal - 1
-                ),
-                1294,
-                31,
+            p.pair(
+                &format!("Day {} of {total}", ordinal + 1),
+                &format!("{} days left", total - ordinal - 1),
+                1291,
                 INK,
             );
         }
         S::Postcards => {
             let places = [
-                (TETONS, "Wyoming", "Grand Teton National Park  /  USA"),
-                (WAVE, "Kanagawa", "Sagami Bay  /  Japan"),
-                (CYPRESS, "Provence", "Saint-Rémy  /  France"),
-                (TOLEDO, "Toledo", "Castile-La Mancha  /  Spain"),
-                (ORCHARD, "Arles", "Bouches-du-Rhône  /  France"),
+                (TETONS, "Wyoming", "Grand Teton National Park, USA"),
+                (WAVE, "Kanagawa", "Sagami Bay, Japan"),
+                (CYPRESS, "Provence", "Saint-Rémy, France"),
+                (TOLEDO, "Toledo", "Castile-La Mancha, Spain"),
+                (ORCHARD, "Arles", "Bouches-du-Rhône, France"),
             ];
             let (photo, title, where_) = places[index % places.len()];
-            p.image(photo, (43, 45, 914, 862));
-            p.label("Greetings from", 988, 34, RUST);
-            p.center(title, 1177, 128, INK);
-            p.label(where_, 1282, 28, TEAL);
+            p.image(photo, (42, 42, 916, 1030));
+            p.caption(title, where_, 1192, INK, TEAL);
+            // A circular postmark, with the local day and month.
+            for r in [86, 77] {
+                p.dot(843, 1196, r, RUST);
+                p.dot(843, 1196, r - 3, PAPER);
+            }
+            p.type_at(
+                &d.date.to_string(),
+                (782, 122),
+                1200,
+                41,
+                Face::Reading,
+                RUST,
+            );
+            p.type_at(
+                &month[..3].to_uppercase(),
+                (782, 122),
+                1240,
+                19,
+                Face::Text,
+                RUST,
+            );
         }
         S::Botanical => {
             let list = [
@@ -616,29 +868,25 @@ pub(super) fn draw(
                 (ORCHARD, "Orchard blossom", "Rosaceae", "Spring"),
             ];
             let (photo, title, latin, season) = list[index % list.len()];
-            p.label(
-                &format!(
-                    "Botanical almanac    /    Plate {:02}",
-                    index % list.len() + 1
-                ),
-                83,
-                29,
+            p.image(photo, (0, 0, 1000, 1014));
+            p.caption(
+                title,
+                &format!("{latin}     {season} flowering"),
+                1132,
+                INK,
                 TEAL,
             );
-            p.image(photo, (74, 141, 852, 794));
-            p.center(title, 1080, 104, INK);
-            p.center(latin, 1172, 48, TEAL);
-            p.label(
-                &format!("{season} flowering    /    Van Gogh    /    The Met"),
-                1282,
-                25,
-                RUST,
+            p.pair(
+                "Vincent van Gogh, The Met",
+                &format!("Plate {:02}", index % list.len() + 1),
+                1296,
+                INK,
             );
         }
         S::Reading => {
             let mut title_line = "Reading life".to_owned();
             if data.streak > 0 {
-                title_line = format!("Reading life    /    {} day streak", data.streak);
+                title_line = format!("Reading life     {} day streak", data.streak);
             }
             p.label(&title_line, 96, 35, TEAL);
             if let Some((title, page, pages)) = &data.book {
@@ -647,18 +895,19 @@ pub(super) fn draw(
                     .as_ref()
                     .is_some_and(|pic| p.image(pic, (218, 170, 564, 730)))
                 {
-                    p.rect(202, 174, 596, 728, TEAL);
-                    p.rect(222, 194, 556, 688, GOLD);
-                    p.rect(226, 198, 548, 680, INK);
-                    p.center("§", 450, 141, GOLD);
-                    p.type_at(title, (253, 494), 605, 54, Face::Reading, PAPER);
+                    p.image(ROSE, (214, 153, 572, 752));
+                    p.rect(258, 324, 484, 243, INK);
+                    p.rect(263, 329, 474, 233, PAPER);
+                    p.rect(273, 339, 454, 213, INK);
+                    p.rect(275, 341, 450, 209, PAPER);
+                    p.headline(title, (297, 352, 406, 185), 42);
                 }
                 p.center(title, 990, 58, INK);
                 let percent = (u64::from(*page) * 100 / u64::from((*pages).max(1))).min(100);
                 p.rect(75, 1044, 850, 18, [204; 3]);
                 p.rect(75, 1044, (percent * 850 / 100) as i32, 18, TEAL);
                 p.label(
-                    &format!("Page {page} of {pages}     /     {percent}%"),
+                    &format!("Page {page} of {pages}     {percent}%"),
                     1133,
                     33,
                     INK,
@@ -668,78 +917,59 @@ pub(super) fn draw(
                 }
             }
         }
+        S::Newspaper => p.newspaper(data, &format!("{dateline} {}", d.year)),
         S::News => {
-            p.label(&dateline, 82, 30, TEAL);
-            p.rect(50, 123, 900, 6, INK);
-            p.center("The Morning Paper", 270, 95, INK);
-            p.rect(50, 325, 900, 3, INK);
-            for (i, s) in data.headlines.iter().take(3).enumerate() {
-                let y = 400 + i as i32 * 280;
-                p.label(&format!("0{}", i + 1), y, 30, RUST);
-                p.paragraph(s, y + 79, 39, 3, INK);
-            }
-            p.rect(50, 1214, 900, 4, INK);
-            p.label(
-                &if data.sample {
-                    "Sample edition".to_owned()
-                } else if data.credit.is_empty() {
-                    "NASA News".to_owned()
-                } else {
-                    format!("NASA News    /    {}", data.credit)
-                },
-                1290,
-                25,
+            let photos = [WING, ORION, BLUE];
+            let edition = if data.sample { "Sample" } else { weekday };
+            p.type_at("NASA News", (27, 590), 78, 48, Face::Reading, INK);
+            p.type_at(
+                &format!("{edition}, {} {month}", d.date).to_uppercase(),
+                (645, 320),
+                70,
+                21,
+                Face::Text,
                 TEAL,
             );
+            p.image(photos[index % photos.len()], (0, 111, 1000, 801));
+            for (i, headline) in data.headlines.iter().take(3).enumerate() {
+                let top = 912 + i as i32 * 144;
+                if i > 0 {
+                    p.rect(53, top, 894, 1, INK);
+                }
+                p.headline(headline, (56, top, 888, 144), if i == 0 { 31 } else { 28 });
+            }
         }
         S::History => {
-            p.label("On this day", 103, 34, RUST);
-            p.center(
-                &if data.sample {
+            if let Some((year, event)) = &data.history {
+                let illustrated = data.image.as_ref().is_some_and(|bytes| p.print(bytes, 806));
+                let anniversary = if data.sample {
                     "16 December".to_owned()
                 } else {
                     format!("{} {month}", d.date)
-                },
-                294,
-                99,
-                INK,
-            );
-            p.rect(66, 363, 868, 5, INK);
-            if let Some((year, event)) = &data.history {
-                if data
-                    .image
-                    .as_ref()
-                    .is_some_and(|bytes| p.image(bytes, (72, 424, 336, 432)))
-                {
-                    p.type_at(year, (442, 496), 674, 128, Face::Reading, TEAL);
-                    p.type_at(
-                        if data.sample {
-                            "CASSANDRA AUSTEN"
-                        } else {
-                            "WIKIMEDIA COMMONS"
-                        },
-                        (446, 488),
-                        772,
-                        23,
-                        Face::Text,
-                        RUST,
-                    );
-                    p.paragraph(event, 957, 34, 5, INK);
+                };
+                if illustrated {
+                    p.center(&format!("{anniversary} {year}"), 900, 54, INK);
+                    p.paragraph(event, 986, 30, 6, INK);
                 } else {
+                    p.label("On this day", 103, 34, RUST);
+                    p.center(&anniversary, 294, 99, INK);
+                    p.rect(66, 363, 868, 5, INK);
                     p.center(year, 620, 171, TEAL);
                     p.paragraph(event, 761, 43, 7, INK);
                 }
+                p.label(
+                    if data.sample {
+                        "Portrait by Cassandra Austen"
+                    } else if illustrated {
+                        "Wikimedia Commons     Wikipedia CC BY-SA 4.0"
+                    } else {
+                        "Wikipedia CC BY-SA 4.0"
+                    },
+                    1312,
+                    19,
+                    TEAL,
+                );
             }
-            p.label(
-                if data.sample {
-                    "Sample edition"
-                } else {
-                    "Wikipedia    /    CC BY-SA 4.0"
-                },
-                1296,
-                25,
-                RUST,
-            );
         }
         S::MoonsNight | S::MoonsPaper => scene.draw(p.surface, colour, at, None),
         S::Schedule | S::Random => unreachable!("a rotation resolves to a scene"),
@@ -765,6 +995,7 @@ mod tests {
         for scene in [
             SleepScene::Weather,
             SleepScene::News,
+            SleepScene::Newspaper,
             SleepScene::History,
             SleepScene::Reading,
             SleepScene::Family,
