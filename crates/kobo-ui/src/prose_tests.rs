@@ -1514,7 +1514,7 @@ fn a_tile_without_its_picture_yet_still_shows_its_glyph() {
         screen
             .nodes
             .iter()
-            .filter(|node| node.kind == LayoutKind::TileLabel)
+            .filter(|node| matches!(node.kind, LayoutKind::TileLabel | LayoutKind::CoverTitle))
             .count(),
         2,
         "both tiles keep their label whatever is above it"

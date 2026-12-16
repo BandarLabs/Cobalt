@@ -351,7 +351,8 @@ fn a_full_comic_shelf_keeps_every_title_and_action_reachable() {
             };
             let bytes = include_bytes!("../assets/a-small-garden.cbz");
             let cover =
-                super::previews::from_comic(bytes, &kobo_comic::inspect(bytes).unwrap()).unwrap();
+                super::previews::from_comic(bytes, &kobo_comic::inspect(bytes).unwrap(), false)
+                    .unwrap();
             let comics = app.library_entries().to_vec();
             for comic in [&comics[0], comics.last().unwrap()] {
                 app.previews.staged = Some((comic.key.clone(), cover.clone()));
@@ -485,7 +486,7 @@ fn missing_file_opens_the_guide_and_sample_waits_for_confirmation() {
     app.on_action(&mut context, kobo_sdk::ActionId::BACK);
     assert_eq!(app.import_help_page, 0);
     let _commands = context.take_commands();
-    app.load_sample();
+    app.load_sample(false);
     assert_eq!(
         app.import.as_ref().unwrap().stage(),
         super::ImportStage::Preview

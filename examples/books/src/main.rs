@@ -91,6 +91,9 @@ const IN_KOBO_READER: &str = "To get there, tap Kobo reader at the foot of the C
 const RECENT: &str = "recent-v1";
 /// Store key for the order the owner keeps the Library shelf in.
 const ORDER: &str = "library-order-v1";
+const KOBO_ORDER: &str = "kobo-order-v1";
+const FILTER: &str = "shelf-filter";
+const SORT: &str = "shelf-sort";
 /// How many recently opened books are remembered.
 const RECENT_LIMIT: usize = 24;
 /// How many covers are kept in the store.
@@ -404,10 +407,18 @@ enum Order {
     Recent,
     Title,
     Author,
+    Size,
 }
 
 impl Order {
-    const ALL: [Self; 3] = [Self::Recent, Self::Title, Self::Author];
+    fn for_shelf(pile: Shelf) -> &'static [Self] {
+        // The stock database listing does not supply a last-opened time.
+        if pile == Shelf::KoboReader {
+            &[Self::Title, Self::Author, Self::Size]
+        } else {
+            &[Self::Recent, Self::Title, Self::Author, Self::Size]
+        }
+    }
 
     /// The action that chooses it, which is also what is kept in the store.
     const fn name(self) -> &'static str {
@@ -415,17 +426,50 @@ impl Order {
             Self::Recent => "order-recent",
             Self::Title => "order-title",
             Self::Author => "order-author",
+            Self::Size => "order-size",
         }
     }
 
-    /// Short enough for the three to share one row, each a third of it:
-    /// all three orders are on the shelf at once and the one in force is
-    /// the filled one, so nothing has to be opened to see how it stands.
     const fn label(self) -> &'static str {
         match self {
             Self::Recent => "Recent",
             Self::Title => "Title",
             Self::Author => "Author",
+            Self::Size => "Largest",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Filter {
+    #[default]
+    All,
+    Reading,
+    Epub,
+    Documents,
+    Downloaded,
+    Cloud,
+    Pdf,
+}
+
+impl Filter {
+    fn for_shelf(pile: Shelf) -> &'static [Self] {
+        if pile == Shelf::KoboReader {
+            &[Self::All, Self::Downloaded, Self::Cloud, Self::Pdf]
+        } else {
+            &[Self::All, Self::Reading, Self::Epub, Self::Documents]
+        }
+    }
+
+    const fn option(self) -> (&'static str, &'static str) {
+        match self {
+            Self::All => ("filter-all", "All"),
+            Self::Reading => ("filter-reading", "Reading"),
+            Self::Epub => ("filter-epub", "EPUB"),
+            Self::Documents => ("filter-documents", "Documents"),
+            Self::Downloaded => ("filter-downloaded", "Downloaded"),
+            Self::Cloud => ("filter-cloud", "In cloud"),
+            Self::Pdf => ("filter-pdf", "PDF"),
         }
     }
 }
@@ -511,7 +555,7 @@ struct Books {
     printed: printed::State,
     /// The Articles shelf: what is known about each article, and Sync.
     articles: articles::State,
-    /// How the Library shelf is arranged and what it is narrowed to.
+    /// Independent saved orders and the current shelf’s search and filter.
     library: Arranged,
     /// Whether this runtime hands a large book over in ranges.
     ranges: Ranges,
@@ -525,10 +569,13 @@ struct Books {
     replaced: bool,
 }
 
-/// How the owner has the Library shelf: its order, and a search of it.
+/// Each book shelf remembers its order. Filters and search last for one visit.
 #[derive(Debug, Default)]
 struct Arranged {
     order: Order,
+    kobo_order: Option<Order>,
+    filter: Filter,
+    menu: Option<&'static str>,
     /// The field a search is typed into.
     search: TextEntry,
     /// What the shelf is narrowed to, or empty for all of it.
@@ -648,9 +695,11 @@ impl Books {
                 },
                 kobo_sdk::exports::Export::screen,
             ),
-            View::Shelf(Shelf::Library) if self.library.search.is_open() => {
+            View::Shelf(pile @ (Shelf::Library | Shelf::KoboReader))
+                if self.library.search.is_open() =>
+            {
                 ScreenBuilder::new("books-search")
-                    .top_bar(Shelf::Library.title())
+                    .top_bar(pile.title())
                     .text_entry_with_hint(
                         &self.library.search,
                         "Search the library",
@@ -1049,34 +1098,38 @@ impl Books {
         }
         let members = self.standing_on(pile);
         if members.is_empty() {
-            let searched = pile == Shelf::Library && !self.library.query.is_empty();
-            let bare = ScreenBuilder::new("books-shelf")
-                .top_bar(pile.title())
-                .owns_back(true);
-            return if searched {
-                ScreenBuilder::new("books-shelf")
-                    .top_bar(format!("Search: {}", self.library.query))
-                    .owns_back(true)
-                    .top_bar_action(CLEAR_SEARCH, "Clear")
+            let screen = self.shelf_prefix(pile, 0);
+            let filtered = matches!(pile, Shelf::Library | Shelf::KoboReader)
+                && self.library.filter != Filter::All;
+            let screen = if filtered {
+                screen
                     .splash(
                         Some(Glyph::Book),
-                        "Nothing found",
-                        format!(
-                            "No title or author in the library has {} in it.",
-                            self.library.query
-                        ),
+                        "No matching books",
+                        "Try another filter or show all books.",
                     )
-                    .build()
+                    .compact_primary("reset-shelf", "Show all books")
+            } else if matches!(pile, Shelf::Library | Shelf::KoboReader)
+                && !self.library.query.is_empty()
+            {
+                screen.splash(
+                    Some(Glyph::Book),
+                    "Nothing found",
+                    format!(
+                        "No title or author on this shelf has {} in it.",
+                        self.library.query
+                    ),
+                )
             } else {
-                bare.splash(
+                screen.splash(
                     Some(Glyph::Book),
                     "Nothing on this shelf",
                     "Books you add or open appear here.",
                 )
-                .build()
             };
+            return self.shelf_menu(screen, pile).build();
         }
-        let mut screen = self.shelf_prefix(pile);
+        let mut screen = self.shelf_prefix(pile, members.len());
         let pages = self.pages(context, pile, members.len());
         self.page = self.page.min(pages.len().saturating_sub(1));
         let page: Vec<usize> = pages
@@ -1094,59 +1147,101 @@ impl Books {
             let total = u16::try_from(page_count).unwrap_or(u16::MAX);
             screen = screen.page_turns(PREVIOUS, NEXT).page_position(page, total);
         }
-        screen.build()
+        self.shelf_menu(screen, pile).build()
     }
 
-    /// The bar of a shelf of covers and everything that stands above the
-    /// covers, which is what a page of them is measured under.
-    ///
-    /// The Library shelf carries Search in its bar and the order it stands
-    /// in under it. While it is narrowed by a search the bar says what was
-    /// searched for and offers Clear in Search's place, because a shelf of
-    /// four books with nothing to say why reads as a library that lost the
-    /// rest. The bar says it rather than a line under it: a line there took
-    /// a whole row of covers off every page of results.
-    fn shelf_prefix(&self, pile: Shelf) -> ScreenBuilder {
-        if pile != Shelf::Library {
-            return self.notices(
-                ScreenBuilder::new("books-shelf")
-                    .top_bar(pile.title())
-                    .owns_back(true),
-            );
-        }
-        let screen = ScreenBuilder::new("books-shelf").owns_back(true);
-        let screen = if self.library.query.is_empty() {
-            self.notices(
-                screen
-                    .top_bar(pile.title())
-                    .top_bar_action(SEARCH, "Search"),
-            )
+    fn order(&self, pile: Shelf) -> Order {
+        if pile == Shelf::KoboReader {
+            self.library.kobo_order.unwrap_or(Order::Title)
         } else {
-            self.notices(
-                screen
-                    .top_bar(format!("Search: {}", self.library.query))
-                    .top_bar_action(CLEAR_SEARCH, "Clear"),
-            )
+            self.library.order
+        }
+    }
+
+    // Measure just the persistent row. Opening a menu must not repaginate the shelf.
+    fn shelf_prefix(&self, pile: Shelf, count: usize) -> ScreenBuilder {
+        let screen = ScreenBuilder::new("books-shelf").owns_back(true);
+        if !matches!(pile, Shelf::Library | Shelf::KoboReader) {
+            return self.notices(screen.top_bar(pile.title()));
+        }
+        let screen = if self.library.query.is_empty() {
+            screen
+                .top_bar(pile.title())
+                .top_bar_glyph(SEARCH, "Search", Glyph::Search)
+        } else {
+            screen
+                .top_bar(format!("Search: {}", self.library.query))
+                .top_bar_action(CLEAR_SEARCH, "Clear")
         };
-        let chosen = Order::ALL
-            .iter()
-            .position(|order| *order == self.library.order)
-            .unwrap_or_default();
-        screen.tabs(
-            chosen,
-            Order::ALL.map(|order| (order.name(), order.label())),
+        let total = if count == 1 {
+            "1 book".to_owned()
+        } else {
+            format!("{} books", grouped(count))
+        };
+        self.notices(screen).band(
+            BandAlign::Middle,
+            [
+                (
+                    SlotWidth::Natural,
+                    Some(FILTER),
+                    format!("Filter: {}", self.library.filter.option().1),
+                ),
+                (
+                    SlotWidth::Fill,
+                    Some(SORT),
+                    format!("Sort: {}", self.order(pile).label()),
+                ),
+                (SlotWidth::Natural, None, total),
+            ]
+            .map(|(width, action, text)| {
+                (width, move |slot: ScreenBuilder| match action {
+                    Some(action) => slot.inline_action(action, text),
+                    None => slot.secondary(text),
+                })
+            }),
         )
     }
 
-    /// The documents a shelf is showing: all of it, or on the Library shelf
-    /// the part a search narrowed it to.
+    fn shelf_menu(&self, screen: ScreenBuilder, pile: Shelf) -> ScreenBuilder {
+        match self.library.menu {
+            Some(FILTER) => screen.popover(FILTER, |menu| {
+                Filter::for_shelf(pile).iter().fold(menu, |m, f| {
+                    let (id, label) = f.option();
+                    m.button(id, label)
+                })
+            }),
+            Some(SORT) => screen.popover(SORT, |menu| {
+                Order::for_shelf(pile)
+                    .iter()
+                    .fold(menu, |m, o| m.button(o.name(), o.label()))
+            }),
+            _ => screen,
+        }
+    }
+
+    /// The shelf after applying its filter and title or author search.
     ///
     /// Kept apart from [`Self::members`], which the home screen counts and
     /// piles from: a search is of the shelf it was typed on and must not
     /// change how many books home says the library holds.
     fn standing_on(&self, pile: Shelf) -> Vec<usize> {
         let mut members = self.members(pile);
-        if pile != Shelf::Library || self.library.query.is_empty() {
+        if !matches!(pile, Shelf::Library | Shelf::KoboReader) {
+            return members;
+        }
+        members.retain(|&index| {
+            let doc = &self.documents[index];
+            match self.library.filter {
+                Filter::All => true,
+                Filter::Reading => self.percent_read(&doc.id).is_some_and(|p| p < 100),
+                Filter::Epub => doc.kind == Kind::Epub,
+                Filter::Documents => doc.kind != Kind::Epub,
+                Filter::Downloaded => doc.on_card,
+                Filter::Cloud => !doc.on_card,
+                Filter::Pdf => doc.kind == Kind::Pdf,
+            }
+        });
+        if self.library.query.is_empty() {
             return members;
         }
         let sought = folded(&self.library.query);
@@ -1260,22 +1355,7 @@ impl Books {
                         members.push(index);
                     }
                 }
-                let title = |index: usize| folded(&self.documents[index].title);
-                match self.library.order {
-                    Order::Recent => {}
-                    Order::Title => members.sort_by_cached_key(|&index| title(index)),
-                    // A book that names no author, or has not been read for
-                    // one yet, stands after those that do rather than
-                    // before every A.
-                    Order::Author => members.sort_by_cached_key(|&index| {
-                        let author = self.documents[index].author.as_deref();
-                        (
-                            author.is_none(),
-                            author.map(folded).unwrap_or_default(),
-                            title(index),
-                        )
-                    }),
-                }
+                self.sort_shelf(pile, &mut members);
                 members
             }
             Shelf::Articles | Shelf::Archive => {
@@ -1293,9 +1373,35 @@ impl Books {
                 });
                 members
             }
-            Shelf::KoboReader => (0..self.documents.len())
-                .filter(|&index| !self.documents[index].belongs_here())
-                .collect(),
+            Shelf::KoboReader => {
+                let mut members: Vec<_> = (0..self.documents.len())
+                    .filter(|&index| !self.documents[index].belongs_here())
+                    .collect();
+                self.sort_shelf(pile, &mut members);
+                members
+            }
+        }
+    }
+
+    fn sort_shelf(&self, pile: Shelf, members: &mut [usize]) {
+        let title = |index: usize| folded(&self.documents[index].title);
+        match self.order(pile) {
+            Order::Recent => {}
+            Order::Size => members.sort_by_cached_key(|&index| {
+                (std::cmp::Reverse(self.documents[index].bytes), title(index))
+            }),
+            Order::Title => members.sort_by_cached_key(|&index| title(index)),
+            // A book that names no author, or has not been read for
+            // one yet, stands after those that do rather than
+            // before every A.
+            Order::Author => members.sort_by_cached_key(|&index| {
+                let author = self.documents[index].author.as_deref();
+                (
+                    author.is_none(),
+                    author.map(folded).unwrap_or_default(),
+                    title(index),
+                )
+            }),
         }
     }
 
@@ -1806,7 +1912,7 @@ impl Books {
     fn pages(&self, context: &Context, pile: Shelf, count: usize) -> Vec<Vec<usize>> {
         // Measured under the banners, so a notice with its action line takes
         // room from the grid's page rather than squeezing every tile.
-        let placed = self.shelf_prefix(pile).build();
+        let placed = self.shelf_prefix(pile, count).build();
         let pages = context.paginate_tiles_under(count, TileShape::Portrait, false, &placed);
         if pages.is_empty() {
             vec![Vec::new()]
@@ -1848,6 +1954,7 @@ impl Books {
         self.place(context, handle, key, || Thumb {
             width,
             height,
+            colour: None,
             grey: document_preview(&preview, document.kind.badge(), width, height),
         })
     }
@@ -1886,6 +1993,7 @@ impl Books {
                     Some(Thumb {
                         width: cover_width,
                         height: cover_height,
+                        colour: None,
                         grey: document_preview(
                             &document.preview,
                             document.kind.badge(),
@@ -1898,11 +2006,8 @@ impl Books {
             thumbs.push(thumb);
         }
         let borrowed: Vec<Option<&Thumb>> = thumbs.iter().map(Option::as_ref).collect();
-        let grey = covers::stack(&borrowed, width, height);
-        self.place(context, handle, key, || Thumb {
-            width,
-            height,
-            grey,
+        self.place(context, handle, key, || {
+            covers::stack(&borrowed, width, height)
         })
     }
 
@@ -1929,6 +2034,7 @@ impl Books {
             let thumb = Thumb {
                 width,
                 height,
+                colour: None,
                 grey: typographic_cover(&document.title, document.author.as_deref(), width, height),
             };
             self.lettered.insert(document.id.clone(), (name, thumb));
@@ -1950,8 +2056,13 @@ impl Books {
             }
         }
         let thumb = picture();
-        let reference =
-            context.put_picture(PictureHandle(handle), thumb.width, thumb.height, thumb.grey)?;
+        let reference = context.put_picture_shown(
+            PictureHandle(handle),
+            thumb.width,
+            thumb.height,
+            thumb.grey,
+            thumb.colour,
+        )?;
         self.placed.insert(handle, (key, reference));
         Some(reference)
     }
@@ -2052,10 +2163,9 @@ impl Books {
             self.articles.changed = true;
         }
         let (width, height) = tile_pixels(context);
-        let thumb = description
-            .cover
-            .as_deref()
-            .and_then(|cover| covers::thumbnail(cover, width, height));
+        let thumb = description.cover.as_deref().and_then(|cover| {
+            covers::thumbnail(cover, width, height, context.panel_shows_colour())
+        });
         let kept = self
             .described
             .values()
@@ -2095,7 +2205,13 @@ impl Books {
 
     /// Keeps a decoded cover in memory, letting go of ones off the panel.
     fn hold(&mut self, id: &str, thumb: Thumb) {
-        if self.covers.len() >= HELD_COVERS {
+        // Keep the same off-screen memory budget with four bytes per pixel.
+        let limit = if thumb.colour.is_some() {
+            HELD_COVERS / 4
+        } else {
+            HELD_COVERS
+        };
+        if self.covers.len() >= limit {
             let away: Vec<String> = self
                 .covers
                 .keys()
@@ -2549,11 +2665,40 @@ impl Books {
         false
     }
 
-    /// Search and order on the Library shelf. Returns whether the action
-    /// was one of theirs.
+    /// Search, filter and sort on the two book shelves.
     fn library_action(&mut self, context: &mut Context, action: ActionId) -> bool {
-        if self.view != View::Shelf(Shelf::Library) {
+        let View::Shelf(pile @ (Shelf::Library | Shelf::KoboReader)) = self.view else {
             return false;
+        };
+        if self.library.menu.take().is_some()
+            && (action == action_id(BACK) || action == ActionId::BACK)
+        {
+            self.show(context);
+            return true;
+        }
+        if action == action_id("reset-shelf") {
+            self.library.query.clear();
+            self.library.filter = Filter::All;
+            self.page = 0;
+            self.show(context);
+            return true;
+        }
+        if let Some(menu) = [FILTER, SORT].into_iter().find(|n| action == action_id(n)) {
+            self.library.menu = Some(menu);
+            self.show(context);
+            return true;
+        }
+        if let Some(filter) = Filter::for_shelf(pile)
+            .iter()
+            .copied()
+            .find(|f| action == action_id(f.option().0))
+        {
+            if self.library.filter != filter {
+                self.library.filter = filter;
+                self.page = 0;
+            }
+            self.show(context);
+            return true;
         }
         match self.library.search.handle(action) {
             Some(Typing::Submitted(words)) => {
@@ -2581,16 +2726,21 @@ impl Books {
             self.show(context);
             return true;
         }
-        if let Some(order) = Order::ALL
-            .into_iter()
+        if let Some(order) = Order::for_shelf(pile)
+            .iter()
+            .copied()
             .find(|order| action == action_id(order.name()))
         {
-            if order != self.library.order {
-                self.library.order = order;
+            if order != self.order(pile) {
+                let key = if pile == Shelf::KoboReader {
+                    self.library.kobo_order = Some(order);
+                    KOBO_ORDER
+                } else {
+                    self.library.order = order;
+                    ORDER
+                };
                 self.page = 0;
-                context
-                    .store()
-                    .save(ORDER, order.name().as_bytes().to_vec());
+                context.store().save(key, order.name().as_bytes().to_vec());
             }
             self.show(context);
             return true;
@@ -2871,7 +3021,7 @@ impl Books {
         let thumb = match result {
             StoreResult::Loaded {
                 value: Some(bytes), ..
-            } => covers::from_png(&bytes),
+            } => covers::from_png(&bytes, context.panel_shows_colour()),
             _ => None,
         };
         if let Some(thumb) = thumb {
@@ -2955,18 +3105,29 @@ impl KoboApp for Books {
                     self.show(context);
                 }
             }
-            ORDER => {
+            ORDER | KOBO_ORDER => {
+                let pile = if key == KOBO_ORDER {
+                    Shelf::KoboReader
+                } else {
+                    Shelf::Library
+                };
                 if let StoreResult::Loaded {
                     value: Some(bytes), ..
                 } = result
                 {
                     // A name this build does not know, from a later one or a
                     // damaged value, leaves the shelf as it was.
-                    if let Some(order) = Order::ALL
-                        .into_iter()
+                    if let Some(order) = Order::for_shelf(pile)
+                        .iter()
+                        .copied()
                         .find(|order| order.name().as_bytes() == bytes.as_slice())
                     {
-                        self.library.order = order;
+                        if pile == Shelf::KoboReader {
+                            // A late load must not undo a choice made on this visit.
+                            self.library.kobo_order.get_or_insert(order);
+                        } else {
+                            self.library.order = order;
+                        }
                     }
                 }
                 if matches!(self.view, View::Home | View::Shelf(_)) {
@@ -3188,6 +3349,12 @@ impl KoboApp for Books {
         {
             self.page = 0;
             self.library.query.clear();
+            self.library.menu = None;
+            self.library.filter = Filter::All;
+            // Keep the startup store queue free for reading positions and covers.
+            if shelf == Shelf::KoboReader && self.library.kobo_order.is_none() {
+                context.store().load(KOBO_ORDER);
+            }
             self.view = View::Shelf(shelf);
             self.show(context);
             return;
@@ -3710,8 +3877,8 @@ mod tests {
     /// The same book carrying `padding` bytes nothing in it refers to, so it
     /// takes several ranges to arrive without taking any longer to parse.
     fn a_book_with_a_cover_and(padding: usize) -> Vec<u8> {
-        let cover =
-            kobo_image::encode_png_grey(200, 300, &vec![0x20; 200 * 300]).expect("a cover picture");
+        let cover = kobo_image::encode_png_rgb(200, 300, &[160, 40, 90].repeat(200 * 300))
+            .expect("a cover picture");
         let members = [
             ("mimetype", b"application/epub+zip".to_vec()),
             (
@@ -3964,7 +4131,7 @@ mod tests {
         let key = covers::key("0/sea.epub", size, "sea");
         let kept = saved(&commands, &key).expect("the cover was kept in the store");
         assert!(
-            covers::from_png(&kept).is_some(),
+            covers::from_png(&kept, false).is_some(),
             "the kept cover reads back"
         );
         let text = words(&shown(commands.clone()));
@@ -3995,6 +4162,53 @@ mod tests {
             )),
             "the kept cover was not asked for"
         );
+    }
+
+    #[test]
+    fn a_colour_reader_refreshes_a_grey_cover_once_and_reuses_the_rgb_copy() {
+        let book = a_book_with_a_cover();
+        let size = u32::try_from(book.len()).unwrap();
+        let id = "0/sea.epub";
+        let key = covers::key(id, size, "sea");
+        let start = |colour, record| {
+            let mut runner = AppRunner::new(Books::empty()).showing_colour(colour);
+            runner.start();
+            answer_start(&mut runner, None, record, None);
+            runner.device_result(DeviceResult::Library {
+                entries: vec![entry(id, "sea", 1, size, true)],
+                truncated: false,
+            });
+            runner
+        };
+        let document = || DeviceResult::LibraryDocument {
+            id: id.to_owned(),
+            bytes: book.clone(),
+        };
+        let grey = start(false, None).device_result(document());
+        let record = saved(&grey, DESCRIBED).unwrap();
+        let mut colour = start(true, Some(record.clone()));
+        let reload = colour.store_result(StoreResult::Loaded {
+            key: key.clone(),
+            value: saved(&grey, &key),
+        });
+        assert!(reload.iter().any(|command| matches!(command,
+            Command::Device(DeviceRequest::ReadLibrary { id: requested }) if requested == id
+        )));
+        let refreshed = colour.device_result(document());
+        let rgb = saved(&refreshed, &key).unwrap();
+        let cached = start(true, Some(record)).store_result(StoreResult::Loaded {
+            key,
+            value: Some(rgb),
+        });
+        assert!(!cached
+            .iter()
+            .any(|command| matches!(command, Command::Device(DeviceRequest::ReadLibrary { .. }))));
+        for commands in [refreshed, cached] {
+            assert!(commands.iter().any(|command| matches!(command,
+                Command::PutPicture { format: kobo_sdk::PictureFormat::Rgb, pixels, .. }
+                if pixels.chunks_exact(3).any(|pixel| pixel == [160, 40, 90])
+            )));
+        }
     }
 
     #[test]
@@ -5713,6 +5927,73 @@ mod tests {
     }
 
     #[test]
+    fn kobo_filters_combine_with_search_without_changing_the_library() {
+        let mut runner = AppRunner::new(Books::empty());
+        runner.start();
+        runner.device_result(DeviceResult::Library {
+            entries: vec![
+                entry("0/atlas.pdf", "Atlas", 5, 200, true),
+                entry("0/sea.kepub.epub", "Sea", 6, 300, true),
+                entry("n/cloud", "Cloud", 1, 0, false),
+                entry("0/a.md", "Notes", 2, 80, true),
+            ],
+            truncated: false,
+        });
+        let shelf = shown(runner.action(action_id("shelf-kobo-reader")));
+        assert!(words(&shelf).contains("3 books"));
+        assert_eq!(titles(&shelf), ["Atlas", "Cloud", "Sea"]);
+        runner.action(action_id(super::SORT));
+        let ordered = runner.action(action_id("order-size"));
+        assert_eq!(
+            saved(&ordered, super::KOBO_ORDER).as_deref(),
+            Some(&b"order-size"[..])
+        );
+        assert_eq!(titles(&shown(ordered)), ["Sea", "Atlas", "Cloud"]);
+        runner.action(action_id(super::FILTER));
+        let downloaded = shown(runner.action(action_id("filter-downloaded")));
+        assert_eq!(titles(&downloaded), ["Sea", "Atlas"]);
+        assert!(downloaded.validate(&CLARA_BW_METRICS).is_empty());
+        runner.action(action_id(super::SEARCH));
+        let empty = shown(runner.type_text("Cloud"));
+        assert!(words(&empty).contains("No matching books"));
+        assert_eq!(
+            titles(&shown(runner.action(action_id("reset-shelf")))).len(),
+            3
+        );
+        assert_eq!(
+            titles(&shown(runner.action(action_id("filter-cloud")))),
+            ["Cloud"]
+        );
+        assert_eq!(
+            titles(&shown(runner.action(action_id("filter-pdf")))),
+            ["Atlas"]
+        );
+        runner.action(action_id(super::SORT));
+        assert_eq!(titles(&shown(runner.action(ActionId::BACK))), ["Atlas"]);
+        runner.action(ActionId::BACK);
+        let local = shown(runner.action(action_id("shelf-library")));
+        assert_eq!(titles(&local), ["Notes"]);
+        assert!(words(&local).contains("Sort: Recent"));
+    }
+
+    #[test]
+    fn library_filters_keep_search_and_home_counts_independent() {
+        let mut runner = on_a_named_shelf(None);
+        assert_eq!(
+            titles(&shown(runner.action(action_id("filter-epub")))).len(),
+            3
+        );
+        runner.action(action_id(super::SEARCH));
+        assert_eq!(titles(&shown(runner.type_text("bronte"))).len(), 2);
+        assert_eq!(runner.app().members(Shelf::Library).len(), 4);
+        runner.action(ActionId::BACK);
+        assert_eq!(
+            titles(&shown(runner.action(action_id("filter-documents")))),
+            ["Émile Zola, notes"]
+        );
+    }
+
+    #[test]
     fn the_library_stands_in_the_order_its_owner_chose_and_the_choice_is_kept() {
         let mut runner = on_a_named_shelf(None);
         let chosen = runner.action(action_id("order-title"));
@@ -5732,11 +6013,10 @@ mod tests {
             ]
         );
         assert_eq!(runner.app().library.order, super::Order::Title);
-        // All three orders stand on the shelf at once, and the screen they
-        // share with the covers has nothing to remark on.
-        let text = words(&by_title);
-        for label in ["Recent", "Title", "Author"] {
-            assert!(text.contains(label), "{label}: {text}");
+        assert!(words(&by_title).contains("Sort: Title"));
+        let menu = shown(runner.action(action_id(super::SORT)));
+        for label in ["Recent", "Title", "Author", "Largest"] {
+            assert!(words(&menu).contains(label));
         }
         let issues = by_title.validate(&CLARA_BW_METRICS);
         assert!(issues.is_empty(), "{issues:?}");

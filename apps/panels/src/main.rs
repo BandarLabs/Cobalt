@@ -568,13 +568,22 @@ impl Panels {
     }
 
     fn set_cover(&mut self, context: &mut Context, bytes: &[u8]) {
-        if let Ok(picture) = kobo_image::decode(bytes) {
-            self.cover = context.put_picture(
-                COVER,
-                picture.width(),
-                picture.height(),
-                picture.grey().to_vec(),
-            );
+        // The catalogue gives us the original, which can exceed the RGB
+        // transfer limit. Fit to the 42 mm preview before sending the pixels.
+        let height = u32::try_from(context.metrics().tenth_mm(420))
+            .unwrap_or(1)
+            .max(1);
+        if let Ok(picture) = kobo_image::decode_for_panel(bytes, context.panel_shows_colour())
+            .and_then(|p| {
+                p.fit(
+                    u32::try_from(context.metrics().width.max(1)).unwrap_or(1),
+                    height,
+                )
+            })
+        {
+            let (width, height) = (picture.width(), picture.height());
+            let (grey, colour) = picture.into_planes();
+            self.cover = context.put_picture_shown(COVER, width, height, grey, colour);
         }
     }
 
@@ -1112,7 +1121,7 @@ impl KoboApp for Panels {
             } else if action == action_id("load-sideload") {
                 self.load_volume(context);
             } else if action == action_id("sample-comic") {
-                self.load_sample();
+                self.load_sample(context.panel_shows_colour());
             }
             self.show(context);
             return;
@@ -1125,7 +1134,7 @@ impl KoboApp for Panels {
                 self.help_from_sent = true;
                 self.route = Route::ImportHelp;
             } else if action == action_id("sample-comic") {
-                self.load_sample();
+                self.load_sample(context.panel_shows_colour());
             } else if action == action_id("sent-next") {
                 self.sent_page += 1;
             } else if action == action_id("sent-previous") {
@@ -1283,7 +1292,7 @@ impl KoboApp for Panels {
                 context.store().load(LIBRARY);
             }
         } else if action == action_id("sample-comic") {
-            self.load_sample();
+            self.load_sample(context.panel_shows_colour());
         } else if action == action_id("load-sideload") {
             self.load_sideload(context);
         } else if action == action_id("show-download") {

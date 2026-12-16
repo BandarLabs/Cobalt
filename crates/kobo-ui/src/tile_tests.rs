@@ -796,3 +796,82 @@ fn a_selected_control_with_a_filled_form_is_filled_rather_than_ringed() {
         .iter()
         .any(|node| node.kind == LayoutKind::HeldGlyph(Glyph::Bookmark)));
 }
+
+#[test]
+fn shelf_captions_follow_the_cover_and_keep_the_author_next_to_a_short_title() {
+    for (width, height, columns) in [(1072, 1448, 3), (1264, 1680, 4)] {
+        let metrics = DisplayMetrics {
+            width,
+            height,
+            ..CLARA_BW_METRICS
+        };
+        let tiles = (0..columns * 2)
+            .map(|i| {
+                let title = if i == 0 {
+                    "Dune"
+                } else {
+                    "The Adventures of Sherlock Holmes"
+                };
+                Tile::new(ActionId(i + 1), title.to_owned(), Glyph::Book)
+                    .with_picture(TilePicture::new(PictureHandle(i), 200, 300))
+                    .with_subtitle("Author".to_owned())
+            })
+            .collect();
+        let screen = Screen::new(
+            1,
+            vec![Node::TileGrid {
+                shape: TileShape::Portrait,
+                id: NodeId(1),
+                tiles,
+            }],
+        );
+        let layout = screen.layout_for(&metrics);
+        let pictures: Vec<_> = layout
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, LayoutKind::FramedPicture(_)))
+            .collect();
+        assert_eq!(pictures.len(), columns as usize * 2);
+        assert_eq!(
+            pictures
+                .iter()
+                .filter(|n| n.rect.y == pictures[0].rect.y)
+                .count(),
+            columns as usize
+        );
+        let title = layout
+            .nodes
+            .iter()
+            .find(|n| n.kind == LayoutKind::CoverTitle)
+            .unwrap();
+        let byline = layout
+            .nodes
+            .iter()
+            .find(|n| n.kind == LayoutKind::CoverByline)
+            .unwrap();
+        assert_eq!(title.rect.x, pictures[0].rect.x);
+        assert_eq!(byline.rect.x, title.rect.x);
+        assert_eq!(byline.rect.y, title.rect.y + title.rect.height);
+    }
+}
+
+#[test]
+fn narrow_portrait_previews_leave_room_for_the_page_label() {
+    let screen = Screen::new(
+        1,
+        vec![Node::TileGrid {
+            shape: TileShape::Portrait,
+            id: NodeId(1),
+            tiles: vec![Tile::new(ActionId(1), "Page 1".to_owned(), Glyph::Book)
+                .with_picture(TilePicture::new(PictureHandle(1), 4, 400))],
+        }],
+    );
+    let layout = screen.layout_for(&CLARA_BW_METRICS);
+    let label = layout
+        .nodes
+        .iter()
+        .find(|node| node.kind == LayoutKind::TileLabel)
+        .unwrap();
+    assert_eq!(label.text_lines, ["Page 1"]);
+    assert!(label.rect.width >= measure_text("Page 1", FontSize::Caption).0);
+}
