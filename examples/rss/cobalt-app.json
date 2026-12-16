@@ -3,7 +3,8 @@
   "display_name": "Feeds",
   "short_label": "Feeds",
   "summary": "Follow feeds, search saved articles and read offline with images.",
-  "version": "1.0.27",
+  "version": "1.0.28",
+  "minimum_cobalt_version": "0.3.72",
   "glyph": "rss",
   "capabilities": [
     "network"
@@ -27,5 +28,5 @@
       }
     ]
   },
-  "release_notes": "Open the original article in Browse and follow relative links from feed entries."
+  "release_notes": "Open the original article in Browse and follow relative links from feed entries. Large feeds now arrive in parts, keeping the newest complete entries."
 }
