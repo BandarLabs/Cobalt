@@ -707,7 +707,10 @@ an agent, and `kobo sidekick run`, `status` and `stop` manage the helper in the
 background. `kobo sidekick keep` keeps it running and the reader's pairing
 current, as the Cobalt window does while it is open. With the helper running,
 `kobo sidekick test` sends the reader a harmless question and prints the
-answer.
+answer. Choose **Allow** or **Deny** to check the connection. Neither choice
+runs a command. With `kobo sidekick test --json`, `data.decision` is `allow`,
+`deny` or `pass`. A `pass` means the question was left for the terminal or
+timed out. Only `allow` and `deny` confirm a reply from the reader.
 
 For the full list of integrations, run `kobo-sidekickd setup` in a terminal
 and choose one by number. Enter or **0** cancels. Redirected input displays status

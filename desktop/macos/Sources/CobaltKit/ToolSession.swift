@@ -16,6 +16,21 @@ public struct SidekickStatus: Decodable, Sendable {
     public let managed: Bool
 }
 
+struct SidekickReply: Decodable, Sendable {
+    enum Decision: String, Decodable { case allow, deny, pass }
+    let decision: Decision
+
+    var message: String {
+        get throws {
+            switch decision {
+            case .allow: "Your Kobo answered Allow."
+            case .deny: "Your Kobo answered Deny."
+            case .pass: throw ToolError("No decision came back. Open Sidekick and choose Allow or Deny to check the connection.")
+            }
+        }
+    }
+}
+
 public struct DeckLayout: Decodable, Sendable {
     public struct Page: Decodable, Sendable, Identifiable {
         public var id: String { name }
@@ -158,8 +173,9 @@ public final class ToolSession: ObservableObject {
             defer { self.pendingTest = nil; self.stoppingTest = false }
             guard !self.stoppingTest else { return ("Stopped waiting for a reply.", nil) }
             do {
-                _ = try await ToolCommand(["sidekick", "test"]).run(at: ToolCommand.installed, process: sample)
-                return ("Sidekick received a reply.", nil)
+                let data = try await ToolCommand(["sidekick", "test", "--json"]).run(at: ToolCommand.installed, process: sample)
+                let reply: SidekickReply = try ToolCommand.decode(data, for: "sidekick test")
+                return (try reply.message, nil)
             } catch {
                 guard !self.stoppingTest else { return ("Stopped waiting for a reply.", nil) }
                 throw error

@@ -85,6 +85,19 @@ struct ReaderToolTests {
         #expect(status.running && !status.managed && status.watching == nil)
     }
 
+    @Test("Only Allow and Deny confirm that the reader answered the test")
+    func sidekickReply() throws {
+        func answer(_ decision: String) throws -> String {
+            let json = #"{"version":1,"command":"sidekick test","data":{"decision":"\#(decision)"}}"#
+            let reply: SidekickReply = try ToolCommand.decode(Data(json.utf8), for: "sidekick test")
+            return try reply.message
+        }
+        #expect(try answer("allow") == "Your Kobo answered Allow.")
+        #expect(try answer("deny") == "Your Kobo answered Deny.")
+        #expect(throws: ToolError.self) { try answer("pass") }
+        #expect(throws: ToolError.self) { try answer("unexpected") }
+    }
+
     @Test("Private input travels on stdin and never appears in failure messages")
     func input() async throws {
         let bytes = Data("private-test-data".utf8)
