@@ -30,7 +30,14 @@ function validateStart(request) {
 
 // Evaluated only in the isolated world. Do not expose the contents of
 // password, payment or one-time-code controls to the reader.
-function editable(field) {
+function editable(field, view = window) {
+  // Graphing and drawing tools keep focus in an invisible keyboard sink
+  // even when the user operates their zoom or toolbar controls.
+  if (!field) return false;
+  const box = field.getBoundingClientRect();
+  if (box.width < 8 || box.height < 8 || box.bottom <= 0 || box.right <= 0 ||
+      box.left >= view.innerWidth || box.top >= view.innerHeight ||
+      field.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return false;
   return (
     (field instanceof HTMLTextAreaElement ||
       (field instanceof HTMLInputElement &&
@@ -116,6 +123,41 @@ function emptyTiles(pixels) {
   return counts[0] > total * 0.025 || Math.max(...counts) > total * 0.94;
 }
 
+// Sample a thumbnail in the isolated world. Never send intermediate
+// animation frames across the network or read a tainted canvas.
+function canvasSample() {
+  const canvases = document.getElementsByTagName("canvas");
+  for (let i = 0; i < Math.min(8, canvases.length); i++) {
+    const source = canvases[i];
+    const r = source.getBoundingClientRect();
+    if (r.width < 80 || r.height < 48 || r.bottom <= 0 || r.right <= 0 ||
+        r.left >= innerWidth || r.top >= innerHeight || !source.width || !source.height) continue;
+    try {
+      const context = new OffscreenCanvas(48, 32).getContext("2d", { willReadFrequently: true });
+      context.drawImage(source, 0, 0, 48, 32);
+      const pixels = context.getImageData(0, 0, 48, 32).data;
+      let hash = 0;
+      for (const byte of pixels) hash = (Math.imul(hash, 31) + byte) | 0;
+      return hash;
+    } catch {
+      // Cross-origin images can prevent readback. Use the usual screenshot.
+      return null;
+    }
+  }
+  return null;
+}
+
+async function settleCanvas(sample, sleep) {
+  let previous = await sample();
+  // Bound the wait for games, clocks and perpetual animations.
+  for (let i = 0; previous !== null && i < 8; i++) {
+    await sleep(100);
+    const current = await sample();
+    if (current === previous) return;
+    previous = current;
+  }
+}
+
 async function liveTab(child, start, commands) {
   const target = validateStart(start);
   const isMap = target.hostname === "www.google.com" && target.pathname.startsWith("/maps");
@@ -135,6 +177,9 @@ async function liveTab(child, start, commands) {
     height: viewport.height,
     deviceScaleFactor: scale,
     mobile: false,
+  });
+  await tab("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "reduce" }],
   });
   await tab("Network.enable");
   await tab("Network.setBlockedURLs", { urls: ["*.mp4", "*.webm"] });
@@ -292,10 +337,13 @@ async function liveTab(child, start, commands) {
       await pause(isMap ? 1900 : 1100);
     } else if (op === "submit") {
       await pause(850);
-    } else if (!download && !editing) {
+    } else if (!download && !editing && op !== "refresh") {
       await pause(op === "tap" ? 450 : isMap ? 500 : 250);
     }
     const doc = await world();
+    if (!isMap && !pdf && !editing && !download && (op === "tap" || op === "start")) {
+      await settleCanvas(() => doc.evaluate(`(${canvasSample})()`), pause);
+    }
     let pixels;
     for (let attempt = 0; ; attempt++) {
       const { data } = await tab("Page.captureScreenshot", { format: "png", fromSurface: true });
@@ -376,6 +424,8 @@ async function liveMain() {
   validateStart(first);
   await withBrowser((child) => liveTab(child, first, lines), 15 * 60 * 1000);
 }
+module.exports.settleCanvas = settleCanvas;
+module.exports.editable = editable;
 module.exports.inputRect = inputRect;
 module.exports.emptyTiles = emptyTiles;
 module.exports.liveViewport = liveViewport;

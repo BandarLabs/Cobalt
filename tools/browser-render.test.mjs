@@ -128,3 +128,26 @@ test("inline editing uses the visible input interior in device pixels", () => {
   assert.equal(live.inputRect({ ...input, tagName: "TEXTAREA" }, 2, view), null);
   assert.equal(live.inputRect(input, 2, { ...view, innerWidth: 280 }), null);
 });
+
+test("toolbar taps do not open a keyboard for a hidden focus sink", () => {
+  const view = { innerWidth: 536, innerHeight: 586 };
+  const box = { left: 1, top: 1, right: 121, bottom: 31, width: 120, height: 30 };
+  const field = (changes, visible = true) => ({
+    getBoundingClientRect: () => ({ ...box, ...changes }),
+    checkVisibility: () => visible,
+  });
+  assert.equal(live.editable(field({ width: 1 }), view), false);
+  assert.equal(live.editable(field({ right: -5 }), view), false);
+  assert.equal(live.editable(field({}, false), view), false);
+});
+
+test("canvas sampling stops at rest and bounds continuously moving pages", async () => {
+  for (const [samples, expected] of [[[null], 0], [[1, 2, 3, 3], 3], [[1, null], 1]]) {
+    let waits = 0;
+    await live.settleCanvas(() => samples.shift(), () => waits++);
+    assert.equal(waits, expected);
+  }
+  let time = 0;
+  await live.settleCanvas(() => time, ms => { time += ms; });
+  assert.equal(time, 800);
+});
