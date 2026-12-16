@@ -854,3 +854,24 @@ fn shelf_captions_follow_the_cover_and_keep_the_author_next_to_a_short_title() {
         assert_eq!(byline.rect.y, title.rect.y + title.rect.height);
     }
 }
+
+#[test]
+fn narrow_portrait_previews_leave_room_for_the_page_label() {
+    let screen = Screen::new(
+        1,
+        vec![Node::TileGrid {
+            shape: TileShape::Portrait,
+            id: NodeId(1),
+            tiles: vec![Tile::new(ActionId(1), "Page 1".to_owned(), Glyph::Book)
+                .with_picture(TilePicture::new(PictureHandle(1), 4, 400))],
+        }],
+    );
+    let layout = screen.layout_for(&CLARA_BW_METRICS);
+    let label = layout
+        .nodes
+        .iter()
+        .find(|node| node.kind == LayoutKind::TileLabel)
+        .unwrap();
+    assert_eq!(label.text_lines, ["Page 1"]);
+    assert!(label.rect.width >= measure_text("Page 1", FontSize::Caption).0);
+}

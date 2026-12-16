@@ -11523,7 +11523,10 @@ fn layout_node(
                 // Inset by the same tight step the label sits below the mark,
                 // so a name that fills its tile is ellipsised with a margin
                 // rather than run flush into the cell border.
-                let cover = covers && tile.picture.is_some();
+                // A tall comic strip can fit into just a few pixels. Centre its
+                // page label in the tile when the picture takes less than half
+                // the cell, so even a narrow preview has a readable caption.
+                let cover = covers && tile.picture.is_some() && mark_width >= cell / 2;
                 let label_width = if cover {
                     mark_width
                 } else {
