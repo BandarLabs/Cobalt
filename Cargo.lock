@@ -1862,6 +1862,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-stock-bookview"
+version = "0.3.74"
+dependencies = [
+ "kobo-doc",
+ "kobo-image",
+ "kobo-json",
+ "kobo-net",
+ "kobo-profile",
+ "kobo-sdk",
+ "kobo-stock-comic",
+ "kobo-stock-read",
+ "kobo-text",
+ "kobo-ui",
+]
+
+[[package]]
+name = "kobo-stock-comic"
+version = "0.3.74"
+dependencies = [
+ "flate2",
+ "kobo-image",
+ "kobo-json",
+ "kobo-xml",
+ "zip",
+]
+
+[[package]]
+name = "kobo-stock-read"
+version = "0.3.74"
+dependencies = [
+ "kobo-doc",
+ "kobo-image",
+ "kobo-profile",
+ "kobo-sdk",
+ "kobo-text",
+ "kobo-ui",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "kobo-store"
 version = "0.3.74"
 dependencies = [

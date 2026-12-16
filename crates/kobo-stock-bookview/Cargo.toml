@@ -1,0 +1,32 @@
+[package]
+name = "kobo-stock-bookview"
+description = "The stock Kobo reader's look and controls, for apps that opt in to it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-net = { path = "../kobo-net" }
+kobo-comic = { package = "kobo-stock-comic", path = "../kobo-stock-comic" }
+kobo-doc = { path = "../kobo-doc" }
+kobo-image = { path = "../kobo-image" }
+kobo-json = { path = "../kobo-json" }
+kobo-read = { package = "kobo-stock-read", path = "../kobo-stock-read" }
+kobo-sdk = { path = "../kobo-sdk", features = ["runtime-settings"] }
+kobo-ui = { path = "../kobo-ui" }
+
+[features]
+# Sets a document's formulae as mathematics rather than leaving them the line
+# of text they are written as. Optional because the KaTeX faces and the
+# rasteriser behind it are some three megabytes, which only a reader of papers
+# has any use for.
+raster = ["kobo-doc/raster"]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+kobo-profile = { path = "../kobo-profile" }
+kobo-text = { path = "../kobo-text" }
