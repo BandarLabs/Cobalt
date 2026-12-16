@@ -456,6 +456,8 @@ struct Books {
     documents: Vec<Document>,
     book: BookView,
     open_title: Option<String>,
+    // Reuse the exact title and picture handle already on the panel.
+    opening_header: Option<ScreenBuilder>,
     /// Where every book was left, and at what size.
     ///
     /// Every open used to start from a blank record and nothing was ever
@@ -574,6 +576,7 @@ impl Books {
             // for, in `on_save` and `on_shelf`, so the notes may offer one.
             book: BookView::new().keeping_copies(),
             open_title: None,
+            opening_header: None,
             progress: Progress::default(),
             reading_id: None,
             opened: None,
@@ -671,7 +674,23 @@ impl Books {
             // page left Books with the book still open, and Books opened that
             // book again the next time it came forward: the shelves could not
             // be reached at all. Back from a page closes the book.
-            View::Reading => self.reading().with_own_back(true),
+            View::Reading => {
+                // An image-only first page would otherwise be a blank panel
+                // between the end of pagination and the cover decode.
+                if let Some(header) = self
+                    .opening_header
+                    .as_ref()
+                    .filter(|_| self.book.preparing_cover())
+                {
+                    header
+                        .clone()
+                        .activity("Pages ready · Loading cover", Some(100))
+                        .build()
+                } else {
+                    self.opening_header = None;
+                    self.reading().with_own_back(true)
+                }
+            }
             View::Unreadable(index) => self.unreadable(index),
             View::ConfirmDelete => self.confirm_delete(),
             View::PrintedPage => match self.printed.reading_screen() {
@@ -809,10 +828,8 @@ impl Books {
     /// A book arriving whole has no amount to count and nothing to cancel:
     /// its bytes land in one answer and Books is then busy setting them until
     /// the first page is up, so a Cancel there would be a button that did
-    /// nothing when pressed. It says it is opening and no more.
+    /// nothing when pressed. Its bar tracks layout once the bytes arrive.
     fn arriving(&mut self, context: &mut Context, index: usize) -> Screen {
-        type Build = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
-        let picture = self.cover(context, HERO_HANDLE, index);
         let (received, total) = self
             .fetching
             .as_ref()
@@ -821,6 +838,22 @@ impl Books {
         // Until the first range says how long the file is, the listing's
         // word for it is the best there is.
         let total = total.or_else(|| document.map(|document| document.bytes));
+        let screen = self.opening_heading(context, index);
+        self.opening_header = Some(screen.clone());
+        if self.opening_in_ranges() {
+            screen
+                .transfer("Opening", u64::from(received), total.map(u64::from))
+                .cancellable(CANCEL_OPEN, "Cancel")
+                .build()
+        } else {
+            screen.activity("Opening", Some(0)).build()
+        }
+    }
+
+    fn opening_heading(&mut self, context: &mut Context, index: usize) -> ScreenBuilder {
+        type Build = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
+        let picture = self.cover(context, HERO_HANDLE, index);
+        let document = self.documents.get(index);
         let title = document.map_or_else(String::new, |document| document.title.clone());
         let author = document.and_then(|document| document.author.clone());
         let about: Build = Box::new(move |slot: ScreenBuilder| {
@@ -848,15 +881,7 @@ impl Books {
             }
             None => about(screen),
         };
-        let screen = screen.spacer(Space::Medium);
-        if self.opening_in_ranges() {
-            screen
-                .transfer("Opening", u64::from(received), total.map(u64::from))
-                .cancellable(CANCEL_OPEN, "Cancel")
-                .build()
-        } else {
-            screen.transfer("Opening", 0, None).build()
-        }
+        screen.spacer(Space::Medium)
     }
 
     /// The splash for a library that could not be listed or is empty.
@@ -2329,9 +2354,10 @@ impl Books {
             self.show(context);
             return;
         }
+        self.opening_header = None;
         if let Some(body) = document.body.as_ref() {
             let bytes = fixture_bytes(&document, body);
-            self.finish_open(context, index, &document, &bytes);
+            self.finish_open(context, index, &document, &bytes, &mut |_| {});
             return;
         }
         self.view = View::Opening(index);
@@ -2412,7 +2438,13 @@ impl Books {
     }
 
     /// One answer to a range Books asked for.
-    fn on_range(&mut self, context: &mut Context, request: &DeviceRequest, result: &DeviceResult) {
+    fn on_range(
+        &mut self,
+        context: &mut Context,
+        request: &DeviceRequest,
+        result: &DeviceResult,
+        progress: &mut dyn FnMut(Screen),
+    ) {
         let Some(fetch) = self.fetching.as_mut() else {
             return;
         };
@@ -2432,7 +2464,7 @@ impl Books {
                 if let Some(fetch) = self.fetching.take() {
                     let id = fetch.assembly.id().to_owned();
                     let bytes = fetch.assembly.take();
-                    self.on_document(context, &id, &bytes);
+                    self.on_document(context, &id, &bytes, progress);
                 }
             }
             Arrival::Failed(fault) => {
@@ -2469,6 +2501,7 @@ impl Books {
         index: usize,
         document: &Document,
         bytes: &[u8],
+        progress: &mut dyn FnMut(Screen),
     ) {
         // An EPUB is a zip. One that is not, a download cut short or a file
         // renamed by mistake, used to open as its own bytes set as prose.
@@ -2482,11 +2515,19 @@ impl Books {
         }
         let id = position_id(&document.id);
         let memory = self.progress.memory(&id);
-        if self
-            .book
-            .open_bytes(context, document.kind.filename(), bytes, memory)
-            .is_ok()
-        {
+        let header = self.opening_header.take();
+        if let Ok(parsed) = kobo_doc::read(document.kind.filename(), bytes) {
+            self.book
+                .open_with_progress(context, parsed, memory, &mut |percent| {
+                    if let Some(header) = &header {
+                        progress(
+                            header
+                                .clone()
+                                .activity("Preparing pages", Some(percent))
+                                .build(),
+                        );
+                    }
+                });
             // A book whose package Books has not read yet, such as an article
             // opened from its notice the moment it arrived, is still known by
             // its file name, and the bar said "Electronic paper (3)". The
@@ -2498,6 +2539,9 @@ impl Books {
             self.open_title = Some(named.unwrap_or_else(|| document.title.clone()));
             self.opened = Some(document.id.clone());
             self.reading_id = Some(id);
+            if self.book.preparing_cover() {
+                self.opening_header = header.or_else(|| Some(self.opening_heading(context, index)));
+            }
             self.view = View::Reading;
         } else {
             self.book.close(context);
@@ -2794,7 +2838,13 @@ impl Books {
         }
     }
 
-    fn on_document(&mut self, context: &mut Context, id: &str, bytes: &[u8]) {
+    fn on_document(
+        &mut self,
+        context: &mut Context,
+        id: &str,
+        bytes: &[u8],
+        progress: &mut dyn FnMut(Screen),
+    ) {
         if self.describing.as_deref() == Some(id) {
             self.describing = None;
             self.describe(context, id, bytes);
@@ -2802,7 +2852,7 @@ impl Books {
         if let View::Opening(index) = self.view {
             if let Some(document) = self.documents.get(index).cloned() {
                 if document.id == id {
-                    self.finish_open(context, index, &document, bytes);
+                    self.finish_open(context, index, &document, bytes, progress);
                     return;
                 }
             }
@@ -3266,6 +3316,15 @@ impl KoboApp for Books {
         }
         match self.book.woke(context, task, &outcome) {
             Step::Repaint => self.show(context),
+            // A failed decode may finish quietly. Never strand the reader
+            // on the opening screen when no further work is scheduled.
+            Step::Quiet
+                if self.view == View::Reading
+                    && self.opening_header.is_some()
+                    && !self.book.preparing_cover() =>
+            {
+                self.show(context);
+            }
             Step::Quiet | Step::Elsewhere => {}
         }
     }
@@ -3275,6 +3334,16 @@ impl KoboApp for Books {
         context: &mut Context,
         request: DeviceRequest,
         result: DeviceResult,
+    ) {
+        self.on_device_result_with_progress(context, request, result, &mut |_| {});
+    }
+
+    fn on_device_result_with_progress(
+        &mut self,
+        context: &mut Context,
+        request: DeviceRequest,
+        result: DeviceResult,
+        progress: &mut dyn FnMut(Screen),
     ) {
         if request == DeviceRequest::ReadFrontlight {
             if let DeviceResult::Frontlight { percent } = result {
@@ -3314,13 +3383,13 @@ impl KoboApp for Books {
             return;
         }
         if let DeviceRequest::ReadLibraryRange { .. } = request {
-            self.on_range(context, &request, &result);
+            self.on_range(context, &request, &result, progress);
             return;
         }
         if let DeviceRequest::ReadLibrary { id: asked } = request {
             match result {
                 DeviceResult::LibraryDocument { id, bytes } => {
-                    self.on_document(context, &id, &bytes);
+                    self.on_document(context, &id, &bytes, progress);
                 }
                 DeviceResult::Denied(_) | DeviceResult::Failed(_) => {
                     self.on_document_refused(context, &asked);
@@ -4566,6 +4635,39 @@ mod tests {
     }
 
     #[test]
+    fn an_image_only_opening_page_waits_for_its_pixels() {
+        let source = a_book_with_a_cover_and(300_000);
+        let archive = kobo_doc::zip::Archive::open(&source).expect("test EPUB");
+        let members: Vec<_> = archive
+            .names()
+            .map(|name| {
+                let bytes = if name == "OEBPS/one.xhtml" {
+                    br#"<p><img src="cover.png" alt="The sea"/></p>"#.to_vec()
+                } else {
+                    archive.read(name).expect("EPUB member")
+                };
+                (name.to_owned(), bytes)
+            })
+            .collect();
+        let book = kobo_doc::zip::stored(&members).expect("illustrated EPUB");
+        let (mut runner, _) = started_with_a_large_book();
+        let mut card = |request: &DeviceRequest| super::ranges::tests::answer(request, &book, 1);
+        let answered = runner_identity(&mut runner);
+        serve(&mut runner, answered, &mut card);
+        let opening = runner.action(action_id("book-0"));
+        let commands = serve(&mut runner, opening, &mut card);
+        assert!(runner.app().book.preparing_cover());
+        let waiting = words(&shown(commands.clone()));
+        assert!(waiting.contains("Pages ready · Loading cover"), "{waiting}");
+        assert!(waiting.contains("The Open Sea"), "{waiting}");
+        assert!(!waiting.contains("Cancel"), "{waiting}");
+        let cover = run_tasks(&mut runner, commands).expect("cover was painted");
+        assert!(!runner.app().book.preparing_cover());
+        assert!(!words(&cover).contains("Pages ready · Loading cover"));
+        assert_eq!(runner.app().view, View::Reading);
+    }
+
+    #[test]
     fn a_large_book_arrives_in_ranges_with_its_progress_on_the_panel_and_opens() {
         let book = a_book_with_a_cover_and(700_000);
         let (mut runner, _asked) = started_with_a_large_book();
@@ -4823,8 +4925,12 @@ mod tests {
         let text = words(&screen);
         assert!(text.contains("A Letter Home"), "{text}");
         assert!(text.contains("Opening"), "{text}");
-        // Its bytes come in one answer and Books is then busy setting them:
-        // there is no amount to count, and a Cancel would do nothing.
+        // No byte count or cancel button on a single-response read.
+        assert!(screen
+            .layout_with(&CLARA_BW_METRICS, &Chrome::with_back(true))
+            .nodes
+            .iter()
+            .any(|node| node.kind == LayoutKind::ActivityProgress));
         assert!(!text.contains("Cancel"), "{text}");
         assert!(!text.contains(" of "), "{text}");
         assert!(screen.validate(&CLARA_BW_METRICS).is_empty());
@@ -4842,6 +4948,36 @@ mod tests {
                 assert!(!text.contains("Opening"), "{text}");
             }
         }
+    }
+
+    #[test]
+    fn the_opening_bar_advances_during_layout_before_the_first_page() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        runner.action(action_id("book-0"));
+        let answer = DeviceResult::LibraryDocument {
+            id: "0/letter.txt".to_owned(),
+            bytes: b"The hill behind the house is still green.\n\n".repeat(100),
+        };
+        let mut steps = Vec::new();
+        let commands = runner.device_result_with_progress(answer, &mut |screen| {
+            assert!(screen.validate(&CLARA_BW_METRICS).is_empty());
+            assert!(words(&screen).contains("A Letter Home"));
+            for node in screen.nodes {
+                if let Node::Activity {
+                    label,
+                    progress: Some(value),
+                    cancel: None,
+                    ..
+                } = node
+                {
+                    assert_eq!(label, "Preparing pages");
+                    steps.push(value.get());
+                }
+            }
+        });
+        assert_eq!(steps, [10, 20, 30, 40, 50, 60, 70, 80, 90]);
+        assert_eq!(runner.app().view, View::Reading);
+        assert!(words(&shown(commands)).contains("The hill behind the house"));
     }
 
     #[test]

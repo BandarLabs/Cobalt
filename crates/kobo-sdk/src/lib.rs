@@ -3325,6 +3325,20 @@ pub trait KoboApp {
     ) {
     }
 
+    /// Like [`Self::on_device_result`], with a way to show intermediate
+    /// progress during long synchronous work. These screens must only use
+    /// pictures already delivered to the runtime. Actions and the commands
+    /// queued on the context still wait for the callback to return.
+    fn on_device_result_with_progress(
+        &mut self,
+        context: &mut Context,
+        request: DeviceRequest,
+        result: DeviceResult,
+        _progress: &mut dyn FnMut(Screen),
+    ) {
+        self.on_device_result(context, request, result);
+    }
+
     /// A magnet arrived at, or left, the reader's hall sensor.
     ///
     /// The sensor is behind one edge of the bezel and is what a sleep cover
@@ -3704,6 +3718,15 @@ impl<A: KoboApp> AppRunner<A> {
     /// Answers arrive in request order on a single ordered stream. An answer
     /// with nothing outstanding is ignored rather than mismatched.
     pub fn device_result(&mut self, result: DeviceResult) -> Vec<Command> {
+        self.device_result_with_progress(result, &mut |_| {})
+    }
+
+    /// Delivers a device answer and forwards intermediate screens immediately.
+    pub fn device_result_with_progress(
+        &mut self,
+        result: DeviceResult,
+        progress: &mut dyn FnMut(Screen),
+    ) -> Vec<Command> {
         // A text field's answer is matched by its shape, not its place in the
         // queue: the field stays open for as long as the owner takes, and the
         // answers to everything asked meanwhile arrive before it.
@@ -3721,7 +3744,13 @@ impl<A: KoboApp> AppRunner<A> {
         let Some(request) = self.pending.pop_front() else {
             return Vec::new();
         };
-        self.dispatch(|app, context| app.on_device_result(context, request, result))
+        self.dispatch_with_display(|app, context, displayed| {
+            app.on_device_result_with_progress(context, request, result, &mut |screen| {
+                // Even a return to the original screen now needs a repaint.
+                *displayed = None;
+                progress(screen);
+            });
+        })
     }
 
     /// Answers the text field the application has open, as if the owner had
@@ -3900,6 +3929,13 @@ impl<A: KoboApp> AppRunner<A> {
     }
 
     fn dispatch(&mut self, callback: impl FnOnce(&mut A, &mut Context)) -> Vec<Command> {
+        self.dispatch_with_display(|app, context, _| callback(app, context))
+    }
+
+    fn dispatch_with_display(
+        &mut self,
+        callback: impl FnOnce(&mut A, &mut Context, &mut Option<Screen>),
+    ) -> Vec<Command> {
         let mut context = Context {
             commands: Vec::new(),
             next_task: self.next_task,
@@ -3918,7 +3954,7 @@ impl<A: KoboApp> AppRunner<A> {
         // afterwards, including when a callback unwinds.
         kobo_ui::with_text_scale(self.metrics.text_scale, || {
             kobo_ui::with_reading_scale(self.metrics.text_scale, || {
-                callback(&mut self.app, &mut context);
+                callback(&mut self.app, &mut context, &mut self.displayed);
             });
         });
         let elapsed = started.elapsed();
@@ -4158,6 +4194,24 @@ impl Client {
     #[must_use]
     pub const fn metrics(&self) -> DisplayMetrics {
         self.metrics
+    }
+
+    fn deliver_device<A: KoboApp>(
+        &mut self,
+        runner: &mut AppRunner<A>,
+        result: DeviceResult,
+    ) -> Result<Vec<Command>, ClientError> {
+        let mut sent = Ok(());
+        let mut last = std::time::Instant::now();
+        let commands = runner.device_result_with_progress(result, &mut |screen| {
+            // A fast open should go straight to the page. Avoid a queue of
+            // obsolete e-ink refreshes when layout is faster than the panel.
+            if sent.is_ok() && last.elapsed() >= std::time::Duration::from_millis(180) {
+                sent = self.send(Message::SetScreen(decided_for(self.app_accent, screen)));
+                last = std::time::Instant::now();
+            }
+        });
+        sent.map(|()| commands)
     }
 
     /// Sends all commands produced by an application callback.
@@ -6140,7 +6194,8 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
         while runner.outstanding_answers() > 0 {
             match client.next_event()? {
                 ClientEvent::Device(result) => {
-                    client.send_commands(runner.device_result(result))?;
+                    let commands = client.deliver_device(&mut runner, result)?;
+                    client.send_commands(commands)?;
                 }
                 ClientEvent::Task { task, outcome } => {
                     client.send_commands(runner.task_outcome(task, outcome))?;
@@ -6194,7 +6249,7 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
             ClientEvent::OpenUrl(url) => runner.open_url(&url),
             ClientEvent::Action(action) => runner.action(action),
             ClientEvent::TextHold { action, hit } => runner.text_hold(action, hit),
-            ClientEvent::Device(result) => runner.device_result(result),
+            ClientEvent::Device(result) => client.deliver_device(&mut runner, result)?,
             ClientEvent::Task { task, outcome } => runner.task_outcome(task, outcome),
             ClientEvent::Store(result) => runner.store_result(result),
             ClientEvent::Lifecycle(state) => runner.lifecycle(state),

@@ -766,8 +766,21 @@ impl Reader {
     /// somebody turned a page.
     #[must_use]
     pub fn open(document: Document, memory: Memory, panel: &DisplayMetrics) -> Self {
+        Self::open_with_pictures(document, memory, panel, BTreeMap::new(), &mut |_| {})
+    }
+
+    /// Opens with known picture sizes so the first layout is the final one.
+    /// Reports the fraction of source blocks processed, in ten percent steps.
+    #[must_use]
+    pub fn open_with_pictures(
+        document: Document,
+        memory: Memory,
+        panel: &DisplayMetrics,
+        pictures: BTreeMap<String, kobo_ui::TilePicture>,
+        progress: &mut dyn FnMut(u8),
+    ) -> Self {
         let mut reader = Self {
-            pictures: BTreeMap::new(),
+            pictures,
             publisher_font: None,
             navigation: Vec::new(),
             find: find::Find::default(),
@@ -794,7 +807,7 @@ impl Reader {
             cut: false,
             pending: false,
         };
-        reader.repaginate(panel);
+        reader.repaginate_with_progress(panel, progress);
         reader
     }
 
@@ -804,11 +817,17 @@ impl Reader {
     /// first, pages second: the block index does not change when the setting
     /// does, which is the whole reason a position is stored the way it is.
     fn repaginate(&mut self, panel: &DisplayMetrics) {
-        self.panel = *panel;
-        kobo_ui::with_reading_font(self.publisher_font, || self.repaginate_selected_font(panel));
+        self.repaginate_with_progress(panel, &mut |_| {});
     }
 
-    fn repaginate_selected_font(&mut self, panel: &DisplayMetrics) {
+    fn repaginate_with_progress(&mut self, panel: &DisplayMetrics, progress: &mut dyn FnMut(u8)) {
+        self.panel = *panel;
+        kobo_ui::with_reading_font(self.publisher_font, || {
+            self.repaginate_selected_font(panel, progress);
+        });
+    }
+
+    fn repaginate_selected_font(&mut self, panel: &DisplayMetrics, progress: &mut dyn FnMut(u8)) {
         // The panel measured at the size this reader is set to. A page
         // measured at one size and drawn at another loses its last lines, and
         // the layout engine drops them without saying anything.
@@ -846,6 +865,7 @@ impl Reader {
                 &self.pictures,
                 &metrics,
                 area,
+                progress,
             )
         });
         decorate_annotation_ranges(&self.document, &self.memory.annotations, &mut pages);
@@ -3055,9 +3075,15 @@ impl Reader {
     /// What an application asks in order to know what to decode.
     #[must_use]
     pub fn pictures_wanted(&self) -> Vec<&str> {
+        Self::document_pictures(&self.document)
+    }
+
+    /// Names of plates and inline formulae, available before layout.
+    #[must_use]
+    pub fn document_pictures(document: &Document) -> Vec<&str> {
         let mut wanted = Vec::new();
         let mut seen = BTreeSet::new();
-        for block in &self.document.blocks {
+        for block in &document.blocks {
             if let Block::Picture { name, .. } = block {
                 if seen.insert(name.as_str()) {
                     wanted.push(name.as_str());
@@ -3067,7 +3093,7 @@ impl Reader {
         // A formula standing inside a sentence is a picture the book refers
         // to just as much as a plate is; it is simply referred to from inside
         // a run of prose rather than from a block of its own.
-        for rich in self.document.rich.values() {
+        for rich in document.rich.values() {
             for span in &rich.spans {
                 if let Some(name) = &span.formula {
                     if seen.insert(name.as_str()) {
@@ -4343,6 +4369,7 @@ fn paginate(
     pictures: &BTreeMap<String, kobo_ui::TilePicture>,
     metrics: &kobo_ui::DisplayMetrics,
     area: ProseArea,
+    progress: &mut dyn FnMut(u8),
 ) -> (Vec<Vec<Piece>>, bool) {
     let mut pages: Vec<Vec<Piece>> = Vec::new();
     let mut page: Vec<Piece> = Vec::new();
@@ -4392,6 +4419,7 @@ fn paginate(
     // pages from where the book had it.
     let mut broken_off: Option<BrokenOff> = None;
     let mut next = 0_usize;
+    let mut reported = 0;
 
     'blocks: loop {
         // A picture that waited is set once the page has turned, and before
@@ -4416,6 +4444,13 @@ fn paginate(
             break;
         };
         if !late {
+            // Deferred figures and resumed paragraphs have already been
+            // counted. The first page replaces the bar at completion.
+            let tenth = next.saturating_mul(10) / document.blocks.len();
+            if tenth > reported {
+                reported = tenth;
+                progress(u8::try_from(tenth * 10).unwrap_or(100));
+            }
             next += 1;
         }
         let rich = document.rich.get(&index);

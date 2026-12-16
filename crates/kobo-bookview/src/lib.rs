@@ -346,7 +346,18 @@ impl BookView {
     /// than left on it: the reader owns the document from here, and holding
     /// the scanned bytes as well as the decoded greyscale meant every plate
     /// was paid for twice.
-    pub fn open(&mut self, context: &mut Context, mut document: Document, memory: Memory) {
+    pub fn open(&mut self, context: &mut Context, document: Document, memory: Memory) {
+        self.open_with_progress(context, document, memory, &mut |_| {});
+    }
+
+    /// Reports layout progress while the first page is being prepared.
+    pub fn open_with_progress(
+        &mut self,
+        context: &mut Context,
+        mut document: Document,
+        memory: Memory,
+        progress: &mut dyn FnMut(u8),
+    ) {
         self.formulae_as_text = false;
         // Whatever the last document handed over is about to be replaced, so
         // it goes back first. Without this, a book reopened from the shelf
@@ -357,7 +368,6 @@ impl BookView {
         let mut formulae = std::mem::take(&mut document.formulae);
         self.alternatives = std::mem::take(&mut document.presented_formulae);
         let metrics = context.metrics();
-        let mut reader = Reader::open(document, memory, &metrics);
         // Before the page count is read, because the sizes are what an
         // illustrated document is measured at.
         //
@@ -370,34 +380,28 @@ impl BookView {
         // is a megabyte off the radio, a formula is three kilobytes this
         // machine already has everything it needs to make.
         let mut wanted_formulae = 0;
-        for name in reader
-            .pictures_wanted()
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-        {
-            if let Some(latex) = formulae.remove(&name) {
+        for name in Reader::document_pictures(&document) {
+            if let Some(latex) = formulae.remove(name) {
                 if wanted_formulae < kobo_doc::MAX_FORMULA_PICTURES {
                     wanted_formulae += 1;
-                    self.unset.push_back((name, latex));
+                    self.unset.push_back((name.to_owned(), latex));
                 }
                 continue;
             }
             if self.reserved.len() < MAX_PICTURES {
                 // Taken rather than copied, so that opening a book of
                 // photographs does not hold every one of them twice.
-                if let Some(bytes) = images.remove(&name) {
+                if let Some(bytes) = images.remove(name) {
                     if name.starts_with(kobo_doc::DIAGRAM_PREFIX) {
-                        self.diagrams.push_back((name, bytes));
+                        self.diagrams.push_back((name.to_owned(), bytes));
                     } else {
-                        self.reserve(&name, bytes, &metrics);
+                        self.reserve(name, bytes, &metrics);
                     }
                 }
             }
         }
-        if !self.reserved.is_empty() {
-            reader.set_pictures(self.reserved.clone(), &metrics);
-        }
+        let mut reader =
+            Reader::open_with_pictures(document, memory, &metrics, self.reserved.clone(), progress);
         reader.offer_copy(self.copies);
         self.reader = Some(reader);
         // Handed to the runtime rather than started here. Opening has already
