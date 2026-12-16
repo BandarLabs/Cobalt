@@ -352,13 +352,69 @@ impl Page<'_> {
         }
     }
 
-    fn newspaper(&mut self, data: &DeskData, dateline: &str) {
+    fn masthead(&mut self, edition: &str, dateline: &str) {
         self.center("The Morning Paper", 138, 89, INK);
         self.rect(48, 179, 904, 6, INK);
-        let edition = if data.sample { "Sample" } else { &data.caption };
         self.label(&format!("{edition} edition      {dateline}"), 235, 24, INK);
         self.rect(48, 261, 904, 2, INK);
         self.rect(48, 269, 904, 2, INK);
+        self.rect(48, 1251, 904, 2, INK);
+        self.rect(48, 1259, 904, 5, INK);
+    }
+
+    // A complete local page, even on the first sleep with no Wi-Fi. Keep
+    // the masthead, date and rules in place when live headlines arrive.
+    fn almanac(&mut self, day: i64, dateline: &str) {
+        self.masthead("Almanac", dateline);
+        let date = day_of(day);
+        let plates = [
+            (CYPRESS, "Wheat Field with Cypresses", "Vincent van Gogh"),
+            (WAVE, "Under the Wave off Kanagawa", "Katsushika Hokusai"),
+            (TOLEDO, "View of Toledo", "El Greco"),
+            (ORCHARD, "The Flowering Orchard", "Vincent van Gogh"),
+        ];
+        let (art, title, artist) = plates[day.unsigned_abs() as usize % plates.len()];
+        self.image(art, (48, 302, 904, 355));
+        self.pair(title, artist, 703, INK);
+        self.rect(48, 738, 904, 3, INK);
+        let start = day_number(date.year, date.month, 1);
+        let first = weekday(start) as i32;
+        for (n, name) in WEEKDAYS.iter().enumerate() {
+            self.type_at(
+                &name[..3].to_uppercase(),
+                (59 + n as i32 * 126, 126),
+                797,
+                22,
+                Face::Text,
+                TEAL,
+            );
+        }
+        for n in 0..31 {
+            if day_of(start + i64::from(n)).month != date.month {
+                break;
+            }
+            let slot = first + n;
+            let x = 59 + (slot % 7) * 126;
+            let y = 865 + (slot / 7) * 68;
+            let today = n + 1 == i32::from(date.date);
+            if today {
+                self.dot(x + 63, y - 13, 32, RUST);
+            }
+            self.type_at(
+                &(n + 1).to_string(),
+                (x, 126),
+                y,
+                36,
+                Face::Reading,
+                if today { PAPER } else { INK },
+            );
+        }
+        self.label("Art from The Met", 1315, 19, INK);
+    }
+
+    fn newspaper(&mut self, data: &DeskData, dateline: &str) {
+        let edition = if data.sample { "Sample" } else { &data.caption };
+        self.masthead(edition, dateline);
         // The first selected section leads. The remaining two follow
         // left to right, with the publisher directly under each story.
         for (i, (section, source)) in data.sources.iter().take(3).enumerate() {
@@ -374,8 +430,6 @@ impl Page<'_> {
         }
         self.rect(48, 739, 904, 3, INK);
         self.rect(499, 772, 2, 452, INK);
-        self.rect(48, 1251, 904, 2, INK);
-        self.rect(48, 1259, 904, 5, INK);
         self.label(
             if data.sample {
                 "Sample headlines"
@@ -477,7 +531,7 @@ pub(super) fn draw(
     let scene = scene.resolve(at, false);
     // Settings may explain how to configure a scene. The sleeping panel
     // only ever gets a complete composition, even on its very first sleep.
-    if !data.ready(scene) {
+    if scene != S::Newspaper && !data.ready(scene) {
         S::MoonsPaper.draw(surface, colour, at, note);
         return;
     }
@@ -917,7 +971,14 @@ pub(super) fn draw(
                 }
             }
         }
-        S::Newspaper => p.newspaper(data, &format!("{dateline} {}", d.year)),
+        S::Newspaper => {
+            let dated = format!("{dateline} {}", d.year);
+            if data.ready(scene) {
+                p.newspaper(data, &dated);
+            } else {
+                p.almanac(day, &dated);
+            }
+        }
         S::News => {
             let photos = [WING, ORION, BLUE];
             let edition = if data.sample { "Sample" } else { weekday };
@@ -985,6 +1046,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn incomplete_paper_uses_the_same_local_edition_without_moons_or_partial_news() {
+        let scene = SleepScene::Newspaper;
+        let mut partial = DeskData::preview(scene);
+        partial.sources.pop();
+        for colour in [false, true] {
+            let at = SleepMoment {
+                unix: 1_798_741_800,
+                offset_minutes: 330,
+            };
+            let draw = |scene: SleepScene, data: &DeskData| {
+                let mut panel = Surface::new(400, 540);
+                scene.draw_with(&mut panel, colour, at, None, data);
+                (panel.pixels, panel.chroma)
+            };
+            let local = draw(scene, &DeskData::default());
+            assert!(local == draw(scene, &partial));
+            assert!(local != draw(SleepScene::MoonsPaper, &DeskData::default()));
+            assert!(local != draw(scene, &DeskData::preview(scene)));
+        }
+    }
+
+    #[test]
     fn missing_content_draws_the_actual_calendar_instead_of_a_setup_message() {
         let at = SleepMoment {
             unix: 1_798_741_800,
@@ -995,7 +1078,6 @@ mod tests {
         for scene in [
             SleepScene::Weather,
             SleepScene::News,
-            SleepScene::Newspaper,
             SleepScene::History,
             SleepScene::Reading,
             SleepScene::Family,

@@ -83,9 +83,10 @@ city, file or quotation to remove it.
 Choose **Dynamic → Morning paper** on the reader or Mac. Pick an English
 edition, then one to three sections in the order you want to read them.
 Tap **Use this edition**. The tick marks your saved choice. On the reader,
-saving starts the download if Wi-Fi is connected. If you press power
-straight away, the moon calendar may appear briefly. The complete paper
-replaces it automatically. If a section fails, the calendar stays in place.
+saving starts the download if Wi-Fi is connected. If a complete edition
+isn’t ready at sleep, the paper shows a local almanac with artwork from
+The Met and the current month. Live headlines replace it automatically
+when all three stories arrive within the sync window.
 
 On a paired computer, this example selects the
 India edition with Top, Science and Business in that order.

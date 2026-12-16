@@ -34,7 +34,7 @@ tap-id edition-coverage
 tap-id edition-coverage
 shot wallpapers-edition
 tap-id edition-save
-wait-for The moon calendar shows
+wait-for Live headlines over Wi-Fi
 shot wallpapers-newspaper
 tap-id sleep-picture-next
 wait-for Reading life

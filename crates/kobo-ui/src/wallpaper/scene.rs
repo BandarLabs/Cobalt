@@ -34,7 +34,7 @@ scenes! {
     Earth => ("earth", "Earth from space", "The latest available NASA EPIC photograph, dated at capture."),
     Astronomy => ("astronomy", "Astronomy", "A new astronomy photograph and a little of its story each day."),
     News => ("paper", "NASA News", "Photography and headlines from NASA, twice daily."),
-    Newspaper => ("newspaper", "Morning paper", "Uses Wi-Fi. The moon calendar shows until the paper is ready. Personal use only."),
+    Newspaper => ("newspaper", "Morning paper", "Live headlines over Wi-Fi. An illustrated almanac offline. Personal use only."),
     Family => ("family", "Family frame", "Rotates through your Frame photos, visible while asleep."),
     History => ("history", "On this day", "An event from this date in Wikipedia’s history feed."),
     Botanical => ("botanical", "Botanical almanac", "A different illustrated plant study each day."),
