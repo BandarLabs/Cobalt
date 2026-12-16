@@ -282,7 +282,7 @@ private struct NewspaperEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("The Morning Paper").font(.title2.bold())
+            Text("The Cobalt Times").font(.title2.bold())
             Picker("English edition", selection: $country) {
                 ForEach((wallpaper.countries ?? []).filter { $0.count == 2 }, id: \.self) { pair in
                     Text(pair[1]).tag(pair[0])
