@@ -113,7 +113,13 @@ fn assert_reachable(screen: &Screen, metrics: DisplayMetrics) {
                 Some(action)
             }
             LayoutKind::Button(action, kobo_ui::ControlState::Enabled, _) => {
-                assert_eq!(node.text_lines.len(), 1, "shelf navigation label wrapped");
+                assert_eq!(
+                    node.text_lines.len(),
+                    1,
+                    "shelf navigation label wrapped at {}%: {:?}",
+                    metrics.text_scale.percent(),
+                    node.text_lines
+                );
                 Some(action)
             }
             LayoutKind::BarAction(action)
@@ -274,6 +280,57 @@ fn back_filters_and_repeated_collection_actions_preserve_the_expected_page() {
             assert_reachable(&screen, metrics);
             turn(&mut runner, &mut screen, ActionId::BACK);
             assert_eq!(runner.app().view, View::Shelf);
+        }
+    }
+}
+
+#[test]
+fn resume_download_selection_and_preview_fit_at_every_text_size() {
+    for metrics in metrics() {
+        let mut app = collection_app();
+        app.last_read = Some(("9000".into(), 325));
+        app.shelf_sizes = Some(BTreeMap::new());
+        let mut runner = AppRunner::with_metrics(app, metrics);
+        let mut screen = emitted(runner.start()).unwrap();
+        assert_reachable(&screen, metrics);
+        turn(&mut runner, &mut screen, action_id("page-next"));
+        let second = screen.clone();
+        let work = row_actions(&screen)[0];
+        turn(&mut runner, &mut screen, work);
+        turn(&mut runner, &mut screen, action_id("shelf"));
+        assert_eq!(screen, second);
+        turn(&mut runner, &mut screen, action_id("manage"));
+        assert_reachable(&screen, metrics);
+        turn(&mut runner, &mut screen, action_id("select-all"));
+        assert_eq!(runner.app().selected.len(), 18);
+        let pages = screen.page_turns.unwrap().position.unwrap().1;
+        let mut seen = Vec::new();
+        for _ in 0..pages {
+            assert_reachable(&screen, metrics);
+            seen.extend(row_actions(&screen));
+            turn(&mut runner, &mut screen, action_id("page-next"));
+        }
+        assert_eq!(
+            seen,
+            (9000..9018)
+                .map(|id| action_id(&format!("copy-{id}")))
+                .collect::<Vec<_>>()
+        );
+        let app = runner.app_mut();
+        app.view = View::Work;
+        app.open = None;
+        app.preview = Some(Work {
+            summary: "On the last ferry home, a letter arrived. ".repeat(60),
+            warnings: "Major Character Death, Creator Chose Not To Use Archive Warnings".into(),
+            rating: "Teen And Up Audiences".into(),
+            details: "Words: 12,345".into(),
+            ..app.works[0].clone()
+        });
+        let screen = runner.app().screen(&runner.context());
+        assert_reachable(&screen, metrics);
+        let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+        for name in ["summary", "save", "download"] {
+            assert!(layout.rect_of_action(action_id(name)).is_some(), "{name}");
         }
     }
 }

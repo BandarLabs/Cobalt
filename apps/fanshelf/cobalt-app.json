@@ -2,10 +2,10 @@
   "id": "fanshelf",
   "display_name": "Fanshelf",
   "short_label": "Fanshelf",
-  "summary": "Save public AO3 works to a shelf made for offline reading.",
+  "summary": "An unofficial AO3 reader for Kobo. Save public works to read offline.",
   "page_description": "Add AO3 works to a shelf, download them as EPUB and read them offline on your Kobo. Check works in progress for new chapters and follow tags. Fanshelf is unofficial and not affiliated with the Organization for Transformative Works.",
-  "version": "0.3.17",
-  "release_notes": "Lists, subheads, boxes and captions are set as the work sets them, contents pages can be tapped, and Go to page has a number pad.",
+  "version": "0.3.18",
+  "release_notes": "Continue reading from the shelf, preview AO3 stories before saving, read longer summaries and filter crossovers by fandom. Choose which offline copies to remove.",
   "glyph": "heart",
   "capabilities": [
     "network"
