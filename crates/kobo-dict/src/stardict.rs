@@ -63,8 +63,9 @@ pub struct Source {
     info: String,
     index: Vec<u8>,
     data: Vec<u8>,
-    /// Whether a `.syn` file of alternative spellings sat beside the others.
-    synonyms: bool,
+    /// The `.syn` file of other forms of the words, when one came with the
+    /// others: inflections and spellings, each sending to an index entry.
+    synonyms: Option<Vec<u8>>,
 }
 
 /// What a conversion kept, and what it could not.
@@ -90,6 +91,7 @@ pub struct Converted {
 }
 
 /// Whether `path` is named like something this module reads.
+#[must_use]
 pub fn is_named(path: &Path) -> bool {
     let name = lowered_name(path);
     has_extension(&name, "ifo") || has_extension(&name, "zip")
@@ -107,6 +109,7 @@ fn has_extension(name: &str, extension: &str) -> bool {
 ///
 /// These are the files an owner is most likely to name by mistake: the big
 /// one, or the archive the dictionary was downloaded as.
+#[must_use]
 pub fn misnamed(path: &Path) -> Option<String> {
     let name = lowered_name(path);
     let shown = path.display();
@@ -139,6 +142,11 @@ fn lowered_name(path: &Path) -> String {
 
 /// Reads the dictionary `path` names: an `.ifo` with its files beside it, or
 /// a `.zip` holding them.
+///
+/// # Errors
+///
+/// When the files cannot be read, are missing a part, or are too large,
+/// with the sentence to show the owner.
 pub fn open(path: &Path) -> Result<Source, String> {
     if has_extension(&lowered_name(path), "zip") {
         open_archive(path)
@@ -186,7 +194,11 @@ fn open_beside(path: &Path) -> Result<Source, String> {
         info: text_of(info),
         index,
         data,
-        synonyms: beside(".syn").is_file(),
+        synonyms: if beside(".syn").is_file() {
+            Some(read_bounded(&beside(".syn"), u64::from(MAX_INDEX_BYTES))?)
+        } else {
+            None
+        },
     })
 }
 
@@ -248,12 +260,17 @@ fn open_archive(zip: &Path) -> Result<Source, String> {
     } else {
         return Err(missing(&shown, ".dict or .dict.dz"));
     };
+    let synonyms = if has(".syn") {
+        Some(member(".syn", MAX_INDEX_BYTES)?)
+    } else {
+        None
+    };
     Ok(Source {
         shown,
         info: text_of(info),
         index,
         data,
-        synonyms: has(".syn"),
+        synonyms,
     })
 }
 
@@ -442,6 +459,10 @@ fn pointers<'a>(index: &'a [u8], wide: bool, shown: &str) -> Result<Vec<Pointer<
 /// bytes. A definition past its limit is cut to it, because the reader drops
 /// a longer line whole and a shortened definition is better than a missing
 /// word; a word past its limit cannot be shortened into the same word, so it
+/// # Errors
+///
+/// When the dictionary cannot be read or holds nothing readable, with the
+/// sentence to show the owner.
 /// is left out and counted.
 pub fn convert(
     source: &Source,
@@ -468,7 +489,7 @@ pub fn convert(
     let mut converted = Converted {
         name: one_line(&info.name),
         promised: info.words.filter(|words| *words != pointers.len()),
-        synonyms: source.synonyms,
+        synonyms: source.synonyms.is_some(),
         ..Converted::default()
     };
     for pointer in pointers {
@@ -506,6 +527,154 @@ pub fn convert(
     Ok(converted)
 }
 
+/// What writing a dictionary to disk kept, and what it could not.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Written {
+    /// The name the dictionary gives itself.
+    pub name: String,
+    /// Entries written, every sense of a headword counted.
+    pub entries: usize,
+    /// Forms of words written, each sending to the entries of its word.
+    pub forms: usize,
+    /// Definitions cut to the length the reader keeps.
+    pub shortened: usize,
+    /// Entries whose definition held nothing that reads as text.
+    pub without_text: usize,
+    /// Entries and forms whose word the reader could not look up.
+    pub unusable_words: usize,
+    /// Entries pointing outside the definitions file.
+    pub outside: usize,
+}
+
+/// A form in the `.syn` file sends to its entry by number; this bit marks a
+/// sorted line as a form, so a key's entries sort before its forms.
+const FORM: u32 = 1 << 31;
+
+/// Writes the dictionary as a sorted `.cdict` file at `path`, its forms of
+/// words included, for a dictionary too large to read into memory.
+///
+/// Only the keys are held while sorting; each definition is reduced to text
+/// as its line is written. `language` is the books it answers for.
+///
+/// # Errors
+///
+/// When the dictionary cannot be read, holds nothing readable, or the file
+/// cannot be written.
+pub fn write_sorted(
+    source: &Source,
+    path: &Path,
+    language: &str,
+    longest_definition: usize,
+) -> Result<Written, String> {
+    let shown = &source.shown;
+    let info = parse_info(&source.info, shown)?;
+    if info
+        .index_bytes
+        .is_some_and(|bytes| bytes != source.index.len())
+    {
+        return Err(format!(
+            "The .idx with {shown} does not match its .ifo. One of them is incomplete."
+        ));
+    }
+    let pointers = pointers(&source.index, info.wide, shown)?;
+    if pointers.is_empty() {
+        return Err(format!("The .idx with {shown} lists no words."));
+    }
+    let mut written = Written {
+        name: one_line(&info.name),
+        ..Written::default()
+    };
+    let key_of =
+        |word: &[u8]| headword(word, crate::MAX_HEADWORD_BYTES).map(|word| crate::normalize(&word));
+    let mut lines: Vec<(Box<str>, u32)> = Vec::with_capacity(pointers.len());
+    for (number, pointer) in pointers.iter().enumerate() {
+        match (key_of(pointer.word), u32::try_from(number)) {
+            (Some(key), Ok(number)) if number < FORM => lines.push((key.into(), number)),
+            _ => written.unusable_words += 1,
+        }
+    }
+    for (form, number) in synonyms(source.synonyms.as_deref().unwrap_or_default()) {
+        let to = pointers.get(number as usize).and_then(|to| key_of(to.word));
+        match (key_of(form), to) {
+            (Some(key), Some(to)) if key != to && number < FORM => {
+                lines.push((key.into(), FORM | number));
+            }
+            (Some(_), Some(_)) => {}
+            _ => written.unusable_words += 1,
+        }
+    }
+    lines.sort_unstable();
+    let failed = |error: std::io::Error| format!("{} cannot be written: {error}", path.display());
+    let mut out = crate::sorted::Writer::create(path, &written.name, language).map_err(failed)?;
+    let mut last_form: Option<(&str, String)> = None;
+    for (key, number) in &lines {
+        let pointer = &pointers[(number & !FORM) as usize];
+        if number & FORM != 0 {
+            let Some(to) = key_of(pointer.word) else {
+                continue;
+            };
+            if last_form
+                .as_ref()
+                .is_some_and(|(last, last_to)| *last == &**key && *last_to == to)
+            {
+                continue;
+            }
+            out.form(key, &to).map_err(failed)?;
+            written.forms += 1;
+            last_form = Some((key, to));
+            continue;
+        }
+        let Some(word) = headword(pointer.word, crate::MAX_HEADWORD_BYTES) else {
+            continue;
+        };
+        let Some(data) = usize::try_from(pointer.offset)
+            .ok()
+            .and_then(|from| from.checked_add(pointer.size as usize).map(|to| from..to))
+            .and_then(|range| source.data.get(range))
+        else {
+            written.outside += 1;
+            continue;
+        };
+        let text = one_line(&definition(
+            data,
+            info.sequence.as_deref(),
+            longest_definition,
+        ));
+        if text.is_empty() {
+            written.without_text += 1;
+            continue;
+        }
+        let (text, cut) = fit(text, longest_definition);
+        written.shortened += usize::from(cut);
+        out.entry(key, &word, &text).map_err(failed)?;
+    }
+    written.entries = out.finish().map_err(failed)?;
+    if written.entries == 0 {
+        let _ = fs::remove_file(path);
+        return Err(format!(
+            "{shown} holds no definition this can read as text."
+        ));
+    }
+    Ok(written)
+}
+
+/// The `.syn` file's forms, each with the number of the entry it sends to.
+/// Stops at the first it cannot make sense of, as [`pointers`] does.
+fn synonyms(bytes: &[u8]) -> impl Iterator<Item = (&[u8], u32)> {
+    let mut rest = bytes;
+    std::iter::from_fn(move || {
+        let end = rest
+            .iter()
+            .take(MAX_WORD_BYTES + 1)
+            .position(|byte| *byte == 0)?;
+        let number = rest.get(end + 1..end + 5)?;
+        let number = u32::from_be_bytes([number[0], number[1], number[2], number[3]]);
+        let form = &rest[..end];
+        rest = &rest[end + 5..];
+        Some((form, number))
+    })
+}
+
 /// A word as the reader's file can carry it, or nothing if it cannot.
 ///
 /// A tab would end the headword early and a leading `#` would make the line
@@ -514,7 +683,7 @@ pub fn convert(
 fn headword(word: &[u8], longest: usize) -> Option<String> {
     let word = one_line(std::str::from_utf8(word).ok()?);
     let word = word.trim_start_matches(['#', ' ']);
-    (!word.is_empty() && word.len() <= longest && !kobo_dict::normalize(word).is_empty())
+    (!word.is_empty() && word.len() <= longest && !crate::normalize(word).is_empty())
         .then(|| word.to_owned())
 }
 
@@ -650,6 +819,7 @@ fn with_line_gaps(markup: &str) -> String {
 
 /// Text on one line: every run of white space a single space, and nothing
 /// that a tab-separated file would read as structure.
+#[must_use]
 pub fn one_line(text: &str) -> String {
     text.split(|character: char| character.is_whitespace() || character.is_control())
         .filter(|word| !word.is_empty())
@@ -661,6 +831,7 @@ pub fn one_line(text: &str) -> String {
 ///
 /// Cut on a character boundary and marked with an ellipsis, so a shortened
 /// definition reads as shortened and not as one whose author stopped.
+#[must_use]
 pub fn fit(text: String, limit: usize) -> (String, bool) {
     const MARK: char = '\u{2026}';
     if text.len() <= limit {
@@ -676,8 +847,9 @@ pub fn fit(text: String, limit: usize) -> (String, bool) {
 }
 
 /// Synthetic dictionaries for tests, built the way the format lays them out.
-#[cfg(test)]
-pub(crate) mod fixtures {
+#[doc(hidden)]
+#[allow(clippy::must_use_candidate, reason = "builders for tests")]
+pub mod fixtures {
     /// One entry of a dictionary under construction: a word and the bytes of
     /// its definition, already laid out as the format wants them.
     pub struct Entry<'a> {
@@ -791,7 +963,7 @@ mod tests {
             info: parts.0,
             index: parts.1,
             data: parts.2,
-            synonyms: false,
+            synonyms: None,
         }
     }
 
@@ -1147,5 +1319,34 @@ mod tests {
         assert!(misnamed(Path::new("oxford.ifo")).is_none());
         assert!(is_named(Path::new("Oxford.IFO")) && is_named(Path::new("oxford.zip")));
         assert!(!is_named(Path::new("oxford.tsv")));
+    }
+
+    #[test]
+    #[ignore = "converts the real dictionary KOBO_STARDICT_ZIP names"]
+    fn a_real_dictionary_converts_and_its_words_are_found() {
+        let Ok(zip) = std::env::var("KOBO_STARDICT_ZIP") else {
+            return;
+        };
+        let words = std::env::var("KOBO_STARDICT_WORDS").unwrap_or_default();
+        let started = std::time::Instant::now();
+        let source = open(Path::new(&zip)).expect("opened");
+        let out = Path::new(&zip).with_extension("cdict");
+        let written = write_sorted(&source, &out, "und", DEFINITION).expect("written");
+        eprintln!(
+            "{written:?} in {:?}, {} bytes",
+            started.elapsed(),
+            fs::metadata(&out).expect("there").len()
+        );
+        let mut index = crate::Index::default();
+        assert!(index.install(crate::Dictionary::open_sorted(&out).expect("opened")));
+        for word in words.split(',').filter(|word| !word.is_empty()) {
+            let asked = std::time::Instant::now();
+            let found = index.lookup(word, None);
+            eprintln!("{word} ({:?}):", asked.elapsed());
+            for entry in found {
+                let text: String = entry.definition.chars().take(160).collect();
+                eprintln!("  {}: {text}", entry.headword);
+            }
+        }
     }
 }

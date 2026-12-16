@@ -6,11 +6,18 @@
 //! `# name=Oxford`, `# language=en`, `# priority=10`. Every remaining line is
 //! `headword<TAB>definition`. A malformed line costs that line, never the
 //! other dictionaries or the reading session.
+//!
+//! A dictionary too large to hold in memory is a sorted `.cdict` file,
+//! looked up where it lies; see [`sorted`].
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
+
+pub mod sorted;
+#[cfg(feature = "stardict")]
+pub mod stardict;
 
 pub const MAX_DICTIONARIES: usize = 32;
 pub const MAX_DICTIONARY_BYTES: usize = 8 * 1024 * 1024;
@@ -38,8 +45,15 @@ pub struct Dictionary {
     pub name: String,
     pub language: String,
     pub priority: i16,
-    entries: BTreeMap<String, Vec<StoredEntry>>,
+    entries: Entries,
     pub rejected_lines: usize,
+}
+
+/// Where a dictionary's entries are: read into memory, or on disk.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Entries {
+    Memory(BTreeMap<String, Vec<StoredEntry>>),
+    Disk(sorted::Sorted),
 }
 
 impl Dictionary {
@@ -49,9 +63,10 @@ impl Dictionary {
             name: bounded_label(fallback_name, "Dictionary"),
             language: "und".to_owned(),
             priority: 0,
-            entries: BTreeMap::new(),
+            entries: Entries::Memory(BTreeMap::new()),
             rejected_lines: 0,
         };
+        let mut entries = BTreeMap::<String, Vec<StoredEntry>>::new();
         for line in source.lines() {
             let line = line.trim_end_matches('\r');
             if let Some(metadata) = line.strip_prefix('#') {
@@ -80,16 +95,47 @@ impl Dictionary {
                 dictionary.rejected_lines += 1;
                 continue;
             }
-            dictionary
-                .entries
-                .entry(key)
-                .or_default()
-                .push(StoredEntry {
-                    headword: headword.to_owned(),
-                    definition: definition.to_owned(),
-                });
+            entries.entry(key).or_default().push(StoredEntry {
+                headword: headword.to_owned(),
+                definition: definition.to_owned(),
+            });
         }
+        dictionary.entries = Entries::Memory(entries);
         dictionary
+    }
+
+    /// A `.cdict` file, looked up on disk. `None` when it is not one.
+    #[must_use]
+    pub fn open_sorted(path: &Path) -> Option<Self> {
+        let (found, metadata) = sorted::Sorted::open(path)?;
+        let fallback = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Dictionary");
+        let mut dictionary = Self {
+            name: bounded_label(fallback, "Dictionary"),
+            language: "und".to_owned(),
+            priority: 0,
+            entries: Entries::Disk(found),
+            rejected_lines: 0,
+        };
+        for said in &metadata {
+            dictionary.apply_metadata(said);
+        }
+        Some(dictionary)
+    }
+
+    /// The headwords and definitions under one normalized key.
+    fn find(&self, key: &str) -> Vec<(String, String)> {
+        match &self.entries {
+            Entries::Memory(entries) => entries
+                .get(key)
+                .into_iter()
+                .flatten()
+                .map(|entry| (entry.headword.clone(), entry.definition.clone()))
+                .collect(),
+            Entries::Disk(found) => found.find(key, MAX_ENTRIES_PER_LOOKUP),
+        }
     }
 
     fn apply_metadata(&mut self, metadata: &str) {
@@ -123,20 +169,29 @@ impl Dictionary {
     /// How many entries were kept, counting every sense of a headword.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.entries.values().map(Vec::len).sum()
+        match &self.entries {
+            Entries::Memory(entries) => entries.values().map(Vec::len).sum(),
+            Entries::Disk(found) => found.entries,
+        }
     }
 
     /// Whether no line of the source was an entry, which is the one thing
     /// [`Index::install`] refuses a dictionary for.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.len() == 0
     }
 
     /// The headwords as they were written, in the order lookups compare them.
+    /// None for one on disk, which is never read whole.
     pub fn headwords(&self) -> impl Iterator<Item = &str> {
-        self.entries
-            .values()
+        let entries = match &self.entries {
+            Entries::Memory(entries) => Some(entries),
+            Entries::Disk(_) => None,
+        };
+        entries
+            .into_iter()
+            .flat_map(BTreeMap::values)
             .flatten()
             .map(|entry| entry.headword.as_str())
     }
@@ -149,7 +204,7 @@ pub struct Index {
 
 impl Index {
     pub fn install(&mut self, dictionary: Dictionary) -> bool {
-        if self.dictionaries.len() >= MAX_DICTIONARIES || dictionary.entries.is_empty() {
+        if self.dictionaries.len() >= MAX_DICTIONARIES || dictionary.is_empty() {
             return false;
         }
         self.dictionaries.push(dictionary);
@@ -172,7 +227,16 @@ impl Index {
         let mut paths = entries
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|extension| extension == "tsv"))
+            // A file being written beside them is hidden until it is whole.
+            .filter(|path| {
+                !path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+            })
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "tsv" || extension == sorted::EXTENSION)
+            })
             .collect::<Vec<_>>();
         paths.sort();
         let mut total = 0usize;
@@ -181,6 +245,17 @@ impl Index {
                 continue;
             };
             if !metadata.file_type().is_file() {
+                continue;
+            }
+            // One on disk costs no memory, so the limits on what is read
+            // into it do not apply.
+            if path
+                .extension()
+                .is_some_and(|extension| extension == sorted::EXTENSION)
+            {
+                if let Some(dictionary) = Dictionary::open_sorted(&path) {
+                    let _ = index.install(dictionary);
+                }
                 continue;
             }
             let Ok(length) = usize::try_from(metadata.len()) else {
@@ -215,15 +290,16 @@ impl Index {
                 continue;
             }
             for key in &keys {
-                let Some(entries) = dictionary.entries.get(key) else {
+                let entries = dictionary.find(key);
+                if entries.is_empty() {
                     continue;
-                };
-                for entry in entries {
+                }
+                for (headword, definition) in entries {
                     found.push(Entry {
                         dictionary: dictionary.name.clone(),
                         language: dictionary.language.clone(),
-                        headword: entry.headword.clone(),
-                        definition: entry.definition.clone(),
+                        headword,
+                        definition,
                     });
                     if found.len() >= MAX_ENTRIES_PER_LOOKUP {
                         return found;
@@ -263,6 +339,13 @@ fn lookup_keys(word: &str) -> Vec<String> {
             keys.push(candidate);
         }
     };
+    // An elided article or preposition, as in `l'home`, `d'aigua` or
+    // `qu'il`: the word is what follows it.
+    if let Some((before, after)) = exact.split_once(['\'', '\u{2019}']) {
+        if (1..=3).contains(&before.chars().count()) && after.chars().count() >= 2 {
+            add(after.to_owned());
+        }
+    }
     if let Some(stem) = exact.strip_suffix("'s") {
         add(stem.to_owned());
     }
@@ -312,6 +395,10 @@ mod tests {
         assert_eq!(index.lookup("CAFÉ!", Some("en"))[0].headword, "Café");
         assert_eq!(index.lookup("stories", Some("en"))[0].headword, "story");
         assert_eq!(index.lookup("making", Some("en"))[0].headword, "make");
+        let mut index = Index::default();
+        assert!(index.install(Dictionary::from_tsv("Català", "home\tÉsser humà.\n")));
+        assert_eq!(index.lookup("l\u{2019}home", None)[0].headword, "home");
+        assert_eq!(index.lookup("L'home,", None)[0].headword, "home");
     }
 
     #[test]

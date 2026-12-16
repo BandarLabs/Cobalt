@@ -4346,7 +4346,9 @@ fn host_applications(
     // Loaded on the first lookup, not here. Up to 64 MB of owner-installed TSV
     // used to be parsed before the launcher could start, on every launch,
     // whether or not anybody looked a word up in that session.
-    let mut dictionaries_loaded = false;
+    // The dictionary folder as last loaded, so a dictionary added or
+    // removed by any means is picked up at the next lookup.
+    let mut dictionaries_seen: Option<Vec<(String, u64)>> = None;
     let mut launch_reported = false;
     if let Some(light) = &frontlight {
         if let Some(percent) = light.percent() {
@@ -6607,8 +6609,10 @@ fn host_applications(
                                         )
                                     }
                                     kobo_protocol::DeviceRequest::LookupWord { .. } => {
-                                        if !dictionaries_loaded {
-                                            dictionaries_loaded = true;
+                                        let seen =
+                                            crate::dictionaries::listing(Path::new(DICTIONARIES));
+                                        if dictionaries_seen.as_ref() != Some(&seen) {
+                                            dictionaries_seen = Some(seen);
                                             let loaded =
                                                 services.load_dictionaries(Path::new(DICTIONARIES));
                                             trace(&format!(
@@ -6617,6 +6621,48 @@ fn host_applications(
                                             println!("offline dictionaries loaded: {loaded}");
                                         }
                                         services.handle(request.clone())
+                                    }
+                                    kobo_protocol::DeviceRequest::ReadDictionaries => {
+                                        kobo_protocol::DeviceResult::Dictionaries {
+                                            installed: crate::dictionaries::installed(Path::new(
+                                                DICTIONARIES,
+                                            )),
+                                        }
+                                    }
+                                    // A download and a conversion of minutes,
+                                    // blocking like an app install does: the
+                                    // application has said so on the panel.
+                                    kobo_protocol::DeviceRequest::InstallDictionary {
+                                        language,
+                                    } => {
+                                        let result = while_beating(watchdog, || {
+                                            crate::dictionaries::install(
+                                                Path::new(DICTIONARIES),
+                                                language,
+                                            )
+                                        });
+                                        dictionaries_seen = None;
+                                        match result {
+                                            Ok(()) => kobo_protocol::DeviceResult::Done,
+                                            Err(error) => {
+                                                trace(&format!(
+                                                    "dictionary {language} not installed: {error:?}"
+                                                ));
+                                                kobo_protocol::DeviceResult::Failed(error)
+                                            }
+                                        }
+                                    }
+                                    kobo_protocol::DeviceRequest::RemoveDictionary { file } => {
+                                        dictionaries_seen = None;
+                                        match crate::dictionaries::remove(
+                                            Path::new(DICTIONARIES),
+                                            file,
+                                        ) {
+                                            Ok(()) => kobo_protocol::DeviceResult::Done,
+                                            Err(error) => {
+                                                kobo_protocol::DeviceResult::Failed(error)
+                                            }
+                                        }
                                     }
                                     kobo_protocol::DeviceRequest::ReadWifi => wifi.as_ref().map_or(
                                         kobo_protocol::DeviceResult::Denied(

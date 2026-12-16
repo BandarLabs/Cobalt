@@ -3770,6 +3770,7 @@ impl KoboApp for Settings {
             | DeviceResult::Cover { .. }
             | DeviceResult::Audio { .. }
             | DeviceResult::Dictionary { .. }
+            | DeviceResult::Dictionaries { .. }
             | DeviceResult::Apps { .. }
             | DeviceResult::AppLink(_)
             | DeviceResult::RemoteInstall(_)
