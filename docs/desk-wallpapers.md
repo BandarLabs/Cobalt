@@ -77,6 +77,9 @@ needed. See [credits and terms](../licenses/WALLPAPERS.md#desk-editions),
 including the personal, non-commercial limit on free weather requests.
 
 Wi-Fi must already be enabled and connected for a feed to refresh.
-An unavailable feed leaves a dated offline image, local artwork or an
-explicit empty state. No example weather, headlines or events are used
-on the sleeping reader.
+The first screen uses cached data or allows up to 850 milliseconds for
+fresh data. If it is missing, a complete local photograph, artwork or
+moon calendar takes its place. A late response can fill the cache for
+next time. During scheduled sync the previous page stays on screen until
+the new one is ready. The sleeping reader shows no setup prompts,
+loading messages or sample data.

@@ -87,6 +87,20 @@ pub struct DeskData {
 }
 
 impl DeskData {
+    fn ready(&self, scene: SleepScene) -> bool {
+        use SleepScene as S;
+        match scene {
+            S::Weather => self.weather.is_some() && self.place.is_some(),
+            S::Daylight | S::Sky => self.place.is_some(),
+            S::News => !self.headlines.is_empty(),
+            S::History => self.history.is_some(),
+            S::Reading => self.book.is_some(),
+            S::Family => self.image.is_some(),
+            // The photo editions have a complete, credited local set.
+            _ => true,
+        }
+    }
+
     /// Sample data only for selection thumbnails and the preview command.
     #[must_use]
     pub fn preview(scene: SleepScene) -> Self {
@@ -294,6 +308,12 @@ pub(super) fn draw(
     use SleepScene as S;
     let rotation = scene;
     let scene = scene.resolve(at, false);
+    // Settings may explain how to configure a scene. The sleeping panel
+    // only ever gets a complete composition, even on its very first sleep.
+    if !data.ready(scene) {
+        S::MoonsPaper.draw(surface, colour, at, note);
+        return;
+    }
     let dark = matches!(scene, S::Sky | S::Earth | S::Archive | S::Astronomy);
     ground(surface, colour, if dark { INK } else { PAPER });
     if surface.width < 100 || surface.height < 135 {
@@ -393,27 +413,6 @@ pub(super) fn draw(
                     1300,
                     22,
                     TEAL,
-                );
-            } else {
-                p.center(
-                    if data.place.is_some() {
-                        "Forecast unavailable"
-                    } else {
-                        "Choose a location"
-                    },
-                    1110,
-                    63,
-                    INK,
-                );
-                p.label(
-                    if data.place.is_some() {
-                        "Connect to Wi-Fi to update"
-                    } else {
-                        "kobo wallpaper location"
-                    },
-                    1235,
-                    30,
-                    RUST,
                 );
             }
         }
@@ -537,8 +536,8 @@ pub(super) fn draw(
                 p.center(&data.caption, 1192, 55, INK);
                 p.label(&data.credit, 1283, 29, TEAL);
             } else {
-                p.center("Add photos to Frame", 1190, 59, INK);
-                p.label("kobo frame push", 1288, 29, TEAL);
+                S::MoonsPaper.draw(p.surface, colour, at, note);
+                return;
             }
         }
         S::Agenda => {
@@ -548,7 +547,6 @@ pub(super) fn draw(
             p.rect(62, 765, 876, 5, INK);
             if data.events.is_empty() {
                 p.center("No events for today", 964, 54, INK);
-                p.label("kobo wallpaper agenda", 1082, 28, TEAL);
             }
             for (i, (time, event)) in data.events.iter().take(3).enumerate() {
                 let base = 881 + i as i32 * 111;
@@ -668,9 +666,6 @@ pub(super) fn draw(
                 if !data.highlight.is_empty() {
                     p.paragraph(&format!("“{}”", data.highlight), 1211, 30, 2, TEAL);
                 }
-            } else {
-                p.center("§", 602, 277, RUST);
-                p.center("Open a book to begin", 811, 63, INK);
             }
         }
         S::News => {
@@ -682,10 +677,6 @@ pub(super) fn draw(
                 let y = 400 + i as i32 * 280;
                 p.label(&format!("0{}", i + 1), y, 30, RUST);
                 p.paragraph(s, y + 79, 39, 3, INK);
-            }
-            if data.headlines.is_empty() {
-                p.center("Waiting for news", 700, 65, INK);
-                p.label("Connect to Wi-Fi to refresh", 814, 28, TEAL);
             }
             p.rect(50, 1214, 900, 4, INK);
             p.label(
@@ -738,9 +729,6 @@ pub(super) fn draw(
                     p.center(year, 620, 171, TEAL);
                     p.paragraph(event, 761, 43, 7, INK);
                 }
-            } else {
-                p.center("History awaits", 690, 75, TEAL);
-                p.label("Connect to Wi-Fi to refresh", 843, 30, INK);
             }
             p.label(
                 if data.sample {
@@ -759,5 +747,34 @@ pub(super) fn draw(
     if let Some(note) = note {
         p.rect(0, 1250, 1000, 100, INK);
         p.label(note, 1317, 30, PAPER);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_content_draws_the_actual_calendar_instead_of_a_setup_message() {
+        let at = SleepMoment {
+            unix: 1_798_741_800,
+            offset_minutes: 330,
+        };
+        let mut calendar = Surface::new(400, 540);
+        SleepScene::MoonsPaper.draw(&mut calendar, false, at, None);
+        for scene in [
+            SleepScene::Weather,
+            SleepScene::News,
+            SleepScene::History,
+            SleepScene::Reading,
+            SleepScene::Family,
+            SleepScene::Daylight,
+            SleepScene::Sky,
+        ] {
+            let mut panel = Surface::new(400, 540);
+            scene.draw(&mut panel, false, at, None);
+            assert!(panel.pixels == calendar.pixels, "{scene:?}");
+            assert!(DeskData::preview(scene).ready(scene));
+        }
     }
 }

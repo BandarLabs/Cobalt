@@ -80,7 +80,7 @@ struct Fetch {
     result: mpsc::Receiver<bool>,
     cancel: Arc<AtomicBool>,
     deadline: Instant,
-    replacing: bool,
+    publish: bool,
 }
 impl Drop for Fetch {
     fn drop(&mut self) {
@@ -102,6 +102,7 @@ impl Clock {
         screen: Rect,
         wifi: Option<&kobo_hal::wifi::Wifi>,
     ) {
+        let started = Instant::now();
         self.fetch = None;
         let replacing = self.due.is_some();
         let chosen = chosen_sleeping_scene();
@@ -128,16 +129,31 @@ impl Clock {
                 if std::thread::Builder::new()
                     .name("desk-sync".into())
                     .spawn(move || {
+                        // Association can precede DHCP. Starting DNS in that
+                        // gap lost the first request on a real Clara BW.
+                        while !kobo_hal::network::online() {
+                            if flag.load(Ordering::Acquire) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
                         let _ = tx.send(req.fetch(&flag));
                     })
                     .is_ok()
                 {
-                    self.fetch = Some(Fetch {
-                        replacing,
-                        cancel,
-                        result,
-                        deadline: Instant::now() + Duration::from_secs(14),
-                    });
+                    // The first picture has a sub-second data budget. After
+                    // that, keep the local edition for this sleep. A late
+                    // response can populate the cache for the next one.
+                    // A scheduled sync already has a complete page on glass,
+                    // so stage the replacement before asking for any paint.
+                    if replacing || !initial_result(&result, started.elapsed()) {
+                        self.fetch = Some(Fetch {
+                            publish: replacing,
+                            cancel,
+                            result,
+                            deadline: started + Duration::from_secs(14),
+                        });
+                    }
                 }
             }
         }
@@ -150,11 +166,12 @@ impl Clock {
             return false;
         };
         match fetch.result.try_recv() {
-            Ok(true) => show_sleeping(display, screen),
+            Ok(true) if fetch.publish => show_sleeping(display, screen),
+            Ok(true) => {}
             Err(mpsc::TryRecvError::Empty) if Instant::now() < fetch.deadline => return true,
             _ => {
                 trace("wallpaper feed unavailable; using the local edition");
-                if fetch.replacing {
+                if fetch.publish {
                     show_sleeping(display, screen);
                 }
             }
@@ -196,5 +213,29 @@ impl Clock {
             std::thread::sleep(Duration::from_millis(100));
         }
         true
+    }
+}
+
+/// True when there is no outstanding work after the first display budget.
+fn initial_result(result: &mpsc::Receiver<bool>, elapsed: Duration) -> bool {
+    let left = Duration::from_millis(850).saturating_sub(elapsed);
+    !matches!(
+        result.recv_timeout(left),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_feed_can_fill_the_cache_but_cannot_replace_the_first_picture() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        assert!(!initial_result(&rx, Duration::from_secs(1)));
+        tx.send(true).unwrap();
+        assert!(initial_result(&rx, Duration::ZERO));
+        drop(tx);
+        assert!(initial_result(&rx, Duration::ZERO));
     }
 }
