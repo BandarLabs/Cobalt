@@ -8,8 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.74
-Print to Kobo: turn it on in Settings, Wi-Fi, then print from a Mac or phone and the pages arrive in Books.
-Recent apps first: the launcher grid starts with the apps opened lately.
-New books: a book that has just arrived stands first in Recent.
-Power button: the reader sleeps from the Wi-Fi page again.
+0.3.75
+Browse: install Browse from the App Store to open web links and save downloads to Books.
+Home: more apps fit on each page at the default text size.
+Storage: see how much space each app uses in Settings.
+Sleep wallpaper: choose a clock, moon calendar or morning paper.

@@ -28,6 +28,16 @@ jobs:
           targets: armv7-unknown-linux-musleabihf
           components: clippy
 
+      # Compile the optimized binary before the lengthy workspace tests.
+      - name: Build the CLI artifact
+        run: cargo build --config .cargo/windows-release.toml --release -p kobo-cli --locked
+
+      - name: Smoke the built CLI
+        shell: pwsh
+        run: |
+          .\target\release\kobo.exe --version
+          Get-FileHash .\target\release\kobo.exe -Algorithm SHA256
+
       # The contributor path for the reader build: with no ARM gcc on the
       # runner, setup's zig fallback must find zig, wrap it, and compile the
       # TLS stack's C for armv7 musl. This is the exact journey the setup
@@ -90,15 +100,6 @@ jobs:
 
       - name: Lint the CLI with device-write on Windows
         run: cargo clippy -p kobo-cli --features device-write --all-targets --locked -- -D warnings
-
-      - name: Build the CLI artifact
-        run: cargo build --release -p kobo-cli --locked
-
-      - name: Smoke the built CLI
-        shell: pwsh
-        run: |
-          .\target\release\kobo.exe --version
-          Get-FileHash .\target\release\kobo.exe -Algorithm SHA256
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
