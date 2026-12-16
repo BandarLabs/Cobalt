@@ -2212,6 +2212,18 @@ impl Reader {
                     // round a diagram on white it frames a rectangle of
                     // paper. The air a plate is given says where it stops.
                     match self.picture_for(piece.block) {
+                        Some(drawn)
+                            if piece.block == 0
+                                && pieces.len() == 1
+                                && self.memory.full_page
+                                && self.illustration_at(0)
+                                && matches!(
+                                    self.document.blocks.get(1),
+                                    None | Some(Block::Break)
+                                ) =>
+                        {
+                            self.cover_page(screen, drawn)
+                        }
                         Some(drawn) => {
                             screen.unframed_picture(drawn, piece.plate_mm.unwrap_or(MAX_PICTURE_MM))
                         }
@@ -3425,6 +3437,30 @@ impl Reader {
             set_of(&self.document, previous.block, previous.kind),
             set_of(&self.document, piece.block, piece.kind),
         )
+    }
+
+    // Only a standalone opening illustration owns the panel. Give the
+    // cached thumbnail and the decoded plate the same frame. The margins
+    // are the page's own paper, so no border is baked into the picture.
+    fn cover_page(
+        &self,
+        screen: ScreenBuilder,
+        mut picture: kobo_ui::TilePicture,
+    ) -> ScreenBuilder {
+        let (w, h) = picture.source;
+        let width = u64::try_from(self.panel.width).unwrap_or(0) * 9 / 10;
+        let height = u64::try_from(self.panel.height).unwrap_or(0) * 9 / 10;
+        let (w, h) = (u64::from(w.max(1)), u64::from(h.max(1)));
+        let fitted = (width.min(w * height / h), height.min(h * width / w));
+        picture.source = (
+            u32::try_from(fitted.0).unwrap_or(1).max(1),
+            u32::try_from(fitted.1).unwrap_or(1).max(1),
+        );
+        let dpi = u64::try_from(self.panel.pixels_per_inch)
+            .unwrap_or(300)
+            .max(1);
+        let mm = u16::try_from((height * 254).div_ceil(dpi * 10)).unwrap_or(u16::MAX);
+        screen.fill().unframed_picture(picture, mm).fill()
     }
 
     /// Whether a block is an illustration rather than a drawn piece of text.
@@ -5890,6 +5926,60 @@ mod tests {
                 Block::Paragraph("After the plate.".into()),
             ],
             ..Document::default()
+        }
+    }
+
+    #[test]
+    fn a_standalone_cover_fits_nine_tenths_of_the_panel_without_cropping() {
+        for (width, height) in [(1072, 1448), (1264, 1680), (1680, 1264), (1440, 1920)] {
+            let metrics = DisplayMetrics {
+                width,
+                height,
+                ..panel()
+            };
+            for (w, h) in [(310, 465), (1200, 1800), (1800, 1200), (900, 900)] {
+                let document = Document {
+                    blocks: vec![
+                        Block::Picture {
+                            name: "cover".into(),
+                            alt: "Cover".into(),
+                            illustration: true,
+                        },
+                        Block::Break,
+                        Block::Paragraph("Chapter one".into()),
+                    ],
+                    ..Document::default()
+                };
+                let picture = kobo_ui::TilePicture::new(kobo_ui::PictureHandle(1), w, h);
+                let mut reader = Reader::open_incremental(
+                    document,
+                    Memory::default(),
+                    &metrics,
+                    BTreeMap::from([("cover".to_owned(), picture)]),
+                );
+                let screen = reader.screen("Cover");
+                assert!(screen.validate(&metrics).is_empty());
+                let layout = screen.layout_for(&metrics);
+                let rect = layout
+                    .nodes
+                    .iter()
+                    .find(|node| matches!(node.kind, kobo_ui::LayoutKind::Picture(_)))
+                    .unwrap()
+                    .rect;
+                assert!((2 * rect.x + rect.width - width).abs() <= 1, "{rect:?}");
+                assert!((2 * rect.y + rect.height - height).abs() <= 2, "{rect:?}");
+                assert!(
+                    rect.width == width * 9 / 10 || rect.height == height * 9 / 10,
+                    "{rect:?}"
+                );
+                assert!(
+                    (i64::from(rect.width) * i64::from(h) - i64::from(rect.height) * i64::from(w))
+                        .abs()
+                        <= i64::from(w.max(h))
+                );
+                assert!(reader.forward());
+                assert_eq!(reader.page()[0].text, "Chapter one");
+            }
         }
     }
 

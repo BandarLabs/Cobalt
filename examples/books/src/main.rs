@@ -2554,15 +2554,7 @@ impl Books {
                     let Some((_, picture)) = held else {
                         return;
                     };
-                    // Use the same fitted bounds as the full plate. The
-                    // renderer samples the cached pixels by handle.
-                    let mut thumb = *picture;
-                    let (w, h) = thumb.source;
-                    let height = u32::try_from(context.metrics().height).unwrap_or(h);
-                    if h > 0 && height > h {
-                        thumb.source = (w.saturating_mul(height) / h, height);
-                    }
-                    pictures.insert(name.clone(), thumb);
+                    pictures.insert(name.clone(), *picture);
                 }
                 let cover = !pictures.is_empty();
                 let title = excerpt
