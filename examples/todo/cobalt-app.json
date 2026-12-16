@@ -3,8 +3,8 @@
   "display_name": "Todo",
   "short_label": "Todo",
   "summary": "Keep a simple to-do list that stays on your Kobo.",
-  "version": "1.0.19",
+  "version": "1.0.20",
   "glyph": "checklist",
   "capabilities": [],
-  "release_notes": "Add stays within reach alongside Edit and Select on a populated list."
+  "release_notes": "List actions stay at the bottom as you tick off tasks. Large text leaves room for the last task and the action bar."
 }

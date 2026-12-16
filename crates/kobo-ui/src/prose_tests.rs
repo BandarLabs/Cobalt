@@ -789,7 +789,7 @@ fn an_unreadable_battery_is_drawn_as_nothing_rather_than_as_empty() {
 }
 
 #[test]
-fn an_ordinary_control_is_outlined_and_only_the_primary_one_is_filled() {
+fn an_ordinary_control_is_visible_and_only_the_primary_one_is_filled() {
     // Every enabled button used to be a filled black slab, so a screen of
     // three choices was three identical black bars with nothing to aim at,
     // and the panel had the most expensive mark it can draw repeated three
@@ -842,8 +842,7 @@ fn an_ordinary_control_is_outlined_and_only_the_primary_one_is_filled() {
 
 #[test]
 fn an_ordinary_control_still_reads_as_available_next_to_a_disabled_one() {
-    // Both are outlined, so what separates them has to be the weight of
-    // the rule and the tone of the label rather than the shape.
+    // Only the available action has an ink label and a line beneath it.
     let screen = Screen::new(
         1,
         vec![
@@ -3870,12 +3869,8 @@ fn an_unavailable_square_tile_still_shows_its_mark() {
 
 /// Only the card shape is outlined, and the square shape is not.
 ///
-/// A tile outline is drawn in ink at the button weight rather than in grey
-/// at the rule weight, so one reads as a hairline and a grid of them reads
-/// as a box around every cell. The launcher is a grid of square tiles, and
-/// it once shipped with a box around every app on it. A card is the other
-/// case: they arrive a few at a time, and the outline is what separates one
-/// card's worth of text from the next.
+/// A card has a hairline around the title and caption. Square launchers
+/// already have space between their icons.
 #[test]
 fn only_a_card_is_outlined_and_a_square_tile_is_not() {
     let outlines = |shape| {
