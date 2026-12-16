@@ -149,8 +149,9 @@ fn parse_backends(value: Option<&str>) -> io::Result<kobo_policy::Declared> {
     // These are the modeled services from Cobalt's existing runtime. Optional
     // audio, Bluetooth and power ownership need an explicit fixture. This is
     // a conservative development model, not a hardware observation.
-    let value = value
-        .unwrap_or("network,battery-read,frontlight-control,wifi-control,cover-sensor,library");
+    let value = value.unwrap_or(
+        "network,battery-read,frontlight-control,wifi-control,cover-sensor,system-monitor,library",
+    );
     kobo_policy::Declared::parse(value.split(',').filter(|name| !name.is_empty()))
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
 }

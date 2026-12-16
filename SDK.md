@@ -1630,6 +1630,7 @@ context.device().read_battery();
 context.device().read_battery_detail();
 context.device().read_identity();
 context.device().read_cover();
+context.device().read_system();
 context.device().hold_wifi(Duration::from_secs(60));
 context.device().set_frontlight(40);
 context.device().set_bluetooth(true);
@@ -1692,6 +1693,7 @@ clamps even that:
 | `shared-files` | Use a user-visible folder |
 | `library` | List and read the books already on the device, read-only (Books alone may delete a delivered article) |
 | `cover-sensor` | Watch the hall sensor a sleep cover closes against |
+| `system-monitor` | Read which applications are running with their memory and processor use, per-core use, load and memory, read-only |
 | `shell` | Run a terminal, hosted by the runtime |
 
 Unknown names are rejected rather than ignored, dependencies are enforced

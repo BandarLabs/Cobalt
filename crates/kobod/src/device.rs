@@ -50,6 +50,7 @@ use kobo_ui::{
     ActionId, Appearance, CellStyle, Chrome, Layout, LayoutKind, PictureCache, Screen, Surface,
 };
 use kobo_wifi_trace::{Lifecycle as WifiTraceEvent, TraceClient};
+use std::collections::HashMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -4352,6 +4353,16 @@ fn host_applications(
             None
         }
     };
+    // Read from the kernel's own text files, and only if they can be. A
+    // reader whose /proc is unreadable refuses the capability as unsupported
+    // rather than answering with an invented reading. The check is one read
+    // of `/proc/stat`, not a reading: a session starts often, and walking
+    // every process to find out whether the walk would work is the cost the
+    // monitor exists to avoid.
+    let mut system = kobo_hal::system::Sampler::new();
+    if system.ready() {
+        backends.push(Capability::SystemMonitor);
+    }
     backends.push(Capability::Library);
     // Answered by the runtime itself, after asking the owner: see
     // [`kobod::awake`]. Declared here so the battery rule in the services
@@ -6963,6 +6974,28 @@ fn host_applications(
                                             || services.handle(request.clone()),
                                             kobo_protocol::DeviceResult::Identity,
                                         ),
+                                    // Answered from the kernel, never from the
+                                    // policy's simulated reader: a made-up
+                                    // load would be acted on. Each reading
+                                    // reports use since the one before it,
+                                    // so the sampler lives as long as the
+                                    // session does. An application is named
+                                    // by the id it was started under, from
+                                    // this runtime's own list, never by the
+                                    // name its process set for itself.
+                                    kobo_protocol::DeviceRequest::ReadSystem => {
+                                        match system.sample(&running_applications(&apps)) {
+                                            Ok(snapshot) => {
+                                                kobo_protocol::DeviceResult::System(snapshot)
+                                            }
+                                            Err(error) => {
+                                                trace(&format!("system read failed: {error}"));
+                                                kobo_protocol::DeviceResult::Failed(
+                                                    kobo_protocol::DeviceError::Backend,
+                                                )
+                                            }
+                                        }
+                                    }
                                     kobo_protocol::DeviceRequest::MarkNoticesRead => {
                                         notices_changed = notices.mark_read();
                                         kobo_protocol::DeviceResult::Done
@@ -9574,6 +9607,17 @@ fn wifi_address() -> Option<std::net::IpAddr> {
     socket.connect(("192.0.2.1", 9)).ok()?;
     let address = socket.local_addr().ok()?.ip();
     (!address.is_unspecified() && !address.is_loopback()).then_some(address)
+}
+
+/// The applications that are running, by the process each was started as.
+///
+/// A system reading carries no process name, because a process chooses its
+/// own. This is what a reading is named by instead: the id the runtime
+/// started the application under, which the application cannot change.
+fn running_applications(apps: &[Hosted]) -> HashMap<u32, String> {
+    apps.iter()
+        .map(|app| (app.child.id(), app.name.clone()))
+        .collect()
 }
 
 /// Starts one application and completes its opening exchange.

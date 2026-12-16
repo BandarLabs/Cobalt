@@ -86,6 +86,15 @@ pub enum Capability {
     /// cover. That is a use pattern, and an application should have to say it
     /// wants one.
     CoverSensor,
+    /// Read how busy the reader is: uptime, memory, use of each core and,
+    /// for each running process, the application it belongs to with its
+    /// memory and processor use.
+    ///
+    /// Read-only and a snapshot. It carries no name a process chose for
+    /// itself, no command line, no environment, no path and no way to signal
+    /// a process, but it does say which applications are running, so it is
+    /// asked for.
+    SystemMonitor,
     /// Run a program on a terminal the runtime owns.
     ///
     /// This is the most dangerous capability in the system and is deliberately
@@ -121,6 +130,7 @@ impl Capability {
             Self::SharedFiles => "shared-files",
             Self::Library => "library",
             Self::CoverSensor => "cover-sensor",
+            Self::SystemMonitor => "system-monitor",
             Self::Shell => "shell",
         }
     }
@@ -155,6 +165,9 @@ impl Capability {
             Self::SharedFiles => "Can read and write files in a shared folder",
             Self::Library => "Can read the books already on this reader",
             Self::CoverSensor => "Can tell when the cover opens or closes",
+            Self::SystemMonitor => {
+                "Can see memory, processor use and which applications are running"
+            }
             Self::Shell => "Can run any command on this reader, and changes can survive a restart",
         }
     }
@@ -170,7 +183,7 @@ impl Capability {
     }
 
     /// Every capability, in declaration order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Network,
         Self::BackgroundNetwork,
         Self::HoldWifi,
@@ -187,6 +200,7 @@ impl Capability {
         Self::SharedFiles,
         Self::Library,
         Self::CoverSensor,
+        Self::SystemMonitor,
         Self::Shell,
     ];
 

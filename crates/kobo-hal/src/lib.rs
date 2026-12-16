@@ -59,6 +59,9 @@ pub use kobo_abi::stop;
 pub mod soc_watchdog;
 pub mod supervisor;
 pub mod surface;
+/// Read-only observation of memory, processor use and running processes,
+/// from `/proc`. Not gated: it reads text files and changes nothing.
+pub mod system;
 pub mod touch;
 
 pub use battery::Battery;
