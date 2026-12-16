@@ -1181,7 +1181,7 @@ fn home_shaped(quiz: &Quiz, shape: GiveWay) -> Screen {
         .top_bar("Pub Quiz")
         .top_bar_action(game::RULES, game::RULES_LABEL);
     let b = if shape < GiveWay::Heading {
-        b.heading("Ready when you are")
+        b.heading_at_level(2, "New game")
     } else {
         b
     };
@@ -3519,7 +3519,7 @@ mod p16_tests {
                         if orientation == Orientation::Portrait && text_scale == TextScale::Default
                         {
                             let drawn = format!("{home:?}");
-                            assert!(drawn.contains("Ready when you are"), "{:?}", note.text());
+                            assert!(drawn.contains("New game"), "{:?}", note.text());
                             let carries = matches!(&note, Note::Said { retry: true, .. })
                                 || matches!(&note, Note::Problem(problem) if problem.retryable);
                             if carries {

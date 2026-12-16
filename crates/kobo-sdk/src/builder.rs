@@ -821,6 +821,32 @@ impl ScreenBuilder {
         self.button_with_state(name, label, ControlState::Enabled)
     }
 
+    /// Adds a short underlined action beside the content it affects.
+    /// Older runtimes draw the same action as an outlined button.
+    #[must_use]
+    pub fn inline_action(mut self, name: impl AsRef<str>, label: impl Into<String>) -> Self {
+        let action = self.register(name.as_ref());
+        let id = self.next_id();
+        self.nodes.push(Node::Button {
+            id,
+            action,
+            label: label.into(),
+            state: ControlState::Enabled,
+            emphasis: Emphasis::Inline,
+        });
+        self
+    }
+
+    /// A filled action with room for its label and finger padding.
+    #[must_use]
+    pub fn compact_primary(self, name: impl AsRef<str>, label: impl Into<String>) -> Self {
+        let mut screen = self.primary_button(name, label);
+        if let Some(Node::Button { emphasis, .. }) = screen.nodes.last_mut() {
+            *emphasis = Emphasis::CompactPrimary;
+        }
+        screen
+    }
+
     /// Adds the one control the screen exists for, drawn filled.
     ///
     /// At most one per screen. A fill is the loudest mark this panel can make

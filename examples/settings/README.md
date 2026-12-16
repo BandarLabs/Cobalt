@@ -1,22 +1,26 @@
 # Settings
 
-Wi-Fi, Bluetooth, the front light, power and battery, the time zone and
-Cobalt updates, on one page.
+Connections, display, sleep, time zone, software updates and storage.
+Open **About** in the top bar for details about this reader.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/connections.png" alt="Every setting on one page, each with its current state"><br>Every setting on one page, each with its current state</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/battery.png" alt="Power and Battery: the charge and every choice about sleep"><br>Power & Battery: the charge and every choice about sleep</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/connections.png" alt="Settings grouped by Connections, Reader and System"><br>Settings</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/battery.png" alt="Battery charge, status and sleep settings"><br>Battery &amp; sleep</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/wifi.png" alt="Wi-Fi networks in range, with the one joined"><br>Wi-Fi networks in range, with the one joined</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/display.png" alt="Brightness and warmth controls"><br>Display &amp; light</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/storage.png" alt="Free space and apps ranked by size"><br>Storage</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/app-storage.png" alt="Space used by Audiobooks, its data and a previous version"><br>App storage</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/update.png" alt="Installed version and update options"><br>Software update</td>
 </tr>
 </table>
 
 ## Features
 
-- Each row shows its state, such as **Wi-Fi: Connected** or **Power & Battery:
-  95%, discharging**, so you can check at a glance.
+- Rows show current values, including the connected network and battery level.
 - **Wi-Fi**: turn the radio on or off with its switch, scan, join and
   disconnect. Disconnecting ends any session that reaches the reader over
   Wi-Fi. **Print to Kobo**, off until turned on, shows the reader as a printer on
@@ -28,21 +32,22 @@ Cobalt updates, on one page.
 - **Bluetooth**: turn it on or off with its switch, scan for devices and
   connect to them by name. When Bluetooth is off, the screen says so rather
   than showing an empty list.
-- **Power & Battery**: charge, status and time remaining, plus capacity,
-  chemistry, temperature, voltage, current and charge figures from the fuel
-  gauge. **Read again** refreshes them. The sleep choices are here too:
-  **Stay in Cobalt when asleep**, and with it on, **Sleep after** and **Sleep
-  wallpaper**.
-- **Light**: brightness from off to 100%, in steps of 5% and of 1% at 10% and
-  below, and warmth from coolest to warmest, one setting of the lamp at a
-  time. Both last until Cobalt closes. The Kobo reader keeps its own. Warmth
-  is offered on the Clara BW, Clara Colour and Libra Colour. On other readers
-  the page says that this version of Cobalt cannot set it.
+- **Battery & sleep** shows charge, status and estimated time remaining when
+  available. Open **Details** for battery health and measurements. Choose
+  **Stay in Cobalt when asleep** to set the sleep delay and wallpaper.
+- In **Display & light**, use **Front light** to adjust brightness and, on
+  supported readers, warmth. These last until Cobalt closes. **Appearance**
+  lets you choose Light, Dark or Auto for the page colours.
+- **Storage** shows space used and available on the reader. Tap an app to
+  see its program, documents and data, and any previous version kept for
+  recovery. **Other files** includes the shared library and everything else
+  outside the app totals. Refresh repeats the measurement without changing
+  any files.
 - **Time zone**: pick a region, then your city. Cobalt's clock, and every
   app's, follows it, daylight saving included. With none picked yet, a city
   is suggested from the network the reader is on.
 - **Software update**: checks for and installs Cobalt updates. A check with
-  no network offers **Join Wi-Fi**. **Channel and automatic updates** picks
+  no network offers **Join Wi-Fi**. **Update options** picks
   the Stable or Beta channel and has switches for updating Cobalt and apps on
   their own.
 - **About**: the model and versions, the reader's Wi-Fi address when the
@@ -58,7 +63,7 @@ kobo dev --runtime --apps settings   # the launcher and this app in the browser 
 kobo deploy --device <ip>   # install Cobalt, with this app, over Wi-Fi
 ```
 
-Network names in the screenshots are hidden with `scripts/redact-ssids.py`.
+The Clara BW simulator shows sample storage data with Wi-Fi disconnected.
 
 ---
 

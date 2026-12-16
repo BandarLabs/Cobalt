@@ -44,9 +44,15 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 pub mod comic;
+#[cfg(feature = "raster")]
+mod diagrams;
+mod figures;
 pub mod illustrations;
 pub mod offline;
 pub mod positions;
+mod preview;
+#[cfg(feature = "raster")]
+mod vectors;
 
 use kobo_doc::{Block, Document, FORMULA_PICTURE_EM, FORMULA_PICTURE_PREFIX};
 use kobo_read::{Memory, Outcome, Reader};
@@ -72,20 +78,13 @@ pub const MAX_PICTURES: usize = 64;
 /// [`BookView::numbered_from`].
 pub const PICTURE_HANDLE_BASE: u32 = 1_000;
 
-/// The ceiling on one fetched picture.
-///
-/// Half a megabyte was chosen on the belief that a plot is tens of kilobytes.
-/// A paper's figures are not: arXiv serves the diagrams in a machine learning
-/// paper at two megabytes each, so every one of them was cut off part-way,
-/// failed to decode, and left an empty frame with a caption under it on page
-/// after page. A figure is fetched one at a time and thrown away once it has
-/// been fitted to eighty millimetres of panel, so the cost of allowing the
-/// whole of one is one of them, briefly.
-///
-/// What overruns four megabytes is a photograph at print resolution, which
-/// the panel cannot show anyway: it is sixteen greys on a screen narrower
-/// than the figure's own caption.
+/// The most a single fetch can carry. Large PNGs arrive in bounded
+/// byte ranges and are reduced by scanline, independently of this limit.
 pub const MAX_PICTURE_BYTES: u32 = 4 * 1024 * 1024;
+
+/// Compressed figures stay in memory for page turns. Bound their combined
+/// cost too, since one document can name dozens of print-sized plates.
+const MAX_FIGURE_SOURCES: usize = 80 * 1024 * 1024;
 
 /// The longest a picture's address may be.
 const MAX_PICTURE_NAME: usize = 512;
@@ -215,6 +214,7 @@ pub struct BookView {
     /// inside one callback is a second in which nothing repaints, no touch is
     /// read, and the watchdog counts.
     unset: VecDeque<(String, String)>,
+    alternatives: BTreeMap<String, String>,
     /// A plate read and fitted, waiting for its greys.
     dithering: Option<(String, kobo_image::Picture)>,
     /// The task carrying the pipeline forward, if one is in flight.
@@ -242,7 +242,10 @@ pub struct BookView {
     wanted: VecDeque<String>,
     /// The fetch in flight, and what it is for.
     fetching: Option<(TaskId, String)>,
-    /// Some formulas in the open HTML were left as text past the picture budget.
+    transfer: figures::Transfer,
+    diagrams: VecDeque<(String, Vec<u8>)>,
+    reducing: Option<(String, figures::Large)>,
+    /// An expression exceeded the budget or neither spelling could be drawn.
     formulae_as_text: bool,
     /// The task carrying a search of the book forward, if one is in flight.
     searching: Option<TaskId>,
@@ -351,7 +354,8 @@ impl BookView {
         // could name it.
         self.release(context);
         let mut images = std::mem::take(&mut document.images);
-        let formulae = std::mem::take(&mut document.formulae);
+        let mut formulae = std::mem::take(&mut document.formulae);
+        self.alternatives = std::mem::take(&mut document.presented_formulae);
         let metrics = context.metrics();
         let mut reader = Reader::open(document, memory, &metrics);
         // Before the page count is read, because the sizes are what an
@@ -372,10 +376,10 @@ impl BookView {
             .map(str::to_owned)
             .collect::<Vec<_>>()
         {
-            if let Some(latex) = formulae.get(&name) {
+            if let Some(latex) = formulae.remove(&name) {
                 if wanted_formulae < kobo_doc::MAX_FORMULA_PICTURES {
                     wanted_formulae += 1;
-                    self.unset.push_back((name, latex.clone()));
+                    self.unset.push_back((name, latex));
                 }
                 continue;
             }
@@ -383,11 +387,17 @@ impl BookView {
                 // Taken rather than copied, so that opening a book of
                 // photographs does not hold every one of them twice.
                 if let Some(bytes) = images.remove(&name) {
-                    self.reserve(&name, bytes, &metrics);
+                    if name.starts_with(kobo_doc::DIAGRAM_PREFIX) {
+                        self.diagrams.push_back((name, bytes));
+                    } else {
+                        self.reserve(&name, bytes, &metrics);
+                    }
                 }
             }
         }
-        reader.set_pictures(self.reserved.clone(), &metrics);
+        if !self.reserved.is_empty() {
+            reader.set_pictures(self.reserved.clone(), &metrics);
+        }
         reader.offer_copy(self.copies);
         self.reader = Some(reader);
         // Handed to the runtime rather than started here. Opening has already
@@ -532,7 +542,7 @@ impl BookView {
         true
     }
 
-    /// Whether opening HTML left some formulas as text past the picture budget.
+    /// Whether a formula exceeded the budget or could not be typeset.
     #[must_use]
     pub const fn formulae_as_text(&self) -> bool {
         self.formulae_as_text
@@ -570,7 +580,7 @@ impl BookView {
             // reason to spend the connection on it three times.
             if let Some(task) = context.spawn(Task::Fetch {
                 url,
-                offset: 0,
+                offset: self.transfer.offset(),
                 max_bytes: MAX_PICTURE_BYTES,
                 credential: None,
                 headers: Vec::new(),
@@ -883,7 +893,13 @@ impl BookView {
             // is what a document with a missing plate should look like.
             // Nothing is said on screen about it.
             if let TaskOutcome::Completed(bytes) = outcome {
-                self.provide_picture(&name, bytes.clone());
+                if let Some(file) = self.transfer.take(bytes) {
+                    self.provide_picture(&name, file);
+                } else {
+                    self.wanted.push_front(name);
+                }
+            } else {
+                self.transfer = figures::Transfer::default();
             }
             self.settled = false;
             self.fetch_next(context);
@@ -928,7 +944,10 @@ impl BookView {
             // document carries, so asking the web for one turns `formula:12`
             // into an address beside the paper and spends a fetch, and the
             // reader's only connection, discovering there is nothing there.
-            .filter(|name| !name.starts_with(FORMULA_PICTURE_PREFIX))
+            .filter(|name| {
+                !name.starts_with(FORMULA_PICTURE_PREFIX)
+                    && !name.starts_with(kobo_doc::DIAGRAM_PREFIX)
+            })
             .take(MAX_PICTURES)
             .filter(|name| !self.reserved.contains_key(*name))
             .map(str::to_owned)
@@ -959,7 +978,13 @@ impl BookView {
             .chain(self.offered.keys())
             .filter(|held| !held.starts_with(FORMULA_PICTURE_PREFIX))
             .count();
-        if plates >= MAX_PICTURES {
+        let stored: usize = self
+            .sources
+            .values()
+            .chain(self.offered.values())
+            .map(Vec::len)
+            .sum();
+        if plates >= MAX_PICTURES || bytes.len() > MAX_FIGURE_SOURCES.saturating_sub(stored) {
             return false;
         }
         let wanted = self
@@ -1033,7 +1058,8 @@ impl BookView {
         let Some((width, height)) = plate_box(metrics) else {
             return false;
         };
-        let Ok(source) = kobo_image::size(&bytes) else {
+        let Some(source) = figures::dimensions(&bytes).or_else(|| kobo_image::size(&bytes).ok())
+        else {
             return false;
         };
         // The size claimed here is the size the page is laid out at, so it has
@@ -1098,7 +1124,9 @@ impl BookView {
 
     /// Whether a pass of the pipeline would do anything.
     fn has_work(&self, context: &Context) -> bool {
-        self.dithering.is_some()
+        !self.diagrams.is_empty()
+            || self.dithering.is_some()
+            || self.reducing.is_some()
             || !self.unset.is_empty()
             || (self.sources.len() > self.held.len()
                 && self
@@ -1124,12 +1152,24 @@ impl BookView {
     /// moves the reader.
     fn next_plate(&self, near: &Nearness, colour: bool) -> Option<String> {
         let dithering = self.dithering.as_ref().map(|(name, _)| name.as_str());
+        if let Some(name) = near.showing.iter().find(|name| {
+            self.sources.contains_key(*name)
+                && !self.held.contains_key(*name)
+                && Some(name.as_str()) != dithering
+        }) {
+            return Some(name.clone());
+        }
         let (name, distance) = self
             .sources
             .keys()
             .filter(|name| !self.held.contains_key(*name) && Some(name.as_str()) != dithering)
             .map(|name| (name, near.distance(name)))
-            .filter(|(_, distance)| *distance < usize::MAX)
+            .filter(|(name, distance)| {
+                // A single paper may carry thousands of tiny formulae.
+                // Decode those within two turns, leaving the rest measured.
+                *distance < usize::MAX
+                    && (*distance <= 4 || !name.starts_with(FORMULA_PICTURE_PREFIX))
+            })
             .min_by_key(|(_, distance)| *distance)?;
         if distance == 0 {
             return Some(name.clone());
@@ -1214,17 +1254,29 @@ impl BookView {
     fn decode_more(&mut self, context: &mut Context) -> Step {
         let metrics = context.metrics();
         let Some((width, height)) = plate_box(&metrics) else {
+            self.diagrams.clear();
             self.sources.clear();
+            self.reducing = None;
             self.dithering = None;
             self.unset.clear();
+            self.alternatives.clear();
             return Step::Quiet;
         };
+        if let Some(step) = self.prepare_figure(context, (width, height)) {
+            return step;
+        }
         let near = self.nearness();
-        // Formulae first, and their own pass. Typesetting one is a different
+        // A page with a measured formula can already be shown. Do not
+        // leave it waiting for the rest of a long paper to typeset.
+        let visible_work = near
+            .showing
+            .iter()
+            .any(|name| self.sources.contains_key(name) && !self.held.contains_key(name));
+        // Formulae have their own pass. Typesetting one is a different
         // shape of work from turning a photograph into sixteen greys -- small
         // enough to do several of in the time one plate takes -- and mixing
         // the two would make every pass as long as the slower of them.
-        if !self.unset.is_empty() {
+        if !self.unset.is_empty() && self.dithering.is_none() && !visible_work {
             let repaint = self.set_formulae(context, &near.showing);
             self.kick(context);
             return repaint;
@@ -1276,6 +1328,10 @@ impl BookView {
                 let Some(bytes) = self.sources.get(&name) else {
                     break;
                 };
+                if let Some(reduction) = figures::Large::start(bytes, (width, height)) {
+                    self.reducing = Some((name, reduction));
+                    break;
+                }
                 // Read in colour only for a panel that will show it: a colour
                 // read costs twice the memory of a grey one at its peak, and a
                 // greyscale reader draws the same picture either way.
@@ -1313,6 +1369,34 @@ impl BookView {
         }
     }
 
+    fn prepare_figure(&mut self, context: &mut Context, bounds: (u32, u32)) -> Option<Step> {
+        #[cfg(not(feature = "raster"))]
+        let _ = bounds;
+        #[cfg(feature = "raster")]
+        if let Some((name, bytes)) = self.diagrams.pop_front() {
+            if let Some(png) = diagrams::draw(&bytes, bounds) {
+                self.offered.insert(name, png);
+            }
+            let repaint = self.diagrams.is_empty() && self.settle_pictures(context);
+            self.kick(context);
+            return Some(if repaint { Step::Repaint } else { Step::Quiet });
+        }
+        #[cfg(not(feature = "raster"))]
+        self.diagrams.clear();
+        if let Some((name, mut reduction)) = self.reducing.take() {
+            match reduction.advance(context.panel_shows_colour()) {
+                Ok(None) => self.reducing = Some((name, reduction)),
+                Ok(Some(picture)) => self.dithering = Some((name, picture)),
+                Err(()) => {
+                    self.sources.remove(&name);
+                }
+            }
+            self.kick(context);
+            return Some(Step::Quiet);
+        }
+        None
+    }
+
     /// Typesets as many formulae as fit in one pass, page being read first.
     ///
     /// Unlike a plate, a formula can be budgeted for by the clock. The
@@ -1337,7 +1421,11 @@ impl BookView {
             // A formula that will not typeset is not an error and is not
             // retried: the words it was written as are already in the text,
             // so the sentence reads either way.
-            let Some(png) = draw_formula(&latex) else {
+            let alternate = self.alternatives.remove(&name);
+            let Some(png) =
+                draw_formula(&latex).or_else(|| alternate.as_deref().and_then(draw_formula))
+            else {
+                self.formulae_as_text |= cfg!(feature = "raster");
                 continue;
             };
             on_this_page |= showing.contains(&name);
@@ -1383,9 +1471,13 @@ impl BookView {
         for handle in self.handles.drain(..) {
             context.drop_picture(handle);
         }
+        self.diagrams.clear();
         self.sources.clear();
+        self.transfer = figures::Transfer::default();
+        self.reducing = None;
         self.held.clear();
         self.unset.clear();
+        self.alternatives.clear();
         self.offered.clear();
         self.reserved.clear();
         self.dithering = None;
@@ -1414,7 +1506,7 @@ struct Nearness {
     /// The pictures on it.
     showing: Vec<String>,
     /// The page each picture is first drawn on.
-    pages: BTreeMap<String, usize>,
+    pages: std::sync::Arc<BTreeMap<String, usize>>,
 }
 
 impl Nearness {
@@ -1426,11 +1518,7 @@ impl Nearness {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
-            pages: reader
-                .picture_pages()
-                .into_iter()
-                .map(|(name, page)| (name.to_owned(), page))
-                .collect(),
+            pages: reader.picture_index(),
         }
     }
 
@@ -2174,6 +2262,36 @@ mod tests {
         assert!(fetched(&context.take_commands()).is_empty());
     }
 
+    #[test]
+    fn a_failed_continuation_does_not_move_the_next_picture_past_its_header() {
+        let mut context = Context::default();
+        let mut view = BookView::new();
+        assert!(view.open_html(
+            &mut context,
+            r#"<p>A paper</p><img src="a.png"><img src="b.png">"#,
+            "https://arxiv.org/html/2401.00001v2/",
+            Memory::default(),
+        ));
+        let mut packet = vec![0; super::MAX_PICTURE_BYTES as usize];
+        packet[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        for (outcome, file, start) in [
+            (
+                TaskOutcome::Completed(packet),
+                "a.png",
+                super::MAX_PICTURE_BYTES,
+            ),
+            (TaskOutcome::Failed(TaskError::Unreachable), "b.png", 0),
+        ] {
+            let task = view.fetching.as_ref().unwrap().0;
+            let mut next = Context::default();
+            let _ = view.woke(&mut next, task, &outcome);
+            assert!(next.take_commands().iter().any(|command| matches!(command,
+                Command::Spawn { work: Task::Fetch { url, offset, .. }, .. }
+                if url.ends_with(file) && *offset == start
+            )));
+        }
+    }
+
     /// Pictures are fetched one at a time, and a picture that will not come is
     /// not allowed to stop the ones behind it.
     #[test]
@@ -2595,6 +2713,52 @@ mod tests {
             }
             context.set_screen(screen);
         }
+    }
+
+    #[cfg(feature = "raster")]
+    #[test]
+    fn later_equations_and_unknown_commands_are_measured() {
+        use std::fmt::Write;
+        let mut html = String::new();
+        for index in 0..520 {
+            write!(
+                html,
+                r#"<p><math alttext="{index}"><mn>{index}</mn></math></p>"#
+            )
+            .unwrap();
+        }
+        html.push_str(r#"<math display="block" alttext="\newOperator{x}"><mfrac><mi>x</mi><mn>2</mn></mfrac></math>"#);
+        let mut ctx = Context::default();
+        let mut view = BookView::new();
+        assert!(view.open_html(
+            &mut ctx,
+            &html,
+            "https://arxiv.org/html/example",
+            Memory::default()
+        ));
+        assert!(!view.formulae_as_text());
+        let _ = ctx.take_commands();
+        drain(&mut view);
+        assert!(view
+            .reader()
+            .unwrap()
+            .picture_named("formula:520")
+            .is_some());
+        assert!(!view.formulae_as_text());
+        assert!(view.alternatives.is_empty());
+    }
+
+    #[test]
+    fn a_figure_inside_an_svg_frame_keeps_each_panel_and_skips_missing_urls() {
+        let html = r#"<svg><foreignObject><img src="left.png"></foreignObject><foreignObject><img src="right.png"></foreignObject></svg>
+            <img class="ltx_missing_image" src=""><figcaption>Figure 3</figcaption>"#;
+        let doc = kobo_doc::html::parse(html);
+        assert_eq!(super::pictures_in(&doc), ["left.png", "right.png"]);
+        assert!(doc
+            .blocks
+            .iter()
+            .any(|b| b.text().is_some_and(|t| t.contains("unavailable"))));
+        assert!(doc.blocks.iter().any(|b| b.text() == Some("Figure 3")));
     }
 
     /// The runtime an application's pictures are handed to, as far as a

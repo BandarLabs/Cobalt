@@ -7238,6 +7238,8 @@ fn encode_node(
             output.push(match emphasis {
                 kobo_ui::Emphasis::Normal => 0,
                 kobo_ui::Emphasis::Primary => 1,
+                kobo_ui::Emphasis::Inline => 2,
+                kobo_ui::Emphasis::CompactPrimary => 3,
             });
             push_string(output, label)?;
         }
@@ -8794,6 +8796,8 @@ fn decode_node(
             // fill every control on a screen by accident.
             emphasis: match reader.u8()? {
                 1 => kobo_ui::Emphasis::Primary,
+                2 => kobo_ui::Emphasis::Inline,
+                3 => kobo_ui::Emphasis::CompactPrimary,
                 _ => kobo_ui::Emphasis::Normal,
             },
             label: reader.string()?,

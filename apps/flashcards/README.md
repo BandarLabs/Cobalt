@@ -6,7 +6,7 @@ computer and send them to the reader over Wi-Fi.
 <table>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/first-use.png" alt="First launch offers a sample deck"><br>First launch offers a sample deck</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/complete.png" alt="A finished review, with when the next cards are due"><br>A finished review, with when the next cards are due</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/complete.png" alt="A finished review and the cards due tomorrow"><br>A finished review and the cards due tomorrow</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/japanese.png" alt="A Japanese card"><br>A Japanese card</td>
@@ -117,7 +117,9 @@ python3 scripts/check-apps-sim.py flashcards
 ```
 
 The simulator check builds the app, opens it in a fresh simulator and plays
-`drive.kobo`. `scripts/quality/check-flashcards-sim.py` produced the screenshots above, and `screenshots/states/` holds a capture of every screen state.
+`drive.kobo`. The Japanese and long-answer examples come from `drive-full.kobo`.
+The first launch and completed review come from the states captured by
+`scripts/quality/check-flashcards-sim.py` in `screenshots/states/`.
 
 ## Credits
 

@@ -14,14 +14,8 @@ use kobo_ui::TextScale;
 /// px <= `MAX_PIXELS` (1,048,576), 1,920,000 RGBA bytes. No cap raised,
 /// no downscale, no silent substitution.
 ///
-/// REVISED from the v3-original 512x384: at 512x384 the ACTUAL normal
-/// Screen constructs but its own layout diagnostics carry a
-/// `ContentOverflow` error (at 384px the reader chrome leaves too little
-/// reading height), so the v3 prerequisite fails there. The failure is
-/// preserved as regression evidence in
-/// `the_earlier_512x384_profile_is_known_bad_and_preserved`. The 600x800
-/// revision was independently confirmed by the reviewing worker on the
-/// hash-verified 8ff9b421 base: 512x384 fails, 600x800 and CLARA clean.
+/// The original 512×384 fixture overflowed. Keep it as a negative
+/// control alongside the passing 600×800 and Clara BW layouts.
 pub(crate) const SYNTHETIC_METRICS: DisplayMetrics = DisplayMetrics {
     width: 600,
     height: 800,
@@ -496,15 +490,9 @@ fn the_ready_owned_payload_yields_a_labelled_host_artifact() {
     assert!(payload.diagnostics().ink > 50);
 }
 
-/// REGRESSION EVIDENCE (116 v3 revision, preserved - never waived or
-/// deleted): the earlier synthetic 512x384@300ppi profile is KNOWN BAD
-/// for this proof. The ACTUAL normal Screen still CONSTRUCTS there, but
-/// its own layout diagnostics carry a `ContentOverflow` ERROR
-/// (`hidden_nodes`: 1): at 384px the reader chrome leaves too little
-/// reading height for even this one-paragraph fixture. That failure is
-/// why the synthetic profile is now 600x800; it is recorded here so it
-/// cannot be silently waived, and the same fixture validates clean at
-/// the revised profile and at the actual CLARA metrics.
+/// The former bars hid a whole node (`ContentOverflow`). The shorter bars
+/// leave a few pixels for that node, still too little for a line of text.
+/// The same page must fit at the larger sizes below.
 #[test]
 fn the_earlier_512x384_profile_is_known_bad_and_preserved() {
     let known_bad = DisplayMetrics {
@@ -524,11 +512,11 @@ fn the_earlier_512x384_profile_is_known_bad_and_preserved() {
         .diagnostics(&known_bad, &kobo_ui::Chrome::measuring(true))
         .issues;
     assert!(
-        issues.iter().any(|issue| matches!(
-            issue.kind,
-            kobo_ui::LayoutIssueKind::ContentOverflow { .. }
-        ) && issue.severity == kobo_ui::DiagnosticSeverity::Error),
-        "the preserved 512x384 failure: a ContentOverflow ERROR is present: {issues:?}"
+        issues.iter().any(
+            |issue| matches!(issue.kind, kobo_ui::LayoutIssueKind::TextOverflow)
+                && issue.severity == kobo_ui::DiagnosticSeverity::Error
+        ),
+        "expected clipped text on the 512×384 control, got {issues:?}"
     );
     // The same arrival validates clean at the revised synthetic profile
     // and at the actual CLARA metrics - the failure is size-specific.

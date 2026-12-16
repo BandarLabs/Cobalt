@@ -459,12 +459,19 @@ impl Readeck {
             )
             .stepper_ends(light != Some(0), light != Some(100));
         screen
-            .divider()
-            .button("mark-read", "Mark read")
-            .button("archive", "Archive")
-            .button("favorite", if marked { "Unfavorite" } else { "Favorite" })
-            .button("delete", "Delete article")
-            .button("return-article", "Return to article")
+            .section("Article")
+            .rows([
+                ("mark-read", "Mark read", "", Glyph::Check),
+                (
+                    "favorite",
+                    if marked { "Unfavorite" } else { "Favorite" },
+                    "",
+                    Glyph::Heart,
+                ),
+                ("archive", "Archive", "", Glyph::Folder),
+                ("delete", "Delete article", "", Glyph::Trash),
+            ])
+            .bottom_action("return-article", "Return to article")
             .owns_back(true)
             .build()
     }

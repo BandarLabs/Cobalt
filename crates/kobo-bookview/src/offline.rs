@@ -235,6 +235,7 @@ struct Running {
     page: Option<String>,
     wanted: VecDeque<(String, String)>,
     fetching: Option<String>,
+    transfer: super::figures::Transfer,
     pictures: Vec<(String, Vec<u8>)>,
     weight: usize,
     upload: Option<ShelfUpload>,
@@ -550,7 +551,11 @@ impl Keeper {
             return;
         }
         if let Some((name, url)) = job.wanted.pop_front() {
-            match context.spawn(fetch(url.clone(), MAX_PICTURE_BYTES)) {
+            let mut request = fetch(url.clone(), MAX_PICTURE_BYTES);
+            if let Task::Fetch { offset, .. } = &mut request {
+                *offset = job.transfer.offset();
+            }
+            match context.spawn(request) {
                 Some(task) => {
                     job.task = Some(task);
                     job.fetching = Some(name);
@@ -604,10 +609,22 @@ impl Keeper {
         } else if let Some(name) = job.fetching.take() {
             match outcome {
                 TaskOutcome::Completed(bytes) => {
-                    if kobo_image::size(bytes).is_ok() && job.weight + bytes.len() <= ARTICLE_BYTES
+                    if let Some(file) = job.transfer.take(bytes) {
+                        if job.weight + file.len() <= ARTICLE_BYTES
+                            && (super::figures::dimensions(&file).is_some()
+                                || kobo_image::size(&file).is_ok())
+                        {
+                            job.weight += file.len();
+                            job.pictures.push((name, file));
+                        }
+                    } else if job.weight + job.transfer.offset() as usize >= ARTICLE_BYTES {
+                        // The next range would put this article over its
+                        // offline limit. Leave room for later, smaller figures.
+                        job.transfer = super::figures::Transfer::default();
+                    } else if let Some(url) =
+                        picture_url_from(&job.origin, &name, self.picture_hosts)
                     {
-                        job.weight += bytes.len();
-                        job.pictures.push((name, bytes.clone()));
+                        job.wanted.push_front((name, url));
                     }
                 }
                 // The radio went, or the site stopped answering, part way
@@ -628,7 +645,9 @@ impl Keeper {
                 // A picture that is too large, or that the site will not
                 // give, is a picture the page reads without, exactly as it
                 // would online, so it does not fail the article.
-                TaskOutcome::Failed(_) | TaskOutcome::Cancelled => {}
+                TaskOutcome::Failed(_) | TaskOutcome::Cancelled => {
+                    job.transfer = super::figures::Transfer::default();
+                }
             }
         }
         self.advance(context);

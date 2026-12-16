@@ -318,30 +318,15 @@ pub struct InlineStyle {
 /// illustration to size it that way, and the name is how.
 pub const FORMULA_PICTURE_PREFIX: &str = "formula:";
 
+/// Locally embedded diagrams never name network resources.
+pub const DIAGRAM_PREFIX: &str = "diagram:";
+
 /// The pixels to the em a formula's picture was drawn at.
 pub const FORMULA_PICTURE_EM: u32 = 48;
 
-/// The most formulae one document will be given pictures.
-///
-/// This used to be sixty-four, and sixty-four was chosen when the parser drew
-/// every formula itself: the count was really a time budget wearing a
-/// count's clothes, because typesetting is 4.7 ms apiece on a Clara BW and
-/// the parser spends that inside a lifecycle callback the runtime allows 250
-/// ms in total. Sixty-four was as many as could be afforded there, and a
-/// paper's sixty-fifth formula onwards was read as text no matter how long
-/// the reader sat with it.
-///
-/// Drawing now happens a few at a time in the picture pipeline, off the
-/// callback, so the question is no longer what fits in an open but what fits
-/// in memory. Measured over a 163-page paper carrying 231 formulae: every one
-/// of them together is 764 KB of panel grey, a mean of 3.4 KB each, against
-/// the 8 MB the runtime will hold. Five hundred and twelve is about 1.7 MB of
-/// that, comfortably clear of the plates a paper's figures also want, and
-/// more mathematics than any paper reached while this was being measured.
-///
-/// Past this many a formula is still read as the line of text it has always
-/// fallen back to, which is a worse-looking page rather than a lost one.
-pub const MAX_FORMULA_PICTURES: usize = 512;
+/// Maximum distinct expressions named in a document. The reader keeps
+/// their sources separately from the bounded cache of decoded pixels.
+pub const MAX_FORMULA_PICTURES: usize = 2_048;
 
 /// The same, for the renderer, which measures type in fractions of a pixel.
 #[cfg(feature = "raster")]
@@ -573,6 +558,9 @@ pub struct Document {
     ///
     /// [`images`]: Document::images
     pub formulae: BTreeMap<String, String>,
+    /// TeX reconstructed from presentation `MathML` for expressions whose
+    /// author macros may not be available on the reader.
+    pub presented_formulae: BTreeMap<String, String>,
     /// Outline fonts embedded by the publisher, keyed by their resolved
     /// archive name.
     ///

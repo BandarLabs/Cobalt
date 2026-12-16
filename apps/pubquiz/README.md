@@ -11,6 +11,10 @@ Trivia rounds for one player, or for a group passing one Kobo around.
 <td width="50%" valign="top"><img width="300" src="screenshots/renamed.png" alt="The player list after renaming"><br>The player list after renaming</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/question.png" alt="A question naming whose turn it is"><br>A question naming whose turn it is</td>
 </tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/home.png" alt="Start a group game or play solo"><br>New game</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/setup.png" alt="Difficulty levels and categories"><br>Round setup</td>
+</tr>
 </table>
 
 ## Features

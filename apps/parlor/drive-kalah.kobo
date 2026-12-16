@@ -80,7 +80,7 @@ expect 3. Computer: sowed pit 2
 clean
 shot kalah-moves
 tap-id record-next
-expect 20. You: sowed pit 6
+expect 21. You: sowed pit 5
 clean
 shot kalah-moves-page-two
 tap-id record-previous

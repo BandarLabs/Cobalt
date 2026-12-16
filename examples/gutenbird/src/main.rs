@@ -3651,7 +3651,21 @@ impl Gutenbird {
         let read_ms = started.elapsed().as_millis();
         let downloaded = download.bytes.len();
         let _ = name;
-        if let Ok(document) = result {
+        if let Ok(mut document) = result {
+            // A catalogue can identify a plain-text title without guessing
+            // from capitalisation or promoting the first sentence of a book.
+            if download.kind == DownloadKind::Text {
+                if let (Some(book), Some(first)) = (&self.open, document.blocks.first_mut()) {
+                    if let kobo_doc::Block::Paragraph(text) = first {
+                        if text.trim() == book.title.trim() && text.chars().count() <= 160 {
+                            *first = kobo_doc::Block::Heading {
+                                level: 1,
+                                text: std::mem::take(text),
+                            };
+                        }
+                    }
+                }
+            }
             let blocks = document.blocks.len();
             let named = (document.title.clone(), document.author.clone());
             let started = std::time::Instant::now();

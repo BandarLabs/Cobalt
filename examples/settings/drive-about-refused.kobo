@@ -2,7 +2,7 @@
 # say the details are still being read, since no reading is coming.
 wait-for Settings
 scenario permission-denied
-tap-paged Model and versions
+tap-paged About
 wait-for Cobalt did not allow Settings to do that.
 shot settings-about-refused-first
 expect-missing Reading this reader's details.

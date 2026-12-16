@@ -1566,7 +1566,7 @@ impl Gallery {
             screen
         };
         screen
-            .button("folio-button", "Content-width action")
+            .inline_action("folio-button", "Content-width action")
             .page_rail(0, 3)
     }
 
@@ -2201,7 +2201,8 @@ impl Gallery {
         if !self.loading && self.outcome.is_none() {
             // Nothing has been asked for yet, which is a splash rather than a
             // section with an empty line under it.
-            return Self::splash_demonstration(screen).button("start-fetch", "Start a request");
+            return Self::splash_demonstration(screen)
+                .compact_primary("start-fetch", "Start a request");
         }
         let screen = screen.section("Work with no bytes at all");
         if self.loading {
@@ -2211,7 +2212,7 @@ impl Gallery {
         } else {
             screen
                 .secondary(self.outcome.as_deref().unwrap_or("Idle."))
-                .button("start-fetch", "Start a request")
+                .compact_primary("start-fetch", "Start a request")
         }
     }
 

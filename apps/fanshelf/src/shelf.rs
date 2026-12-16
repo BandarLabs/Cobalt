@@ -148,8 +148,17 @@ impl Fanshelf {
             ("updates", "Updates"),
             ("manage", "Manage"),
         ];
-        let wrap = ScreenBuilder::new("fs-actions")
-            .buttons(actions)
+        let compact = |bar: ScreenBuilder| {
+            bar.band(
+                kobo_sdk::BandAlign::Middle,
+                actions.map(|(key, label)| {
+                    (kobo_sdk::SlotWidth::Fill, move |slot: ScreenBuilder| {
+                        slot.inline_action(key, label)
+                    })
+                }),
+            )
+        };
+        let wrap = compact(ScreenBuilder::new("fs-actions"))
             .build()
             .layout_for(&context.metrics())
             .nodes
@@ -160,7 +169,7 @@ impl Fanshelf {
                 .button("follow", "Tags")
                 .buttons([("updates", "Updates"), ("manage", "Manage")])
         } else {
-            screen.buttons(actions)
+            compact(screen)
         };
         if let Some(offline) = self.offline_line().filter(|_| !self.filtered()) {
             screen = screen.secondary(offline);

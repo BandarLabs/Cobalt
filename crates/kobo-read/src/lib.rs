@@ -681,6 +681,9 @@ pub struct Reader {
     document: Document,
     memory: Memory,
     pages: Vec<Vec<Piece>>,
+    // Shared by the decode passes for this pagination. Turning a page
+    // changes distances, never the table of picture locations.
+    picture_index: std::sync::OnceLock<std::sync::Arc<BTreeMap<String, usize>>>,
     page: usize,
     chrome: Chrome,
     /// Which page of the list in front of the book is showing, when one is.
@@ -780,6 +783,7 @@ impl Reader {
             document,
             memory,
             pages: Vec::new(),
+            picture_index: std::sync::OnceLock::new(),
             page: 0,
             chrome: Chrome::Hidden,
             list_page: 0,
@@ -816,7 +820,8 @@ impl Reader {
         // the page rather than above it. A page that keeps its bar keeps a
         // line at its foot for the place as well, and the room for that line
         // comes off the page here, before a word of the book is set.
-        let mut area = metrics.prose_area_in(!self.memory.full_page, false, Face::Reading);
+        // The bar follows the interface size even when the book has its own size.
+        let mut area = panel.book_page_area(!self.memory.full_page);
         self.foot = self.foot_room(panel, area);
         self.foot_width = area.width;
         area.height = area.height.saturating_sub(self.foot).max(1);
@@ -845,6 +850,7 @@ impl Reader {
         });
         decorate_annotation_ranges(&self.document, &self.memory.annotations, &mut pages);
         self.pages = pages;
+        self.picture_index.take();
         self.chapter_starts = self.chapter_pages();
         self.cut = capped || self.document.truncated;
         self.page = self.page_holding_place(self.memory.at, self.memory.within);
@@ -2000,7 +2006,9 @@ impl Reader {
             }
             screen = match piece.kind {
                 Kind::Heading(level) => screen.heading_at_level(level, piece.text.clone()),
-                Kind::Subhead => Self::subhead(screen, piece),
+                Kind::Subhead => {
+                    Self::subhead(screen, piece).with_formulae(self.formulae_in(piece))
+                }
                 Kind::Marked | Kind::Quote => screen.quote(HIGHLIGHT_DEPTH, piece.text.clone()),
                 // An item is a paragraph that stands where its list puts it,
                 // and is set as one: its links are pressed and its words
@@ -2178,7 +2186,7 @@ impl Reader {
                 type Slot = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
                 let place: Slot =
                     Box::new(move |slot| slot.secondary(format!("Page {page} of {total}")));
-                let go: Slot = Box::new(|slot| slot.button(action::GO_TO, "Go to"));
+                let go: Slot = Box::new(|slot| slot.inline_action(action::GO_TO, "Go to"));
                 panel.band(
                     kobo_ui::BandAlign::Middle,
                     [
@@ -2195,12 +2203,12 @@ impl Reader {
         // leads to where they were, and this panel is where they look to find
         // out where they are.
         let panel = match self.way_back() {
-            Some(page) => panel.button(action::RETURN, format!("Back to page {page}")),
+            Some(page) => panel.inline_action(action::RETURN, format!("Back to page {page}")),
             None => panel,
         };
         let mut panel = panel
             .stepper(
-                format!("{}%", scale.percent()),
+                format!("Text size  {}%", scale.percent()),
                 format!("{}{}", action::SIZE, smaller.wire_value()),
                 Glyph::Minus,
                 format!("{}{}", action::SIZE, larger.wire_value()),
@@ -2262,13 +2270,9 @@ impl Reader {
             },
             Glyph::Reader,
         ));
-        // Four across at most: a fifth control on this panel would be narrower
-        // than a fingertip, and the row wraps rather than shrinking. When it
-        // wraps, the rows are made as even as they can be: five controls set
-        // four and one leave the last of them alone under the others, where
-        // it reads as an afterthought.
-        let lines = row.len().div_ceil(4).max(1);
-        let columns = u8::try_from(row.len().div_ceil(lines)).unwrap_or(4);
+        // Use a single line across the reading shelf when the panel allows.
+        // The grid wraps cells at the runtime's minimum target width.
+        let columns = u8::try_from(row.len()).unwrap_or(5);
         // The ribbon is drawn filled on a bookmarked page. Its label changes
         // too, but the cell shows the picture alone.
         panel
@@ -3052,9 +3056,10 @@ impl Reader {
     #[must_use]
     pub fn pictures_wanted(&self) -> Vec<&str> {
         let mut wanted = Vec::new();
+        let mut seen = BTreeSet::new();
         for block in &self.document.blocks {
             if let Block::Picture { name, .. } = block {
-                if !wanted.contains(&name.as_str()) {
+                if seen.insert(name.as_str()) {
                     wanted.push(name.as_str());
                 }
             }
@@ -3065,7 +3070,7 @@ impl Reader {
         for rich in self.document.rich.values() {
             for span in &rich.spans {
                 if let Some(name) = &span.formula {
-                    if !wanted.contains(&name.as_str()) {
+                    if seen.insert(name.as_str()) {
                         wanted.push(name.as_str());
                     }
                 }
@@ -3105,6 +3110,21 @@ impl Reader {
             }
         }
         pages
+    }
+
+    /// The picture locations, shared until the next change in pagination.
+    #[must_use]
+    pub fn picture_index(&self) -> std::sync::Arc<BTreeMap<String, usize>> {
+        self.picture_index
+            .get_or_init(|| {
+                std::sync::Arc::new(
+                    self.picture_pages()
+                        .into_iter()
+                        .map(|(name, page)| (name.to_owned(), page))
+                        .collect(),
+                )
+            })
+            .clone()
     }
 
     /// Every picture one measured page refers to, in the order it does.
@@ -4420,7 +4440,11 @@ fn paginate(
         }
         // A chapter the contents name starts a page wherever it is in its
         // file, so going to it never lands under the end of the one before.
-        if opens_chapter.contains(&index_of(index)) {
+        // Decorative captions preceding the title in a text-only edition
+        // belong with it. Giving them a page strands a line or two between
+        // the cover and the title.
+        if opens_chapter.contains(&index_of(index)) && !page.iter().all(|p| p.kind == Kind::Caption)
+        {
             force_page_break(&mut pages, &mut page, &mut used);
         }
         file_has_words |= !matches!(block, Block::Picture { .. });
@@ -4485,13 +4509,12 @@ fn paginate(
                     .saturating_add(rich.style.margin_after_em),
             )) / 100
         });
-        if let Some(rich) = rich_layout {
-            let indent = kobo_ui::measure_text_in("M", kobo_ui::FontSize::Body, area.face)
+        let first_indent = rich_layout.map_or(0, |rich| {
+            kobo_ui::measure_text_in("M", kobo_ui::FontSize::Body, area.face)
                 .0
                 .saturating_mul(i32::from(rich.style.first_line_indent_em))
-                / 100;
-            width = width.saturating_sub(indent.max(0)).max(1);
-        }
+                / 100
+        });
 
         // Furniture takes a line's worth of room and carries no words, so it
         // is placed rather than wrapped -- and never left alone at the top of
@@ -4871,21 +4894,26 @@ fn paginate(
         // other is a page with a line too many on it.
         // And in the cut each run is drawn in: a passage in italic sets
         // narrower than the same words upright.
-        let lines =
-            match rich_layout.map(|rich| (block_formulae(rich, pictures), block_emphasis(rich))) {
-                Some((formulae, emphasis)) if !formulae.is_empty() || !emphasis.is_empty() => {
-                    kobo_ui::wrap_rich_text(
-                        text,
-                        &emphasis,
-                        width,
-                        size,
-                        area.face,
-                        &formulae,
-                        natural_height,
-                    )
-                }
-                _ => wrap_text_in(text, width, wrap_size, wrap_face),
-            };
+        let lines = match rich
+            .filter(|_| rich_layout.is_some() || matches!(kind, Kind::Item | Kind::Subhead))
+            .map(|rich| (block_formulae(rich, pictures), block_emphasis(rich)))
+        {
+            Some((formulae, emphasis))
+                if first_indent > 0 || !formulae.is_empty() || !emphasis.is_empty() =>
+            {
+                kobo_ui::wrap_indented_text(
+                    text,
+                    &emphasis,
+                    width,
+                    first_indent,
+                    size,
+                    area.face,
+                    &formulae,
+                    height,
+                )
+            }
+            _ => wrap_text_in(text, width, wrap_size, wrap_face),
+        };
         if lines.is_empty() {
             continue;
         }
@@ -5221,7 +5249,13 @@ fn kind_of(block: &Block, rich: Option<&kobo_doc::RichBlock>, marked: bool) -> K
     if marked && block.text().is_some() {
         return Kind::Marked;
     }
+    // Only rich text can carry baseline-aligned formulae. A paper title
+    // with indices uses the bold prose heading, and mathematical captions
+    // keep their equations at the same size as the surrounding prose.
+    let mathematical = rich.is_some_and(|r| r.spans.iter().any(|s| s.formula.is_some()));
     match block {
+        Block::Heading { .. } if mathematical => Kind::Subhead,
+        Block::Caption(_) | Block::Paragraph(_) if mathematical => Kind::Body,
         Block::Heading { level, .. } if *level >= SUBHEAD_LEVEL => Kind::Subhead,
         Block::Heading { level, .. } => Kind::Heading(*level),
         Block::Paragraph(_) if rich.is_some_and(|rich| rich.style.small_print) => Kind::Small,
@@ -5284,13 +5318,13 @@ fn piece_presentation(
         // either side, which belong to the sentence: a picture drawn over
         // those would close the gap between the formula and its neighbour.
         if let Some(name) = &span.formula {
-            if span_from >= from && span_to <= to {
-                let run = &piece[start - from..end - from];
-                let head = run.len() - run.trim_start().len();
-                let tail = run.len() - run.trim_end().len();
-                if head + tail < run.len() {
-                    formulae.push((start - from + head, end - from - tail, name.clone()));
-                }
+            // A page boundary trims the leading space carried by the
+            // first span. Test the mathematical content against the page,
+            // otherwise it reverts to wider linear text after pagination.
+            let ink_start = span_from + span.text.len() - span.text.trim_start().len();
+            let ink_end = span_to - (span.text.len() - span.text.trim_end().len());
+            if ink_start < ink_end && ink_start >= from && ink_end <= to {
+                formulae.push((ink_start - from, ink_end - from, name.clone()));
             }
         }
         spans.push(kobo_ui::RichTextSpan {
@@ -6795,6 +6829,16 @@ mod tests {
         let screen = reader.screen("Pride and Prejudice");
         let overlay = screen.overlay.as_ref().expect("a panel over the page");
         let layout = screen.layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+        let shelf = layout
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, kobo_ui::LayoutKind::Overlay))
+            .unwrap()
+            .rect;
+        assert_eq!(
+            (shelf.x, shelf.width, shelf.y + shelf.height),
+            (0, panel().width, panel().height)
+        );
         for name in [action::BOOKMARK, action::HIGHLIGHTS, action::MARKING] {
             let action = kobo_sdk::action_id(name);
             assert!(
@@ -6889,7 +6933,7 @@ mod tests {
             .expect("a type size stepper");
         assert_eq!(
             stepper.0,
-            format!("{}%", TextScale::Medium.percent()),
+            format!("Text size  {}%", TextScale::Medium.percent()),
             "the panel did not say the size in force"
         );
         // The ends name the neighbouring sizes rather than a verb, so a tap is

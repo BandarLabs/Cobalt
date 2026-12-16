@@ -428,6 +428,32 @@ fn a_long_destination_name_takes_room_from_short_ones_rather_than_reaching_the_e
     }
 }
 
+#[test]
+fn home_title_is_measured_as_painted_without_changing_the_bar() {
+    let home = Chrome::with_back(false).with_status(Status::default());
+    let app = Chrome::with_back(true).with_status(Status::default());
+    let screen = Screen::new(1, Vec::new()).with_top_bar(TopBar::new(NodeId(1), "Cobalt"));
+    for (name, metrics) in PANELS {
+        let title = |chrome: &Chrome| {
+            let result = screen.diagnostics(&metrics, chrome);
+            assert!(result.issues.is_empty(), "{name}: {:?}", result.issues);
+            let height = result
+                .layout
+                .nodes
+                .iter()
+                .find(|n| n.kind == LayoutKind::TopBarTitle)
+                .unwrap()
+                .rect
+                .height;
+            (height, result.layout.content.y)
+        };
+        let (small, start) = title(&home);
+        let (regular, other) = title(&app);
+        assert!(small < regular, "{name}");
+        assert_eq!(start, other, "{name}");
+    }
+}
+
 /// A browser's transport row is five marks in equal slots, not five words.
 ///
 /// The bar a browser puts at the foot is recognised rather than read: back,
