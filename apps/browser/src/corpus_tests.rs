@@ -172,7 +172,7 @@ fn corpus_page_counts_on_every_reader_and_text_size() {
         let mut counts = String::new();
         for (panel, metrics) in panels() {
             let layout = paginate(&document, |pieces| {
-                crate::browser_chrome::reader_page_fits(&title, address, pieces, &metrics, 100)
+                crate::browser_chrome::reader_page_fits(&title, address, pieces, &metrics, None)
             });
             assert!(!layout.pages.is_empty(), "{name} on {panel}: no pages");
             assert!(

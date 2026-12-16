@@ -50,7 +50,7 @@ pub(crate) fn reader_page_fits(
     address: &str,
     pieces: &[kobo_web_layout::Piece],
     metrics: &kobo_sdk::DisplayMetrics,
-    zoom: u16,
+    scale: Option<kobo_ui::TextScale>,
 ) -> bool {
     let frame = |content: &[kobo_web_layout::Piece]| {
         toolbar(
@@ -63,10 +63,11 @@ pub(crate) fn reader_page_fits(
                 metrics,
                 Some(address),
             ),
-            zoom,
+            100,
             false,
         )
         .build()
+        .with_text_scale(scale)
     };
     page_fits(&frame(pieces), pieces, metrics, |piece| {
         frame(std::slice::from_ref(piece))

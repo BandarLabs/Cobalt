@@ -96,6 +96,7 @@ type ReadingAnchor = (usize, usize, u32);
 
 /// A document on screen.
 struct Loaded {
+    reader_scale: Option<kobo_ui::TextScale>,
     page_source: Option<Vec<u8>>,
     resource_width: Option<u32>,
     linked_sheets: Vec<Vec<u8>>,
@@ -834,6 +835,7 @@ impl Browser {
             self.previous_index = IndexSnapshot::take(old);
         }
         self.loaded = Some(Loaded {
+            reader_scale: None,
             page_source: page_mode::retain_source(bytes, &document),
             resource_width: None,
             linked_sheets: Vec::new(),
@@ -1259,7 +1261,13 @@ impl Browser {
         };
         let address = loaded.url.to_string();
         let mut fits = |pieces: &[Piece]| {
-            browser_chrome::reader_page_fits(&loaded.title, &address, pieces, &metrics, self.zoom)
+            browser_chrome::reader_page_fits(
+                &loaded.title,
+                &address,
+                pieces,
+                &metrics,
+                loaded.reader_scale,
+            )
         };
         while loaded.paginator.pages().len() <= page.saturating_add(1)
             && loaded.paginator.next_page(&mut fits)
@@ -2258,6 +2266,42 @@ impl Browser {
             )
     }
 
+    /// Keep the current reading mode. Building a second layout here would
+    /// replace native prose and load external stylesheets just to zoom.
+    fn zoom_reader(&mut self, context: &mut Context) {
+        let Some(loaded) = self.loaded.as_mut() else {
+            return;
+        };
+        let base = context.metrics().text_scale;
+        let target = base.percent() * i32::from(self.zoom);
+        let scale = kobo_ui::TextScale::STEPS
+            .into_iter()
+            .min_by_key(|scale| (scale.percent() * 100).abs_diff(target))
+            .unwrap_or(base);
+        let scale = (scale != base).then_some(scale);
+        if loaded.reader_scale == scale {
+            return;
+        }
+        loaded.reader_scale = scale;
+        let place = loaded.paginator.place_of(loaded.page).unwrap_or(0);
+        let note = if loaded.full.is_some() {
+            None
+        } else {
+            loaded.note.as_deref()
+        };
+        let (mut paginator, lead) = paginator_for(&loaded.document, note);
+        if place > 0 {
+            paginator.break_before_place(place);
+        }
+        loaded.paginator = paginator;
+        loaded.lead = lead;
+        if let Some(task) = self.pager.take() {
+            context.cancel(task);
+        }
+        let page = self.place_page(context, place).unwrap_or(0);
+        self.turn_to(context, page);
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "keep related view transitions together"
@@ -2355,6 +2399,16 @@ impl Browser {
             } else {
                 (self.zoom + 25).min(200)
             };
+            if self.loaded.as_ref().is_some_and(|loaded| {
+                loaded.painted.is_none()
+                    && (!loaded.paint_requested
+                        || loaded.page_source.is_none()
+                        || loaded.full.is_some())
+            }) {
+                self.zoom_reader(context);
+                self.show(context);
+                return true;
+            }
             if let Some(loaded) = self.loaded.as_mut() {
                 loaded.paint_requested = true;
                 loaded.style_anchor = anchor;
@@ -2391,9 +2445,6 @@ impl Browser {
                         self.scroll_places
                             .insert(key, (self.zoom, painted.scroll_position()));
                     }
-                }
-                if loaded.painted.is_none() && loaded.page_source.is_none() {
-                    self.zoom = 100;
                 }
             }
         } else {
@@ -2663,9 +2714,20 @@ impl Browser {
             || self.menu_open
             || (!matches!(self.view, View::Start | View::Page))
             || self.history.position() > 0;
-        let screen = self
+        let mut screen = self
             .browser_screen(metrics)
             .owns_back(owns || self.companion.help);
+        if matches!(self.view, View::Page) && !self.address.is_open() && !self.form_entry.is_open()
+        {
+            if let Some(scale) = self
+                .loaded
+                .as_ref()
+                .filter(|l| l.painted.is_none())
+                .and_then(|l| l.reader_scale)
+            {
+                screen = screen.text_scale(scale);
+            }
+        }
         if !self.companion.help {
             return screen;
         }

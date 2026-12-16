@@ -1930,7 +1930,10 @@ fn bottom_toolbar_menu_home_and_url_keys_work() {
     runner.action(action_id("kb.cancel"));
     runner.action(action_id("zoom-more"));
     assert_eq!(runner.app().zoom, 125);
-    assert!(runner.app().loaded.as_ref().unwrap().painted.is_some());
+    assert!(
+        runner.app().loaded.as_ref().unwrap().painted.is_none(),
+        "zoom preserves native reading mode"
+    );
     runner.action(action_id("zoom-less"));
     assert_eq!(runner.app().zoom, 100);
     runner.action(action_id("zoom-more"));
@@ -2022,7 +2025,10 @@ fn zoom_changes_from_the_panel_controls_and_the_track_shows_the_value() {
     assert_eq!(runner.app().zoom, 150);
     runner.action(action_id("zoom-reset"));
     assert_eq!(runner.app().zoom, 100);
-    assert!(runner.app().loaded.as_ref().unwrap().painted.is_some());
+    assert!(
+        runner.app().loaded.as_ref().unwrap().painted.is_none(),
+        "zoom preserves native reading mode"
+    );
 }
 
 #[test]
@@ -6139,4 +6145,38 @@ fn a_large_navigation_prefix_keeps_the_article_headline() {
         .visible_text()
         .starts_with("Today in science"));
     assert!(!loaded.document.visible_text().contains("Topic"));
+}
+
+#[test]
+fn zoom_reflows_long_reader_pages_without_a_second_layout() {
+    let mut r = runner(TextScale::Default);
+    let body = format!("<title>Long article</title><main><h1>Chapter</h1>{}</main>",
+        "<p>Each passage can wrap to a different number of lines as the reader changes type size.</p>".repeat(90));
+    open_web_page(&mut r, &body);
+    assert!(r.app().loaded.as_ref().unwrap().page_source.is_some());
+    r.page_turn(true);
+    let position = |r: &AppRunner<Browser>| {
+        let l = r.app().loaded.as_ref().unwrap();
+        l.paginator.place_of(l.page).unwrap()
+    };
+    let place = position(&r);
+    assert!(place > 0);
+    let m = r.context().metrics();
+    let before = r.app().current_pieces().len();
+    let screen = r.app().screen(&m).build();
+    let action = screen
+        .layout_for(&m)
+        .hit_pinch(m.width / 2, m.height / 2, true)
+        .unwrap();
+    r.action(action);
+    let after = r.app().screen(&m).build();
+    assert!(after.text_scale.unwrap().percent() > 100);
+    assert!(kobo_web_layout::fits(&after, &m));
+    assert!(r.app().current_pieces().len() < before);
+    assert_eq!(position(&r), place);
+    // The same reflow must work when the source was too large to keep.
+    r.app_mut().loaded.as_mut().unwrap().page_source = None;
+    r.action(action_id("zoom-reset"));
+    assert_eq!(r.app().screen(&m).build().text_scale, None);
+    assert_eq!(position(&r), place);
 }
