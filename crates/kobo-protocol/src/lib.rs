@@ -410,6 +410,18 @@ pub const READING_PAGE_VERSION: u8 = 20;
 /// it rides on.
 pub const EDGE_LIGHT_VERSION: u8 = READING_PAGE_VERSION;
 
+/// The protocol whose runtime lists, installs and removes reader.dict
+/// dictionaries for an application: [`DeviceRequest::ReadDictionaries`],
+/// [`DeviceRequest::InstallDictionary`], [`DeviceRequest::RemoveDictionary`]
+/// and [`DeviceResult::Dictionaries`].
+///
+/// Each is on a tag of its own, 67 to 69 and result 31, which an older
+/// runtime has no reading for. The encoder refuses them below this version
+/// and the decoder refuses the tags, so an application built against it on
+/// an older runtime is told the request is unsupported rather than failing
+/// with the frame half-read.
+pub const DICTIONARY_INSTALL_VERSION: u8 = 20;
+
 pub const VERSION: u8 = 20;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
@@ -1752,6 +1764,17 @@ pub enum DeviceRequest {
         word: String,
         language: Option<String>,
     },
+    /// List the dictionaries installed on the reader. Answered with
+    /// [`DeviceResult::Dictionaries`]. Added on a new tag.
+    ReadDictionaries,
+    /// Download and install reader.dict's dictionary of one language, a
+    /// lower-case code such as `en`, replacing an earlier one. Answered with
+    /// [`DeviceResult::Done`] once the dictionary is ready, which can take
+    /// minutes. Added on a new tag.
+    InstallDictionary { language: String },
+    /// Remove one installed dictionary, by the file name it is listed with.
+    /// Added on a new tag.
+    RemoveDictionary { file: String },
     /// Report the current browser-link state.
     ReadAppLink,
     /// Begin a new browser-link attempt.
@@ -2056,6 +2079,58 @@ pub enum RemoteInstallOutcome {
     },
 }
 
+/// One dictionary installed on the reader.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstalledDictionary {
+    /// The file it is kept in, which removing it names.
+    pub file: String,
+    /// The name it gives itself.
+    pub name: String,
+    /// The books it answers for, or `und` for every book.
+    pub language: String,
+    /// How much room it takes on the reader.
+    pub bytes: u64,
+}
+
+/// The most installed dictionaries one answer lists; the runtime loads no
+/// more than this many.
+pub const MAX_INSTALLED_DICTIONARIES: usize = 32;
+
+/// Whether `language` is a language code a dictionary can be asked for by.
+#[must_use]
+pub fn valid_dictionary_language(language: &str) -> bool {
+    (1..=16).contains(&language.len())
+        && language
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// Whether `file` is a dictionary's own file name: no folder, nothing
+/// hidden, and one of the two kinds the runtime loads.
+#[must_use]
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "the runtime names dictionaries in lower case and loads no other"
+)]
+pub fn valid_dictionary_file(file: &str) -> bool {
+    (1..=128).contains(&file.len())
+        && !file.starts_with('.')
+        && !file.contains(['/', '\\'])
+        && !file.chars().any(char::is_control)
+        && (file.ends_with(".tsv") || file.ends_with(".cdict"))
+}
+
+fn validate_installed_dictionary(entry: &InstalledDictionary) -> Result<(), ProtocolError> {
+    if !valid_dictionary_file(&entry.file)
+        || entry.name.is_empty()
+        || entry.name.len() > 96
+        || !valid_dictionary_language(&entry.language)
+    {
+        return Err(ProtocolError::InvalidValue("installed dictionary"));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DictionaryEntry {
     pub dictionary: String,
@@ -2285,6 +2360,8 @@ pub enum DeviceResult {
         word: String,
         entries: Vec<DictionaryEntry>,
     },
+    /// The dictionaries installed on the reader. See [`InstalledDictionary`].
+    Dictionaries { installed: Vec<InstalledDictionary> },
     /// Current state of the App Store browser link.
     AppLink(AppLinkState),
     /// Outcome of the latest remote installation request.
@@ -3843,6 +3920,28 @@ fn encode_device_request(
             push_string(output, word)?;
             push_optional_string(output, language.as_deref())?;
         }
+        DeviceRequest::ReadDictionaries
+        | DeviceRequest::InstallDictionary { .. }
+        | DeviceRequest::RemoveDictionary { .. }
+            if version < DICTIONARY_INSTALL_VERSION =>
+        {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceRequest::ReadDictionaries => output.push(67),
+        DeviceRequest::InstallDictionary { language } if valid_dictionary_language(language) => {
+            output.push(68);
+            push_string(output, language)?;
+        }
+        DeviceRequest::InstallDictionary { .. } => {
+            return Err(ProtocolError::InvalidValue("dictionary language"));
+        }
+        DeviceRequest::RemoveDictionary { file } if valid_dictionary_file(file) => {
+            output.push(69);
+            push_string(output, file)?;
+        }
+        DeviceRequest::RemoveDictionary { .. } => {
+            return Err(ProtocolError::InvalidValue("dictionary file"));
+        }
         DeviceRequest::ReadAppLink => output.push(38),
         DeviceRequest::BeginAppLink => output.push(39),
         DeviceRequest::PollAppLink => output.push(40),
@@ -4322,6 +4421,21 @@ fn decode_device_request(
             validate_lookup(&word, language.as_deref())?;
             Ok(DeviceRequest::LookupWord { word, language })
         }
+        67 if version >= DICTIONARY_INSTALL_VERSION => Ok(DeviceRequest::ReadDictionaries),
+        68 if version >= DICTIONARY_INSTALL_VERSION => {
+            let language = reader.string()?;
+            if !valid_dictionary_language(&language) {
+                return Err(ProtocolError::InvalidValue("dictionary language"));
+            }
+            Ok(DeviceRequest::InstallDictionary { language })
+        }
+        69 if version >= DICTIONARY_INSTALL_VERSION => {
+            let file = reader.string()?;
+            if !valid_dictionary_file(&file) {
+                return Err(ProtocolError::InvalidValue("dictionary file"));
+            }
+            Ok(DeviceRequest::RemoveDictionary { file })
+        }
         38 => Ok(DeviceRequest::ReadAppLink),
         39 => Ok(DeviceRequest::BeginAppLink),
         40 => Ok(DeviceRequest::PollAppLink),
@@ -4678,6 +4792,23 @@ fn encode_device_result(
                 push_string(output, &entry.definition)?;
             }
         }
+        DeviceResult::Dictionaries { .. } if version < DICTIONARY_INSTALL_VERSION => {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceResult::Dictionaries { installed } => {
+            if installed.len() > MAX_INSTALLED_DICTIONARIES {
+                return Err(ProtocolError::InvalidValue("too many dictionaries"));
+            }
+            output.push(31);
+            output.push(u8::try_from(installed.len()).map_err(|_| ProtocolError::FrameTooLarge)?);
+            for entry in installed {
+                validate_installed_dictionary(entry)?;
+                push_string(output, &entry.file)?;
+                push_string(output, &entry.name)?;
+                push_string(output, &entry.language)?;
+                push_u64(output, entry.bytes);
+            }
+        }
         DeviceResult::AppLink(state) => {
             output.push(14);
             encode_app_link(output, state)?;
@@ -4978,6 +5109,25 @@ fn valid_cobalt_version(version: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+fn decode_installed_dictionaries(reader: &mut Reader<'_>) -> Result<DeviceResult, ProtocolError> {
+    let count = usize::from(reader.u8()?);
+    if count > MAX_INSTALLED_DICTIONARIES {
+        return Err(ProtocolError::InvalidValue("too many dictionaries"));
+    }
+    let mut installed = Vec::with_capacity(count);
+    for _ in 0..count {
+        let entry = InstalledDictionary {
+            file: reader.string()?,
+            name: reader.string()?,
+            language: reader.string()?,
+            bytes: reader.u64()?,
+        };
+        validate_installed_dictionary(&entry)?;
+        installed.push(entry);
+    }
+    Ok(DeviceResult::Dictionaries { installed })
+}
+
 fn decode_device_result(
     reader: &mut Reader<'_>,
     version: u8,
@@ -5037,6 +5187,7 @@ fn decode_device_result(
         9 => decode_audio_result(reader),
         12 => decode_apps_result(reader, version),
         13 => decode_dictionary_result(reader),
+        31 if version >= DICTIONARY_INSTALL_VERSION => decode_installed_dictionaries(reader),
         14 => decode_app_link(reader),
         15 => decode_remote_install(reader),
         16 => identity(reader).map(DeviceResult::Identity),

@@ -664,6 +664,65 @@ fn returning_to_the_reader_is_one_tag_and_never_travels_at_an_earlier_protocol()
     assert!(encode(&old).is_err());
 }
 
+/// The dictionary requests and their answer are on tags of their own, so they
+/// travel at the protocol that added them and are refused both ways below it:
+/// an application on an older runtime is told no, not sent a frame it cannot
+/// read.
+#[test]
+fn dictionaries_travel_at_their_protocol_and_are_refused_below_it() {
+    let installed = vec![InstalledDictionary {
+        file: "en.cdict".to_owned(),
+        name: "English".to_owned(),
+        language: "en".to_owned(),
+        bytes: 12_345_678,
+    }];
+    for (message, tag) in [
+        (Message::DeviceRequest(DeviceRequest::ReadDictionaries), 67),
+        (
+            Message::DeviceRequest(DeviceRequest::InstallDictionary {
+                language: "en".to_owned(),
+            }),
+            68,
+        ),
+        (
+            Message::DeviceRequest(DeviceRequest::RemoveDictionary {
+                file: "en.cdict".to_owned(),
+            }),
+            69,
+        ),
+        (
+            Message::DeviceResult(DeviceResult::Dictionaries {
+                installed: installed.clone(),
+            }),
+            31,
+        ),
+    ] {
+        let frame = Frame {
+            version: DICTIONARY_INSTALL_VERSION,
+            request_id: 4,
+            message,
+        };
+        let bytes = encode(&frame).expect("encode");
+        assert_eq!(decode(&bytes).expect("decode"), frame);
+
+        let old = Frame {
+            version: DICTIONARY_INSTALL_VERSION - 1,
+            ..frame
+        };
+        assert!(
+            matches!(encode(&old), Err(ProtocolError::UnsupportedVersion(_))),
+            "tag {tag} was written for a runtime that cannot read it"
+        );
+        // The same bytes, claimed at the older protocol, are refused too.
+        let mut older = bytes.clone();
+        older[MAGIC.len()] = DICTIONARY_INSTALL_VERSION - 1;
+        assert!(
+            decode(&older).is_err(),
+            "tag {tag} was read below its protocol"
+        );
+    }
+}
+
 #[test]
 fn a_time_zone_travels_both_ways_and_nothing_that_is_not_one_does() {
     for message in [

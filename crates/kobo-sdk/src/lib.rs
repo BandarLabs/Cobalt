@@ -31,14 +31,14 @@ pub use kobo_protocol::{
     is_valid_key, AppInfo, AppLinkState, AudioChapter, AudioDetail, AudioEntry, AudioPlaybackState,
     AudioSource, BatteryDetail, BluetoothDevice, BluetoothDeviceKind, Credential, DenyReason,
     DeviceError, DeviceIdentity, DeviceRequest, DeviceResult, DictionaryEntry, Frame, Header,
-    LibraryEntry, Lifecycle, LogLevel, Message, RemoteInstallOutcome, SecretHeader, ShellError,
-    ShellEvent, ShellRequest, StoreError, StoreRequest, StoreResult, StreamError, Task, TaskError,
-    TaskId, TaskOutcome, UpdateChannel, UpdateMethod, WifiNetwork, CACHE_PREFIX, MAX_CACHE_KEYS,
-    MAX_FONT_BYTES, MAX_HEADERS, MAX_HEADER_NAME, MAX_HEADER_VALUE, MAX_INLINE_PICTURE_BYTES,
-    MAX_LIBRARY_DOCUMENT_BYTES, MAX_LIBRARY_OPENABLE_BYTES, MAX_LIBRARY_RANGE_BYTES,
-    MAX_LOOKUP_WORD_BYTES, MAX_PICTURE_BYTES, MAX_PICTURE_CHUNK_BYTES, MAX_RADIO_DEVICES,
-    MAX_RADIO_NAME, MAX_SHELF_CHUNK, MAX_SHELL_CHUNK, MAX_STORE_KEYS, MAX_STORE_VALUE,
-    MAX_TASK_BYTES, MAX_URL_LEN,
+    InstalledDictionary, LibraryEntry, Lifecycle, LogLevel, Message, RemoteInstallOutcome,
+    SecretHeader, ShellError, ShellEvent, ShellRequest, StoreError, StoreRequest, StoreResult,
+    StreamError, Task, TaskError, TaskId, TaskOutcome, UpdateChannel, UpdateMethod, WifiNetwork,
+    CACHE_PREFIX, MAX_CACHE_KEYS, MAX_FONT_BYTES, MAX_HEADERS, MAX_HEADER_NAME, MAX_HEADER_VALUE,
+    MAX_INLINE_PICTURE_BYTES, MAX_LIBRARY_DOCUMENT_BYTES, MAX_LIBRARY_OPENABLE_BYTES,
+    MAX_LIBRARY_RANGE_BYTES, MAX_LOOKUP_WORD_BYTES, MAX_PICTURE_BYTES, MAX_PICTURE_CHUNK_BYTES,
+    MAX_RADIO_DEVICES, MAX_RADIO_NAME, MAX_SHELF_CHUNK, MAX_SHELL_CHUNK, MAX_STORE_KEYS,
+    MAX_STORE_VALUE, MAX_TASK_BYTES, MAX_URL_LEN,
 };
 /// A key pressed on a connected keyboard, as [`KoboApp::on_key`] hears it.
 pub use kobo_protocol::{Key, KeyModifiers, KeyPress, HOLD_VERSION, KEYBOARD_VERSION};
@@ -3179,6 +3179,37 @@ impl Device<'_> {
             return false;
         }
         self.request(DeviceRequest::LookupWord { word, language });
+        true
+    }
+
+    /// Asks which dictionaries are installed. Answered with
+    /// `DeviceResult::Dictionaries`.
+    pub fn read_dictionaries(&mut self) {
+        self.request(DeviceRequest::ReadDictionaries);
+    }
+
+    /// Downloads and installs reader.dict's dictionary of `language`, such
+    /// as `en`. The runtime is busy until it is ready, which can take
+    /// minutes, so say so on the panel first. Answered with
+    /// `DeviceResult::Done` or `DeviceResult::Failed`. `false` when the code
+    /// is not one a dictionary can be asked for by, and nothing was asked.
+    pub fn install_dictionary(&mut self, language: impl Into<String>) -> bool {
+        let language = language.into();
+        if !kobo_protocol::valid_dictionary_language(&language) {
+            return false;
+        }
+        self.request(DeviceRequest::InstallDictionary { language });
+        true
+    }
+
+    /// Removes an installed dictionary, by the file it is listed with.
+    /// `false` when that is not a dictionary's file name.
+    pub fn remove_dictionary(&mut self, file: impl Into<String>) -> bool {
+        let file = file.into();
+        if !kobo_protocol::valid_dictionary_file(&file) {
+            return false;
+        }
+        self.request(DeviceRequest::RemoveDictionary { file });
         true
     }
 

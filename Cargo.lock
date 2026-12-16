@@ -1223,6 +1223,10 @@ dependencies = [
 name = "kobo-dict"
 version = "0.3.74"
 dependencies = [
+ "kobo-doc",
+ "kobo-html",
+ "kobo-net",
+ "kobo-protocol",
  "unicode-normalization",
 ]
 
@@ -2100,6 +2104,7 @@ dependencies = [
  "kobo-abi",
  "kobo-app-store",
  "kobo-comic",
+ "kobo-dict",
  "kobo-frame-plan",
  "kobo-hal",
  "kobo-image",
