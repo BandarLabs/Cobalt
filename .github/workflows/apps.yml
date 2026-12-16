@@ -332,6 +332,8 @@ jobs:
           targets: armv7-unknown-linux-musleabihf
       - name: Install the ring C cross-compiler
         run: sudo apt-get update && sudo apt-get install --yes gcc-arm-linux-gnueabihf
+      - uses: ./.github/actions/stockfish-cxx
+        if: matrix.package == 'kobo-lichess'
       - name: Load the release tool
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -339,6 +341,7 @@ jobs:
           path: trusted
       - name: Build and verify every registered app
         env:
+          COBALT_LICHESS_SOURCE_SHA: ${{ github.sha }}
           CC_armv7_unknown_linux_musleabihf: arm-linux-gnueabihf-gcc
           CFLAGS_armv7_unknown_linux_musleabihf: -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
         run: |

@@ -10462,25 +10462,9 @@ fn layout_node(
             let chess_board = *square
                 && requested == 8
                 && cells.len() == 64
-                && cells.iter().any(|cell| {
-                    matches!(
-                        cell.glyph,
-                        Some(
-                            Glyph::ChessWhiteKing
-                                | Glyph::ChessWhiteQueen
-                                | Glyph::ChessWhiteRook
-                                | Glyph::ChessWhiteBishop
-                                | Glyph::ChessWhiteKnight
-                                | Glyph::ChessWhitePawn
-                                | Glyph::ChessBlackKing
-                                | Glyph::ChessBlackQueen
-                                | Glyph::ChessBlackRook
-                                | Glyph::ChessBlackBishop
-                                | Glyph::ChessBlackKnight
-                                | Glyph::ChessBlackPawn
-                        )
-                    )
-                });
+                && cells
+                    .iter()
+                    .any(|cell| cell.glyph.and_then(vector::chess_side).is_some());
             // A board's column count is the board, so narrowing it to the touch
             // target would deal a different game. Only free-form grids shrink.
             let columns = if pad_deck && !legacy_typography() {
@@ -10778,15 +10762,16 @@ fn layout_node(
                         Some(glyph) => {
                             // A piece nearly fills its square, as on a real
                             // board; a mark on an empty square stays small.
-                            let piece = matches!(
-                                glyph,
-                                Glyph::BlackDisc
-                                    | Glyph::WhiteDisc
-                                    | Glyph::BlackDraughtsMan
-                                    | Glyph::WhiteDraughtsMan
-                                    | Glyph::BlackDraughtsKing
-                                    | Glyph::WhiteDraughtsKing
-                            ) && *square;
+                            let piece = (chess_board && vector::chess_side(glyph).is_some())
+                                || matches!(
+                                    glyph,
+                                    Glyph::BlackDisc
+                                        | Glyph::WhiteDisc
+                                        | Glyph::BlackDraughtsMan
+                                        | Glyph::WhiteDraughtsMan
+                                        | Glyph::BlackDraughtsKing
+                                        | Glyph::WhiteDraughtsKing
+                                ) && *square;
                             let mark = min(cell_height, cell_width) * if piece { 9 } else { 3 }
                                 / if piece { 10 } else { 5 };
                             // A plain cell has no ground to fill, so a
@@ -21904,6 +21889,15 @@ fn draw_glyph_icon(surface: &mut Surface, glyph: Glyph, rect: Rect, clip: Rect) 
         draw_vector(surface, &ground, rect, clip, tone::PAPER);
     }
     draw_vector(surface, &vector::shapes(glyph), rect, clip, tone::INK);
+    if vector::chess_side(glyph) == Some(true) {
+        draw_vector(
+            surface,
+            &vector::chess_inlay(glyph),
+            rect,
+            clip,
+            tone::PAPER,
+        );
+    }
 }
 
 /// The same, in a chosen tone.

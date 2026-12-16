@@ -37,6 +37,7 @@ members = [
     "crates/kobo-shell",
     "crates/kobo-stream",
     "crates/kobo-state",
+    "crates/kobo-stockfish",
     "crates/kobo-sidekickd",
     "crates/kobo-sim",
     "crates/kobo-smoke",
