@@ -166,6 +166,7 @@ private struct PaneHeight: PreferenceKey {
 /// What is chosen for the app as a whole: whether it goes on sending with
 /// its window closed, and which release of itself this computer has.
 struct GeneralSettings: View {
+    @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var store: Companion
 
     var body: some View {
@@ -179,18 +180,11 @@ struct GeneralSettings: View {
                 }
             }
             Section("Software on This Mac") {
-                LabeledContent("Cobalt", value: version)
+                LabeledContent("Cobalt on this Mac", value: version)
                 if let release = store.computer?.release {
                     LabeledContent("USB installer", value: "Cobalt \(release)")
                 }
-                HStack {
-                    Spacer(minLength: 0)
-                    Button("Update Cobalt…") {
-                        NSApp.sendAction(#selector(AppDelegate.updateComputer(_:)), to: nil, from: nil)
-                    }
-                    .disabled(!canUpdate)
-                    .help(store.computer?.update == nil ? "Install Cobalt with the Mac installer to enable updates" : "Update Cobalt and the kobo command")
-                }
+                macUpdate
             }
         }
         // Settings can be opened before the kobo command has answered, and
@@ -228,15 +222,62 @@ struct GeneralSettings: View {
     }
 
     private var version: String {
-        guard let computer = store.computer else { return "Not running" }
-        return computer.update.map { "\(computer.kobo) · \($0.channel.capitalized)" } ?? computer.kobo
+        let number = store.appVersion ?? store.computer?.kobo ?? "Unknown"
+        guard let update = store.computer?.update, update.running, update.installed == number else { return number }
+        return "\(number) · \(update.channel.capitalized)"
     }
 
-    /// Offered only where an update has something to replace: a command the
-    /// installer put there, which is still the one that is selected.
-    private var canUpdate: Bool {
-        store.link == .connected && store.versionTrouble?.blocks != true
-            && store.computer?.update?.running == true && store.errand.job?.running != true
+    @ViewBuilder
+    private var macUpdate: some View {
+        switch store.macUpdateState {
+        case .ready, .updating:
+            HStack {
+                Spacer(minLength: 0)
+                Button(store.macUpdateState == .updating ? "Show Progress…" : "Update Cobalt…") {
+                    (NSApp.delegate as? AppDelegate)?.updateComputer(nil)
+                }
+            }
+        case .connecting:
+            ProgressView("Connecting to the Mac helper…").controlSize(.small)
+        case .disconnected(let lost):
+            if case .missing = lost.reason {
+                installation(lost.headline)
+            } else {
+                LabeledContent(lost.headline) {
+                    Button("Reconnect") { Task { await store.start() } }
+                }
+            }
+        case .busy:
+            Text("You can check for updates when the reader check finishes.")
+        case .reopen(let update):
+            LabeledContent("Cobalt \(update.installed) is ready to open.") {
+                if update.app != nil {
+                    Button("Restart Cobalt") { Relaunch.open(update) }
+                } else {
+                    Text("Quit and reopen Cobalt to finish updating.")
+                }
+            }
+        case .unmanaged:
+            installation("This copy can’t update itself.")
+        case .incompatible:
+            installation("This app and its Mac helper are incompatible.")
+        }
+    }
+
+    private func installation(_ reason: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(reason).fontWeight(.medium)
+            if let app = desk.installedApp {
+                Text("Switch to the installed copy to check for updates. This window will close.")
+                    .foregroundStyle(.secondary)
+                Button("Open Cobalt \(app.version)") { (NSApp.delegate as? AppDelegate)?.relaunch(app.url) }
+            } else {
+                Text("Use the Mac installer to get Cobalt and enable updates.")
+                    .foregroundStyle(.secondary)
+                SwiftUI.Link("Installation Instructions", destination: URL(string: "https://bandarlabs.github.io/Cobalt/#mac")!)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
