@@ -25,7 +25,7 @@ Through the day shows moons before 06:00, weather from 06:00, art from
 | --- | --- | --- |
 | Weather window, The day ahead | 30 minutes | 3 hours |
 | Family frame, Daylight | Hourly | 6 hours |
-| Morning paper, NASA News | Midnight and noon | Midnight and noon |
+| The Cobalt Times, NASA News | Midnight and noon | Midnight and noon |
 | Both moon calendars, The daily print, Space archive, Astronomy, Earth from space, On this day, Botanical almanac, Year in dots, Reading life, Tonight’s sky, Postcards | Local midnight | Local midnight |
 
 Auto switches to the slower schedule when unplugged. Battery saver keeps
@@ -80,7 +80,7 @@ city, file or quotation to remove it.
 
 ## Choose a newspaper
 
-Choose **Dynamic → Morning paper** on the reader or Mac. Pick an English
+Choose **Dynamic → The Cobalt Times** on the reader or Mac. Pick an English
 edition, then one to three sections in the order you want to read them.
 Tap **Use this edition**. The tick marks your saved choice. On the reader,
 saving starts the download if Wi-Fi is connected. If a complete edition

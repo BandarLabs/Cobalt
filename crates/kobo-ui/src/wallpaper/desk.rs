@@ -15,6 +15,7 @@ pub(super) const INK: Rgb = [17, 34, 51];
 pub(super) const RUST: Rgb = [170, 51, 17];
 pub(super) const TEAL: Rgb = [0, 102, 102];
 const GOLD: Rgb = [255, 187, 85];
+const TIMES: &[u8] = include_bytes!("plates/cobalt-times.png");
 const TETONS: &[u8] = include_bytes!("plates/tetons.jpg");
 const CLOUDS: &[u8] = include_bytes!("plates/ast-01-042.jpg");
 const BLUE: &[u8] = include_bytes!("plates/as07-07-1825.jpg");
@@ -353,11 +354,31 @@ impl Page<'_> {
     }
 
     fn masthead(&mut self, edition: &str, dateline: &str) {
-        self.center("The Morning Paper", 138, 89, INK);
-        self.rect(48, 179, 904, 6, INK);
-        self.label(&format!("{edition} edition      {dateline}"), 235, 24, INK);
-        self.rect(48, 261, 904, 2, INK);
-        self.rect(48, 269, 904, 2, INK);
+        // Fit the entire wordmark, including the flourishes on both ends.
+        if !self.picture(
+            TIMES,
+            (68, 38, 864, 110),
+            kobo_image::sleep::Border::White(0),
+        ) {
+            self.center("The Cobalt Times", 137, 92, INK);
+        }
+        self.rect(48, 175, 904, 6, INK);
+        self.rect(48, 187, 904, 2, INK);
+        self.typeset(
+            &format!("{} EDITION", edition.to_uppercase()),
+            (49, 342),
+            237,
+            (25, Face::Text, TEAL),
+            Align::Left,
+        );
+        self.typeset(
+            dateline,
+            (402, 549),
+            237,
+            (28, Face::Reading, INK),
+            Align::Right,
+        );
+        self.rect(48, 262, 904, 2, INK);
         self.rect(48, 1251, 904, 2, INK);
         self.rect(48, 1259, 904, 5, INK);
     }

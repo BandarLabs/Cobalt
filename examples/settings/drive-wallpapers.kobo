@@ -24,7 +24,7 @@ wait-for Moons, paper
 tap Moons, paper
 wait-for Moves the ring
 shot wallpapers-moons
-tap Morning paper
+tap The Cobalt Times
 wait-for English edition
 tap-id edition-in
 tap-id edition-science

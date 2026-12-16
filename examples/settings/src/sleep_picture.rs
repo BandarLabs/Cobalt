@@ -378,7 +378,7 @@ impl Picker {
             )
         });
         ScreenBuilder::new("settings-newspaper")
-            .top_bar("The Morning Paper")
+            .top_bar("The Cobalt Times")
             .owns_back(true)
             .section("English edition")
             .chips(countries)

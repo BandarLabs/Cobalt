@@ -310,13 +310,13 @@ of photographs to draw from offline.
 </details>
 
 <details>
-<summary><strong>Morning paper and On this day</strong></summary>
+<summary><strong>The Cobalt Times and On this day</strong></summary>
 
-**Morning paper** lays out headlines and publisher names in newspaper
+**The Cobalt Times** lays out headlines and publisher names in newspaper
 columns. Choose one of ten English editions and up to three sections.
 [Set up an edition](docs/desk-wallpapers.md#choose-a-newspaper).
 
-![A sample front page with a lead science story above world and top news columns](docs/media/wallpapers/newspaper.webp)
+![The Cobalt Times with an illustrated almanac on the stand and a sample three-section front page](docs/media/wallpapers/newspaper.webp)
 
 **On this day** tells a short story from history for today’s date.
 
