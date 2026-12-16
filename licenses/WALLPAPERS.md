@@ -85,7 +85,12 @@ Change the final two path components to the displayed month and day for
 the events and linked articles. Excerpts retain that licence.
 
 NASA News reads [NASA’s news feed](https://www.nasa.gov/feed/).
-Morning paper is an opt-in personal reader for [Google News RSS](https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en).
+The Cobalt Times masthead is a fixed wordmark typeset in
+[Chomsky by Fredrick R. Brennan](https://github.com/ctrlcctrlv/chomsky/tree/30d941bc825bdb488e36622e86ed913271fe1837)
+([SIL Open Font License 1.1](https://github.com/ctrlcctrlv/chomsky/blob/30d941bc825bdb488e36622e86ed913271fe1837/LICENSE.txt)).
+Only the rendered lettering is bundled.
+
+The Cobalt Times is an opt-in personal reader for [Google News RSS](https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en).
 The feed’s copyright notice restricts use to personal, non-commercial
 reading. Headlines belong to their publishers. The bundled previews use
 sample text. No publisher images or article bodies are bundled.

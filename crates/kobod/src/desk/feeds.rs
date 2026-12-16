@@ -458,16 +458,21 @@ impl Request {
             until: scene.next_refresh(now, desk)?,
         })
     }
+    /// A download started in Settings can serve the next sleep only for
+    /// the same source, edition and local refresh window as a cached page.
+    #[must_use]
+    pub fn covers(&self, next: &Self) -> bool {
+        self.scene == next.scene
+            && self.place == next.place
+            && self.edition == next.edition
+            && self.now.offset_minutes == next.now.offset_minutes
+            && (self.now.unix..self.until.min(next.until)).contains(&next.now.unix)
+    }
     #[must_use]
     pub fn cached(&self) -> Option<DeskData> {
         let guard = CACHE.lock().ok()?;
         let (key, data) = guard.as_ref()?;
-        (key.scene == self.scene
-            && key.place == self.place
-            && key.edition == self.edition
-            && key.now.offset_minutes == self.now.offset_minutes
-            && (key.now.unix..key.until.min(self.until)).contains(&self.now.unix))
-        .then(|| data.clone())
+        key.covers(self).then(|| data.clone())
     }
     /// The caller owns the deadline. Never replace a good plate with a
     /// partial image, a failed request or a cancelled reply.
@@ -513,6 +518,25 @@ mod tests {
         unix: 1_797_413_400,
         offset_minutes: 330,
     };
+    #[test]
+    fn saved_paper_only_serves_the_same_edition_and_refresh_window() {
+        let make = |at, edition| Request::newspaper(at, false, edition).unwrap();
+        let edition = "IN:top,technology,world";
+        let saved = make(NOW, edition);
+        let mut sleep = NOW;
+        sleep.unix += 5;
+        assert!(saved.covers(&make(sleep, edition)));
+        for other in [
+            "GB:top,technology,world",
+            "IN:top,world,technology",
+            "IN:top,technology,world:feed",
+        ] {
+            assert!(!saved.covers(&make(sleep, other)));
+        }
+        sleep.unix = saved.until;
+        assert!(!saved.covers(&make(sleep, edition)));
+    }
+
     #[test]
     fn regional_paper_requires_a_complete_attributed_edition() {
         let edition = NewsEdition::parse("IN:top,science").unwrap();

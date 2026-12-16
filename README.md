@@ -229,8 +229,8 @@ screenshots and the matching commands.
 ## Dynamic wallpapers
 
 A sleeping Kobo can show the weather by the door, the next meeting on your
-desk or the phases of the moon. In **Settings → Power & Battery**, turn on
-**Stay in Cobalt**, then choose **Sleep wallpaper → Dynamic**. Choose
+desk or the phases of the moon. In **Settings → Battery & sleep**, turn on
+**Stay in Cobalt when asleep**, then choose **Sleep wallpaper → Dynamic**. Choose
 **Static** for a picture that stays put until you wake the reader.
 
 Each panel shows a desk mockup on the left, a greyscale preview in the
@@ -310,13 +310,13 @@ of photographs to draw from offline.
 </details>
 
 <details>
-<summary><strong>Morning paper and On this day</strong></summary>
+<summary><strong>The Cobalt Times and On this day</strong></summary>
 
-**Morning paper** lays out headlines and publisher names in newspaper
+**The Cobalt Times** lays out headlines and publisher names in newspaper
 columns. Choose one of ten English editions and up to three sections.
 [Set up an edition](docs/desk-wallpapers.md#choose-a-newspaper).
 
-![A sample front page with a lead science story above world and top news columns](docs/media/wallpapers/newspaper.webp)
+![The Cobalt Times with an illustrated almanac on the stand and a sample three-section front page](docs/media/wallpapers/newspaper.webp)
 
 **On this day** tells a short story from history for today’s date.
 

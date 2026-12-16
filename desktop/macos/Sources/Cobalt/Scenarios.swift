@@ -1424,11 +1424,12 @@ enum Scenarios {
         )
     }
 
-    private static func general(_ name: String, state answer: StandIn.Reply? = nil, send: StandIn.Reply, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
+    private static func general(_ name: String, state answer: StandIn.Reply? = nil, send: StandIn.Reply, installedApp: InstalledCommand.InstalledApp? = nil, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
         Scenario(
             name: name,
             routes: with(["GET /api/state": answer ?? state([reader(standing: "current", cobalt: "0.3.37")], update: installed()), "GET /api/send": send], more),
-            act: { store, _ in
+            act: { store, desk in
+                desk.installedApp = installedApp
                 await store.loadSend()
                 await act?(store)
             },
@@ -1450,6 +1451,11 @@ enum Scenarios {
             // window closed, and one that was not put there by the
             // installer: neither choice can be made, and both say so.
             general("settings-general-older-command", state: withCobalt, send: ok(sendAnswer(waiting: [], background: nil))),
+            general("settings-general-development", state: withCobalt, send: ok(sendAnswer(waiting: [])), installedApp: .init(url: URL(fileURLWithPath: "/Applications/Cobalt.app"), version: "0.3.38")),
+            general("settings-general-reopen", state: state(update: installed("0.3.38", running: false)), send: ok(sendAnswer(waiting: []))),
+            general("settings-general-checking", state: state(jobs: [running(14, "Checking the reader", kind: "send", volume: nil)], update: installed()), send: ok(sendAnswer(waiting: []))),
+            general("settings-general-updating", state: state(jobs: [running(15, "Updating Cobalt on this computer", kind: "computer", volume: nil)], update: installed()), send: ok(sendAnswer(waiting: []))),
+            general("settings-general-disconnected", send: ok(sendAnswer(waiting: [])), act: { $0.serverStopped(said: "") }),
             general("settings-general-unreadable", send: refuse(500, "failed", "The list of what is waiting could not be read.")),
             // Settings opened while the kobo command was still starting.
             // Nothing is loaded for these by hand: each pane has to ask
