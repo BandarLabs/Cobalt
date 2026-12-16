@@ -678,6 +678,7 @@ pub enum Outcome {
 /// A book, open.
 #[derive(Clone, Debug)]
 pub struct Reader {
+    layout: Option<Box<LayoutJob>>,
     document: Document,
     memory: Memory,
     pages: Vec<Vec<Piece>>,
@@ -766,8 +767,45 @@ impl Reader {
     /// somebody turned a page.
     #[must_use]
     pub fn open(document: Document, memory: Memory, panel: &DisplayMetrics) -> Self {
-        let mut reader = Self {
-            pictures: BTreeMap::new(),
+        Self::open_with_pictures(document, memory, panel, BTreeMap::new())
+    }
+
+    /// Opens with known picture sizes so the first layout is the final one.
+    #[must_use]
+    pub fn open_with_pictures(
+        document: Document,
+        memory: Memory,
+        panel: &DisplayMetrics,
+        pictures: BTreeMap<String, kobo_ui::TilePicture>,
+    ) -> Self {
+        let mut reader = Self::unmeasured(document, memory, panel, pictures);
+        reader.repaginate(panel);
+        reader
+    }
+
+    /// Lays out a small window at the saved location. The owner drives
+    /// subsequent batches with [`Self::advance_layout`] between input events.
+    #[must_use]
+    pub fn open_incremental(
+        document: Document,
+        memory: Memory,
+        panel: &DisplayMetrics,
+        pictures: BTreeMap<String, kobo_ui::TilePicture>,
+    ) -> Self {
+        let mut reader = Self::unmeasured(document, memory, panel, pictures);
+        reader.start_layout();
+        reader
+    }
+
+    fn unmeasured(
+        document: Document,
+        memory: Memory,
+        panel: &DisplayMetrics,
+        pictures: BTreeMap<String, kobo_ui::TilePicture>,
+    ) -> Self {
+        Self {
+            layout: None,
+            pictures,
             publisher_font: None,
             navigation: Vec::new(),
             find: find::Find::default(),
@@ -793,9 +831,7 @@ impl Reader {
             panel: *panel,
             cut: false,
             pending: false,
-        };
-        reader.repaginate(panel);
-        reader
+        }
     }
 
     /// Rebuilds the pages and goes back to the block that was at the top.
@@ -805,10 +841,15 @@ impl Reader {
     /// does, which is the whole reason a position is stored the way it is.
     fn repaginate(&mut self, panel: &DisplayMetrics) {
         self.panel = *panel;
-        kobo_ui::with_reading_font(self.publisher_font, || self.repaginate_selected_font(panel));
+        self.layout = None;
+        let (metrics, area) = self.layout_area(panel);
+        let mut batch = Batch::default();
+        let capped = self.measure_batch(&mut batch, &metrics, area, usize::MAX);
+        self.pages = batch.pages;
+        self.finish_pages(capped);
     }
 
-    fn repaginate_selected_font(&mut self, panel: &DisplayMetrics) {
+    fn layout_area(&mut self, panel: &DisplayMetrics) -> (DisplayMetrics, ProseArea) {
         // The panel measured at the size this reader is set to. A page
         // measured at one size and drawn at another loses its last lines, and
         // the layout engine drops them without saying anything.
@@ -835,25 +876,136 @@ impl Reader {
                 .saturating_sub(area.gap)
                 .max(1);
         }
-        // Measured with the prose at the size the screen will ask for. The
-        // scale has to be ambient while this runs, because the wrapper and the
-        // line height both read it -- and the screen carries the same value,
-        // so what was measured here is what gets drawn.
-        let (mut pages, capped) = kobo_ui::with_reading_scale(self.memory.scale, || {
-            paginate(
-                &self.document,
-                &self.memory.highlights,
-                &self.pictures,
-                &metrics,
-                area,
-            )
-        });
-        decorate_annotation_ranges(&self.document, &self.memory.annotations, &mut pages);
-        self.pages = pages;
+        (metrics, area)
+    }
+
+    fn finish_pages(&mut self, capped: bool) {
         self.picture_index.take();
         self.chapter_starts = self.chapter_pages();
         self.cut = capped || self.document.truncated;
         self.page = self.page_holding_place(self.memory.at, self.memory.within);
+    }
+
+    /// Page counts and percentage jumps require the complete layout.
+    #[must_use]
+    pub fn layout_pending(&self) -> bool {
+        self.layout.is_some()
+    }
+
+    fn start_layout(&mut self) {
+        let panel = self.panel;
+        let (metrics, area) = self.layout_area(&panel);
+        let mut job = LayoutJob {
+            metrics,
+            area,
+            batch: Batch::default(),
+            resume: None,
+        };
+        let at = index_of(self.memory.at);
+        // A saved block and its byte offset are independent of page numbers.
+        // Start there even if it is the last chapter of a very long book.
+        if (at > 0 || self.memory.within > 0) && at < self.document.blocks.len() {
+            let mut window = Batch {
+                flow: Some(Flow {
+                    start_within: index_of(self.memory.within),
+                    ..Flow::new(&self.document, at)
+                }),
+                ..Batch::default()
+            };
+            self.measure_batch(&mut window, &metrics, area, 4);
+            self.pages = std::mem::take(&mut window.pages);
+            self.page = self.page_holding_place(self.memory.at, self.memory.within);
+            if !self.pages.is_empty() {
+                job.resume = Some(window);
+                self.layout = Some(Box::new(job));
+                return;
+            }
+        }
+        self.layout = Some(Box::new(job));
+        self.advance_by(3);
+    }
+
+    fn measure_batch(
+        &self,
+        batch: &mut Batch,
+        metrics: &DisplayMetrics,
+        area: ProseArea,
+        limit: usize,
+    ) -> bool {
+        let first = batch.pages.len();
+        batch.stop = first.saturating_add(limit);
+        let capped = kobo_ui::with_reading_font(self.publisher_font, || {
+            kobo_ui::with_reading_scale(self.memory.scale, || {
+                paginate(
+                    &self.document,
+                    &self.memory.highlights,
+                    &self.pictures,
+                    metrics,
+                    area,
+                    batch,
+                )
+            })
+        });
+        decorate_annotation_ranges(
+            &self.document,
+            &self.memory.annotations,
+            &mut batch.pages[first..],
+            &mut batch.offsets,
+        );
+        capped
+    }
+
+    /// Advances the book-wide layout without turning the visible page.
+    /// Returns true when the exact page count first becomes available.
+    pub fn advance_layout(&mut self) -> bool {
+        self.advance_by(12)
+    }
+
+    fn advance_by(&mut self, limit: usize) -> bool {
+        let Some(mut job) = self.layout.take() else {
+            return false;
+        };
+        if job.resume.is_none() {
+            job.batch.pages = std::mem::take(&mut self.pages);
+        }
+        let capped = self.measure_batch(&mut job.batch, &job.metrics, job.area, limit);
+        if job.batch.flow.is_none() {
+            self.pages = job.batch.pages;
+            self.finish_pages(capped);
+            return true;
+        }
+        if job.resume.is_none() {
+            self.pages = std::mem::take(&mut job.batch.pages);
+            self.picture_index.take();
+        }
+        self.layout = Some(job);
+        false
+    }
+
+    /// Resolves the exact total for a jump that needs the whole book.
+    pub fn complete_layout(&mut self) {
+        self.advance_by(usize::MAX);
+    }
+
+    fn extend_window(&mut self) {
+        if self.page + 1 < self.pages.len() {
+            return;
+        }
+        let Some(mut job) = self.layout.take() else {
+            return;
+        };
+        if let Some(window) = &mut job.resume {
+            if window.flow.is_some() {
+                window.pages = std::mem::take(&mut self.pages);
+                self.measure_batch(window, &job.metrics, job.area, 3);
+                self.pages = std::mem::take(&mut window.pages);
+                self.picture_index.take();
+            }
+            self.layout = Some(job);
+        } else {
+            self.layout = Some(job);
+            self.advance_by(3);
+        }
     }
 
     /// Creates a range highlight or marginal note exactly once for an
@@ -1082,16 +1234,22 @@ impl Reader {
     #[must_use]
     pub fn can_go_forward(&self) -> bool {
         self.page + 1 < self.pages.len()
+            || self.layout.as_ref().is_some_and(|job| {
+                job.resume
+                    .as_ref()
+                    .is_none_or(|window| window.flow.is_some())
+            })
     }
 
     #[must_use]
-    pub const fn can_go_back(&self) -> bool {
-        self.page > 0
+    pub fn can_go_back(&self) -> bool {
+        self.page > 0 || self.layout.as_ref().is_some_and(|job| job.resume.is_some())
     }
 
     /// Turns forward. Returns whether anything moved.
     pub fn forward(&mut self) -> bool {
-        if !self.can_go_forward() {
+        self.extend_window();
+        if self.page + 1 >= self.pages.len() {
             return false;
         }
         self.page += 1;
@@ -1102,6 +1260,9 @@ impl Reader {
 
     /// Turns back. Returns whether anything moved.
     pub fn backward(&mut self) -> bool {
+        if self.page == 0 && self.can_go_back() {
+            self.complete_layout();
+        }
         if !self.can_go_back() {
             return false;
         }
@@ -1155,6 +1316,7 @@ impl Reader {
 
     /// Turns to the page holding a place and puts away whatever was open.
     fn turn_to(&mut self, block: Locator, within: u32, panel: &DisplayMetrics) {
+        self.complete_layout();
         self.page = self.page_holding_place(block, within);
         // The place itself is what is remembered, not the top of the page it
         // happens to be on. A passage found near the foot of a page was kept
@@ -1719,6 +1881,12 @@ impl Reader {
     /// state and answers its own names, and the one list of every name the
     /// reader knows had grown past what could be read in a sitting.
     fn act_beyond_the_page(&mut self, name: &str, panel: &DisplayMetrics) -> Option<Outcome> {
+        if matches!(
+            name,
+            action::GO_TO | action::CONTENTS | action::HIGHLIGHTS | action::LINKS | action::FIND
+        ) {
+            self.complete_layout();
+        }
         Some(match name {
             action::WORD_HIGHLIGHT
             | action::WORD_CLEAR
@@ -1945,6 +2113,9 @@ impl Reader {
     /// `place` module sets. One page has no place worth stating, so it says
     /// nothing rather than "1 of 1".
     fn place_in_book(&self) -> Option<(u16, u16)> {
+        if self.layout_pending() {
+            return None;
+        }
         let pages = self.page_count();
         if pages <= 1 {
             return None;
@@ -2041,6 +2212,18 @@ impl Reader {
                     // round a diagram on white it frames a rectangle of
                     // paper. The air a plate is given says where it stops.
                     match self.picture_for(piece.block) {
+                        Some(drawn)
+                            if piece.block == 0
+                                && pieces.len() == 1
+                                && self.memory.full_page
+                                && self.illustration_at(0)
+                                && matches!(
+                                    self.document.blocks.get(1),
+                                    None | Some(Block::Break)
+                                ) =>
+                        {
+                            self.cover_page(screen, drawn)
+                        }
                         Some(drawn) => {
                             screen.unframed_picture(drawn, piece.plate_mm.unwrap_or(MAX_PICTURE_MM))
                         }
@@ -3062,9 +3245,15 @@ impl Reader {
     /// What an application asks in order to know what to decode.
     #[must_use]
     pub fn pictures_wanted(&self) -> Vec<&str> {
+        Self::document_pictures(&self.document)
+    }
+
+    /// Names of plates and inline formulae, available before layout.
+    #[must_use]
+    pub fn document_pictures(document: &Document) -> Vec<&str> {
         let mut wanted = Vec::new();
         let mut seen = BTreeSet::new();
-        for block in &self.document.blocks {
+        for block in &document.blocks {
             if let Block::Picture { name, .. } = block {
                 if seen.insert(name.as_str()) {
                     wanted.push(name.as_str());
@@ -3074,7 +3263,7 @@ impl Reader {
         // A formula standing inside a sentence is a picture the book refers
         // to just as much as a plate is; it is simply referred to from inside
         // a run of prose rather than from a block of its own.
-        for rich in self.document.rich.values() {
+        for rich in document.rich.values() {
             for span in &rich.spans {
                 if let Some(name) = &span.formula {
                     if seen.insert(name.as_str()) {
@@ -3255,6 +3444,30 @@ impl Reader {
             set_of(&self.document, previous.block, previous.kind),
             set_of(&self.document, piece.block, piece.kind),
         )
+    }
+
+    // Only a standalone opening illustration owns the panel. Give the
+    // cached thumbnail and the decoded plate the same frame. The margins
+    // are the page's own paper, so no border is baked into the picture.
+    fn cover_page(
+        &self,
+        screen: ScreenBuilder,
+        mut picture: kobo_ui::TilePicture,
+    ) -> ScreenBuilder {
+        let (w, h) = picture.source;
+        let width = u64::try_from(self.panel.width).unwrap_or(0) * 9 / 10;
+        let height = u64::try_from(self.panel.height).unwrap_or(0) * 9 / 10;
+        let (w, h) = (u64::from(w.max(1)), u64::from(h.max(1)));
+        let fitted = (width.min(w * height / h), height.min(h * width / w));
+        picture.source = (
+            u32::try_from(fitted.0).unwrap_or(1).max(1),
+            u32::try_from(fitted.1).unwrap_or(1).max(1),
+        );
+        let dpi = u64::try_from(self.panel.pixels_per_inch)
+            .unwrap_or(300)
+            .max(1);
+        let mm = u16::try_from((height * 254).div_ceil(dpi * 10)).unwrap_or(u16::MAX);
+        screen.fill().unframed_picture(picture, mm).fill()
     }
 
     /// Whether a block is an illustration rather than a drawn piece of text.
@@ -3524,6 +3737,7 @@ struct Placing<'a> {
 ///
 /// The blocks from the picture up to `end`, which is the first block that
 /// is not part of it.
+#[derive(Clone, Debug)]
 struct Waiting {
     picture: usize,
     end: usize,
@@ -3551,6 +3765,7 @@ impl Waiting {
 
 /// A block the page turned in the middle of while a picture waited, to be
 /// taken up again once the picture is on the new page.
+#[derive(Clone, Debug)]
 struct BrokenOff {
     block: usize,
     /// How many of its lines are on the pages before.
@@ -3922,8 +4137,8 @@ fn decorate_annotation_ranges(
     document: &Document,
     annotations: &BTreeMap<AnnotationId, Annotation>,
     pages: &mut [Vec<Piece>],
+    cursors: &mut BTreeMap<Locator, usize>,
 ) {
-    let mut cursors = BTreeMap::<Locator, usize>::new();
     for piece in pages.iter_mut().flat_map(|page| page.iter_mut()) {
         let Some(source) = document
             .blocks
@@ -4340,6 +4555,54 @@ fn lines_high(lines: usize, line: i32) -> i32 {
         .saturating_mul(line)
 }
 
+#[derive(Clone, Debug)]
+struct LayoutJob {
+    metrics: DisplayMetrics,
+    area: ProseArea,
+    batch: Batch,
+    // Only needed on resume. The local window stays interactive while the
+    // canonical pagination advances independently from the start.
+    resume: Option<Batch>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Batch {
+    pages: Vec<Vec<Piece>>,
+    flow: Option<Flow>,
+    offsets: BTreeMap<Locator, usize>,
+    stop: usize,
+}
+
+/// Everything crossing a yield belongs to the current layout. No prefix is
+/// re-wrapped, even across a table, a deferred plate or a paragraph seam.
+#[derive(Clone, Debug, Default)]
+struct Flow {
+    page: Vec<Piece>,
+    used: i32,
+    chapter_starts: BTreeSet<usize>,
+    opens_chapter: BTreeSet<usize>,
+    file_has_words: bool,
+    columns: Vec<u16>,
+    head: Option<(usize, Vec<String>)>,
+    row_index: usize,
+    waiting: Option<(Waiting, usize)>,
+    due: VecDeque<usize>,
+    broken_off: Option<BrokenOff>,
+    next: usize,
+    start_within: usize,
+}
+
+impl Flow {
+    fn new(document: &Document, next: usize) -> Self {
+        Self {
+            chapter_starts: chapter_starts_of(document),
+            opens_chapter: chapters_inside_files(document),
+            next,
+            ..Self::default()
+        }
+    }
+}
+
 // A packing loop: measure, place, and break when the page is full. Splitting
 // it would mean handing the same six pieces of state to each half, and the
 // hand-off is where an off-by-one in a page break would hide.
@@ -4350,57 +4613,52 @@ fn paginate(
     pictures: &BTreeMap<String, kobo_ui::TilePicture>,
     metrics: &kobo_ui::DisplayMetrics,
     area: ProseArea,
-) -> (Vec<Vec<Piece>>, bool) {
-    let mut pages: Vec<Vec<Piece>> = Vec::new();
-    let mut page: Vec<Piece> = Vec::new();
-    let mut used = 0;
-    // The space the layout leaves between two pieces, which the area carries
-    // for this. Counted as the larger step instead, every paragraph on a page
-    // cost a little more than it took, and a page of short paragraphs ended a
-    // line or two above its foot.
-    let gap = area.gap;
-    // A table's rows are set further apart than paragraphs.
-    let row_gap = metrics.space(kobo_ui::Space::Small);
+    batch: &mut Batch,
+) -> bool {
     if area.width <= 0 || area.height <= 0 {
-        return (pages, !document.blocks.is_empty());
+        batch.flow = None;
+        return !document.blocks.is_empty();
     }
+    let mut pages = std::mem::take(&mut batch.pages);
+    let gap = area.gap;
+    let row_gap = metrics.space(kobo_ui::Space::Small);
     let mut capped = false;
-    let chapter_starts = chapter_starts_of(document);
-    let opens_chapter = chapters_inside_files(document);
-    // Whether the file being packed has put anything but pictures down yet,
-    // so a cover that is a file of its own keeps its page even when the
-    // file after it carries no sign of starting one.
-    let mut file_has_words = false;
-    // What the columns of the table currently being laid out want to be,
-    // measured over all of its rows at once. Held across the loop so that a
-    // table taller than a page keeps its columns on the page it spills onto.
-    let mut columns: Vec<u16> = Vec::new();
-    // The row that names a table's columns, kept for as long as the table
-    // runs so that it can be repeated at the top of every page the table
-    // spills onto -- a column of figures under no heading at all is the one
-    // thing a table cannot survive losing.
-    let mut head: Option<(usize, Vec<String>)> = None;
-    let mut row_index = 0_usize;
-
-    // A picture that would not fit under what is already on the page, and
-    // the page count when it was put off. It is set after the words that
-    // follow it instead of taking the page over with it, which used to leave
-    // whatever was left of this page white: under an article's headline that
-    // was most of the first page.
-    let mut waiting: Option<(Waiting, usize)> = None;
-    // The blocks of a picture that has waited long enough, to be packed
-    // before the book is read any further.
-    let mut due: VecDeque<usize> = VecDeque::new();
-    // The block a page turned in the middle of while a picture waited, and
-    // how much of it was on the pages before. The picture is set at the head
-    // of the new page and the block is taken up again under it. Waiting for
-    // the block to end instead put the picture after the last line of it,
-    // which for a paragraph or a listing several pages long was several
-    // pages from where the book had it.
-    let mut broken_off: Option<BrokenOff> = None;
-    let mut next = 0_usize;
+    let Flow {
+        mut page,
+        mut used,
+        chapter_starts,
+        opens_chapter,
+        mut file_has_words,
+        mut columns,
+        mut head,
+        mut row_index,
+        mut waiting,
+        mut due,
+        mut broken_off,
+        mut next,
+        mut start_within,
+    } = batch.flow.take().unwrap_or_else(|| Flow::new(document, 0));
 
     'blocks: loop {
+        if pages.len() >= batch.stop && pages.len() < MAX_PAGES {
+            batch.flow = Some(Flow {
+                page,
+                used,
+                chapter_starts,
+                opens_chapter,
+                file_has_words,
+                columns,
+                head,
+                row_index,
+                waiting,
+                due,
+                broken_off,
+                next,
+                start_within,
+            });
+            batch.pages = pages;
+            return false;
+        }
         // A picture that waited is set once the page has turned, and before
         // anything that the words around it must not be carried across: a
         // heading, a table, another picture, the end of the book.
@@ -4422,6 +4680,7 @@ fn paginate(
         let Some(block) = document.blocks.get(index) else {
             break;
         };
+        let within = std::mem::take(&mut start_within);
         if !late {
             next += 1;
         }
@@ -4687,7 +4946,8 @@ fn paginate(
                     );
                 }
                 if pages.len() >= MAX_PAGES {
-                    return (pages, true);
+                    batch.pages = pages;
+                    return true;
                 }
                 // The rows after it are a table of their own, measured and
                 // headed afresh: the layout sees them apart from the rows
@@ -4770,7 +5030,10 @@ fn paginate(
             // be looked for in the block afterwards as prose is. Its place
             // is written down here, where it is known.
             let starts = line_offsets(text, &lines);
-            let mut placed = resumed.as_ref().map_or(0, |part| part.placed);
+            let mut placed = resumed.as_ref().map_or_else(
+                || saved_line(starts.as_deref(), within).unwrap_or(0),
+                |part| part.placed,
+            );
             while placed < lines.len() {
                 let seam = if follows_another(page.last(), index, placed) {
                     seam_height(document, page.last(), index, kind, metrics, gap)
@@ -4797,7 +5060,8 @@ fn paginate(
                     pages.push(std::mem::take(&mut page));
                     used = 0;
                     if pages.len() >= MAX_PAGES {
-                        return (pages, true);
+                        batch.pages = pages;
+                        return true;
                     }
                     if let Some((figure, _)) = waiting.take() {
                         due.extend(figure.blocks());
@@ -4960,6 +5224,11 @@ fn paginate(
         let (mut placed, mut source_at) = resumed
             .as_ref()
             .map_or((0, 0), |part| (part.placed, part.source_at));
+        if let Some(line) = saved_line(offsets.as_deref(), within) {
+            placed = line;
+            source_at = within;
+            batch.offsets.insert(index, within);
+        }
         while placed < lines.len() {
             let seam = if follows_another(page.last(), index, placed) {
                 seam_height(document, page.last(), index, kind, metrics, gap)
@@ -5064,7 +5333,8 @@ fn paginate(
                 pages.push(std::mem::take(&mut page));
                 used = 0;
                 if pages.len() >= MAX_PAGES {
-                    return (pages, true);
+                    batch.pages = pages;
+                    return true;
                 }
                 if placed < lines.len() {
                     if let Some((figure, _)) = waiting.take() {
@@ -5125,7 +5395,17 @@ fn paginate(
     if !page.is_empty() {
         pages.push(page);
     }
-    (pages, capped)
+    batch.pages = pages;
+    capped
+}
+
+// Only a line boundary in the current wrapping is safe to resume from.
+// A saved search hit, for instance, may be in the middle of a word.
+fn saved_line(offsets: Option<&[(usize, usize)]>, within: usize) -> Option<usize> {
+    if within == 0 {
+        return None;
+    }
+    offsets?.iter().position(|&(from, _)| from == within)
 }
 
 /// Where each wrapped line sits in the paragraph it was wrapped from.
@@ -5542,6 +5822,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn opening_work_is_bounded_and_turns_can_overtake_pagination() {
+        let open =
+            |n| Reader::open_incremental(book(n), Memory::default(), &panel(), BTreeMap::new());
+        let mut small = open(100);
+        let large = open(10_000);
+        let measured = |r: &Reader| r.layout.as_ref().unwrap().batch.flow.as_ref().unwrap().next;
+        assert_eq!(measured(&small), measured(&large));
+        assert!(measured(&large) < 30);
+        assert_eq!(small.pages, large.pages);
+        assert_eq!(small.place_in_book(), None);
+        let mut reference = reader(100);
+        for _ in 0..10 {
+            assert!(small.forward());
+            assert!(reference.forward());
+            assert_eq!(small.page(), reference.page());
+        }
+        while small.layout_pending() {
+            small.advance_layout();
+        }
+        assert_eq!(small.pages, reference.pages);
+        assert_eq!(small.page_number(), reference.page_number());
+    }
+
+    #[test]
+    fn opening_at_a_saved_line_preserves_the_passage_across_completion() {
+        let mut reference = reader(200);
+        reference.page = reference
+            .pages
+            .iter()
+            .enumerate()
+            .rev()
+            .skip(6)
+            .find(|(_, p)| p[0].source_offset.unwrap_or(0) > 0)
+            .unwrap()
+            .0;
+        reference.remember_position();
+        let mut resumed = Reader::open_incremental(
+            book(200),
+            reference.memory().clone(),
+            &panel(),
+            BTreeMap::new(),
+        );
+        assert!(resumed.layout_pending());
+        assert_eq!(resumed.page(), reference.page());
+        assert!(resumed.forward());
+        assert!(reference.forward());
+        assert_eq!(resumed.page(), reference.page());
+        resumed.complete_layout();
+        assert_eq!(resumed.page_number(), reference.page_number());
+        assert_eq!(resumed.pages, reference.pages);
+    }
+
     fn reader(paragraphs: usize) -> Reader {
         Reader::open(book(paragraphs), Memory::default(), &panel())
     }
@@ -5600,6 +5933,60 @@ mod tests {
                 Block::Paragraph("After the plate.".into()),
             ],
             ..Document::default()
+        }
+    }
+
+    #[test]
+    fn a_standalone_cover_fits_nine_tenths_of_the_panel_without_cropping() {
+        for (width, height) in [(1072, 1448), (1264, 1680), (1680, 1264), (1440, 1920)] {
+            let metrics = DisplayMetrics {
+                width,
+                height,
+                ..panel()
+            };
+            for (w, h) in [(310, 465), (1200, 1800), (1800, 1200), (900, 900)] {
+                let document = Document {
+                    blocks: vec![
+                        Block::Picture {
+                            name: "cover".into(),
+                            alt: "Cover".into(),
+                            illustration: true,
+                        },
+                        Block::Break,
+                        Block::Paragraph("Chapter one".into()),
+                    ],
+                    ..Document::default()
+                };
+                let picture = kobo_ui::TilePicture::new(kobo_ui::PictureHandle(1), w, h);
+                let mut reader = Reader::open_incremental(
+                    document,
+                    Memory::default(),
+                    &metrics,
+                    BTreeMap::from([("cover".to_owned(), picture)]),
+                );
+                let screen = reader.screen("Cover");
+                assert!(screen.validate(&metrics).is_empty());
+                let layout = screen.layout_for(&metrics);
+                let rect = layout
+                    .nodes
+                    .iter()
+                    .find(|node| matches!(node.kind, kobo_ui::LayoutKind::Picture(_)))
+                    .unwrap()
+                    .rect;
+                assert!((2 * rect.x + rect.width - width).abs() <= 1, "{rect:?}");
+                assert!((2 * rect.y + rect.height - height).abs() <= 2, "{rect:?}");
+                assert!(
+                    rect.width == width * 9 / 10 || rect.height == height * 9 / 10,
+                    "{rect:?}"
+                );
+                assert!(
+                    (i64::from(rect.width) * i64::from(h) - i64::from(rect.height) * i64::from(w))
+                        .abs()
+                        <= i64::from(w.max(h))
+                );
+                assert!(reader.forward());
+                assert_eq!(reader.page()[0].text, "Chapter one");
+            }
         }
     }
 
@@ -9206,6 +9593,16 @@ mod tests {
             "<p>The stations, and how much each sent.</p><table><tr><th>Station</th><th>Readings</th></tr>{rows}</table>"
         );
         let reader = Reader::open(kobo_doc::html::parse(&html), Memory::default(), &panel);
+        let mut window = Reader::open_incremental(
+            kobo_doc::html::parse(&html),
+            Memory::default(),
+            &panel,
+            BTreeMap::new(),
+        );
+        while window.layout_pending() {
+            window.advance_by(1);
+        }
+        assert_eq!(window.pages, reader.pages);
         assert!(
             reader.page_count() > 2,
             "a hundred and twenty rows need pages"

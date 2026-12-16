@@ -2834,6 +2834,17 @@ impl Screen {
                     gap,
                     Some(node),
                 );
+                // A picture between two fills has no neighbours to space
+                // it from. The measuring pass includes a gap after the
+                // picture and another after the trailing fill.
+                let trailing = if matches!(
+                    &self.nodes[position + 1..],
+                    [Node::Picture { .. }, Node::Flex { .. }]
+                ) {
+                    trailing.saturating_sub(2 * gap)
+                } else {
+                    trailing
+                };
                 // Fills share the room between them, so content set between
                 // two of them is centred on the page: a twelve line poem in
                 // the middle of the paper rather than hung from the top with
