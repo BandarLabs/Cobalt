@@ -237,7 +237,7 @@ public final class Companion: ObservableObject {
     /// The update this window started by itself, while it runs. It is no
     /// place's, so nothing shows it, until the owner opens the errand that
     /// updates this computer and it becomes that errand's.
-    public internal(set) var backgroundUpdate: Int?
+    @Published public internal(set) var backgroundUpdate: Int?
 
     public init(
         place: Place = .reader,

@@ -315,7 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func relaunch(_ target: URL, quietly: Bool = false) {
         guard !relaunching else { return }
         relaunching = true
-        if let question = store.quitQuestion {
+        if let question = desk.tools.quitQuestion ?? store.quitQuestion {
             guard !quietly else { relaunching = false; return }
             Questions.alert(for: question).beginSheetModal(for: window.attachedSheet ?? window) { [weak self] response in
                 guard let self else { return }
@@ -336,6 +336,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             } else {
                 self.relaunching = false
                 self.relaunchFailed = Date()
+                if !quietly {
+                    self.window.makeKeyAndOrderFront(nil)
+                    self.say("Couldn’t open Cobalt", "Open Cobalt from Applications or run the Mac installer again.")
+                }
             }
         }
     }
@@ -485,6 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func openSettings(on tab: SettingsWindow.Tab?) {
+        desk.installedApp = InstalledCommand.installedApp(beside: Bundle.main.bundleURL)
         if let settings {
             if let tab { SettingsWindow.show(tab, in: settings) }
         } else {
@@ -584,8 +589,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc func updateComputer(_ sender: Any?) {
-        store.open(errand: .update)
-        window.makeKeyAndOrderFront(nil)
+        switch store.macUpdateState {
+        case .ready, .updating:
+            store.open(errand: .update)
+            window.makeKeyAndOrderFront(nil)
+        default:
+            openSettings(on: .general)
+        }
     }
 
     @objc func checkReader(_ sender: Any?) {
@@ -667,10 +677,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(ejectReader(_:)):
             return working && reader != nil && store.computer?.ejects == true && !store.running.contains { $0.kind == .reader }
         case #selector(updateComputer(_:)):
-            // Offered only where an update has something to replace: a
-            // command the installer put there, which is still the one
-            // that is selected.
-            return working && store.computer?.update?.running == true && store.errand.job?.running != true
+            // General settings explains how to recover when an update can’t run.
+            item.title = store.macUpdateState == .updating ? "Show Mac Update Progress…" : "Update Cobalt on This Mac…"
+            return true
         case #selector(checkReader(_:)):
             return working && store.errand.job?.running != true
         case #selector(saveReport(_:)):
