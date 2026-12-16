@@ -9,8 +9,12 @@ Open **About** in the top bar for details about this reader.
 <td width="50%" valign="top"><img width="300" src="screenshots/battery.png" alt="Battery charge, status and sleep settings"><br>Battery &amp; sleep</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/wifi.png" alt="Wi-Fi networks in range"><br>Wi-Fi</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/display.png" alt="Brightness and warmth controls"><br>Display &amp; light</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/storage.png" alt="Free space and apps ranked by size"><br>Storage</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/app-storage.png" alt="Space used by Audiobooks, its data and a previous version"><br>App storage</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/update.png" alt="Installed version and update options"><br>Software update</td>
 </tr>
 </table>
 
@@ -59,7 +63,7 @@ kobo dev --runtime --apps settings   # the launcher and this app in the browser 
 kobo deploy --device <ip>   # install Cobalt, with this app, over Wi-Fi
 ```
 
-The screenshots use the Clara BW simulator with sample networks and storage data.
+The Clara BW simulator shows sample storage data with Wi-Fi disconnected.
 
 ---
 

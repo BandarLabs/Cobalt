@@ -27,11 +27,11 @@ const systemApps = [
   {
     id: "settings",
     display_name: "Settings",
-    summary: "Wi-Fi, device information and Cobalt updates."
+    summary: "Manage connections, display, sleep and updates. See which apps use the most space."
   }
 ];
 const screenshots = {
-  arxiv: ["arxiv.png", "The newest Artificial Intelligence preprints listed newest first in the Preprints app on a Kobo"],
+  arxiv: ["arxiv.png", "Recent Artificial Intelligence papers in Preprints"],
   audiobook: ["audiobook.png", "An audiobook player with cover art and playback controls on a Kobo"],
   backgammon: ["backgammon.png", "Backgammon on a Kobo in the middle of a game against the computer, with its last move marked on the board and described below it."],
   birds: ["birds.png", "A labelled collage of public-domain bird plates filling a Kobo screen."],
@@ -41,7 +41,7 @@ const screenshots = {
   crossword: ["crossword.png", "Crossword grid on a Kobo with an answer filled in, the current clue above it and every clue below it."],
   deck: ["deck.png", "Deck paired with a computer, showing Test, Format, Lint, Docs and Deploy command pads."],
   draft: ["draft.png", "A page of a draft on a Kobo, the paragraph being written in black and the ones before it in grey."],
-  fanshelf: ["fanshelf.png", "A followed work in Fanshelf naming its author, fandom, rating and chapter count, with a Download EPUB button."],
+  fanshelf: ["fanshelf.png", "A followed work in Fanshelf with actions to read it or download new chapters."],
   fieldbook: ["fieldbook.png", "Fieldbook during an outing at Lake Merced, listing the birds logged so far with a Finish outing button."],
   flashcards: ["flashcards.png", "A Flashcards review showing the revealed answer with Again, Hard, Good and Easy rating buttons."],
   frame: ["frame.png", "Ansel Adams's The Tetons and the Snake River filling the Frame screen on a Kobo Clara BW."],
@@ -55,7 +55,7 @@ const screenshots = {
   kitchencard: ["kitchencard.png", "Kitchen Card showing a large cooking instruction with Steps and Ingredients tabs."],
   lichess: ["lichess.png", "Lichess on Kobo with Play the computer first, then Play online, Your games, Puzzles and How to play."],
   logicpack: ["logicpack.png", "A solved Hashi puzzle in Logic Pack, with sixteen islands joined by single and double bridges."],
-  launcher: ["launcher.png", "The Cobalt launcher on its Apps tab, with Books, Settings and Kobo reader tabs below"],
+  launcher: ["launcher.png", "Twelve apps on the Cobalt launcher, with Books, Browse, Settings and Kobo reader tabs below"],
   magnet: ["magnet.png", "The Kobo hall sensor responding to a magnet"],
   morse: ["morse.png", "A letter filling the Kobo screen while the front light sends Morse code"],
   musicstand: ["musicstand.png", "Music Stand showing the opening of the Prelude from Bach's Cello Suite No. 1 at reading size."],
@@ -72,9 +72,9 @@ const screenshots = {
   linkwarden: ["linkwarden/inbox.png", "Linkwarden inbox on a Kobo listing saved articles with their site, collection and tags."],
   rss: ["feeds.png", "Unread articles from one subscribed feed in the Feeds app on a Kobo"],
   "rss-miniflux": ["rss-miniflux.png", "An essay from Walden open in Digest on a Kobo, under an engraving of Thoreau's house."],
-  settings: ["settings.png", "Cobalt Settings listing Bluetooth, Wi-Fi, Battery, Software update and About"],
+  settings: ["settings.png", "Cobalt Settings with display, sleep, software update and storage controls"],
   sidekick: ["sidekick.png", "Sidekick showing several coding-agent sessions and their pending approvals."],
-  store: ["store.png", "The Cobalt App Store listing installed and available apps"],
+  store: ["store.png", "The App Store catalog with filters for installed apps, updates and available apps"],
   sudoku: ["sudoku.png", "An original Sudoku puzzle with pencil notes, an answer entered in grey and the selected square's row, column and box shaded"],
   syncthing: ["syncthing.png", "Sync folders: notes for Vault, photos for Frame and books come from the computer, and out goes back to it."],
   tailscale: ["tailscale.png", "Tailscale connected on a Kobo, with the reader's tailnet name and address"],
@@ -278,6 +278,8 @@ const galleryCaptions = id => {
   const path = resolve(root, "docs/media/site/apps", id, "captions.json");
   return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
 };
+const paperCredits = `
+    <p>Equations and plot from <a href="https://arxiv.org/abs/2503.04882v2">Sun et al.</a> and table from <a href="https://arxiv.org/abs/2503.06466v1">Eze et al.</a> Cobalt reflowed both papers for the screen under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>`;
 const gallery = (app, name) => {
   const shots = galleryShots(app.id);
   if (shots.length < 2) return "";
@@ -297,7 +299,7 @@ const gallery = (app, name) => {
   <section class="gallery wrap" aria-label="${name} screenshots">
     <div class="strip">
 ${figures}
-    </div>
+    </div>${app.id === "arxiv" ? paperCredits : ""}
   </section>`;
 };
 const sourceLink = app => {

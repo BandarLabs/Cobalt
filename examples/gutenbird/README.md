@@ -7,6 +7,10 @@ Browse free book libraries and read their books on your Kobo.
 <td width="50%" valign="top"><img width="300" src="screenshots/shelf.png" alt="Popular Project Gutenberg books with their covers"><br>Popular Project Gutenberg books with their covers</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/book.png" alt="A book with its cover, edition and description"><br>A book with its cover, edition and description</td>
 </tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/reading.png" alt="A Lamp for the Ledger open in the reader"><br>Offline reading</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/bookmarks.png" alt="A bookmark for the opening page"><br>Bookmarks</td>
+</tr>
 </table>
 
 ## Features

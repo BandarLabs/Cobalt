@@ -173,4 +173,4 @@ python3 scripts/check-apps-sim.py paperterm
 ```
 
 The simulator check builds the app, opens it in a fresh simulator and plays
-`drive.kobo`. The screenshots come from `scripts/quality/check-paperterm-live.py`, a live check against a local session with private test certificates. Its `--pair-on-reader`, `--load-failure`, `--save-failure` and `--temporary-pairing` options cover pairing and recovery.
+`drive.kobo`. The first launch and preview images come from this simulator route. The live session images come from `scripts/quality/check-paperterm-live.py`, a live check against a local session with private test certificates. Its `--pair-on-reader`, `--load-failure`, `--save-failure` and `--temporary-pairing` options cover pairing and recovery.

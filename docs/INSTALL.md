@@ -99,6 +99,12 @@ Open **App Store** in the launcher. It shows the last catalog it downloaded, the
 checks for updates over Wi-Fi. Apps install, update and uninstall one at a
 time, and appear in the launcher straight away.
 
+<p>
+  <img src="media/site/apps/store/catalog.png" width="36%" alt="App Store catalog with installed, updates and available filters">
+  <img src="media/site/apps/store/installed.png" width="36%" alt="Sudoku after installation, with Open and Uninstall actions"><br>
+  <sub>App Store in the Clara BW simulator, showing the catalog and an installed app.</sub>
+</p>
+
 To install from the website, tap **Link a browser** in App Store and scan the
 QR code, or enter the pairing code and verification key in your browser. After
 that, the **Install** button on any
