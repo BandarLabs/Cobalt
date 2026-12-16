@@ -1565,9 +1565,11 @@ impl Gallery {
             .section_link("folio-details", "Reader details");
         // Raised from the link, the menu hangs from the link. The card it
         // belongs to is often on the next panel, where a menu raised from
-        // here was drawn out of sight.
+        // here was drawn out of sight. Raised from a link this menu belongs
+        // to the place reached, so its header arrow leaves that screen rather
+        // than only putting the menu away.
         let screen = if self.floating == Some(Floating::FolioMenu { from_link: true }) {
-            screen.popover("folio-details", Self::folio_menu)
+            screen.popover_with_leave("folio-details", Self::folio_menu)
         } else {
             screen
         };
@@ -3467,7 +3469,10 @@ mod tests {
         assert!(
             matches!(
                 screen.overlay.as_ref().map(|overlay| &overlay.kind),
-                Some(kobo_ui::OverlayKind::Popover { anchor }) if *anchor == action_id("folio-details")
+                Some(
+                    kobo_ui::OverlayKind::Popover { anchor }
+                        | kobo_ui::OverlayKind::PopoverWithLeave { anchor }
+                ) if *anchor == action_id("folio-details")
             ),
             "{:?}",
             screen.overlay

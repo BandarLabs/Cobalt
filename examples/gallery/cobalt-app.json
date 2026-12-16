@@ -4,10 +4,10 @@
   "short_label": "Components",
   "summary": "See every Cobalt UI component on the device in one reference app.",
   "minimum_cobalt_version": "0.3.14",
-  "version": "1.0.33",
+  "version": "1.0.34",
   "glyph": "chart",
   "capabilities": [
     "network"
   ],
-  "release_notes": "Preview the progress bar Cobalt shows while it prepares wallpaper thumbnails."
+  "release_notes": "Preview the progress bar Cobalt shows while it prepares wallpaper thumbnails. The reader details menu now shows a popover whose header arrow leaves the screen beneath it, while a tap outside still puts only the menu away."
 }

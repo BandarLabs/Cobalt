@@ -391,6 +391,14 @@ pub const BROWSER_BAR_VERSION: u8 = 19;
 /// without gestures keep the original flag and length on every version.
 pub const PINCH_VERSION: u8 = 19;
 
+/// The protocol that can distinguish a popover's header Back from dismissal.
+///
+/// A popover's Back arrives as dispatch of the panel itself; the reading
+/// controls also need the bar's own arrow to mean leaving the book. The two
+/// are told apart by the overlay's kind on the wire, so a runtime that
+/// predates this reads the ordinary popover and keeps its old behavior.
+pub const POPOVER_LEAVE_VERSION: u8 = 19;
+
 pub const VERSION: u8 = 19;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
@@ -5585,7 +5593,10 @@ fn encoded_screen_len(
     if let Some(overlay) = &screen.overlay {
         add_encoded_len(&mut length, 7)?;
         match overlay.kind {
-            kobo_ui::OverlayKind::Popover { .. } => add_encoded_len(&mut length, 4)?,
+            kobo_ui::OverlayKind::Popover { .. }
+            | kobo_ui::OverlayKind::PopoverWithLeave { .. } => {
+                add_encoded_len(&mut length, 4)?;
+            }
             kobo_ui::OverlayKind::Dialog { .. } if version >= FINE_TYPE_VERSION => {
                 add_encoded_len(&mut length, 4)?;
             }
@@ -6904,8 +6915,15 @@ fn encode_screen(
             push_u32(output, overlay.id.0);
             match overlay.kind {
                 kobo_ui::OverlayKind::Modal => output.push(0),
-                kobo_ui::OverlayKind::Popover { anchor } => {
-                    output.push(1);
+                kobo_ui::OverlayKind::Popover { anchor }
+                | kobo_ui::OverlayKind::PopoverWithLeave { anchor } => {
+                    if version >= POPOVER_LEAVE_VERSION
+                        && matches!(overlay.kind, kobo_ui::OverlayKind::PopoverWithLeave { .. })
+                    {
+                        output.push(3);
+                    } else {
+                        output.push(1);
+                    }
                     push_u32(output, anchor.0);
                 }
                 // Protocol 18. An older runtime is sent a plain modal, which
@@ -8535,6 +8553,9 @@ fn decode_screen(
                     }
                     kobo_ui::OverlayKind::Dialog { dismiss }
                 }
+                3 if version >= POPOVER_LEAVE_VERSION => kobo_ui::OverlayKind::PopoverWithLeave {
+                    anchor: ActionId(reader.u32()?),
+                },
                 _ => return Err(ProtocolError::InvalidValue("overlay kind")),
             };
             let title = reader.string()?;

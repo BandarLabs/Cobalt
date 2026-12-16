@@ -49,8 +49,7 @@ impl AppSession {
             state.power_request = Some(power::Input::Wake(kobod::power::WakeReason::Touch));
             return Ok(false);
         }
-        let is_back =
-            matches!(message, Message::Action { action } if *action == kobo_ui::ActionId::BACK);
+        let is_back = matches!(message, Message::Action { action } if action.is_back());
         match navigation::route(
             is_back,
             state.screen.owns_back,
@@ -578,9 +577,19 @@ mod tests {
         assert_eq!(session.next_launch().unwrap().as_deref(), Some("launcher"));
         assert!(kobo_protocol::read_from(&mut peer).is_err());
 
-        session.state.lock().unwrap().set_screen(covered);
-        session.send_action(kobo_ui::ActionId::BACK).unwrap();
-        kobo_protocol::read_from(&mut peer).unwrap();
+        let anchor = kobo_ui::ActionId(3);
+        let reader = covered.with_overlay(kobo_ui::Overlay {
+            kind: kobo_ui::OverlayKind::PopoverWithLeave { anchor },
+            ..kobo_ui::Overlay::popover(kobo_ui::NodeId(2), anchor, vec![])
+        });
+        session.state.lock().unwrap().set_screen(reader);
+        session.send_action(kobo_ui::ActionId::LEAVE).unwrap();
+        assert!(matches!(
+            kobo_protocol::read_from(&mut peer).unwrap().message,
+            Message::Action {
+                action: kobo_ui::ActionId::LEAVE
+            }
+        ));
         session
             .state
             .lock()
@@ -588,7 +597,7 @@ mod tests {
             .time
             .change("advance 1999")
             .unwrap();
-        session.send_action(kobo_ui::ActionId::BACK).unwrap();
+        session.send_action(kobo_ui::ActionId::LEAVE).unwrap();
         kobo_protocol::read_from(&mut peer).unwrap();
         assert_eq!(session.next_launch().unwrap(), None);
         session

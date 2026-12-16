@@ -1870,6 +1870,23 @@ fn a_dialogue_keeps_its_way_out_on_the_wire_and_reaches_an_older_runtime_as_a_mo
 }
 
 #[test]
+fn navigation_popovers_round_trip_and_fall_back_to_ordinary_popovers() {
+    let anchor = ActionId(9);
+    let screen = Screen::new(1, vec![]).with_overlay(kobo_ui::Overlay {
+        kind: kobo_ui::OverlayKind::PopoverWithLeave { anchor },
+        ..kobo_ui::Overlay::popover(NodeId(2), anchor, vec![])
+    });
+    assert_eq!(
+        overlay_kind_after_the_wire(VERSION, screen.clone()),
+        Some(kobo_ui::OverlayKind::PopoverWithLeave { anchor }),
+    );
+    assert_eq!(
+        overlay_kind_after_the_wire(FINE_TYPE_VERSION, screen),
+        Some(kobo_ui::OverlayKind::Popover { anchor }),
+    );
+}
+
+#[test]
 fn a_dialogue_cannot_name_the_runtimes_own_back_as_its_way_out() {
     let frame = Frame {
         version: VERSION,

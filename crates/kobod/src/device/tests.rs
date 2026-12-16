@@ -1674,16 +1674,25 @@ fn overlay_close_is_delivered_before_a_root_back_leaves() {
         "Settings",
         vec![],
     ));
+    let anchor = ActionId(10);
+    let reader = root
+        .clone()
+        .with_top_bar(kobo_ui::TopBar::new(kobo_ui::NodeId(3), "Reader").action(anchor, "Controls"))
+        .with_overlay(kobo_ui::Overlay {
+            kind: kobo_ui::OverlayKind::PopoverWithLeave { anchor },
+            ..kobo_ui::Overlay::popover(kobo_ui::NodeId(4), anchor, vec![])
+        });
     let (mut runtime, mut app) = kobo_protocol::channel::pair().unwrap();
     app.set_read_timeout(Some(Duration::from_millis(20)))
         .unwrap();
-    for (screen, kind, expected) in [
+    for (screen, kind, forwarded) in [
         (
             &covered,
             kobo_ui::LayoutKind::OverlayClose,
-            Tap::OfferedBack,
+            Some(ActionId::BACK),
         ),
-        (&root, kobo_ui::LayoutKind::Back, Tap::Leave),
+        (&reader, kobo_ui::LayoutKind::Back, Some(ActionId::LEAVE)),
+        (&root, kobo_ui::LayoutKind::Back, None),
     ] {
         let layout = screen.layout_with(&crate::device_metrics(), &chrome);
         let rect = layout
@@ -1709,15 +1718,13 @@ fn overlay_close_is_delivered_before_a_root_back_leaves() {
                 kobo_ui::TopBarState::Hidden,
             )
             .unwrap(),
-            expected,
+            forwarded.map_or(Tap::Leave, |_| Tap::OfferedBack),
         );
-        if expected == Tap::OfferedBack {
-            assert!(matches!(
+        if let Some(action) = forwarded {
+            assert_eq!(
                 kobo_protocol::read_from(&mut app).unwrap().message,
-                Message::Action {
-                    action: ActionId::BACK
-                }
-            ));
+                Message::Action { action },
+            );
         } else {
             assert!(kobo_protocol::read_from(&mut app).is_err());
         }
