@@ -42,6 +42,39 @@ fn offline_dictionary_requests_and_entries_are_bounded_and_typed() {
 }
 
 #[test]
+fn installed_dictionaries_and_their_requests_cross_the_wire_and_bad_names_do_not() {
+    for request in [
+        DeviceRequest::ReadDictionaries,
+        DeviceRequest::InstallDictionary {
+            language: "es".into(),
+        },
+        DeviceRequest::RemoveDictionary {
+            file: "reader-dict-es.cdict".into(),
+        },
+    ] {
+        let message = Message::DeviceRequest(request);
+        assert_eq!(message_round_trip(message.clone()), message);
+    }
+    let result = Message::DeviceResult(DeviceResult::Dictionaries {
+        installed: vec![InstalledDictionary {
+            file: "reader-dict-ca.cdict".into(),
+            name: "reader.dict CA".into(),
+            language: "ca".into(),
+            bytes: 14_621_332,
+        }],
+    });
+    assert_eq!(message_round_trip(result.clone()), result);
+    for file in ["../state", ".hidden.cdict", "notes.txt", "a/b.tsv"] {
+        let frame = Frame {
+            version: VERSION,
+            request_id: 1,
+            message: Message::DeviceRequest(DeviceRequest::RemoveDictionary { file: file.into() }),
+        };
+        assert!(encode(&frame).is_err(), "{file}");
+    }
+}
+
+#[test]
 fn a_terminal_chunk_larger_than_the_bound_is_refused_rather_than_sent() {
     // The ceiling has to be enforced by the sender as well as the reader,
     // or a program printing without pause builds a frame the other end
