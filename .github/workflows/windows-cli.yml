@@ -91,12 +91,12 @@ jobs:
       - name: Lint the CLI with device-write on Windows
         run: cargo clippy -p kobo-cli --features device-write --all-targets --locked -- -D warnings
 
+      # Rust 1.85.1 crashes compiling the optimized Windows UI with or
+      # without ThinLTO. Use the host compiler already in beta-release.yml.
       - name: Build the CLI artifact
-        # Rust 1.85.1 crashes with 0xc0000005 while building kobo with
-        # ThinLTO on MSVC. Match the Windows host build in beta-release.
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "off"
-        run: cargo build --release -p kobo-cli --locked
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal --no-self-update
+          cargo +1.88.0 build --release -p kobo-cli --locked
 
       - name: Smoke the built CLI
         shell: pwsh
