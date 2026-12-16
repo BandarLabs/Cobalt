@@ -2165,7 +2165,7 @@ mod tests {
         let w = 140 * 2;
         let h = rgb.len() / 3 / w as usize;
         std::fs::write(
-            "/tmp/bgproof.png",
+            std::env::temp_dir().join("bgproof.png"),
             kobo_image::encode_png_rgb(w, u32::try_from(h).unwrap(), &rgb).unwrap(),
         )
         .unwrap();

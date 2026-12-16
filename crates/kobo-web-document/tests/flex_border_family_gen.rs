@@ -1,4 +1,5 @@
-//! art70: generate seeded flex rows with borders; write cases + ENGINE item fills (or REFUSE) to /`tmp/art70_cases.tsv`. Chrome comparison is done by a separate script.
+//! Generate seeded flex rows and item fills for comparison with Chrome.
+//! Write `art70_cases.tsv` in the system temporary directory.
 use kobo_web_document::{
     box_tree::BoxTree, css_background::paint_backgrounds, display_list::Command, parse_style_tree,
     Limits,
@@ -55,5 +56,5 @@ fn gen() {
         };
         out.push_str(&format!("{case}\t{res}\t{html}\n"));
     }
-    std::fs::write("/tmp/art70_cases.tsv", out).unwrap();
+    std::fs::write(std::env::temp_dir().join("art70_cases.tsv"), out).unwrap();
 }
