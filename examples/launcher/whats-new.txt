@@ -8,8 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.75
-Browse: install Browse from the App Store to open web links and save downloads to Books.
-Home: more apps fit on each page at the default text size.
-Storage: see how much space each app uses in Settings.
-Sleep wallpaper: choose a clock, moon calendar or The Cobalt Times.
+0.3.76
+Books: search and filter your Library and Kobo shelves, each with its own sort order.
+Covers: colour readers now keep the original colours of book covers and wallpaper previews.
+The Cobalt Times: an almanac appears while headlines load on the sleep screen.
+Reading: resume before page counting finishes and tap tool names in the reader menu.
+PDFs: read in Books or Browse, or convert a scan to EPUB on a Mac.
