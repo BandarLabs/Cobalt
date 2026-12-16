@@ -2389,7 +2389,7 @@ impl Reader {
             Some(page) => panel.inline_action(action::RETURN, format!("Back to page {page}")),
             None => panel,
         };
-        let mut panel = panel
+        let panel = panel
             .stepper(
                 format!("Text size  {}%", scale.percent()),
                 format!("{}{}", action::SIZE, smaller.wire_value()),
@@ -2403,12 +2403,8 @@ impl Reader {
                     .unwrap_or(100),
             );
 
-        // Everything else the panel holds is one tap that does one thing, and
-        // each of them has a picture the reader has already met somewhere: a
-        // ribbon for a bookmark, a pen for a mark, a book for its own contents.
-        // Set as a row of pictures rather than a column of sentences, the whole
-        // panel now ends about where the type size used to.
-        panel = panel.divider();
+        // Keep the names short enough to read alongside one another. The
+        // shelf gives the icon and its name the same touch target.
         let mut row = vec![(
             action::BOOKMARK.to_owned(),
             if self.is_bookmarked() {
@@ -2419,7 +2415,7 @@ impl Reader {
             Glyph::Bookmark,
         )];
         if !self.markable().is_empty() {
-            row.push((action::MARKING.to_owned(), "Mark", Glyph::Tag));
+            row.push((action::MARKING.to_owned(), "Mark text", Glyph::Tag));
         }
         // Offered only for a book that published its own contents. A button
         // that opens an empty list is a dead end somebody has to back out of,
@@ -2433,7 +2429,7 @@ impl Reader {
         if !self.links_here().is_empty() {
             row.push((action::LINKS.to_owned(), "Links", Glyph::Globe));
         }
-        row.push((action::HIGHLIGHTS.to_owned(), "Notes", Glyph::Note));
+        row.push((action::HIGHLIGHTS.to_owned(), "Saved", Glyph::Note));
         // A lens, which is what every search anywhere is drawn as. The words
         // to look for are typed, so this is the one control here that leads
         // to a keyboard, and it says nothing until it has been asked.
@@ -2454,10 +2450,9 @@ impl Reader {
             Glyph::Reader,
         ));
         // Use a single line across the reading shelf when the panel allows.
-        // The grid wraps cells at the runtime's minimum target width.
+        // The runtime wraps the row when its labels need more room.
         let columns = u8::try_from(row.len()).unwrap_or(5);
-        // The ribbon is drawn filled on a bookmarked page. Its label changes
-        // too, but the cell shows the picture alone.
+        // A filled ribbon confirms the bookmark even on icon-only runtimes.
         panel
             .controls(columns, row)
             .control_on(action::BOOKMARK, self.is_bookmarked())
@@ -2476,10 +2471,21 @@ impl Reader {
         let entries: Vec<Entry> = self
             .links_here()
             .into_iter()
-            .map(|(text, name)| Entry::new(None, name, &text))
+            .map(|(text, name)| {
+                let page = target_of(&name).map(|block| self.page_holding(block) + 1);
+                let mut entry = Entry::new(None, name, &text);
+                if let Some(page) = page {
+                    entry.trailing = format!("Page {page}");
+                } else {
+                    entry.icon = Some(Glyph::Globe);
+                    entry.trailing = "Web".into();
+                }
+                entry
+            })
             .collect();
         List {
             name: "reader-links",
+            heading: "Links on this page",
             intro: entries
                 .is_empty()
                 .then_some("There are no links on this page.".into()),
@@ -2584,32 +2590,44 @@ impl Reader {
     /// leave a screen that is mostly headings.
     fn contents_list(&self) -> List {
         let top = usize::try_from(self.top()).unwrap_or(usize::MAX);
+        let contents = &self.document.contents;
+        let current = contents.iter().rposition(|entry| entry.block <= top);
+        // Index the chapter starts in one pass. Looking for each chapter
+        // separately would scan a long novel once per contents entry.
+        let mut starts: BTreeMap<_, _> = contents.iter().map(|entry| (entry.block, None)).collect();
+        for (page, pieces) in self.pages.iter().enumerate() {
+            for piece in pieces {
+                if let Some(start) = starts.get_mut(&index_of(piece.block)) {
+                    start.get_or_insert(page + 1);
+                }
+            }
+        }
         List {
             name: "reader-contents",
+            heading: "Contents",
             intro: None,
-            entries: self
-                .document
-                .contents
+            entries: contents
                 .iter()
-                .map(|entry| {
-                    let indent = "    ".repeat(entry.depth as usize);
-                    Entry::new(
+                .enumerate()
+                .map(|(index, chapter)| {
+                    let indent = "\u{2003}".repeat(usize::from(chapter.depth.min(3)));
+                    let mut entry = Entry::new(
                         None,
-                        format!("{}{}", action::GO, entry.block),
-                        &format!("{indent}{}", entry.title),
-                    )
+                        format!("{}{}", action::GO, chapter.block),
+                        &format!("{indent}{}", chapter.title),
+                    );
+                    if Some(index) == current {
+                        entry.icon = Some(Glyph::Book);
+                    }
+                    if let Some(page) = starts[&chapter.block] {
+                        entry.trailing = format!("Page {page}");
+                    }
+                    entry
                 })
                 .collect(),
             bar: Vec::new(),
             top: None,
-            // The chapter being read is the last one to start at or before
-            // the top of the page.
-            current: self
-                .document
-                .contents
-                .iter()
-                .rposition(|entry| entry.block <= top)
-                .unwrap_or(0),
+            current: current.unwrap_or(0),
         }
     }
 
@@ -2623,41 +2641,37 @@ impl Reader {
                 || "Unavailable passage".to_owned(),
                 |text| first_words(&text),
             );
-            // The note follows its words after a colon, the way a line in a
-            // commonplace book reads, so the two are told apart without a
-            // second row for every highlight.
-            let label = annotation.note.as_ref().map_or(selected.clone(), |note| {
-                format!("{selected}: {}", first_words(note))
-            });
-            entries.push(Entry::new(
+            let mut entry = Entry::new(
                 Some("Highlights and notes"),
                 format!("{}{}", action::GO, annotation.range.start.block),
-                &label,
-            ));
+                &selected,
+            );
+            entry.icon = Some(Glyph::Note);
+            if let Some(note) = &annotation.note {
+                entry.summary = kobo_ui::drawable_in(&first_words(note), Face::Text).into_owned();
+            }
+            entries.push(entry);
         }
         for (block, text) in marks {
-            entries.push(Entry::new(
+            let mut entry = Entry::new(
                 Some("Marked passages"),
                 format!("{}{block}", action::GO),
                 &text,
-            ));
+            );
+            entry.icon = Some(Glyph::Quote);
+            entries.push(entry);
         }
-        // Kept apart because they answer different questions: a passage is
-        // something a reader wanted to keep, a bookmark is somewhere they
-        // meant to come back to. Run together, the list of one buries the
-        // other.
-        // Each bookmark says which page it goes to as well as the words
-        // there, so two bookmarks that open on the same heading or the same
-        // title can still be told apart.
         for (block, text) in places {
-            let label = self
-                .bookmark_page(block)
-                .map_or(text.clone(), |page| format!("Page {} · {text}", page + 1));
-            entries.push(Entry::new(
+            let mut entry = Entry::new(
                 Some("Bookmarks"),
                 format!("{}{block}", action::PLACE),
-                &label,
-            ));
+                &text,
+            );
+            entry.icon = Some(Glyph::Bookmark);
+            if let Some(page) = self.bookmark_page(block) {
+                entry.trailing = format!("Page {}", page + 1);
+            }
+            entries.push(entry);
         }
         let mut bar = vec![
             (action::BOOK, "Back to the book"),
@@ -2671,14 +2685,11 @@ impl Reader {
             ),
         ];
         if !self.markable().is_empty() {
-            // The only way in to marking a passage. It lives here rather than
-            // on the reading bar, which is already as wide as the panel will
-            // carry, and because somebody looking at their marks is exactly
-            // the person about to make another.
             bar.push((action::MARKING, "Mark a paragraph"));
         }
         List {
             name: "reader-marks",
+            heading: "Saved",
             intro: entries.is_empty().then_some(
                 "Nothing is marked in this book yet. Mark a paragraph to keep the words, or bookmark a page to keep your place.".into(),
             ),
@@ -2699,29 +2710,22 @@ impl Reader {
             .markable()
             .into_iter()
             .map(|(block, text)| {
-                let marked = self.memory.highlights.contains(&block);
-                // The state is in the row, because the list is the only place
-                // it can be seen: the page underneath is not on screen while
-                // this is. Said in words rather than with a tick: the reading
-                // face has no check mark in it, and a screen carrying a
-                // character the face cannot draw is refused outright --
-                // correctly, because the alternative is an empty box where the
-                // answer should be.
-                let label = if marked {
-                    format!("Marked: {text}")
-                } else {
-                    text
-                };
-                Entry::new(None, format!("{}{block}", action::MARK), &label)
+                let mut entry = Entry::new(None, format!("{}{block}", action::MARK), &text);
+                if self.memory.highlights.contains(&block) {
+                    entry.icon = Some(Glyph::Check);
+                    entry.trailing = "Marked".into();
+                }
+                entry
             })
             .collect();
         List {
             name: "reader-marking",
-            intro: Some("Tap a paragraph to mark it, or to take the mark off.".into()),
+            heading: "Mark text",
+            intro: Some("Tap a paragraph to mark it. Tap again to undo.".into()),
             entries,
             bar: vec![
                 (action::BOOK, "Back to the book"),
-                (action::HIGHLIGHTS, "Notes"),
+                (action::HIGHLIGHTS, "Saved"),
             ],
             top: None,
             current: 0,
@@ -2738,6 +2742,7 @@ impl Reader {
 /// past the fold were in the book and could not be reached from here.
 struct List {
     name: &'static str,
+    heading: &'static str,
     /// Said above the entries, on every page of them.
     intro: Option<std::borrow::Cow<'static, str>>,
     entries: Vec<Entry>,
@@ -2757,32 +2762,21 @@ struct Entry {
     section: Option<&'static str>,
     action: String,
     label: String,
-    /// What is said under the label, and the number the entry is known by.
-    ///
-    /// An entry with these is drawn as a row rather than a boxed button: a
-    /// row sets its words from the left margin and has a second line for
-    /// where they came from, which is what a passage quoted out of the book
-    /// needs and a chapter title does not.
-    row: Option<(String, u16)>,
+    summary: String,
+    trailing: String,
+    /// A meaningful state or kind replaces the ordinal when one is available.
+    icon: Option<Glyph>,
 }
 
 impl Entry {
-    /// The label is the book's words, so a letter no face can draw is put as
-    /// the box the page draws for it rather than refusing the list.
     fn new(section: Option<&'static str>, action: String, label: &str) -> Self {
         Self {
             section,
             action,
-            label: kobo_ui::drawable_in(label, Face::Text).into_owned(),
-            row: None,
-        }
-    }
-
-    /// An entry drawn as a numbered row with `under` set beneath its label.
-    fn row(action: String, label: &str, under: &str, number: u16) -> Self {
-        Self {
-            row: Some((kobo_ui::drawable_in(under, Face::Text).into_owned(), number)),
-            ..Self::new(None, action, label)
+            label: kobo_ui::drawable_in(label, Face::Reading).into_owned(),
+            summary: String::new(),
+            trailing: String::new(),
+            icon: None,
         }
     }
 }
@@ -2827,6 +2821,7 @@ impl List {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::hash::DefaultHasher::new();
         self.name.hash(&mut hasher);
+        self.heading.hash(&mut hasher);
         self.intro.hash(&mut hasher);
         self.bar.hash(&mut hasher);
         self.top.hash(&mut hasher);
@@ -2834,7 +2829,9 @@ impl List {
             entry.section.hash(&mut hasher);
             entry.action.hash(&mut hasher);
             entry.label.hash(&mut hasher);
-            entry.row.hash(&mut hasher);
+            entry.icon.hash(&mut hasher);
+            entry.summary.hash(&mut hasher);
+            entry.trailing.hash(&mut hasher);
         }
         panel.hash(&mut hasher);
         hasher.finish()
@@ -2848,36 +2845,45 @@ impl List {
         shortened: &BTreeMap<usize, String>,
     ) -> Screen {
         // The book's title is the book's words too.
-        let mut screen =
-            ScreenBuilder::new(self.name).top_bar(kobo_ui::drawable_in(title, Face::Text));
+        let mut screen = ScreenBuilder::new(self.name)
+            .reading(true)
+            .top_bar(kobo_ui::drawable_in(title, Face::Text))
+            .heading(self.heading);
         if let Some((name, label)) = self.top {
             screen = screen.top_bar_action(name, label);
         }
         if let Some(intro) = &self.intro {
             screen = screen.secondary(intro.as_ref());
         }
-        let mut section = None;
-        // Rows that follow one another are one list on the screen, ruled
-        // between, so they are gathered and handed over together.
-        let mut rows: Vec<(&str, &str, &str, u16)> = Vec::new();
-        for index in shown {
-            let entry = &self.entries[index];
-            let label = shortened.get(&index).unwrap_or(&entry.label);
-            if let Some((under, number)) = &entry.row {
-                rows.push((&entry.action, label, under, *number));
-                continue;
+        // A single target spans the excerpt and its page number. Keep a
+        // section heading with its rows, repeating it after a page turn.
+        let mut start = shown.start;
+        while start < shown.end {
+            let section = self.entries[start].section;
+            let end = start
+                + self.entries[start..shown.end]
+                    .iter()
+                    .take_while(|entry| entry.section == section)
+                    .count();
+            if let Some(heading) = section {
+                screen = screen.section(heading);
             }
-            if !rows.is_empty() {
-                screen = screen.rows(std::mem::take(&mut rows));
-            }
-            if let Some(heading) = entry.section.filter(|_| entry.section != section) {
-                screen = screen.heading(heading);
-            }
-            section = entry.section;
-            screen = screen.button(&entry.action, label.as_str());
-        }
-        if !rows.is_empty() {
-            screen = screen.rows(rows);
+            screen = screen.rows_with_trailing((start..end).map(|index| {
+                let entry = &self.entries[index];
+                let label = shortened.get(&index).unwrap_or(&entry.label);
+                let lead = entry.icon.map_or_else(
+                    || kobo_ui::RowLead::Number(u16::try_from(index + 1).unwrap_or(u16::MAX)),
+                    kobo_ui::RowLead::Icon,
+                );
+                (
+                    &entry.action,
+                    label.as_str(),
+                    entry.summary.as_str(),
+                    lead,
+                    entry.trailing.as_str(),
+                )
+            }));
+            start = end;
         }
         if let Some((page, of)) = position {
             screen = screen
@@ -2992,7 +2998,8 @@ impl List {
         panel: &DisplayMetrics,
         shortened: &BTreeMap<usize, String>,
     ) -> bool {
-        shows_whole(&self.build("", shown, position, shortened), panel)
+        shown.len() <= kobo_ui::MAX_ROWS
+            && shows_whole(&self.build("", shown, position, shortened), panel)
     }
 }
 
@@ -7252,6 +7259,73 @@ mod tests {
         );
     }
 
+    #[test]
+    fn reading_tool_icons_and_names_open_the_same_action() {
+        use kobo_ui::LayoutKind;
+        let mut doc = two_chapters();
+        doc.anchors.insert("second".into(), 15);
+        doc.links.push(kobo_doc::Link {
+            block: 1,
+            text: "Paragraph".into(),
+            target: "second".into(),
+        });
+        for (width, height, dpi) in [
+            (758, 1024, 212),
+            (1072, 1448, 300),
+            (1264, 1680, 300),
+            (1448, 1072, 300),
+        ] {
+            for scale in TextScale::STEPS {
+                let panel = DisplayMetrics::for_panel(width, height, dpi, scale);
+                let mut reader = Reader::open(doc.clone(), Memory::default(), &panel);
+                reader.act(action::CONTROLS, &panel);
+                reader.act(action::BOOKMARK, &panel);
+                let screen = reader.screen("A Book");
+                let layout = screen.layout_with(&panel, &kobo_ui::Chrome::with_back(true));
+                for (name, label) in [
+                    (action::BOOKMARK, "Bookmarked"),
+                    (action::MARKING, "Mark text"),
+                    (action::CONTENTS, "Contents"),
+                    (action::LINKS, "Links"),
+                    (action::HIGHLIGHTS, "Saved"),
+                    (action::FIND, "Find"),
+                    (action::FULL_PAGE, "Show bar"),
+                ] {
+                    let action = kobo_sdk::action_id(name);
+                    let caption = layout
+                        .nodes
+                        .iter()
+                        .find(|node| {
+                            node.kind == LayoutKind::TileLabel && node.text_lines == [label]
+                        })
+                        .unwrap_or_else(|| panic!("missing {label} on {panel:?}"));
+                    let icon = layout
+                        .nodes
+                        .iter()
+                        .find(|node| {
+                            matches!(
+                                node.kind,
+                                LayoutKind::InlineGlyph(..) | LayoutKind::HeldGlyph(_)
+                            ) && caption
+                                .rect
+                                .contains(node.rect.x + node.rect.width / 2, caption.rect.y)
+                                && node.rect.y + node.rect.height <= caption.rect.y
+                                && caption.rect.y - node.rect.y < panel.touch_target_default()
+                        })
+                        .expect("icon above the name");
+                    for rect in [icon.rect, caption.rect] {
+                        assert_eq!(
+                            layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+                            Some(action),
+                            "{label} on {panel:?}"
+                        );
+                    }
+                    assert_ne!(reader.clone().act_on(action, &panel), Outcome::Elsewhere);
+                }
+            }
+        }
+    }
+
     /// Every control the two panels draw is one the reader answers.
     ///
     /// The defect this covers: the reverse lookup from a tapped identifier to
@@ -7783,6 +7857,13 @@ mod tests {
                     | kobo_ui::Node::Quote { text, .. }
                     | kobo_ui::Node::Banner { text, .. } => out.push(text.clone()),
                     kobo_ui::Node::Button { label, .. } => out.push(label.clone()),
+                    kobo_ui::Node::Section { title, .. } => out.push(title.clone()),
+                    kobo_ui::Node::Rows { rows, .. } => {
+                        for row in rows {
+                            out.push(row.title.clone());
+                            out.extend(row.trailing.iter().cloned());
+                        }
+                    }
                     kobo_ui::Node::Card { children, .. } => walk(children, out),
                     _ => {}
                 }
@@ -7833,6 +7914,7 @@ mod tests {
     fn holds(node: &kobo_ui::Node, wanted: kobo_ui::ActionId) -> bool {
         match node {
             kobo_ui::Node::Button { action, .. } => *action == wanted,
+            kobo_ui::Node::Rows { rows, .. } => rows.iter().any(|row| row.action == wanted),
             kobo_ui::Node::Card { children, .. } => {
                 children.iter().any(|child| holds(child, wanted))
             }
@@ -7876,9 +7958,7 @@ mod tests {
         // without going back to the page.
         let ticked = reader.screen("Pride and Prejudice");
         assert!(
-            texts(&ticked)
-                .iter()
-                .any(|line| line.starts_with("Marked:")),
+            texts(&ticked).iter().any(|line| line == "Marked"),
             "the marked paragraph was not shown as marked"
         );
 
@@ -9593,15 +9673,16 @@ mod tests {
         }
     }
 
-    /// The labels of the buttons a screen draws, in order.
-    fn buttons(screen: &Screen) -> Vec<String> {
+    fn row_titles(screen: &Screen) -> Vec<String> {
         screen
             .nodes
             .iter()
             .filter_map(|node| match node {
-                kobo_ui::Node::Button { label, .. } => Some(label.clone()),
+                kobo_ui::Node::Rows { rows, .. } => Some(rows),
                 _ => None,
             })
+            .flatten()
+            .map(|row| row.title.clone())
             .collect()
     }
 
@@ -9640,7 +9721,7 @@ mod tests {
                 !overflows(&screen),
                 "page {pages} of the contents overflows"
             );
-            let shown = buttons(&screen);
+            let shown = row_titles(&screen);
             assert!(!shown.is_empty(), "page {pages} of the contents is empty");
             if seen.last() == shown.last() {
                 break;
@@ -9657,6 +9738,50 @@ mod tests {
             pages > 1,
             "a hundred and forty chapters fitted on one screen"
         );
+    }
+
+    #[test]
+    fn a_contents_title_and_its_page_number_are_one_target_after_resizing() {
+        use kobo_ui::{LayoutKind, Node};
+        for scale in TextScale::STEPS {
+            let panel = DisplayMetrics::for_panel(1072, 1448, 300, scale);
+            let mut book = two_chapters();
+            book.contents[1].depth = 1;
+            let mut reader = Reader::open(book, Memory::default(), &panel);
+            reader.set_scale(scale, &panel);
+            let page = reader.page_holding(15) + 1;
+            reader.act(action::CONTENTS, &panel);
+            let screen = reader.screen("A Book");
+            assert!(!screen
+                .nodes
+                .iter()
+                .any(|node| matches!(node, Node::Button { .. })));
+            let layout = screen.layout_with(&panel, &kobo_ui::Chrome::with_back(true));
+            let mut titles = layout
+                .nodes
+                .iter()
+                .filter(|node| node.kind == LayoutKind::RowTitle);
+            let parent = titles.next().unwrap().rect;
+            let child = titles.next().unwrap().rect;
+            assert!(child.x > parent.x);
+            let id = kobo_sdk::action_id(&format!("{}15", action::GO));
+            for (kind, text) in [
+                (LayoutKind::RowTitle, "Chapter Two".to_owned()),
+                (LayoutKind::RowTrailing, format!("Page {page}")),
+            ] {
+                let rect = layout
+                    .nodes
+                    .iter()
+                    .find(|n| n.kind == kind && n.text_lines.join(" ") == text)
+                    .unwrap_or_else(|| panic!("missing {text} at {scale:?}"))
+                    .rect;
+                let tap = layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2);
+                assert_eq!(tap, Some(id));
+                let mut tapped = reader.clone();
+                assert_eq!(tapped.act_on(tap.unwrap(), &panel), Outcome::Save);
+                assert_eq!(tapped.page_number(), page);
+            }
+        }
     }
 
     /// An entry too long for a page of its own is shortened, not lost.
@@ -9711,10 +9836,10 @@ mod tests {
         // The kept place arrives from the store with fewer bookmarks in it,
         // the way it does when another copy of the book was read since.
         reader.restore(bookmarked(20), &panel());
-        let before = buttons(&reader.screen("Moby-Dick"));
+        let before = row_titles(&reader.screen("Moby-Dick"));
         reader.act(action::LIST_BACK, &panel());
         assert_ne!(
-            buttons(&reader.screen("Moby-Dick")),
+            row_titles(&reader.screen("Moby-Dick")),
             before,
             "turning back stayed on the same page"
         );
@@ -9734,7 +9859,7 @@ mod tests {
         paging.pages = vec![0..1, 1..2, 2..140];
         reader.act(action::LIST_NEXT, &panel());
 
-        assert_eq!(buttons(&reader.screen("Moby-Dick")), ["Chapter 001"]);
+        assert_eq!(row_titles(&reader.screen("Moby-Dick")), ["Chapter 001"]);
     }
 
     /// The contents open on the chapter being read, not on the first one.
@@ -9746,7 +9871,7 @@ mod tests {
         reader.act(action::CONTENTS, &panel());
 
         assert!(
-            buttons(&reader.screen("Moby-Dick")).contains(&"Chapter 100".to_owned()),
+            row_titles(&reader.screen("Moby-Dick")).contains(&"Chapter 100".to_owned()),
             "the contents opened somewhere other than chapter 100"
         );
         // And the way back to the start is still there.
@@ -9754,7 +9879,7 @@ mod tests {
             reader.act(action::LIST_BACK, &panel());
         }
         assert_eq!(
-            buttons(&reader.screen("Moby-Dick"))
+            row_titles(&reader.screen("Moby-Dick"))
                 .first()
                 .map(String::as_str),
             Some("Chapter 000")
@@ -9772,11 +9897,15 @@ mod tests {
         reader.act(action::LIST_NEXT, &panel());
         let second = reader.screen("Moby-Dick");
         assert!(!overflows(&second));
-        assert_ne!(buttons(&first), buttons(&second), "the notes did not turn");
+        assert_ne!(
+            row_titles(&first),
+            row_titles(&second),
+            "the notes did not turn"
+        );
         assert!(
             second.nodes.iter().any(|node| matches!(
                 node,
-                kobo_ui::Node::Heading { text, .. } if text == "Bookmarks"
+                kobo_ui::Node::Section { title, .. } if title == "Bookmarks"
             )),
             "the second page of bookmarks is under no heading"
         );
@@ -9875,8 +10004,7 @@ mod tests {
         let rows = texts(&reader.screen("A book"));
         for page in [third, fifth] {
             assert!(
-                rows.iter()
-                    .any(|row| row.starts_with(&format!("Page {page} · "))),
+                rows.iter().any(|row| row == &format!("Page {page}")),
                 "no row for the bookmark on page {page}: {rows:?}"
             );
         }
@@ -9906,8 +10034,7 @@ mod tests {
 
     #[test]
     fn the_bookmark_control_shows_whether_this_page_is_bookmarked() {
-        // The cell draws only its picture, so the state has to be in the
-        // cell rather than in a label nobody sees.
+        // The ribbon and its label both follow the saved state.
         let bookmark_cell = |reader: &Reader| {
             let screen = reader.screen("A book");
             let overlay = screen.overlay.expect("the controls are open");

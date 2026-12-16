@@ -1480,6 +1480,7 @@ dependencies = [
  "kobo-json",
  "kobo-profile",
  "kobo-sdk",
+ "kobo-stockfish",
  "kobo-ui",
  "shakmaty",
 ]
@@ -1859,6 +1860,14 @@ dependencies = [
  "kobo-json",
  "kobo-policy",
  "kobo-protocol",
+]
+
+[[package]]
+name = "kobo-stockfish"
+version = "0.3.75"
+dependencies = [
+ "cc",
+ "shakmaty",
 ]
 
 [[package]]

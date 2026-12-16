@@ -357,10 +357,10 @@ the actual E Ink renderer and is the quickest visual reference.
 
 | Method | What it is |
 |---|---|
-| `button(name, label)` | A full-width action. |
+| `button(name, label)` | A text action with a fine underline and a full-width tap target. |
 | `primary_button(name, label)` | The single filled, primary action on a screen. |
 | `buttons([(name, label), ...])` | Two or three secondary actions on one line. |
-| `disabled_button(name, label)` | A visible, outlined action that yields nothing and absorbs its tap. |
+| `disabled_button(name, label)` | A muted label without an underline. It absorbs taps without triggering an action. |
 | `button_with_state(name, label, state)` | A button with explicit semantic enabled state. |
 | `field(name, value, placeholder)` | A tappable field showing its current value; the app routes it to a keyboard screen. |
 | `field_clear(name)` | Adds a clear control to the field just declared when it has a value. |
@@ -715,7 +715,7 @@ the panel. In debug builds `set_screen` refuses a screen carrying a character
 the face cannot draw, so an application's own tests fail rather than the panel.
 
 A disabled button is state as well. Use `disabled_button` or
-`button_with_state`; the renderer gives it an outlined, muted treatment and the
+`button_with_state`; the renderer dims the label and removes its underline. The
 layout engine returns no action for it. It still consumes the tap that lands on
 it, so a greyed-out control on a paginated screen cannot turn the page instead
 of doing nothing.
