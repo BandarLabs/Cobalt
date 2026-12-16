@@ -132,6 +132,120 @@ fn name_the_book(builder: &mut Builder, package: &Package) {
 /// [`Fault::Archive`] when the bytes are not a readable zip, and
 /// [`Fault::NotABook`] when they are but no readable text could be found.
 pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
+    parse_spine(bytes, None)
+}
+
+/// A milestone while reading the EPUB spine.
+pub enum Opening {
+    /// A bounded sample from the first nonempty spine item.
+    Excerpt(Box<Document>),
+    /// Percentage of spine entries visited, before the final page is ready.
+    Progress(u8),
+}
+
+/// Exposes a bounded opening excerpt before reading the remaining spine.
+/// A picture is offered only for an isolated, identified cover. The caller
+/// may display its cached thumbnail until the full image is decoded.
+///
+/// # Errors
+/// Returns the same archive and package faults as [`parse`].
+pub fn parse_with_opening(
+    bytes: &[u8],
+    mut opening: impl FnMut(Opening),
+) -> Result<Document, Fault> {
+    parse_spine(bytes, Some(&mut opening))
+}
+
+fn offer_opening(
+    first: &Document,
+    package: &Package,
+    base: &str,
+    has_formulae: bool,
+    offer: &mut dyn FnMut(Opening),
+) {
+    let blocks = &first.blocks[..first.blocks.len().min(32)];
+    let cover = match blocks {
+        [Block::Picture { name, .. }] => {
+            let named = package.cover_image.as_ref().or(package.cover_meta.as_ref());
+            named.map_or_else(
+                || name.to_ascii_lowercase().contains("cover"),
+                |id| {
+                    let href = package
+                        .manifest
+                        .get(id)
+                        .map_or(id.as_str(), |item| &item.href);
+                    resolve(base, href) == *name
+                },
+            )
+        }
+        _ => false,
+    };
+    if cover
+        || (!blocks.iter().any(|b| matches!(b, Block::Picture { .. }))
+            && !has_formulae
+            && !first.truncated)
+    {
+        let mut preview = Builder::keeping_line_breaks();
+        preview.document.blocks = blocks.to_vec();
+        preview.document.rich = first
+            .rich
+            .range(..blocks.len())
+            .map(|(i, rich)| (*i, rich.clone()))
+            .collect();
+        preview.document.title.clone_from(&first.title);
+        offer(Opening::Excerpt(Box::new(preview.finish())));
+    }
+}
+
+fn report_progress(
+    opening: &mut Option<&mut dyn FnMut(Opening)>,
+    reported: &mut usize,
+    i: usize,
+    total: usize,
+) {
+    if let Some(report) = opening {
+        let step = (i.saturating_mul(10) / total).min(9);
+        if step > *reported {
+            *reported = step;
+            report(Opening::Progress(u8::try_from(step * 10).unwrap_or(90)));
+        }
+    }
+}
+
+fn append_part(
+    builder: &mut Builder,
+    part: &mut Document,
+    inside: &str,
+    renamed: &BTreeMap<String, String>,
+) -> Vec<usize> {
+    for block in &mut part.blocks {
+        if let Block::Picture { name: source, .. } = block {
+            match renamed.get(source.as_str()) {
+                Some(book_wide) => source.clone_from(book_wide),
+                None => *source = resolve(inside, source),
+            }
+        }
+    }
+    // The builder can merge a leading rule into the spine break, or
+    // discard an empty block. Resolve chapter-local positions against
+    // the blocks actually kept. A removed rule points at the next words.
+    let mut positions = Vec::with_capacity(part.blocks.len());
+    let mut rich = std::mem::take(&mut part.rich);
+    for (part_index, block) in part.blocks.drain(..).enumerate() {
+        positions.push(builder.len());
+        if let Some(styled) = rich.remove(&part_index) {
+            builder.push_rich(block, styled);
+        } else {
+            builder.push(block);
+        }
+    }
+    positions
+}
+
+fn parse_spine(
+    bytes: &[u8],
+    mut opening: Option<&mut dyn FnMut(Opening)>,
+) -> Result<Document, Fault> {
     let archive = Archive::open(bytes)?;
     let package_at = find_package(&archive).ok_or(Fault::NotABook)?;
     let package = read_package(&text_of(&archive.read(&package_at)?));
@@ -158,7 +272,10 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
     // chapter is thirty counts, which is not a limit on how many pictures a
     // book asks for.
     let allowance = crate::html::Allowance::whole();
-    for id in package.reading_order() {
+    let total = package.reading_order().count().clamp(1, MAX_PARTS);
+    let mut reported = 0;
+    for (i, id) in package.reading_order().enumerate() {
+        report_progress(&mut opening, &mut reported, i, total);
         if parts >= MAX_PARTS {
             truncated = true;
             break;
@@ -203,27 +320,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
         let mut part = part;
         let inside = directory_of(&name);
         let renamed = rename_formulae(&mut part, parts, &mut formulae, &mut presented_formulae);
-        for block in &mut part.blocks {
-            if let Block::Picture { name: source, .. } = block {
-                match renamed.get(source.as_str()) {
-                    Some(book_wide) => source.clone_from(book_wide),
-                    None => *source = resolve(&inside, source),
-                }
-            }
-        }
-        // The builder can merge a leading rule into the spine break, or
-        // discard an empty block. Resolve chapter-local positions against
-        // the blocks actually kept. A removed rule points at the next words.
-        let mut positions = Vec::with_capacity(part.blocks.len());
-        let mut rich = part.rich;
-        for (part_index, block) in part.blocks.into_iter().enumerate() {
-            positions.push(builder.len());
-            if let Some(styled) = rich.remove(&part_index) {
-                builder.push_rich(block, styled);
-            } else {
-                builder.push(block);
-            }
-        }
+        let positions = append_part(&mut builder, &mut part, &inside, &renamed);
         // The names inside this file are only unique within it -- most books
         // number their sections from one in every chapter -- so each is keyed
         // by the file it was written in before it joins the book's own map.
@@ -243,6 +340,15 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
                 .into_iter()
                 .filter_map(|link| chapter_link(link, &name, &inside, &positions)),
         );
+        if let Some(offer) = opening.as_mut().filter(|_| parts == 0) {
+            offer_opening(
+                &builder.document,
+                &package,
+                &base,
+                !formulae.is_empty(),
+                *offer,
+            );
+        }
         starts.push((name, start));
         parts += 1;
     }
@@ -2482,6 +2588,18 @@ mod tests {
             .filter_map(|block| block.text())
             .collect();
         assert_eq!(words, vec!["First.", "Last."]);
+        let mut stages = Vec::new();
+        let complete = super::parse_with_opening(&bytes, |stage| match stage {
+            super::Opening::Excerpt(first) => {
+                assert_eq!(first.blocks.len(), 1);
+                assert_eq!(first.blocks[0].text(), Some("First."));
+                stages.push(0);
+            }
+            super::Opening::Progress(percent) => stages.push(percent),
+        })
+        .unwrap();
+        assert_eq!(stages, [0, 50]);
+        assert_eq!(complete.blocks, document.blocks);
     }
 
     #[test]

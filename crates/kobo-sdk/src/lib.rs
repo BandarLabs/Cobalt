@@ -4202,13 +4202,15 @@ impl Client {
         result: DeviceResult,
     ) -> Result<Vec<Command>, ClientError> {
         let mut sent = Ok(());
-        let mut last = std::time::Instant::now();
+        let mut last: Option<std::time::Instant> = None;
         let commands = runner.device_result_with_progress(result, &mut |screen| {
-            // A fast open should go straight to the page. Avoid a queue of
-            // obsolete e-ink refreshes when layout is faster than the panel.
-            if sent.is_ok() && last.elapsed() >= std::time::Duration::from_millis(180) {
+            // Deliver the first available page immediately. Bound subsequent
+            // refreshes so they cannot accumulate ahead of the panel.
+            if sent.is_ok()
+                && last.is_none_or(|when| when.elapsed() >= std::time::Duration::from_millis(180))
+            {
                 sent = self.send(Message::SetScreen(decided_for(self.app_accent, screen)));
-                last = std::time::Instant::now();
+                last = Some(std::time::Instant::now());
             }
         });
         sent.map(|()| commands)

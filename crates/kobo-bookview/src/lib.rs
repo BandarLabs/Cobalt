@@ -181,6 +181,7 @@ pub enum Step {
 /// method says so rather than panicking.
 #[derive(Debug, Default)]
 pub struct BookView {
+    layout_task: Option<TaskId>,
     reader: Option<Reader>,
     /// The room claimed for each picture, by name.
     ///
@@ -347,16 +348,20 @@ impl BookView {
     /// the scanned bytes as well as the decoded greyscale meant every plate
     /// was paid for twice.
     pub fn open(&mut self, context: &mut Context, document: Document, memory: Memory) {
-        self.open_with_progress(context, document, memory, &mut |_| {});
+        self.open_document(context, document, memory, false);
     }
 
-    /// Reports layout progress while the first page is being prepared.
-    pub fn open_with_progress(
+    /// Shows the reading window before measuring the rest of the book.
+    pub fn open_incremental(&mut self, context: &mut Context, document: Document, memory: Memory) {
+        self.open_document(context, document, memory, true);
+    }
+
+    fn open_document(
         &mut self,
         context: &mut Context,
         mut document: Document,
         memory: Memory,
-        progress: &mut dyn FnMut(u8),
+        incremental: bool,
     ) {
         self.formulae_as_text = false;
         // Whatever the last document handed over is about to be replaced, so
@@ -400,14 +405,17 @@ impl BookView {
                 }
             }
         }
-        let mut reader =
-            Reader::open_with_pictures(document, memory, &metrics, self.reserved.clone(), progress);
+        let mut reader = if incremental {
+            Reader::open_incremental(document, memory, &metrics, self.reserved.clone())
+        } else {
+            Reader::open_with_pictures(document, memory, &metrics, self.reserved.clone())
+        };
         reader.offer_copy(self.copies);
         self.reader = Some(reader);
-        // Handed to the runtime rather than started here. Opening has already
-        // spent its parse and its pagination, and a plate on top of that is
-        // what puts a lifecycle callback past the watchdog's deadline.
+        // Give the runtime the first page before decoding pictures or
+        // measuring the remaining chapters.
         self.kick(context);
+        self.schedule_layout(context);
         self.match_light(context);
     }
 
@@ -690,6 +698,7 @@ impl BookView {
         self.plating.is_some()
             && self.reader.as_ref().is_some_and(|reader| {
                 reader.page_number() == 1
+                    && reader.chrome() == kobo_read::Chrome::Hidden
                     && reader.page().len() == 1
                     && reader.pictures_on_page().iter().any(|&name| {
                         self.sources.contains_key(name) && !self.held.contains_key(name)
@@ -891,6 +900,16 @@ impl BookView {
     /// of a picture a web page named but did not carry, and the sleep that
     /// carries a search of the book from one pass to the next.
     pub fn woke(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> Step {
+        if self.layout_task == Some(task) {
+            self.layout_task = None;
+            let finished = self.reader.as_mut().is_some_and(Reader::advance_layout);
+            self.schedule_layout(context);
+            // A resumed window may need to settle at a chapter boundary.
+            // Identical screens are deduplicated by the runtime.
+            return if finished { Step::Repaint } else { Step::Quiet };
+        }
+        // A full queue at open can postpone the initial continuation.
+        self.schedule_layout(context);
         if let Some((_, name)) = self.fetching.take_if(|(id, _)| *id == task) {
             // A picture that will not come is a picture the page reads
             // without: the reader draws what the caption said it shows, which
@@ -1466,12 +1485,17 @@ impl BookView {
         self.reserved.get(name).map(|picture| picture.handle)
     }
 
-    /// Hands back every handle and forgets every plate, leaving the reader.
-    ///
-    /// Whatever is still queued is source bytes for a document nobody is
-    /// reading any more. A sleep already in flight is left to land and be
-    /// ignored: cancelling it would cost a message to save nothing.
+    fn schedule_layout(&mut self, context: &mut Context) {
+        if self.layout_task.is_none() && self.reader.as_ref().is_some_and(Reader::layout_pending) {
+            self.layout_task = context.spawn(Task::Sleep { seconds: 0 });
+        }
+    }
+
+    /// Stop continuations and release the previous document’s pictures.
     fn release(&mut self, context: &mut Context) {
+        if let Some(task) = self.layout_task.take() {
+            context.cancel(task);
+        }
         for handle in self.handles.drain(..) {
             context.drop_picture(handle);
         }

@@ -458,6 +458,7 @@ struct Books {
     open_title: Option<String>,
     // Reuse the exact title and picture handle already on the panel.
     opening_header: Option<ScreenBuilder>,
+    opening_preview: Option<Screen>,
     /// Where every book was left, and at what size.
     ///
     /// Every open used to start from a blank record and nothing was ever
@@ -577,6 +578,7 @@ impl Books {
             book: BookView::new().keeping_copies(),
             open_title: None,
             opening_header: None,
+            opening_preview: None,
             progress: Progress::default(),
             reading_id: None,
             opened: None,
@@ -682,12 +684,12 @@ impl Books {
                     .as_ref()
                     .filter(|_| self.book.preparing_cover())
                 {
-                    header
-                        .clone()
-                        .activity("Pages ready · Loading cover", Some(100))
-                        .build()
+                    self.opening_preview.clone().unwrap_or_else(|| {
+                        header.clone().activity("Loading cover", Some(100)).build()
+                    })
                 } else {
                     self.opening_header = None;
+                    self.opening_preview = None;
                     self.reading().with_own_back(true)
                 }
             }
@@ -828,7 +830,7 @@ impl Books {
     /// A book arriving whole has no amount to count and nothing to cancel:
     /// its bytes land in one answer and Books is then busy setting them until
     /// the first page is up, so a Cancel there would be a button that did
-    /// nothing when pressed. Its bar tracks layout once the bytes arrive.
+    /// nothing when pressed. For EPUBs the bar tracks spine entries until a page is ready.
     fn arriving(&mut self, context: &mut Context, index: usize) -> Screen {
         let (received, total) = self
             .fetching
@@ -1042,6 +1044,7 @@ impl Books {
                 None => slot,
             };
             let slot = match place {
+                Some(place) if place.page == 0 => slot.secondary("In progress"),
                 Some(place) if place.page >= place.pages && place.pages > 0 => {
                     slot.secondary("Finished").progress(100)
                 }
@@ -2325,6 +2328,15 @@ impl Books {
     fn open_place(&mut self) -> Option<(String, u32, u32)> {
         let id = self.opened.clone()?;
         let (page, pages) = self.book.reader_mut().map_or((1, 1), |reader| {
+            if reader.layout_pending() {
+                // Preserve the last exact count. Zero of one is an
+                // opened book whose pagination has never completed.
+                return self
+                    .recent
+                    .iter()
+                    .find(|place| place.id == id && place.opened())
+                    .map_or((0, 1), |place| (place.page, place.pages));
+            }
             (
                 u32::try_from(reader.page_number()).unwrap_or(u32::MAX),
                 u32::try_from(reader.page_count()).unwrap_or(u32::MAX),
@@ -2355,6 +2367,7 @@ impl Books {
             return;
         }
         self.opening_header = None;
+        self.opening_preview = None;
         if let Some(body) = document.body.as_ref() {
             let bytes = fixture_bytes(&document, body);
             self.finish_open(context, index, &document, &bytes, &mut |_| {});
@@ -2516,27 +2529,77 @@ impl Books {
         let id = position_id(&document.id);
         let memory = self.progress.memory(&id);
         let header = self.opening_header.take();
-        if let Ok(parsed) = kobo_doc::read(document.kind.filename(), bytes) {
-            self.book
-                .open_with_progress(context, parsed, memory, &mut |percent| {
-                    if let Some(header) = &header {
-                        progress(
-                            header
-                                .clone()
-                                .activity("Preparing pages", Some(percent))
-                                .build(),
-                        );
+        let parsed = if let Some(heading) = header.as_ref().filter(|_| document.kind == Kind::Epub)
+        {
+            let mut displayed = false;
+            let held = self
+                .placed
+                .get(&HERO_HANDLE)
+                .filter(|(key, _)| *key == format!("cover:{}", document.id));
+            kobo_doc::epub::parse_with_opening(bytes, |stage| {
+                use kobo_doc::epub::Opening;
+                if displayed {
+                    return;
+                }
+                let excerpt = match stage {
+                    Opening::Progress(percent) => {
+                        progress(heading.clone().activity("Opening", Some(percent)).build());
+                        return;
                     }
-                });
-            // A book whose package Books has not read yet, such as an article
-            // opened from its notice the moment it arrived, is still known by
-            // its file name, and the bar said "Electronic paper (3)". The
-            // package names it, and reading only that much is cheap.
-            let named = (document.kind == Kind::Epub)
-                .then(|| kobo_doc::epub::names(bytes).ok()?.title)
-                .flatten()
-                .map(|title| drawable(&title));
-            self.open_title = Some(named.unwrap_or_else(|| document.title.clone()));
+                    Opening::Excerpt(excerpt) if memory.at == 0 && memory.within == 0 => *excerpt,
+                    Opening::Excerpt(_) => return,
+                };
+                let mut pictures = std::collections::BTreeMap::new();
+                if let [kobo_doc::Block::Picture { name, .. }] = excerpt.blocks.as_slice() {
+                    let Some((_, picture)) = held else {
+                        return;
+                    };
+                    // Use the same fitted bounds as the full plate. The
+                    // renderer samples the cached pixels by handle.
+                    let mut thumb = *picture;
+                    let (w, h) = thumb.source;
+                    let height = u32::try_from(context.metrics().height).unwrap_or(h);
+                    if h > 0 && height > h {
+                        thumb.source = (w.saturating_mul(height) / h, height);
+                    }
+                    pictures.insert(name.clone(), thumb);
+                }
+                let cover = !pictures.is_empty();
+                let title = excerpt
+                    .title
+                    .as_deref()
+                    .map_or_else(|| document.title.clone(), drawable);
+                let first = kobo_read::Reader::open_incremental(
+                    excerpt,
+                    memory.clone(),
+                    &context.metrics(),
+                    pictures,
+                );
+                // A partial last page could still pick up the next spine item.
+                if cover || first.page_count() > 1 {
+                    let screen = first.screen(&title).with_own_back(true);
+                    if cover {
+                        self.opening_preview = Some(screen.clone());
+                    }
+                    displayed = true;
+                    progress(screen);
+                }
+            })
+        } else {
+            kobo_doc::read(document.kind.filename(), bytes)
+        };
+        if let Ok(parsed) = parsed {
+            let title = parsed
+                .title
+                .as_deref()
+                .filter(|_| document.kind == Kind::Epub)
+                .map(drawable);
+            self.open_title = Some(title.unwrap_or_else(|| document.title.clone()));
+            if document.body.is_none() {
+                self.book.open_incremental(context, parsed, memory);
+            } else {
+                self.book.open(context, parsed, memory);
+            }
             self.opened = Some(document.id.clone());
             self.reading_id = Some(id);
             if self.book.preparing_cover() {
@@ -2555,6 +2618,8 @@ impl Books {
         self.keep_position(context);
         self.note_reading(context);
         self.book.close(context);
+        self.opening_header = None;
+        self.opening_preview = None;
         self.open_title = None;
         self.opened = None;
         self.reading_id = None;
@@ -4635,7 +4700,7 @@ mod tests {
     }
 
     #[test]
-    fn an_image_only_opening_page_waits_for_its_pixels() {
+    fn an_image_only_opening_page_reuses_the_cover_until_full_pixels_arrive() {
         let source = a_book_with_a_cover_and(300_000);
         let archive = kobo_doc::zip::Archive::open(&source).expect("test EPUB");
         let members: Vec<_> = archive
@@ -4657,13 +4722,17 @@ mod tests {
         let opening = runner.action(action_id("book-0"));
         let commands = serve(&mut runner, opening, &mut card);
         assert!(runner.app().book.preparing_cover());
-        let waiting = words(&shown(commands.clone()));
-        assert!(waiting.contains("Pages ready · Loading cover"), "{waiting}");
+        let preview = shown(commands.clone());
+        assert!(preview.nodes.iter().any(|node| matches!(node,
+            Node::Picture { handle, .. } if *handle == kobo_ui::PictureHandle(super::HERO_HANDLE)
+        )));
+        let waiting = words(&preview);
+        assert!(!waiting.contains("Loading cover"), "{waiting}");
         assert!(waiting.contains("The Open Sea"), "{waiting}");
         assert!(!waiting.contains("Cancel"), "{waiting}");
         let cover = run_tasks(&mut runner, commands).expect("cover was painted");
         assert!(!runner.app().book.preparing_cover());
-        assert!(!words(&cover).contains("Pages ready · Loading cover"));
+        assert!(!words(&cover).contains("Loading cover"));
         assert_eq!(runner.app().view, View::Reading);
     }
 
@@ -4951,33 +5020,60 @@ mod tests {
     }
 
     #[test]
-    fn the_opening_bar_advances_during_layout_before_the_first_page() {
+    fn long_text_is_readable_while_the_rest_is_being_measured() {
         let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
         runner.action(action_id("book-0"));
         let answer = DeviceResult::LibraryDocument {
             id: "0/letter.txt".to_owned(),
-            bytes: b"The hill behind the house is still green.\n\n".repeat(100),
+            bytes: b"The hill behind the house is still green.\n\n".repeat(1000),
         };
-        let mut steps = Vec::new();
-        let commands = runner.device_result_with_progress(answer, &mut |screen| {
-            assert!(screen.validate(&CLARA_BW_METRICS).is_empty());
-            assert!(words(&screen).contains("A Letter Home"));
-            for node in screen.nodes {
-                if let Node::Activity {
-                    label,
-                    progress: Some(value),
-                    cancel: None,
-                    ..
-                } = node
-                {
-                    assert_eq!(label, "Preparing pages");
-                    steps.push(value.get());
-                }
-            }
+        let commands = runner.device_result(answer);
+        assert!(words(&shown(commands.clone())).contains("The hill behind the house"));
+        let first = runner.app().book.reader().unwrap();
+        assert!(first.layout_pending());
+        assert!(first.page_count() < 10);
+        runner.action(action_id(kobo_read::action::FORWARD));
+        assert_eq!(runner.app().book.reader().unwrap().page_number(), 2);
+        run_tasks(&mut runner, commands);
+        let done = runner.app().book.reader().unwrap();
+        assert!(!done.layout_pending());
+        assert_eq!(done.page_number(), 2);
+        assert!(done.page_count() > 20);
+    }
+
+    #[test]
+    fn leaving_during_pagination_cancels_the_job_and_keeps_the_passage() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        runner.action(action_id("book-0"));
+        let commands = runner.device_result(DeviceResult::LibraryDocument {
+            id: "0/letter.txt".to_owned(),
+            bytes: b"The hill behind the house is still green.\n\n".repeat(1000),
         });
-        assert_eq!(steps, [10, 20, 30, 40, 50, 60, 70, 80, 90]);
-        assert_eq!(runner.app().view, View::Reading);
-        assert!(words(&shown(commands)).contains("The hill behind the house"));
+        let task = commands
+            .iter()
+            .find_map(|command| match command {
+                Command::Spawn { task, .. } => Some(*task),
+                _ => None,
+            })
+            .expect("layout continuation");
+        runner.action(action_id(kobo_read::action::FORWARD));
+        let at = runner.app().book.reader().unwrap().memory().at;
+        assert!(at > 0);
+        let closing = runner.action(ActionId::BACK);
+        assert!(closing
+            .iter()
+            .any(|command| matches!(command, Command::Cancel(id) if *id == task)));
+        assert!(runner.app().book.reader().is_none());
+        assert!(runner.app().recent[0].percent() < 100);
+        assert_eq!(
+            runner
+                .app()
+                .progress
+                .memory(&super::position_id("0/letter.txt"))
+                .at,
+            at
+        );
+        assert!(run_tasks(&mut runner, commands).is_none());
     }
 
     #[test]
