@@ -391,7 +391,21 @@ pub const BROWSER_BAR_VERSION: u8 = 19;
 /// without gestures keep the original flag and length on every version.
 pub const PINCH_VERSION: u8 = 19;
 
-pub const VERSION: u8 = 19;
+/// The protocol of the stock reader's page: a centred [`Node::Caption`] for
+/// its header and footer, a [`Node::Chart`] of chapters, the quiet heading
+/// emphasis, the cover tile and its offline state, and the reading page's
+/// own settings. Those ride on bytes an older runtime already reads, so
+/// they are refused at the encoder below this version and at the decoder
+/// where they are read, rather than misread: the foot strip as a third
+/// page-turn shape, and the page-turn flag's bits for the turn style (4),
+/// light on dark (16), a full refresh (32) and the margin step (64, 128).
+///
+/// A caption still travels below it, as the secondary line it is laid out
+/// as, and a quiet heading as a normal one, which is how an older runtime
+/// reads an emphasis it does not know.
+pub const READING_PAGE_VERSION: u8 = 20;
+
+pub const VERSION: u8 = 20;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -444,7 +458,7 @@ const PRE_FOLIO_VERSIONS: [u8; 2] = [DICTIONARY_VERSION, LEGACY_VERSION];
 /// application can still be speaking it. A test holds it to the release
 /// registry's `tools/protocol-minimums.json`, so removing one is a visible
 /// decision rather than a side effect.
-pub const ACCEPTED_VERSIONS: [u8; 10] = [
+pub const ACCEPTED_VERSIONS: [u8; 11] = [
     DICTIONARY_VERSION,
     LEGACY_VERSION,
     FOLIO_VERSION,
@@ -459,6 +473,9 @@ pub const ACCEPTED_VERSIONS: [u8; 10] = [
     // newest. It stays here because every application published against it is
     // still installed on somebody's reader.
     TERMINAL_STYLE_VERSION,
+    // Nineteen, named by the browser bar it added now that twenty is the
+    // newest.
+    BROWSER_BAR_VERSION,
     VERSION,
 ];
 
@@ -598,7 +615,13 @@ pub const MAX_LISTED_KEYS: usize = MAX_STORE_KEYS + MAX_CACHE_KEYS;
 pub const MAX_SHELF_CHUNK: usize = 256 * 1024;
 
 /// The most bytes one application may keep on the shelf.
-pub const MAX_SHELF_BYTES: u64 = 256 * 1024 * 1024;
+///
+/// Two gigabytes: a comic is kept as many small files, and one volume of a
+/// manga is several hundred megabytes even after it is squeezed for the
+/// screen. A quarter of a gigabyte refused the last parts of a single volume
+/// with a message about a full card that was not full. The card's own
+/// reserve ([`SHELF_RESERVE`]) is still checked on every write.
+pub const MAX_SHELF_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// The most blobs one application may keep.
 pub const MAX_SHELF_BLOBS: usize = 4_096;
@@ -5521,11 +5544,18 @@ fn encoded_screen_len(
         add_encoded_len(&mut length, 8)?;
         if turns.menu.is_some() {
             add_encoded_len(&mut length, 4)?;
+            if turns.foot.is_some() {
+                add_encoded_len(&mut length, 4)?;
+            }
         }
-        // A flag, plus the page and the total when there is one.
+        // A flag, plus the page and the total when there is one, and the
+        // page-turn settings when they are not the default.
         add_encoded_len(&mut length, 1)?;
         if turns.position.is_some() {
             add_encoded_len(&mut length, 4)?;
+        }
+        if turns.style != kobo_ui::TurnStyle::default() {
+            add_encoded_len(&mut length, 1)?;
         }
     }
     // One flag byte, plus an action identifier when the screen asked to hear
@@ -5649,7 +5679,7 @@ fn encoded_node_len(
             add_encoded_len(&mut length, encoded_string_len(text)?)?;
             length
         }
-        Node::Secondary { text, .. } => {
+        Node::Secondary { text, .. } | Node::Caption { text, .. } => {
             let mut length = 5;
             add_encoded_len(&mut length, encoded_string_len(text)?)?;
             length
@@ -5824,6 +5854,8 @@ fn encoded_node_len(
         // Tag and identifier and nothing else: a flex carries no value.
         Node::Flex { .. } => 5,
         Node::Progress { .. } => 6,
+        // Tag, identifier, the count, a byte a column and the count read.
+        Node::Chart { bars, .. } => 8 + bars.len().min(kobo_ui::MAX_CHART_BARS),
         Node::PagedList { items, .. } => {
             if items.len() > MAX_NODES {
                 return Err(ProtocolError::TooManyNodes);
@@ -6850,19 +6882,49 @@ fn encode_screen(
             // column silently did nothing would be indistinguishable from one
             // whose middle column asked for a control the application forgot
             // to answer.
-            output.push(if turns.menu.is_some() { 2 } else { 1 });
+            // A foot strip only comes with a menu, as a third shape, so a
+            // screen without one encodes exactly as it always did.
+            let foot = turns.menu.and(turns.foot);
+            // The page's own settings, each a bit of the position flag.
+            let styled = if turns.style == kobo_ui::TurnStyle::default() {
+                0
+            } else {
+                4
+            };
+            // Light on dark, a full refresh, and the margin step.
+            let shown = if turns.dark { 16 } else { 0 }
+                | if turns.clean { 32 } else { 0 }
+                | (turns.inset.min(kobo_ui::PageTurns::MOST_INSET) << 6);
+            if (foot.is_some() || styled | shown != 0) && version < READING_PAGE_VERSION {
+                return Err(ProtocolError::UnsupportedVersion(version));
+            }
+            output.push(match (turns.menu, foot) {
+                (None, _) => 1,
+                (Some(_), None) => 2,
+                (Some(_), Some(_)) => 3,
+            });
             push_u32(output, turns.previous.0);
             push_u32(output, turns.next.0);
             if let Some(menu) = turns.menu {
                 push_u32(output, menu.0);
             }
+            if let Some(foot) = foot {
+                push_u32(output, foot.0);
+            }
+            // The position flag's third bit says the reader's page-turn
+            // settings follow, a byte of their own, sent only when they are
+            // not the default, so a page without them encodes exactly as it
+            // always did.
             match turns.position {
                 Some((page, of)) => {
-                    output.push(1);
+                    output.push(1 | styled | shown);
                     push_u16(output, page);
                     push_u16(output, of);
                 }
-                None => output.push(0),
+                None => output.push(styled | shown),
+            }
+            if styled != 0 {
+                output.push(turns.style.bits());
             }
         }
     }
@@ -7164,6 +7226,16 @@ fn encode_node(
             push_u32(output, id.0);
             push_string(output, text)?;
         }
+        Node::Caption { id, text } => {
+            // An older runtime draws it as the secondary line it is laid out as.
+            output.push(if version >= READING_PAGE_VERSION {
+                40
+            } else {
+                19
+            });
+            push_u32(output, id.0);
+            push_string(output, text)?;
+        }
         Node::Section {
             id,
             title,
@@ -7240,6 +7312,7 @@ fn encode_node(
                 kobo_ui::Emphasis::Primary => 1,
                 kobo_ui::Emphasis::Inline => 2,
                 kobo_ui::Emphasis::CompactPrimary => 3,
+                kobo_ui::Emphasis::Quiet => 4,
             });
             push_string(output, label)?;
         }
@@ -7382,6 +7455,17 @@ fn encode_node(
             push_u32(output, id.0);
             output.push(value.get());
         }
+        Node::Chart { .. } if version < READING_PAGE_VERSION => {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        Node::Chart { id, bars, read } => {
+            let bars = &bars[..bars.len().min(kobo_ui::MAX_CHART_BARS)];
+            output.push(41);
+            push_u32(output, id.0);
+            output.push(u8::try_from(bars.len()).unwrap_or(0));
+            output.extend(bars.iter().map(|bar| (*bar).min(100)));
+            push_u16(output, *read);
+        }
         Node::PagedList { id, page, items } => {
             if items.len() > MAX_NODES {
                 return Err(ProtocolError::TooManyNodes);
@@ -7494,10 +7578,17 @@ fn encode_node(
             if version < FOLIO_VERSION && matches!(shape, TileShape::Card) {
                 return Err(ProtocolError::InvalidValue("protocol 12 tile shape"));
             }
+            if version < READING_PAGE_VERSION
+                && (*shape == TileShape::Cover
+                    || tiles.iter().any(|tile| tile.state == TileState::Offline))
+            {
+                return Err(ProtocolError::UnsupportedVersion(version));
+            }
             output.push(match shape {
                 TileShape::Square => 0,
                 TileShape::Portrait => 1,
                 TileShape::Card => 2,
+                TileShape::Cover => 3,
             });
             output.push(u8::try_from(tiles.len()).map_err(|_| ProtocolError::TooManyNodes)?);
             for tile in tiles {
@@ -7509,6 +7600,7 @@ fn encode_node(
                     TileState::Held => 1,
                     TileState::Unavailable => 2,
                     TileState::Busy => 3,
+                    TileState::Offline => 4,
                 });
                 push_string(output, &tile.badge)?;
                 push_string(output, &tile.subtitle)?;
@@ -8461,15 +8553,49 @@ fn decode_screen(
             PageTurns::new(ActionId(reader.u32()?), ActionId(reader.u32()?))
                 .with_menu(ActionId(reader.u32()?)),
         ),
+        3 if version >= READING_PAGE_VERSION => Some(
+            PageTurns::new(ActionId(reader.u32()?), ActionId(reader.u32()?))
+                .with_menu(ActionId(reader.u32()?))
+                .with_foot(ActionId(reader.u32()?)),
+        ),
         _ => return Err(ProtocolError::InvalidValue("page turn flag")),
     };
     let page_turns = match page_turns {
         None => None,
-        Some(turns) => Some(match reader.u8()? {
-            0 => turns,
-            1 => turns.with_position(reader.u16()?, reader.u16()?),
-            _ => return Err(ProtocolError::InvalidValue("page position flag")),
-        }),
+        Some(turns) => {
+            let flag = reader.u8()?;
+            // Below the reading page's protocol the flag only ever said
+            // whether a position follows.
+            let known = if version >= READING_PAGE_VERSION {
+                1 | 4 | 16 | 32 | 64 | 128
+            } else {
+                1
+            };
+            if flag & !known != 0 {
+                return Err(ProtocolError::InvalidValue("page position flag"));
+            }
+            let turns = turns.with_inset(flag >> 6);
+            let turns = if flag & 1 == 1 {
+                turns.with_position(reader.u16()?, reader.u16()?)
+            } else {
+                turns
+            };
+            let turns = if flag & 16 == 16 {
+                turns.with_dark()
+            } else {
+                turns
+            };
+            let turns = if flag & 32 == 32 {
+                turns.with_clean()
+            } else {
+                turns
+            };
+            Some(if flag & 4 == 4 {
+                turns.with_style(kobo_ui::TurnStyle::from_bits(reader.u8()?))
+            } else {
+                turns
+            })
+        }
     };
     let gestures = reader.u8()?;
     if gestures > 3 || (gestures & 2 != 0 && version < PINCH_VERSION) {
@@ -8798,11 +8924,31 @@ fn decode_node(
                 1 => kobo_ui::Emphasis::Primary,
                 2 => kobo_ui::Emphasis::Inline,
                 3 => kobo_ui::Emphasis::CompactPrimary,
+                4 => kobo_ui::Emphasis::Quiet,
                 _ => kobo_ui::Emphasis::Normal,
             },
             label: reader.string()?,
         }),
         19 => Ok(Node::Secondary {
+            id,
+            text: reader.string()?,
+        }),
+        41 if version >= READING_PAGE_VERSION => {
+            let count = usize::from(reader.u8()?);
+            if count > kobo_ui::MAX_CHART_BARS {
+                return Err(ProtocolError::InvalidValue("chart column count"));
+            }
+            let mut bars = Vec::with_capacity(count);
+            for _ in 0..count {
+                bars.push(reader.u8()?.min(100));
+            }
+            Ok(Node::Chart {
+                id,
+                bars,
+                read: reader.u16()?,
+            })
+        }
+        40 if version >= READING_PAGE_VERSION => Ok(Node::Caption {
             id,
             text: reader.string()?,
         }),
@@ -9006,6 +9152,7 @@ fn decode_node(
                 0 => TileShape::Square,
                 1 => TileShape::Portrait,
                 2 if version >= FOLIO_VERSION => TileShape::Card,
+                3 if version >= READING_PAGE_VERSION => TileShape::Cover,
                 _ => return Err(ProtocolError::InvalidValue("tile shape")),
             };
             let len = usize::from(reader.u8()?);
@@ -9023,6 +9170,7 @@ fn decode_node(
                     1 => TileState::Held,
                     2 => TileState::Unavailable,
                     3 => TileState::Busy,
+                    4 if version >= READING_PAGE_VERSION => TileState::Offline,
                     _ => return Err(ProtocolError::InvalidValue("tile state")),
                 };
                 let badge = reader.string()?;

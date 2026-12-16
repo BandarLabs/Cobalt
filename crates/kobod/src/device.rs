@@ -4431,6 +4431,8 @@ fn host_applications(
         // When and where the finger landed, for telling a tap from a hold.
         let gesture_started = Instant::now();
         let mut holds = kobo_hal::gesture::HoldTracker::default();
+        // Where the finger landed, for telling a swipe from a tap.
+        let mut strokes = kobo_hal::gesture::StrokeTracker::default();
         // Updates the background checker found, held until the panel has been
         // quiet long enough to apply them. A newer report replaces an older
         // one outright: the newer one was computed against newer facts.
@@ -5893,6 +5895,7 @@ fn host_applications(
                         event,
                         u64::try_from(gesture_started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     );
+                    let stroke_from = strokes.observe(event);
                     let orientation = apps[index].orientation;
                     let protocol = apps[index].protocol;
                     let top_bar = apps[index].top_bar;
@@ -5929,6 +5932,7 @@ fn host_applications(
                             screen.as_ref(),
                             &chrome,
                             held,
+                            stroke_from,
                             orientation,
                             landscape_turn,
                             protocol,
@@ -6109,6 +6113,12 @@ fn host_applications(
                                         .is_none_or(|shown| shown.id != screen.id))
                             {
                                 settle_scheme();
+                            }
+                            // A page that asks for it cleans the panel as it
+                            // arrives: the reader's full refresh every so many
+                            // pages.
+                            if is_front && screen.page_turns.is_some_and(|turns| turns.clean) {
+                                panel.clean_next();
                             }
                             apps[index].screen = Some(screen.clone());
                             // The launcher hears about notices once it is
@@ -10390,7 +10400,11 @@ fn page_key_message(
 ) -> Option<kobo_protocol::Message> {
     match screen.layout_with(&metrics_for(screen), chrome).page_turns {
         kobo_ui::PagingState::Declared(turns) => Some(kobo_protocol::Message::Action {
-            action: if forward { turns.next } else { turns.previous },
+            action: if forward == turns.style.keys_swapped {
+                turns.previous
+            } else {
+                turns.next
+            },
         }),
         kobo_ui::PagingState::None => Some(kobo_protocol::Message::PageTurn { forward }),
         // Dropped, but not silently: a press that does nothing is
@@ -10957,6 +10971,7 @@ fn step_field(
 /// of ownership: the caller still leaves if no new screen follows.
 #[allow(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "touch delivery needs the negotiated protocol, retained screen, and physical pose"
 )]
 fn deliver_touch(
@@ -10965,6 +10980,7 @@ fn deliver_touch(
     current: Option<&Screen>,
     chrome: &Chrome,
     held: bool,
+    stroke_from: Option<(u32, u32)>,
     orientation: kobo_ui::Orientation,
     landscape_turn: kobo_ui::LandscapeTurn,
     protocol: u8,
@@ -10998,6 +11014,28 @@ fn deliver_touch(
             == Some(ActionId::NOTICE)
     {
         return Ok(Tap::Notice);
+    }
+    // A finger that travelled is a gesture, read before the bar and the taps
+    // so the place it happened to lift never acts as a tap.
+    if let (Some(screen), Some(from), TouchEvent::Up { x, y }) =
+        (current, stroke_from, logical_event)
+    {
+        if let Some(action) =
+            swipe_action(screen, chrome, orientation, landscape_turn, from, (x, y))
+        {
+            if let Some(action) = action {
+                kobo_protocol::write_to(
+                    stream,
+                    &Frame {
+                        version: protocol,
+                        request_id: 0,
+                        message: Message::Action { action },
+                    },
+                )
+                .map_err(|error| format!("deliver a swipe: {error}"))?;
+            }
+            return Ok(Tap::Handled);
+        }
     }
     // The band the bar occupies is the shell's before it is anybody's. Read
     // here, ahead of holds and taps, so an application cannot bind over the
@@ -11062,6 +11100,53 @@ fn deliver_touch(
     } else {
         Tap::Handled
     })
+}
+
+/// How far a finger has to travel before it is a swipe rather than a tap:
+/// eight millimetres, twice what a tap slips by.
+const SWIPE_TENTH_MM: i32 = 80;
+
+/// What a stroke means on a screen that pages, whichever side it was made
+/// on: towards the left is the next page, towards the right the previous one
+/// (a right-to-left comic swaps the two when it declares them), and down is
+/// the reading menu. `None` is not a swipe, or a screen that does not page;
+/// `Some(None)` is a swipe that asks for nothing and must not be a tap either.
+#[allow(clippy::option_option)]
+fn swipe_action(
+    screen: &Screen,
+    chrome: &Chrome,
+    orientation: kobo_ui::Orientation,
+    landscape_turn: kobo_ui::LandscapeTurn,
+    from: (u32, u32),
+    to: (u32, u32),
+) -> Option<Option<ActionId>> {
+    let metrics = metrics_for(screen).oriented(orientation);
+    let kobo_ui::PagingState::Declared(turns) = screen.layout_with(&metrics, chrome).page_turns
+    else {
+        return None;
+    };
+    let physical = crate::device_metrics();
+    let from = kobo_ui::logical_point_with_turn(
+        orientation,
+        landscape_turn,
+        physical.width,
+        physical.height,
+        i32::try_from(from.0).ok()?,
+        i32::try_from(from.1).ok()?,
+    );
+    let to = (i32::try_from(to.0).ok()?, i32::try_from(to.1).ok()?);
+    let swipe = kobo_hal::gesture::swipe(from, to, metrics.tenth_mm(SWIPE_TENTH_MM))?;
+    // A reader who turns by tapping alone still has the swipe down to the
+    // menu; a sideways one asks for nothing rather than landing as a tap.
+    let sideways = |action| turns.style.swipes().then_some(action);
+    let action = match swipe {
+        kobo_hal::gesture::Swipe::Left => sideways(turns.next),
+        kobo_hal::gesture::Swipe::Right => sideways(turns.previous),
+        kobo_hal::gesture::Swipe::Down => turns.menu,
+        kobo_hal::gesture::Swipe::Up => None,
+    };
+    trace(&format!("swipe {swipe:?} -> {action:?}"));
+    Some(action)
 }
 
 /// One short word for a task outcome, for the session log.
