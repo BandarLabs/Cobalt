@@ -111,6 +111,13 @@ function liveViewport(target, width, height) {
   return { pdf, scale, width: width / scale, height: height / scale };
 }
 
+// A delayed script can leave only the page background in the first
+// screenshot. Each byte holds two grayscale pixels.
+function blankFrame(pixels) {
+  const first = pixels[0];
+  return (first >> 4) === (first & 15) && pixels.every(byte => byte === first);
+}
+
 // An empty tile grid can appear well before Maps starts painting. Sample
 // below the search bar so the controls alone don't count as a loaded map.
 function emptyTiles(pixels) {
@@ -341,6 +348,14 @@ async function liveTab(child, start, commands) {
       await pause(op === "tap" ? 450 : isMap ? 500 : 250);
     }
     const doc = await world();
+    // A dynamic page can become interactive while its controls still
+    // lack styles or fonts. Never wait indefinitely for a slow resource.
+    if (op === "start" && !isMap && !pdf) {
+      for (let i = 0; i < 8; i++) {
+        if (await doc.evaluate('document.readyState === "complete" && document.fonts.status === "loaded"')) break;
+        await pause(200);
+      }
+    }
     if (!isMap && !pdf && !editing && !download && (op === "tap" || op === "start")) {
       await settleCanvas(() => doc.evaluate(`(${canvasSample})()`), pause);
     }
@@ -353,7 +368,9 @@ async function liveTab(child, start, commands) {
       if (!encoded || (await doc.evaluate("location.origin")) !== target.origin)
         throw Error("frame changed");
       pixels = Buffer.from(encoded, "base64");
-      if (!isMap || editing || attempt >= 4 || !emptyTiles(pixels)) break;
+      if (editing || attempt >= 4) break;
+      const waiting = isMap ? emptyTiles(pixels) : op === "start" && blankFrame(pixels);
+      if (!waiting) break;
       await pause(350);
     }
     await doc.evaluate("globalThis.cobaltDocument = true");
@@ -427,6 +444,7 @@ async function liveMain() {
 module.exports.settleCanvas = settleCanvas;
 module.exports.editable = editable;
 module.exports.inputRect = inputRect;
+module.exports.blankFrame = blankFrame;
 module.exports.emptyTiles = emptyTiles;
 module.exports.liveViewport = liveViewport;
 module.exports.validateStart = validateStart;

@@ -151,3 +151,12 @@ test("canvas sampling stops at rest and bounds continuously moving pages", async
   await live.settleCanvas(() => time, ms => { time += ms; });
   assert.equal(time, 800);
 });
+
+test("only a solid background counts as an empty live frame", () => {
+  assert.ok(live.blankFrame(Buffer.alloc(1000, 0xff)));
+  assert.ok(live.blankFrame(Buffer.alloc(1000, 0x22)));
+  assert.equal(live.blankFrame(Buffer.alloc(1000, 0x0f)), false);
+  const screen = Buffer.alloc(1000, 0xff);
+  screen[999] = 0x0f;
+  assert.equal(live.blankFrame(screen), false);
+});
