@@ -124,7 +124,8 @@ def seed_stock_library(card):
 
     Books lists Kobo Store titles from it on a shelf of their own: one whose
     file is on the card, kept where the stock reader keeps downloads, and one
-    that is in the account but not downloaded.
+    that is in the account but not downloaded. The same table holds store
+    recommendations and previews that do not belong on that shelf.
     """
     kobo = card / '.kobo'
     if (kobo / 'KoboReader.sqlite').exists():
@@ -138,12 +139,14 @@ def seed_stock_library(card):
     with sqlite3.connect(kobo / 'KoboReader.sqlite') as database:
         database.execute(
             'CREATE TABLE content (ContentID TEXT, Title TEXT, MimeType TEXT, '
-            'IsDownloaded TEXT, ___FileSize INTEGER, ContentType TEXT)')
-        database.executemany('INSERT INTO content VALUES (?, ?, ?, ?, ?, ?)', [
+            'IsDownloaded TEXT, ___FileSize INTEGER, ContentType TEXT, Accessibility INTEGER)')
+        database.executemany('INSERT INTO content VALUES (?, ?, ?, ?, ?, ?, ?)', [
             (f'file://{kepub.resolve()}', 'The Lighthouse Keeper',
-             'application/x-kobo-epub+zip', 'true', kepub.stat().st_size, '6'),
+             'application/x-kobo-epub+zip', 'true', kepub.stat().st_size, '6', 1),
             ('7a866127-8d49-4541-ac08-4a279e0f07cd', 'A Winter Crossing',
-             'application/x-kobo-epub+zip', 'false', 0, '6'),
+             'application/x-kobo-epub+zip', 'false', 0, '6', 1),
+            ('suggestion', 'A Store Suggestion', 'application/x-kobo-epub+zip', 'false', 0, '6', 4),
+            ('preview', 'A Store Preview', 'application/x-kobo-epub+zip', 'false', 0, '6', 6),
         ])
 
 

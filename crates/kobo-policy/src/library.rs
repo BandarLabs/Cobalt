@@ -853,11 +853,35 @@ mod nickel {
         ) else {
             return;
         };
-        let Ok(mut statement) = connection.prepare(
+        // Nickel also stores recommendations, previews and chapter records in
+        // content. A title and ContentType alone do not establish membership.
+        // Older cards lack some of these columns. Only use predicates the
+        // database supports, without reading account or reading-history data.
+        let Ok(schema) = connection.prepare("SELECT * FROM content LIMIT 0") else {
+            return;
+        };
+        let mut query = String::from(
             "SELECT ContentID, Title, MimeType, IsDownloaded, ___FileSize
              FROM content
              WHERE ContentType = '6' AND Title IS NOT NULL AND Title != ''",
-        ) else {
+        );
+        if schema.column_index("BookID").is_ok() {
+            query.push_str(" AND BookID IS NULL");
+        }
+        if schema.column_index("Accessibility").is_ok() {
+            // Nickel's library access codes include purchases and loans.
+            // Keep owned cloud books even when they are not downloaded.
+            // A -1 row without a local book can be a recommendation.
+            query.push_str(
+                " AND (Accessibility IN (1, 2, 8, 9)
+                    OR ((Accessibility IS NULL OR Accessibility = -1)
+                        AND (lower(IsDownloaded) IN ('true', '1') OR ContentID LIKE 'file://%')))",
+            );
+        }
+        if schema.column_index("___ExpirationStatus").is_ok() {
+            query.push_str(" AND (___ExpirationStatus IS NULL OR ___ExpirationStatus <> 3)");
+        }
+        let Ok(mut statement) = connection.prepare(&query) else {
             return;
         };
         let Ok(rows) = statement.query_map([], |row| {
@@ -1858,6 +1882,60 @@ mod tests {
             .map(|entry| entry.title.as_str())
             .collect();
         assert_eq!(titles, ["Cloud Atlas"]);
+    }
+
+    #[test]
+    fn the_stock_shelf_omits_catalog_entries_but_keeps_owned_cloud_books() {
+        let card = scratch("stock-membership");
+        let database = card.join("KoboReader.sqlite");
+        let kepubs = card.join(".kobo/kepub");
+        fs::create_dir_all(&kepubs).unwrap();
+        fs::write(kepubs.join("local"), b"local book").unwrap();
+        fs::write(kepubs.join("preview"), b"sample").unwrap();
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE content (
+                    ContentID TEXT, Title TEXT, MimeType TEXT DEFAULT 'application/x-kobo-epub+zip',
+                    IsDownloaded TEXT, ___FileSize INTEGER DEFAULT 0, ContentType TEXT DEFAULT '6',
+                    Accessibility INTEGER, BookID TEXT, ___ExpirationStatus INTEGER
+                );
+                INSERT INTO content (ContentID, Title, IsDownloaded, Accessibility, BookID, ___ExpirationStatus) VALUES
+                    ('a', 'Owned', 'false', 1, NULL, 0),
+                    ('b', 'Purchased', '0', 2, NULL, NULL),
+                    ('c', 'Borrowed', '1', 8, NULL, 0),
+                    ('d', 'Subscription', 'true', 9, NULL, 0),
+                    ('e', 'Recommendation', 'false', 4, NULL, 0),
+                    ('f', 'Preview', 'true', 6, NULL, 0),
+                    ('g', 'Chapter', 'true', 1, 'a', 0),
+                    ('h', 'Expired', 'false', 1, NULL, 3),
+                    ('i', 'Suggestion', 'false', -1, NULL, 0),
+                    ('file:///mnt/onboard/.kobo/kepub/local', 'Local', 'true', -1, NULL, 0),
+                    ('file:///mnt/onboard/.kobo/kepub/preview', 'Sample', 'true', 6, NULL, 0);",
+            )
+            .unwrap();
+        let mut listing = super::Listing::default();
+        super::nickel::merge_from(
+            &mut listing,
+            &database,
+            std::slice::from_ref(&card),
+            Some(&card),
+        );
+        let titles: Vec<_> = listing
+            .entries
+            .iter()
+            .map(|entry| (entry.title.as_str(), entry.on_card))
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("Borrowed", false),
+                ("Local", true),
+                ("Owned", false),
+                ("Purchased", false),
+                ("Subscription", false),
+            ]
+        );
     }
 
     #[test]

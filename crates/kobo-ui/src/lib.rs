@@ -5481,6 +5481,13 @@ impl TileShape {
         }
     }
 
+    const fn row_gap(self) -> Space {
+        match self {
+            Self::Portrait => Space::Small,
+            _ => Space::Tight,
+        }
+    }
+
     /// The narrowest a cell of this shape may be, in tenths of a millimetre.
     ///
     /// A physical measurement rather than a pixel count, for the same reason
@@ -6883,6 +6890,9 @@ pub enum LayoutKind {
     /// A tile's second line. Muted, one line, and only emitted when at least
     /// one tile in the grid asked for one.
     TileSubtitle,
+    /// Caption aligned with the left edge of a portrait cover.
+    CoverTitle,
+    CoverByline,
     /// A right-aligned, tabular live reading in a tile.
     TileValue,
     /// The mark for a tile's state, set in a chip in the trailing corner. The
@@ -11299,15 +11309,10 @@ fn layout_node(
                 metrics.grid_columns_for_width(*shape, width)
             } as i32;
             let gutter = metrics.space(Space::Small);
-            // Rows are set tighter than columns, and deliberately so. A cell
-            // is taller than its mark (the glyph and its name are centred as a
-            // pair and the rest of the cell is air) so an equal gap on both
-            // axes reads as twice the space between rows that it does between
-            // columns. On the panel the grid sat a tight step below the top
-            // bar's rule and then twice that between its own rows, which made
-            // the second and third rows look detached from the first. This is
-            // the same step the grid itself begins after.
-            let row_gap = metrics.space(Space::Tight);
+            // Give the next row of covers space below the author line.
+            let covers =
+                *shape == TileShape::Portrait && tiles.iter().any(|tile| tile.picture.is_some());
+            let row_gap = metrics.space(shape.row_gap());
             let cell = (width - gutter * (columns - 1)) / columns;
             // The body, plus a band beneath for the label. A tile shorter than
             // it is wide reads as a button, not a destination.
@@ -11328,7 +11333,11 @@ fn layout_node(
             // is: cells in a grid are the same height by definition, so one
             // tile needing a second line gives every tile the room for one,
             // and the alternative is a ragged bottom edge.
-            let label_inset = metrics.space(Space::Tight);
+            let label_inset = if covers {
+                0
+            } else {
+                metrics.space(Space::Tight)
+            };
             let title_width = max_i32(
                 1,
                 (width - gutter * (columns - 1)) / columns - label_inset * 2,
@@ -11525,9 +11534,23 @@ fn layout_node(
                 // Inset by the same tight step the label sits below the mark,
                 // so a name that fills its tile is ellipsised with a margin
                 // rather than run flush into the cell border.
-                let label_width = tile_label_width(&tile.label, cell, inset, title_size, outlined);
+                // A tall comic strip can fit into just a few pixels. Centre its
+                // page label in the tile when the picture takes less than half
+                // the cell, so even a narrow preview has a readable caption.
+                let cover = covers && tile.picture.is_some() && mark_width >= cell / 2;
+                let label_width = if cover {
+                    mark_width
+                } else {
+                    tile_label_width(&tile.label, cell, inset, title_size, outlined)
+                };
                 let label =
                     tile_label_lines(&tile.label, label_width, title_size, title_lines as usize);
+                // Keep the author with the title, even in a row with longer neighbours.
+                let byline_offset = if cover {
+                    label.len() as i32
+                } else {
+                    title_lines
+                };
                 layout.nodes.push(LayoutNode {
                     id: *id,
                     rect: Rect {
@@ -11539,7 +11562,9 @@ fn layout_node(
                         height: title_size.line_height()
                             * max_i32(1, i32::try_from(label.len()).unwrap_or(1)),
                     },
-                    kind: if muted {
+                    kind: if cover {
+                        LayoutKind::CoverTitle
+                    } else if muted {
                         LayoutKind::TileLabelMuted
                     } else {
                         LayoutKind::TileLabel
@@ -11554,11 +11579,15 @@ fn layout_node(
                             y: group_y
                                 .saturating_add(mark_height)
                                 .saturating_add(inset)
-                                .saturating_add(title_size.line_height() * title_lines),
+                                .saturating_add(title_size.line_height() * byline_offset),
                             width: label_width,
                             height: caption,
                         },
-                        kind: LayoutKind::TileSubtitle,
+                        kind: if cover {
+                            LayoutKind::CoverByline
+                        } else {
+                            LayoutKind::TileSubtitle
+                        },
                         text_lines: vec![one_line(&tile.subtitle, label_width, FontSize::Caption)],
                     });
                 }
@@ -15512,12 +15541,7 @@ pub fn paginate_tiles(
         },
     );
     let gutter = metrics.space(Space::Small);
-    // Rows are set on the tight step and columns on the small one, which is
-    // what the grid itself does: a cell is much taller than the mark inside
-    // it, so an equal gap on both axes reads as twice the air between rows.
-    // Measuring here with the column gutter and drawing with the tight one is
-    // a disagreement of a whole row on a six inch panel.
-    let row_gap = metrics.space(Space::Tight);
+    let row_gap = metrics.space(shape.row_gap());
     let cell = (area.width - gutter * (columns as i32 - 1)) / columns as i32;
     let body = cell * shape.eighths() / 8;
     let label_band = FontSize::Caption.line_height() + metrics.space(Space::Tight);
@@ -17068,6 +17092,7 @@ fn tones_used(layout: &Layout) -> usize {
             }
             LayoutKind::Secondary
             | LayoutKind::TileSubtitle
+            | LayoutKind::CoverByline
             | LayoutKind::RowSummary
             | LayoutKind::TableHeaderCell
             | LayoutKind::FactLabel
@@ -18102,6 +18127,8 @@ fn layout_text_style(node: &LayoutNode) -> Option<(FontSize, Face)> {
         | LayoutKind::TileLabel
         | LayoutKind::TileLabelMuted
         | LayoutKind::TileSubtitle
+        | LayoutKind::CoverTitle
+        | LayoutKind::CoverByline
         | LayoutKind::TileBadge
         | LayoutKind::Chip(_, _)
         | LayoutKind::Tab(_, _)
@@ -20547,6 +20574,19 @@ fn paint_layout(
                 node.rect,
                 tile_label_size(node.rect, node.text_lines.len(), true),
                 tone::MUTED,
+                clip,
+            ),
+            LayoutKind::CoverTitle | LayoutKind::CoverByline => draw_lines(
+                surface,
+                &node.text_lines,
+                node.rect.x,
+                node.rect.y,
+                FontSize::Caption,
+                if node.kind == LayoutKind::CoverTitle {
+                    tone::INK
+                } else {
+                    tone::MUTED
+                },
                 clip,
             ),
             LayoutKind::TileSubtitle => draw_centered(
