@@ -850,6 +850,42 @@ fn a_feed_opens_to_its_own_articles_and_marks_them_all_read_on_confirmation() {
 }
 
 #[test]
+fn a_mark_all_reply_that_arrives_after_another_feed_opened_leaves_that_feed_unread() {
+    let mut runner = synced();
+    let commands = tap(&mut runner, &format!("feed-{FEED}"));
+    let (task, _) = only_spawn(&commands);
+    runner.task_outcome(task, json(&unread_page()));
+    tap(&mut runner, "mark-all");
+    let commands = tap(&mut runner, "confirm-yes");
+    let (marking, _) = only_spawn(&commands);
+    // Before the server answers, the reader goes back and opens the other feed.
+    runner.action(ActionId::BACK);
+    let commands = tap(&mut runner, "feed-FeedFeed02");
+    let (task, work) = only_spawn(&commands);
+    assert!(url_of(work).contains("subscriptionId=FeedFeed02"));
+    let quiet = item_json("QuietPost01", "A quiet story", false).replace(FEED, "FeedFeed02");
+    runner.task_outcome(
+        task,
+        json(&format!(
+            r#"{{"success":true,"items":[{quiet}],"nextCursor":null}}"#
+        )),
+    );
+    runner.task_outcome(marking, json(r#"{"success":true}"#));
+    let app = runner.app();
+    assert_eq!(app.feed.id, "FeedFeed02");
+    assert!(
+        app.feed.items.iter().all(|item| !item.read),
+        "the open feed was not the one marked"
+    );
+    assert!(app
+        .cache
+        .unread
+        .iter()
+        .filter(|item| item.feed_id == FEED)
+        .all(|item| item.read));
+}
+
+#[test]
 fn a_feed_that_cannot_load_falls_back_to_what_is_already_held() {
     let mut runner = synced();
     let commands = tap(&mut runner, &format!("feed-{FEED}"));

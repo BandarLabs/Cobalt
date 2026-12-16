@@ -1192,8 +1192,11 @@ impl App {
     fn marked_all(&mut self, context: &mut Context, feed: Option<&str>, outcome: &TaskOutcome) {
         if matches!(outcome, TaskOutcome::Completed(_)) {
             self.cache.mark_all_read(feed);
+            // The reply can arrive after the reader opened another feed.
             for item in &mut self.feed.items {
-                item.read = true;
+                if feed.is_none_or(|feed| item.feed_id == feed) {
+                    item.read = true;
+                }
             }
             self.notice = Some((BannerLevel::Success, "Marked as read.".into()));
             self.keep_cache(context);
