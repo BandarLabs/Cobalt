@@ -405,6 +405,11 @@ pub const PINCH_VERSION: u8 = 19;
 /// reads an emphasis it does not know.
 pub const READING_PAGE_VERSION: u8 = 20;
 
+/// The protocol whose reading pages may let their left edge set the front
+/// light: the page-turn flag's bit 8. The same protocol as the reading page
+/// it rides on.
+pub const EDGE_LIGHT_VERSION: u8 = READING_PAGE_VERSION;
+
 pub const VERSION: u8 = 20;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
@@ -6895,6 +6900,12 @@ fn encode_screen(
             let shown = if turns.dark { 16 } else { 0 }
                 | if turns.clean { 32 } else { 0 }
                 | (turns.inset.min(kobo_ui::PageTurns::MOST_INSET) << 6);
+            // That the left edge sets the front light.
+            let edge = if turns.edge_light { 8 } else { 0 };
+            if edge != 0 && version < EDGE_LIGHT_VERSION {
+                return Err(ProtocolError::UnsupportedVersion(version));
+            }
+            let shown = shown | edge;
             if (foot.is_some() || styled | shown != 0) && version < READING_PAGE_VERSION {
                 return Err(ProtocolError::UnsupportedVersion(version));
             }
@@ -8570,13 +8581,18 @@ fn decode_screen(
                 1 | 4 | 16 | 32 | 64 | 128
             } else {
                 1
-            };
+            } | if version >= EDGE_LIGHT_VERSION { 8 } else { 0 };
             if flag & !known != 0 {
                 return Err(ProtocolError::InvalidValue("page position flag"));
             }
             let turns = turns.with_inset(flag >> 6);
             let turns = if flag & 1 == 1 {
                 turns.with_position(reader.u16()?, reader.u16()?)
+            } else {
+                turns
+            };
+            let turns = if flag & 8 == 8 {
+                turns.with_edge_light()
             } else {
                 turns
             };

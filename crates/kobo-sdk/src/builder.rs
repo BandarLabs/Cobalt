@@ -1487,6 +1487,17 @@ impl ScreenBuilder {
         self
     }
 
+    /// Lets a finger slid up or down the left edge of the page set the front
+    /// light, for an application that holds the front light capability. The
+    /// runtime moves the light as the finger does and sends
+    /// [`kobo_ui::light_level_action`] of the level it ended at. Has no
+    /// effect without [`Self::page_turns`].
+    #[must_use]
+    pub fn edge_light(mut self) -> Self {
+        self.page_turns = self.page_turns.map(kobo_ui::PageTurns::with_edge_light);
+        self
+    }
+
     /// Bind a two-finger spread and pinch to the same actions as zoom buttons.
     /// The runtime recognises the gesture and sends one action on release.
     /// A screen without this binding receives neither action. A point-enabled

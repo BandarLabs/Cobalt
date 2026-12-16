@@ -553,6 +553,32 @@ impl Orientation {
 /// value: `reader-size-6` asks for [`TextScale::Larger`].
 pub const TEXT_SIZE_ACTION: &str = "reader-size-";
 
+/// The name of the action that says the front light is now at a level,
+/// ended by the percentage: what the runtime sends a page whose left edge
+/// was just used to set the light.
+pub const LIGHT_LEVEL_ACTION: &str = "light-level-";
+
+/// The action saying the light is now at `percent`.
+#[must_use]
+pub fn light_level_action(percent: u8) -> ActionId {
+    ActionId::from_name(&format!("{LIGHT_LEVEL_ACTION}{}", percent.min(100)))
+}
+
+/// Every name [`light_level_action`] can send, for an application that
+/// resolves actions by name.
+pub fn light_level_names() -> impl Iterator<Item = String> {
+    (0..=100).map(|percent| format!("{LIGHT_LEVEL_ACTION}{percent}"))
+}
+
+/// The level a [`light_level_action`] name says, if `name` is one.
+#[must_use]
+pub fn light_level_of(name: &str) -> Option<u8> {
+    name.strip_prefix(LIGHT_LEVEL_ACTION)?
+        .parse::<u8>()
+        .ok()
+        .filter(|percent| *percent <= 100)
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 #[repr(u8)]
 pub enum TextScale {
@@ -2447,6 +2473,10 @@ pub struct PageTurns {
     /// way the page keys go: the reader's own choice, as the stock reader's
     /// page-turn settings make it.
     pub style: TurnStyle,
+    /// A finger slid up or down the left edge of the page sets the front
+    /// light, as it does in the stock reader. The runtime moves the light
+    /// itself, and only for an application allowed to.
+    pub edge_light: bool,
     /// The page drawn light on dark, every pixel of it turned over.
     pub dark: bool,
     /// The page cleans the panel as it arrives, with the full refresh the
@@ -2552,10 +2582,18 @@ impl PageTurns {
                 by: TurnBy::TapsAndSwipes,
                 keys_swapped: false,
             },
+            edge_light: false,
             dark: false,
             clean: false,
             inset: 0,
         }
+    }
+
+    /// The same, with the left edge setting the front light.
+    #[must_use]
+    pub const fn with_edge_light(mut self) -> Self {
+        self.edge_light = true;
+        self
     }
 
     /// The same, drawn light on dark.

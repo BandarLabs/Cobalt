@@ -1298,11 +1298,18 @@ fn a_reading_screens_middle_column_survives_the_wire() {
             .map(|turns| turns.with_dark().with_clean().with_inset(3));
         screen
     };
+    let lit = {
+        let mut screen = plain.clone();
+        screen.page_turns = screen.page_turns.map(PageTurns::with_edge_light);
+        screen
+    };
     let reading = [
         with_foot.clone(),
         styled.clone(),
         shown(&plain),
         shown(&styled),
+        lit.clone(),
+        shown(&lit),
     ];
     // Each of the reading page's own settings is refused below the protocol
     // that carries it, not sent to a runtime that would misread it.

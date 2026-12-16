@@ -4433,6 +4433,9 @@ fn host_applications(
         let mut holds = kobo_hal::gesture::HoldTracker::default();
         // Where the finger landed, for telling a swipe from a tap.
         let mut strokes = kobo_hal::gesture::StrokeTracker::default();
+        // A finger on the left edge of a page that lets it set the light.
+        // See [`kobod::edge`].
+        let mut edge: Option<kobod::edge::EdgeLight> = None;
         // Updates the background checker found, held until the panel has been
         // quiet long enough to apply them. A newer report replaces an older
         // one outright: the newer one was computed against newer facts.
@@ -5778,6 +5781,83 @@ fn host_applications(
                     let screen = screen.map(|screen| shown_screen(&apps[index], screen, &chrome));
                     let orientation = apps[index].orientation;
                     let landscape_turn = apps[index].landscape_turn;
+                    // The left edge of a page that allows it sets the front
+                    // light, for an application allowed to move it. The light
+                    // follows the finger; the application hears where it
+                    // ended when the finger lifts.
+                    let logical = |x: u32, y: u32| {
+                        let physical = crate::device_metrics();
+                        kobo_ui::logical_point_with_turn(
+                            orientation,
+                            landscape_turn,
+                            physical.width,
+                            physical.height,
+                            i32::try_from(x).unwrap_or(i32::MAX),
+                            i32::try_from(y).unwrap_or(i32::MAX),
+                        )
+                    };
+                    if let TouchEvent::Down { x, y } = event {
+                        edge = None;
+                        if let (Some(light), Some(current)) = (frontlight, screen.as_ref()) {
+                            let lets = apps[index].declared.holds(Capability::FrontlightControl)
+                                && live_turns(current, &chrome, orientation)
+                                    .is_some_and(|turns| turns.edge_light);
+                            if lets {
+                                let metrics = metrics_for(current).oriented(orientation);
+                                let (x, y) = logical(x, y);
+                                edge = light.percent().and_then(|from| {
+                                    kobod::edge::EdgeLight::landed(
+                                        x,
+                                        y,
+                                        metrics.tenth_mm(EDGE_TENTH_MM),
+                                        from,
+                                    )
+                                });
+                            }
+                        }
+                    }
+                    if let (Some(stroke), TouchEvent::Move { x, y }, Some(current)) =
+                        (edge.as_mut(), event, screen.as_ref())
+                    {
+                        let metrics = metrics_for(current).oriented(orientation);
+                        let (x, y) = logical(x, y);
+                        let span = metrics.height * 3 / 5;
+                        if let (Some(level), Some(light)) = (
+                            stroke.moved(x, y, metrics.tenth_mm(EDGE_SLIP_TENTH_MM), span),
+                            frontlight,
+                        ) {
+                            match light.set(level) {
+                                Ok(percent) => {
+                                    services.observe_frontlight(percent);
+                                    stroke.level = percent;
+                                }
+                                Err(error) => trace(&format!("edge light refused: {error}")),
+                            }
+                        }
+                        if stroke.is_light() {
+                            if let Some((rect, metrics, _)) = pressed.take() {
+                                surface.invert_press(rect, &metrics);
+                                panel.paint_feedback(display, whole_screen, &surface, rect)?;
+                            }
+                            continue;
+                        }
+                    }
+                    if matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel) {
+                        if let Some(stroke) = edge.take().filter(kobod::edge::EdgeLight::is_light) {
+                            let elapsed = u64::try_from(gesture_started.elapsed().as_millis())
+                                .unwrap_or(u64::MAX);
+                            holds.observe(event, elapsed);
+                            strokes.observe(event);
+                            trace(&format!("edge light -> {}", stroke.level));
+                            apps[index].send(Message::Action {
+                                action: kobo_ui::light_level_action(stroke.level),
+                            })?;
+                            continue;
+                        }
+                    }
+                    if matches!(event, TouchEvent::Pinch { .. }) {
+                        edge = None;
+                    }
                     // A control shows that it has been touched, before
                     // anything it does can be seen. Without this the panel is
                     // simply still for as long as the application takes to
@@ -11904,3 +11984,19 @@ mod battery_tests;
 
 #[cfg(test)]
 mod developer_tests;
+
+/// The page turns `screen` declares, when nothing covers them.
+fn live_turns(
+    screen: &Screen,
+    chrome: &Chrome,
+    orientation: kobo_ui::Orientation,
+) -> Option<kobo_ui::PageTurns> {
+    let metrics = metrics_for(screen).oriented(orientation);
+    screen.layout_with(&metrics, chrome).page_turns.declared()
+}
+
+/// How wide the strip along the left edge is that sets the light: seven
+/// millimetres, a fingertip and a little.
+const EDGE_TENTH_MM: i32 = 70;
+/// How far a finger on that strip goes before it is setting the light.
+const EDGE_SLIP_TENTH_MM: i32 = 40;
