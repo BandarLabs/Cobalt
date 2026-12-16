@@ -1,0 +1,22 @@
+[package]
+name = "kobo-stock-read"
+description = "The stock Kobo reader's look and controls, for apps that opt in to it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-doc = { path = "../kobo-doc" }
+kobo-sdk = { path = "../kobo-sdk" }
+kobo-text = { path = "../kobo-text" }
+kobo-ui = { path = "../kobo-ui" }
+unicode-segmentation = "1.13.3"
+
+[dev-dependencies]
+kobo-image = { path = "../kobo-image" }
+kobo-profile = { path = "../kobo-profile" }
+
+[lints]
+workspace = true

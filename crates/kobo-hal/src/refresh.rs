@@ -243,6 +243,25 @@ impl RefreshPlan {
         }
     }
 
+    /// [`RefreshPlan::hwtcon_update_data`] for a panel that is or is not
+    /// colour. On a colour panel a greyscale update asks for the colour
+    /// filter to be left out: left to the driver's global setting it was
+    /// run through colour processing, and the fine screentones of a manga
+    /// page came out as rainbow fringes. A panel without colour gets
+    /// exactly what it always has.
+    #[must_use]
+    pub fn hwtcon_update_data_for(
+        self,
+        marker: u32,
+        colour_panel: bool,
+    ) -> hwtcon::HwtconUpdateData {
+        let mut update = self.hwtcon_update_data(marker);
+        if colour_panel && !self.intent.needs_colour_panel() {
+            update.flags |= hwtcon::FLAG_MONOCHROME_ONLY;
+        }
+        update
+    }
+
     /// The same plan as an i.MX6 EPDC update.
     ///
     /// `temp` asks the controller for its own ambient reading, which is what
@@ -459,6 +478,35 @@ mod tests {
         assert_eq!(update.dither_mode, 0);
         assert_eq!(update.quant_bit, 0);
         assert_eq!(update.alt_buffer_data, mxcfb::MxcfbAltBufferData::default());
+    }
+
+    #[test]
+    fn a_grey_update_on_a_colour_panel_leaves_the_colour_filter_out() {
+        let region = Rect {
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 64,
+        };
+        for intent in [
+            RefreshIntent::FastFeedback,
+            RefreshIntent::TextContent,
+            RefreshIntent::QualityContent,
+        ] {
+            let plan = RefreshPlan::new(region, intent, false, 1264, 1680).expect("on screen");
+            assert_eq!(
+                plan.hwtcon_update_data_for(1, true).flags,
+                hwtcon::FLAG_MONOCHROME_ONLY,
+                "{intent:?}"
+            );
+            assert_eq!(plan.hwtcon_update_data_for(1, false).flags, 0, "{intent:?}");
+        }
+        let colour = RefreshPlan::new(region, RefreshIntent::ColourContent, false, 1264, 1680)
+            .expect("on screen");
+        assert_eq!(
+            colour.hwtcon_update_data_for(1, true).flags,
+            hwtcon::FLAG_COLOUR_FILTER_STANDARD
+        );
     }
 
     #[test]
