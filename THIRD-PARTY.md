@@ -2,8 +2,8 @@
 
 Cobalt is licensed under the GNU Affero General Public License, version 3. It
 links code and embeds fonts written by other people, all under permissive
-licences or compatible GPL terms, so a binary built from this tree can be
-redistributed under the AGPL as long as the notices below travel with it.
+licences or compatible copyleft terms. The GPL-covered parts of a combined
+work retain their GPL terms under section 13 of both licences.
 
 ## Rust dependencies
 
@@ -23,7 +23,7 @@ cargo metadata --format-version 1 --all-features
 | BSD-3-Clause | `rusty-opus`, `subtle` |
 | MPL-2.0 | `symphonia` and its `symphonia-*` crates; `cssparser`, `selectors`, `dtoa-short` |
 | CDLA-Permissive-2.0 | `webpki-roots` |
-| GPL-3.0-or-later | `shakmaty` |
+| GPL-3.0-or-later | `shakmaty`, `kobo-stockfish` |
 | Zlib | `foldhash` |
 
 Proc-macro and build-script crates (`unicode-ident` and its dependents, `cc`,
@@ -35,6 +35,16 @@ notices in `licenses/LICENSE-Rust-dependencies.txt`. That includes `ring`'s
 Apache-2.0 and ISC terms and the CDLA-Permissive-2.0 agreement for the Mozilla
 CA data bundled by `webpki-roots`. The GPL-3.0-or-later terms selected for
 `shakmaty` ship separately in `licenses/LICENSE-shakmaty.txt`.
+
+## Stockfish 10
+
+The offline opponent in Lichess links a modified [Stockfish 10](third_party/stockfish/README.md)
+under [GPLv3 or later](licenses/LICENSE-Stockfish.txt). See the [authors](third_party/stockfish/AUTHORS)
+and individual source headers for attribution. The Store build links to its
+exact source revision under **Play the computer → Licences and source**.
+Run `kobo-lichess --licenses` for the engine notices and licence texts.
+The ARM build statically links the GCC runtime libraries under the
+[GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception-3.1.html).
 
 ## Audio dependencies
 

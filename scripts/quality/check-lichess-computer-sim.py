@@ -160,7 +160,7 @@ for scale in ["default", "170"]:
             clocked = layout()
             assert first_square(clocked) == "h1", "Black did not get the board turned to Black"
             assert clock_chips(clocked) == {"your-clock": True, "opponent-clock": False}, clocked
-            assert outlined(clocked) == {"b1", "c3"}, outlined(clocked)
+            assert outlined(clocked) == {"e2", "e4"}, outlined(clocked)
             before = clocked["paints"]
             time.sleep(2.5)
             assert layout()["paints"] > before, "a clocked game stopped repainting its clock"
@@ -178,17 +178,22 @@ for scale in ["default", "170"]:
             assert first_square(untimed) == "a8"
             assert outlined(untimed) == set(), outlined(untimed)
             drive("tap-id square-e2", "expect e2 →", "tap-id square-e4",
-                  "wait-for White · Your move · Casual · Nf6", "expect-missing e2 →",
+                  "wait-for White · Your move · Casual · c5", "expect-missing e2 →",
                   "clean", "shot untimed-white-reply")
             replied = layout()
             assert not has_overlay(replied), "a move raised a dialog"
-            assert outlined(replied) == {"g8", "f6"}, outlined(replied)
+            assert outlined(replied) == {"c7", "c5"}, outlined(replied)
             before = replied["paints"]
             time.sleep(2.5)
             assert layout()["paints"] == before, "an unclocked board repainted while nobody moved"
             drive("tap-id take-back", "wait-for White · Your move · Casual",
                   "clean", "shot untimed-white-undo")
             assert outlined(layout()) == set(), "Undo left the old move outlined"
+
+            # Leave the short opening book and exercise the embedded engine.
+            drive("tap-id square-f2", "tap-id square-f4", "wait 400",
+                  "wait-for White · Your move · Casual", "clean", "shot stockfish-reply")
+            assert len(outlined(layout())) == 2
 
             for endpoint in ["layout", "diagnostics"]:
                 with urllib.request.urlopen(
@@ -213,7 +218,8 @@ for scale in ["default", "170"]:
                         profile="clara-bw-391",
                         status="pass",
                         checks=[
-                            "setup offers side and clock",
+                            "setup offers side, clock and engine licences",
+                            "Stockfish replies outside the opening book",
                             "playing Black turns the board and the computer opens",
                             "clocked game shows both clocks and keeps repainting",
                             "resign offers New game back to setup",

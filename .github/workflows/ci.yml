@@ -440,6 +440,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
+      - uses: ./.github/actions/stockfish-cxx
+        if: needs.plan.outputs.device_check == 'true' && (contains(needs.plan.outputs.test_args, 'kobo-lichess') || contains(needs.plan.outputs.test_args, 'kobo-stockfish') || contains(needs.plan.outputs.test_args, '--workspace'))
       - name: Check the workspace for the device
         if: needs.plan.outputs.device_check == 'true'
         env:
@@ -594,6 +596,8 @@ jobs:
         with:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
       - run: node tools/collect-app-registry.mjs --out generated-app-registry.json
+      - uses: ./.github/actions/stockfish-cxx
+        if: contains(matrix.packages, 'kobo-lichess')
       - name: Build each app as it is published
         env:
           CC_armv7_unknown_linux_musleabihf: armv7-musl-cc
