@@ -6,6 +6,8 @@ collections. The examples below use sample data and show both random choices.
 
 ![Static and dynamic collections](media/desk-picker.jpg)
 
+[Compare all 20 dynamic choices in greyscale and colour](../README.md#dynamic-wallpapers).
+
 ![Colour wallpaper previews](media/desk-wallpapers.jpg)
 
 **Static** keeps a picture until you wake the reader. Random pictures
@@ -31,6 +33,15 @@ it even on power. Scheduled wakes stop on low battery. On readers without
 a usable RTC alarm, or if another alarm is already set, the next sleep
 uses the current date. A powered reader resting in Cobalt checks the time
 directly. The frontlight stays off during scheduled updates.
+
+## On a Clara BW
+
+The first two screen captures show a battery wake test with simulated
+dates. The ring moves from 31 December to 1 January without changing
+the reader’s clock. The third shows a live weather update while charging
+over USB. All three come from the Clara BW framebuffer.
+
+![December and January moon calendars followed by the Bengaluru forecast on a Clara BW](media/desk-clara-bw.webp)
 
 ## Personalise a scene
 
