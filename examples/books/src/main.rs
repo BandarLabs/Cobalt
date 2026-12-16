@@ -1848,6 +1848,7 @@ impl Books {
         self.place(context, handle, key, || Thumb {
             width,
             height,
+            colour: None,
             grey: document_preview(&preview, document.kind.badge(), width, height),
         })
     }
@@ -1886,6 +1887,7 @@ impl Books {
                     Some(Thumb {
                         width: cover_width,
                         height: cover_height,
+                        colour: None,
                         grey: document_preview(
                             &document.preview,
                             document.kind.badge(),
@@ -1898,11 +1900,8 @@ impl Books {
             thumbs.push(thumb);
         }
         let borrowed: Vec<Option<&Thumb>> = thumbs.iter().map(Option::as_ref).collect();
-        let grey = covers::stack(&borrowed, width, height);
-        self.place(context, handle, key, || Thumb {
-            width,
-            height,
-            grey,
+        self.place(context, handle, key, || {
+            covers::stack(&borrowed, width, height)
         })
     }
 
@@ -1929,6 +1928,7 @@ impl Books {
             let thumb = Thumb {
                 width,
                 height,
+                colour: None,
                 grey: typographic_cover(&document.title, document.author.as_deref(), width, height),
             };
             self.lettered.insert(document.id.clone(), (name, thumb));
@@ -1950,8 +1950,13 @@ impl Books {
             }
         }
         let thumb = picture();
-        let reference =
-            context.put_picture(PictureHandle(handle), thumb.width, thumb.height, thumb.grey)?;
+        let reference = context.put_picture_shown(
+            PictureHandle(handle),
+            thumb.width,
+            thumb.height,
+            thumb.grey,
+            thumb.colour,
+        )?;
         self.placed.insert(handle, (key, reference));
         Some(reference)
     }
@@ -2052,10 +2057,9 @@ impl Books {
             self.articles.changed = true;
         }
         let (width, height) = tile_pixels(context);
-        let thumb = description
-            .cover
-            .as_deref()
-            .and_then(|cover| covers::thumbnail(cover, width, height));
+        let thumb = description.cover.as_deref().and_then(|cover| {
+            covers::thumbnail(cover, width, height, context.panel_shows_colour())
+        });
         let kept = self
             .described
             .values()
@@ -2095,7 +2099,13 @@ impl Books {
 
     /// Keeps a decoded cover in memory, letting go of ones off the panel.
     fn hold(&mut self, id: &str, thumb: Thumb) {
-        if self.covers.len() >= HELD_COVERS {
+        // Keep the same off-screen memory budget with four bytes per pixel.
+        let limit = if thumb.colour.is_some() {
+            HELD_COVERS / 4
+        } else {
+            HELD_COVERS
+        };
+        if self.covers.len() >= limit {
             let away: Vec<String> = self
                 .covers
                 .keys()
@@ -2871,7 +2881,7 @@ impl Books {
         let thumb = match result {
             StoreResult::Loaded {
                 value: Some(bytes), ..
-            } => covers::from_png(&bytes),
+            } => covers::from_png(&bytes, context.panel_shows_colour()),
             _ => None,
         };
         if let Some(thumb) = thumb {
@@ -3710,8 +3720,8 @@ mod tests {
     /// The same book carrying `padding` bytes nothing in it refers to, so it
     /// takes several ranges to arrive without taking any longer to parse.
     fn a_book_with_a_cover_and(padding: usize) -> Vec<u8> {
-        let cover =
-            kobo_image::encode_png_grey(200, 300, &vec![0x20; 200 * 300]).expect("a cover picture");
+        let cover = kobo_image::encode_png_rgb(200, 300, &[160, 40, 90].repeat(200 * 300))
+            .expect("a cover picture");
         let members = [
             ("mimetype", b"application/epub+zip".to_vec()),
             (
@@ -3964,7 +3974,7 @@ mod tests {
         let key = covers::key("0/sea.epub", size, "sea");
         let kept = saved(&commands, &key).expect("the cover was kept in the store");
         assert!(
-            covers::from_png(&kept).is_some(),
+            covers::from_png(&kept, false).is_some(),
             "the kept cover reads back"
         );
         let text = words(&shown(commands.clone()));
@@ -3995,6 +4005,53 @@ mod tests {
             )),
             "the kept cover was not asked for"
         );
+    }
+
+    #[test]
+    fn a_colour_reader_refreshes_a_grey_cover_once_and_reuses_the_rgb_copy() {
+        let book = a_book_with_a_cover();
+        let size = u32::try_from(book.len()).unwrap();
+        let id = "0/sea.epub";
+        let key = covers::key(id, size, "sea");
+        let start = |colour, record| {
+            let mut runner = AppRunner::new(Books::empty()).showing_colour(colour);
+            runner.start();
+            answer_start(&mut runner, None, record, None);
+            runner.device_result(DeviceResult::Library {
+                entries: vec![entry(id, "sea", 1, size, true)],
+                truncated: false,
+            });
+            runner
+        };
+        let document = || DeviceResult::LibraryDocument {
+            id: id.to_owned(),
+            bytes: book.clone(),
+        };
+        let grey = start(false, None).device_result(document());
+        let record = saved(&grey, DESCRIBED).unwrap();
+        let mut colour = start(true, Some(record.clone()));
+        let reload = colour.store_result(StoreResult::Loaded {
+            key: key.clone(),
+            value: saved(&grey, &key),
+        });
+        assert!(reload.iter().any(|command| matches!(command,
+            Command::Device(DeviceRequest::ReadLibrary { id: requested }) if requested == id
+        )));
+        let refreshed = colour.device_result(document());
+        let rgb = saved(&refreshed, &key).unwrap();
+        let cached = start(true, Some(record)).store_result(StoreResult::Loaded {
+            key,
+            value: Some(rgb),
+        });
+        assert!(!cached
+            .iter()
+            .any(|command| matches!(command, Command::Device(DeviceRequest::ReadLibrary { .. }))));
+        for commands in [refreshed, cached] {
+            assert!(commands.iter().any(|command| matches!(command,
+                Command::PutPicture { format: kobo_sdk::PictureFormat::Rgb, pixels, .. }
+                if pixels.chunks_exact(3).any(|pixel| pixel == [160, 40, 90])
+            )));
+        }
     }
 
     #[test]

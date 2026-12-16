@@ -5,6 +5,8 @@ wait-for Kobo reader
 tap Kobo reader
 wait-for The Lighthouse Keeper
 expect A Winter Crossing
+expect-missing A Store Suggestion
+expect-missing A Store Preview
 expect Not downloaded
 shot books-kobo-reader
 tap A Winter Crossing
