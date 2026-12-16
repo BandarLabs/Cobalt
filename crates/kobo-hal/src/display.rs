@@ -1367,6 +1367,41 @@ mod tests {
     }
 
     #[test]
+    fn the_forma_candidate_is_only_claimed_for_its_measured_identity_and_pose() {
+        use kobo_profile::{Standing, TouchTransform, FORMA_377};
+        let mut snapshot = snapshot_for(
+            &FORMA_377,
+            IdentitySnapshot {
+                serial_prefix: Some("N782".into()),
+                firmware_version: Some("4.38.23828".into()),
+                kernel_release: Some("4.1.15-00287-gc98fdced63d6".into()),
+                device_code: Some(377),
+            },
+        );
+        let resolve =
+            |s: &DeviceSnapshot| super::resolve_profile(s, TouchTransform::Direct).unwrap();
+        let (profile, standing) = resolve(&snapshot);
+        assert_eq!(profile.id, "forma-377");
+        assert_eq!(standing, Standing::AwaitingReview);
+        assert_eq!(profile.touch_transform, TouchTransform::TransposeMirrorX);
+        assert!(kobo_profile::write_ready_profile(&snapshot).is_err());
+        assert_eq!(
+            profile.validate(&snapshot).write_blockers,
+            [WRITE_EVIDENCE_PENDING]
+        );
+        assert!(profile.unwaivable_write_blockers(&snapshot).is_empty());
+
+        snapshot.identity.kernel_release = Some("4.1.15-other".into());
+        assert!(!profile.unwaivable_write_blockers(&snapshot).is_empty());
+        snapshot.identity.kernel_release = Some(profile.kernel_release.into());
+        snapshot.identity.device_code = Some(380);
+        assert_eq!(resolve(&snapshot).1, Standing::Unmeasured);
+        snapshot.identity.device_code = Some(377);
+        snapshot.framebuffer.as_mut().unwrap().rotation = 1;
+        assert_eq!(resolve(&snapshot).1, Standing::Unmeasured);
+    }
+
+    #[test]
     fn a_measured_session_refuses_a_touch_calibration() {
         let display = DisplaySession::open_verified(
             &CLARA_BW_391,
