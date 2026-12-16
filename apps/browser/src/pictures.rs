@@ -35,9 +35,8 @@ pub enum State {
     Fetching(TaskId),
     /// Coming off the shelf, fitted and reduced when it was first shown.
     Reading,
-    Shown,
-    /// Refused, unreachable or undecodable. The room stays empty and the
-    /// description under it says what it was.
+    Shown(u32, u32),
+    /// Refused, unreachable or undecodable. Hide the frame and keep any caption.
     Failed,
 }
 
@@ -78,14 +77,13 @@ impl Pictures {
         for (image, state) in std::mem::take(&mut self.states) {
             match state {
                 State::Fetching(task) => context.cancel(task),
-                State::Shown => context.drop_picture(picture_handle(image)),
+                State::Shown(..) => context.drop_picture(picture_handle(image)),
                 State::Reading | State::Failed => {}
             }
         }
         std::mem::take(&mut self.reading).into_keys().collect()
     }
 
-    #[cfg(test)]
     #[must_use]
     pub fn state(&self, image: usize) -> Option<State> {
         self.states.get(&image).copied()
@@ -166,8 +164,9 @@ impl Pictures {
                 picture.pixels.to_vec(),
             )
         });
-        if shown.is_some() {
-            self.states.insert(image, State::Shown);
+        if let Some(tile) = shown {
+            self.states
+                .insert(image, State::Shown(tile.source.0, tile.source.1));
             true
         } else {
             // Asked for from the site next time it is wanted.
@@ -207,18 +206,18 @@ impl Pictures {
                         picture.colour,
                         picture.pixels,
                     )
-                    .map(|_| packed)
+                    .map(|tile| (packed, tile.source))
                 })
             }
             _ => None,
         };
-        let state = if packed.is_some() {
-            State::Shown
+        if let Some((bytes, (width, height))) = packed {
+            self.states.insert(image, State::Shown(width, height));
+            Some(bytes)
         } else {
-            State::Failed
-        };
-        self.states.insert(image, state);
-        packed
+            self.states.insert(image, State::Failed);
+            None
+        }
     }
 }
 

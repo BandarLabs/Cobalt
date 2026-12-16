@@ -559,7 +559,10 @@ fn prose(builder: ScreenBuilder, runs: &[Run]) -> ScreenBuilder {
 /// Flattens a document into pieces, with each anchor's piece index.
 #[must_use]
 pub fn pieces(document: &Document) -> (Vec<Piece>, Vec<(String, usize)>) {
-    let mut flat = Flattener::default();
+    let mut flat = Flattener {
+        links: &document.links,
+        ..Flattener::default()
+    };
     if let Some(note) = warnings_note(&document.warnings) {
         flat.out.push(Piece::Note(note));
     }
@@ -635,7 +638,8 @@ fn warnings_note(warnings: &[Warning]) -> Option<String> {
 }
 
 #[derive(Default)]
-struct Flattener {
+struct Flattener<'a> {
+    links: &'a [kobo_web_document::Link],
     out: Vec<Piece>,
     anchors: Vec<(String, usize)>,
     /// Images met so far, which is the next image's index in
@@ -651,7 +655,7 @@ struct Style {
     link: Option<usize>,
 }
 
-impl Flattener {
+impl Flattener<'_> {
     fn anchor(&mut self, anchor: Option<&String>) {
         if let Some(anchor) = anchor {
             self.anchors.push((anchor.clone(), self.out.len()));
@@ -739,7 +743,36 @@ impl Flattener {
             Block::Image(image) => {
                 let index = self.images;
                 self.images = self.images.saturating_add(1);
-                if let (Some(width), Some(height)) = (image.width, image.height) {
+                // Reserve space for content photos whose dimensions normally
+                // come from CSS. Keep icons, unknown endpoints and spacers out
+                // of the automatic picture fetch path.
+                let size = image.width.zip(image.height).or_else(|| {
+                    let path = image.src.path().to_ascii_lowercase();
+                    let photo = [".jpeg", ".jpg", ".png"]
+                        .iter()
+                        .any(|ext| path.ends_with(ext));
+                    // An image linking to a larger copy is still content.
+                    // Do not enlarge unsized buttons leading to other pages.
+                    let button = image.link.is_some_and(|id| {
+                        self.links.get(id).is_none_or(|link| {
+                            link.target.path().rsplit('/').next()
+                                != image.src.path().rsplit('/').next()
+                        })
+                    });
+                    if !photo
+                        || button
+                        || image.width.is_some_and(|x| x < 240)
+                        || image.height.is_some_and(|y| y < 135)
+                        || ["icon", "avatar", "logo", "badge", "sprite", "pixel"]
+                            .iter()
+                            .any(|word| path.contains(word))
+                    {
+                        return None;
+                    }
+                    let width = image.width.unwrap_or(800);
+                    Some((width, image.height.unwrap_or(width.saturating_mul(9) / 16)))
+                });
+                if let Some((width, height)) = size {
                     if width >= PICTURE_MIN_SIDE && height >= PICTURE_MIN_SIDE {
                         self.out.push(Piece::Picture {
                             image: index,
@@ -750,6 +783,15 @@ impl Flattener {
                             return;
                         }
                     }
+                }
+                // Tiny inline favicons are decorative. Do not turn each
+                // one into a separate line between a title and its snippet.
+                if image.link.is_none()
+                    && image.alt.trim().is_empty()
+                    && (image.width.is_some_and(|v| v < PICTURE_MIN_SIDE)
+                        || image.height.is_some_and(|v| v < PICTURE_MIN_SIDE))
+                {
+                    return;
                 }
                 let alt = drawable(image.alt.trim());
                 let label = if alt.is_empty() {

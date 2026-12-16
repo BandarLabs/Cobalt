@@ -27,6 +27,11 @@ styles and images. Tap a link on the page or choose it from Links. Use the
 page edges to turn pages and the Zoom panel to increase, decrease or reset
 the size. GET forms can submit data. POST forms stop at review.
 
+Browse uses the search fields and links in the HTML returned by Google and
+DuckDuckGo. It opens DuckDuckGo’s HTML site for script-free searches. When a
+site asks you to select pictures, Browse shows the images with their checkboxes.
+It cannot submit a POST verification form or run a script-only redirect.
+
 Page view uses two panel pixels per CSS pixel at 100%. It draws text at panel
 resolution and sends only the visible page. Colour screens and link-heavy
 indexes can open directly in Page view for pages up to 128 KiB. Larger

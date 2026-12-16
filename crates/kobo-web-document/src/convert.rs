@@ -69,6 +69,7 @@ struct Converter<'a> {
     warnings: Vec<Warning>,
     pending_anchor: Option<String>,
     title: Option<String>,
+    icon: Option<Url>,
     main: Main,
     /// Where the first "skip to content" link points, for a page without
     /// `<main>`.
@@ -195,6 +196,7 @@ fn convert_with_colours(
         in_form: false,
         forms: 0,
         title: None,
+        icon: None,
         main: Main::Looking,
         skip_target: None,
         in_main: false,
@@ -220,8 +222,9 @@ fn convert_with_colours(
     }
     // Some blogs have neither <main> nor a skip link. Only skip a prefix
     // when the document title identifies a heading followed by real prose.
+    let headline = article_start(&blocks, converter.title.as_deref());
     if converter.main == Main::Looking && converter.skip_target.is_none() {
-        if let Some(start) = article_start(&blocks, converter.title.as_deref()) {
+        if let Some(start) = headline {
             if let Block::Heading { anchor, .. } = &mut blocks[start] {
                 converter.main = Main::Found(
                     anchor
@@ -246,9 +249,11 @@ fn convert_with_colours(
             reader.insert(0, before);
         }
     }
+    trim_reader_prefix(&blocks, &mut reader, headline);
     converter.warnings.sort();
     converter.warnings.dedup();
     crate::Document {
+        icon: converter.icon,
         title: converter.title,
         base: Some(converter.base),
         blocks,
@@ -264,10 +269,43 @@ fn convert_with_colours(
     }
 }
 
+fn trim_reader_prefix(blocks: &[Block], reader: &mut Vec<usize>, headline: Option<usize>) {
+    // <main> can begin with a second copy of the navigation, a list
+    // of sponsors, or a repository file table. Within it, prefer a
+    // title-matched story over that furniture. Leave any prose before
+    // the heading in place, and keep all blocks in the full-page view.
+    if let (Some(&first), Some(start)) = (reader.first(), headline) {
+        if start > first && reader.contains(&start) {
+            let prefix = &blocks[first..start];
+            let mut text = String::new();
+            if (prefix.len() >= 4
+                || prefix
+                    .iter()
+                    .any(|b| matches!(b, Block::List { .. } | Block::Table(_))))
+                && !prefix.iter().any(|b| {
+                    let Block::Paragraph { content, .. } = b else {
+                        return false;
+                    };
+                    text.clear();
+                    flatten(content, &mut text);
+                    !content.iter().any(|p| matches!(p, Inline::Link { .. }))
+                        && text.chars().count() > 160
+                })
+            {
+                reader.retain(|&index| index >= start);
+            }
+        }
+    }
+}
+
 fn article_start(blocks: &[Block], title: Option<&str>) -> Option<usize> {
-    let title = title?.to_lowercase();
+    let title = title?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
     let mut text = String::new();
-    for (i, block) in blocks.iter().enumerate().take(160).skip(2) {
+    for (i, block) in blocks.iter().enumerate().take(320).skip(2) {
         let Block::Heading {
             level: 1 | 2,
             content,
@@ -278,11 +316,30 @@ fn article_start(blocks: &[Block], title: Option<&str>) -> Option<usize> {
         };
         text.clear();
         flatten(content, &mut text);
-        let heading = text.trim();
-        if heading.chars().count() < 8 || !title.contains(&heading.to_lowercase()) {
+        let heading = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let heading = heading.to_lowercase();
+        if heading.chars().count() < 8 {
             continue;
         }
-        if blocks[i + 1..].iter().take(12).any(|block| {
+        // A publisher may shorten an updated headline in the title tag.
+        let exact = title.contains(&heading);
+        let prefix = heading
+            .split_once(':')
+            .is_some_and(|(lead, _)| lead.chars().count() >= 14 && title.starts_with(lead));
+        if !exact && !prefix {
+            continue;
+        }
+        if exact
+            && heading.chars().count() >= 30
+            && blocks[..i]
+                .iter()
+                .rev()
+                .take(4)
+                .any(|b| matches!(b, Block::List { .. }))
+        {
+            return Some(i);
+        }
+        if blocks[i + 1..].iter().take(16).any(|block| {
             let Block::Paragraph { content, .. } = block else {
                 return false;
             };
@@ -439,6 +496,16 @@ impl Converter<'_> {
                     if !text.is_empty() {
                         self.title = Some(text);
                     }
+                }
+                Some("link")
+                    if self.icon.is_none()
+                        && self
+                            .attr(child, "rel")
+                            .is_some_and(|rel| rel.eq_ignore_ascii_case("image_src")) =>
+                {
+                    self.icon = self
+                        .attr(child, "href")
+                        .and_then(|s| self.base.join(s).ok());
                 }
                 Some("head" | "html") => self.read_head(child, depth + 1),
                 _ => {}
@@ -863,6 +930,10 @@ impl Converter<'_> {
                 }
             }
             "br" => gather.inlines.push(Inline::LineBreak),
+            // Web components often wrap an entire article, table or form.
+            // Walking them as inlines flattens all their descendants into one
+            // paragraph. Transparent wrappers must still visit block children.
+            tag if tag.contains('-') => self.blocks_in(handle, depth, blocks, gather),
             tag if CONTAINERS.contains(&tag) => {
                 self.flush(blocks, gather);
                 if let Some(anchor) = self.attr(handle, "id") {
@@ -969,7 +1040,37 @@ impl Converter<'_> {
                 self.inlines_in(handle, depth, gather);
                 push_text(&mut gather.inlines, " ");
             }
+            "span" | "time" => self.inline_label(handle, depth, gather),
             _ => self.inlines_in(handle, depth, gather),
+        }
+    }
+
+    // Preserve metadata spacing when a page relies on utility classes.
+    fn inline_label(&mut self, handle: Handle, depth: usize, gather: &mut Gather) {
+        let classes = self.attr(handle, "class").unwrap_or("");
+        let margin = classes
+            .split_ascii_whitespace()
+            .any(|c| c.starts_with("mr-") && c != "mr-0");
+        let gap = self.nodes[handle]
+            .parent
+            .and_then(|p| self.attr(p, "class"))
+            .is_some_and(|s| {
+                s.split_ascii_whitespace()
+                    .any(|c| c.starts_with("gap-") && !c.ends_with("-0"))
+            });
+        let chip = classes
+            .split_ascii_whitespace()
+            .any(|c| c == "chip" || c.ends_with("_chip"));
+        if (gap || chip) && !gather.inlines.is_empty() && !inline_tail_space(&gather.inlines) {
+            push_text(&mut gather.inlines, " ");
+        }
+        self.inlines_in(handle, depth, gather);
+        if margin
+            || gather.inlines.last().is_some_and(|i| {
+                matches!(i, Inline::Text(t) | Inline::ColouredText { text: t, .. } if t.ends_with(':'))
+            })
+        {
+            push_text(&mut gather.inlines, " ");
         }
     }
 
@@ -1047,6 +1148,14 @@ impl Converter<'_> {
     }
 
     fn image(&mut self, handle: Handle, link: Option<usize>) -> Option<ImageRef> {
+        // A lazy-loading placeholder can precede the actual no-script image.
+        if self.attr(handle, "class").is_some_and(|classes| {
+            classes
+                .split_ascii_whitespace()
+                .any(|class| matches!(class, "hide-when-no-script" | "hide-no-js" | "requires-js"))
+        }) {
+            return None;
+        }
         let src = self
             .attr(handle, "src")
             .filter(|s| !s.trim().is_empty() && !s.trim_start().starts_with("data:"))
@@ -1214,6 +1323,38 @@ impl Converter<'_> {
             }
             self.flush(blocks, gather);
         }
+    }
+
+    fn checkbox_image(&mut self, form: Handle, input: Handle) -> Option<ImageRef> {
+        // The semantic pass skips label contents to avoid duplicating their text.
+        // Associate a picture with its control before that pass, never with a
+        // neighbouring field or with the page's ordinary image sequence.
+        let id = self.attr(input, "id");
+        let mut stack = vec![form];
+        while let Some(node) = stack.pop() {
+            if self.hidden(node) || self.tag(node).is_some_and(|t| DROPPED.contains(&t)) {
+                continue;
+            }
+            if self.tag(node) == Some("label")
+                && self.attr(node, "for").map_or_else(
+                    || self.contains(node, input),
+                    |target| !target.is_empty() && Some(target) == id,
+                )
+            {
+                let mut children = vec![node];
+                while let Some(child) = children.pop() {
+                    if self.hidden(child) || self.tag(child).is_some_and(|t| DROPPED.contains(&t)) {
+                        continue;
+                    }
+                    if self.tag(child) == Some("img") {
+                        return self.image(child, None);
+                    }
+                    children.extend(self.nodes[child].children.iter().rev().copied());
+                }
+            }
+            stack.extend(self.nodes[node].children.iter().rev().copied());
+        }
+        None
     }
 
     /// The words of the `<label>` that names an input: one pointing at its
@@ -1503,16 +1644,34 @@ impl Converter<'_> {
                         });
                     }
                     ("hidden", Some(name)) => fields.push(Field::Hidden { name, value }),
-                    ("checkbox", Some(name)) => fields.push(Field::Checkbox {
-                        label: self.field_label(handle, node, &name),
-                        name,
-                        value: if value.is_empty() {
-                            "on".to_owned()
-                        } else {
-                            value
-                        },
-                        checked: self.attr(node, "checked").is_some(),
-                    }),
+                    ("checkbox", Some(name)) => {
+                        let image = self.checkbox_image(handle, node).map(Box::new);
+                        let fallback = image.as_ref().map_or_else(
+                            || name.clone(),
+                            |im| {
+                                if im.alt.trim().is_empty() {
+                                    let index = 1 + fields
+                                        .iter()
+                                        .filter(|f| matches!(f, Field::Checkbox { .. }))
+                                        .count();
+                                    format!("Image {index}")
+                                } else {
+                                    im.alt.clone()
+                                }
+                            },
+                        );
+                        fields.push(Field::Checkbox {
+                            image,
+                            label: self.field_label(handle, node, &fallback),
+                            name,
+                            value: if value.is_empty() {
+                                "on".to_owned()
+                            } else {
+                                value
+                            },
+                            checked: self.attr(node, "checked").is_some(),
+                        });
+                    }
                     ("radio", Some(name)) => {
                         self.radio_field(handle, node, name, value, &mut fields);
                     }

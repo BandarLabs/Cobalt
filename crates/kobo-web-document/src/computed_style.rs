@@ -45,6 +45,8 @@ pub enum Property {
     MarginBottom,
     Direction,
     UnicodeBidi,
+    BorderSpacing,
+    TextTransform,
     TextAlign,
     VerticalAlign,
     /// CANDIDATE (ext entry only): `list-style-type: none`; inherited. Every other value is refused by the parser.
@@ -440,6 +442,8 @@ pub enum Value {
     MinHeightRem(u32),
     Direction(Direction),
     UnicodeBidi(UnicodeBidi),
+    BorderSpacing(u32),
+    TextTransform(TextTransform),
     TextAlign(TextAlign),
     VerticalAlign(VerticalAlign),
     /// `true` only for an explicit `list-style-type: none`; `false` is the unmodelled default marker.
@@ -605,6 +609,15 @@ pub enum TextDecoration {
     Unpainted,
 }
 
+/// Case mapping is applied before text measurement and wrapping.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextTransform {
+    None,
+    Capitalize,
+    Uppercase,
+    Lowercase,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FontStyle {
     Normal,
@@ -687,6 +700,8 @@ pub struct Computed {
     pub margin_bottom: Margin,
     pub direction: Direction,
     pub unicode_bidi: UnicodeBidi,
+    pub border_spacing: u32,
+    pub text_transform: TextTransform,
     pub text_align: TextAlign,
     pub vertical_align: VerticalAlign,
     /// Inherited. `true` only for an explicit `list-style-type: none` (no marker); `false` keeps the
@@ -765,6 +780,8 @@ impl Computed {
         margin_bottom: Margin::Px(0),
         direction: Direction::Ltr,
         unicode_bidi: UnicodeBidi::Normal,
+        border_spacing: 2,
+        text_transform: TextTransform::None,
         text_align: TextAlign::Initial,
         vertical_align: VerticalAlign::Baseline,
         list_style_none: false,
@@ -854,7 +871,7 @@ impl Computed {
     /// (or in [`Property::DECOR`], which is chained in below) is silently dropped - that is how
     /// mask-image was lost after it had already reached the property match. Keep it in sync: the
     /// test `every_property_is_cascaded_or_decor` pins the union against the variant count.
-    const CASCADED: [Property; 52] = [
+    const CASCADED: [Property; 54] = [
         Property::Display,
         Property::Position,
         Property::Float,
@@ -890,6 +907,8 @@ impl Computed {
         Property::MarginBottom,
         Property::Direction,
         Property::UnicodeBidi,
+        Property::BorderSpacing,
+        Property::TextTransform,
         Property::TextAlign,
         Property::VerticalAlign,
         Property::ListStyleType,
@@ -948,6 +967,8 @@ impl Computed {
             margin_bottom: initial.margin_bottom,
             direction: parent.unwrap_or(initial).direction,
             unicode_bidi: UnicodeBidi::Normal,
+            border_spacing: parent.unwrap_or(initial).border_spacing,
+            text_transform: parent.unwrap_or(initial).text_transform,
             text_align: parent.unwrap_or(initial).text_align,
             vertical_align: VerticalAlign::Baseline,
             list_style_none: parent.unwrap_or(initial).list_style_none,
@@ -1018,6 +1039,12 @@ impl Computed {
                 Property::MarginBottom => Value::Margin(initial.margin_bottom),
                 Property::UnicodeBidi => Value::UnicodeBidi(parent.unwrap_or(initial).unicode_bidi),
                 Property::Direction => Value::Direction(parent.unwrap_or(initial).direction),
+                Property::BorderSpacing => {
+                    Value::BorderSpacing(parent.unwrap_or(initial).border_spacing)
+                }
+                Property::TextTransform => {
+                    Value::TextTransform(parent.unwrap_or(initial).text_transform)
+                }
                 Property::TextAlign => Value::TextAlign(parent.unwrap_or(initial).text_align),
                 Property::VerticalAlign => Value::VerticalAlign(initial.vertical_align),
                 Property::ListStyleType => {
@@ -1148,6 +1175,12 @@ impl Computed {
                 }
                 Value::VerticalAlign(align) if property == Property::VerticalAlign => {
                     computed.vertical_align = align;
+                }
+                Value::BorderSpacing(spacing) if property == Property::BorderSpacing => {
+                    computed.border_spacing = spacing;
+                }
+                Value::TextTransform(transform) if property == Property::TextTransform => {
+                    computed.text_transform = transform;
                 }
                 Value::TextAlign(align) if property == Property::TextAlign => {
                     computed.text_align = align;
@@ -1410,6 +1443,8 @@ fn resolve(
         Property::MarginBottom => Value::Margin(initial.margin_bottom),
         Property::UnicodeBidi => Value::UnicodeBidi(initial.unicode_bidi),
         Property::Direction => Value::Direction(initial.direction),
+        Property::BorderSpacing => Value::BorderSpacing(initial.border_spacing),
+        Property::TextTransform => Value::TextTransform(initial.text_transform),
         Property::TextAlign => Value::TextAlign(initial.text_align),
         Property::VerticalAlign => Value::VerticalAlign(initial.vertical_align),
         Property::ListStyleType => Value::ListStyleNone(initial.list_style_none),
@@ -1474,6 +1509,8 @@ fn resolve(
         Property::MarginBottom => Value::Margin(parent.unwrap_or(initial).margin_bottom),
         Property::UnicodeBidi => Value::UnicodeBidi(parent.unwrap_or(initial).unicode_bidi),
         Property::Direction => Value::Direction(parent.unwrap_or(initial).direction),
+        Property::BorderSpacing => Value::BorderSpacing(parent.unwrap_or(initial).border_spacing),
+        Property::TextTransform => Value::TextTransform(parent.unwrap_or(initial).text_transform),
         Property::TextAlign => Value::TextAlign(parent.unwrap_or(initial).text_align),
         Property::VerticalAlign => Value::VerticalAlign(parent.unwrap_or(initial).vertical_align),
         Property::ListStyleType => Value::ListStyleNone(parent.unwrap_or(initial).list_style_none),
@@ -1515,6 +1552,8 @@ fn resolve(
         Value::Unset => match property {
             Property::Color
             | Property::Direction
+            | Property::BorderSpacing
+            | Property::TextTransform
             | Property::TextAlign
             | Property::ListStyleType
             | Property::Visibility
@@ -1549,6 +1588,8 @@ fn resolve(
                         property,
                         Property::Color
                             | Property::Direction
+                            | Property::BorderSpacing
+                            | Property::TextTransform
                             | Property::TextAlign
                             | Property::ListStyleType
                             | Property::Visibility
@@ -1641,6 +1682,8 @@ mod tests {
             margin_bottom: Margin::Px(0),
             direction: Direction::Ltr,
             unicode_bidi: UnicodeBidi::Normal,
+            border_spacing: 2,
+            text_transform: TextTransform::None,
             text_align: TextAlign::Initial,
             vertical_align: VerticalAlign::Baseline,
             list_style_none: false,
@@ -1695,6 +1738,8 @@ mod tests {
                 margin_bottom: Margin::Px(0),
                 direction: Direction::Ltr,
                 unicode_bidi: UnicodeBidi::Normal,
+                border_spacing: 2,
+                text_transform: TextTransform::None,
                 text_align: TextAlign::Initial,
                 vertical_align: VerticalAlign::Baseline,
                 list_style_none: false,
@@ -1831,7 +1876,7 @@ mod tests {
         // then silently dropped, with no refusal count to show for it. This pins the union against
         // the variant count so a new variant cannot be added unwired: if you add one, this fails
         // and tells you to wire it.
-        const VARIANTS: usize = 70;
+        const VARIANTS: usize = 72;
         let union = Computed::CASCADED.len() + Property::DECOR.len();
         assert_eq!(
             union,
@@ -1910,6 +1955,8 @@ mod tests {
             margin_bottom: Margin::Px(0),
             direction: Direction::Ltr,
             unicode_bidi: UnicodeBidi::Normal,
+            border_spacing: 2,
+            text_transform: TextTransform::None,
             text_align: TextAlign::Initial,
             vertical_align: VerticalAlign::Baseline,
             list_style_none: false,
@@ -1973,6 +2020,8 @@ mod tests {
                     margin_bottom: Margin::Px(0),
                     direction: Direction::Ltr,
                     unicode_bidi: UnicodeBidi::Normal,
+                    border_spacing: 2,
+                    text_transform: TextTransform::None,
                     text_align: TextAlign::Initial,
                     vertical_align: VerticalAlign::Baseline,
                     list_style_none: false,

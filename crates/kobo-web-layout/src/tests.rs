@@ -349,8 +349,8 @@ fn an_image_with_a_declared_size_gets_room_and_keeps_its_description() {
         .collect();
     assert_eq!(
         pictures,
-        vec![(0, 640, 480)],
-        "only the sized, visible image"
+        vec![(0, 640, 480), (1, 800, 450)],
+        "keep the declared size and reserve a slot for the unsized photo"
     );
     let text: Vec<String> = pieces.iter().map(text_of_piece).collect();
     assert!(text.contains(&"Image: A chart".to_owned()));

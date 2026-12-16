@@ -1767,6 +1767,23 @@ mod tests {
     }
 
     #[test]
+    fn full_width_table_with_no_spacing_matches_stacked_blocks() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let raster = |html: &[u8]| {
+            PageView::paint(html, 536, 600, 2, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let reference = raster(br"<!doctype html><div style='border:1px solid black'><div>First</div><div>Second</div></div>");
+        let table = raster(br"<!doctype html><style><![CDATA[table { border:1px solid black; width:100%; border-spacing:0px } td { padding:0 }]]></style><table><tr><td>First</td></tr><tr><td>Second</td></tr></table>");
+        assert!(reference.iter().any(|&channel| channel != 255));
+        assert!(
+            reference == table,
+            "cell positions and the outer border must coincide"
+        );
+    }
+
+    #[test]
     fn native_table_links_survive_grid_and_spanning_fallback() {
         let face = PageFontAdapter::bundled().expect("bundled faces");
         let html = br#"<!doctype html><table><tr><td><a href="/grid">Grid link</a></td><td>Second</td></tr></table><table><caption>Caption retained</caption><tr><td rowspan=2><a href="/stack">Stack link</a></td></tr></table><p>After</p>"#;

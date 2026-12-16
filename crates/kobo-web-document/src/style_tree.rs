@@ -635,7 +635,7 @@ impl StyleTree {
                     image: None,
                     table_span: (1, 1),
                     table_cell_spacing: 2,
-                    text: Some(text.clone()),
+                    text: Some(transformed_text(text, inherited.text_transform)),
                     style: inherited,
                 });
                 if let Some(parent) = parent {
@@ -2302,14 +2302,25 @@ fn matched_rules(
                         continue;
                     }
                 }
-                nodes[handle]
+                let source: String = nodes[handle]
                     .children
                     .iter()
                     .filter_map(|&child| match &nodes[child].data {
                         Data::Text(text) => Some(text.as_str()),
                         _ => None,
                     })
-                    .collect()
+                    .collect();
+                // XHTML styles arrive through the HTML tokenizer, which
+                // leaves a CDATA wrapper in the raw text.
+                if let Some(contents) = source
+                    .trim()
+                    .strip_prefix("<![CDATA[")
+                    .and_then(|s| s.strip_suffix("]]>"))
+                {
+                    contents.to_owned()
+                } else {
+                    source
+                }
             }
             _ => continue,
         };
@@ -3026,15 +3037,10 @@ pub(crate) fn properties_with(
                 continue;
             }
         }
-        // Explicit non-admission for inline glyph/visibility changes, including
-        // empty ancestors. Never classify these as harmless bare phrases. CROSS-REF (FL21): under the ext entry ONLY, the
-        // exact INITIAL values `visibility:visible`, `letter-spacing:normal`, `word-spacing:normal` and (FL24) `text-transform:none` are skipped earlier by
-        // INITIAL_NOOPS and never reach this gate; every other value of these properties, and every value on the default
-        // entry, still lands here and refuses.
-        if matches!(
-            name.as_str(),
-            "text-transform" | "letter-spacing" | "word-spacing"
-        ) || (name == "visibility" && !em_font)
+        // Case mapping needs a real inherited value, including explicit
+        // none, which resets an ancestor's transform.
+        if matches!(name.as_str(), "letter-spacing" | "word-spacing")
+            || (!em_font && matches!(name.as_str(), "visibility" | "text-transform"))
         {
             unsupported = true;
             continue;
@@ -3574,6 +3580,32 @@ pub(crate) fn properties_with(
                     _ => None,
                 })
                 .map(|v| (Property::VerticalAlign, v)),
+            // One non-negative pixel length applies on both axes. The
+            // bounded automatic table layout uses separated borders.
+            "border-spacing" if em_font => parse_keyword(value)
+                .or_else(|| {
+                    let px = if value == "0" {
+                        0
+                    } else {
+                        value.strip_suffix("px")?.parse::<u32>().ok()?
+                    };
+                    (px <= 32).then_some(Value::BorderSpacing(px))
+                })
+                .map(|v| (Property::BorderSpacing, v)),
+            "text-transform" if em_font => {
+                use crate::computed_style::TextTransform;
+                parse_keyword(value)
+                    .or_else(|| {
+                        Some(Value::TextTransform(match value {
+                            "capitalize" => TextTransform::Capitalize,
+                            "uppercase" => TextTransform::Uppercase,
+                            "lowercase" => TextTransform::Lowercase,
+                            "none" => TextTransform::None,
+                            _ => return None,
+                        }))
+                    })
+                    .map(|v| (Property::TextTransform, v))
+            }
             "text-align" => parse_keyword(value)
                 .or(match value {
                     "left" => Some(Value::TextAlign(TextAlign::Left)),
@@ -7150,7 +7182,6 @@ mod custom_property_tests {
 /// FL20 candidate: initial-value declarations accepted as no-ops under the extended entry only.
 const INITIAL_NOOPS: &[(&str, &str)] = &[
     ("opacity", "1"),
-    ("text-transform", "none"),
     ("overflow-anchor", "auto"),
     ("text-shadow", "none"),
     ("transform-origin", "50% 50%"),
@@ -8042,5 +8073,33 @@ mod before_after_tests {
         let d = parse_style_tree(h.as_bytes(), &[], &Limits::DEFAULT);
         assert!(!d.unsupported);
         assert!(d.generated_pseudo_skips >= 1);
+    }
+}
+
+/// Keep source byte offsets stable for selection and zoom anchors. Only
+/// ASCII letters change case. Preserve already-capitalized acronyms and
+/// do not let leading punctuation consume the start of a word.
+fn transformed_text(text: &str, transform: crate::computed_style::TextTransform) -> String {
+    use crate::computed_style::TextTransform;
+    match transform {
+        TextTransform::None => text.to_owned(),
+        TextTransform::Uppercase => text.to_ascii_uppercase(),
+        TextTransform::Lowercase => text.to_ascii_lowercase(),
+        TextTransform::Capitalize => {
+            let mut first = true;
+            text.chars()
+                .map(|c| {
+                    if c.is_whitespace() || c == '-' {
+                        first = true;
+                    }
+                    if first && c.is_alphanumeric() {
+                        first = false;
+                        c.to_ascii_uppercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        }
     }
 }

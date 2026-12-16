@@ -234,6 +234,8 @@ pub enum Field {
         radio: bool,
     },
     Checkbox {
+        /// The image in an associated label, in control order, even without HTML dimensions.
+        image: Option<Box<ImageRef>>,
         name: String,
         value: String,
         label: String,
@@ -278,6 +280,8 @@ pub enum Warning {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Document {
+    /// Explicit page image or touch icon for search and link previews.
+    pub icon: Option<Url>,
     pub title: Option<String>,
     /// Where relative references were resolved from: `<base href>` if the
     /// page gave a usable one, otherwise the page's own address.
@@ -320,6 +324,7 @@ impl Document {
             return None;
         }
         Some(Document {
+            icon: self.icon.clone(),
             title: self.title.clone(),
             base: self.base.clone(),
             blocks: self

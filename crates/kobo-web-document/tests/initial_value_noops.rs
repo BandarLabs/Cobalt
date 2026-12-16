@@ -123,8 +123,7 @@ fn non_initial_values_of_the_same_properties_still_refuse() {
         "visibility:hidden",
         "opacity:0.5",
         "opacity:0",
-        "text-transform:uppercase",
-        "text-transform:capitalize",
+        "text-transform:full-width",
         "overflow-anchor:none",
         "text-shadow:1px 1px red",
         "transform-origin:0 0",
@@ -183,4 +182,35 @@ fn non_initial_values_of_the_same_properties_still_refuse() {
     ] {
         assert_eq!(pixels(d, true), None, "{d}");
     }
+}
+
+#[test]
+fn case_mapping_inherits_resets_and_preserves_acronyms() {
+    let doc = br"<!doctype html><style>body {text-transform:capitalize} .reset {text-transform:none} .up {text-transform:uppercase} .down {text-transform:lowercase}</style><div>filler text FiLlEr API</div><p class=reset>some text</p><p class=up>some text</p><p class=down>SoME TEXT</p>";
+    let tree = parse_style_tree_with_inline_sheets_and_selectors(
+        doc,
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+    );
+    assert!(!tree.unsupported);
+    let text: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.parent
+                .is_some_and(|parent| tree.nodes[parent].tag != "style")
+        })
+        .filter_map(|n| n.text.as_deref())
+        .collect();
+    assert_eq!(
+        text,
+        [
+            "Filler Text FiLlEr API",
+            "some text",
+            "SOME TEXT",
+            "some text"
+        ]
+    );
 }

@@ -431,7 +431,11 @@ impl<F: FontProvider> Painter<'_, F> {
             .padding_right
             .checked_add(style.padding_left)
             .ok_or("table-outer-edges")?;
-        let width_edges = horizontal_edges.checked_add(4).ok_or("table-outer-edges")?;
+        let spacing = style.border_spacing.min(32);
+        let gap = i64::from(spacing);
+        let width_edges = horizontal_edges
+            .checked_add(2 * spacing)
+            .ok_or("table-outer-edges")?;
         let grid_x = x + i64::from(style.padding_left);
         let rows = self.table_rows(table)?;
         let mut grid = Vec::new();
@@ -577,14 +581,13 @@ impl<F: FontProvider> Painter<'_, F> {
                     .saturating_sub(width_edges),
             ),
         };
-        // Default HTML separated-border spacing is 2px on each axis. Author
-        // spacing/collapsing declarations remain refused by the style census.
+        // Count outer gaps in width_edges and inner gaps in the column grid.
         let columns = size_columns(
             count,
             &cells,
             available.saturating_sub(width_edges),
             specified,
-            2,
+            spacing,
             &fixed,
         )
         .map_err(|_| "table-column-sizing")?;
@@ -663,13 +666,13 @@ impl<F: FontProvider> Painter<'_, F> {
         }
         let top = top + caption_height;
         let entry = commands.len();
-        let mut y = top + i64::from(style.padding_top) + 2;
+        let mut y = top + i64::from(style.padding_top) + gap;
         let mut group_extents: Vec<(usize, i64, i64)> = Vec::new();
         let mut first_row_baseline = None;
         let mut alignment_fallback = false;
         for (row_number, row) in grid.iter().enumerate() {
             let row_entry = commands.len();
-            let mut cell_x = grid_x + 2;
+            let mut cell_x = grid_x + gap;
             // CSS 2.2 17.5.3: an authored row height is a minimum,
             // alongside cell heights and the space needed by their content.
             // Percentage row heights remain undefined here and do not impose
@@ -688,7 +691,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 let span = node.table_span.0 as usize;
                 let width = columns.widths[column..column + span]
                     .iter()
-                    .try_fold(2 * (node.table_span.0 - 1), |width, value| {
+                    .try_fold(spacing * (node.table_span.0 - 1), |width, value| {
                         width.checked_add(*value)
                     })
                     .ok_or("table-cell-width")?;
@@ -773,7 +776,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 }
                 height = height.max(natural.max(declared).max(minimum));
                 painted_cells.push((cell, cell_x, width, ink, block_cell, natural, baseline));
-                cell_x += i64::from(width) + 2;
+                cell_x += i64::from(width) + gap;
             }
             // Inline-content cells expose their actual first-line baseline.
             let row_baseline = painted_cells
@@ -911,7 +914,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 table_fill(
                     commands,
                     row_entry,
-                    grid_x + 2,
+                    grid_x + gap,
                     y,
                     columns.width,
                     height,
@@ -934,7 +937,7 @@ impl<F: FontProvider> Painter<'_, F> {
                     group_extents.push((group, y, y + height));
                 }
             }
-            y += height + 2;
+            y += height + gap;
         }
         for (group, group_top, group_bottom) in group_extents.into_iter().rev() {
             let node = &self.tree.boxes[group];
@@ -942,7 +945,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 table_fill(
                     commands,
                     entry,
-                    grid_x + 2,
+                    grid_x + gap,
                     group_top,
                     columns.width,
                     group_bottom - group_top,

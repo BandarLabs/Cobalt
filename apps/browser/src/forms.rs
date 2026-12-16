@@ -593,6 +593,7 @@ mod tests {
                     radio: true,
                 },
                 Field::Checkbox {
+                    image: None,
                     name: "only".into(),
                     value: "yes".into(),
                     label: "Only".into(),

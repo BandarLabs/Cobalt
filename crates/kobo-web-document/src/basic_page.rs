@@ -227,6 +227,18 @@ impl<F: FontProvider> Painter<'_, F> {
         let ml = margin(self, cstyle.margin_left);
         let mr = margin(self, cstyle.margin_right);
         let as_content = |length: Length| match (cstyle.box_sizing, length) {
+            // Table widths include the separated border box. Resolve
+            // percentage sizes once, then account for the reserved edges
+            // just as for pixel lengths. Otherwise a full-width grid
+            // overflows its containing block by both borders.
+            (_, Length::Percent(value))
+                if self.tree.boxes[child].kind == BoxKind::Table
+                    || cstyle.box_sizing == crate::computed_style::BoxSizing::BorderBox =>
+            {
+                let outer = u32::try_from(u64::from(containing) * u64::from(value) / 10000)
+                    .unwrap_or(u32::MAX);
+                Length::Px(outer.saturating_sub(left_edge).saturating_sub(right_edge))
+            }
             (crate::computed_style::BoxSizing::BorderBox, Length::Px(px)) => {
                 Length::Px(px.saturating_sub(left_edge).saturating_sub(right_edge))
             }
