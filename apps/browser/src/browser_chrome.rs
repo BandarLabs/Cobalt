@@ -3,8 +3,13 @@ use kobo_sdk::ScreenBuilder;
 
 pub(crate) const SLIDER_BASE: kobo_sdk::ActionId = kobo_sdk::ActionId(0x7ffe_0000);
 
-pub(crate) fn toolbar(builder: ScreenBuilder, _zoom: u16, _typing: bool) -> ScreenBuilder {
-    builder.compact_browser_bar()
+pub(crate) fn toolbar(builder: ScreenBuilder, _zoom: u16, typing: bool) -> ScreenBuilder {
+    let builder = builder.compact_browser_bar();
+    if typing {
+        builder
+    } else {
+        builder.pinch_zoom("zoom-more", "zoom-less")
+    }
 }
 
 pub(crate) fn address_keys(builder: ScreenBuilder) -> ScreenBuilder {

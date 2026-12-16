@@ -24,6 +24,7 @@ impl ScreenBuilder {
             page_turns: None,
             turn_extras: (None, None),
             hold: None,
+            pinch: None,
             owns_back: false,
             text_scale: None,
             overlay: None,
@@ -1353,6 +1354,28 @@ impl ScreenBuilder {
         let menu = self.register(menu.as_ref());
         self.turn_extras.1 = Some(menu);
         self.page_turns = self.page_turns.map(|turns| turns.with_menu(menu));
+        self
+    }
+
+    /// Bind a two-finger spread and pinch to the same actions as zoom buttons.
+    /// The runtime recognises the gesture and sends one action on release.
+    /// A screen without this binding receives neither action. A point-enabled
+    /// picture handles its own gestures relative to its drawn bounds.
+    ///
+    /// Keep the buttons for single-touch displays. Requires protocol 19.
+    ///
+    /// ```
+    /// let screen = kobo_sdk::ScreenBuilder::new("photo")
+    ///     .pinch_zoom("enlarge", "reduce")
+    ///     .buttons([("reduce", "Zoom out"), ("enlarge", "Zoom in")])
+    ///     .build();
+    /// ```
+    #[must_use]
+    pub fn pinch_zoom(mut self, zoom_in: impl AsRef<str>, zoom_out: impl AsRef<str>) -> Self {
+        self.pinch = Some(kobo_ui::PinchActions {
+            zoom_in: self.register(zoom_in.as_ref()),
+            zoom_out: self.register(zoom_out.as_ref()),
+        });
         self
     }
 
@@ -3348,6 +3371,7 @@ impl ScreenBuilder {
             bottom_action: self.bottom_action,
             page_turns: self.page_turns,
             hold: self.hold,
+            pinch: self.pinch,
             owns_back: self.owns_back,
             text_scale: self.text_scale,
             overlay: self.overlay,

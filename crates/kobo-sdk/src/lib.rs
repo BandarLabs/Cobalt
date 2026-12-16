@@ -506,6 +506,7 @@ pub struct ScreenBuilder {
     /// until they arrive, so the order of the calls does not matter.
     turn_extras: (Option<(u16, u16)>, Option<ActionId>),
     hold: Option<ActionId>,
+    pinch: Option<kobo_ui::PinchActions>,
     owns_back: bool,
     text_scale: Option<kobo_ui::TextScale>,
     overlay: Option<Box<Overlay>>,

@@ -1289,6 +1289,20 @@ fn a_held_finger_reaches_the_hold_and_a_quick_one_turns_the_page() {
         };
         assert_eq!(action_for(pinch, Some(&screen), &chrome, false), None);
         assert_eq!(action_for(pinch, Some(&screen), &chrome, true), None);
+        let album = screen.clone().with_pinch_zoom(ActionId(51), ActionId(52));
+        assert_eq!(
+            action_for(pinch, Some(&album), &chrome, false),
+            Some(ActionId(51))
+        );
+        let inward = TouchEvent::Pinch {
+            x,
+            y,
+            zoom_in: false,
+        };
+        assert_eq!(
+            action_for(inward, Some(&album), &chrome, true),
+            Some(ActionId(52))
+        );
     }
     // A screen that asked for no hold must still turn its pages, however
     // long the finger rested.

@@ -2279,6 +2279,8 @@ pub struct Screen {
     /// left once every real control has been hit-tested, so holding a button
     /// still presses the button and holding under an overlay does nothing.
     pub hold: Option<ActionId>,
+    /// Explicit two-finger bindings for this screen only.
+    pub pinch: Option<PinchActions>,
 
     /// Something drawn over this screen, with the screen kept underneath.
     ///
@@ -2442,6 +2444,7 @@ impl Screen {
             reading_font: None,
             text_scale: None,
             hold: None,
+            pinch: None,
             overlay: None,
             accent: ScreenAccent::Plain,
         }
@@ -2463,6 +2466,13 @@ impl Screen {
     #[must_use]
     pub const fn with_accent(mut self, accent: Option<Accent>) -> Self {
         self.accent = ScreenAccent::decided(accent);
+        self
+    }
+
+    /// Bind a spread and an inward pinch to ordinary application actions.
+    #[must_use]
+    pub const fn with_pinch_zoom(mut self, zoom_in: ActionId, zoom_out: ActionId) -> Self {
+        self.pinch = Some(PinchActions { zoom_in, zoom_out });
         self
     }
 
@@ -2876,6 +2886,7 @@ impl Screen {
             None => PagingState::None,
         };
         layout.hold = self.hold;
+        layout.pinch = self.pinch;
         if let Some((turns, (page, of))) = self
             .page_turns
             .filter(|_| position_band > 0 || inline_position.is_some())
@@ -2968,6 +2979,7 @@ impl Screen {
             // that whatever reads this can tell "covered" from "never asked".
             layout.page_turns = PagingState::SuppressedByOverlay;
             layout.hold = None;
+            layout.pinch = None;
             layout.context_actions.clear();
         }
         // Over even an overlay, though the runtime holds a card back while
@@ -6953,6 +6965,14 @@ pub struct LayoutNode {
     pub text_lines: Vec<String>,
 }
 
+/// Actions for a completed two-finger gesture on the content area.
+/// Keep equivalent controls available for single-touch readers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PinchActions {
+    pub zoom_in: ActionId,
+    pub zoom_out: ActionId,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Layout {
     /// The leading address field, when the browser placed it in the title slot.
@@ -6971,6 +6991,8 @@ pub struct Layout {
     pub page_turns: PagingState,
     /// Set when the screen asked to hear about a held finger.
     pub hold: Option<ActionId>,
+    /// Explicit two-finger bindings for this screen only.
+    pub pinch: Option<PinchActions>,
     /// Secondary actions reached by holding their owning row or tile.
     pub context_actions: Vec<(Rect, ActionId)>,
     /// Word rectangles derived during layout. These are kept outside `nodes`
@@ -7340,23 +7362,12 @@ impl Layout {
             let tag = if zoom_in { 0x6e00_0000 } else { 0x6f00_0000 };
             return Some(ActionId(tag | (dx << 12) | dy));
         }
-        // A native browser page reflows using the same steps as its zoom panel.
-        self.address_bar?;
-        self.rect_of_action(ActionId::from_name("browser-zoom"))?;
-        if self
-            .rect_of_action(ActionId::from_name("kb.enter"))
-            .is_some()
-            || self
-                .rect_of_action(ActionId::from_name("cancel-load"))
-                .is_some()
-        {
-            return None;
-        }
-        Some(ActionId::from_name(if zoom_in {
-            "zoom-more"
+        let actions = self.pinch?;
+        Some(if zoom_in {
+            actions.zoom_in
         } else {
-            "zoom-less"
-        }))
+            actions.zoom_out
+        })
     }
 
     /// What a finger held on empty content means, if any.

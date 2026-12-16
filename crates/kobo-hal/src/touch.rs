@@ -214,6 +214,10 @@ struct Pinch {
     start: u32,
     span: u32,
     centre: (u32, u32),
+    // Require motion across multiple reports. A single jump in a contact
+    // position, even one repeated while the finger rests, is not a pinch.
+    increasing: u8,
+    decreasing: u8,
     invalid: bool,
 }
 
@@ -227,24 +231,37 @@ impl Pinch {
             return;
         };
         // Distances are bounded by the panel dimensions.
+        let previous = self.span;
         self.span = (x.abs_diff(u).pow(2) + y.abs_diff(v).pow(2)).isqrt();
         if self.start == 0 {
             self.start = self.span;
             self.centre = ((x + u) / 2, (y + v) / 2);
             self.invalid |= self.start < 32;
+        } else if self.span.abs_diff(previous) >= 3 {
+            if self.span > previous {
+                self.increasing = self.increasing.saturating_add(1);
+            } else {
+                self.decreasing = self.decreasing.saturating_add(1);
+            }
         }
     }
 
     fn finish(self) -> TouchEvent {
         // Ignore jitter and parallel two-finger motion. Never turn an
         // ambiguous gesture into a release over a link.
-        if self.invalid || self.span.abs_diff(self.start) < (self.start / 5).max(40) {
+        let zoom_in = self.span > self.start;
+        let steps = if zoom_in {
+            self.increasing
+        } else {
+            self.decreasing
+        };
+        if self.invalid || steps < 2 || self.span.abs_diff(self.start) < (self.start / 5).max(40) {
             TouchEvent::Cancel
         } else {
             TouchEvent::Pinch {
                 x: self.centre.0,
                 y: self.centre.1,
-                zoom_in: self.span > self.start,
+                zoom_in,
             }
         }
     }
@@ -446,6 +463,9 @@ impl TouchDecoder {
                     frame.add((slot.raw_x, slot.raw_y));
                 }
             }
+        }
+        if self.reporting == ContactReporting::SingleTouch {
+            return primary;
         }
         if let (Some(a), Some(b)) = (frame.first, frame.second) {
             let pinch = self.pinch.get_or_insert_with(Pinch::default);
@@ -691,6 +711,16 @@ mod tests {
     }
 
     #[test]
+    fn a_single_contact_jump_does_not_turn_into_a_zoom_or_a_tap() {
+        let mut decoder = TouchDecoder::default().with_pinches();
+        for xs in [[100, 700], [300, 500], [301, 501], [300, 500]] {
+            assert!(contacts(&mut decoder, &xs).is_empty());
+        }
+        assert_eq!(contacts(&mut decoder, &[]), [TouchEvent::Cancel]);
+        assert!(decoder.is_quiescent());
+    }
+
+    #[test]
     fn clara_style_pinch_waits_for_both_lifts_and_never_taps() {
         let mut decoder = TouchDecoder::default().with_pinches();
         assert!(matches!(
@@ -698,6 +728,7 @@ mod tests {
             [TouchEvent::Down { .. }]
         ));
         assert!(contacts(&mut decoder, &[300, 500]).is_empty());
+        assert!(contacts(&mut decoder, &[250, 550]).is_empty());
         assert!(contacts(&mut decoder, &[200, 600]).is_empty());
         assert!(contacts(&mut decoder, &[200]).is_empty());
         assert!(!decoder.is_quiescent());
@@ -739,6 +770,7 @@ mod tests {
             slot: None,
         }));
         assert!(contacts(&mut decoder, &[100, 700]).is_empty());
+        assert!(contacts(&mut decoder, &[200, 600]).is_empty());
         assert!(contacts(&mut decoder, &[300, 500]).is_empty());
         assert_eq!(
             contacts(&mut decoder, &[]),
@@ -764,6 +796,8 @@ mod tests {
                 (3, 57, 2),
                 (3, 53, 500),
                 (3, 54, 200),
+                (0, 0, 0),
+                (3, 53, 400),
                 (0, 0, 0),
                 (3, 53, 300),
                 (0, 0, 0),

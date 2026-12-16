@@ -387,6 +387,10 @@ pub const MAX_WARMTH_STEPS: u8 = 101;
 /// cannot draw or failing somewhere later with the frame half-read.
 pub const BROWSER_BAR_VERSION: u8 = 19;
 
+/// Bit one of the hold flag carries two opt-in zoom actions. Screens
+/// without gestures keep the original flag and length on every version.
+pub const PINCH_VERSION: u8 = 19;
+
 pub const VERSION: u8 = 19;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
@@ -5530,6 +5534,15 @@ fn encoded_screen_len(
     if screen.hold.is_some() {
         add_encoded_len(&mut length, 4)?;
     }
+    if let Some(actions) = screen.pinch {
+        if version < PINCH_VERSION
+            || actions.zoom_in.is_reserved()
+            || actions.zoom_out.is_reserved()
+        {
+            return Err(ProtocolError::InvalidValue("pinch actions"));
+        }
+        add_encoded_len(&mut length, 8)?;
+    }
     // One flag byte for first refusal on the runtime's Back control, one for a
     // text size this screen asks for in place of the reader's own, and one for
     // whether its text is a book rather than an interface, and one for an
@@ -6853,12 +6866,13 @@ fn encode_screen(
             }
         }
     }
-    match screen.hold {
-        None => output.push(0),
-        Some(hold) => {
-            output.push(1);
-            push_u32(output, hold.0);
-        }
+    output.push(u8::from(screen.hold.is_some()) | (u8::from(screen.pinch.is_some()) << 1));
+    if let Some(hold) = screen.hold {
+        push_u32(output, hold.0);
+    }
+    if let Some(actions) = screen.pinch {
+        push_u32(output, actions.zoom_in.0);
+        push_u32(output, actions.zoom_out.0);
     }
     output.push(u8::from(screen.owns_back));
     // Zero means inherit, so a screen that says nothing keeps the reader's own
@@ -8455,10 +8469,24 @@ fn decode_screen(
             _ => return Err(ProtocolError::InvalidValue("page position flag")),
         }),
     };
-    let hold = match reader.u8()? {
-        0 => None,
-        1 => Some(ActionId(reader.u32()?)),
-        _ => return Err(ProtocolError::InvalidValue("hold flag")),
+    let gestures = reader.u8()?;
+    if gestures > 3 || (gestures & 2 != 0 && version < PINCH_VERSION) {
+        return Err(ProtocolError::InvalidValue("hold flag"));
+    }
+    let hold = if gestures & 1 != 0 {
+        Some(ActionId(reader.u32()?))
+    } else {
+        None
+    };
+    let pinch = if gestures & 2 != 0 {
+        let zoom_in = ActionId(reader.u32()?);
+        let zoom_out = ActionId(reader.u32()?);
+        if zoom_in.is_reserved() || zoom_out.is_reserved() {
+            return Err(ProtocolError::InvalidValue("pinch actions"));
+        }
+        Some(kobo_ui::PinchActions { zoom_in, zoom_out })
+    } else {
+        None
     };
     let owns_back = match reader.u8()? {
         0 => false,
@@ -8545,6 +8573,7 @@ fn decode_screen(
     }
     screen.page_turns = page_turns;
     screen.hold = hold;
+    screen.pinch = pinch;
     screen.owns_back = owns_back;
     screen.text_scale = text_scale;
     screen.reading = reading;

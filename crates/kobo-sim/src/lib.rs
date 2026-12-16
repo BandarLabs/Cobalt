@@ -7110,6 +7110,50 @@ mod tests {
     }
 
     #[test]
+    fn two_finger_replay_only_sends_the_bound_zoom_action() {
+        let (mut client, server) = channel::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(250)))
+            .unwrap();
+        let mut state = AppState::default();
+        let screen = Screen::new(4, Vec::new()).with_page_turns(ActionId(11), ActionId(12));
+        state.set_screen(screen.clone().with_pinch_zoom(ActionId(21), ActionId(22)));
+        let session = AppSession {
+            state: Arc::new(Mutex::new(state)),
+            writer: AppWriter::spawn_for(server, kobo_protocol::VERSION),
+        };
+        let gesture = |radii: [u32; 3]| {
+            for r in radii {
+                let (a, b) = POSE.display_to_touch(400 - r, 500).unwrap();
+                let (c, d) = POSE.display_to_touch(400 + r, 500).unwrap();
+                session
+                    .replay_input(&format!(
+                        "touch 3 57 0;3 53 {a};3 54 {b};0 2 0;3 57 1;3 53 {c};3 54 {d};0 2 0;0 0 0"
+                    ))
+                    .unwrap();
+            }
+            session.replay_input("touch 1 330 0;0 0 0").unwrap();
+        };
+        gesture([60, 100, 140]);
+        assert_eq!(
+            read_protocol_frame(&mut client).unwrap().message,
+            Message::Action {
+                action: ActionId(21)
+            }
+        );
+        gesture([140, 100, 60]);
+        assert_eq!(
+            read_protocol_frame(&mut client).unwrap().message,
+            Message::Action {
+                action: ActionId(22)
+            }
+        );
+        session.state.lock().unwrap().set_screen(screen);
+        gesture([60, 100, 140]);
+        assert!(read_protocol_frame(&mut client).is_err());
+    }
+
+    #[test]
     fn raw_hold_and_page_press_deliver_real_messages_and_background_input_is_quiet() {
         let clock = Arc::new(
             kobo_policy::clock::ManualClock::new(kobo_policy::clock::Snapshot {
