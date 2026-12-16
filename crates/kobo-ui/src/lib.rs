@@ -10719,6 +10719,18 @@ fn layout_node(
                         )
                     )
                 });
+            // A page keypad keeps the full key targets on plain paper.
+            // Set the active submit label in the same strong type as the
+            // digits so it stands out without outlining the key.
+            let page_keypad = prose == Face::Reading
+                && style == CellStyle::Key
+                && columns == 3
+                && cells.len() == 12
+                && cells
+                    .iter()
+                    .filter(|cell| matches!(cell.label.as_bytes(), [b'0'..=b'9']))
+                    .count()
+                    == 10;
             for (position, cell) in cells.iter().take(MAX_CELLS).enumerate() {
                 if layout.nodes.len() + 3 > MAX_LAYOUT_NODES {
                     break;
@@ -10788,6 +10800,7 @@ fn layout_node(
                 } else {
                     style
                 };
+                let style = if page_keypad { CellStyle::Plain } else { style };
                 layout.nodes.push(LayoutNode {
                     id: *id,
                     rect,
@@ -11025,13 +11038,18 @@ fn layout_node(
                                 kind: match style {
                                     CellStyle::Tile(tone) => LayoutKind::ToneLabel(tone, true),
                                     CellStyle::KeyTile(tone) => LayoutKind::ToneLabel(tone, false),
-                                    _ => LayoutKind::CellLabel(matches!(
-                                        style,
-                                        CellStyle::Board
-                                            | CellStyle::BoardDark
-                                            | CellStyle::Crossword
-                                            | CellStyle::CrosswordStruck
-                                    )),
+                                    _ => LayoutKind::CellLabel(
+                                        (page_keypad
+                                            && (cell.selected
+                                                || matches!(cell.label.as_bytes(), [b'0'..=b'9'])))
+                                            || matches!(
+                                                style,
+                                                CellStyle::Board
+                                                    | CellStyle::BoardDark
+                                                    | CellStyle::Crossword
+                                                    | CellStyle::CrosswordStruck
+                                            ),
+                                    ),
                                 },
                                 text_lines: vec![cell.label.clone()],
                             });
@@ -11159,8 +11177,22 @@ fn layout_node(
                 let text_width = trailing.as_ref().map_or(text_width, |(_, measured)| {
                     max(1, text_width - measured - padding)
                 });
+                // Keep the hierarchy of a book's contents on wrapped lines.
+                // The word wrapper discards leading spaces, so reserve the
+                // inset before wrapping and leave the page number aligned.
+                let title = if layout.prose_face == Face::Reading {
+                    row.title.trim_start_matches('\u{2003}')
+                } else {
+                    &row.title
+                };
+                let depth = (row.title.len() - title.len()) / '\u{2003}'.len_utf8();
+                let inset = (depth.min(3) as i32
+                    * FontSize::Body.line_height_in(layout.prose_face))
+                .min(text_width / 3);
+                let text_x = text_x + inset;
+                let text_width = text_width - inset;
                 let title_lines =
-                    wrap_text_in(&row.title, text_width, FontSize::Body, layout.prose_face);
+                    wrap_text_in(title, text_width, FontSize::Body, layout.prose_face);
                 let summary_lines = if row.summary.is_empty() {
                     Vec::new()
                 } else {
@@ -18881,6 +18913,9 @@ fn paint_layout(
         }
     }
     scheme::keep_boards(&layout.nodes);
+    // Book controls lie on the page. Separate them with the same quiet
+    // rule as the top bar and leave the raised sheet for dialogs.
+    let reading_popup = prose == Face::Reading && layout.popover_anchor.is_some();
     let mut browser_popup = false;
     for (index, node) in layout.nodes.into_iter().enumerate() {
         if node.kind == LayoutKind::Overlay {
@@ -19174,18 +19209,22 @@ fn paint_layout(
                         height: metrics.rule_thickness(),
                         ..node.rect
                     },
-                    tone::INK,
+                    if reading_popup { tone::RULE } else { tone::INK },
                     clip,
                 );
             }
-            LayoutKind::Overlay if browser_popup => {
+            LayoutKind::Overlay if browser_popup || reading_popup => {
                 let radius = metrics.tenth_mm(15);
                 fill_rounded_clipped(surface, node.rect, radius, tone::PAPER, clip);
                 stroke_rounded_clipped(
                     surface,
                     node.rect,
                     radius,
-                    tone::INK,
+                    if reading_popup {
+                        tone::MUTED
+                    } else {
+                        tone::INK
+                    },
                     (metrics.rule_thickness() + 1) / 2,
                     clip,
                 );

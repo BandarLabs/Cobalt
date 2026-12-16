@@ -17,7 +17,8 @@ shot books-bookmarked
 tap Mark text
 wait-for Tap a paragraph to mark it
 tap Marker 2
-wait-for Marked: Marker 2
+wait-for Marked
+expect Marker 2
 shot books-marking
 tap Back to the book
 wait-idle
