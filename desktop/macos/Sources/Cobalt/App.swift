@@ -135,6 +135,7 @@ enum Questions {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+    let windowLaunch = WindowLaunch()
     private let desk = Desk()
     private let launch = Launch()
     private var store: Companion!
@@ -151,6 +152,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var agreedToLeave = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard windowLaunch.isPrimary else {
+            Task {
+                if await windowLaunch.waitForPreviousCopy() {
+                    NSApp.setActivationPolicy(.regular)
+                    startWindow()
+                } else {
+                    if !CommandLine.arguments.contains(WindowLaunch.replacing) || !waiting.isEmpty {
+                        windowLaunch.reopen(with: waiting)
+                    }
+                    // A second kobo ui can stop its temporary server quietly.
+                    exit(launch.origin == .terminal ? 10 : 0)
+                }
+            }
+            return
+        }
+        startWindow()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard let window else { return true }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        return false
+    }
+
+    private func startWindow() {
         let launch = launch
         // A build run outside its bundle has no version of its own, and
         // then nothing is compared.
@@ -269,12 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         )
         if let target {
             if relaunchFailed.map({ now.timeIntervalSince($0) >= SelfUpdate.relaunchRetry }) ?? true, outOfSight, quiet(now: now) {
-                relaunching = true
-                Relaunch.quietly(target, hidden: NSApp.isHidden) { [weak self] opened in
-                    guard !opened else { return }
-                    self?.relaunching = false
-                    self?.relaunchFailed = Date()
-                }
+                relaunch(target, quietly: true)
             }
             return
         }
@@ -286,6 +308,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // fails waits as long as one that found nothing.
         defaults.set(now, forKey: Self.lastCheckKey)
         await store.updateInBackground()
+    }
+
+    /// Resolve a quit prompt before starting a replacement. The user can
+    /// leave the prompt open indefinitely, or cancel and keep this window.
+    func relaunch(_ target: URL, quietly: Bool = false) {
+        guard !relaunching else { return }
+        relaunching = true
+        if let question = store.quitQuestion {
+            guard !quietly else { relaunching = false; return }
+            Questions.alert(for: question).beginSheetModal(for: window.attachedSheet ?? window) { [weak self] response in
+                guard let self else { return }
+                guard response == .alertSecondButtonReturn else { self.relaunching = false; return }
+                self.startReplacement(target, quietly: false, confirmed: true)
+            }
+        } else {
+            startReplacement(target, quietly: quietly, confirmed: false)
+        }
+    }
+
+    private func startReplacement(_ target: URL, quietly: Bool, confirmed: Bool) {
+        Relaunch.start(target, quietly: quietly) { [weak self] opened in
+            guard let self else { return }
+            if opened {
+                self.agreedToLeave = confirmed
+                NSApp.terminate(nil)
+            } else {
+                self.relaunching = false
+                self.relaunchFailed = Date()
+            }
+        }
     }
 
     /// Whether this window is the kind that updates itself: a bundled app,
