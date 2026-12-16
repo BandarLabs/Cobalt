@@ -1342,6 +1342,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-grimmory"
+version = "0.3.74"
+dependencies = [
+ "kobo-image",
+ "kobo-json",
+ "kobo-net",
+ "kobo-policy",
+ "kobo-protocol",
+ "kobo-sdk",
+ "kobo-state",
+ "kobo-stock-bookview",
+ "kobo-stock-comic",
+ "kobo-stock-read",
+ "kobo-ui",
+]
+
+[[package]]
 name = "kobo-grimoire"
 version = "0.3.74"
 dependencies = [
