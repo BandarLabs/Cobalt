@@ -1392,7 +1392,7 @@ fn landscape_taps_reach_the_same_control_from_either_physical_side() {
 }
 
 #[test]
-fn a_pressed_row_button_is_drawn_on_the_outline_the_painter_strokes() {
+fn a_pressed_row_button_covers_the_label_and_ends_at_its_underline() {
     let mut row = kobo_ui::Row::new(
         kobo_ui::ActionId(3),
         "Home Panel",
@@ -1440,23 +1440,25 @@ fn a_pressed_row_button_is_drawn_on_the_outline_the_painter_strokes() {
             usize::try_from(metrics.height).unwrap(),
         );
         kobo_ui::render_with(&screen, &metrics, &chrome, &mut surface, None);
-        // Down the middle of the button: the label sits between the top and
-        // bottom strokes, so the first and last ink are the stroke itself.
-        // The sides would not do, as the rounded corners stop them short.
-        let column = usize::try_from(pressed.x + pressed.width / 2).unwrap();
-        let inked: Vec<i32> = (target.y + 1..target.y + target.height - 1)
-            .filter(|&row| {
-                let row = usize::try_from(row).unwrap();
-                surface.pixels[row * surface.width + column] < 0x80
-            })
-            .collect();
-        let (first, last) = (inked[0], inked[inked.len() - 1]);
-        let bottom = pressed.y + pressed.height - 1;
+        // Inspect the painted label and rule across the target, excluding
+        // the row separators. The whole word must fit inside the feedback.
+        let inked = |y: i32| {
+            let start =
+                usize::try_from(y).unwrap() * surface.width + usize::try_from(target.x).unwrap();
+            surface.pixels[start..start + usize::try_from(target.width).unwrap()]
+                .iter()
+                .filter(|&&pixel| pixel < 0x80)
+                .count()
+        };
+        let mut rows = (target.y + 1..target.y + target.height - 1).filter(|&y| inked(y) > 0);
+        let first = rows.next().expect("label");
+        let last = rows.next_back().expect("underline");
         assert!(
-            (first - pressed.y).abs() <= 1 && (last - bottom).abs() <= 1,
-            "{scale:?}: the stroke runs from {first} to {last}, the press from {} to {bottom}",
-            pressed.y
+            first >= pressed.y,
+            "{scale:?}: the label starts above the press"
         );
+        assert_eq!(last, pressed.y + pressed.height - 1, "{scale:?}: underline");
+        assert!(inked(last) > inked(first), "{scale:?}: missing underline");
     }
 }
 

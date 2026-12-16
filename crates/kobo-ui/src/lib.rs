@@ -11182,8 +11182,7 @@ fn layout_node(
                 }
                 if let Some((action, label, wide)) = button {
                     // The whole height of the row is the target, as the
-                    // overflow mark's is; the outline drawn inside it is only
-                    // as tall as a line of type and its air.
+                    // overflow mark's is. Centre the underlined label in it.
                     layout.nodes.push(LayoutNode {
                         id: *id,
                         rect: Rect {
