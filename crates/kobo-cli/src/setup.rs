@@ -102,6 +102,12 @@ impl Mounted {
         self.serial.get(..4).unwrap_or_default()
     }
 
+    /// The retail name for readers on a supervised trial. A model prefix
+    /// alone cannot distinguish either Aura revision or the two Formas.
+    pub(crate) fn trial_model(&self) -> Option<&'static str> {
+        kobo_profile::provisional::trial_model(self.model_code(), self.product_id)
+    }
+
     /// A one-line description of what was found.
     #[must_use]
     pub fn summary(&self) -> String {
@@ -144,7 +150,10 @@ impl Identified {
                 "{} (device code {}, profile {})",
                 profile.model, profile.device_code, profile.id
             ),
-            None => format!("Kobo model {} (no Cobalt profile)", reader.model_code()),
+            None => reader.trial_model().map_or_else(
+                || format!("Kobo model {} (no Cobalt profile)", reader.model_code()),
+                |name| format!("{name} (provisional)"),
+            ),
         }
     }
 
@@ -161,6 +170,10 @@ impl Identified {
                 reader.volume.display(),
                 reader.firmware
             ),
+            None if reader.trial_model().is_some() => format!(
+                "found {} at {} · firmware {}",
+                self.describe(reader), reader.volume.display(), reader.firmware
+            ),
             None => format!(
                 "found a Kobo with model code {}, which no Cobalt profile describes, at {} · firmware {}",
                 reader.model_code(),
@@ -175,6 +188,23 @@ impl Identified {
     /// say, so the owner is not told one thing here and another on the panel.
     #[must_use]
     pub fn untested(&self, reader: &Mounted) -> Option<String> {
+        if let Some(model) = reader
+            .trial_model()
+            .filter(|_| self.standing != kobo_profile::Standing::Measured)
+        {
+            let start = match (reader.model_code(), reader.product_id) {
+                ("N782", Some(377)) => "Start in portrait with the page buttons on the right.",
+                ("N236" | "N867", None) => {
+                    "Only the v2 revision can run Cobalt. Check your model before installing."
+                }
+                _ => "Tap both dots to calibrate touch.",
+            };
+            return Some(format!(
+                "Experimental support for {model}. The screen or touch controls may stop responding. {start} \
+                 If Cobalt freezes, hold the power button for at least 10 seconds to turn your Kobo off. \
+                 Release it, then turn your Kobo back on to return to the Kobo menu."
+            ));
+        }
         let what = match self.standing {
             kobo_profile::Standing::Measured => return None,
             kobo_profile::Standing::AwaitingReview => {
@@ -207,8 +237,8 @@ fn model_branches(reader: &Mounted) -> Vec<&'static str> {
 
 /// Identifies a reader before installing onto it.
 ///
-/// A mounted book partition exposes only the serial prefix and firmware. That
-/// is enough to pick one profile, because each entry in
+/// The mounted book partition gives us a serial prefix, firmware and,
+/// when present, a product ID. Each entry in
 /// [`kobo_profile::SUPPORTED_PROFILES`] claims a model and a firmware branch
 /// and no two claim the same pair. A reader no profile claims is still
 /// installed onto, and [`Identified::untested`] says why it is untested.
@@ -302,6 +332,14 @@ fn model_profiles(reader: &Mounted) -> Vec<&'static kobo_profile::DeviceProfile>
         .iter()
         .copied()
         .filter(|profile| profile.serial_prefix == reader.model_code())
+        // In particular, a 32 GB Forma (380) also starts with N782.
+        .filter(|profile| {
+            reader
+                .product_id
+                .map_or(profile.serial_prefix != "N782", |code| {
+                    code == profile.device_code
+                })
+        })
         .collect()
 }
 
@@ -2229,6 +2267,59 @@ mod tests {
                 .map(|profile| profile.id),
             Some("tolino-shine-5-t302")
         );
+    }
+
+    #[test]
+    fn setup_distinguishes_formas_and_warns_only_eligible_aura_revisions() {
+        let mounted = |prefix: &str, product_id| Mounted {
+            volume: PathBuf::from("/Volumes/KOBOeReader"),
+            serial: format!("{prefix}000000000"),
+            firmware: "4.38.23852".into(),
+            product_id: Some(product_id),
+        };
+        for (prefix, code, model) in [
+            ("N782", 377, "Kobo Forma"),
+            ("N782", 380, "Kobo Forma 32 GB"),
+            ("N236", 379, "Kobo Aura Edition 2 v2"),
+            ("N867", 378, "Kobo Aura H2O Edition 2 v2"),
+        ] {
+            let reader = mounted(prefix, code);
+            let ready = install_profile(&reader).unwrap();
+            assert_eq!(ready.profile.is_some(), code == 377);
+            assert_eq!(
+                ready.standing,
+                if code == 377 {
+                    Standing::AwaitingReview
+                } else {
+                    Standing::Unmeasured
+                }
+            );
+            let warning = ready.untested(&reader).unwrap();
+            assert!(warning.contains(model) && warning.contains("10 seconds"));
+            assert_eq!(warning.contains("both dots"), code != 377);
+            assert!(!warning.contains(&reader.serial));
+            assert!(ready.found(&reader).contains(model));
+            assert!(install_profile(&Mounted {
+                firmware: "6.1.286258".into(),
+                ..reader
+            })
+            .is_err());
+        }
+        for prefix in ["N782", "N236", "N867"] {
+            let reader = Mounted {
+                product_id: None,
+                ..mounted(prefix, 0)
+            };
+            let found = install_profile(&reader).unwrap();
+            assert!(found.profile.is_none());
+            let warning = found.untested(&reader).unwrap();
+            assert!(warning.contains("10 seconds"));
+            assert_eq!(warning.contains("revision unknown"), prefix != "N782");
+        }
+        for reader in [mounted("N236", 375), mounted("N867", 374)] {
+            assert!(install_profile(&reader).is_err());
+            assert!(super::undo_profile(&reader).profile.is_none());
+        }
     }
 
     #[test]

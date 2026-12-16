@@ -329,6 +329,54 @@ test("a refused reader disarms one chosen earlier in the same visit", async () =
   assert.equal(ui.node("#step-download").attributes["aria-disabled"], "true");
 });
 
+function trialReader(prefix, product) {
+  const version = `${prefix}412345678,4.1.15,4.38.23852,4.1.15,4.1.15,00000000-0000-0000-0000-000000000${product}\n`;
+  return reader({ ".kobo": { version } });
+}
+
+for (const [prefix, product, model] of [
+  ["N782", 377, "Kobo Forma"], ["N782", 380, "Kobo Forma 32 GB"],
+  ["N236", 379, "Kobo Aura Edition 2 v2"], ["N867", 378, "Kobo Aura H2O Edition 2 v2"]
+]) {
+  test(`product ${product} explains recovery and needs consent without a catalogue`, async () => {
+    const drive = trialReader(prefix, product);
+    const ui = page(drive, { devices: () => new Response("offline", { status: 503 }) });
+    await ui.click("#pick");
+    assertConnected(ui);
+    const message = ui.node("#pick-note").innerHTML;
+    assert.ok(message.includes(`Experimental support for ${model}.`));
+    assert.ok(message.includes(product === 377 ? "buttons on the right" : "calibrate touch"));
+    assert.match(message, /power button for at least 10 seconds/);
+    assert.doesNotMatch(message, /412345678/);
+    await ui.click("#fetch");
+    assert.equal(ui.node("#write").disabled, true);
+    await ui.click("#write");
+    await assert.rejects(drive.getDirectoryHandle(".adds"), { name: "NotFoundError" });
+    ui.consent.checked = true;
+    ui.consent.handlers.change();
+    assert.equal(ui.node("#write").disabled, false);
+  });
+}
+
+test("an incomplete Aura identity still warns without claiming a v2", async () => {
+  const drive = reader({ ".kobo": { version: "N236412345678,4.1.15,4.38.23852" } });
+  const ui = page(drive, { devices: () => new Response("offline", { status: 503 }) });
+  await ui.click("#pick");
+  assert.match(ui.node("#pick-note").innerHTML, /revision unknown/);
+  assert.match(ui.node("#pick-note").innerHTML, /10 seconds/);
+  assert.equal(ui.consent.checked, false);
+});
+
+for (const [prefix, product] of [["N236", 375], ["N867", 374]]) {
+  test(`the first Aura revision ${product} cannot opt into a v2 trial`, async () => {
+    const ui = page(trialReader(prefix, product));
+    await ui.click("#pick");
+    assert.match(ui.node("#pick-note").innerHTML, /older display driver/);
+    assert.equal(ui.node("#fetch").disabled, true);
+    assert.equal(ui.evaluate("drive"), null);
+  });
+}
+
 test("a tested model on an untested firmware branch asks for consent", async () => {
   const ui = page(reader({}, "N249000000000", "4.41.23145"));
   await ui.click("#pick");

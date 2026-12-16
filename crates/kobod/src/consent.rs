@@ -115,6 +115,20 @@ pub fn record(
 /// the firmware are both covered by evidence and there is nothing to ask.
 #[must_use]
 pub fn notice(standing: Standing, profile: &DeviceProfile, firmware: &str) -> Option<Notice> {
+    if standing != Standing::Measured
+        && kobo_profile::provisional::trial_model(profile.serial_prefix, Some(profile.device_code))
+            .is_some()
+    {
+        return Some(Notice {
+            title: "Experimental support".to_owned(),
+            body: vec![
+                "The screen or touch controls may stop responding.".to_owned(),
+                "If Cobalt freezes, hold the power button for at least 10 seconds, release it, then turn your Kobo back on.".to_owned(),
+                "Provided without warranty, at your own risk.".to_owned(),
+            ],
+            touch_may_be_wrong: true,
+        });
+    }
     match standing {
         Standing::Measured => None,
         Standing::AwaitingReview => Some(Notice {
@@ -224,6 +238,22 @@ mod tests {
         assert_eq!(notice.title, "Untested device");
         assert!(notice.touch_may_be_wrong);
         assert!(notice.body[0].contains("not been tested on this Kobo"));
+    }
+
+    #[test]
+    fn the_forma_notice_explains_recovery_without_claiming_all_checks_passed() {
+        let warning = notice(
+            Standing::AwaitingReview,
+            &kobo_profile::FORMA_377,
+            "4.38.23852",
+        )
+        .unwrap();
+        assert!(warning.touch_may_be_wrong);
+        assert!(warning.body.join(" ").contains("10 seconds"));
+        assert!(!warning
+            .body
+            .join(" ")
+            .contains("Every hardware check passed"));
     }
 
     #[test]

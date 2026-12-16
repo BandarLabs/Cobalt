@@ -175,6 +175,7 @@ enum Scenarios {
     private static func reader(
         volume: String = clara,
         model: String = "Kobo Clara BW",
+        modelCode: String = "N365",
         firmware: String = "4.45.23697",
         standing: String = "absent",
         cobalt: String? = nil,
@@ -186,7 +187,7 @@ enum Scenarios {
         savedAs: String? = nil
     ) -> [String: Any] {
         [
-            "volume": volume, "model": model, "model_code": "N365", "firmware": firmware,
+            "volume": volume, "model": model, "model_code": modelCode, "firmware": firmware,
             "supported": refusal == nil, "refusal": refusal ?? NSNull(), "untested": untested ?? NSNull(),
             "standing": standing,
             "cobalt": cobalt.map { ["cobalt_version": $0, "channel": "stable"] as [String: Any] } ?? NSNull(),
@@ -1177,6 +1178,13 @@ enum Scenarios {
                 await store.eject(volume: clara)
             }),
             Scenario(name: "reader-eject-failed", routes: ["GET /api/state": withCobalt, "POST /api/reader/eject": refuse(500, "failed", "Preview is using your Kobo. Close any Kobo files in Preview, then eject again.")], act: { store, _ in await store.eject(volume: clara) }),
+            Scenario(name: "reader-plan-forma", routes: [
+                "GET /api/state": state([reader(
+                    model: "Kobo Forma", modelCode: "N782", firmware: "4.38.23828",
+                    untested: "Experimental support for Kobo Forma. The screen or touch controls may stop responding. Start in portrait with the page buttons on the right. If Cobalt freezes, hold the power button for at least 10 seconds to turn your Kobo off. Release it, then turn your Kobo back on to return to the Kobo menu."
+                )]),
+                "GET /api/plan": installPlan,
+            ], act: { store, _ in await store.prepareFirstInstall() }),
             Scenario(name: "reader-plan-untested", routes: ["GET /api/state": state([reader(model: "Kobo Elipsa 2E", untested: "untested model. The display or touch controls may not work as expected. To calibrate touch, tap each dot as it appears. Your Kobo asks for confirmation before opening Cobalt for the first time. Restart your Kobo to return to the Kobo menu.")]), "GET /api/plan": installPlan], act: { store, _ in await store.prepareFirstInstall() }),
             Scenario(name: "reader-plan-install", routes: ["GET /api/state": state([reader()]), "GET /api/plan": installPlan], act: { store, _ in await store.openPlan(undo: false) }),
             Scenario(name: "reader-plan-remove", routes: ["GET /api/state": withCobalt, "GET /api/plan": removePlan], act: { store, _ in await store.openPlan(undo: true) }),

@@ -221,7 +221,11 @@ async function readReaderIdentity(handle) {
     // the firmware version. Do not send the reader's serial to the server.
     const fields = text.trim().split(",");
     const serial = (fields[0] || "").trim();
-    return { model: serial.slice(0, 4), firmware: (fields[2] || "").trim() };
+    // The two Aura revisions and both Formas share model prefixes. The
+    // final UUID component is the product ID, independent of the serial.
+    const tail = fields.length > 3 ? fields.at(-1).trim().split("-").at(-1) : "";
+    const productId = /^\d+$/.test(tail) ? Number(tail) : null;
+    return { model: serial.slice(0, 4), firmware: (fields[2] || "").trim(), productId };
   } catch {
     return null;
   }
@@ -283,6 +287,29 @@ async function readTestedDevices() {
   } catch {
     return [];
   }
+}
+
+// These trials need a warning even when the published profile list is offline.
+function trialWarning({ model, productId }) {
+  let name;
+  let start = "Tap both dots to calibrate touch.";
+  if (model === "N782") {
+    name = productId === 380 ? "Kobo Forma 32 GB" : "Kobo Forma";
+    if (productId === 377) start = "Start in portrait with the page buttons on the right.";
+  } else if (model === "N236" && productId === 379) {
+    name = "Kobo Aura Edition 2 v2";
+  } else if (model === "N867" && productId === 378) {
+    name = "Kobo Aura H2O Edition 2 v2";
+  } else if (productId === null && (model === "N236" || model === "N867")) {
+    name = model === "N236" ? "Kobo Aura Edition 2 (revision unknown)" : "Kobo Aura H2O Edition 2 (revision unknown)";
+    start = "Only the v2 revision can run Cobalt. Check your model before installing.";
+  } else {
+    return "";
+  }
+  return `<span class="note"><strong>Experimental support for ${name}.</strong> ` +
+    `The screen or touch controls may stop responding. ${start} ` +
+    "If Cobalt freezes, hold the power button for at least 10 seconds to turn your Kobo off. " +
+    "Release it, then turn your Kobo back on to return to the Kobo menu.</span>";
 }
 
 async function chooseDrive() {
@@ -350,6 +377,13 @@ async function chooseDrive() {
     return;
   }
 
+  if (reading.productId === 374 || reading.productId === 375) {
+    pickNote.innerHTML = '<span class="bad">This first-revision Aura uses an older display driver. ' +
+      'Only the v2 models are eligible for testing. Nothing was written.</span>';
+    disarm();
+    return;
+  }
+
   drive = handle;
   // Read before anything is offered, so somebody can see whether this is a
   // first install, an update, or the version they already have, rather than
@@ -368,14 +402,11 @@ async function chooseDrive() {
     ? `${where}, with Cobalt ${escapeText(installed)} installed${preferences.channel === "beta" ? " on the Beta channel" : ""}.`
     : `${where}. Cobalt is not installed yet.`;
 
-  // The reviewed models come from the profiles the runtime enforces, so this
-  // says the same thing the project says. It is a note, not a gate: an untested
-  // reader may well work, and somebody who wants to try theirs should be able
-  // to. Nothing is said when the model cannot be read, because a warning about
-  // a question that was never answered is just noise.
-  let caution = "";
-  const tested = await readTestedDevices();
-  if (identity && identity.model && tested.length > 0) {
+  const consentBox = '<label class="consent"><input type="checkbox" id="untested-ok"> Install anyway on this untested Kobo</label>';
+  const trial = trialWarning(identity);
+  let caution = trial ? trial + consentBox : "";
+  const tested = trial ? [] : await readTestedDevices();
+  if (identity.model && tested.length > 0) {
     // A profile names a model and the firmware branches it was measured on,
     // and a model can have several. Only a ready profile on this reader's
     // branch counts as tested; the same model on another branch, or a profile
@@ -384,7 +415,6 @@ async function chooseDrive() {
     const sameModel = tested.filter(device => device.code === identity.model);
     const match = sameModel.find(device => device.ready !== false &&
       (device.firmware || []).some(version => firmwareBranch(version) === branch));
-    const consentBox = '<label class="consent"><input type="checkbox" id="untested-ok"> Install anyway on this untested Kobo</label>';
     if (match) {
       caution = `<span class="note">${escapeText(match.model)}, firmware ${escapeText(identity.firmware)}. This model and firmware have been tested.</span>`;
     } else if (sameModel.length > 0) {

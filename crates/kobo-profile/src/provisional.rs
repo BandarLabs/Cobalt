@@ -28,11 +28,24 @@ pub const PROVISIONAL_ID: &str = "provisional";
 /// The second revisions share their serial prefixes with older boards.
 /// These are retail facts only. Neither board has a measured input profile.
 #[must_use]
-pub fn aura_v2(prefix: &str, product_id: Option<u16>) -> Option<(&'static str, u16)> {
+fn aura_v2(prefix: &str, product_id: Option<u16>) -> Option<(&'static str, u16)> {
     match (prefix, product_id) {
         ("N236", Some(379)) => Some(("Kobo Aura Edition 2 v2", 212)),
         ("N867", Some(378)) => Some(("Kobo Aura H2O Edition 2 v2", 265)),
         _ => None,
+    }
+}
+
+/// Names the reader in setup and selects the recovery notice on the device.
+/// An incomplete version file cannot qualify an Aura for a v2 profile.
+#[must_use]
+pub fn trial_model(prefix: &str, product_id: Option<u16>) -> Option<&'static str> {
+    match (prefix, product_id) {
+        ("N782", Some(380)) => Some("Kobo Forma 32 GB"),
+        ("N782", _) => Some("Kobo Forma"),
+        ("N236", None) => Some("Kobo Aura Edition 2 (revision unknown)"),
+        ("N867", None) => Some("Kobo Aura H2O Edition 2 (revision unknown)"),
+        _ => aura_v2(prefix, product_id).map(|(name, _)| name),
     }
 }
 

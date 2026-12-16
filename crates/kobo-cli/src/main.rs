@@ -6890,7 +6890,10 @@ fn reader_still_connected(expected: &setup::Mounted) -> Result<(), String> {
             expected.volume.display()
         )
     })?;
-    if current.serial != expected.serial || current.firmware != expected.firmware {
+    if current.serial != expected.serial
+        || current.firmware != expected.firmware
+        || current.product_id != expected.product_id
+    {
         return Err(format!(
             "the reader at {} changed after confirmation; nothing was written",
             expected.volume.display()
@@ -6905,12 +6908,12 @@ fn confirmed_setup(
     identified: &setup::Identified,
     payload: &SetupPayload,
 ) -> Result<bool, String> {
-    let tested = match identified.untested(reader) {
-        Some(note) if options.mode != SetupMode::Undo => format!("  Tested: {note}\n"),
+    let warning = match identified.untested(reader) {
+        Some(note) if options.mode != SetupMode::Undo => format!("  Warning: {note}\n"),
         _ => String::new(),
     };
     println!(
-        "\nReady to {}:\n  Model: {}\n  Firmware: {}\n{tested}  Mount: {}\n  Release: {}\n  Changes: {}\n",
+        "\nReady to {}:\n  Model: {}\n  Firmware: {}\n{warning}  Mount: {}\n  Release: {}\n  Changes: {}\n",
         if options.mode == SetupMode::Undo {
             "remove Cobalt"
         } else {
@@ -7083,7 +7086,7 @@ fn setup_device_with_confirmation(
             .untested(&reader)
             .filter(|_| options.mode != SetupMode::Undo)
         {
-            println!("tested: {note}");
+            println!("warning: {note}");
         }
         return Ok(());
     }

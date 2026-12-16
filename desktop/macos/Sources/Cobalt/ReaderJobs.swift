@@ -38,6 +38,20 @@ private struct SetupFlow<Content: View, Buttons: View>: View {
     }
 }
 
+/// Keep the recovery steps visible on both the reader and its install plan.
+struct ReaderWarning: View {
+    let note: String
+
+    var body: some View {
+        let text = Said.sentence(note)
+        if let end = text.range(of: ". ") {
+            Notice(String(text[..<end.lowerBound]), detail: String(text[end.upperBound...]), kind: .caution)
+        } else {
+            Notice(text, kind: .caution)
+        }
+    }
+}
+
 /// The dry run, shown before anything is written, with the one button that
 /// writes it.
 struct PlanPane: View {
@@ -50,7 +64,7 @@ struct PlanPane: View {
     private var firstInstall: Bool { !plan.undo && reader.cobalt == nil && reader.cobaltProblem == nil }
     private var caution: String? {
         guard !plan.undo, let note = plan.untested ?? reader.untested, !note.isEmpty else { return nil }
-        return Said.sentence(note)
+        return note
     }
 
     private var linking: Bool { !plan.undo && store.needsLinking(reader) }
@@ -76,12 +90,7 @@ struct PlanPane: View {
         SetupFlow(title: title, subtitle: firstInstall ? "\(reader.model) · USB" : reader.model,
                   screen: firstInstall ? .launcher : shellScreen(of: reader)) {
             if let caution {
-                let parts = caution.split(separator: ".", maxSplits: 1)
-                if parts.count == 2 {
-                    Notice(String(parts[0]), detail: parts[1].trimmingCharacters(in: .whitespaces), kind: .caution)
-                } else {
-                    Notice(caution, kind: .caution)
-                }
+                ReaderWarning(note: caution)
             }
             if firstInstall {
                 VStack(alignment: .leading, spacing: 14) {
