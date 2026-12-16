@@ -764,8 +764,10 @@ impl Paperterm {
             View::LoadFailed => ScreenBuilder::new("paperterm-load-failed")
                 .top_bar("Paperterm").heading("Pairing could not be read")
                 .text("Your saved pairing has not been changed. Retry, or continue without saving a connection.")
-                .button(RETRY_LOAD, "Retry reading")
-                .button("temporary-pairing", "Continue without saving").build(),
+                .rows([
+                    (RETRY_LOAD, "Retry reading", "", Glyph::Refresh),
+                    ("temporary-pairing", "Continue without saving", "", Glyph::Next),
+                ]).build(),
             View::PairingMenu => self.pairing_menu(),
             View::Welcome => onboarding::welcome(self.form_error),
             View::Setup => onboarding::setup(),
@@ -1141,8 +1143,10 @@ impl Paperterm {
             screen = screen.text(message);
         }
         screen
-            .button("return-session", "Return to terminal")
-            .button(REPAIR, "Change computer")
+            .rows([
+                ("return-session", "Return to terminal", "", Glyph::Terminal),
+                (REPAIR, "Change computer", "", Glyph::Settings),
+            ])
             .build()
     }
     fn pairing_storage_action(&mut self, context: &mut Context, action: ActionId) -> bool {
