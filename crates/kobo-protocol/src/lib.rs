@@ -393,7 +393,7 @@ pub const PINCH_VERSION: u8 = 19;
 
 /// Page requests sent only to a runtime with a PDF worker.
 pub const PDF_VERSION: u8 = 20;
-pub const VERSION: u8 = PDF_VERSION;
+pub const VERSION: u8 = 20;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.

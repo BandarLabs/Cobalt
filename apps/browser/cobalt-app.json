@@ -4,8 +4,8 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through articles. Switch between Reader and Page view, fill in simple forms, or save a book. A paired computer can render JavaScript pages and optionally handle interactive maps and forms.",
-  "version": "0.1.2",
-  "release_notes": "This build fixes the background image test on Windows. Browsing on the reader is unchanged from 0.1.1.",
+  "version": "0.1.3",
+  "release_notes": "Open a downloaded PDF in Browse. Turn pages or read a column at a time, and keep the original in your library.",
   "glyph": "reader",
   "capabilities": [
     "network"
