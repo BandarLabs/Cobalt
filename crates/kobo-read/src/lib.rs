@@ -681,6 +681,9 @@ pub struct Reader {
     document: Document,
     memory: Memory,
     pages: Vec<Vec<Piece>>,
+    // Shared by the decode passes for this pagination. Turning a page
+    // changes distances, never the table of picture locations.
+    picture_index: std::sync::OnceLock<std::sync::Arc<BTreeMap<String, usize>>>,
     page: usize,
     chrome: Chrome,
     /// Which page of the list in front of the book is showing, when one is.
@@ -777,6 +780,7 @@ impl Reader {
             document,
             memory,
             pages: Vec::new(),
+            picture_index: std::sync::OnceLock::new(),
             page: 0,
             chrome: Chrome::Hidden,
             list_page: 0,
@@ -843,6 +847,7 @@ impl Reader {
         });
         decorate_annotation_ranges(&self.document, &self.memory.annotations, &mut pages);
         self.pages = pages;
+        self.picture_index.take();
         self.chapter_starts = self.chapter_pages();
         self.cut = capped || self.document.truncated;
         self.page = self.page_holding_place(self.memory.at, self.memory.within);
@@ -1993,7 +1998,9 @@ impl Reader {
             }
             screen = match piece.kind {
                 Kind::Heading(level) => screen.heading_at_level(level, piece.text.clone()),
-                Kind::Subhead => Self::subhead(screen, piece),
+                Kind::Subhead => {
+                    Self::subhead(screen, piece).with_formulae(self.formulae_in(piece))
+                }
                 Kind::Marked | Kind::Quote => screen.quote(HIGHLIGHT_DEPTH, piece.text.clone()),
                 // An item is a paragraph that stands where its list puts it,
                 // and is set as one: its links are pressed and its words
@@ -3023,9 +3030,10 @@ impl Reader {
     #[must_use]
     pub fn pictures_wanted(&self) -> Vec<&str> {
         let mut wanted = Vec::new();
+        let mut seen = BTreeSet::new();
         for block in &self.document.blocks {
             if let Block::Picture { name, .. } = block {
-                if !wanted.contains(&name.as_str()) {
+                if seen.insert(name.as_str()) {
                     wanted.push(name.as_str());
                 }
             }
@@ -3036,7 +3044,7 @@ impl Reader {
         for rich in self.document.rich.values() {
             for span in &rich.spans {
                 if let Some(name) = &span.formula {
-                    if !wanted.contains(&name.as_str()) {
+                    if seen.insert(name.as_str()) {
                         wanted.push(name.as_str());
                     }
                 }
@@ -3076,6 +3084,21 @@ impl Reader {
             }
         }
         pages
+    }
+
+    /// The picture locations, shared until the next change in pagination.
+    #[must_use]
+    pub fn picture_index(&self) -> std::sync::Arc<BTreeMap<String, usize>> {
+        self.picture_index
+            .get_or_init(|| {
+                std::sync::Arc::new(
+                    self.picture_pages()
+                        .into_iter()
+                        .map(|(name, page)| (name.to_owned(), page))
+                        .collect(),
+                )
+            })
+            .clone()
     }
 
     /// Every picture one measured page refers to, in the order it does.
@@ -4843,7 +4866,7 @@ fn paginate(
         // And in the cut each run is drawn in: a passage in italic sets
         // narrower than the same words upright.
         let lines = match rich
-            .filter(|_| rich_layout.is_some() || kind == Kind::Item)
+            .filter(|_| rich_layout.is_some() || matches!(kind, Kind::Item | Kind::Subhead))
             .map(|rich| (block_formulae(rich, pictures), block_emphasis(rich)))
         {
             Some((formulae, emphasis))
@@ -5197,7 +5220,13 @@ fn kind_of(block: &Block, rich: Option<&kobo_doc::RichBlock>, marked: bool) -> K
     if marked && block.text().is_some() {
         return Kind::Marked;
     }
+    // Only rich text can carry baseline-aligned formulae. A paper title
+    // with indices uses the bold prose heading, and mathematical captions
+    // keep their equations at the same size as the surrounding prose.
+    let mathematical = rich.is_some_and(|r| r.spans.iter().any(|s| s.formula.is_some()));
     match block {
+        Block::Heading { .. } if mathematical => Kind::Subhead,
+        Block::Caption(_) | Block::Paragraph(_) if mathematical => Kind::Body,
         Block::Heading { level, .. } if *level >= SUBHEAD_LEVEL => Kind::Subhead,
         Block::Heading { level, .. } => Kind::Heading(*level),
         Block::Paragraph(_) if rich.is_some_and(|rich| rich.style.small_print) => Kind::Small,

@@ -16,7 +16,7 @@ cargo metadata --format-version 1 --all-features
 
 | Selected licence | Crates |
 | --- | --- |
-| Apache-2.0 | dependencies that offer Apache-2.0 as an alternative, including `image`, `http`, `rustls`, `libc`, `png`, `flate2`, `ttf-parser`, and their transitive dependencies |
+| Apache-2.0 | dependencies that offer Apache-2.0 as an alternative, including `image`, `jpeg-decoder`, `http`, `rustls`, `libc`, `png`, `flate2`, `ttf-parser`, and their transitive dependencies |
 | MIT | `bytes`, `byteorder-lite`, `derive_more`, `dom_query`, `dom_smoothie`, `extended`, `gjson`, `html-escape`, `memchr`, `new_debug_unreachable`, `nom`, `phf`, `phf_shared`, `precomputed-hash`, `pulldown-cmark`, `pulldown-cmark-escape`, `qrcodegen`, `simd-adler32`, `vt100`, `zip` |
 | Apache-2.0 and ISC | `ring` |
 | ISC | `rustls-webpki`, `untrusted` |
@@ -181,7 +181,10 @@ publishes, while LGPL-3.0 asks for relinking of a statically linked device
 binary. LGPL-3.0 is therefore no longer an accepted term for this app, so the
 choice cannot quietly revert the next time the notices are regenerated.
 
-## Flashcards SVG rendering
+## Reader and Flashcards SVG rendering
+
+The reader uses `resvg` and `usvg` 0.45.1 to draw embedded line diagrams
+with labels set in the bundled Literata font.
 
 The host Flashcards importer links `resvg`/`usvg` 0.45.1 to rasterize accepted
 SVG image media before publication. The device application links the same

@@ -934,6 +934,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+
+[[package]]
 name = "js-sys"
 version = "0.3.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1043,8 +1049,10 @@ dependencies = [
 name = "kobo-bookview"
 version = "0.3.74"
 dependencies = [
+ "jpeg-decoder",
  "kobo-comic",
  "kobo-doc",
+ "kobo-html",
  "kobo-image",
  "kobo-json",
  "kobo-net",
@@ -1053,6 +1061,8 @@ dependencies = [
  "kobo-sdk",
  "kobo-text",
  "kobo-ui",
+ "png 0.18.1",
+ "resvg",
 ]
 
 [[package]]
@@ -2760,12 +2770,15 @@ version = "0.45.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a8928798c0a55e03c9ca6c4c6846f76377427d2c1e1f7e6de3c06ae57942df43"
 dependencies = [
+ "gif",
+ "image-webp",
  "log",
  "pico-args",
  "rgb",
  "svgtypes",
  "tiny-skia",
  "usvg",
+ "zune-jpeg",
 ]
 
 [[package]]

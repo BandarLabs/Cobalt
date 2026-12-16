@@ -85,6 +85,7 @@ fn rename_formulae(
     part: &mut Document,
     chapter: usize,
     sources: &mut BTreeMap<String, String>,
+    alternatives: &mut BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     let mut renamed = BTreeMap::new();
     for (formula, latex) in std::mem::take(&mut part.formulae) {
@@ -93,6 +94,9 @@ fn rename_formulae(
             crate::FORMULA_PICTURE_PREFIX,
             formula.trim_start_matches(crate::FORMULA_PICTURE_PREFIX)
         );
+        if let Some(alt) = part.presented_formulae.remove(&formula) {
+            alternatives.insert(book_wide.clone(), alt);
+        }
         renamed.insert(formula, book_wide.clone());
         sources.insert(book_wide, latex);
     }
@@ -149,6 +153,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
     // The formulae met while the chapters were read, which are pictures the
     // book refers to without the archive holding a member for any of them.
     let mut formulae: BTreeMap<String, String> = BTreeMap::new();
+    let mut presented_formulae = BTreeMap::new();
     // One allowance for the whole spine: a count applied afresh to every
     // chapter is thirty counts, which is not a limit on how many pictures a
     // book asks for.
@@ -197,7 +202,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
         // book with a broken link should read as.
         let mut part = part;
         let inside = directory_of(&name);
-        let renamed = rename_formulae(&mut part, parts, &mut formulae);
+        let renamed = rename_formulae(&mut part, parts, &mut formulae, &mut presented_formulae);
         for block in &mut part.blocks {
             if let Block::Picture { name: source, .. } = block {
                 match renamed.get(source.as_str()) {
@@ -260,6 +265,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
     // The formulae the chapters referred to, which no archive member
     // corresponds to and which nothing has drawn yet.
     document.formulae = formulae;
+    document.presented_formulae = presented_formulae;
     document.truncated |= truncated;
     Ok(document)
 }

@@ -156,38 +156,34 @@ fn parse_within_noted(source: &str, external_css: &str, allowance: Allowance) ->
             let after = skip_element(rest, &name);
             let taken = rest.len().saturating_sub(after.len());
             let element = &tail[..(end + 1).saturating_add(taken)];
-            let drawn = kobo_html::math::render(element);
-            // Inside an equation row every piece of it is one formula, and
-            // the pieces are set together rather than one at a time.
-            if state.equation.is_some() {
-                state.equation_piece(attribute(inside, "alttext").unwrap_or_default(), &drawn);
-                rest = after;
-                continue;
-            }
-            if state.display_formula(inside, &drawn) {
-                rest = after;
-                continue;
-            }
-            if !drawn.is_empty() {
-                // Spaced on both sides because an equation sits inside a
-                // sentence, and the tags either side of it carry no
-                // whitespace of their own.
-                state.words(" ");
-                if !state.inline_formula(inside, &drawn) {
-                    state.words(&drawn);
-                }
-                // Except where a mark of punctuation follows, which is set
-                // tight against whatever it ends. `LaTeXML` writes the comma
-                // straight onto the closing tag -- `</math>, we randomly` --
-                // so the space put here was one nothing in the document asked
-                // for: seventy lines of a 163-page paper read "the split
-                // 𝒯⁽ʲ⁾ . We write" and "0.91 , an absolute gain".
-                if !punctuation_follows(after) {
-                    state.words(" ");
-                }
-            }
+            state.math(inside, element, after);
             rest = after;
             continue;
+        }
+        if !closing && name == "svg" {
+            let after = skip_element(rest, &name);
+            let body = &rest[..rest.len() - after.len()];
+            // LaTeXML uses SVG as a positioning frame, even around whole
+            // HTML tables and multi-panel figures. Read those in source
+            // order rather than dropping the frame and all its contents.
+            if body.contains("<foreignObject")
+                && (body.contains("<img ")
+                    || body.contains("<object ")
+                    || body.contains("<table")
+                    || body.contains("ltx_minipage"))
+            {
+                continue;
+            }
+            if has_class(inside, &["ltx_picture"])
+                && body.contains("<foreignObject")
+                && body.contains("<path")
+                && body.len() <= 256 * 1024
+                && state.builder.document.images.len() < 64
+            {
+                state.diagram(inside, &tail[..tail.len() - after.len()]);
+                rest = after;
+                continue;
+            }
         }
         if !closing && ALT_TEXT.contains(&name.as_str()) {
             // Read from the attribute, never from the children: the point is
@@ -458,6 +454,7 @@ struct State {
     /// The source, not a picture: what to draw rather than the drawing, so
     /// that the parse costs a formula nothing but the note of it.
     formulae: BTreeMap<String, String>,
+    presented_formulae: BTreeMap<String, String>,
     // Repeated variables share one picture. Index short expressions only
     // so a long source cannot double the memory used by the formula table.
     inline_names: BTreeMap<String, String>,
@@ -516,6 +513,7 @@ struct State {
 struct Equation {
     /// The LaTeX of each piece, in the order the row sets them.
     latex: String,
+    presentation: String,
     /// The line of text the same pieces read as, for a reader whose build
     /// cannot draw or whose picture has not arrived.
     drawn: String,
@@ -559,6 +557,7 @@ impl State {
             builder: Builder::keeping_line_breaks(),
             equation: None,
             formulae: BTreeMap::new(),
+            presented_formulae: BTreeMap::new(),
             inline_names: BTreeMap::new(),
             formulae_as_text: false,
             allowance,
@@ -737,12 +736,38 @@ impl State {
         if name == "nav" {
             self.nav += 1;
         }
-        if name == "img" {
+        if matches!(name, "img" | "object") {
             // Emitted where it stands, so a picture keeps its place among the
             // paragraphs. The source is left exactly as the book wrote it --
             // resolving it against the file it came from needs to know what
             // that file was, which only the format assembling the book does.
-            if let Some(source) = attribute(inside, "src") {
+            if has_class(inside, &["ltx_missing_image"])
+                && attribute(inside, "src").is_none_or(|s| s.trim().is_empty())
+            {
+                self.flush();
+                self.builder.push(Block::Paragraph(
+                    "Image unavailable in the HTML edition.".into(),
+                ));
+                return;
+            }
+            if let Some(source) =
+                kobo_html::article::picture_source(name, inside).filter(|s| !s.trim().is_empty())
+            {
+                // LaTeXML puts a tiny linked badge after every contributor.
+                // Keep its destination inline with the name. A separate plate
+                // for each badge can push the abstract several pages back.
+                if self
+                    .link
+                    .as_ref()
+                    .is_some_and(|(href, _)| href.starts_with("https://orcid.org/"))
+                    && source
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|file| file.to_ascii_lowercase().starts_with("orcid-id_icon"))
+                {
+                    self.words(" ORCID");
+                    return;
+                }
                 self.flush();
                 // LaTeXML gives every panel of a figure the same placeholder.
                 // Keep the image and its real caption, even when offline.
@@ -1175,7 +1200,7 @@ impl State {
     /// every cell because each cell is its own `<math>`, and a formula
     /// assembled from three of them would carry the command three times over.
     /// The renderer is already told to set a displayed formula as one.
-    fn equation_piece(&mut self, latex: &str, drawn: &str) {
+    fn equation_piece(&mut self, latex: &str, drawn: &str, presentation: Option<&str>) {
         let Some(equation) = &mut self.equation else {
             return;
         };
@@ -1184,6 +1209,9 @@ impl State {
         if !piece.is_empty() {
             equation.latex.push_str(piece);
         }
+        equation
+            .presentation
+            .push_str(presentation.unwrap_or(piece));
         let drawn = drawn.trim();
         if !drawn.is_empty() {
             if !equation.drawn.is_empty() {
@@ -1211,6 +1239,7 @@ impl State {
             .collect::<Vec<_>>()
             .join(" ");
         let mut latex = equation.latex.trim().to_owned();
+        let mut alternate = equation.presentation;
         if drawn.is_empty() && latex.is_empty() {
             return;
         }
@@ -1229,13 +1258,15 @@ impl State {
         if !latex.is_empty() && is_equation_tag(number) {
             latex.push_str("\\qquad");
             latex.push_str(number);
+            alternate.push_str("\\qquad");
+            alternate.push_str(number);
         }
         let name = format!("{}{}", crate::FORMULA_PICTURE_PREFIX, self.formulae.len());
         // Past the ceiling the equation keeps its block and its written form
         // and simply never has a picture drawn for it, which is what a formula
         // with nothing to draw it has always looked like.
         if self.allowance.open(self.formulae.len()) && !latex.is_empty() {
-            self.formulae.insert(name.clone(), latex);
+            self.remember_formula(&name, latex, Some(&alternate));
         } else if !latex.is_empty() {
             // An equation that had a form to draw and did not get a picture is
             // the same fallback the inline and display paths note. Papers that
@@ -1495,6 +1526,78 @@ impl State {
         }
     }
 
+    fn diagram(&mut self, inside: &str, element: &str) {
+        self.flush();
+        let images = &mut self.builder.document.images;
+        let name = format!("{}{}", crate::DIAGRAM_PREFIX, images.len());
+        images.insert(name.clone(), element.as_bytes().to_vec());
+        let alt = attribute(inside, "aria-label")
+            .unwrap_or("Diagram")
+            .to_owned();
+        self.builder.push(Block::Picture {
+            name,
+            alt,
+            illustration: true,
+        });
+    }
+
+    fn math(&mut self, inside: &str, element: &str, after: &str) {
+        let (drawn, presentation) = kobo_html::math::with_presentation(element);
+        // A failed LaTeXML conversion can put whole sections, even the
+        // bibliography, in the mtext of an unparsed formula. They need
+        // to wrap across pages, never shrink into one inline bitmap.
+        if has_class(inside, &["ltx_math_unparsed"])
+            && element.contains("<mtext")
+            && attribute(inside, "alttext").is_some_and(|tex| tex.contains(r"\par\par"))
+        {
+            self.words(" ");
+            self.words(&drawn);
+            self.words(" ");
+            return;
+        }
+        // Inside an equation row every piece of it is one formula, and
+        // the pieces are set together rather than one at a time.
+        if self.equation.is_some() {
+            self.equation_piece(
+                attribute(inside, "alttext")
+                    .or(presentation.as_deref())
+                    .unwrap_or_default(),
+                &drawn,
+                presentation.as_deref(),
+            );
+            return;
+        }
+        if self.display_formula(inside, &drawn, presentation.as_deref()) {
+            return;
+        }
+        if !drawn.is_empty() {
+            // Spaced on both sides because an equation sits inside a
+            // sentence, and the tags either side of it carry no
+            // whitespace of their own.
+            self.words(" ");
+            if !self.inline_formula(inside, &drawn, presentation.as_deref()) {
+                self.words(&drawn);
+            }
+            // Except where a mark of punctuation follows, which is set
+            // tight against whatever it ends. `LaTeXML` writes the comma
+            // straight onto the closing tag -- `</math>, we randomly` --
+            // so the space put here was one nothing in the document asked
+            // for: seventy lines of a 163-page paper read "the split
+            // 𝒯⁽ʲ⁾ . We write" and "0.91 , an absolute gain".
+            if !punctuation_follows(after) {
+                self.words(" ");
+            }
+        }
+    }
+
+    fn remember_formula(&mut self, name: &str, latex: String, presentation: Option<&str>) {
+        if let Some(alt) = presentation.filter(|alt| !alt.trim().is_empty() && *alt != latex) {
+            self.presented_formulae
+                .insert(name.to_owned(), alt.to_owned());
+        }
+        self.formulae.insert(name.to_owned(), latex);
+    }
+
     /// Whether the picture budget is spent, noting a formula left as text.
     ///
     /// The note is what the notice is drawn from, so it is only worth making
@@ -1523,21 +1626,24 @@ impl State {
     ///
     /// Returns whether the formula was taken; `false` leaves it to be read as
     /// text by the caller.
-    fn display_formula(&mut self, inside: &str, drawn: &str) -> bool {
+    fn display_formula(&mut self, inside: &str, drawn: &str, presentation: Option<&str>) -> bool {
         if attribute(inside, "display").is_none_or(|display| display != "block") {
             return false;
         }
         if self.formula_budget_spent(inside) {
             return false;
         }
-        let Some(latex) = attribute(inside, "alttext") else {
+        let Some(latex) = attribute(inside, "alttext")
+            .filter(|s| !s.trim().is_empty())
+            .or(presentation)
+        else {
             return false;
         };
         // Whatever words were being collected belong to the paragraph in front
         // of the formula, not to the formula, so they are put down first.
         self.flush();
         let name = format!("{}{}", crate::FORMULA_PICTURE_PREFIX, self.formulae.len());
-        self.formulae.insert(name.clone(), decode_entities(latex));
+        self.remember_formula(&name, decode_entities(latex), presentation);
         self.builder.push(Block::Picture {
             name,
             alt: drawn.trim().to_owned(),
@@ -1555,11 +1661,14 @@ impl State {
     /// own, which is what happened to every formula before this existed.
     ///
     /// Returns whether the formula was taken.
-    fn inline_formula(&mut self, inside: &str, drawn: &str) -> bool {
+    fn inline_formula(&mut self, inside: &str, drawn: &str, presentation: Option<&str>) -> bool {
         if drawn.trim().is_empty() {
             return false;
         }
-        let Some(latex) = attribute(inside, "alttext") else {
+        let Some(latex) = attribute(inside, "alttext")
+            .filter(|s| !s.trim().is_empty())
+            .or(presentation)
+        else {
             return false;
         };
         if self.text.len() > MAX_BLOCK_TEXT {
@@ -1572,7 +1681,7 @@ impl State {
                 return false;
             }
             let name = format!("{}{}", crate::FORMULA_PICTURE_PREFIX, self.formulae.len());
-            self.formulae.insert(name.clone(), decode_entities(latex));
+            self.remember_formula(&name, decode_entities(latex), presentation);
             if latex.len() <= 96 {
                 self.inline_names.insert(latex.to_owned(), name.clone());
             }
@@ -1600,6 +1709,7 @@ impl State {
         // Joined rather than assigned: a book read a file at a time brings the
         // formulae of every file before this one.
         document.formulae.extend(formulae);
+        document.presented_formulae = self.presented_formulae;
         document
     }
 }
@@ -2984,6 +3094,34 @@ mod tests {
                 Block::Paragraph("after.".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn static_svg_objects_are_figures_online_and_offline() {
+        let html = r#"<figure><object type="image/svg+xml" data="plot.svg"></object><svg><foreignObject><object type="image/svg+xml" data="next.svg"></object></foreignObject></svg><object type="text/html" data="page.html"></object><img src="panel.png"><figcaption>Profiles</figcaption></figure>"#;
+        let doc = parse(html);
+        let names = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Picture { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["plot.svg", "next.svg", "panel.png"]);
+        assert_eq!(names, kobo_html::article::picture_sources(html));
+    }
+
+    #[test]
+    fn an_author_badge_stays_inline_and_keeps_its_destination() {
+        let doc = parse(
+            r#"<p>Ada<a href="https://orcid.org/0000"><img src="paper/ORCID-iD_icon-64x64.png"></a></p><img src="figure.png">"#,
+        );
+        assert_eq!(doc.blocks.len(), 2);
+        assert_eq!(doc.blocks[0].text(), Some("Ada ORCID"));
+        assert_eq!(doc.links[0].text, "ORCID");
+        assert_eq!(doc.links[0].target, "https://orcid.org/0000");
+        assert!(matches!(&doc.blocks[1], Block::Picture { name, .. } if name == "figure.png"));
     }
 
     #[test]

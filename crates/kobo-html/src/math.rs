@@ -34,6 +34,8 @@
 //! everywhere, so the structure is spelled with `^` and `_` and grouped with
 //! parentheses when the group is longer than a single character.
 
+mod presentation;
+
 /// Sets a formula the way its author's typesetter would have.
 ///
 /// Takes the LaTeX the converter left beside the markup and returns a PNG of
@@ -60,7 +62,16 @@ pub fn raster(latex: &str, em: f32) -> Option<Vec<u8>> {
         style: ratex_types::math_style::MathStyle::Display,
         ..LayoutOptions::default()
     };
-    let tree = ratex_parser::parser::parse(latex).ok()?;
+    let tree = ratex_parser::parser::parse(latex)
+        .or_else(|error| {
+            // LaTeXML leaves an empty optional alignment after array even
+            // where the renderer expects the mandatory column list directly.
+            if !latex.contains(r"\begin{array}[]") {
+                return Err(error);
+            }
+            ratex_parser::parser::parse(&latex.replace(r"\begin{array}[]", r"\begin{array}"))
+        })
+        .ok()?;
     let list = to_display_list(&layout(&tree, &options));
     // A formula is ink on the page like the text around it, so it is drawn on
     // white and left for the picture pipeline to dither with everything else.
@@ -83,9 +94,20 @@ pub fn raster(latex: &str, em: f32) -> Option<Vec<u8>> {
 /// anyway: this can leave a formula plain but never blanks one.
 #[must_use]
 pub fn render(element: &str) -> String {
+    linear(element, &parse(inner(element)))
+}
+
+/// The searchable spelling and a typesetting source derived from `MathML`.
+/// The second spelling is only used if the author's TeX fails to draw.
+#[must_use]
+pub fn with_presentation(element: &str) -> (String, Option<String>) {
     let nodes = parse(inner(element));
+    (linear(element, &nodes), presentation::formula(&nodes))
+}
+
+fn linear(element: &str, nodes: &[Node]) -> String {
     let mut out = String::new();
-    for node in &nodes {
+    for node in nodes {
         draw(node, &mut out);
     }
     // Formulae are set into a sentence, so what is returned is joined to the
