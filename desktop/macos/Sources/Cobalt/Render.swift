@@ -358,10 +358,19 @@ enum Glass {
                 .sorted { $0.maxY > $1.maxY }
         }
         let real = rows(in: pane, of: frame)
-        // The heading over the reader's apps is a row of the list too, and
-        // it has no symbol to tint.
-        let heading = staged.store.panelApps.isEmpty ? nil : Place.allCases.count
-        let drawn = rows(in: host, of: host).enumerated().filter { $0.offset != heading }.map(\.element)
+        // Group headings occupy a row but have no symbol to tint.
+        var headings = Set<Int>()
+        var toolRows = [PanelApp: Int]()
+        var row = Place.allCases.count
+        for group in staged.store.toolGroups {
+            headings.insert(row)
+            row += 1
+            for tool in group.tools {
+                toolRows[tool] = row
+                row += 1
+            }
+        }
+        let drawn = rows(in: host, of: host).enumerated().filter { !headings.contains($0.offset) }.map(\.element)
         (window.appearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {
             tint(picture, rows: drawn, scale: scale)
         }
@@ -371,8 +380,8 @@ enum Glass {
         }
         var chosen: NSRect?
         let open: Int?
-        if let app = staged.store.panel, let index = staged.store.panelApps.firstIndex(of: app) {
-            open = Place.allCases.count + 1 + index
+        if let app = staged.store.panel {
+            open = toolRows[app]
         } else {
             open = Place.allCases.firstIndex(of: staged.store.place)
         }

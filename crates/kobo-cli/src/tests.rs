@@ -3344,3 +3344,35 @@ fn beta_at_setup_points_to_the_reader_channel_without_installing() {
         super::console::EXIT_USAGE
     );
 }
+
+#[test]
+fn piped_keys_keep_the_destination_and_never_mix_sources() {
+    let args = |line: &str| {
+        line.split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let input = args("set openai --stdin --sim");
+    assert!(!super::server_secret::requested(&input));
+    assert!(matches!(super::parse_secret(&input),
+        Ok((super::SecretAction::SetInput { name }, super::SecretTarget::Sim)) if name == "openai"));
+    for line in [
+        "set openai --stdin --from file --sim",
+        "set openai --from file --stdin --sim",
+        "set openai --stdin --stdin --sim",
+        "remove openai --stdin --sim",
+        "list --stdin --sim",
+    ] {
+        assert!(super::parse_secret(&args(line)).is_err());
+    }
+    for flag in ["--app readeck", "--server https://example.org"] {
+        assert!(super::server_secret::requested(&args(&format!(
+            "set readeck --stdin {flag} --sim"
+        ))));
+    }
+    let path = std::path::Path::new("standard input");
+    assert!(super::read_credential(&b"  \n"[..], path).is_err());
+    assert!(
+        super::read_credential(&vec![b'x'; super::SECRET_MAXIMUM_BYTES + 1][..], path).is_err()
+    );
+}

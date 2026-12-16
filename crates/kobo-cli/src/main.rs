@@ -9411,6 +9411,7 @@ const SECRET_DELIMITER: &str = "COBALT_SECRET_VALUE_ENDS_HERE";
 #[derive(Debug, Eq, PartialEq)]
 enum SecretAction {
     Set { name: String, source: PathBuf },
+    SetInput { name: String },
     List,
     Remove { name: String },
 }
@@ -9437,7 +9438,7 @@ impl SecretTarget {
 }
 
 const SECRET_USAGE: &str = concat!(
-    "usage: kobo secret set <name> [--from PATH] [--device IP | --reader NAME | --volume PATH | --sim]\n\
+    "usage: kobo secret set <name> [--from PATH | --stdin] [--device IP | --reader NAME | --volume PATH | --sim]\n\
      \x20      kobo secret set <name> --app APP --server HTTPS_URL (--from PATH | --stdin) \
      [--device IP | --reader NAME | --sim]\n\
      \x20      kobo secret list [--device IP | --reader NAME | --volume PATH | --sim]\n\
@@ -9506,13 +9507,17 @@ fn read_secret_file(path: &Path) -> Result<String, String> {
     if !metadata.is_file() {
         return Err("Choose a regular file containing the credential.".to_owned());
     }
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .and_then(|file| {
-            file.take((SECRET_MAXIMUM_BYTES + 1) as u64)
-                .read_to_end(&mut bytes)
-        })
+    let file = fs::File::open(path)
         .map_err(|error| format!("Read credential file {}: {error}", path.display()))?;
+    read_credential(file, path)
+}
+
+fn read_credential(input: impl Read, path: &Path) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    input
+        .take((SECRET_MAXIMUM_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Read credential from {}: {error}", path.display()))?;
     if bytes.len() > SECRET_MAXIMUM_BYTES {
         return Err(format!(
             "{} is too large; choose a credential file of at most {SECRET_MAXIMUM_BYTES} bytes",
@@ -9589,6 +9594,7 @@ fn parse_secret(arguments: &[String]) -> Result<(SecretAction, SecretTarget), St
     };
     let mut target = None;
     let mut source = None;
+    let mut stdin = false;
     let mut index = 0;
     while index < rest.len() {
         let flag = rest[index].as_str();
@@ -9614,7 +9620,11 @@ fn parse_secret(arguments: &[String]) -> Result<(SecretAction, SecretTarget), St
                 select_secret_target(&mut target, SecretTarget::Sim)?;
                 index += 1;
             }
-            "--from" => {
+            "--stdin" if verb == "set" && source.is_none() && !stdin => {
+                stdin = true;
+                index += 1;
+            }
+            "--from" if !stdin => {
                 if verb != "set" || source.is_some() {
                     return Err("Use --from once, with set only.".to_owned());
                 }
@@ -9626,6 +9636,9 @@ fn parse_secret(arguments: &[String]) -> Result<(SecretAction, SecretTarget), St
     }
     let target = target.ok_or_else(|| SECRET_USAGE.to_owned())?;
     let action = match verb.as_str() {
+        "set" if stdin => SecretAction::SetInput {
+            name: name.expect("set parsed a name"),
+        },
         "set" => {
             let name = name.expect("set parsed a name");
             let source = match source {
@@ -9816,8 +9829,12 @@ fn secret_command(arguments: &[String]) -> Result<(), String> {
     }
     let (action, target) = parse_secret(arguments)?;
     match (&action, &target) {
-        (SecretAction::Set { name, source }, _) => {
-            let value = read_secret_file(source)?;
+        (SecretAction::Set { name, .. } | SecretAction::SetInput { name }, _) => {
+            let value = if let SecretAction::Set { source, .. } = &action {
+                read_secret_file(source)?
+            } else {
+                read_credential(std::io::stdin().lock(), Path::new("standard input"))?
+            };
             // The value is never printed and never passed as an argument, so
             // it does not reach a terminal, a shell history or the remote
             // process table. Only its length is reported.
@@ -9933,6 +9950,7 @@ fn trust_command(arguments: &[String]) -> Result<(), String> {
         (SecretAction::Set { name, source }, target) => trust_set(&name, &source, &target),
         (SecretAction::Remove { name }, target) => trust_remove(&name, &target),
         (SecretAction::List, target) => trust_list(&target),
+        (SecretAction::SetInput { .. }, _) => Err(TRUST_USAGE.to_owned()),
     }
 }
 

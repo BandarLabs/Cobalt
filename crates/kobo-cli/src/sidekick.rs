@@ -51,7 +51,7 @@ const DEVICE_TRUST: &str = "/mnt/onboard/.adds/cobalt/trust";
 const DEVICE_STATE: &str = "/mnt/onboard/.adds/cobalt/state";
 
 const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --browser-live | --no-browser]\n\
-                     \x20      kobo sidekick setup [AGENT] | run [--foreground] | status | stop | sample | test\n\
+                     \x20      kobo sidekick setup [AGENT] | run [--foreground] | status [--json] | stop | sample | test [--json]\n\
                      \x20      kobo sidekick keep [--once]\n\
                      \n\
                      The helper on this computer that the reader's Sidekick and Deck apps talk to: a\n\
@@ -123,6 +123,18 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             ("init", extra) => init(extra),
             ("setup", extra) => setup(extra),
             ("run", extra) => run(extra),
+            ("status", [flag]) if flag == "--json" => {
+                let running = listening();
+                crate::console::Console::print_json(
+                    "sidekick status",
+                    &serde_json::json!({
+                        "running": running,
+                        "watching": if running { reader_watching() } else { None },
+                        "managed": read_pid().is_some(),
+                    }),
+                );
+                Ok(())
+            }
             ("status", []) => {
                 status();
                 Ok(())
@@ -1023,16 +1035,15 @@ fn test(arguments: &[String]) -> Result<(), String> {
 }
 
 fn test_with(arguments: &[String], is_listening: impl FnOnce() -> bool) -> Result<(), String> {
-    if !arguments.is_empty() {
-        return Err(USAGE.to_owned());
-    }
+    let json = match arguments {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => return Err(USAGE.to_owned()),
+    };
     if !is_listening() {
         return Err(
             "the Sidekick helper is not running; start it with 'kobo sidekick run'".to_owned(),
         );
-    }
-    if reader_watching() == Some(false) {
-        println!("Sidekick is not open on a reader yet. Open it there; this test waits for it.");
     }
     // Nothing here runs anything. The detail says so, because the whole point
     // of the test is that answering it is safe either way. An agent's own
@@ -1044,7 +1055,7 @@ fn test_with(arguments: &[String], is_listening: impl FnOnce() -> bool) -> Resul
         .set("tool", "Sample")
         .set(
             "detail",
-            "This is a test from your computer. Nothing runs whichever you choose.",
+            "This is a test. Choosing Allow or Deny won’t run a command.",
         )
         .set("choices", kobo_json::Value::Array(Vec::new()))
         .set("permission", true)
@@ -1052,32 +1063,26 @@ fn test_with(arguments: &[String], is_listening: impl FnOnce() -> bool) -> Resul
         .set("wait_for_reader", true)
         .build()
         .to_json();
-    println!(
-        "Sent a test question to the reader. Pick it up and answer; waiting up to {} seconds.",
-        TEST_PATIENCE.as_secs()
-    );
-    let reply = post_ask(&body, TEST_PATIENCE)?;
-    let decision = kobo_json::parse(&reply)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("decision")
-                .and_then(kobo_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
-    match decision.as_str() {
-        "allow" => println!("The reader answered: allow. The whole path works."),
-        "deny" => println!("The reader answered: deny. The whole path works."),
-        "" | "pass" => println!(
-            "The reader left it for the terminal, which is also an answer: the question reached it and came back."
-        ),
-        other => println!("The reader answered: {other}. The whole path works."),
+    if !json {
+        println!("Open Sidekick on your Kobo and answer the test question.");
+    }
+    let decision = post_ask(&body, TEST_PATIENCE)?;
+    if json {
+        crate::console::Console::print_json(
+            "sidekick test",
+            &serde_json::json!({"decision":decision}),
+        );
+    } else {
+        match decision {
+            "allow" => println!("Your Kobo answered Allow."),
+            "deny" => println!("Your Kobo answered Deny."),
+            _ => println!("The question was left for the terminal or timed out. Choose Allow or Deny to test the connection."),
+        }
     }
     Ok(())
 }
 
-fn post_ask(body: &str, patience: Duration) -> Result<String, String> {
+fn post_ask(body: &str, patience: Duration) -> Result<&'static str, String> {
     let mut stream = TcpStream::connect(("127.0.0.1", HOOK_PORT))
         .map_err(|error| format!("reach the helper on port {HOOK_PORT}: {error}"))?;
     stream
@@ -1100,18 +1105,35 @@ fn post_ask(body: &str, patience: Duration) -> Result<String, String> {
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
         ) {
             format!(
-                "nobody answered on the reader within {} minutes; the question is still waiting there",
+                "No answer arrived within {} minutes. Open Sidekick on your Kobo and try again.",
                 patience.as_secs() / 60
             )
         } else {
             format!("wait for the answer: {error}")
         }
     })?;
+    test_decision(&response)
+}
+
+// A pass can mean either an explicit deferral or a timeout. A missing
+// decision or an HTTP error never establishes a successful round trip.
+fn test_decision(response: &[u8]) -> Result<&'static str, String> {
+    let invalid = "Sidekick returned an invalid reply. Restart the helper and try again.";
     let head = response
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
-        .ok_or("the helper sent something this companion could not read")?;
-    Ok(String::from_utf8_lossy(&response[head + 4..]).into_owned())
+        .ok_or(invalid)?;
+    if !response.starts_with(b"HTTP/1.1 200 ") {
+        return Err(invalid.to_owned());
+    }
+    let data: serde_json::Value =
+        serde_json::from_slice(&response[head + 4..]).map_err(|_| invalid)?;
+    match data["decision"].as_str() {
+        Some("allow") => Ok("allow"),
+        Some("deny") => Ok("deny"),
+        Some("pass") => Ok("pass"),
+        _ => Err(invalid.to_owned()),
+    }
 }
 
 /// Whether anything is answering where the helper listens.
@@ -1221,7 +1243,7 @@ mod tests {
 
     #[test]
     fn an_unknown_verb_prints_the_usage_rather_than_guessing() {
-        for arguments in [vec![], words(&["restart"]), words(&["status", "--json"])] {
+        for arguments in [vec![], words(&["restart"]), words(&["status", "--unknown"])] {
             let error = command(&arguments).expect_err("refused");
             assert_eq!(error, USAGE, "{arguments:?}");
         }
@@ -1445,6 +1467,26 @@ mod tests {
     fn status_says_plainly_whether_a_reader_is_watching() {
         assert!(super::reader_line(Some(true)).contains("watching"));
         assert!(super::reader_line(Some(false)).contains("straight to their terminals"));
+    }
+
+    #[test]
+    fn a_test_requires_a_recognised_answer_and_a_successful_response() {
+        for decision in ["allow", "deny", "pass"] {
+            let body = serde_json::json!({"decision":decision});
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{body}");
+            assert_eq!(super::test_decision(reply.as_bytes()).unwrap(), decision);
+        }
+        for reply in [
+            "HTTP/1.1 403 Forbidden\r\n\r\n{\"decision\":\"allow\"}",
+            "HTTP/1.1 200 OK\r\n\r\n{}",
+            "HTTP/1.1 200 OK\r\n\r\n{\"decision\":\"chose\"}",
+            "not a response",
+        ] {
+            assert!(super::test_decision(reply.as_bytes()).is_err());
+        }
+        assert!(super::test_with(&words(&["--json"]), || false)
+            .unwrap_err()
+            .contains("kobo sidekick run"));
     }
 
     #[test]

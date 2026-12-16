@@ -673,6 +673,12 @@ enum Scenarios {
         ]]),
     ]
 
+    private static func tool(_ name: String, _ app: PanelApp) -> Scenario {
+        var apps = ["sidekick", "deck", "draft"]
+        if app != .receive && app != .access && !apps.contains(app.rawValue) { apps.append(app.rawValue) }
+        return panel("tool-" + name, app, reads: ["apps": ok(["cobalt_version": "0.3.74", "apps": apps])])
+    }
+
     private static func panel(_ name: String, _ app: PanelApp, reads more: [String: StandIn.Reply] = [:], routes extra: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
         Scenario(
             name: name,
@@ -695,6 +701,7 @@ enum Scenarios {
                 case .birds: await store.loadBirds()
                 case .paperterm: await store.loadPaperterm()
                 case .syncthing: await store.loadSync()
+                default: break
                 }
                 await act?(store)
             }
@@ -822,6 +829,17 @@ enum Scenarios {
                 await store.openPaperterm()
                 await store.tick()
             },
+            tool("sidekick", .sidekick),
+            tool("deck", .deck),
+            tool("fieldbook", .fieldbook),
+            tool("nonograms", .nonograms),
+            tool("needles", .needles),
+            tool("feeds", .feeds),
+            tool("panels", .panels),
+            tool("parser", .parser),
+            tool("readlater", .readlater),
+            tool("access", .access),
+            tool("receive", .receive),
             panel("panel-sync-unset", .syncthing),
             panel("panel-sync-running", .syncthing, reads: ["sync": syncRunning]),
             Scenario(

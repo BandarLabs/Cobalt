@@ -22,7 +22,7 @@ struct Options {
 pub fn requested(arguments: &[String]) -> bool {
     arguments
         .iter()
-        .any(|arg| matches!(arg.as_str(), "--app" | "--server" | "--stdin"))
+        .any(|arg| matches!(arg.as_str(), "--app" | "--server"))
 }
 
 pub fn command(arguments: &[String]) -> Result<(), String> {

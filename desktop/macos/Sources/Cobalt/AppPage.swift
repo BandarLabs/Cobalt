@@ -128,6 +128,10 @@ private struct Found: View {
                             .buttonStyle(.borderedProminent)
                         }
                     }
+                    if entry.isInstalled, store.toolsMatchStore, let tool = PanelApp(rawValue: entry.id), store.panelApps.contains(tool) {
+                        Button("Open Tool") { store.panel = tool }
+                            .accessibilityLabel("Open \(entry.title) in Reader Tools")
+                    }
                     if entry.isInstalled, store.appsTarget != nil {
                         Menu {
                             Button("Remove…", role: .destructive) { Questions.askToRemove(id: entry.id, title: entry.title, store: store) }
@@ -202,13 +206,17 @@ private struct Found: View {
                         Marked("\(index + 1).") {
                             VStack(alignment: .leading, spacing: 5) {
                                 Prose(step.text)
-                                if let command = step.command, entry.account != nil, command.hasPrefix("kobo connect ") {
+                                if let command = step.command, entry.account != nil,
+                                   command.hasPrefix("kobo connect ") || (command.hasPrefix("kobo secret set ") && command.contains(" --app ")) {
                                     // The step that was a command to copy is
                                     // a form here, which runs that command.
                                     Button("Connect…") { store.openConnect(app: entry.id) }
                                         .accessibilityLabel("Connect \(entry.title) to its account")
                                 } else if step.command == "kobo setup" {
                                     Button("Set Up Reader") { store.place = .reader }
+                                } else if let command = step.command, entry.isInstalled, store.toolsMatchStore,
+                                          let tool = PanelApp.setupTool(command), store.readerTools.contains(tool) {
+                                    Button("Open \(tool.title)") { store.panel = tool }
                                 } else if let command = step.command, !command.isEmpty {
                                     CodeLine(command)
                                 }
