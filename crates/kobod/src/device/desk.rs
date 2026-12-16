@@ -129,9 +129,13 @@ impl Clock {
                 if std::thread::Builder::new()
                     .name("desk-sync".into())
                     .spawn(move || {
-                        // Association can precede DHCP. Starting DNS in that
-                        // gap lost the first request on a real Clara BW.
-                        while !kobo_hal::network::online() {
+                        // The Clara can associate before DHCP adds the
+                        // route, and the route can precede resolv.conf.
+                        // Let the caller's existing deadline bound both.
+                        while !kobo_hal::network::online()
+                            || !fs::read_to_string("/etc/resolv.conf")
+                                .is_ok_and(|text| has_resolver(&text))
+                        {
                             if flag.load(Ordering::Acquire) {
                                 return;
                             }
@@ -216,6 +220,16 @@ impl Clock {
     }
 }
 
+fn has_resolver(text: &str) -> bool {
+    text.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next() == Some("nameserver")
+            && fields
+                .next()
+                .is_some_and(|address| address.parse::<std::net::IpAddr>().is_ok())
+    })
+}
+
 /// True when there is no outstanding work after the first display budget.
 fn initial_result(result: &mpsc::Receiver<bool>, elapsed: Duration) -> bool {
     let left = Duration::from_millis(850).saturating_sub(elapsed);
@@ -228,6 +242,15 @@ fn initial_result(result: &mpsc::Receiver<bool>, elapsed: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_route_without_a_dns_server_is_not_ready_for_a_feed() {
+        assert!(!has_resolver(
+            "# nameserver 192.0.2.1\nsearch home\nnameserver "
+        ));
+        assert!(has_resolver("search home\n nameserver 192.0.2.1 # router"));
+        assert!(has_resolver("nameserver 2001:db8::1"));
+    }
 
     #[test]
     fn a_late_feed_can_fill_the_cache_but_cannot_replace_the_first_picture() {
