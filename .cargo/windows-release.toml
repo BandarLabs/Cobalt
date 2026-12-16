@@ -1,7 +1,7 @@
 # On MSVC rustc crashes with 0xc0000005 optimizing kobo-ui. Keep the
-# library at level 1 and prevent ThinLTO from optimizing it again in kobo.
+# library at level 0 and prevent ThinLTO from optimizing it again in kobo.
 [profile.release]
 lto = "off"
 
 [profile.release.package.kobo-ui]
-opt-level = 1
+opt-level = 0
