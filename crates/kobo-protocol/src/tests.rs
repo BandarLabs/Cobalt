@@ -664,6 +664,65 @@ fn returning_to_the_reader_is_one_tag_and_never_travels_at_an_earlier_protocol()
     assert!(encode(&old).is_err());
 }
 
+/// The dictionary requests and their answer are on tags of their own, so they
+/// travel at the protocol that added them and are refused both ways below it:
+/// an application on an older runtime is told no, not sent a frame it cannot
+/// read.
+#[test]
+fn dictionaries_travel_at_their_protocol_and_are_refused_below_it() {
+    let installed = vec![InstalledDictionary {
+        file: "en.cdict".to_owned(),
+        name: "English".to_owned(),
+        language: "en".to_owned(),
+        bytes: 12_345_678,
+    }];
+    for (message, tag) in [
+        (Message::DeviceRequest(DeviceRequest::ReadDictionaries), 67),
+        (
+            Message::DeviceRequest(DeviceRequest::InstallDictionary {
+                language: "en".to_owned(),
+            }),
+            68,
+        ),
+        (
+            Message::DeviceRequest(DeviceRequest::RemoveDictionary {
+                file: "en.cdict".to_owned(),
+            }),
+            69,
+        ),
+        (
+            Message::DeviceResult(DeviceResult::Dictionaries {
+                installed: installed.clone(),
+            }),
+            31,
+        ),
+    ] {
+        let frame = Frame {
+            version: DICTIONARY_INSTALL_VERSION,
+            request_id: 4,
+            message,
+        };
+        let bytes = encode(&frame).expect("encode");
+        assert_eq!(decode(&bytes).expect("decode"), frame);
+
+        let old = Frame {
+            version: DICTIONARY_INSTALL_VERSION - 1,
+            ..frame
+        };
+        assert!(
+            matches!(encode(&old), Err(ProtocolError::UnsupportedVersion(_))),
+            "tag {tag} was written for a runtime that cannot read it"
+        );
+        // The same bytes, claimed at the older protocol, are refused too.
+        let mut older = bytes.clone();
+        older[MAGIC.len()] = DICTIONARY_INSTALL_VERSION - 1;
+        assert!(
+            decode(&older).is_err(),
+            "tag {tag} was read below its protocol"
+        );
+    }
+}
+
 #[test]
 fn a_time_zone_travels_both_ways_and_nothing_that_is_not_one_does() {
     for message in [
@@ -1275,7 +1334,57 @@ fn a_reading_screens_middle_column_survives_the_wire() {
             .map(|turns| turns.with_menu(ActionId(13)).with_position(4, 12));
         screen
     };
-    for screen in [plain, with_menu] {
+    let with_foot = {
+        let mut screen = with_menu.clone();
+        screen.page_turns = screen.page_turns.map(|turns| turns.with_foot(ActionId(14)));
+        screen
+    };
+    let styled = {
+        let mut screen = with_foot.clone();
+        screen.page_turns = screen.page_turns.map(|turns| {
+            turns.with_style(kobo_ui::TurnStyle {
+                zones: kobo_ui::TapZones::TopAndBottom,
+                by: kobo_ui::TurnBy::Swipes,
+                keys_swapped: true,
+            })
+        });
+        screen
+    };
+    let shown = |screen: &Screen| {
+        let mut screen = screen.clone();
+        screen.page_turns = screen
+            .page_turns
+            .map(|turns| turns.with_dark().with_clean().with_inset(3));
+        screen
+    };
+    let lit = {
+        let mut screen = plain.clone();
+        screen.page_turns = screen.page_turns.map(PageTurns::with_edge_light);
+        screen
+    };
+    let reading = [
+        with_foot.clone(),
+        styled.clone(),
+        shown(&plain),
+        shown(&styled),
+        lit.clone(),
+        shown(&lit),
+    ];
+    // Each of the reading page's own settings is refused below the protocol
+    // that carries it, not sent to a runtime that would misread it.
+    for screen in &reading {
+        let old = Frame {
+            version: READING_PAGE_VERSION - 1,
+            request_id: 4,
+            message: Message::SetScreen(screen.clone()),
+        };
+        assert!(
+            matches!(encode(&old), Err(ProtocolError::UnsupportedVersion(_))),
+            "{:?}",
+            screen.page_turns
+        );
+    }
+    for screen in [plain, with_menu].into_iter().chain(reading) {
         let expected = screen.page_turns;
         let frame = Frame {
             version: VERSION,
@@ -2147,4 +2256,30 @@ fn pinch_actions_round_trip_with_or_without_a_hold() {
         message: Message::SetScreen(plain.with_pinch_zoom(ActionId::BACK, ActionId(42))),
     };
     assert!(encode(&frame).is_err());
+}
+
+#[test]
+fn a_chart_of_chapters_survives_the_wire_and_too_many_columns_are_cut() {
+    let chart = |bars: Vec<u8>| {
+        Screen::new(
+            1,
+            vec![kobo_ui::Node::Chart {
+                id: NodeId(2),
+                bars,
+                read: 3,
+            }],
+        )
+    };
+    for (sent, kept) in [
+        (vec![10, 100, 40, 0], vec![10, 100, 40, 0]),
+        (vec![50; 80], vec![50; kobo_ui::MAX_CHART_BARS]),
+    ] {
+        let frame = Frame {
+            version: VERSION,
+            request_id: 4,
+            message: Message::SetScreen(chart(sent)),
+        };
+        let back = decode(&encode(&frame).expect("encodes")).expect("decodes");
+        assert_eq!(back.message, Message::SetScreen(chart(kept)));
+    }
 }
