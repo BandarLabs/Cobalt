@@ -157,7 +157,7 @@ expect 1 point
 clean
 shot party-podium
 tap Done
-expect Ready when you are
+expect New game
 expect 1 round played
 restart
 wait-for 1 round played

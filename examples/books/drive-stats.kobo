@@ -1,0 +1,26 @@
+# sweep: --seed-root examples/books/fixtures/formats
+wait-for Library
+wait-idle
+shot home
+tap Library
+wait-idle
+tap-paged A Letter Home
+wait-for hill behind the house
+tap-id 4294967295
+wait-idle
+tap-id 4294967295
+wait-for Continue reading
+shot resumed
+tap-id stats
+wait-for Recent books
+clean
+shot stats
+tap-id share-stats
+wait-for Save copy
+tap Save copy
+wait-for Ready for your computer
+shot exported
+tap-id 4294967295
+wait-for Recent books
+tap-id 4294967295
+wait-for Continue reading

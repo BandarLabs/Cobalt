@@ -3,8 +3,8 @@
   "display_name": "Readeck",
   "short_label": "Readeck",
   "summary": "Read and search your saved Readeck articles. Needs an account.",
-  "version": "0.1.12",
-  "release_notes": "Pictures fit the page with their captions under them, lists and subheads are set as the article sets them, and Go to page has a number pad.",
+  "version": "0.1.14",
+  "release_notes": "Article actions fit at every text size. Open the original page from Links and return to the article with Back.",
   "glyph": "paperclip",
   "capabilities": [
     "network",

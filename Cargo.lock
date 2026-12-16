@@ -289,9 +289,9 @@ dependencies = [
 
 [[package]]
 name = "crossbeam-deque"
-version = "0.8.7"
+version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5181e0de7b61eb03a81e347d6dd8797bae9da5146707b51077e2d71a54ec0ceb"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
 dependencies = [
  "crossbeam-epoch",
  "crossbeam-utils",
@@ -299,18 +299,18 @@ dependencies = [
 
 [[package]]
 name = "crossbeam-epoch"
-version = "0.9.20"
+version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d6914041f254d6e9176c01941b21115dcfb7089e55135a35411081bd106ef3f"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
 dependencies = [
  "crossbeam-utils",
 ]
 
 [[package]]
 name = "crossbeam-utils"
-version = "0.8.22"
+version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61803da095bee82a81bb1a452ecc25d3b2f1416d1897eb86430c6159ef717c17"
+checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crypto-bigint"
@@ -504,9 +504,9 @@ dependencies = [
 
 [[package]]
 name = "either"
-version = "1.18.0"
+version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
+checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "elliptic-curve"
@@ -665,8 +665,6 @@ dependencies = [
 [[package]]
 name = "fontdue"
 version = "0.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e57e16b3fe8ff4364c0661fdaac543fb38b29ea9bc9c2f45612d90adf931d2b"
 dependencies = [
  "hashbrown 0.15.5",
  "ttf-parser 0.21.1",
@@ -680,7 +678,7 @@ dependencies = [
  "log",
  "ndarray",
  "priority-queue",
- "rand 0.10.2",
+ "rand 0.10.5",
  "rayon",
  "serde",
  "snafu",
@@ -934,6 +932,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+
+[[package]]
 name = "js-sys"
 version = "0.3.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1043,8 +1047,10 @@ dependencies = [
 name = "kobo-bookview"
 version = "0.3.74"
 dependencies = [
+ "jpeg-decoder",
  "kobo-comic",
  "kobo-doc",
+ "kobo-html",
  "kobo-image",
  "kobo-json",
  "kobo-net",
@@ -1053,6 +1059,8 @@ dependencies = [
  "kobo-sdk",
  "kobo-text",
  "kobo-ui",
+ "png 0.18.1",
+ "resvg",
 ]
 
 [[package]]
@@ -1065,6 +1073,38 @@ dependencies = [
  "kobo-read",
  "kobo-sdk",
  "kobo-ui",
+]
+
+[[package]]
+name = "kobo-browser"
+version = "0.3.74"
+dependencies = [
+ "image",
+ "kobo-bookview",
+ "kobo-browser-core",
+ "kobo-doc",
+ "kobo-image",
+ "kobo-json",
+ "kobo-net",
+ "kobo-profile",
+ "kobo-read",
+ "kobo-sdk",
+ "kobo-text",
+ "kobo-ui",
+ "kobo-web-document",
+ "kobo-web-layout",
+ "miniz_oxide 0.9.1",
+ "roxmltree",
+ "rustls",
+ "svgtypes",
+ "tiny-skia",
+]
+
+[[package]]
+name = "kobo-browser-core"
+version = "0.1.0"
+dependencies = [
+ "kobo-web-document",
 ]
 
 [[package]]
@@ -1901,6 +1941,7 @@ version = "0.3.74"
 dependencies = [
  "fontdue",
  "kobo-ui",
+ "rustybuzz",
  "unicode-linebreak",
  "unicode-segmentation",
 ]
@@ -1961,6 +2002,26 @@ dependencies = [
  "kobo-ui",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kobo-web-document"
+version = "0.1.0"
+dependencies = [
+ "html5ever",
+ "unicode-bidi",
+ "unicode-bidi-mirroring",
+]
+
+[[package]]
+name = "kobo-web-layout"
+version = "0.1.0"
+dependencies = [
+ "kobo-profile",
+ "kobo-sdk",
+ "kobo-text",
+ "kobo-ui",
+ "kobo-web-document",
 ]
 
 [[package]]
@@ -2548,9 +2609,9 @@ dependencies = [
 
 [[package]]
 name = "rand"
-version = "0.10.2"
+version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7f5fa3a058cd35567ef9bfa5e75732bee0f9e4c55fa90477bef2dfcdbc4be80"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
  "chacha20",
  "getrandom 0.4.3",
@@ -2761,12 +2822,15 @@ version = "0.45.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a8928798c0a55e03c9ca6c4c6846f76377427d2c1e1f7e6de3c06ae57942df43"
 dependencies = [
+ "gif",
+ "image-webp",
  "log",
  "pico-args",
  "rgb",
  "svgtypes",
  "tiny-skia",
  "usvg",
+ "zune-jpeg",
 ]
 
 [[package]]

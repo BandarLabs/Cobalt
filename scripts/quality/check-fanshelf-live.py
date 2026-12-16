@@ -127,11 +127,11 @@ def main():
             try:
                 start()
                 drive("wait-for Add an AO3 work", "wait-idle", timeout=300)
-                drive("tap Add", "wait-for Work address or number")
+                drive("tap-id number", "wait-for Work address or number")
                 # The tap is delivered even if the live work-page fetch keeps
                 # the app busy past the step's handling window; wait_until
                 # below settles and gates on the parsed title.
-                drive("tap-id kb.layer", "type " + WORK_ID, "tap Open work",
+                drive("type " + WORK_ID, "tap Open work",
                       timeout=120, soft=True)
                 if not wait_until(
                         lambda text: WORK_TITLE in text and WORK_AUTHOR in text,
@@ -154,7 +154,7 @@ def main():
 
                 # The download starts from the work screen and opens the
                 # reader when the EPUB lands. Real bytes, real pacing.
-                drive("tap Download EPUB", timeout=60, soft=True)
+                drive("tap-id download", timeout=60, soft=True)
                 if not wait_until(
                         lambda text: re.search(r"\b1 of \d", text) is not None,
                         seconds=300, advance_clock=True):

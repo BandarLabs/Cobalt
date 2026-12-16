@@ -829,6 +829,7 @@ impl Reader {
         }
         self.book
             .open(context, kobo_doc::html::parse(&body), memory);
+        self.book.set_web_source(&origin);
         self.illustrations.open(context, &mut self.book, &origin);
         self.keep_position(context);
         // Opening an article is what marks it read, the way it does in every

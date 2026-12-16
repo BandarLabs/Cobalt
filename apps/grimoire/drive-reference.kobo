@@ -5,11 +5,11 @@
 wait-for Grimoire
 tap Spells
 expect Acid Arrow
-expect 1 of 64
+expect 1 of 54
 tap-id next
-expect 2 of 64
+expect 2 of 54
 tap-id previous
-expect 1 of 64
+expect 1 of 54
 # A level and ritual narrow the list; Clear filters lets them all go.
 tap Filters
 tap Level
@@ -28,7 +28,7 @@ tap Filters
 tap Clear filters
 tap View results
 expect Acid Arrow
-expect 1 of 64
+expect 1 of 54
 # A search narrows by any word in a name, and Back lets go of it first.
 tap Search
 expect Type a name or part of one.

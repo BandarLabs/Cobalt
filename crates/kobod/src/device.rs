@@ -1278,6 +1278,8 @@ enum Event {
     /// owner touched the panel. That reads as a hung application, and it is
     /// what made both a chat reply and a book download look stuck.
     TaskReady,
+    #[cfg(unix)]
+    Storage(u64, u32, Option<Vec<u8>>),
     /// The process was asked to stop, and the session has to end the ordinary
     /// way so the panel, the touch device, the reader and the freeze watchdog
     /// all go back.
@@ -2077,29 +2079,17 @@ pub fn present(
     // time the reboot itself is requested.
     let bluetooth_reboot = kobo_hal::bluetooth::requires_reboot_after_use();
     let reboot_reason = if bluetooth_reboot {
-        Some((
-            kobo_ui::Glyph::Bluetooth,
-            RESTART_NOTICE,
-            "Bluetooth used the shared MediaTek radio",
-        ))
+        Some("Bluetooth used the shared MediaTek radio")
     } else if network_start_uncertain
         || network_release_failed
         || captured_supplicant_release_failed
     {
-        Some((
-            kobo_ui::Glyph::Wifi,
-            RESTART_NOTICE,
-            "Wi-Fi ownership could not be handed back safely",
-        ))
+        Some("Wi-Fi ownership could not be handed back safely")
     } else if profile.hand_back == kobo_profile::HandBack::Reboot {
         // Starting Nickel again can reset the device seconds later, inside
         // NickelMenu's start window, and the reader comes back with no menu.
         // See `DeviceProfile::hand_back`.
-        Some((
-            kobo_ui::Glyph::Reader,
-            RESTART_NOTICE,
-            "starting Nickel twice in one boot can reset this reader",
-        ))
+        Some("starting Nickel twice in one boot can reset this reader")
     } else {
         None
     };
@@ -2141,8 +2131,7 @@ pub fn present(
     let rebooting = reboot_reason.is_some();
     let mut announced = false;
     if rebooting {
-        let (glyph, summary, _) = reboot_reason.expect("reboot reason");
-        match announce_reboot(&display, whole_screen, glyph, summary) {
+        match announce_reboot(&display, whole_screen) {
             Ok(()) => announced = true,
             // Not fatal. Failing to explain the reboot is worse than not
             // rebooting, but it is not a reason to leave the radio broken.
@@ -2180,7 +2169,7 @@ pub fn present(
     // the only proven hand-back: it returns directly to the stock reader with
     // a pristine shared Wi-Fi/Bluetooth driver state.
     if rebooting {
-        let (_, _, detail) = reboot_reason.expect("reboot reason");
+        let detail = reboot_reason.expect("reboot reason");
         trace(&format!(
             "{detail}; rebooting cleanly instead of restarting the reader"
         ));
@@ -2699,53 +2688,13 @@ fn show_launch_screen(display: &DisplaySession, whole_screen: Rect) -> Result<Pa
     Ok(painter)
 }
 
-/// The line under "Restarting your reader", whatever the reason. Short on
-/// purpose: the owner needs to know what they will see next and that it is
-/// expected, and the reason is in the log for whoever asks. A paragraph about
-/// radios read as an apology for a fault.
-const RESTART_NOTICE: &str = "Rebooting to the Kobo interface. This is normal.";
-
-/// Tells the reader a restart is coming, and that it is not a fault.
-///
-/// It is the last thing the session draws, and it stays on the panel until
-/// the restart itself takes it: see where it is called for why the reader's
-/// own screen is not put back over it. If the restart is then refused, the
-/// notice is what stays, which is nearer the truth than a picture of a
-/// reader that is not running.
-///
-/// It exists because the reboot below was silent. The only warning was a line
-/// on a developer's terminal, so from the owner's chair a Bluetooth connection
-/// simply killed the device, which is exactly how it was reported.
-fn announce_reboot(
-    display: &DisplaySession,
-    whole_screen: Rect,
-    glyph: kobo_ui::Glyph,
-    summary: &str,
-) -> Result<(), String> {
-    let screen = Screen::new(
-        0,
-        vec![kobo_ui::Node::Splash {
-            id: kobo_ui::NodeId(1),
-            glyph: Some(glyph),
-            title: "Restarting your reader".to_owned(),
-            summary: summary.to_owned(),
-        }],
-    );
+/// Leave the handoff page on the panel while the reader restarts.
+fn announce_reboot(display: &DisplaySession, whole_screen: Rect) -> Result<(), String> {
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
-    kobo_ui::render_oriented(
-        &screen,
-        &metrics_for(&screen),
-        &Chrome::with_back(false)
-            .with_appearance(appearance_of(display))
-            .with_scheme(scheme_now()),
-        &(),
-        &mut surface,
-        None,
-        kobo_ui::Orientation::Portrait,
-    );
+    kobo_ui::draw_restart(&mut surface, scheme_now(), true);
     // A fresh planner, so its idea of what is already on the panel is blank and
     // the whole notice is drawn rather than diffed against the session's last
     // frame.
@@ -5257,6 +5206,16 @@ fn host_applications(
                     };
                     let _ = reply.send(answer);
                 }
+                #[cfg(unix)]
+                Ok(Event::Storage(app, request_id, value)) => {
+                    if let Some(index) = index_of(&apps, app) {
+                        let result = kobo_protocol::StoreResult::Loaded {
+                            key: kobo_policy::storage::KEY.into(),
+                            value,
+                        };
+                        let _ = reply(&mut apps[index], request_id, Message::StoreResult(result));
+                    }
+                }
                 Ok(Event::Answered(answer)) => {
                     answering = answering.saturating_sub(1);
                     if answering == 0 {
@@ -5731,7 +5690,10 @@ fn host_applications(
                 }
                 Ok(Event::Touch(event)) => {
                     last_activity = Instant::now();
-                    finger_down = !matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel);
+                    finger_down = !matches!(
+                        event,
+                        TouchEvent::Up { .. } | TouchEvent::Pinch { .. } | TouchEvent::Cancel
+                    );
                     ceiling = last_activity + limits.ceiling;
                     wake_watch.owner();
                     if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
@@ -5739,7 +5701,10 @@ fn host_applications(
                         swallow_gesture = true;
                     }
                     if swallow_gesture {
-                        if matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel) {
+                        if matches!(
+                            event,
+                            TouchEvent::Up { .. } | TouchEvent::Pinch { .. } | TouchEvent::Cancel
+                        ) {
                             swallow_gesture = false;
                         }
                         continue;
@@ -5824,7 +5789,7 @@ fn host_applications(
                     let mut released = None;
                     if let Some(current) = screen.as_ref() {
                         match event {
-                            TouchEvent::Cancel => {
+                            TouchEvent::Cancel | TouchEvent::Pinch { .. } => {
                                 if let Some((rect, metrics, _)) = pressed.take() {
                                     surface.invert_press(rect, &metrics);
                                     panel.paint_feedback(display, whole_screen, &surface, rect)?;
@@ -7068,6 +7033,28 @@ fn host_applications(
                             }
                         }
                         Message::StoreRequest(request) => {
+                            // This read-only key exists only for Settings. A large
+                            // library must never hold up input or the watchdog.
+                            #[cfg(unix)]
+                            if apps[index].name == "settings"
+                                && matches!(&request, kobo_protocol::StoreRequest::Load { key }
+                                    if key == kobo_policy::storage::KEY)
+                            {
+                                let (app, request_id) = (apps[index].id, frame.request_id);
+                                let done = sender.clone();
+                                let started = thread::Builder::new().name("storage".into()).spawn(
+                                    move || {
+                                        let value = kobod::storage::measure(Path::new(COBALT_ROOT))
+                                            .ok()
+                                            .map(|r| r.encode());
+                                        let _ = done.send(Event::Storage(app, request_id, value));
+                                    },
+                                );
+                                if started.is_err() {
+                                    let _ = sender.send(Event::Storage(app, request_id, None));
+                                }
+                                continue;
+                            }
                             // The shelf is asked first and declines anything
                             // that is not its own, so neither side needs a
                             // list of which requests belong where.
@@ -7192,7 +7179,21 @@ fn host_applications(
                                 stop_hosted(gone);
                             }
                         }
-                        Message::Launch { name: wanted } => {
+                        Message::Launch { name: target } => {
+                            let web = kobo_protocol::is_web_url(&target);
+                            if web
+                                && (id != front || apps[index].name == kobo_protocol::WEB_BROWSER)
+                            {
+                                continue;
+                            }
+                            if !web && !valid_application_name(&target) {
+                                continue;
+                            }
+                            let wanted = if web {
+                                kobo_protocol::WEB_BROWSER
+                            } else {
+                                &target
+                            };
                             if let Some(effect) = power.abort(kobod::power::Refusal::Busy) {
                                 apply_power_effect(&mut apps, effect)?;
                             }
@@ -7200,12 +7201,20 @@ fn host_applications(
                                 &mut apps,
                                 &mut next_id,
                                 &catalogue,
-                                &wanted,
+                                wanted,
                                 whole_screen,
                                 &sender,
                                 front,
                             ) {
                                 Ok(opened) => {
+                                    if web
+                                        && !index_of(&apps, opened).is_some_and(|slot| {
+                                            apps[slot].protocol
+                                                >= kobo_protocol::BROWSER_BAR_VERSION
+                                        })
+                                    {
+                                        continue;
+                                    }
                                     front = switch_to(
                                         &mut apps,
                                         front,
@@ -7217,6 +7226,11 @@ fn host_applications(
                                         &home,
                                         &mut status,
                                     )?;
+                                    if web {
+                                        if let Some(slot) = index_of(&apps, front) {
+                                            apps[slot].send(Message::Launch { name: target })?;
+                                        }
+                                    }
                                 }
                                 // A launch that cannot be satisfied leaves the
                                 // panel where it is. Ending the session instead
@@ -10256,7 +10270,7 @@ fn resolve_touch(
     orientation: kobo_ui::Orientation,
     landscape_turn: kobo_ui::LandscapeTurn,
 ) -> Option<(Option<ActionId>, String)> {
-    let TouchEvent::Up { x, y } = event else {
+    let (TouchEvent::Up { x, y } | TouchEvent::Pinch { x, y, .. }) = event else {
         return None;
     };
     let screen = screen?;
@@ -10278,6 +10292,10 @@ fn resolve_touch(
         y,
     );
     let layout = screen.layout_with(&metrics, chrome);
+    if let TouchEvent::Pinch { zoom_in, .. } = event {
+        let hit = layout.hit_pinch(x, y, zoom_in);
+        return Some((hit, format!("pinch -> {hit:?}")));
+    }
     // A hold that the screen asked for wins over the tap the same pixels would
     // otherwise have been. Falls back rather than swallowing the touch: a
     // finger resting a moment too long on a page of a book that does not want

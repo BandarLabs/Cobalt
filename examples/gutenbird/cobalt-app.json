@@ -3,11 +3,11 @@
   "display_name": "Gutenbird",
   "short_label": "Gutenbird",
   "summary": "Download free books from Project Gutenberg and other libraries, and read them offline.",
-  "version": "1.0.40",
+  "version": "1.0.41",
   "glyph": "book-download",
   "capabilities": [
     "network",
     "frontlight-control"
   ],
-  "release_notes": "Search every catalog now includes Project Gutenberg books alongside results from other libraries."
+  "release_notes": "Plain-text books open with a distinct heading when the first line matches the catalogue title."
 }

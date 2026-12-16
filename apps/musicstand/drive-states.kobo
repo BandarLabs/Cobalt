@@ -39,7 +39,7 @@ expect Not marked
 clean
 shot stand-menu
 # The close mark puts the menu away and leaves the page where it was.
-tap-at 942,489
+tap-at 942,846
 wait-idle
 expect-missing Staff width
 # A turn moves half a page at a time, so the line being played stays in
@@ -48,13 +48,13 @@ tap-id next
 wait-idle
 tap-at 536,460
 wait-for 1 of 2 · bottom half
-tap-at 942,489
+tap-at 942,846
 wait-idle
 tap-id next
 wait-idle
 tap-at 536,460
 wait-for 2 of 2 · top half
-tap-at 942,489
+tap-at 942,846
 wait-idle
 tap-id previous
 wait-idle

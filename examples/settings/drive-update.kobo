@@ -5,9 +5,9 @@
 # summary gets shorter, so the route finds the home row by what it says.
 wait-for Settings
 tap-paged Software update
-wait-for Check for updates
-expect Stable · Cobalt and apps update on their own
-tap Channel and automatic updates
+wait-for Check now
+expect Stable · Automatic updates for Cobalt and apps
+tap Update options
 wait-for Update Cobalt automatically
 # Each switch applies on the tap. At the largest sizes the lines under the
 # switches give way, so the rows outside this screen are what is read.
@@ -18,9 +18,9 @@ wait-for Stable · Apps update on their own
 tap-id 4294967295
 wait-for Settings
 maybe-tap-id previous
-tap-paged Stable · Apps update on their own
-wait-for Check for updates
-tap Channel and automatic updates
+tap-paged Software update
+wait-for Check now
+tap Update options
 wait-for Update apps automatically
 tap-id auto-apps
 wait-idle
@@ -34,7 +34,7 @@ wait-idle
 expect Stable · Updates only when you ask
 # The simulator keeps these choices in memory for one session, so a restart
 # here would prove nothing; the reader keeps them on its storage.
-tap Channel and automatic updates
+tap Update options
 wait-for Update Cobalt automatically
 # Choosing the channel already chosen asks nothing.
 tap-id channel-stable
@@ -55,7 +55,7 @@ tap-id 4294967295
 wait-for Update Cobalt automatically
 tap-id 4294967295
 wait-for Stable · Updates only when you ask
-tap Channel and automatic updates
+tap Update options
 tap-id channel-beta
 wait-for Use Beta updates
 tap Use Beta updates
@@ -65,13 +65,13 @@ shot settings-update-options-beta
 # Changing the channel keeps the switches as they were.
 tap-id 4294967295
 wait-for Beta · Updates only when you ask
-expect Check for updates
+expect Check now
 tap-id 4294967295
 wait-for Settings
 maybe-tap-id previous
-tap-paged Beta · Updates only when you ask
-wait-for Check for updates
-tap Channel and automatic updates
+tap-paged Software update
+wait-for Check now
+tap Update options
 tap-id channel-stable
 wait-for Use Stable updates
 expect Nothing is downgraded
@@ -83,15 +83,15 @@ wait-idle
 tap-id auto-apps
 wait-idle
 tap-id 4294967295
-wait-for Stable · Cobalt and apps update on their own
+wait-for Stable · Automatic updates for Cobalt and apps
 # A server that does not answer is a different sentence from no Wi-Fi, and
 # Try again on its banner checks again.
 scenario host-down
-tap Check for updates
+tap Check now
 wait-for The update server did not answer.
 expect Try again
-expect-missing Check for updates
-expect Channel and automatic updates
+expect-missing Check now
+expect Update options
 shot settings-update-host-down
 scenario network-timeout
 tap Try again
@@ -124,19 +124,19 @@ tap Check again
 wait-for This reader is not on Wi-Fi.
 # Changing the channel starts over: the old channel's answer is cleared.
 scenario normal
-tap Channel and automatic updates
+tap Update options
 tap-id channel-beta
 tap Use Beta updates
 wait-for Update Cobalt automatically
 tap-id 4294967295
-wait-for Check for updates
+wait-for Check now
 expect-missing This reader is not on Wi-Fi.
-expect Beta · Cobalt and apps update on their own
+expect Beta · Automatic updates for Cobalt and apps
 # A choice the runtime will not keep is said over the choices, and the
 # switch stays as it was. Once a later choice is kept, nothing on the
 # update screen should still report the refusal.
 scenario permission-denied
-tap Channel and automatic updates
+tap Update options
 tap-id auto-apps
 wait-for Cobalt did not allow Settings to do that.
 shot settings-update-choice-refused
@@ -148,4 +148,4 @@ tap-id 4294967295
 wait-for Beta · Cobalt updates on its own
 shot settings-update-after-refusal
 expect-missing Cobalt did not allow Settings to do that.
-expect Check for updates
+expect Check now

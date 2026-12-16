@@ -21,6 +21,9 @@ fn key(screen: &Screen, label: &str) -> ActionId {
         .nodes
         .iter()
         .find_map(|node| match node {
+            Node::Rows { rows, .. } => rows
+                .iter()
+                .find_map(|row| (row.title == label).then_some(row.action)),
             Node::Grid { cells, .. } => cells
                 .iter()
                 .find_map(|c| (c.label == label).then_some(c.action)),
@@ -506,6 +509,28 @@ fn ordinary_images_fetch_without_token_and_other_origins_are_not_requested() {
     );
     assert!(!commands.iter().any(|c| matches!(c, Command::Spawn { work: Task::Fetch { url, .. }, .. } if url.contains("other.example"))));
 }
+#[test]
+fn article_actions_fit_at_each_interface_size() {
+    let screen = Readeck::default().controls();
+    for scale in TextScale::STEPS {
+        let panel = kobo_sdk::DisplayMetrics::for_panel(1072, 1448, 300, scale);
+        let result = screen.diagnostics(&panel, &kobo_sdk::Chrome::measuring(true));
+        assert!(!result.has_errors(), "{scale:?}: {:?}", result.issues);
+        for action in [
+            "mark-read",
+            "favorite",
+            "archive",
+            "delete",
+            "return-article",
+        ] {
+            assert!(
+                result.layout.rect_of_action(action_id(action)).is_some(),
+                "{action}"
+            );
+        }
+    }
+}
+
 #[test]
 fn screens_fit_clara_and_elipsa() {
     use kobo_sdk::{Chrome, DiagnosticSeverity, DisplayMetrics};

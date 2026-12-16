@@ -38,17 +38,86 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+#[cfg(feature = "diagnostic-font-session")]
+pub mod bundled_face_pair;
+// Internal font-session capability; compiled when explicitly selected by the app. Compilation does not enable
+// preparation or rendering. Snapshot and limit APIs remain diagnostic and define no device or production policy.
+#[cfg(feature = "native-font-session")]
+pub mod diagnostic_font_session;
+
+pub mod page_font_session;
 
 use fontdue::{Font, FontSettings};
 use kobo_ui::{BreakOpportunity, DisplayMetrics, Face, FontSize, Typesetter};
 use unicode_linebreak::{linebreaks, BreakOpportunity as UnicodeBreakOpportunity};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// The browser, simulator and device renderer opt in explicitly. Other app
+/// executables need not link the extra face. Parse it only on a missing glyph.
+static HAN_BYTES: OnceLock<&'static [u8]> = OnceLock::new();
+static HAN_FACE: OnceLock<Option<Typeface>> = OnceLock::new();
+
+pub static HAN_FONT: &[u8] = include_bytes!("../fonts/CobaltHan-Regular.ttf");
+
+pub fn enable_han_fallback() {
+    let _ = HAN_BYTES.set(HAN_FONT);
+}
+
+#[must_use]
+pub const fn is_han_or_kana(c: char) -> bool {
+    matches!(c, '\u{3000}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}' | '\u{ff01}'..='\u{ffee}')
+}
+
+fn han_glyph(character: char, metrics: DisplayMetrics) -> Option<&'static Typeface> {
+    if !is_han_or_kana(character) {
+        return None;
+    }
+    let bytes = *HAN_BYTES.get()?;
+    HAN_FACE
+        .get_or_init(|| {
+            Some(Typeface {
+                font: Font::from_bytes_lazy(bytes, FontSettings::default()).ok()?,
+                metrics,
+                source: PathBuf::from("CobaltHan-Regular.ttf"),
+                cache: Mutex::new(HashMap::new()),
+            })
+        })
+        .as_ref()
+        .filter(|face| face.has(character))
+}
+
 /// The monospace face, compiled in because the device has none.
 ///
 /// See `fonts/LICENSE-DejaVu.txt`, which travels with it.
 pub const MONO_FONT: &[u8] = include_bytes!("../fonts/DejaVuSansMono.ttf");
+/// The true bold mono cut, shared by Page font admission and construction.
+pub static MONO_BOLD_FONT: &[u8] = include_bytes!("../fonts/DejaVuSansMono-Bold.ttf");
+
+/// Share only the exact embedded mono regular face. A weak slot never keeps the
+/// geometry alive after its last owner is dropped. Other font bytes stay private.
+fn shared_font(bytes: &[u8]) -> Result<Arc<Font>, &'static str> {
+    static MONO: OnceLock<Mutex<Weak<Font>>> = OnceLock::new();
+    #[cfg(debug_assertions)]
+    if std::env::var("KOBO_SIM_UNSHARED_MONO").as_deref() == Ok("1") {
+        return Font::from_bytes(bytes, FontSettings::default()).map(Arc::new);
+    }
+    if bytes == MONO_FONT {
+        let mut slot = MONO
+            .get_or_init(|| Mutex::new(Weak::new()))
+            .lock()
+            .map_err(|_| "mono shared face lock poisoned")?;
+        if let Some(font) = slot.upgrade() {
+            return Ok(font);
+        }
+        let font = Arc::new(Font::from_bytes(bytes, FontSettings::default())?);
+        *slot = Arc::downgrade(&font);
+        Ok(font)
+    } else {
+        Font::from_bytes(bytes, FontSettings::default()).map(Arc::new)
+    }
+}
 
 /// Faces to look for on the device, best first.
 ///
@@ -407,6 +476,10 @@ impl Typeface {
     fn raster(&self, character: char, pixels: f32) -> Option<Raster> {
         let key = (character, pixels.to_bits());
         let mut cache = self.cache.lock().ok()?;
+        // A long article can contain thousands of distinct ideographs.
+        if cache.len() >= 256 && is_han_or_kana(character) && !cache.contains_key(&key) {
+            cache.clear();
+        }
         if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(key) {
             let (metrics, coverage) = self.font.rasterize(character, pixels);
             slot.insert(Raster {
@@ -485,6 +558,11 @@ impl Typeface {
         }
         if let Some(other) = fallback.filter(|other| other.has(character)) {
             return Some((other, character));
+        }
+        if fallback.is_some() {
+            if let Some(face) = han_glyph(character, self.metrics) {
+                return Some((face, character));
+            }
         }
         Some((self, character))
     }
@@ -2555,4 +2633,13 @@ mod display_letter_tests {
         assert!(blank.iter().all(|pixel| *pixel == 255));
         assert!(display_letter('A', 0).is_none());
     }
+}
+
+#[test]
+fn browser_han_face_covers_common_chinese_and_japanese_text() {
+    enable_han_fallback();
+    for ch in "中文更新日本語あア。".chars() {
+        assert!(han_glyph(ch, kobo_ui::CLARA_BW_METRICS).is_some(), "{ch}");
+    }
+    assert!(han_glyph('A', kobo_ui::CLARA_BW_METRICS).is_none());
 }

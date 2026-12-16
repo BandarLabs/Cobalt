@@ -15,6 +15,8 @@ pub mod power;
 pub mod print;
 pub mod reader_settings;
 pub mod ssh_hardening;
+#[cfg(unix)]
+pub mod storage;
 pub mod switcher;
 pub mod text_entry;
 pub mod time_zone;

@@ -331,6 +331,13 @@ mod home_tests {
 #[must_use]
 #[cfg(unix)]
 pub fn free_space(path: &Path) -> Option<u64> {
+    volume_space(path).map(|(_, free)| free)
+}
+
+/// Total and available bytes on the volume containing this path.
+#[must_use]
+#[cfg(unix)]
+pub fn volume_space(path: &Path) -> Option<(u64, u64)> {
     let path = CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut stats = MaybeUninit::<libc::statvfs>::zeroed();
     // SAFETY: `path` is a NUL-terminated C string that outlives the call, and
@@ -352,7 +359,9 @@ pub fn free_space(path: &Path) -> Option<u64> {
     let blocks = u64::try_from(stats.f_bavail).ok()?;
     #[allow(clippy::unnecessary_fallible_conversions, clippy::useless_conversion)]
     let size = u64::try_from(stats.f_frsize).ok()?;
-    blocks.checked_mul(size)
+    #[allow(clippy::unnecessary_fallible_conversions, clippy::useless_conversion)]
+    let total = u64::try_from(stats.f_blocks).ok()?;
+    Some((total.checked_mul(size)?, blocks.checked_mul(size)?))
 }
 
 // `GetDiskFreeSpaceExW` answers the same question as `statvfs` and its

@@ -378,7 +378,20 @@ pub const MIN_WARMTH_STEPS: u8 = 2;
 /// of them.
 pub const MAX_WARMTH_STEPS: u8 = 101;
 
-pub const VERSION: u8 = 18;
+/// The protocol whose nav bar may be a browser's transport row.
+///
+/// A bar's style rides in the presence byte: 1 for a bar of destinations, 2 for
+/// a bar of verbs, and now 3 for a transport row, which draws each destination
+/// as its mark in an equal slot. A reader older than this refuses a 3 with an
+/// invalid-value error at the point it reads it, rather than carrying a bar it
+/// cannot draw or failing somewhere later with the frame half-read.
+pub const BROWSER_BAR_VERSION: u8 = 19;
+
+/// Bit one of the hold flag carries two opt-in zoom actions. Screens
+/// without gestures keep the original flag and length on every version.
+pub const PINCH_VERSION: u8 = 19;
+
+pub const VERSION: u8 = 19;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -431,7 +444,7 @@ const PRE_FOLIO_VERSIONS: [u8; 2] = [DICTIONARY_VERSION, LEGACY_VERSION];
 /// application can still be speaking it. A test holds it to the release
 /// registry's `tools/protocol-minimums.json`, so removing one is a visible
 /// decision rather than a side effect.
-pub const ACCEPTED_VERSIONS: [u8; 9] = [
+pub const ACCEPTED_VERSIONS: [u8; 10] = [
     DICTIONARY_VERSION,
     LEGACY_VERSION,
     FOLIO_VERSION,
@@ -442,6 +455,10 @@ pub const ACCEPTED_VERSIONS: [u8; 9] = [
     PICTURE_BLEED_VERSION,
     CONTROLS_VERSION,
     QUIET_TYPE_VERSION,
+    // Eighteen, named by the terminal runs it added now that nineteen is the
+    // newest. It stays here because every application published against it is
+    // still installed on somebody's reader.
+    TERMINAL_STYLE_VERSION,
     VERSION,
 ];
 
@@ -1039,6 +1056,8 @@ pub enum Message {
     Exit,
     /// An application asking the runtime to hand the panel to another one.
     ///
+    /// An HTTP(S) URL names the designated browser. From protocol 19 the
+    /// host can forward this same message to that browser after activation.
     /// The name is an identity, not a path. Resolving it is the runtime's job,
     /// because an application that could name a path could start anything on
     /// the device; naming an entry in a catalogue it does not control is the
@@ -3984,6 +4003,26 @@ fn is_hex_digest(digest: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// Only the host chooses the handler. Never treat a URL as a program name.
+pub const WEB_BROWSER: &str = "browser";
+
+/// Recognise a bounded web destination. The browser parses the full URL
+/// before navigating. Refuse credentials and ambiguous authorities here.
+#[must_use]
+pub fn is_web_url(target: &str) -> bool {
+    let Some((scheme, rest)) = target.split_once("://") else {
+        return false;
+    };
+    if target.len() > 4096
+        || !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        || target.contains(|ch: char| ch.is_control() || ch.is_whitespace() || ch == '\\')
+    {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty() && !authority.starts_with(':') && !authority.contains('@')
+}
+
 /// Whether an identity can select only one application-owned directory.
 #[must_use]
 pub fn valid_app_id(id: &str) -> bool {
@@ -5495,6 +5534,15 @@ fn encoded_screen_len(
     if screen.hold.is_some() {
         add_encoded_len(&mut length, 4)?;
     }
+    if let Some(actions) = screen.pinch {
+        if version < PINCH_VERSION
+            || actions.zoom_in.is_reserved()
+            || actions.zoom_out.is_reserved()
+        {
+            return Err(ProtocolError::InvalidValue("pinch actions"));
+        }
+        add_encoded_len(&mut length, 8)?;
+    }
     // One flag byte for first refusal on the runtime's Back control, one for a
     // text size this screen asks for in place of the reader's own, and one for
     // whether its text is a book rather than an interface, and one for an
@@ -5553,6 +5601,25 @@ fn encoded_screen_len(
         add_encoded_len(&mut length, 1)?;
     }
     Ok(length)
+}
+
+fn picture_link_bytes(
+    links: &[kobo_ui::PictureLink],
+    source: (u32, u32),
+    version: u8,
+) -> Result<usize, ProtocolError> {
+    if links.is_empty() {
+        return Ok(0);
+    }
+    if version < BROWSER_BAR_VERSION
+        || links.len() > kobo_ui::MAX_PICTURE_LINKS
+        || links
+            .iter()
+            .any(|link| link.action.is_reserved() || !link.fits(source))
+    {
+        return Err(ProtocolError::InvalidValue("picture links"));
+    }
+    Ok(1 + 20 * links.len())
 }
 
 // One exhaustive match over every node kind. Splitting it would only move
@@ -5870,7 +5937,7 @@ fn encoded_node_len(
             return Err(ProtocolError::InvalidValue("protocol 12 page rail"));
         }
         Node::PageRail { .. } => 9,
-        Node::Picture { .. } => 20,
+        Node::Picture { links, source, .. } => 20 + picture_link_bytes(links, *source, version)?,
         Node::Table { rows, weights, .. } => {
             if rows.len() > u8::MAX as usize || weights.len() > u8::MAX as usize {
                 return Err(ProtocolError::TooManyNodes);
@@ -6728,6 +6795,12 @@ fn encode_screen(
             output.push(match nav_bar.style {
                 BarStyle::Navigation => 1,
                 BarStyle::Actions => 2,
+                BarStyle::BrowserCompact => {
+                    if version < BROWSER_BAR_VERSION {
+                        return Err(ProtocolError::InvalidValue("nav bar style"));
+                    }
+                    3
+                }
             });
             push_u32(output, nav_bar.id.0);
             let len = u8::try_from(nav_bar.destinations.len())
@@ -6793,12 +6866,13 @@ fn encode_screen(
             }
         }
     }
-    match screen.hold {
-        None => output.push(0),
-        Some(hold) => {
-            output.push(1);
-            push_u32(output, hold.0);
-        }
+    output.push(u8::from(screen.hold.is_some()) | (u8::from(screen.pinch.is_some()) << 1));
+    if let Some(hold) = screen.hold {
+        push_u32(output, hold.0);
+    }
+    if let Some(actions) = screen.pinch {
+        push_u32(output, actions.zoom_in.0);
+        push_u32(output, actions.zoom_out.0);
     }
     output.push(u8::from(screen.owns_back));
     // Zero means inherit, so a screen that says nothing keeps the reader's own
@@ -6946,6 +7020,14 @@ fn text_presentation_from_byte(value: u8) -> Result<kobo_ui::TextPresentation, P
         subscript: value & 16 != 0,
         highlighted: value & 32 != 0,
         muted: value & 64 != 0,
+        // The wire carries one style byte and the byte is full: the run's ink,
+        // its wash and its fixed-advance request have no bit here. They stay at
+        // their defaults, which is how every run already decodes, so a
+        // document that travelled the protocol renders exactly as it did
+        // before those fields existed. The browser builds its nodes in process
+        // and is not affected; giving ink a wire representation is a protocol
+        // version change and is not part of this addition.
+        ..kobo_ui::TextPresentation::default()
     })
 }
 
@@ -7156,6 +7238,8 @@ fn encode_node(
             output.push(match emphasis {
                 kobo_ui::Emphasis::Normal => 0,
                 kobo_ui::Emphasis::Primary => 1,
+                kobo_ui::Emphasis::Inline => 2,
+                kobo_ui::Emphasis::CompactPrimary => 3,
             });
             push_string(output, label)?;
         }
@@ -7472,18 +7556,28 @@ fn encode_node(
             max_height_tenths_mm,
             framed,
             bleed,
+            links,
         } => {
+            picture_link_bytes(links, *source, version)?;
             output.push(17);
             push_u32(output, id.0);
             push_u32(output, handle.0);
             push_u32(output, source.0);
             push_u32(output, source.1);
             push_u16(output, *max_height_tenths_mm);
-            // Bit one beside the frame's bit zero, so a picture that does not
-            // bleed encodes the byte it always did and no published payload
-            // changes shape. Only protocol 15 may set it.
+            // Older pictures keep the same byte layout. Only linked pictures carry a count.
             let bleeds = *bleed && version >= PICTURE_BLEED_VERSION;
-            output.push(u8::from(*framed) | (u8::from(bleeds) << 1));
+            output.push(
+                u8::from(*framed) | (u8::from(bleeds) << 1) | (u8::from(!links.is_empty()) << 2),
+            );
+            if !links.is_empty() {
+                output.push(u8::try_from(links.len()).map_err(|_| ProtocolError::TooManyNodes)?);
+                for link in links {
+                    for value in [link.action.0, link.x, link.y, link.width, link.height] {
+                        push_u32(output, value);
+                    }
+                }
+            }
         }
         Node::Table { id, rows, weights } => {
             output.push(30);
@@ -8305,11 +8399,16 @@ fn decode_screen(
     };
     let nav_bar = match reader.u8()? {
         0 => None,
-        style @ (1 | 2) => {
-            let style = if style == 1 {
-                BarStyle::Navigation
-            } else {
-                BarStyle::Actions
+        style @ 1..=3 => {
+            let style = match style {
+                1 => BarStyle::Navigation,
+                2 => BarStyle::Actions,
+                _ => {
+                    if version < BROWSER_BAR_VERSION {
+                        return Err(ProtocolError::InvalidValue("nav bar style"));
+                    }
+                    BarStyle::BrowserCompact
+                }
             };
             let bar_id = NodeId(reader.u32()?);
             let len = usize::from(reader.u8()?);
@@ -8372,10 +8471,24 @@ fn decode_screen(
             _ => return Err(ProtocolError::InvalidValue("page position flag")),
         }),
     };
-    let hold = match reader.u8()? {
-        0 => None,
-        1 => Some(ActionId(reader.u32()?)),
-        _ => return Err(ProtocolError::InvalidValue("hold flag")),
+    let gestures = reader.u8()?;
+    if gestures > 3 || (gestures & 2 != 0 && version < PINCH_VERSION) {
+        return Err(ProtocolError::InvalidValue("hold flag"));
+    }
+    let hold = if gestures & 1 != 0 {
+        Some(ActionId(reader.u32()?))
+    } else {
+        None
+    };
+    let pinch = if gestures & 2 != 0 {
+        let zoom_in = ActionId(reader.u32()?);
+        let zoom_out = ActionId(reader.u32()?);
+        if zoom_in.is_reserved() || zoom_out.is_reserved() {
+            return Err(ProtocolError::InvalidValue("pinch actions"));
+        }
+        Some(kobo_ui::PinchActions { zoom_in, zoom_out })
+    } else {
+        None
     };
     let owns_back = match reader.u8()? {
         0 => false,
@@ -8462,6 +8575,7 @@ fn decode_screen(
     }
     screen.page_turns = page_turns;
     screen.hold = hold;
+    screen.pinch = pinch;
     screen.owns_back = owns_back;
     screen.text_scale = text_scale;
     screen.reading = reading;
@@ -8682,6 +8796,8 @@ fn decode_node(
             // fill every control on a screen by accident.
             emphasis: match reader.u8()? {
                 1 => kobo_ui::Emphasis::Primary,
+                2 => kobo_ui::Emphasis::Inline,
+                3 => kobo_ui::Emphasis::CompactPrimary,
                 _ => kobo_ui::Emphasis::Normal,
             },
             label: reader.string()?,
@@ -8963,11 +9079,32 @@ fn decode_node(
             let source = (reader.u32()?, reader.u32()?);
             let max_height_tenths_mm = reader.u16()?;
             let flags = reader.u8()?;
-            if flags & !0b11 != 0 || (flags & 0b10 != 0 && version < PICTURE_BLEED_VERSION) {
+            if flags & !0b111 != 0
+                || (flags & 4 != 0 && version < BROWSER_BAR_VERSION)
+                || (flags & 0b10 != 0 && version < PICTURE_BLEED_VERSION)
+            {
                 return Err(ProtocolError::InvalidValue("picture flags"));
+            }
+            let mut links = Vec::new();
+            if flags & 4 != 0 {
+                let count = usize::from(reader.u8()?);
+                if !(1..=kobo_ui::MAX_PICTURE_LINKS).contains(&count) {
+                    return Err(ProtocolError::InvalidValue("picture link count"));
+                }
+                for _ in 0..count {
+                    links.push(kobo_ui::PictureLink {
+                        action: ActionId(reader.u32()?),
+                        x: reader.u32()?,
+                        y: reader.u32()?,
+                        width: reader.u32()?,
+                        height: reader.u32()?,
+                    });
+                }
+                picture_link_bytes(&links, source, version)?;
             }
             Ok(Node::Picture {
                 id,
+                links,
                 handle,
                 source,
                 max_height_tenths_mm,
@@ -9034,7 +9171,14 @@ fn decode_node(
                 for _ in 0..cells {
                     row.push(reader.string()?);
                 }
-                rows.push(kobo_ui::TableRow { header, cells: row });
+                // A cell's runs have no representation in this version, so a
+                // decoded row draws its cells as plain text -- the same
+                // rendering it had before spans existed.
+                rows.push(kobo_ui::TableRow {
+                    header,
+                    cells: row,
+                    spans: Vec::new(),
+                });
             }
             Ok(Node::Table { id, rows, weights })
         }

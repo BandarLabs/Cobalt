@@ -776,23 +776,22 @@ impl Lichess {
         if let Some(notice) = &self.notice {
             screen = screen.banner(notice.level, &notice.text);
         }
-        if room == Room::Full {
-            screen = screen.heading("Chess").secondary(
-                "Play the computer on this reader, or people online with a Lichess account.",
-            );
-        }
         let summary = |words: &'static str| if room == Room::Least { "" } else { words };
+        if room == Room::Full {
+            screen = screen.section("Play");
+        }
         screen
-            .primary_button(
-                "play-computer",
-                if self.computer_game_in_progress() {
-                    "Resume your game"
-                } else {
-                    "Play the computer"
-                },
-            )
-            .spacer(kobo_ui::Space::Medium)
             .rows([
+                (
+                    "play-computer",
+                    if self.computer_game_in_progress() {
+                        "Resume your game"
+                    } else {
+                        "Play the computer"
+                    },
+                    summary("Offline"),
+                    Glyph::ChessBlackKnight,
+                ),
                 (
                     "play-online",
                     "Play online",
@@ -4434,7 +4433,7 @@ impl Lichess {
         }
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions))]
     #[allow(
         clippy::too_many_lines,
         reason = "named simulator fixtures keep each review screen deterministic and self-contained"
@@ -4691,7 +4690,7 @@ impl Lichess {
         true
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(any(test, debug_assertions)))]
     fn install_demo(&mut self, _scenario: &str) -> bool {
         false
     }
