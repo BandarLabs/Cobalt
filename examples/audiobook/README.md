@@ -1,7 +1,8 @@
 # Audiobooks
 
 Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your
-place kept. Or make one from a topic with your own accounts.
+place kept. Copy books from your own Audiobookshelf server, or make one from a
+topic with your own accounts.
 
 <table>
 <tr>
@@ -15,6 +16,9 @@ place kept. Or make one from a topic with your own accounts.
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/sleep.png" alt="The sleep timer"><br>The sleep timer</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/headphones.png" alt="Choosing headphones"><br>Play asks for headphones when none are connected</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/server.png" alt="Your Audiobookshelf shelf, with a book on the reader and one to copy"><br>Your server's shelf, a book at a time</td>
 </tr>
 </table>
 
@@ -47,6 +51,20 @@ place kept. Or make one from a topic with your own accounts.
 - A free sample plays without any accounts.
 - Everything plays offline. Nothing on the reader is uploaded anywhere.
 
+### From your own server
+
+- Books on an [Audiobookshelf](https://www.audiobookshelf.org) server are a
+  shelf of their own: the library's first row opens it, with the books the
+  server holds, their authors and how long they are. A book already copied
+  onto the reader says so, and opens from the copy.
+- A book is copied onto the reader before it plays, a file at a time, so a
+  slow or dropped connection costs only the file in flight. Copied books then
+  play with the server out of reach, or with the radio off.
+- The key stays on the reader: `kobo connect audiobook` checks it against the
+  server and installs it, and the app only ever asks for the books. The key
+  the reader keeps can read your libraries and their books, and nothing else:
+  it cannot rename, rescan or delete anything on the server.
+
 ### Making a book
 
 - Type a topic. Exa researches it, OpenAI writes an original script and
@@ -74,6 +92,15 @@ place kept. Or make one from a topic with your own accounts.
    own books go, including the SD card.
 3. Open Audiobooks and tap a book. Connect headphones or a speaker when
    asked.
+
+To read the books on your own Audiobookshelf server, make an API key on that
+server (its Settings page has API keys), then run the command below and give it
+the server's address. It checks the key against the server and installs it on
+the reader, so the shelf opens with nothing typed on it:
+
+```sh
+kobo connect audiobook
+```
 
 To make a book from a topic, create an API key with Exa (research), OpenAI
 (writing) and ElevenLabs (narration), save them in `~/.exa`, `~/.openai` and

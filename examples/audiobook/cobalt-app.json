@@ -2,8 +2,8 @@
   "id": "audiobook",
   "display_name": "Audiobooks",
   "short_label": "Audiobooks",
-  "summary": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Or make one from a topic.",
-  "version": "2.0.3",
+  "summary": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Copy books from your own server, or make one from a topic.",
+  "version": "2.1.0",
   "glyph": "headphones",
   "capabilities": [
     "network",
@@ -11,7 +11,7 @@
     "bluetooth-audio",
     "bluetooth-control"
   ],
-  "release_notes": "A book made from a topic is listed by its name in words, not a file name cut off mid-word.",
+  "release_notes": "Books from your own Audiobookshelf server: connect it once from your computer, then browse its shelf, copy a book onto the reader and play it offline.",
   "setup": {
     "steps": [
       {
@@ -23,6 +23,10 @@
       },
       {
         "text": "Open Audiobooks, tap a book, and connect headphones or a speaker when asked. Tapping a book later carries on where you left it."
+      },
+      {
+        "text": "To read the books on your own Audiobookshelf server, make an API key there and run the command below with its address.",
+        "command": "kobo connect audiobook"
       },
       {
         "text": "To make a book from a topic instead, create an API key with Exa, OpenAI and ElevenLabs, save them in ~/.exa, ~/.openai and ~/.elevenlabs, and install each with its command. It shows the time and cost before anything is spent.",
