@@ -477,7 +477,7 @@ jobs:
           export KOBO_BUNDLED_DOCTOR
           # Match windows-cli.yml only after the embedded ARM doctor is built.
           if [ "${{ runner.os }}" = Windows ]; then
-            export RUSTUP_TOOLCHAIN=1.88.0
+            export RUST_MIN_STACK=33554432
           fi
           # The Sidekick helper ships beside kobo: `kobo sidekick init` and
           # `run` look for it there, and without it Sidekick and Deck cannot
