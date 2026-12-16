@@ -71,8 +71,13 @@ pub struct TouchObservation {
 impl fmt::Display for TouchObservation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (kind, x, y) = match self.event {
-            TouchEvent::Cancel => {
-                return formatter.write_str("cancel: input stream lost synchronization")
+            TouchEvent::Cancel => return formatter.write_str("cancel: interrupted gesture"),
+            TouchEvent::Pinch { x, y, zoom_in } => {
+                return write!(
+                    formatter,
+                    "pinch {} display=({x},{y})",
+                    if zoom_in { "in" } else { "out" }
+                )
             }
             TouchEvent::Down { x, y } => ("down", x, y),
             TouchEvent::Move { x, y } => ("move", x, y),

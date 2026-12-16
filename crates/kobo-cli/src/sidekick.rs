@@ -50,7 +50,7 @@ const DELIVERY_PATIENCE: Duration = Duration::from_secs(60);
 const DEVICE_TRUST: &str = "/mnt/onboard/.adds/cobalt/trust";
 const DEVICE_STATE: &str = "/mnt/onboard/.adds/cobalt/state";
 
-const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet]\n\
+const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --browser-live | --no-browser]\n\
                      \x20      kobo sidekick setup [AGENT] | run [--foreground] | status [--json] | stop | sample | test [--json]\n\
                      \x20      kobo sidekick keep [--once]\n\
                      \n\
@@ -81,7 +81,7 @@ const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader
 
 /// What `kobo sidekick init --help` prints: the usage, and what each way of
 /// choosing this computer's address means for where the pairing works.
-const INIT_HELP: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet]
+const INIT_HELP: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --browser-live | --no-browser]
 
 Pairs Sidekick, Deck, Books and Paperterm on the reader with this computer.
 Each is given where to reach this computer:
@@ -90,6 +90,11 @@ Each is given where to reach this computer:
                   on a tailnet, its Tailscale name as well, which works from any
                   network while Tailscale is on here and on the reader. Each app
                   tries the one that last answered first, then the other.
+  --browser       Pair Browse for on-demand rendering. Selected page URLs go to this
+                  computer over TLS. Requires Node.js and Chrome or Chromium.
+  --browser-live  Also enable interactive tabs via Render with JavaScript.
+                  Taps and text sent in these tabs go through this computer.
+  --no-browser    Remove this reader’s Browse pairing.
   --tailnet       This computer's Tailscale name only.
   --host ADDRESS  The address or name you give, only. Repeat it to name more in
                   the certificates; the reader is given the first, or the
@@ -159,7 +164,17 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
 /// one, the address and codes are printed for the reader's screens instead.
 fn init(arguments: &[String]) -> Result<(), String> {
     let (target, rest) = super::targets::TargetArgs::parse(arguments)?;
-    let (hosts, prefer_tailnet) = parse_hosts(&rest)?;
+    let mut browser = None;
+    let mut hosts_only = Vec::new();
+    for word in rest {
+        match word.as_str() {
+            "--browser" | "--browser-live" | "--no-browser" if browser.is_none() => {
+                browser = Some((word != "--no-browser", word == "--browser-live"));
+            }
+            _ => hosts_only.push(word),
+        }
+    }
+    let (hosts, prefer_tailnet) = parse_hosts(&hosts_only)?;
     let helper = locate()?;
     // The reader is found before anything is minted, so a name that does not
     // resolve leaves nothing half done behind it.
@@ -173,7 +188,15 @@ fn init(arguments: &[String]) -> Result<(), String> {
         computers,
         helper_is_stale,
     } = mint(&helper, &hosts, prefer_tailnet, simulator)?;
-    let pairing = Pairing::gather(&computers)?;
+    let mut pairing = Pairing::gather(&computers)?;
+    if let Some((enable, live)) = browser {
+        if destination.is_none() {
+            return Err("Choose a saved reader, --device or --sim to pair Browse.".into());
+        }
+        pairing
+            .apps
+            .push(browser_pairing(enable, live, &computers, simulator)?);
+    }
     let Some(destination) = destination else {
         println!(
             "No reader is saved on this computer, so nothing was written to one.\n\
@@ -219,6 +242,18 @@ fn init(arguments: &[String]) -> Result<(), String> {
             changed
         }
     };
+    if let Some((enable, live)) = browser {
+        println!(
+            "{}",
+            if live {
+                "Interactive browsing enabled. This computer receives taps and text in live tabs, including Google Maps."
+            } else if enable {
+                "In Browse, choose More → Render with JavaScript to request a snapshot."
+            } else {
+                "Removed the Browse pairing."
+            }
+        );
+    }
     if restart {
         println!("{RESTART_ONCE}");
     }
@@ -428,6 +463,63 @@ pub(crate) struct AppPairing {
     value: Option<String>,
 }
 
+// A separate random credential keeps the browser out of Sidekick's other routes.
+fn browser_pairing(
+    enable: bool,
+    live: bool,
+    computers: &[String],
+    simulator: bool,
+) -> Result<AppPairing, String> {
+    let mut pairing = AppPairing {
+        app: "browser",
+        key: "chromium",
+        value: None,
+    };
+    if !enable {
+        return Ok(pairing);
+    }
+    let file = config()?.join("browser-token");
+    let token = if file.exists() {
+        fs::read_to_string(&file).map_err(|e| e.to_string())?
+    } else {
+        use std::io::Write;
+        let mut bytes = [0_u8; 32];
+        kobo_abi::entropy::random_bytes(&mut bytes).map_err(|e| e.to_string())?;
+        let token = super::base64_encode(&bytes);
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+            .open(&file)
+            .and_then(|mut f| f.write_all(token.as_bytes()))
+            .map_err(|e| e.to_string())?;
+        token
+    };
+    if token.len() != 44 {
+        return Err("Invalid Browse pairing file".into());
+    }
+    let mut lines = vec![token];
+    if simulator {
+        lines.push(host_port("127.0.0.1", READER_PORT));
+    } else {
+        lines.extend(
+            computers
+                .iter()
+                .take(2)
+                .map(|host| host_port(host, READER_PORT)),
+        );
+    }
+    if live {
+        lines.push("live".to_owned());
+    }
+    pairing.value = Some(lines.join("\n"));
+    Ok(pairing)
+}
+
 impl AppPairing {
     fn sidekick(address: &str, code: &str) -> Self {
         Self {
@@ -553,7 +645,10 @@ impl Pairing {
                 &self.paperterm_code,
             ),
         ];
-        for pairing in local {
+        for pairing in local
+            .iter()
+            .chain(self.apps.iter().filter(|app| app.app == "browser"))
+        {
             let directory = kobo_sim::simulated_state_root(pairing.app);
             fs::create_dir_all(&directory)
                 .map_err(|error| format!("create {}: {error}", directory.display()))?;
@@ -561,6 +656,8 @@ impl Pairing {
             if let Some(value) = &pairing.value {
                 fs::write(&path, value.as_bytes())
                     .map_err(|error| format!("write {}: {error}", path.display()))?;
+            } else {
+                forget_simulated(pairing.app, pairing.key)?;
             }
             // The simulator reaches this computer at loopback alone, so a
             // hosts record from a reader's pairing has no place here.

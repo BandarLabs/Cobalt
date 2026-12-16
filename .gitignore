@@ -35,3 +35,5 @@ BUILD_IN_PUBLIC.md
 # Python caches from running the scripts under scripts/.
 __pycache__/
 *.pyc
+# The vendored crate is its own package, so it builds its own target directory.
+vendor/fontdue/target/

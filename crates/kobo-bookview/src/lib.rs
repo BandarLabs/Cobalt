@@ -474,6 +474,13 @@ impl BookView {
         true
     }
 
+    /// Identify the public page separately from the server used to fetch pictures.
+    pub fn set_web_source(&mut self, url: &str) {
+        if let Some(reader) = self.reader_mut() {
+            reader.set_web_source(url);
+        }
+    }
+
     /// Opens a web page fetched from a link, cut to the article in it.
     ///
     /// For a page somebody else's site serves, where the article is a minority
@@ -488,7 +495,11 @@ impl BookView {
         origin: &str,
         memory: Memory,
     ) -> bool {
-        self.open_html(context, &kobo_doc::web::main_content(html), origin, memory)
+        let opened = self.open_html(context, &kobo_doc::web::main_content(html), origin, memory);
+        if opened {
+            self.set_web_source(origin);
+        }
+        opened
     }
 
     /// Opens an article kept on the device, with the pictures kept beside it.
@@ -514,6 +525,7 @@ impl BookView {
             self.provide_picture(&name, bytes);
         }
         self.settle_pictures(context);
+        self.set_web_source(&kept.origin);
         self.origin = Some(kept.origin);
         self.wanted = self.missing_pictures().into_iter().collect();
         self.fetch_next(context);
@@ -655,6 +667,20 @@ impl BookView {
             .keys()
             .filter(|name| !self.held.contains_key(*name))
             .count()
+    }
+
+    /// An image-only cover has nothing to show until its pixels arrive.
+    /// Only wait when a callback is scheduled to finish the work.
+    #[must_use]
+    pub fn preparing_cover(&self) -> bool {
+        self.plating.is_some()
+            && self.reader.as_ref().is_some_and(|reader| {
+                reader.page_number() == 1
+                    && reader.page().len() == 1
+                    && reader.pictures_on_page().iter().any(|&name| {
+                        self.sources.contains_key(name) && !self.held.contains_key(name)
+                    })
+            })
     }
 
     /// The page to draw, titled.
@@ -2278,6 +2304,7 @@ mod tests {
             ..Document::default()
         };
         view.open(&mut context, document, Memory::default());
+        assert!(view.preparing_cover());
         let claimed = view
             .reader()
             .and_then(|reader| reader.picture_named("plate.png"))
@@ -2298,9 +2325,11 @@ mod tests {
             view.dithering.is_some(),
             "the plate was not read out of the book"
         );
+        assert!(view.preparing_cover());
         let next = view.plating.expect("another pass was not asked for");
 
         let step = view.woke(&mut context, next, &TaskOutcome::Cancelled);
+        assert!(!view.preparing_cover());
         assert_eq!(
             handed(&context.take_commands()),
             vec![(claimed.handle, claimed.source.0, claimed.source.1)],

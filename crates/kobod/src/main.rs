@@ -121,6 +121,7 @@ mod touch_calibration;
 mod update;
 
 fn main() -> ExitCode {
+    kobo_text::enable_han_fallback();
     let arguments = env::args().skip(1).collect::<Vec<_>>();
     match run(&arguments) {
         Ok(()) => ExitCode::SUCCESS,

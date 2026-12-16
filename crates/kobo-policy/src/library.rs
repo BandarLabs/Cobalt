@@ -585,7 +585,19 @@ fn title_of(name: &str) -> String {
         ".pdf",
     ] {
         if lowered.ends_with(suffix) {
-            return name[..name.len() - suffix.len()].to_owned();
+            let stem = &name[..name.len() - suffix.len()];
+            if let Some((title, tag)) = stem
+                .strip_prefix("download-")
+                .and_then(|s| s.rsplit_once('-'))
+            {
+                if !title.is_empty()
+                    && tag.len() == 16
+                    && tag.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return title.replace(['_', '-'], " ");
+                }
+            }
+            return stem.to_owned();
         }
     }
     name.to_owned()
@@ -1883,4 +1895,17 @@ mod tests {
             .collect();
         assert_eq!(titles, [("Piranesi", false)]);
     }
+}
+
+#[test]
+fn browse_download_titles_hide_only_the_generated_suffix() {
+    assert_eq!(
+        title_of("download-the_open-sea-0123456789abcdef.epub"),
+        "the open sea"
+    );
+    assert_eq!(title_of("download-my-book.pdf"), "download-my-book");
+    assert_eq!(
+        title_of("my-book-0123456789abcdef.txt"),
+        "my-book-0123456789abcdef"
+    );
 }

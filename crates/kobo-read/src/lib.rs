@@ -747,6 +747,8 @@ pub struct Reader {
     /// answers, which the reader cannot do, and a control that started
     /// something nothing would ever finish is worse than no control.
     offers_copy: bool,
+    /// Only the public article address, never an app's API endpoint.
+    web_source: Option<String>,
     /// The word a finger is being held to account for, while its screen is up.
     word: Option<word::Held>,
     /// The field a note on that word is typed into.
@@ -772,6 +774,7 @@ impl Reader {
             chapter_starts: Vec::new(),
             go_to: goto::GoTo::default(),
             offers_copy: false,
+            web_source: None,
             word: None,
             note: kobo_sdk::keyboard::TextEntry::new(),
             document,
@@ -1557,6 +1560,11 @@ impl Reader {
         self.offers_copy = offered;
     }
 
+    /// Offer the original page under Links and resolve its relative anchors.
+    pub fn set_web_source(&mut self, url: &str) {
+        self.web_source = kobo_sdk::is_web_url(url).then(|| url.to_owned());
+    }
+
     /// Puts a kept memory back into an open book.
     ///
     /// For the case where the book and the place it was left arrive
@@ -1864,8 +1872,8 @@ impl Reader {
         for entry in &self.document.contents {
             names.push(format!("{}{}", action::GO, entry.block));
         }
-        for (_, block) in self.links_here() {
-            names.push(format!("{}{block}", action::LINK));
+        for (_, name) in self.links_here() {
+            names.push(name);
         }
         let Some(name) = names
             .into_iter()
@@ -2281,18 +2289,38 @@ impl Reader {
         let entries: Vec<Entry> = self
             .links_here()
             .into_iter()
-            .map(|(text, block)| Entry::new(None, format!("{}{block}", action::LINK), &text))
+            .map(|(text, name)| Entry::new(None, name, &text))
             .collect();
         List {
             name: "reader-links",
             intro: entries
                 .is_empty()
-                .then_some("Nothing on this page points anywhere else in the book.".into()),
+                .then_some("There are no links on this page.".into()),
             entries,
             bar: Vec::new(),
             top: None,
             current: 0,
         }
+    }
+
+    fn link_action(&self, link: &kobo_doc::Link) -> Option<String> {
+        if let Some(block) = self.document.destination(link) {
+            return Some(format!("{}{block}", action::LINK));
+        }
+        let target = link.target.trim();
+        if kobo_sdk::is_web_url(target) {
+            return Some(target.to_owned());
+        }
+        if target.is_empty() || target.starts_with('#') || target.contains('\\') {
+            return None;
+        }
+        let mut url = kobo_doc::address::resolve(self.web_source.as_deref()?, target)?;
+        // Fetching strips fragments. A link handed to Browse needs its anchor.
+        if let Some((_, fragment)) = target.split_once('#') {
+            url.push('#');
+            url.push_str(fragment);
+        }
+        kobo_sdk::is_web_url(&url).then_some(url)
     }
 
     /// Where inside one paragraph the links are, and what each one answers.
@@ -2303,17 +2331,13 @@ impl Reader {
     /// off the end. A link whose words cannot be found in this piece -- cut in
     /// half by the break, or rewritten by the parser -- is simply left out, and
     /// the list under "Links on this page" still has it.
-    ///
-    /// Only links that land inside this book, on the same reasoning as that
-    /// list: there is no browser here, and a run of underlined words that
-    /// cannot do anything is worse than prose.
     fn links_in(&self, piece: &Piece) -> Vec<(String, usize, usize)> {
         let mut found: Vec<(String, usize, usize)> = Vec::new();
         for link in &self.document.links {
             if Locator::try_from(link.block) != Ok(piece.block) {
                 continue;
             }
-            let Some(block) = self.document.destination(link) else {
+            let Some(name) = self.link_action(link) else {
                 continue;
             };
             let Some(start) = piece.text.find(&link.text) else {
@@ -2325,17 +2349,13 @@ impl Reader {
             if found.iter().any(|(_, from, to)| start < *to && *from < end) {
                 continue;
             }
-            found.push((format!("{}{block}", action::LINK), start, end));
+            found.push((name, start, end));
         }
         found
     }
 
     /// The links whose words are on the page being read, and where they go.
-    ///
-    /// Only the ones that land inside this book. A link out to the web is
-    /// left out rather than offered: there is no browser here, and a button
-    /// that cannot do anything is worse than the absence of one.
-    fn links_here(&self) -> Vec<(String, usize)> {
+    fn links_here(&self) -> Vec<(String, String)> {
         let Some(page) = self.pages.get(self.page) else {
             return Vec::new();
         };
@@ -2346,7 +2366,10 @@ impl Reader {
         // on such a picture's caption had its ends the wrong way round and
         // offered none of its links.
         let here: BTreeSet<Locator> = page.iter().map(|piece| piece.block).collect();
-        let mut found: Vec<(String, usize)> = Vec::new();
+        let mut found: Vec<(String, String)> = Vec::new();
+        if let Some(url) = &self.web_source {
+            found.push(("Open original in Browse".into(), url.clone()));
+        }
         for link in &self.document.links {
             let Ok(at) = Locator::try_from(link.block) else {
                 continue;
@@ -2354,11 +2377,14 @@ impl Reader {
             if !here.contains(&at) {
                 continue;
             }
-            let Some(block) = self.document.destination(link) else {
+            let Some(name) = self.link_action(link) else {
                 continue;
             };
-            if !found.iter().any(|(text, _)| *text == link.text) {
-                found.push((link.text.clone(), block));
+            if !found
+                .iter()
+                .any(|(text, target)| *text == link.text && *target == name)
+            {
+                found.push((link.text.clone(), name));
             }
         }
         found
@@ -4028,6 +4054,9 @@ fn gather_table(pieces: &[Piece], from: usize) -> (Vec<kobo_ui::TableRow>, Vec<u
         rows.push(kobo_ui::TableRow {
             header,
             cells: cells.clone(),
+            // An EPUB cell is plain text: no per-cell runs, so the row draws
+            // exactly as it did before spans existed.
+            spans: Vec::new(),
         });
         at += 1;
     }
@@ -5275,6 +5304,10 @@ fn piece_presentation(
                 subscript: span.style.subscript,
                 highlighted: false,
                 muted: false,
+                // EPUB emphasis is weight, slope and decoration; it carries no
+                // ink of its own, so these runs keep the face's ink and the
+                // body face.
+                ..kobo_ui::TextPresentation::default()
             },
         });
     }
@@ -6097,19 +6130,43 @@ mod tests {
     }
 
     #[test]
-    fn a_link_out_to_the_web_is_not_offered_as_somewhere_to_go() {
-        // There is no browser here, and a button that cannot do anything is
-        // worse than the absence of one.
+    fn a_web_link_is_available_inline_and_in_the_page_links_list() {
+        let target = "https://example.com/article#part";
         let document = Document {
-            blocks: vec![Block::Paragraph("A sentence citing a website.".into())],
+            blocks: vec![Block::Paragraph("A sentence citing the website.".into())],
             links: vec![kobo_doc::Link {
                 block: 0,
                 text: "the website".into(),
-                target: "https://example.com/".into(),
+                target: target.into(),
             }],
             ..Document::default()
         };
         let reader = Reader::open(document, Memory::default(), &panel());
+        assert_eq!(
+            reader.links_here(),
+            vec![("the website".to_string(), target.to_string())]
+        );
+        let screen = reader.screen("A Book");
+        let action = kobo_sdk::action_id(target);
+        assert_eq!(screen.web_links, vec![(action, target.to_string())]);
+        assert!(screen.layout_for(&panel()).rect_of_action(action).is_some());
+    }
+
+    #[test]
+    fn article_links_keep_their_fragments_and_do_not_invent_a_source_for_books() {
+        let doc = kobo_doc::html::parse(
+            r#"<p><a href="../notes#top">See</a>
+            <a href="/other">See</a> <a href="javascript:alert(1)">bad</a>
+            <a href="//user:pass@example.org/">private</a></p>"#,
+        );
+        let mut reader = Reader::open(doc, Memory::default(), &panel());
+        assert!(reader.links_here().is_empty());
+        reader.set_web_source("https://news.example/a/story");
+        let links = reader.links_here();
+        assert_eq!(links.len(), 3);
+        assert_eq!(links[1].1, "https://news.example/notes#top");
+        assert_eq!(links[2].1, "https://news.example/other");
+        reader.set_web_source("file:///tmp/secret");
         assert!(reader.links_here().is_empty());
     }
 

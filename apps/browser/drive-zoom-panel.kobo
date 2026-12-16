@@ -1,0 +1,17 @@
+wait-for Search the web
+tap-id samples
+tap-id link-0
+wait-for 1 of
+shot-colour zoom-browse
+tap-id browser-zoom
+shot-colour zoom-panel
+tap-id zoom-more
+wait-for Zoom 125%
+shot-colour zoom-increased
+tap-id zoom-reset
+wait-for Zoom 100%
+tap-id zoom-done
+shot-colour zoom-closed
+tap-id edit-address
+shot-colour zoom-keyboard
+tap-id kb.cancel

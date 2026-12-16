@@ -89,3 +89,26 @@ fn a_band_node_with_more_slots_than_are_drawn_is_reported() {
             }
         )));
 }
+
+#[test]
+fn pinch_zoom_is_opt_in_and_works_without_browser_controls() {
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = ScreenBuilder::new("album")
+        .page_turns("prev", "next")
+        .hold("details");
+    let hit = |builder: ScreenBuilder, spread| {
+        let layout = builder.build().layout_for(&metrics);
+        layout.hit_pinch(metrics.width / 2, metrics.height / 2, spread)
+    };
+    assert_eq!(hit(screen.clone(), true), None);
+    let bound = screen.pinch_zoom("larger", "smaller");
+    assert_eq!(hit(bound.clone(), true), Some(action_id("larger")));
+    assert_eq!(hit(bound.clone(), false), Some(action_id("smaller")));
+    assert_eq!(
+        hit(
+            bound.popover("menu", |menu| menu.button("close", "Close")),
+            true
+        ),
+        None
+    );
+}
