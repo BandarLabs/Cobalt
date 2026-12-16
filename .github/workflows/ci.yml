@@ -211,6 +211,12 @@ jobs:
           # The list is one word per package, split on purpose.
           # shellcheck disable=SC2086
           cargo test --locked $TEST_ARGS --all-targets --all-features
+      # The vendored rasteriser is patched in rather than a workspace member,
+      # so the workspace run above never builds its tests. Its lazy cache is
+      # the reason it is vendored, so it is tested here with its own lockfile,
+      # the same way the standalone importer is.
+      - name: Test the vendored rasteriser's bounded cache
+        run: cargo test --locked --manifest-path vendor/fontdue/Cargo.toml --features std
 
   host:
     needs: [plan, host-checks, host-tests]

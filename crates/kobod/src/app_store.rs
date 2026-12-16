@@ -74,6 +74,15 @@ const MANAGED_BUILTINS: &[BuiltinApp] = &[
         capabilities: &["network"],
     },
     BuiltinApp {
+        id: kobo_protocol::WEB_BROWSER,
+        title: "Browse",
+        label: "Browse",
+        summary: "Read web pages and follow links.",
+        version: "0.1.0",
+        glyph: Glyph::Globe,
+        capabilities: &["network"],
+    },
+    BuiltinApp {
         id: "chat",
         title: "Chat",
         label: "Chat",

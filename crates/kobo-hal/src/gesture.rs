@@ -24,7 +24,7 @@ impl HoldTracker {
                     self.landed = None;
                 }
             }
-            TouchEvent::Cancel => self.landed = None,
+            TouchEvent::Cancel | TouchEvent::Pinch { .. } => self.landed = None,
             TouchEvent::Up { .. } => {
                 return self.landed.take().is_some_and(|(at, _, _)| {
                     monotonic_millis

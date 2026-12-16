@@ -821,6 +821,7 @@ fn card(entry: &Entry, index: u32, plan: &Plan, metrics: &DisplayMetrics) -> Vec
             max_height_tenths_mm: u16::MAX,
             framed: true,
             bleed: false,
+            links: Vec::new(),
         },
         Node::Spacer {
             id: NodeId(base + GAP_ABOVE_NAME),
@@ -845,6 +846,7 @@ fn card(entry: &Entry, index: u32, plan: &Plan, metrics: &DisplayMetrics) -> Vec
             max_height_tenths_mm: u16::MAX,
             framed: false,
             bleed: false,
+            links: Vec::new(),
         },
     ]
 }

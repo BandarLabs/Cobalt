@@ -25,6 +25,7 @@ mod selected_grid_tests;
 mod suspend;
 
 use kobo_protocol::channel;
+pub use kobo_protocol::is_web_url;
 pub use kobo_protocol::printed;
 pub use kobo_protocol::{
     is_valid_key, AppInfo, AppLinkState, AudioChapter, AudioDetail, AudioEntry, AudioPlaybackState,
@@ -57,12 +58,12 @@ pub use kobo_ui::{
     DisplayMetrics, Emphasis, Fold, FontHandle, Freeform, Glyph, InlineFormula, LandscapeTurn,
     LayoutIssue, LayoutIssueKind, LogoPlace, NavBar, Node, NodeId, Orientation, Overlay,
     OverlayKind, ParagraphAlignment, ParagraphPresentation, Percent, PictureFormat, PictureHandle,
-    ProseArea, RichTextSpan, Row, RowLead, RowState, Screen, ScreenAccent, SlotWidth, Space,
-    Surface, TableRow, TerminalColour, TerminalLook, TerminalRun, TerminalStyle, TextHit,
+    PictureLink, ProseArea, RichTextSpan, Row, RowLead, RowState, Screen, ScreenAccent, SlotWidth,
+    Space, Surface, TableRow, TerminalColour, TerminalLook, TerminalRun, TerminalStyle, TextHit,
     TextPresentation, TextSelection, Tile, TilePicture, TileShape, TileState, TopBar,
     TransferFailure, CLARA_BW_METRICS, MAX_BAND_SLOTS, MAX_CELLS, MAX_CHIPS, MAX_CHOICE_OPTIONS,
-    MAX_COLUMNS, MAX_INLINE_FORMULAE, MAX_QUOTE_DEPTH, MAX_ROWS, MAX_TABS, MAX_TERMINAL_COLUMNS,
-    MAX_TERMINAL_ROWS, TILE_BADGE_LIMIT,
+    MAX_COLUMNS, MAX_INLINE_FORMULAE, MAX_PICTURE_LINKS, MAX_QUOTE_DEPTH, MAX_ROWS, MAX_TABS,
+    MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, TILE_BADGE_LIMIT,
 };
 /// The runtime-drawn controls of protocol 16, and the limits that fix their
 /// footprints.
@@ -505,6 +506,7 @@ pub struct ScreenBuilder {
     /// until they arrive, so the order of the calls does not matter.
     turn_extras: (Option<(u16, u16)>, Option<ActionId>),
     hold: Option<ActionId>,
+    pinch: Option<kobo_ui::PinchActions>,
     owns_back: bool,
     text_scale: Option<kobo_ui::TextScale>,
     overlay: Option<Box<Overlay>>,
@@ -514,6 +516,11 @@ pub struct ScreenBuilder {
     /// [`ScreenBuilder::accent`] and [`ScreenBuilder::without_accent`].
     accent: ScreenAccent,
     actions: Vec<(String, ActionId)>,
+    /// Runs that belong to a node rather than to its text: a coloured heading
+    /// or quote. Written only by the calls that add those nodes, in the same
+    /// pass, so a node cannot be added without its runs having had the chance
+    /// to be recorded.
+    runs: BTreeMap<NodeId, Vec<RichTextSpan>>,
     warnings: Vec<LayoutIssue>,
 }
 
@@ -1599,6 +1606,16 @@ impl Context {
                 .max(1);
             kobo_ui::paginate_tiles(count, &self.metrics, shape, area)
         })
+    }
+
+    /// Open a web address in the system browser. Builders also accept an
+    /// HTTP(S) URL as the action name of a link, row or button.
+    pub fn open_url(&mut self, url: &str) -> bool {
+        if !kobo_protocol::is_web_url(url) {
+            return false;
+        }
+        self.launch(url);
+        true
     }
 
     /// Asks the runtime to hand the panel to another application.
@@ -3353,6 +3370,9 @@ pub trait KoboApp {
     /// notice announcing it. Sent only to Books.
     fn on_open_document(&mut self, _context: &mut Context, _id: String) {}
 
+    /// Delivered to the designated browser on both cold and warm launches.
+    fn on_open_url(&mut self, _context: &mut Context, _url: &str) {}
+
     /// Receives the outcome of exactly one earlier [`Context::spawn`].
     ///
     /// Like device results, a task always reports back, including when it fails
@@ -3474,6 +3494,9 @@ pub struct AppRunner<A> {
     /// to the background -- because after that the runtime is showing somebody
     /// else's screen and skipping the resend would leave it there.
     displayed: Option<Screen>,
+    // A launch invalidates the paint cache, but returning to the same
+    // screen must still allow a second link to be opened.
+    web_links: Vec<(ActionId, String)>,
     suspend_barrier: Option<suspend::Barrier>,
     suspend_generation: u64,
     scheduled_occurrence: u64,
@@ -3512,6 +3535,7 @@ impl<A: KoboApp> AppRunner<A> {
             napping: BTreeMap::new(),
             attempts: BTreeMap::new(),
             displayed: None,
+            web_links: Vec::new(),
             suspend_barrier: None,
             suspend_generation: 0,
             scheduled_occurrence: 0,
@@ -3580,6 +3604,12 @@ impl<A: KoboApp> AppRunner<A> {
         // know the name of the settings application or that it is the thing
         // that owns the radio. An application that never offers the control
         // never sees the action, because nothing on its screen raises it.
+        if let Some((_, url)) = self.web_links.iter().find(|(id, _)| *id == action) {
+            let url = url.clone();
+            return self.dispatch(|_, context| {
+                context.open_url(&url);
+            });
+        }
         if action == action_id(JOIN_WIFI) {
             return self.dispatch(|_, context| context.launch(NETWORK_SETTINGS_APP));
         }
@@ -3655,6 +3685,13 @@ impl<A: KoboApp> AppRunner<A> {
     /// Delivers the runtime's notices. Unsolicited, like [`Self::cover_changed`].
     pub fn notices(&mut self, notices: NoticeList) -> Vec<Command> {
         self.dispatch(|app, context| app.on_notices(context, notices))
+    }
+
+    pub fn open_url(&mut self, url: &str) -> Vec<Command> {
+        if !kobo_protocol::is_web_url(url) {
+            return Vec::new();
+        }
+        self.dispatch(|app, context| app.on_open_url(context, url))
     }
 
     /// Delivers the runtime's request to open one library document.
@@ -3903,8 +3940,9 @@ impl<A: KoboApp> AppRunner<A> {
                 }
             }
         }
-        commands.retain(|command| match command {
+        commands.retain_mut(|command| match command {
             Command::SetScreen(screen) => {
+                self.web_links = std::mem::take(&mut screen.web_links);
                 if self.displayed.as_ref() == Some(screen) {
                     return false;
                 }
@@ -3970,6 +4008,7 @@ impl<A: KoboApp> AppRunner<A> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ClientEvent {
+    OpenUrl(String),
     Action(ActionId),
     TextHold {
         action: ActionId,
@@ -4228,6 +4267,9 @@ impl Client {
     /// is not an application event.
     pub fn next_event(&mut self) -> Result<ClientEvent, ClientError> {
         match kobo_protocol::read_from(&mut self.stream)?.message {
+            Message::Launch { name } if kobo_protocol::is_web_url(&name) => {
+                Ok(ClientEvent::OpenUrl(name))
+            }
             Message::Action { action } => Ok(ClientEvent::Action(action)),
             Message::TextHold {
                 action,
@@ -4280,6 +4322,73 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runs_recorded_by_the_builder_belong_to_nodes_the_builder_made() {
+        use super::*;
+        let red = [200, 30, 30];
+        let style = TextPresentation {
+            foreground: Some(red),
+            ..TextPresentation::default()
+        };
+        let screen = ScreenBuilder::new("coloured")
+            .coloured_heading_at_level(
+                2,
+                "Contents",
+                vec![RichTextSpan {
+                    start: 0,
+                    end: 4,
+                    presentation: style,
+                }],
+            )
+            .coloured_quote(
+                1,
+                "and the answer was no",
+                vec![RichTextSpan {
+                    start: 4,
+                    end: 10,
+                    presentation: style,
+                }],
+            )
+            .heading("Plain")
+            .quote(1, "no runs here")
+            .build();
+        // Every id the map names is a heading or a quote on the screen, and
+        // every heading or quote that was given runs is in the map. The two
+        // cannot disagree because the same call writes both.
+        for id in screen.runs.keys() {
+            assert!(
+                screen.nodes.iter().any(|node| match node {
+                    Node::Heading { id: other, .. } | Node::Quote { id: other, .. } => other == id,
+                    _ => false,
+                }),
+                "the map names a node the screen does not have"
+            );
+        }
+        let coloured: Vec<&NodeId> = screen
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Heading { id, text, .. } if text == "Contents" => Some(id),
+                Node::Quote { id, text, .. } if text == "and the answer was no" => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(coloured.len(), 2);
+        assert!(
+            coloured.iter().all(|id| screen.runs.contains_key(id)),
+            "a node built with runs has to have them recorded against its id"
+        );
+        assert!(
+            screen.runs.values().all(|runs| runs
+                .iter()
+                .any(|run| run.presentation.foreground == Some(red))),
+            "the ink the caller asked for is the ink the map carries"
+        );
+        // And a heading or quote built without runs records nothing, so it
+        // renders exactly as it did before the map existed.
+        assert_eq!(screen.runs.len(), 2);
+    }
+
     #[test]
     fn save_failures_keep_the_requested_key_without_copying_payloads() {
         #[derive(Default)]
@@ -6048,6 +6157,7 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
                 ClientEvent::OpenDocument(id) => {
                     client.send_commands(runner.open_document(id))?;
                 }
+                ClientEvent::OpenUrl(url) => client.send_commands(runner.open_url(&url))?,
                 ClientEvent::Action(_) | ClientEvent::TextHold { .. } | ClientEvent::Exit => break,
             }
         }
@@ -6057,6 +6167,7 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
 
     loop {
         let commands = match client.next_event()? {
+            ClientEvent::OpenUrl(url) => runner.open_url(&url),
             ClientEvent::Action(action) => runner.action(action),
             ClientEvent::TextHold { action, hit } => runner.text_hold(action, hit),
             ClientEvent::Device(result) => runner.device_result(result),
@@ -6179,5 +6290,85 @@ mod accent_tests {
         // Without an application accent, inheriting means plain.
         let plain = decided_for(None, ScreenBuilder::new("list").build());
         assert_eq!(plain.accent, ScreenAccent::Plain);
+    }
+}
+
+#[cfg(test)]
+mod web_link_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct WebPage(String);
+    impl KoboApp for WebPage {
+        fn on_start(&mut self, context: &mut Context) {
+            context.set_screen(
+                ScreenBuilder::new("source")
+                    .text_linking("Read more", [("http://example.org/page#intro", 0, 9)])
+                    .build(),
+            );
+        }
+        fn on_action(&mut self, context: &mut Context, _: ActionId) {
+            context.set_screen(Screen::new(2, Vec::new()));
+        }
+        fn on_open_url(&mut self, _: &mut Context, url: &str) {
+            self.0 = url.into();
+        }
+    }
+
+    #[test]
+    fn message_links_use_byte_offsets_and_leave_private_addresses_alone() {
+        let text = "Résumé (https://example.org/wiki/A_(B)), http://example.org/a#b. https://user:pw@host/";
+        let screen = ScreenBuilder::new("post").text_with_web_links(text).build();
+        let kobo_ui::Node::Text { links, .. } = &screen.nodes[0] else {
+            panic!()
+        };
+        assert_eq!(links.len(), 2);
+        assert_eq!(
+            &text[links[0].start..links[0].end],
+            "https://example.org/wiki/A_(B)"
+        );
+        assert_eq!(
+            &text[links[1].start..links[1].end],
+            "http://example.org/a#b"
+        );
+        assert!(ScreenBuilder::new("settings")
+            .text(text)
+            .build()
+            .web_links
+            .is_empty());
+    }
+
+    #[test]
+    fn web_targets_are_local_to_the_current_screen() {
+        let mut runner = AppRunner::with_metrics(WebPage::default(), kobo_ui::CLARA_BW_METRICS);
+        runner.start();
+        let target = "http://example.org/page#intro";
+        assert_eq!(
+            runner.action(action_id(target)),
+            vec![Command::Launch(target.into())]
+        );
+        runner.lifecycle(Lifecycle::Background);
+        runner.lifecycle(Lifecycle::Foreground);
+        assert_eq!(
+            runner.action(action_id(target)),
+            vec![Command::Launch(target.into())]
+        );
+        runner.action(action_id("other"));
+        assert!(!runner
+            .action(action_id(target))
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Launch(_))));
+        runner.open_url(target);
+        assert_eq!(runner.app().0, target);
+        for invalid in [
+            "file:///local",
+            "javascript:alert(1)",
+            "https://",
+            "http://x@y.com",
+            "https://example.org/\n",
+        ] {
+            runner.open_url(invalid);
+            assert_eq!(runner.app().0, target);
+        }
     }
 }

@@ -216,7 +216,7 @@ impl Launcher {
     /// a Sage, and an application that picked a number would be wrong on every
     /// panel but one.
     fn pages(&self, context: &Context) -> Vec<Vec<usize>> {
-        let tiles = self.tiles();
+        let tiles = self.tiles(context);
         let pages = context.paginate_tiles(tiles.len(), TileShape::Square, true);
         if pages.is_empty() {
             return vec![Vec::new()];
@@ -234,9 +234,11 @@ impl Launcher {
     /// the catalogue exactly as it always was. Only the order changes: the
     /// grid, its cells and its captions are the same for any order, so a
     /// tile coming forward moves nothing else on the screen.
-    fn tiles(&self) -> Vec<usize> {
+    fn tiles(&self, context: &Context) -> Vec<usize> {
+        let tab = self.browser_tab(context);
         let mut tiles: Vec<usize> = (0..self.entry_count())
             .filter(|&index| ENTRIES.get(index).is_none_or(|entry| !entry.on_tab_bar))
+            .filter(|&index| Some(index) != tab)
             .collect();
         let place = |index: usize| {
             let name = self.entry_name(index);
@@ -270,6 +272,14 @@ impl Launcher {
         self.recent.insert(0, name.to_owned());
         self.recent.truncate(RECENT_KEPT);
         true
+    }
+
+    fn browser_tab(&self, context: &Context) -> Option<usize> {
+        let position = self.installed.iter().position(|app| app.id == "browser")?;
+        context
+            .metrics()
+            .nav_labels_fit(&["Apps", "Books", "Browse", "Settings", "Kobo reader"])
+            .then_some(ENTRIES.len() + position)
     }
 
     fn app_grid(screen: ScreenBuilder, entries: Vec<(DisplayEntry, bool)>) -> ScreenBuilder {
@@ -335,18 +345,19 @@ impl Launcher {
                 screen = screen.top_bar_action(notices::OPEN_LIST, label);
             }
         }
+        let mut tabs = vec![
+            ("home", "Apps", Glyph::App),
+            ("books", "Books", Glyph::Book),
+            ("settings", "Settings", Glyph::Settings),
+            ("reader", "Kobo reader", Glyph::Reader),
+        ];
+        if self.browser_tab(context).is_some() {
+            tabs.insert(2, ("open-browser", "Browse", Glyph::Globe));
+        }
         let screen = Self::app_grid(screen, entries)
             .page_turns("previous", "next")
             .page_position(page_number, page_count)
-            .nav_bar_marked(
-                0,
-                [
-                    ("home", "Apps", Glyph::App),
-                    ("books", "Books", Glyph::Book),
-                    ("settings", "Settings", Glyph::Settings),
-                    ("reader", "Kobo reader", Glyph::Reader),
-                ],
-            );
+            .nav_bar_marked(0, tabs);
         // The sheet goes on last, after everything that takes an identifier,
         // so the screen under it is node for node the screen without it and
         // nothing that addresses the grid by position has to know about it.
@@ -885,6 +896,43 @@ mod tests {
 
     fn painted(commands: Vec<Command>) -> kobo_sdk::Screen {
         repainted(commands).expect("a screen was painted")
+    }
+
+    #[test]
+    fn browse_has_one_reachable_destination_on_every_panel_and_scale() {
+        for (name, panel) in panels() {
+            for text_scale in TextScale::STEPS {
+                let metrics = DisplayMetrics {
+                    text_scale,
+                    ..panel
+                };
+                let mut runner = AppRunner::with_metrics(Launcher::default(), metrics);
+                runner.start();
+                let screen = painted(runner.device_result(installed(&["Browser"])));
+                let layout = screen.layout_with(&metrics, &Chrome::with_back(false));
+                let browse = action_id("open-browser");
+                let targets = layout.nodes.iter().filter(|node| matches!(
+                    node.kind, LayoutKind::NavDestination(action, _) | LayoutKind::Tile(action, ..) if action == browse
+                )).collect::<Vec<_>>();
+                assert_eq!(targets.len(), 1, "{name} {text_scale:?}");
+                if metrics == CLARA_BW_METRICS {
+                    assert!(matches!(targets[0].kind, LayoutKind::NavDestination(..)));
+                }
+                for node in layout.nodes.iter().filter(|node| {
+                    matches!(
+                        node.kind,
+                        LayoutKind::NavDestination(..) | LayoutKind::NavDestinationSelected(..)
+                    )
+                }) {
+                    assert!(node.rect.width >= metrics.touch_target_minimum(), "{name}");
+                }
+                assert!(layout.rect_of_action(action_id("reader")).is_some());
+                assert!(runner
+                    .action(browse)
+                    .iter()
+                    .any(|cmd| matches!(cmd, Command::Launch(id) if id == "browser")));
+            }
+        }
     }
 
     #[test]

@@ -1,0 +1,10 @@
+wait-for Search the web
+tap-id samples
+tap-id browser-zoom
+shot-colour bw-zoom
+tap-id zoom-more
+wait-for Zoom 125%
+shot-colour bw-increased
+tap-id zoom-reset
+tap-id zoom-done
+shot-colour bw-closed
