@@ -37,6 +37,12 @@ public struct Patience: Equatable, Sendable {
     /// The catalog fetched by a reader on Wi-Fi, over its own radio, which
     /// the server gives two minutes after waking it.
     public var catalogOverWifi: TimeInterval = 180
+    /// A dictionary removed from a reader on Wi-Fi. `kobo dict` gives each
+    /// exchange with the reader up to a minute, and a removal is four: the
+    /// server lists the dictionaries to check the name, the command lists
+    /// them again and removes one, and the server lists what is left. A
+    /// window that gave up sooner could not say whether it was removed.
+    public var dictionaryRemovalOverWifi: TimeInterval = 250
 
     public init() {}
 
@@ -48,6 +54,7 @@ public struct Patience: Equatable, Sendable {
         picture = everything
         overWifi = everything
         catalogOverWifi = everything
+        dictionaryRemovalOverWifi = everything
     }
 }
 
@@ -159,9 +166,16 @@ public final class Client: Sendable {
     }
 
     /// Looks for every saved reader on this Wi-Fi, and saves the address
-    /// any of them has moved to. Takes a few seconds.
+    /// any of them has moved to. Takes a few seconds when they answer.
+    ///
+    /// The server asks the readers one after another, and one that accepts
+    /// the knock and then says nothing holds its turn for a quarter of a
+    /// minute. Two of those outlast what a change is given, and giving up
+    /// there lost the answer for every reader, the ones that had answered
+    /// included. So this waits as long as anything put to a reader over
+    /// Wi-Fi does.
     public func findSavedReaders() async throws -> FoundAnswer {
-        try await change("/api/readers/find", [:])
+        try await change("/api/readers/find", [:], within: patience.overWifi)
     }
 
     public func renameReader(_ name: String, to new: String) async throws -> [SavedLink] {
@@ -309,12 +323,26 @@ public final class Client: Sendable {
         try await ask("/api/dictionaries", ["volume": volume])
     }
 
+    /// The dictionaries on a saved reader that is running Cobalt, asked of
+    /// it over Wi-Fi or the cable link.
+    public func dictionaries(reader: String) async throws -> Dictionaries {
+        try await ask("/api/dictionaries", ["reader": reader], within: patience.overWifi)
+    }
+
     public func installDictionary(volume: String, upload: Int) async throws -> Int {
         try await (change("/api/dictionaries/install", ["volume": .text(volume), "upload": .number(upload)]) as JobStarted).job
     }
 
     public func removeDictionary(volume: String, name: String) async throws -> Dictionaries {
         try await change("/api/dictionaries/remove", ["volume": .text(volume), "name": .text(name)])
+    }
+
+    public func installDictionary(reader: String, upload: Int) async throws -> Int {
+        try await (change("/api/dictionaries/install", ["reader": .text(reader), "upload": .number(upload)]) as JobStarted).job
+    }
+
+    public func removeDictionary(reader: String, name: String) async throws -> Dictionaries {
+        try await change("/api/dictionaries/remove", ["reader": .text(reader), "name": .text(name)], within: patience.dictionaryRemovalOverWifi)
     }
 
     /// Starts `kobo update` on the channel this computer was installed from.

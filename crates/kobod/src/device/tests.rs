@@ -373,6 +373,7 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         used: std::time::Instant::now(),
         typing: None,
         asking_awake: None,
+        asking_sender: None,
         listening: false,
         watching_hold: false,
         label: None,
@@ -525,6 +526,7 @@ fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, 
         used: std::time::Instant::now(),
         typing: None,
         asking_awake: None,
+        asking_sender: None,
         listening: false,
         watching_hold: false,
         label: None,
@@ -768,7 +770,18 @@ fn a_greeted_protocol_13_app_survives_the_first_runtime_frame() {
         width: 1072,
         height: 1448,
     };
-    let (stream, name, version) = super::greet(&listener, panel, "todo").expect("greet");
+    // The greeting stops waiting once its application has ended, so the one
+    // standing in here has to outlive it.
+    let mut running = super::ApplicationChild::ordinary(
+        std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("a stand-in process"),
+    );
+    let greeting = super::greet(&listener, &mut running, panel, "todo");
+    let _ignored = running.process.kill();
+    let _ignored = running.process.wait();
+    let (stream, name, version) = greeting.expect("greet");
     assert_eq!(name, "todo");
     assert_eq!(version, kobo_protocol::SELECTED_GRID_VERSION);
     let (mut hosted, _unused, root) = hosted_peer(version);
@@ -1267,6 +1280,30 @@ fn a_held_finger_reaches_the_hold_and_a_quick_one_turns_the_page() {
         action_for(touch, Some(&screen), &chrome, false),
         Some(ActionId(12))
     );
+    // Releasing two fingers must never fall through to a page turn or hold.
+    if let TouchEvent::Up { x, y } = touch {
+        let pinch = TouchEvent::Pinch {
+            x,
+            y,
+            zoom_in: true,
+        };
+        assert_eq!(action_for(pinch, Some(&screen), &chrome, false), None);
+        assert_eq!(action_for(pinch, Some(&screen), &chrome, true), None);
+        let album = screen.clone().with_pinch_zoom(ActionId(51), ActionId(52));
+        assert_eq!(
+            action_for(pinch, Some(&album), &chrome, false),
+            Some(ActionId(51))
+        );
+        let inward = TouchEvent::Pinch {
+            x,
+            y,
+            zoom_in: false,
+        };
+        assert_eq!(
+            action_for(inward, Some(&album), &chrome, true),
+            Some(ActionId(52))
+        );
+    }
     // A screen that asked for no hold must still turn its pages, however
     // long the finger rested.
     let no_hold = Screen::new(1, Vec::new()).with_page_turns(ActionId(11), ActionId(12));

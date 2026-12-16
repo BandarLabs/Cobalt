@@ -57,6 +57,7 @@ public struct SleepSettings: Decodable, Equatable, Sendable {
     public var stay: Bool
     public var afterMinutes: Int
     public var afterChoices: [Int]
+    public var appearance: String?
     public var wallpaper: Wallpapers
 
     public init(stay: Bool, afterMinutes: Int, afterChoices: [Int], wallpaper: Wallpapers) {
@@ -84,6 +85,8 @@ public struct ReleaseNotes: Decodable, Equatable, Sendable {
     public var installed: String?
     public var channel: String
     public var releases: [Release]
+    /// Older companions did not report the commands available on the Kobo.
+    public var canUpdateNow: Bool?
 }
 
 /// The newest backup of a Kobo on this Mac, as `kobo backup last` reads it.

@@ -55,9 +55,28 @@ use std::time::{Duration, Instant};
 /// minutes, and nothing has been said yet that would be worth waiting for.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// One socket attempt before trying another resolved address or checking the
-/// shared connection deadline again.
+/// The first socket attempt before trying another resolved address or
+/// checking the shared connection deadline again.
 const CONNECT_ATTEMPT: Duration = Duration::from_millis(500);
+
+/// The longest a single socket attempt is ever given, which is also the
+/// longest a cancelled task can go on waiting for one.
+const CONNECT_ATTEMPT_MAX: Duration = Duration::from_secs(4);
+
+/// How long each attempt in the given pass over the addresses may take.
+///
+/// The first pass is short, so an address that goes nowhere, usually an IPv6
+/// one on a network without IPv6, costs half a second before the next is
+/// tried. Every pass used to be that short, and each attempt starts the
+/// handshake again from nothing: a host whose answer took longer than half a
+/// second to arrive, over a satellite link, a relayed tunnel or a busy
+/// hotspot, was abandoned sixty times in a row and reported as unreachable
+/// with its answers still on their way. So the time doubles with each pass.
+fn connect_attempt(pass: u32) -> Duration {
+    CONNECT_ATTEMPT
+        .saturating_mul(1_u32.checked_shl(pass).unwrap_or(u32::MAX))
+        .min(CONNECT_ATTEMPT_MAX)
+}
 
 /// A request head is small and must not pin application shutdown.
 const REQUEST_HEAD_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1892,8 +1911,11 @@ fn connect_resolved(
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<TcpStream, TaskError> {
+    let mut pass = 0;
     while Instant::now() < deadline {
         let mut timed_out = false;
+        let attempt = connect_attempt(pass);
+        pass += 1;
         for address in addresses {
             if cancelled() {
                 return Err(TaskError::TimedOut);
@@ -1902,7 +1924,7 @@ fn connect_resolved(
             if remaining.is_zero() {
                 return Err(could_not_connect());
             }
-            match TcpStream::connect_timeout(address, remaining.min(CONNECT_ATTEMPT)) {
+            match TcpStream::connect_timeout(address, remaining.min(attempt)) {
                 Ok(socket) => return Ok(socket),
                 Err(error)
                     if matches!(
@@ -2112,6 +2134,19 @@ fn stays_open(response: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::WriteMethod;
+
+    #[test]
+    fn each_pass_over_the_addresses_waits_twice_as_long_up_to_a_limit() {
+        use std::time::Duration;
+        let attempts = (0..6).map(super::connect_attempt).collect::<Vec<_>>();
+        assert_eq!(
+            attempts,
+            [500, 1000, 2000, 4000, 4000, 4000].map(Duration::from_millis)
+        );
+        assert_eq!(super::connect_attempt(u32::MAX), super::CONNECT_ATTEMPT_MAX);
+        // Slow answers still fit well inside the time a connection is given.
+        assert!(attempts.iter().sum::<Duration>() < super::CONNECT_TIMEOUT);
+    }
     #[test]
     fn body_methods_use_the_selected_verb_and_never_request_connection_reuse() {
         let address = super::parse("https://library.test/v1/entries").unwrap();

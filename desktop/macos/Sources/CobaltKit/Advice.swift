@@ -102,8 +102,8 @@ public enum Advice {
             return ReaderAdvice(
                 // Where the window can do the updating, it is not sent to
                 // a terminal for it: the button is under the sentence.
-                reason: "The Cobalt on this reader is newer than the \(release ?? "") on this computer. "
-                    + (computer?.update?.running == true ? "Update this computer before changing it from here." : "Run kobo update in a terminal before changing it from here."),
+                reason: "Your Kobo runs a newer version of Cobalt than this Mac\(release.map { " (\($0))" } ?? ""). "
+                    + (computer?.update?.running == true ? "Update Cobalt on this Mac first." : "Run kobo update in Terminal first."),
                 primary: nil,
                 repair: false,
                 removable: true
@@ -127,15 +127,15 @@ public enum Advice {
     public static func afterFailure(volume: String?, state: ServerState?) -> String {
         guard let volume else { return "" }
         guard let reader = state?.readers.first(where: { $0.volume == volume }) else {
-            return "The reader is no longer connected, so what is on it cannot be read. Plug it in again and tap Connect; this window then says what it has."
+            return "Reconnect your Kobo and tap Connect to check the installation."
         }
         if let problem = reader.cobaltProblem, !problem.isEmpty {
-            return "The reader is still connected. The Cobalt on it is damaged; installing again replaces it."
+            return "Cobalt is damaged. Reinstall it while your Kobo is connected."
         }
         if let cobalt = reader.cobalt {
-            return "The reader is still connected and has Cobalt \(cobalt.cobaltVersion) on it."
+            return "Cobalt \(cobalt.cobaltVersion) is on your Kobo."
         }
-        return "The reader is still connected and has no Cobalt on it."
+        return "Cobalt isn’t installed on your Kobo."
     }
 
     /// Why an app that is offered cannot be installed on this reader as it
@@ -178,9 +178,9 @@ public enum Advice {
     /// connection with no reason attached.
     public static func uploadRefusal(name: String?, size: Int64, limit: Int64?) -> String {
         guard let name else { return "Choose a file to send." }
-        if size == 0 { return "\(name) is empty, so there is nothing to send." }
+        if size == 0 { return "\(name) is empty. Choose a different file." }
         if let limit, size > limit {
-            return "\(name) is \(fileSize(size)). The most this window sends is \(fileSize(limit)); use kobo send in a terminal for larger files."
+            return "\(name) is too large to send here. Use kobo send in Terminal for files over \(fileSize(limit))."
         }
         return ""
     }
@@ -294,9 +294,18 @@ public enum Advice {
         let age = age(since: item.since, now: now)
         if !age.isEmpty { facts.append(age) }
         if let refused = item.refused, !refused.isEmpty {
-            facts.append("Not taken: \(refused.hasSuffix(".") ? String(refused.dropLast()) : refused)")
+            facts.append("Couldn’t send · \(refused.hasSuffix(".") ? String(refused.dropLast()) : refused)")
         }
         return facts.joined(separator: " · ")
+    }
+
+    /// Only show the receipt inline. File preparation, network diagnostics
+    /// and the list of files in a batch are still available in Details.
+    public static func deliverySummary(_ output: String) -> String {
+        let receipt = output.split(separator: "\n").last { line in
+            line.hasPrefix("Sent ") || line.hasPrefix("Landed on ")
+        }
+        return receipt.map(String.init) ?? "Transfer complete."
     }
 
     /// What a finished send says when it ended with the thing kept and not
@@ -339,16 +348,16 @@ public enum Advice {
         for line in said.split(separator: "\n").map(String.init) {
             if let end = line.range(of: already) {
                 let name = String(line[..<end.lowerBound])
-                return (name, "\(name) was already waiting for the reader.")
+                return (name, "\(name) is already in the queue.")
             }
             guard line.hasPrefix(opening) else { continue }
             let rest = line.dropFirst(opening.count)
             // What waits is everything up to the first sentence the command
             // adds after it, whichever that is.
             let endings: [(String, String)] = [
-                (". Your Kobo did not answer.", "The reader did not answer, so %@ is waiting for it."),
-                (". No reader is saved", "No reader is saved on this computer yet, so %@ is waiting for one."),
-                (". It goes over", "%@ is waiting for the reader."),
+                (". Your Kobo did not answer.", "Queued until your Kobo reconnects · %@"),
+                (". No reader is saved", "Set up a Kobo to send this item · %@"),
+                (". It goes over", "Queued for your Kobo · %@"),
             ]
             let found = endings
                 .compactMap { ending in rest.range(of: ending.0).map { ($0.lowerBound, ending.1) } }
@@ -420,5 +429,21 @@ public enum Place: String, CaseIterable, Identifiable, Sendable {
             return
         }
         self = Place(rawValue: named ?? "") ?? .reader
+    }
+}
+
+/// Keep waiting through the disconnection of a previous reader. A replacement
+/// can reuse the same Finder volume name after the first one is ejected.
+public struct ReaderArrival: Equatable, Sendable {
+    private var previous: Set<String>
+
+    public init(_ readers: [Reader]) {
+        previous = Set(readers.map(\.volume))
+    }
+
+    public mutating func arrived(_ readers: [Reader]) -> Bool {
+        let volumes = Set(readers.map(\.volume))
+        previous.formIntersection(volumes)
+        return !volumes.isSubset(of: previous)
     }
 }

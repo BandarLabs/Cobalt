@@ -1,0 +1,110 @@
+# Browser
+
+Read web pages the way you read a book: laid out in pages, turned with a tap.
+
+<table>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/index.png" alt="The sample pages"><br>The sample pages</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/article.png" alt="An article laid out in pages"><br>An article laid out in pages</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/links.png" alt="Every link on a page, in a list"><br>Every link on a page, in a list</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/fragment.png" alt="A link to a section opens on its page"><br>A link to a section opens on its page</td>
+</tr>
+</table>
+
+## Reading and navigation
+
+Install **Browse** from the App Store on Cobalt 0.3.75 or later. Open it
+from Cobalt or follow an HTTP or HTTPS link from an app that
+uses Cobalt’s link handler. Tap the address bar to search or edit a URL. Home,
+End and the arrow keys move the insertion point. The bottom row holds Back,
+Forward, Reload, Zoom and More. Reload becomes Stop while loading.
+
+Use **More → Page tools** for Reader, Page view, sections and links.
+Reader paginates text and uses native controls. Page view preserves supported
+styles and images. Tap a link on the page or choose it from Links. Use the
+page edges to turn pages and the Zoom panel to increase, decrease or reset
+the size. GET forms can submit data. POST forms stop at review.
+
+Page view uses two panel pixels per CSS pixel at 100%. It draws text at panel
+resolution and sends only the visible page. Colour screens and link-heavy
+indexes can open directly in Page view for pages up to 128 KiB. Larger
+pages start in Reader so the first screen can appear while pagination continues.
+On long pages, Reader lays out up to 32 screens ahead and shows the total
+when it reaches the end. On a link index with a single search box, open
+**More → Forms** to search. Other forms, saved copies, fragment links
+and truncated documents use Reader. Browse also switches to Reader
+when the first layout has no readable detail or text overlaps.
+
+The app and runtime use protocol 19 for the compact bar, address field and
+picture links. A picture can carry up to 128 visible link rectangles. Earlier
+plain picture frames keep their original encoding.
+
+## Optional JavaScript rendering
+
+Browse loads pages directly on the reader. Choose **More → Render with
+JavaScript** to send just the current public HTTPS page to a paired computer.
+The menu explains setup if needed. Addresses with queries, explicit ports
+or private hosts stay local. Snapshot pairing returns a read-only page.
+[Interactive pairing](../../crates/kobo-browser/CHROMIUM.md) shares taps and
+committed text with Chrome, including for Google Maps. Choose **Read on Kobo**
+to return to the local page.
+
+## Downloads
+
+Open a direct file link and choose **Save**. Books lists the completed files
+in Cobalt’s library. The browser checks the extension and contents before
+publishing a file. If Cobalt opens more file links during a download, Browse
+queues up to eight more URLs. Each file needs its own confirmation. Choose
+**Done** after a transfer or cancel a prompt to move to the next file. Open
+**Downloads** on the start screen to see saved files.
+
+| Format | Limit | How it opens |
+| --- | ---: | --- |
+| EPUB or UTF-8 TXT | 4 MiB | Cobalt reader |
+| JPEG or PNG | 2 MiB | One-page EPUB in Books |
+| PDF | 32 MiB | Listed for the Kobo reader. Browse cannot display PDFs. |
+
+The PDF check looks for the header and a final end marker. EPUB checks cover the
+mimetype and package entries. These checks cannot guarantee that a book is
+well formed. The runtime can report insufficient storage during a write.
+
+## Limits and verification
+
+Pages are read up to 2 MiB. Relative links after a redirect use the requested
+address unless the page supplies a base. Page view accepts a bounded set of
+CSS rules and images. External images use HTTPS, with up to 16 sources, 1 MiB
+per body and 4 MiB of retained compressed bytes. Unsupported images may
+appear as text. Interactive sites, logins and complex layouts can fail.
+
+Run `python3 scripts/check-apps-sim.py --all-routes browser` from the repository
+root. The routes exercise the address field, forms, menus, zoom, links, page
+turns and navigation history. The browser unit tests also cover cropped and
+zoomed link targets on monochrome and colour profiles.
+
+### Native colour coverage, November 24, 2026
+
+<img width="360" src="screenshots/native-colour-blocks.png" alt="Native Colour page with red and blue headings, nested coloured quotes, a coloured table, preformatted text and a form control">
+<img width="360" src="screenshots/native-colour-controls.png" alt="Native Colour form with red search label, blue select label, green checkbox label and purple authored submit label">
+
+These are actual Clara Colour simulator captures, ideal RGB rather than
+calibrated physical-panel appearance. The page and the form remain native
+controls. These captures came from an earlier development build.
+
+- Text colour is tied to the same parsed DOM source, not matched by words.
+- Native headings, quotes and table cells retain inline bold/slant treatments;
+  these are synthetic treatments on installed type, not arbitrary CSS families.
+- Preformatted text keeps spaces and blank lines in the embedded monospaced
+  face. Inline code in native prose also uses that face. Code inside headings,
+  quotes and table cells retains the block face.
+- Control colours apply to the actual authored title source. Generated labels
+  and details stay neutral. Nested multicolour labels, per-option and editable
+  value styling are not complete authored-control styling.
+- More than 256 native colour spans are simplified with a visible note, keeping
+  text. Heavy heading/quote/table fragmentation can use plain text to preserve
+  the tail and following content within the layout budget.
+
+Physical colour quality, device RSS/latency, complete font/CSS fidelity and
+unsupported formats remain unverified or unsupported. These captures do not
+close the Nickel-equivalence or hardware-readiness gates.

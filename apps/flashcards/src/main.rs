@@ -1768,6 +1768,8 @@ fn ui_spans(spans: &[CardTextSpan]) -> Vec<RichTextSpan> {
                 subscript: span.style.subscript,
                 highlighted: false,
                 muted: false,
+                // Card emphasis carries no ink of its own.
+                ..TextPresentation::default()
             },
         })
         .collect()

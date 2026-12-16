@@ -1080,6 +1080,43 @@ pub fn wifi(strength: Signal) -> Vec<Shape> {
     shapes
 }
 
+/// A history arrow has a shaft to distinguish it from the page chevron.
+/// The magnifier on the browser toolbar adjusts scale.
+pub(super) fn browser_mark(glyph: Glyph) -> Vec<Shape> {
+    let stroke = |path| Shape::Stroke {
+        path,
+        width: WEIGHT,
+    };
+    match glyph {
+        Glyph::Previous | Glyph::Next => {
+            let (tip, shoulder, end) = if glyph == Glyph::Previous {
+                (135, 435, 865)
+            } else {
+                (865, 565, 135)
+            };
+            vec![
+                stroke(Path::line(tip, 500, end, 500)),
+                stroke(
+                    Path::new()
+                        .move_to(shoulder, 200)
+                        .line_to(tip, 500)
+                        .line_to(shoulder, 800),
+                ),
+            ]
+        }
+        Glyph::Search => vec![
+            stroke(Path::circle(420, 420, 295)),
+            stroke(Path::line(633, 633, 880, 880)),
+            stroke(Path::line(295, 420, 545, 420)),
+            stroke(Path::line(420, 295, 420, 545)),
+        ],
+        Glyph::More => [205, 500, 795]
+            .map(|x| Shape::Fill(Path::circle(x, 500, 66)))
+            .to_vec(),
+        _ => shapes(glyph),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{back_arrow, render, shapes, Path, Shape, UNITS};

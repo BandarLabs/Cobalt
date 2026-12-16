@@ -25,6 +25,7 @@ is already installed, is refused with the numbers.
 kobo dict check FILE             convert and read back; nothing is sent
 kobo dict install FILE           install on the saved reader
 kobo dict list                   what is installed, and how much room is left
+kobo dict list --json            the same for a program, on one line
 kobo dict remove NAME            remove one, by the name list shows
 ```
 

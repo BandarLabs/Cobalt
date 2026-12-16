@@ -53,6 +53,7 @@ pub(super) fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, Pat
         used: std::time::Instant::now(),
         typing: None,
         asking_awake: None,
+        asking_sender: None,
         listening: false,
         watching_hold: false,
         label: None,

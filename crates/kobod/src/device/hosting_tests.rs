@@ -218,3 +218,130 @@ fn app_secret_installation_is_scoped_private_and_replaceable() {
     assert!(!directory.join("apps/zotero-reader/openai").exists());
     let _ignored = std::fs::remove_dir_all(directory);
 }
+
+/// A listener of its own for one greeting test, and the path to reach it by.
+fn greeting_socket(name: &str) -> (kobo_protocol::channel::Listener, std::path::PathBuf) {
+    let path = std::env::temp_dir().join(format!("kobo-greet-{name}-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let listener = kobo_protocol::channel::Listener::bind(&path).expect("a test socket");
+    (listener, path)
+}
+
+fn started(program: &str, arguments: &[&str]) -> super::ApplicationChild {
+    super::ApplicationChild::ordinary(
+        std::process::Command::new(program)
+            .args(arguments)
+            .spawn()
+            .expect("a test process"),
+    )
+}
+
+#[test]
+fn an_application_that_ends_before_it_connects_is_not_waited_for() {
+    let (listener, path) = greeting_socket("ended");
+    let mut child = started("true", &[]);
+    let asked = Instant::now();
+    let refused = super::accept_before(&listener, &mut child, asked + Duration::from_secs(60));
+    let _ = std::fs::remove_file(path);
+    let reason = refused.expect_err("nothing connected");
+    assert!(reason.contains("it ended first"), "{reason}");
+    assert!(asked.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn an_application_that_never_connects_is_given_up_on_at_the_deadline() {
+    let (listener, path) = greeting_socket("silent");
+    let mut child = started("sleep", &["60"]);
+    let asked = Instant::now();
+    let refused = super::accept_before(&listener, &mut child, asked + Duration::from_millis(200));
+    let _ = child.process.kill();
+    let _ = child.process.wait();
+    let _ = std::fs::remove_file(path);
+    let reason = refused.expect_err("nothing connected");
+    assert!(reason.contains("never connected"), "{reason}");
+    assert!(asked.elapsed() >= Duration::from_millis(200));
+    assert!(asked.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn a_connection_that_is_made_is_handed_over_ready_to_wait_on() {
+    use std::io::{Read, Write};
+    let (listener, path) = greeting_socket("made");
+    let mut child = started("sleep", &["60"]);
+    let mut application = std::os::unix::net::UnixStream::connect(&path).expect("a connection");
+    let accepted = super::accept_before(
+        &listener,
+        &mut child,
+        Instant::now() + Duration::from_secs(60),
+    );
+    let _ = child.process.kill();
+    let _ = child.process.wait();
+    let _ = std::fs::remove_file(path);
+    let mut stream = accepted.expect("the connection");
+    // A read on it waits for the bytes rather than failing for want of them.
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        application.write_all(b"k").expect("a byte sent");
+    });
+    let mut byte = [0];
+    stream.read_exact(&mut byte).expect("a byte read");
+    writer.join().expect("the writer");
+    assert_eq!(&byte, b"k");
+}
+
+/// A Hello as an application sends it.
+fn hello_bytes() -> Vec<u8> {
+    kobo_protocol::encode(&kobo_protocol::Frame {
+        version: kobo_protocol::VERSION,
+        request_id: 0,
+        message: kobo_protocol::Message::Hello {
+            name: "slow".to_owned(),
+        },
+    })
+    .expect("a Hello")
+}
+
+#[test]
+fn a_greeting_that_trickles_in_is_refused_at_the_deadline_and_not_one_limit_per_read() {
+    use std::io::Write;
+    let (mut runtime, mut application) = kobo_protocol::channel::pair().expect("a pair");
+    let hello = hello_bytes();
+    // One byte inside the limit, and the rest inside a second limit counted
+    // from that byte: each read makes progress before its own timeout.
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        application.write_all(&hello[..1]).expect("a byte sent");
+        std::thread::sleep(Duration::from_millis(250));
+        let _ = application.write_all(&hello[1..]);
+        application
+    });
+    let asked = Instant::now();
+    let read = super::read_before(&mut runtime, asked + Duration::from_millis(400));
+    let took = asked.elapsed();
+    let _application = writer.join().expect("the writer");
+    assert!(read.is_err(), "the frame was not whole at the deadline");
+    assert!(took >= Duration::from_millis(400), "{took:?}");
+    // Refused, and not merely late: the rest of it was on its way.
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+#[test]
+fn a_greeting_that_arrives_in_pieces_inside_the_limit_is_read_whole() {
+    use std::io::Write;
+    let (mut runtime, mut application) = kobo_protocol::channel::pair().expect("a pair");
+    let hello = hello_bytes();
+    let writer = std::thread::spawn(move || {
+        for piece in hello.chunks(3) {
+            application.write_all(piece).expect("a piece sent");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        application
+    });
+    let read = super::read_before(&mut runtime, Instant::now() + Duration::from_secs(20));
+    let _application = writer.join().expect("the writer");
+    let frame = read.expect("the Hello");
+    assert!(matches!(
+        frame.message,
+        kobo_protocol::Message::Hello { ref name } if name == "slow"
+    ));
+}

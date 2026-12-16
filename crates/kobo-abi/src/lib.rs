@@ -76,6 +76,100 @@ pub fn set_nonblocking(fd: &impl AsRawFd) -> io::Result<()> {
     Ok(())
 }
 
+/// Opens a UDP socket on `port` of every IPv4 address, in a way that lets
+/// another program hold the same port.
+///
+/// The standard library binds a port for one holder. The port local name
+/// lookups use is shared by design: every program that answers or asks on it
+/// binds it, and each gets its own copy of what arrives for the group. On a
+/// reader nothing else holds it, but a computer running the same code for a
+/// test already has a system service on it, and a reader may gain one.
+///
+/// The socket is closed in any program started afterwards, as the standard
+/// library's own sockets are.
+///
+/// # Errors
+///
+/// Returns the operating system's error when the socket cannot be made,
+/// marked as shared, or bound.
+#[cfg(unix)]
+pub fn shared_udp_port(port: u16) -> io::Result<std::net::UdpSocket> {
+    use std::os::fd::FromRawFd;
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let kind = libc::SOCK_DGRAM | libc::SOCK_CLOEXEC;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let kind = libc::SOCK_DGRAM;
+    // SAFETY: socket takes three integers and returns a new descriptor or -1.
+    let descriptor = unsafe { libc::socket(libc::AF_INET, kind, 0) };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor is new and owned by nothing else, so the socket
+    // made from it is its only owner and closes it when dropped.
+    let socket = unsafe { std::net::UdpSocket::from_raw_fd(descriptor) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        // SAFETY: F_SETFD takes an integer flag on the live descriptor.
+        if unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    // Linux shares a datagram port among holders that all ask for address
+    // reuse. The BSD family, macOS included, wants port reuse said as well;
+    // on Linux that second option means something else, spreading unicast
+    // datagrams among the holders, so it is left alone there.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let options = [libc::SO_REUSEADDR];
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let options = [libc::SO_REUSEADDR, libc::SO_REUSEPORT];
+    let on: c_int = 1;
+    for option in options {
+        // SAFETY: the option value is a live c_int and its size is given, and
+        // the call keeps neither after it returns.
+        let set = unsafe {
+            libc::setsockopt(
+                descriptor,
+                libc::SOL_SOCKET,
+                option,
+                std::ptr::from_ref(&on).cast(),
+                libc::socklen_t::try_from(std::mem::size_of::<c_int>()).unwrap_or(4),
+            )
+        };
+        if set < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    // SAFETY: an all-zero sockaddr_in is a valid value: every field is an
+    // integer, and zero is the wildcard address.
+    let mut address: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+    address.sin_family = libc::sa_family_t::try_from(libc::AF_INET).unwrap_or(2);
+    address.sin_port = port.to_be();
+    let length = libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr_in>())
+        .map_err(|_| io::Error::other("the socket address does not fit its length"))?;
+    // SAFETY: the address is a live sockaddr_in of the length given, and bind
+    // reads it without keeping it.
+    if unsafe { libc::bind(descriptor, std::ptr::from_ref(&address).cast(), length) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(socket)
+}
+
+/// Binds the port the ordinary way where there is no shared-port option to
+/// ask for.
+///
+/// Only a reader answers on the local network, and a reader runs Linux.
+/// This exists so the runtime still builds, tests and lints on a Windows
+/// computer, where `kobo build --device` compiles it.
+///
+/// # Errors
+///
+/// Returns the operating system's error when the port cannot be bound.
+#[cfg(not(unix))]
+pub fn shared_udp_port(port: u16) -> io::Result<std::net::UdpSocket> {
+    std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
+}
+
 /// Waits until this open file holds the exclusive advisory lock on what it
 /// names, and keeps it until the file is closed.
 ///
@@ -145,6 +239,51 @@ pub fn home_directory() -> Option<PathBuf> {
     #[cfg(not(windows))]
     {
         std::env::var_os("HOME").map(PathBuf::from)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod shared_port_tests {
+    use super::shared_udp_port;
+    use std::net::{Ipv4Addr, UdpSocket};
+    use std::time::Duration;
+
+    #[test]
+    fn a_shared_port_is_held_by_two_at_once_and_an_ordinary_bind_of_it_is_refused() {
+        // Any free port, chosen by the system, then asked for by number the
+        // way the name lookup port is.
+        let first = shared_udp_port(0).expect("a shared socket");
+        let port = first.local_addr().expect("its address").port();
+        assert_ne!(port, 0);
+        assert!(first
+            .local_addr()
+            .expect("its address")
+            .ip()
+            .is_unspecified());
+
+        let second = shared_udp_port(port).expect("a second holder of the same port");
+        assert_eq!(second.local_addr().expect("its address").port(), port);
+        // Without the sharing, the same bind is refused: the port is held.
+        assert!(UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_err());
+
+        // And it is a working socket: what is sent to the port arrives at a
+        // holder of it. Which of the two is the system's choice for a
+        // datagram sent to one address rather than to a group.
+        for holder in [&first, &second] {
+            holder
+                .set_read_timeout(Some(Duration::from_millis(200)))
+                .expect("a timeout");
+        }
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a sender");
+        sender
+            .send_to(b"asked", (Ipv4Addr::LOCALHOST, port))
+            .expect("sent");
+        let mut heard = [0; 16];
+        let arrived = [&first, &second]
+            .into_iter()
+            .any(|holder| matches!(holder.recv_from(&mut heard), Ok((5, _))));
+        assert!(arrived, "neither holder heard the datagram");
+        assert_eq!(&heard[..5], b"asked");
     }
 }
 
@@ -2584,7 +2723,11 @@ pub mod sandbox {
 }
 
 /// Signals a child-owned process group rather than only its leader.
+#[cfg(unix)]
+pub mod cable;
 pub mod entropy;
+
+pub mod swap;
 
 pub mod process_group {
     #[cfg(target_os = "linux")]

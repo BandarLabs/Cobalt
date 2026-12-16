@@ -7,6 +7,7 @@
         "arxiv",
         "audiobook",
         "brief",
+        "browser",
         "calibre-web",
         "fanshelf",
         "gutenbird",
@@ -181,6 +182,7 @@
         "height": 1448
       }
     ],
+    "browser": [],
     "calibre-web": [
       {
         "name": "calibre-web.png",

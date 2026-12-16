@@ -2100,6 +2100,7 @@ impl Arxiv {
                 Some("arXiv has no readable rendering of this paper, only a PDF.".to_owned());
             return;
         }
+        self.book.set_web_source(&origin);
         self.formulae_as_text = self.book.formulae_as_text();
         // A rendering cut off at the byte ceiling has no closing tag, which is
         // the honest signal: the fetched bytes are markup, and a paper can sit

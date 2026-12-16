@@ -1809,6 +1809,7 @@ fn a_muted_run_keeps_its_tone_on_the_wire_alongside_every_other_style() {
         subscript: true,
         highlighted: true,
         muted: true,
+        ..kobo_ui::TextPresentation::default()
     };
     for style in [
         every,
@@ -2103,4 +2104,26 @@ fn a_notice_without_a_title_or_with_a_runaway_one_is_refused_at_both_ends() {
         };
         assert!(encode(&frame).is_err());
     }
+}
+
+#[test]
+fn pinch_actions_round_trip_with_or_without_a_hold() {
+    let plain = Screen::new(1, Vec::new()).with_pinch_zoom(ActionId(41), ActionId(42));
+    for screen in [plain.clone(), plain.clone().with_hold(ActionId(43))] {
+        let mut frame = Frame {
+            version: PINCH_VERSION,
+            request_id: 1,
+            message: Message::SetScreen(screen),
+        };
+        let bytes = encode(&frame).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), frame);
+        frame.version = PINCH_VERSION - 1;
+        assert!(encode(&frame).is_err());
+    }
+    let frame = Frame {
+        version: PINCH_VERSION,
+        request_id: 1,
+        message: Message::SetScreen(plain.with_pinch_zoom(ActionId::BACK, ActionId(42))),
+    };
+    assert!(encode(&frame).is_err());
 }

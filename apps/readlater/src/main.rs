@@ -1252,7 +1252,7 @@ fn article_screen(context: &mut Context, entry: &Entry) -> kobo_sdk::Screen {
         );
     if let Some(paragraphs) = pages.get(index) {
         for paragraph in paragraphs {
-            page = page.text(paragraph);
+            page = page.text_with_web_links(paragraph);
         }
     }
     page.build()

@@ -95,6 +95,7 @@ const categories = {
   backgammon: "Games",
   birds: "Devices",
   brief: "Reading",
+  browser: "Reading",
   "calibre-web": "Reading",
   chat: "Developer",
   crossword: "Games",

@@ -144,7 +144,16 @@ pub fn default_target(arguments: &[String]) -> Option<Vec<String>> {
         }
         crate::targets::DefaultReader::Nickname(name) => {
             let address = crate::targets::resolve_nickname(&name).ok()?;
-            eprintln!("Nothing is plugged in, so using your saved reader \"{name}\" at {address}.");
+            if crate::cable::is_host(&address) {
+                // Plugged in and running Cobalt, so not showing as a drive
+                // and reached down the cable link. "Nothing is plugged in"
+                // would be untrue of it.
+                eprintln!("Using your saved reader \"{name}\" on the cable.");
+            } else {
+                eprintln!(
+                    "Nothing is plugged in, so using your saved reader \"{name}\" at {address}."
+                );
+            }
             address
         }
     };
@@ -269,9 +278,10 @@ fn sentence(words: &str) -> String {
 /// What a refusal says to the owner. The kinds that have something to do
 /// about them say it; the rest are the reader's own words.
 fn refusal(host: &str, trouble: &str, error: &str) -> String {
+    let place = crate::cable::place(host);
     match trouble {
         "unreachable" => format!(
-            "The reader at {host} could not reach the app catalog. Check that its Wi-Fi \
+            "The reader {place} could not reach the app catalog. Check that its Wi-Fi \
              reaches the internet, and try again."
         ),
         "integrity" => "What the reader downloaded does not match its published signature \
@@ -293,6 +303,7 @@ fn refusal(host: &str, trouble: &str, error: &str) -> String {
 /// Asks the reader at `host` one `kobod --apps` question, over the saved
 /// login, and reads its answer.
 fn ask(host: &str, words: &[&str], timeout: Duration) -> Result<Answer, String> {
+    let place = crate::cable::place(host);
     // Every word is a fixed verb or an id `valid_app_id` let through, so
     // none of them can be anything but one argument to the reader's shell.
     let quoted = words
@@ -305,7 +316,7 @@ fn ask(host: &str, words: &[&str], timeout: Duration) -> Result<Answer, String> 
         .map_err(crate::unreachable_device)?;
     if output.status.code() == Some(255) {
         return Err(crate::unreachable_device(crate::remote_shell_error(
-            format!("The reader at {host} did not answer"),
+            format!("The reader {place} did not answer"),
             &output.stdout,
             &output.stderr,
         )));
@@ -319,6 +330,7 @@ fn ask(host: &str, words: &[&str], timeout: Duration) -> Result<Answer, String> 
 /// The answer to a question that must be done, or the sentence that says
 /// why it is not.
 fn done(host: &str, answer: Answer) -> Result<Value, String> {
+    let place = crate::cable::place(host);
     match answer {
         Answer::Done(value) => Ok(value),
         Answer::Refused { trouble, error } => Err(refusal(host, &trouble, &error)),
@@ -326,12 +338,12 @@ fn done(host: &str, answer: Answer) -> Result<Value, String> {
         // as one: the window would tell the owner to wake a reader that
         // answered.
         Answer::Older => Err(format!(
-            "The Cobalt on the reader at {host} is too old to change its apps over Wi-Fi. \
+            "The Cobalt on the reader {place} is too old to change its apps over Wi-Fi. \
              Update Cobalt from the reader's Settings, or plug the reader in and run this \
              again."
         )),
         Answer::Missing => Err(format!(
-            "Cobalt is not installed on the reader at {host}. Install it first: kobo setup"
+            "Cobalt is not installed on the reader {place}. Install it first: kobo setup"
         )),
     }
 }
@@ -457,7 +469,10 @@ pub fn command(verb: &str, arguments: &[String]) -> Result<(), String> {
     } else {
         print!("{}", reply.text);
     }
-    match (reply.failed, options.names.len()) {
+    let requested = reply.data["results"]
+        .as_array()
+        .map_or(options.names.len(), Vec::len);
+    match (reply.failed, requested) {
         (0, _) => Ok(()),
         (_, 1) => Err("the app was not installed".to_owned()),
         (failed, asked) => Err(format!("{failed} of {asked} apps were not installed")),
@@ -477,7 +492,8 @@ fn run(
             let value = done(host, ask(&["available"], CATALOG_TIMEOUT)?)?;
             Ok(available(host, &value))
         }
-        "install" => install(host, &options.names, &mut ask),
+        "install" => install(host, Some(&options.names), &mut ask),
+        "update-all" => install(host, None, &mut ask),
         // Joined, so `kobo apps remove music stand` works unquoted, as it
         // does over the cable.
         "remove" => remove(host, &options.names.join(" "), &mut ask),
@@ -489,16 +505,14 @@ fn installed(
     host: &str,
     ask: &mut impl FnMut(&[&str], Duration) -> Result<Answer, String>,
 ) -> Result<Reply, String> {
+    let place = crate::cable::place(host);
     let answer = ask(&["installed"], ASK_TIMEOUT)?;
     if answer == Answer::Older {
         return installed_from_shell(host);
     }
     let value = done(host, answer)?;
     let apps = listed(&value);
-    let mut text = format!(
-        "On the reader at {host} (Cobalt {}):\n\n",
-        cobalt_of(&value)
-    );
+    let mut text = format!("On the reader {place} (Cobalt {}):\n\n", cobalt_of(&value));
     if apps.is_empty() {
         text.push_str("No apps are installed.\n");
     }
@@ -531,6 +545,7 @@ fn installed(
 /// `installed` for a reader whose Cobalt cannot answer `kobod --apps`: the
 /// ids of the programs in place, with no signature checked.
 fn installed_from_shell(host: &str) -> Result<Reply, String> {
+    let place = crate::cable::place(host);
     let output = crate::run_remote_shell(&format!("root@{host}"), &script(), ASK_TIMEOUT)
         .map_err(crate::unreachable_device)?;
     if !output.status.success() {
@@ -546,7 +561,7 @@ fn installed_from_shell(host: &str) -> Result<Reply, String> {
     let installed = read(&String::from_utf8_lossy(&output.stdout));
     let Some(version) = &installed.version else {
         return Err(console::target(format!(
-            "Cobalt is not installed on the reader at {host}. Install it first: kobo setup"
+            "Cobalt is not installed on the reader {place}. Install it first: kobo setup"
         )));
     };
     let mut text = format!("Cobalt {version}\n");
@@ -565,13 +580,14 @@ fn runs(app: &AppInfo, cobalt: &str) -> bool {
 }
 
 fn available(host: &str, value: &Value) -> Reply {
+    let place = crate::cable::place(host);
     let cobalt = cobalt_of(value);
     let channel = value
         .pointer("/reader/channel")
         .and_then(Value::as_str)
         .unwrap_or("stable");
     let mut text =
-        format!("Published for the reader at {host} (Cobalt {cobalt}, {channel} catalog):\n\n");
+        format!("Published for the reader {place} (Cobalt {cobalt}, {channel} catalog):\n\n");
     for (app, _) in listed(value) {
         let mut line = format!("{} ({}) {}", super::plain(&app.title), app.id, app.version);
         match &app.installed_version {
@@ -629,7 +645,7 @@ fn outcome_of(done: &Value, app: &AppInfo) -> Outcome {
 /// the rest still run, as over the cable.
 fn install(
     host: &str,
-    names: &[String],
+    names: Option<&[String]>,
     ask: &mut impl FnMut(&[&str], Duration) -> Result<Answer, String>,
 ) -> Result<Reply, String> {
     let catalog = done(host, ask(&["available"], CATALOG_TIMEOUT)?)?;
@@ -637,6 +653,18 @@ fn install(
     let apps = listed(&catalog);
     let infos: Vec<AppInfo> = apps.iter().map(|(app, _)| app.clone()).collect();
     let mut reply = Reply::default();
+    let updates;
+    let names = if let Some(named) = names {
+        named
+    } else {
+        updates = usb::update_ids(&infos, |app| runs(app, &cobalt));
+        if updates.is_empty() {
+            reply
+                .text
+                .push_str("No compatible app updates available.\n");
+        }
+        &updates
+    };
     let mut results = Vec::new();
     for name in names {
         let outcome = usb::find(&infos, name).and_then(|app| {
@@ -791,7 +819,7 @@ mod tests {
 
     #[test]
     fn every_verb_is_asked_of_a_reader_over_wifi_when_one_is_named() {
-        for verb in ["installed", "available", "install", "remove"] {
+        for verb in ["installed", "available", "install", "update-all", "remove"] {
             assert!(wanted(verb, &words(&["--device", "192.0.2.4", "--json"])));
             assert!(!wanted(verb, &words(&["--json"])));
         }
@@ -897,6 +925,28 @@ mod tests {
         assert!(reply.text.contains("Installed Music Stand 2.0.0."));
         assert!(reply.text.contains("Updated Vault from 1.1.0 to 1.2.0."));
         assert_eq!(reply.data["results"][1]["outcome"], "updated");
+    }
+
+    #[test]
+    fn update_all_only_updates_installed_apps_with_a_compatible_update() {
+        assert!(parse("update-all", &words(&["--device", "192.0.2.4", "vault"])).is_err());
+        let reply = run("update-all", &options(&[]), |words, _| {
+            Ok(match words {
+                ["available"] => {
+                    let Answer::Done(mut list) = catalog() else { unreachable!() };
+                    let mut incompatible = entry("foo", "Foo", "2.0.0", Some("1.0.0"), 2);
+                    incompatible["minimum_cobalt_version"] = json!("9.0.0");
+                    list["apps"].as_array_mut().unwrap().extend([incompatible, entry("bar", "Bar", "1.0.0", Some("1.0.0"), 2)]);
+                    Answer::Done(list)
+                },
+                ["install", "vault"] => Answer::Done(json!({
+                    "id": "vault", "outcome": "updated", "version": "1.2.0", "previous_version": "1.1.0"
+                })),
+                other => panic!("unexpected request {other:?}"),
+            })
+        }).unwrap();
+        assert_eq!(reply.data["results"].as_array().unwrap().len(), 1);
+        assert_eq!(reply.data["results"][0]["id"], "vault");
     }
 
     #[test]
