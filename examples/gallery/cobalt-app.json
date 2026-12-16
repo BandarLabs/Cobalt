@@ -9,5 +9,5 @@
   "capabilities": [
     "network"
   ],
-  "release_notes": "The reader details menu shows a popover whose header arrow leaves the screen beneath it, while a tap outside still puts only the menu away."
+  "release_notes": "Preview the progress bar Cobalt shows while it prepares wallpaper thumbnails. The reader details menu now shows a popover whose header arrow leaves the screen beneath it, while a tap outside still puts only the menu away."
 }

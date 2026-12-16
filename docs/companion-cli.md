@@ -216,7 +216,7 @@ run the selected command. Control-C cancels the prompt.
 | Paperterm terminal and stream controls | `kobo stream init`, `kobo stream -- COMMAND`, `kobo stream status`, `kobo stream stop` |
 | Reader screen appearance | `kobo appearance status`, `kobo appearance light`, `dark`, `auto` |
 | Reader settings: sleep (Mac app) | `kobo sleep status`, `kobo sleep stay on`, `kobo sleep after MINUTES` |
-| Reader settings: sleep wallpaper (Mac app) | `kobo wallpaper ls`, `choose NAME`, `add FILE`, `rm NAME`, `border on`, `logo top`, `get NAME --out FILE` |
+| Reader settings: [sleep wallpaper](desk-wallpapers.md) (Mac app) | `kobo wallpaper ls`, `choose NAME`, `add FILE`, `rm NAME`, `border on`, `logo top`, `get NAME --out FILE` |
 | Reader settings: backup (Mac app) | `kobo backup last`, `kobo backup`, `kobo restore --yes`, `kobo repair --yes` |
 | Reader settings: updates (Mac app) | `kobo updates status`, `kobo updates notes`, `kobo updates now`, `kobo updates cobalt off`, `apps on`, `channel beta`, `channel stable` |
 | Reader settings: time zone (Mac app) | `kobo timezone list`, `status`, `set ZONE`, `clear` |

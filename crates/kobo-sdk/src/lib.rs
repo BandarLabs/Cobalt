@@ -74,11 +74,11 @@ pub use kobo_ui::{
 /// Protocol 17's type and spacing, and the way to measure part of a screen
 /// built round a board as that screen will be laid out.
 pub use kobo_ui::{with_room_given_up, Typography};
-pub use kobo_ui::{PencilBoard, PencilEdge, PencilMark, PencilMarkKind};
 /// A sleeping picture the runtime draws afresh at each sleep, and the moment
 /// one is drawn for: what Settings names in the owner's choice and draws
 /// small to show it.
-pub use kobo_ui::{SleepMoment, SleepScene};
+pub use kobo_ui::{DeskData, DeskPlace, DeskWeather, NewsEdition, SleepMoment, SleepScene};
+pub use kobo_ui::{PencilBoard, PencilEdge, PencilMark, PencilMarkKind};
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::fmt;
@@ -4322,6 +4322,30 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn page_loading_has_a_centered_bar_only_for_known_work() {
+        for (counts, expected) in [
+            (None, None),
+            (Some((4, 0)), None),
+            (Some((1, 3)), Some("30")),
+            (Some((4, 3)), Some("100")),
+        ] {
+            let screen = ScreenBuilder::new("waiting")
+                .loading_page("Loading", counts)
+                .build();
+            let layout = screen.layout();
+            let bar = layout
+                .nodes
+                .iter()
+                .find(|node| node.kind == kobo_ui::LayoutKind::Progress);
+            assert_eq!(bar.map(|node| node.text_lines[0].as_str()), expected);
+            if let Some(bar) = bar {
+                let height = kobo_ui::CLARA_BW_METRICS.height;
+                assert!((height * 4 / 10..height * 6 / 10).contains(&bar.rect.y));
+            }
+        }
+    }
+
     #[test]
     fn runs_recorded_by_the_builder_belong_to_nodes_the_builder_made() {
         use super::*;

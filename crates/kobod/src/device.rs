@@ -34,6 +34,7 @@
 //! unwinding is therefore explicit and centralised in one function rather than
 //! spread across returns.
 
+mod desk;
 use crate::blackbox::{self, say, trace};
 use kobo_frame_plan::{FramePlanner, FrameRegion, FrameTransition, PanelWaveform};
 use kobo_hal::display::{DisplaySession, OWNER_UNLOCK_PHRASE};
@@ -7365,6 +7366,7 @@ fn host_applications(
                         };
                         let mut failures = 0;
                         let mut picture_up = false;
+                        let mut clock = desk::Clock::default();
                         let mut rest = if apps.iter().any(|app| app.shells.is_open()) {
                             Some(None)
                         } else if free_to_sleep() {
@@ -7383,6 +7385,8 @@ fn host_applications(
                                     &events,
                                     &sender,
                                     &mut cover_watch,
+                                    &mut clock,
+                                    wifi.as_ref(),
                                     free,
                                 );
                                 match rested {
@@ -7404,9 +7408,14 @@ fn host_applications(
                                 &events,
                                 &sender,
                                 &mut cover_watch,
+                                &mut clock,
                             );
                             picture_up = true;
                             match slept {
+                                Slept::Refresh => {
+                                    rest = None;
+                                    failures = 0;
+                                }
                                 Slept::Failed(why) if failures < SLEEP_RETRIES => {
                                     failures += 1;
                                     say(&format!(
@@ -7502,6 +7511,7 @@ fn host_applications(
                                     apply_power_effect(&mut apps, effect)?;
                                 }
                             }
+                            Slept::Refresh => unreachable!("the sleep loop consumes desk alarms"),
                             Slept::Wanted => {
                                 say("the reader was used before it slept; staying awake");
                                 if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
@@ -7635,6 +7645,8 @@ fn apply_power_effect(apps: &mut [Hosted], effect: kobod::power::Effect) -> Resu
 
 /// How a sleep in place ended.
 enum Slept {
+    /// A timed network refresh. Keep the foreground app asleep.
+    Refresh,
     /// The kernel slept this long and woke, and whether the owner had
     /// already touched, typed or pressed a button by the time it was awake.
     Woke(Duration, bool),
@@ -7994,13 +8006,23 @@ fn sleep_here(
     events: &mpsc::Receiver<Event>,
     sender: &Sender<Event>,
     cover: &mut CoverWatch<'_>,
+    clock: &mut desk::Clock,
 ) -> Slept {
     watchdog.beat();
     if !picture_up {
         if let Some(why) = cannot_sleep_here(kernel, bluetooth) {
             return Slept::Cannot(why);
         }
-        show_sleeping(display, whole_screen);
+    }
+    let user_input = || input_waiting(events, sender) || cover.opened();
+    if !picture_up || clock.due() {
+        if picture_up && !radios_settled(watchdog, RADIOS_RETURN_WAIT) {
+            return Slept::Failed("the Wi-Fi radio did not return for a desk refresh".into());
+        }
+        clock.draw(display, whole_screen, wifi);
+    }
+    if !clock.wait(display, whole_screen, watchdog, user_input) {
+        return Slept::Wanted;
     }
     watchdog.beat();
     let given_up = |ended: Slept| {
@@ -8073,25 +8095,72 @@ fn sleep_here(
     }
     light.off();
     trace("radios off; asking the kernel to sleep");
-    let slept = kernel.enter(
-        |pause| {
-            watchdog.beat();
-            std::thread::sleep(pause);
-            watchdog.beat();
-        },
-        || {
-            input_waiting(events, sender)
-                || cover.opened()
-                || !on_battery()
-                || kept_reachable().is_err()
-        },
+    let outcome = suspend_until_input(
+        kernel,
+        display,
+        whole_screen,
+        watchdog,
+        clock,
+        switched.wifi_enabled,
+        || input_waiting(events, sender) || cover.opened(),
     );
-    watchdog.beat();
     switched.comes_back(wifi.cloned(), bluetooth.cloned());
-    match slept {
-        Ok(asleep) => Slept::Woke(asleep, input_waiting(events, sender)),
-        Err(kobo_hal::sleep::SleepError::Interrupted) => Slept::Wanted,
-        Err(error) => Slept::Failed(error.to_string()),
+    outcome
+}
+
+/// A local wallpaper alarm is an intermediate wake. Keep the session
+/// suspended and the radios off until a person or a feed needs them.
+fn suspend_until_input(
+    kernel: &kobo_hal::sleep::KernelSleep,
+    display: &DisplaySession,
+    whole_screen: Rect,
+    watchdog: &Watchdog,
+    clock: &mut desk::Clock,
+    wifi_enabled: bool,
+    mut user_input: impl FnMut() -> bool,
+) -> Slept {
+    loop {
+        // The reader may have crossed midnight while the radios went down.
+        // Keep an alarm from being consumed during a kernel settle/retry.
+        if clock.due() {
+            if wifi_enabled && desk::Clock::network_due() {
+                break Slept::Refresh;
+            }
+            clock.draw(display, whole_screen, None);
+            watchdog.beat();
+        }
+        let alarm = clock.alarm();
+        let mut interrupted = false;
+        let slept = kernel.enter(
+            |pause| {
+                watchdog.beat();
+                thread::sleep(pause);
+                watchdog.beat();
+            },
+            || {
+                interrupted = user_input() || !free_to_sleep();
+                interrupted || clock.due()
+            },
+        );
+        watchdog.beat();
+        let scheduled = alarm.as_ref().is_some_and(|a| a.fired(desk::now()));
+        drop(alarm);
+        match slept {
+            Ok(asleep) => {
+                let owner = user_input();
+                if owner || !scheduled || !free_to_sleep() {
+                    break Slept::Woke(asleep, owner);
+                }
+                // An RTC tick can be slightly ahead of the system clock.
+                if !clock.due() {
+                    thread::sleep(Duration::from_secs(1));
+                }
+                trace("wallpaper alarm; refreshing with the frontlight off");
+            }
+            Err(kobo_hal::sleep::SleepError::Interrupted) if !interrupted && clock.due() => {}
+            Err(kobo_hal::sleep::SleepError::Interrupted) => break Slept::Wanted,
+            Err(error) => break Slept::Failed(error.to_string()),
+        }
     }
 }
 
@@ -8246,10 +8315,12 @@ fn rest_here(
     events: &mpsc::Receiver<Event>,
     sender: &Sender<Event>,
     cover: &mut CoverWatch<'_>,
+    clock: &mut desk::Clock,
+    wifi: Option<&kobo_hal::wifi::Wifi>,
     free: Option<Duration>,
 ) -> Rested {
     if !picture_up {
-        show_sleeping(display, whole_screen);
+        clock.draw(display, whole_screen, wifi);
     }
     light.off();
     trace("resting instead of asking the kernel to sleep");
@@ -8309,7 +8380,9 @@ fn rest_here(
         if cover.opened() {
             break Rested::Woke(started.elapsed());
         }
+        clock.poll(display, whole_screen);
         if looked.elapsed() >= REST_LOOK {
+            clock.check_rest(display, whole_screen, wifi);
             looked = Instant::now();
             if free.is_some_and(|after| started.elapsed() >= after) && free_to_sleep() {
                 break Rested::Free;
@@ -8383,11 +8456,34 @@ fn sleeping_picture(
     );
     let note =
         battery.and_then(|battery| kobod::battery::sleep_note(battery.percent, battery.charging));
-    if let Some((scene, moment)) = chosen_sleeping_scene() {
-        scene.draw(&mut surface, colour, moment, note.as_deref());
+    let choice = chosen_sleeping_scene();
+    if let Some((scene, moment)) = choice.filter(|(scene, _)| scene.dynamic()) {
+        let (scene, data) = desk::snapshot(scene, moment);
+        scene.draw_with(&mut surface, colour, moment, note.as_deref(), &data);
         return surface;
     }
-    let chosen = chosen_sleeping_picture(&app_data_root("settings")).or_else(|| {
+    let random = choice.is_some_and(|(s, _)| s == kobo_ui::SleepScene::StaticRandom);
+    let shuffle = || {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .subsec_nanos();
+        kobod::desk::random_picture(
+            Path::new(COBALT_ROOT),
+            u64::from(seed),
+            (
+                u32::try_from(surface.width).ok()?,
+                u32::try_from(surface.height).ok()?,
+            ),
+            colour,
+        )
+    };
+    let chosen = if random {
+        shuffle()
+    } else {
+        chosen_sleeping_picture(&app_data_root("settings"))
+    }
+    .or_else(|| {
         default_sleeping_picture(
             &app_data_root("settings"),
             surface.width,

@@ -22,6 +22,7 @@ over Wi-Fi, and your Kobo's own reader stays as it was.
   <a href="https://bandarlabs.github.io/Cobalt/">Website</a> ·
   <a href="https://bandarlabs.github.io/Cobalt/install/">Install</a> ·
   <a href="https://bandarlabs.github.io/Cobalt/#apps">Apps</a> ·
+  <a href="#dynamic-wallpapers">Wallpapers</a> ·
   <a href="https://bandarlabs.github.io/Cobalt/sdk.html">SDK</a> ·
   <a href="https://www.reddit.com/r/CobaltForKobo/">Community</a>
 </p>
@@ -224,6 +225,143 @@ Open Cobalt from Applications or run `kobo ui`. On Linux and Windows,
 `kobo ui` opens the browser interface. See the
 [companion guide](docs/companion-cli.md#the-companion-window) for more
 screenshots and the matching commands.
+
+## Dynamic wallpapers
+
+A sleeping Kobo can show the weather by the door, the next meeting on your
+desk or the phases of the moon. In **Settings → Power & Battery**, turn on
+**Stay in Cobalt**, then choose **Sleep wallpaper → Dynamic**. Choose
+**Static** for a picture that stays put until you wake the reader.
+
+Each panel shows a desk mockup on the left, a greyscale preview in the
+centre and a colour preview on the right. The previews use sample data.
+[See Clara BW captures, setup and refresh times](docs/desk-wallpapers.md).
+
+**Weather window** pairs a photograph of the sky or landscape with your
+city’s forecast, the day’s high and low, and when to expect rain.
+
+![Weather window with mountain and cloud photographs above the Bengaluru forecast](docs/media/wallpapers/weather.webp)
+
+<details>
+<summary><strong>Moon calendars, daylight and the night sky</strong></summary>
+
+**Moons, paper** circles today on a light calendar. The ring moves at
+local midnight and the calendar turns the page at the end of the month.
+
+![Moons on paper with January on the stand and December in both previews](docs/media/wallpapers/moons-paper.webp)
+
+**Moons, night** shows the same calendar against a dark sky.
+
+![The January and December moon phases on a dark background](docs/media/wallpapers/moons-night.webp)
+
+**Daylight** traces the sun’s path above a mountain landscape, with
+local sunrise, sunset and hours of daylight.
+
+![The sun above a forested ridge with sunset at 17:56](docs/media/wallpapers/daylight.webp)
+
+**Tonight’s sky** maps the stars and planets above your city at 9 pm.
+
+![A circular star chart for Bengaluru with north at the top](docs/media/wallpapers/sky.webp)
+
+**Year in dots** marks each passing day, one dot at a time.
+
+![Twelve monthly grids showing how much of the year has passed](docs/media/wallpapers/year.webp)
+
+</details>
+
+<details>
+<summary><strong>Art, plants and postcards</strong></summary>
+
+**The daily print** brings a different work from The Met to the screen each day.
+
+![Van Gogh’s flowering orchard on the stand and Hokusai’s Great Wave in both previews](docs/media/wallpapers/museum.webp)
+
+**Botanical almanac** pairs a plant study with its botanical name and flowering season.
+
+![Roses and orchard blossom with botanical captions](docs/media/wallpapers/botanical.webp)
+
+**Postcards** sends you somewhere new each day, with a landscape and a dated postmark.
+
+![Painted landscapes of Provence and Toledo with circular date stamps](docs/media/wallpapers/postcards.webp)
+
+</details>
+
+<details>
+<summary><strong>Earth, space and NASA News</strong></summary>
+
+**Earth from space** shows the latest available view from NASA’s EPIC
+camera, dated when the photograph was taken.
+
+![The sunlit face of Earth photographed by DSCOVR](docs/media/wallpapers/earth.webp)
+
+**Space archive** features NASA’s Image of the Day, with a collection
+of photographs to draw from offline.
+
+![The curve of Earth from Apollo 7 and the launch of Apollo 11](docs/media/wallpapers/space.webp)
+
+**Astronomy** pairs a photograph from NASA’s collection with a short caption.
+
+![The Orion Nebula and the Small Magellanic Cloud](docs/media/wallpapers/astronomy.webp)
+
+**NASA News** puts three headlines below a lead photograph.
+
+![A sample NASA News edition with an image of the Orion Nebula](docs/media/wallpapers/paper.webp)
+
+</details>
+
+<details>
+<summary><strong>Morning paper and On this day</strong></summary>
+
+**Morning paper** lays out headlines and publisher names in newspaper
+columns. Choose one of ten English editions and up to three sections.
+[Set up an edition](docs/desk-wallpapers.md#choose-a-newspaper).
+
+![A sample front page with a lead science story above world and top news columns](docs/media/wallpapers/newspaper.webp)
+
+**On this day** tells a short story from history for today’s date.
+
+![A portrait of Jane Austen above a note about her birth on 16 December 1775](docs/media/wallpapers/history.webp)
+
+</details>
+
+<details>
+<summary><strong>Your day, photos and books</strong></summary>
+
+Anyone who can see the sleeping reader can see these three wallpapers.
+
+**The day ahead** shows up to three appointments, a strip of the week
+and the forecast when available.
+
+![A painted header and three appointments for Wednesday, 16 December](docs/media/wallpapers/agenda.webp)
+
+**Family frame** rotates through the photos you send to Frame.
+
+![Ansel Adams’s photograph of the Tetons and the Snake River in a white mount](docs/media/wallpapers/family.webp)
+
+**Reading life** shows your book, progress, reading streak and a line
+you’ve chosen.
+
+![Pride and Prejudice at 37 percent with an eight-day reading streak](docs/media/wallpapers/reading.webp)
+
+</details>
+
+<details>
+<summary><strong>Through the day and Random</strong></summary>
+
+The stand shows the picker preview. The two larger screens show examples
+from different points in the rotation.
+
+**Through the day** follows a schedule from moon phases to morning weather,
+daytime art, sunset and the evening sky.
+
+![Through the day with morning weather and an evening star chart](docs/media/wallpapers/schedule.webp)
+
+**Random** shuffles offline designs every two hours on desk power or
+every four hours on battery or in Battery saver. It skips your photos, calendar and books.
+
+![Random with a dark moon calendar and a botanical print of irises](docs/media/wallpapers/random.webp)
+
+</details>
 
 ## Features
 

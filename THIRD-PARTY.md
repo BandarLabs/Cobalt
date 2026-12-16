@@ -91,6 +91,7 @@ are in `licenses/LICENSE-Rust-dependencies.txt`.
 | `grimoire` | Excerpts from the System Reference Document 5.1 and 5.2 by Wizards of the Coast LLC | Creative Commons Attribution 4.0 International; attribution is also included in the app |
 | `pubquiz` | Question packs the owner downloads from Open Trivia DB (the bundled questions are original) | Creative Commons Attribution-ShareAlike 4.0; the app carries `QUESTION-DATA-LICENSE.md` and stores it beside each cached pack |
 | `verses` | Short poems by Emily Dickinson, William Blake and Percy Bysshe Shelley | Public domain; source and publication year are retained with each poem |
+| Runtime (`kobo-ui`) | Desk wallpaper photographs and artwork, [credits and feed terms](licenses/WALLPAPERS.md#desk-editions) | The Met Open Access (CC0), US National Archives, NASA and mission partner media terms |
 | Runtime (`kobo-ui`) | The Moon's near side, 128 pixels square (`crates/kobo-ui/src/wallpaper/near-side.grey`), drawn on the Moons sleep wallpapers. Projected as seen from Earth from the 1024 by 512 colour map in NASA's CGI Moon Kit (Scientific Visualization Studio, from Lunar Reconnaissance Orbiter Camera data), reduced to grey and its contrast stretched | Public domain, as a work of NASA |
 
 ## Test fixtures

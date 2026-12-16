@@ -3428,6 +3428,13 @@ impl KoboApp for Settings {
         if self.time_zone_action(context, action) {
             return;
         }
+        if action == ActionId::BACK
+            && self.view == View::SleepPicture
+            && self.sleep_picture.close_edition()
+        {
+            self.show(context);
+            return;
+        }
         if action == ActionId::BACK && self.view == View::Battery && self.detail == Detail::Battery
         {
             self.detail = Detail::Overview;
@@ -3967,6 +3974,10 @@ impl KoboApp for Settings {
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
         // A tick is not an answer to anything the application asked for, so it
         // is taken before the pending request is consulted.
+        if self.view == View::SleepPicture && self.sleep_picture.resume(context, task) {
+            self.show(context);
+            return;
+        }
         if self.scan_clock.on_task(context, task, &outcome) {
             if self.view == View::Wifi && self.wifi_state.enabled() {
                 context.device().scan_wifi();
