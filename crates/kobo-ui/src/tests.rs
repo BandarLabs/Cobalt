@@ -539,6 +539,11 @@ fn reading_margins_and_shelf_columns_fit_the_effective_panel_scale() {
     let clara = DisplayMetrics::for_panel(1072, 1448, 300, TextScale::Default);
     let libra = DisplayMetrics::for_panel(1264, 1680, 300, TextScale::Default);
     assert_eq!(clara.page_gutter(Face::Reading), 71);
+    assert_eq!(clara.book_page_area(false).width, 1072 - 2 * 71);
+    assert_eq!(
+        clara.prose_area_in(false, false, Face::Reading).width,
+        clara.readable_width()
+    );
     for (panel, expected) in [(clara, 3), (libra, 4)] {
         assert_eq!(panel.grid_columns(TileShape::Portrait), expected);
         assert_eq!(

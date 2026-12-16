@@ -13407,9 +13407,7 @@ impl DisplayMetrics {
             self.height - margin
         };
         ProseArea {
-            width: if face == Face::Reading {
-                (self.width - 2 * self.page_gutter(face)).max(0)
-            } else if legacy_typography() {
+            width: if legacy_typography() {
                 self.content_width()
             } else {
                 self.readable_width()
@@ -13436,6 +13434,15 @@ impl DisplayMetrics {
             FontSize::Caption.line_height() + self.space(Space::Tight),
             self.touch_target_minimum(),
         )
+    }
+
+    /// A page with the reader menu uses the wider book margins. Editors
+    /// also use the reading face, but keep the normal writing column.
+    #[must_use]
+    pub fn book_page_area(&self, top_bar: bool) -> ProseArea {
+        let mut area = self.prose_area_in(top_bar, false, Face::Reading);
+        area.width = (self.width - 2 * self.page_gutter(Face::Reading)).max(0);
+        area
     }
 
     /// The same area, to be set in a named face.

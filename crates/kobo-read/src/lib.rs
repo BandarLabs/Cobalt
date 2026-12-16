@@ -818,7 +818,7 @@ impl Reader {
         // line at its foot for the place as well, and the room for that line
         // comes off the page here, before a word of the book is set.
         // The bar follows the interface size even when the book has its own size.
-        let mut area = panel.prose_area_in(!self.memory.full_page, false, Face::Reading);
+        let mut area = panel.book_page_area(!self.memory.full_page);
         self.foot = self.foot_room(panel, area);
         self.foot_width = area.width;
         area.height = area.height.saturating_sub(self.foot).max(1);
