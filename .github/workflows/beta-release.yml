@@ -476,14 +476,14 @@ jobs:
           test -f "$KOBO_BUNDLED_DOCTOR"
           export KOBO_BUNDLED_DOCTOR
           # Match windows-cli.yml only after the embedded ARM doctor is built.
+          host_options=()
           if [ "${{ runner.os }}" = Windows ]; then
-            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-            export CARGO_PROFILE_RELEASE_LTO=off
+            host_options=(--config .cargo/windows-release.toml)
           fi
           # The Sidekick helper ships beside kobo: `kobo sidekick init` and
           # `run` look for it there, and without it Sidekick and Deck cannot
           # be set up at all.
-          cargo build --locked --release -p kobo-cli -p kobo-sidekickd \
+          cargo build "${host_options[@]}" --locked --release -p kobo-cli -p kobo-sidekickd \
             --target "${{ matrix.target }}"
           # The importer intentionally owns a separate Rust 1.88 workspace and
           # lockfile so Anki's host-only graph never enters the reader/CLI graph.

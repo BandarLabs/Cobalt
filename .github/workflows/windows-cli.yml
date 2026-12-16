@@ -29,13 +29,8 @@ jobs:
           components: clippy
 
       # Compile the optimized binary before the lengthy workspace tests.
-      # One large codegen unit crashes rustc on MSVC in kobo-ui. Use the
-      # same split compilation as the Windows host build in beta-release.
       - name: Build the CLI artifact
-        env:
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-          CARGO_PROFILE_RELEASE_LTO: "off"
-        run: cargo build --release -p kobo-cli --locked
+        run: cargo build --config .cargo/windows-release.toml --release -p kobo-cli --locked
 
       - name: Smoke the built CLI
         shell: pwsh
