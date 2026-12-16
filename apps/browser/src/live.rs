@@ -6,7 +6,7 @@ use super::{
 };
 use kobo_json::ObjectBuilder;
 use kobo_sdk::{Glyph, PictureHandle, TilePicture};
-use kobo_ui::{Chrome, LayoutKind, PictureLink};
+use kobo_ui::{Chrome, FontSize, LayoutKind, PictureLink, Rect, Surface};
 
 const PREVIEW: PictureHandle = PictureHandle(0x7fff_0003);
 const HANDLE: PictureHandle = PictureHandle(0x7fff_0002);
@@ -25,8 +25,83 @@ pub(super) struct Session {
     menu: bool,
     search: bool,
     preview: Option<TilePicture>,
+    inline: Option<InlinePreview>,
     address: String,
     pub download: Option<Url>,
+}
+
+// The paired tab keeps its original value until the owner commits. Paint
+// only its visible input interior locally, with the keyboard below the page.
+struct InlinePreview {
+    page: Surface,
+    input: Rect,
+    size: FontSize,
+}
+
+impl InlinePreview {
+    fn new(meta: &kobo_json::Value, pixels: &[u8], width: u32, rows: u32) -> Option<Self> {
+        let region = meta.get("input")?;
+        let pixel = |key| u32::try_from(region.get(key)?.as_i64()?).ok();
+        let (x, y, w, h) = (pixel("x")?, pixel("y")?, pixel("width")?, pixel("height")?);
+        if w < 120 || !(28..=160).contains(&h) || x.checked_add(w)? > width || h > rows {
+            return None;
+        }
+        // Shift the crop only when the keyboard would hide the focused field.
+        let total = u32::try_from(pixels.len()).ok()?.checked_div(width)?;
+        let bottom = y.checked_add(h)?;
+        if bottom > total {
+            return None;
+        }
+        let offset = bottom
+            .saturating_add(16)
+            .saturating_sub(rows)
+            .min(total.checked_sub(rows)?)
+            .min(y);
+        let input = Rect {
+            x: i32::try_from(x).ok()?,
+            y: i32::try_from(y - offset).ok()?,
+            width: i32::try_from(w).ok()?,
+            height: i32::try_from(h).ok()?,
+        };
+        let size = [FontSize::Body, FontSize::Note, FontSize::Caption]
+            .into_iter()
+            .find(|size| size.line_height() <= input.height)?;
+        let page = Surface {
+            width: width as usize,
+            height: rows as usize,
+            pixels: pixels
+                .get((width * offset) as usize..(width * (offset + rows)) as usize)?
+                .to_vec(),
+            chroma: None,
+        };
+        Some(Self { page, input, size })
+    }
+
+    fn paint(&mut self, ctx: &mut Context, field: &InlineField) -> Option<TilePicture> {
+        let rect = self.input;
+        self.page.fill_rect(rect, 255);
+        let text = field.text();
+        let advance = kobo_ui::measure_text(&text[..field.byte_offset()], self.size).0;
+        let x = rect.x + 3 - (advance - (rect.width - 8)).max(0);
+        let height = self.size.line_height();
+        let y = rect.y + (rect.height - height) / 2;
+        kobo_ui::draw_text(&mut self.page, text, x, y, self.size, 0, rect);
+        self.page.fill_rect(
+            Rect {
+                x: x + advance,
+                y: y + 3,
+                width: 2,
+                height: height - 6,
+            },
+            0,
+        );
+        ctx.put_picture(
+            PREVIEW,
+            u32::try_from(self.page.width).ok()?,
+            u32::try_from(self.page.height).ok()?,
+            self.page.pixels.clone(),
+        )
+    }
 }
 
 fn canvas(address: &str, (width, height): (u32, u32), busy: bool) -> ScreenBuilder {
@@ -110,6 +185,7 @@ impl Session {
             menu: false,
             search: false,
             preview: None,
+            inline: None,
             address: url.to_string(),
             download: None,
         })
@@ -131,29 +207,7 @@ impl Session {
                 .progress(loading_step)
                 .loading_browser_bar()
         } else if self.field.is_open() {
-            let mut editor = ScreenBuilder::new("browser-live-edit")
-                .reading(true)
-                .owns_back(true)
-                .top_bar(host)
-                .top_bar_glyph("cancel-edit", "Close keyboard", Glyph::Close);
-            if !self.search {
-                editor = editor.top_bar_action("live-enter", "Enter");
-            }
-            if let Some(picture) = self.preview {
-                editor = editor.full_bleed_picture(picture, 500);
-            }
-            editor
-                .fill()
-                .field(
-                    "live-field",
-                    super::address_with_caret(&self.field),
-                    "Type here",
-                )
-                .field_clear("live-clear")
-                .keyboard(
-                    self.field.keyboard(),
-                    if self.search { "Search" } else { "Set" },
-                )
+            self.editor(self.preview, self.inline.is_some())
         } else {
             let address = if self.pan {
                 format!("Tap to centre · {host}")
@@ -181,6 +235,61 @@ impl Session {
             }
         };
         ctx.set_screen(screen.build());
+    }
+
+    fn editor(&self, picture: Option<TilePicture>, inline: bool) -> ScreenBuilder {
+        let mut editor = ScreenBuilder::new("browser-live-edit")
+            .reading(true)
+            .owns_back(true)
+            .top_bar(self.url.host())
+            .top_bar_glyph("cancel-edit", "Close keyboard", Glyph::Close);
+        if !self.search {
+            editor = editor.top_bar_action("live-enter", "Enter");
+        } else if inline {
+            editor = editor.top_bar_action("live-clear", "Clear");
+        }
+        if let Some(picture) = picture {
+            editor = editor
+                .full_bleed_picture(picture, 500)
+                .picture_links(vec![PictureLink {
+                    action: ActionId::PICTURE_POINT,
+                    x: 0,
+                    y: 0,
+                    width: picture.source.0,
+                    height: picture.source.1,
+                }]);
+        }
+        if !inline {
+            editor = editor
+                .fill()
+                .field(
+                    "live-field",
+                    super::address_with_caret(&self.field),
+                    "Type here",
+                )
+                .field_clear("live-clear");
+        }
+        editor.keyboard(
+            self.field.keyboard(),
+            if self.search { "Search" } else { "Set" },
+        )
+    }
+
+    fn editor_rows(&self, metrics: &DisplayMetrics) -> Option<u32> {
+        // Measure the keyboard on this model, including its text scale. Keep
+        // the original page coordinates, even when the input is far down.
+        let (width, height) = self.size;
+        let layout = self
+            .editor(Some(TilePicture::new(PREVIEW, width, 1)), true)
+            .build()
+            .layout_with(metrics, &Chrome::measuring(true));
+        let top = layout.rect_of_action(ActionId::PICTURE_POINT)?.y;
+        let keys = layout.rect_of_action(action_id("kb.r0c0"))?.y;
+        Some(
+            u32::try_from(keys - top - metrics.space(kobo_ui::Space::Small) * 2)
+                .ok()?
+                .min(height),
+        )
     }
 
     fn request(&self, op: &str, params: ObjectBuilder) -> Task {
@@ -242,11 +351,26 @@ impl Session {
             let text = self.field.text().to_owned();
             self.field.close();
             ("submit", text)
-        } else if a == action_id("live-clear") {
+        } else if a == action_id("live-clear") && !self.field.text().is_empty() {
             self.field.open_with("");
             return Some(());
-        } else if a == ActionId::BACK || a == action_id("cancel-edit") {
+        } else if a == ActionId::BACK
+            || a == action_id("cancel-edit")
+            || a == action_id("live-clear")
+            || a.picture_point().is_some()
+        {
+            if let (Some(preview), Some((x, y))) = (&self.inline, a.picture_point()) {
+                if preview
+                    .input
+                    .contains(i32::try_from(x).ok()?, i32::try_from(y).ok()?)
+                {
+                    return Some(());
+                }
+            }
             self.field.close();
+            if self.inline.is_some() {
+                return self.send(ctx, "dismiss", ObjectBuilder::new());
+            }
             return Some(());
         } else if let Some(Typing::Submitted(text)) = self.field.press_verbatim(a) {
             (if self.search { "submit" } else { "type" }, text)
@@ -261,9 +385,17 @@ impl Session {
             return Some(());
         }
         if self.field.is_open() {
+            let previous = (self.field.text().len(), self.field.caret());
             let result = self.edit(ctx, a);
-            if !self.field.is_open() && self.preview.take().is_some() {
-                ctx.drop_picture(PREVIEW);
+            if !self.field.is_open() {
+                self.inline = None;
+                if self.preview.take().is_some() {
+                    ctx.drop_picture(PREVIEW);
+                }
+            } else if previous != (self.field.text().len(), self.field.caret()) {
+                if let Some(inline) = &mut self.inline {
+                    self.preview = inline.paint(ctx, &self.field);
+                }
             }
             return result;
         }
@@ -391,13 +523,16 @@ impl Session {
                 .get("search")
                 .and_then(kobo_json::Value::as_bool)
                 .unwrap_or(false);
-            // Keep site context above the keyboard. Crop whole physical rows,
-            // with enough space for the controls on short screens.
-            let rows = h / 4;
-            let preview = pixels[..(rows * w) as usize].to_vec();
-            self.preview = ctx
-                .put_picture(PREVIEW, w, rows, preview)
-                .map(|_| TilePicture::new(PREVIEW, w, rows));
+            self.inline = self
+                .editor_rows(&ctx.metrics())
+                .and_then(|rows| InlinePreview::new(&meta, &pixels, w, rows));
+            self.preview = if let Some(inline) = &mut self.inline {
+                inline.paint(ctx, &self.field)
+            } else {
+                // Clipped fields and older companions still have an editor.
+                let rows = h / 4;
+                ctx.put_picture(PREVIEW, w, rows, pixels[..(rows * w) as usize].to_vec())
+            };
         }
         ctx.put_picture(HANDLE, w, h, pixels)?;
         self.id = id.into();

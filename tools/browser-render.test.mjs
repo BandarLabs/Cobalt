@@ -114,3 +114,17 @@ test("Maps waits for missing tiles even when the search field has appeared", () 
   pixels.fill(0, 12000, 12800);
   assert.equal(live.emptyTiles(pixels), true);
 });
+
+test("inline editing uses the visible input interior in device pixels", () => {
+  const view = {
+    innerWidth: 536, innerHeight: 586,
+    getComputedStyle: () => ({ transform: "none", writingMode: "horizontal-tb", direction: "ltr" }),
+  };
+  const input = {
+    tagName: "INPUT", clientLeft: 2, clientTop: 1, clientWidth: 240, clientHeight: 24,
+    getBoundingClientRect: () => ({ x: 60, y: 12, right: 304, bottom: 38 }),
+  };
+  assert.deepEqual(live.inputRect(input, 2, view), { x: 124, y: 26, width: 480, height: 48 });
+  assert.equal(live.inputRect({ ...input, tagName: "TEXTAREA" }, 2, view), null);
+  assert.equal(live.inputRect(input, 2, { ...view, innerWidth: 280 }), null);
+});

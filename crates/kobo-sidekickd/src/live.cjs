@@ -42,6 +42,20 @@ function editable(field) {
   );
 }
 
+// Describe the visible input interior in the same physical pixels as the
+// screenshot. Leave clipped, transformed and multiline fields to the editor.
+function inputRect(el, scale, view = window) {
+  if (el.tagName !== "INPUT") return null;
+  const r = el.getBoundingClientRect();
+  const style = view.getComputedStyle(el);
+  if (style.transform !== "none" || style.writingMode !== "horizontal-tb" ||
+      style.direction !== "ltr" || r.x < 0 || r.y < 0 ||
+      r.right > view.innerWidth || r.bottom > view.innerHeight) return null;
+  const x = Math.round((r.x + el.clientLeft) * scale);
+  const y = Math.round((r.y + el.clientTop) * scale);
+  return { x, y, width: el.clientWidth * scale, height: el.clientHeight * scale };
+}
+
 // Maps draws a 48px search bar around a 24px input. A finger on
 // the padding should focus that input without stealing nearby buttons.
 function mapSearchY(x, y, doc = document) {
@@ -195,6 +209,11 @@ async function liveTab(child, start, commands) {
         await pause(120);
       }
       await mouse("mouseReleased", x + dx, y + dy, { button: "left", clickCount: 1 });
+    } else if (op === "dismiss") {
+      if (field) await field.evaluate(`(() => {
+        const el = globalThis.cobaltField;
+        if (el && el === document.activeElement) el.blur();
+      })()`);
     } else if (op === "type" || op === "submit") {
       if (
         !field ||
@@ -290,7 +309,7 @@ async function liveTab(child, start, commands) {
       await pause(350);
     }
     await doc.evaluate("globalThis.cobaltDocument = true");
-    let value = null,
+    let value = null, input = null,
       search = false;
     field = null;
     if (!download && op === "tap" && (!previous || previous.contextId === doc.contextId)) {
@@ -302,6 +321,7 @@ async function liveTab(child, start, commands) {
       })()`);
       if (value !== null) {
         field = doc;
+        input = await doc.evaluate(`(${inputRect})(globalThis.cobaltField, ${scale})`);
         search = await doc.evaluate(`(() => {
           const el = globalThis.cobaltField;
           return el.type === "search" || el.getAttribute("role") === "searchbox" ||
@@ -320,6 +340,7 @@ async function liveTab(child, start, commands) {
         address: (pdf ? doc.href.split("#")[0] : doc.href).slice(0, 4096),
         download,
         value,
+        input,
         search,
       }),
     );
@@ -355,6 +376,7 @@ async function liveMain() {
   validateStart(first);
   await withBrowser((child) => liveTab(child, first, lines), 15 * 60 * 1000);
 }
+module.exports.inputRect = inputRect;
 module.exports.emptyTiles = emptyTiles;
 module.exports.liveViewport = liveViewport;
 module.exports.validateStart = validateStart;

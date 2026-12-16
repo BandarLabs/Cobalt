@@ -149,10 +149,6 @@ impl InlineField {
             if self.caret > 0 {
                 self.caret -= 1;
                 let at = self.byte_offset();
-                let mut chars = self.text.char_indices();
-                if let Some((_, character)) = chars.nth(0).map(|_| (0, '\0')) {
-                    let _ = character;
-                }
                 // Remove the character the caret now sits before.
                 let end = self
                     .text
@@ -182,7 +178,7 @@ impl InlineField {
         None
     }
 
-    fn byte_offset(&self) -> usize {
+    pub(super) fn byte_offset(&self) -> usize {
         self.text
             .char_indices()
             .nth(self.caret)

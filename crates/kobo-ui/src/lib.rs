@@ -22920,7 +22920,9 @@ fn draw_struck_lines(
     }
 }
 
-fn draw_text(
+/// Draw a line in the installed interface face, clipped to the supplied area.
+/// Coordinates and the clip are in surface pixels.
+pub fn draw_text(
     surface: &mut Surface,
     text: &str,
     x: i32,

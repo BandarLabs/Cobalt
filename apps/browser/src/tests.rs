@@ -5936,6 +5936,84 @@ fn only_interactive_pairing_opens_maps_and_never_replays_input() {
 }
 
 #[test]
+fn paired_search_edits_in_place_and_dismisses_without_sending_text() {
+    let mut r = runner(TextScale::Default);
+    let pairing = format!("{}\n192.168.1.9:9331\nlive", "x".repeat(44));
+    r.app_mut().companion.configure(Some(pairing.as_bytes()));
+    local_page(&mut r, "https://www.google.com/maps");
+    let (start, request) = live_post(&request_js(&mut r)).unwrap();
+    let w = request.get("width").unwrap().as_i64().unwrap();
+    let h = request.get("height").unwrap().as_i64().unwrap();
+    let pixels = miniz_oxide::deflate::compress_to_vec_zlib(
+        &vec![0xff; usize::try_from(w * h / 2).unwrap()],
+        1,
+    );
+    let frame = |r: &mut AppRunner<Browser>, task, rev, value: &str, y| {
+        let meta = format!(
+            r#"{{"origin":"https://www.google.com","session":"0123456789abcdef0123456789abcdef","revision":{rev},"width":{w},"height":{h},"value":{value},"input":{{"x":140,"y":{y},"width":460,"height":50}},"search":true}}"#
+        );
+        let mut bytes = u32::try_from(meta.len()).unwrap().to_le_bytes().to_vec();
+        bytes.extend(meta.as_bytes());
+        bytes.extend(&pixels);
+        let reply = r.task_outcome(task, TaskOutcome::Completed(bytes));
+        for command in &reply {
+            if let kobo_sdk::Command::Cancel(timer) = command {
+                r.task_outcome(*timer, TaskOutcome::Cancelled);
+            }
+        }
+        reply
+            .into_iter()
+            .find_map(|c| match c {
+                kobo_sdk::Command::SetScreen(s) => {
+                    Some(s.layout_with(&kobo_ui::CLARA_BW_METRICS, &Chrome::measuring(true)))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let page = frame(&mut r, start, 1, "null", 0);
+    let hit = |layout: &kobo_ui::Layout, y| {
+        layout
+            .hit_test(
+                318,
+                layout.rect_of_action(ActionId::PICTURE_POINT).unwrap().y + y,
+            )
+            .unwrap()
+    };
+    let (task, _) = live_post(&r.action(hit(&page, 55))).unwrap();
+    let editor = frame(&mut r, task, 2, "\"\"", 30);
+    assert!(editor.rect_of_action(action_id("live-field")).is_none());
+    assert!(editor.rect_of_action(action_id("cancel-edit")).is_some());
+    assert!(live_post(&r.action(hit(&editor, 55))).is_none());
+    let typed = r.action(action_id("kb.r0c0"));
+    assert!(live_post(&typed).is_none());
+    assert!(typed.iter().any(
+        |cmd| matches!(cmd, kobo_sdk::Command::PutPicture { pixels, .. } if pixels.contains(&0))
+    ));
+    let (dismiss, body) = live_post(&r.action(hit(&editor, 300))).unwrap();
+    assert_eq!(body.get("op").unwrap().as_str(), Some("dismiss"));
+    assert!(body.get("text").is_none());
+    let page = frame(&mut r, dismiss, 3, "null", 0);
+    let (task, _) = live_post(&r.action(hit(&page, 55))).unwrap();
+    let lower = frame(&mut r, task, 4, "\"old\"", h - 55);
+    assert!(lower.rect_of_action(action_id("live-field")).is_none());
+    let (dismiss, body) = live_post(&r.action(action_id("cancel-edit"))).unwrap();
+    assert_eq!(body.get("op").unwrap().as_str(), Some("dismiss"));
+    let page = frame(&mut r, dismiss, 5, "null", 0);
+    let (task, _) = live_post(&r.action(hit(&page, 55))).unwrap();
+    // An input clipped by the viewport still has a usable local editor.
+    let fallback = frame(&mut r, task, 6, "\"old\"", h - 10);
+    assert!(fallback.rect_of_action(action_id("live-field")).is_some());
+    assert!(live_post(&r.action(action_id("live-clear"))).is_none());
+    let closed = r.action(action_id("live-clear"));
+    assert!(live_post(&closed).is_none());
+    assert!(closed.iter().any(|cmd| {
+        matches!(cmd, kobo_sdk::Command::SetScreen(s)
+            if s.layout().rect_of_action(action_id("browser-more")).is_some())
+    }));
+}
+
+#[test]
 fn javascript_actions_fit_on_small_and_large_screens() {
     for (width, height) in [
         (1072, 1448),

@@ -44,10 +44,14 @@ Choose **More → Read on Kobo** to return to the original page.
 Existing snapshot pairings stay read-only. Use matching builds of Browse,
 the Cobalt runtime (which reports the tap position), and Sidekick.
 
-Tap a control on the page to operate it. Edit a text field with the Kobo
-keyboard. Set replaces the value, Enter also presses Enter, and Search
-submits a search. Cancel discards the edit. More offers scrolling, zoom,
-and Pan to point. Choose a point on the map to move it towards the centre.
+Tap a text field to open the Kobo keyboard. Browse shows your edits in
+the page when the field fits. A separate editor handles small, clipped
+or multiline fields. Keystrokes stay on the reader until you choose
+**Set**, **Enter** or **Search**. Set replaces the value. Enter and Search
+also press Enter. To discard the edit, tap Back, the top × or the page
+outside the field.
+
+More offers scrolling, zoom and Pan to point. Choose a point on the map to move it towards the centre.
 Reload updates the frame without repeating the last click or submission.
 
 On readers that report two contacts, spread two fingers to zoom in or
