@@ -1219,7 +1219,12 @@ struct SendPlaceTests {
         defer { stage.close() }
         let store = companion(stage, place: .send)
         await store.start()
-        await store.offer(file: try file("Sonata.pdf", bytes: 5))
+        let score = try file("Sonata.pdf", bytes: 5)
+        await store.offer(file: score)
+        #expect(store.send.file == .pdf(score))
+        store.cancelFile()
+        #expect(store.send.file == .idle(problem: ""))
+        await store.offer(file: score, original: true)
         guard case .asking(let upload, let to) = store.send.file else { Issue.record("the owner is asked"); return }
         #expect(upload.choices?.count == 2)
         #expect(to == nil)

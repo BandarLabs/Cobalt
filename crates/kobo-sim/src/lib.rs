@@ -5013,6 +5013,7 @@ pub fn prepare_simulated_network() -> bool {
 fn simulated_tasks(name: &str, declared: &kobo_policy::Declared) -> TaskRunner {
     let fixture_ready = prepare_simulated_network();
     let runner = TaskRunner::simulated(simulated_data_root(name))
+        .with_pdf_roots(simulated_library_roots())
         .with_app_secrets(simulated_secrets_root(), name);
     if std::env::var_os(OFFLINE).is_some() {
         // A reader with no network, not an application without permission.

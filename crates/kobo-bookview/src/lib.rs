@@ -49,6 +49,7 @@ mod diagrams;
 mod figures;
 pub mod illustrations;
 pub mod offline;
+pub mod pdf;
 pub mod positions;
 mod preview;
 #[cfg(feature = "raster")]
@@ -1369,7 +1370,11 @@ impl BookView {
                     } else {
                         (width, height)
                     };
-                    picture.fit(box_width, box_height)
+                    if !colour && bytes.starts_with(&[0xff, 0xd8]) {
+                        fit_grey_plate(picture, box_width, box_height)
+                    } else {
+                        picture.fit(box_width, box_height)
+                    }
                 });
                 match fitted {
                     Ok(picture) => {
@@ -1709,6 +1714,56 @@ fn is_public_name(host: &str) -> bool {
             .next()
             .is_some_and(|last| last.chars().all(|c| c.is_ascii_digit()));
     !numeric && host.contains('.') && !HOME.iter().any(|suffix| host.ends_with(suffix))
+}
+
+/// Average each source footprint for large greyscale plates. The horizontal
+/// weights repeat on every row. Keeping them as integer intervals avoids a
+/// floating-point filter over millions of samples on the single-core reader.
+fn fit_grey_plate(
+    picture: kobo_image::Picture,
+    width: u32,
+    height: u32,
+) -> Result<kobo_image::Picture, kobo_image::ImageError> {
+    let (w, h) = kobo_image::fitted_size((picture.width(), picture.height()), width, height);
+    if (w, h) == (picture.width(), picture.height()) {
+        return Ok(picture);
+    }
+    if w == 0 || h == 0 {
+        return Err(kobo_image::ImageError::EmptyBox);
+    }
+    let (sw, sh) = (picture.width() as usize, picture.height() as usize);
+    let (tw, th) = (w as usize, h as usize);
+    // Express each pixel edge in units of the other image's width. Source
+    // weights sum to sw on each output column, sh on each row.
+    let spans = |source: usize, target: usize| -> Vec<_> {
+        (0..target)
+            .map(|i| {
+                let a = i * source;
+                let b = a + source;
+                (a / target, b.div_ceil(target), a, b)
+            })
+            .collect()
+    };
+    let cols = spans(sw, tw);
+    let mut grey = Vec::with_capacity(tw * th);
+    let samples = picture.grey();
+    let area = (sw * sh) as u64;
+    for (first, last, top, bottom) in spans(sh, th) {
+        for &(begin, end, left, right) in &cols {
+            let mut total = 0u64;
+            for y in first..last {
+                let wy = bottom.min((y + 1) * th) - top.max(y * th);
+                let mut row = 0u64;
+                for x in begin..end {
+                    let wx = right.min((x + 1) * tw) - left.max(x * tw);
+                    row += u64::from(samples[y * sw + x]) * wx as u64;
+                }
+                total += row * wy as u64;
+            }
+            grey.push(u8::try_from((total + area / 2) / area).unwrap_or(255));
+        }
+    }
+    kobo_image::Picture::from_grey(w, h, grey)
 }
 
 /// The box an illustration is fitted into, in pixels.
@@ -2977,5 +3032,19 @@ mod tests {
             given_back > 0,
             "nothing was given back, so this article no longer tests the share"
         );
+    }
+}
+
+#[cfg(test)]
+mod plate_tests {
+    use super::fit_grey_plate;
+    use kobo_image::Picture;
+    #[test]
+    fn downsample_preserves_uniform_ink_and_averages_edges() {
+        let flat = Picture::from_grey(13, 7, vec![97; 91]).unwrap();
+        let page = fit_grey_plate(flat, 7, 4).unwrap();
+        assert!(page.grey().iter().all(|&x| x == 97));
+        let edge = Picture::from_grey(2, 2, vec![0, 0, 255, 255]).unwrap();
+        assert_eq!(fit_grey_plate(edge, 1, 1).unwrap().grey(), &[128]);
     }
 }

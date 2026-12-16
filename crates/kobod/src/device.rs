@@ -9815,6 +9815,12 @@ fn start_application(
     let credential_app = name.clone();
     let app_data_root = app_data_root(&name);
     let tasks = TaskRunner::simulated(&app_data_root)
+        .with_pdf_roots(
+            kobo_policy::library::ROOTS
+                .iter()
+                .map(PathBuf::from)
+                .collect(),
+        )
         .with_fetch(Arc::new(kobo_net::fetch_from_controlled))
         .with_post(Arc::new(kobo_net::post_controlled))
         .with_updates(Arc::new(kobo_net::write_controlled))

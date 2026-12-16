@@ -405,10 +405,24 @@ EPUBs (`.kepub.epub`) go the same way, and so does a folder of any of these,
 one file at a time. A Markdown file goes to Vault unless you say
 `--to books`.
 
-Books opens EPUB, text, HTML and Markdown itself. It lists a PDF or a Kobo
-EPUB, and the Kobo's own reader opens those. A file larger than Books opens
-is sent all the same, and the command says so; `kobo send --preview FILE`
-says it before anything is sent. One send copies a file of up to 512 MB.
+Books opens EPUB, text, HTML, Markdown and PDF. Kobo EPUBs open in the
+Kobo reader. One send copies a file of up to 512 MB.
+
+On Mac, drop a PDF into Send. **Send PDF** preserves its layout. **Convert
+to EPUB** shows a text preview before you send. Conversion uses PDFKit and
+Vision locally, including text recognition for scans. Check the preview.
+Columns, mathematics and tables can lose their reading order. Keep the
+PDF when the exact layout matters.
+
+- `kobo send paper.pdf --to books` sends the original.
+- `kobo convert paper.pdf --out paper.epub` makes a local copy and prints a preview.
+- `kobo send paper.pdf --as-epub` creates a sibling EPUB and sends it.
+  Choose a new name with `convert` if that file already exists.
+
+Tap the centre of a PDF for page controls. **Read columns** steps through
+four overlapping sections, down the left column first. **Fit page** restores
+the whole page. Locked files need an unlocked copy. The PDF worker runs
+only to render the current or following page.
 
 The reader does not have to be awake. When it does not answer, the book is
 kept on this computer and the command says `Waiting for your Kobo`; it goes
