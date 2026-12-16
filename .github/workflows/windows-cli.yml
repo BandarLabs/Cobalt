@@ -92,6 +92,10 @@ jobs:
         run: cargo clippy -p kobo-cli --features device-write --all-targets --locked -- -D warnings
 
       - name: Build the CLI artifact
+        # Rust 1.85.1 crashes with 0xc0000005 while building kobo with
+        # ThinLTO on MSVC. Match the Windows host build in beta-release.
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
         run: cargo build --release -p kobo-cli --locked
 
       - name: Smoke the built CLI
