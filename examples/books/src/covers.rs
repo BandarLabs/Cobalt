@@ -24,11 +24,13 @@ pub struct Thumb {
 
 impl Thumb {
     fn from_picture(picture: Picture) -> Self {
+        let (width, height) = (picture.width(), picture.height());
+        let (grey, colour) = picture.into_planes();
         Self {
-            width: picture.width(),
-            height: picture.height(),
-            colour: picture.colour().map(<[u8]>::to_vec),
-            grey: picture.into_grey(),
+            width,
+            height,
+            grey,
+            colour,
         }
     }
 
@@ -43,14 +45,6 @@ impl Thumb {
     }
 }
 
-fn decode_picture(bytes: &[u8], colour: bool) -> Option<Picture> {
-    if colour {
-        kobo_image::decode_colour(bytes).ok()
-    } else {
-        kobo_image::decode(bytes).ok()
-    }
-}
-
 /// The smallest picture taken for a cover.
 ///
 /// A publisher's mark or a spacer image is sometimes all a book names as its
@@ -61,7 +55,7 @@ const MIN_COVER_PX: u32 = 96;
 /// Draws a book's own cover picture to fill a tile.
 #[must_use]
 pub fn thumbnail(cover: &[u8], width: u32, height: u32, colour: bool) -> Option<Thumb> {
-    let picture = decode_picture(cover, colour)?;
+    let picture = kobo_image::decode_for_panel(cover, colour).ok()?;
     if picture.width() < MIN_COVER_PX || picture.height() < MIN_COVER_PX {
         return None;
     }
@@ -91,7 +85,9 @@ pub fn from_png(bytes: &[u8], colour: bool) -> Option<Thumb> {
     if colour && bytes.get(25) != Some(&2) {
         return None;
     }
-    Some(Thumb::from_picture(decode_picture(bytes, colour)?))
+    Some(Thumb::from_picture(
+        kobo_image::decode_for_panel(bytes, colour).ok()?,
+    ))
 }
 
 /// The store key a book's cover is kept under.
