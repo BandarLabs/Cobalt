@@ -218,7 +218,34 @@ fn convert_with_colours(
             .warnings
             .push(Warning::UnsupportedLinks(converter.unsupported_links));
     }
-    let reader = reader_blocks(&converter.marks, &blocks, converter.skip_target.as_deref());
+    // Some blogs have neither <main> nor a skip link. Only skip a prefix
+    // when the document title identifies a heading followed by real prose.
+    if converter.main == Main::Looking && converter.skip_target.is_none() {
+        if let Some(start) = article_start(&blocks, converter.title.as_deref()) {
+            if let Block::Heading { anchor, .. } = &mut blocks[start] {
+                converter.main = Main::Found(
+                    anchor
+                        .get_or_insert_with(|| crate::MAIN_ANCHOR.to_owned())
+                        .clone(),
+                );
+                // The matched headline may itself be nested in a header.
+                converter.marks[start].chrome = false;
+                for mark in converter.marks.iter_mut().skip(start) {
+                    mark.in_main = true;
+                }
+            }
+        }
+    }
+    let mut reader = reader_blocks(&converter.marks, &blocks, converter.skip_target.as_deref());
+    // A news headline can be just outside <main> in a separate header.
+    if let Some(before) = reader.first().and_then(|i| i.checked_sub(1)) {
+        if matches!(&blocks[before], Block::Heading { level: 1, content, .. }
+            if !content.iter().any(|part| matches!(part, Inline::Link { .. })))
+            && before > 0
+        {
+            reader.insert(0, before);
+        }
+    }
     converter.warnings.sort();
     converter.warnings.dedup();
     crate::Document {
@@ -235,6 +262,38 @@ fn convert_with_colours(
         },
         reader,
     }
+}
+
+fn article_start(blocks: &[Block], title: Option<&str>) -> Option<usize> {
+    let title = title?.to_lowercase();
+    let mut text = String::new();
+    for (i, block) in blocks.iter().enumerate().take(160).skip(2) {
+        let Block::Heading {
+            level: 1 | 2,
+            content,
+            ..
+        } = block
+        else {
+            continue;
+        };
+        text.clear();
+        flatten(content, &mut text);
+        let heading = text.trim();
+        if heading.chars().count() < 8 || !title.contains(&heading.to_lowercase()) {
+            continue;
+        }
+        if blocks[i + 1..].iter().take(12).any(|block| {
+            let Block::Paragraph { content, .. } = block else {
+                return false;
+            };
+            text.clear();
+            flatten(content, &mut text);
+            text.chars().take(80).count() == 80
+        }) {
+            return Some(i);
+        }
+    }
+    None
 }
 
 /// The top-level blocks that make up the page's own content: those in
@@ -517,7 +576,7 @@ impl Converter<'_> {
             self.warnings.push(Warning::TooManyBlocks);
             return;
         }
-        if self.main == Main::Entered {
+        if self.main == Main::Entered && self.in_main && self.chrome == 0 {
             if let Block::Heading { anchor, .. } | Block::Paragraph { anchor, .. } = &mut block {
                 let name = anchor.get_or_insert_with(|| crate::MAIN_ANCHOR.to_owned());
                 self.main = Main::Found(name.clone());
@@ -993,6 +1052,26 @@ impl Converter<'_> {
             .filter(|s| !s.trim().is_empty() && !s.trim_start().starts_with("data:"))
             .or_else(|| self.attr(handle, "data-src"))?;
         let src = self.base.join(src).ok()?;
+        // Prefer a bounded, same-origin variant of responsive photographs.
+        // Leave density lists and data URLs to the ordinary src fallback.
+        let responsive = self.attr(handle, "srcset").and_then(|list| {
+            if list.contains("data:") {
+                return None;
+            }
+            list.split(',')
+                .take(24)
+                .filter_map(|item| {
+                    let mut words = item.split_ascii_whitespace();
+                    let href = words.next()?;
+                    let width = words.next()?.strip_suffix('w')?.parse::<u32>().ok()?;
+                    if words.next().is_some() || !(320..=1280).contains(&width) {
+                        return None;
+                    }
+                    let url = self.base.join(href).ok()?;
+                    (url.origin() == src.origin()).then_some((width, url))
+                })
+                .max_by_key(|(width, _)| *width)
+        });
         let dimension = |value: Option<&str>| {
             value.and_then(|v| v.trim().trim_end_matches("px").parse::<u32>().ok())
         };
@@ -1006,6 +1085,15 @@ impl Converter<'_> {
             self.warnings.push(Warning::TooManyImages);
             return None;
         }
+        // Reserve a landscape box for unsized responsive images. The
+        // decoder fits the actual aspect ratio inside it without stretching.
+        let (src, width, height) = match responsive {
+            Some((w, url)) if width.is_none() && height.is_none() => {
+                (url, Some(w), Some(w * 9 / 16))
+            }
+            Some((_, url)) => (url, width, height),
+            None => (src, width, height),
+        };
         self.images += 1;
         Some(ImageRef {
             src,

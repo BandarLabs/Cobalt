@@ -17,7 +17,7 @@ fn raster_size(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Decode each path-only icon once, even when a page repeats the same logo.
-fn svg_picture(bytes: &[u8]) -> Option<kobo_image::Picture> {
+pub(super) fn svg_picture(bytes: &[u8]) -> Option<kobo_image::Picture> {
     let raster = crate::svg_image::render(bytes, None)?;
     let mut rgb = Vec::with_capacity(raster.rgba.len() / 4 * 3);
     for pixel in raster.rgba.chunks_exact(4) {

@@ -290,9 +290,7 @@ impl Transfer {
         match &self.phase {
             Phase::Confirm => {
                 let detail = match Format::of(&self.url) {
-                    Some(Format::Pdf) => {
-                        "PDF up to 32 MiB. Books lists PDFs but cannot display them."
-                    }
+                    Some(Format::Pdf) => "PDF up to 32 MiB. Books stores the original file.",
                     Some(Format::Png | Format::Jpeg) => {
                         "Images up to 2 MiB are saved as a one-page EPUB for Books."
                     }
@@ -324,7 +322,7 @@ impl Transfer {
             Phase::Complete if has_extension(&self.key, "pdf") => {
                 s = s
                     .heading("PDF saved")
-                    .text("Listed in Books. PDF viewing is unavailable.")
+                    .text("The original PDF is in Books.")
                     .button("download-done", "Done");
             }
             Phase::Complete => {
@@ -497,6 +495,8 @@ pub struct Downloads {
     local: Option<kobo_sdk::ShelfDownload>,
     pub book: kobo_bookview::BookView,
     pub visible: bool,
+    pub previewing_pdf: bool,
+    pub preview_failed: bool,
     pub listing: bool,
     pub files: Vec<(String, u32)>,
     list_page: usize,
@@ -566,6 +566,7 @@ impl Downloads {
         if !supported(&url) || self.busy() {
             return;
         }
+        self.preview_failed = false;
         self.transfer = Some(Transfer::new(url));
         self.visible = true;
         self.listing = false;
@@ -931,7 +932,18 @@ impl Downloads {
         }
         true
     }
-    pub fn screen(&self) -> Option<kobo_sdk::Screen> {
+    // Preview the public source, never a file from the reader's shelf.
+    pub fn pdf_source(&self) -> Option<&Url> {
+        let t = self.transfer.as_ref()?;
+        (self.visible
+            && !self.listing
+            && !self.previewing_pdf
+            && matches!(t.phase, Phase::Confirm | Phase::Complete)
+            && Format::of(&t.url) == Some(Format::Pdf))
+        .then_some(&t.url)
+    }
+
+    pub fn screen(&self, preview_available: bool) -> Option<kobo_sdk::Screen> {
         if !self.visible {
             return None;
         }
@@ -981,6 +993,12 @@ impl Downloads {
         }
         self.transfer.as_ref().map(|t| {
             let mut screen = t.screen();
+            if preview_available {
+                if self.preview_failed {
+                    screen = screen.secondary("Preview unavailable. Check Wi-Fi and Sidekick.");
+                }
+                screen = screen.button("preview-pdf", "Preview PDF with computer");
+            }
             if self.overflow {
                 screen = screen.secondary("Queue full. Reopen any files that did not fit.");
             } else if !self.waiting.is_empty() {

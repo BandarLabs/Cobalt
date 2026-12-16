@@ -24,11 +24,11 @@ pub const MAX_PER_PAGE: usize = 48;
 
 /// What the decoder reads. Asking for these only keeps a server that can
 /// convert (Wikipedia's can) from sending WebP or AVIF, which it cannot.
-const ACCEPT: &str = "image/jpeg,image/png;q=0.9";
+const ACCEPT: &str = "image/jpeg,image/png;q=0.9,image/svg+xml;q=0.8";
 
 /// Endings that name formats the decoder does not read, so they are not
 /// fetched at all.
-const UNREADABLE: [&str; 5] = [".svg", ".gif", ".webp", ".avif", ".ico"];
+const UNREADABLE: [&str; 4] = [".gif", ".webp", ".avif", ".ico"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
@@ -309,15 +309,16 @@ pub(crate) fn prepare_css_tile(
 /// panel still gets grey for a picture that has no colour in it, at a
 /// third of the bytes.
 pub(crate) fn prepare_for(bytes: &[u8], width: u32, height: u32, colour: bool) -> Option<Prepared> {
-    if !crate::image_supply::supported_raster(bytes) {
+    let decoded = if crate::svg_image::sniff(bytes) {
+        crate::page_images::svg_picture(bytes)?
+    } else if !crate::image_supply::supported_raster(bytes) {
         return None;
-    }
-    let decoded = if colour {
-        kobo_image::decode_colour(bytes)
+    } else if colour {
+        kobo_image::decode_colour(bytes).ok()?
     } else {
-        kobo_image::decode(bytes)
+        kobo_image::decode(bytes).ok()?
     };
-    let mut picture = decoded.ok()?.fit_enlarging(width, height).ok()?;
+    let mut picture = decoded.fit_enlarging(width, height).ok()?;
     let (width, height) = (picture.width(), picture.height());
     if colour && picture.colour().is_some() {
         // The controller quantises colour against its own filter; dithering

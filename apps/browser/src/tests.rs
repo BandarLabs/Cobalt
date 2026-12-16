@@ -860,7 +860,11 @@ fn leaving_a_page_cancels_and_releases_its_pictures() {
         "<title>Two</title><img src=/a.png width=400 height=300><img src=/b.svg width=400 height=300>",
     );
     let asked = fetches(&commands);
-    assert_eq!(asked.len(), 1, "the SVG is not fetched: {asked:?}");
+    assert_eq!(
+        asked.len(),
+        2,
+        "both image formats are supported: {asked:?}"
+    );
     runner.task_outcome(asked[0].0, TaskOutcome::Completed(a_png(100, 75)));
     runner.action(action_id("back"));
     assert_eq!(runner.app().pictures.state(0), None);
@@ -4915,11 +4919,11 @@ fn download_list_fits_all_text_sizes_and_keeps_local_urls_private() {
             text_scale: scale,
             ..kobo_ui::CLARA_BW_METRICS
         };
-        let screen = r.app().downloads.screen().unwrap();
+        let screen = r.app().downloads.screen(false).unwrap();
         assert!(kobo_web_layout::fits(&screen, &metrics));
     }
     r.action(action_id("download-file-0"));
-    let debug = format!("{:?}", r.app().downloads.screen().unwrap());
+    let debug = format!("{:?}", r.app().downloads.screen(false).unwrap());
     assert!(!debug.contains("downloads.invalid"));
 }
 
@@ -6027,4 +6031,112 @@ fn live_files_require_a_same_origin_link_and_explicit_confirmation() {
     r.action(action_id("download-cancel"));
     assert!(!r.app().downloads.visible);
     assert!(r.app().live.is_some());
+}
+
+#[test]
+fn pdf_preview_is_explicit_and_preserves_the_download_prompt() {
+    let mut r = runner(TextScale::Default);
+    let url = "https://example.org/manual.pdf";
+    let open = r.open_url(url);
+    assert!(fetches(&open).is_empty() && live_post(&open).is_none());
+    assert!(r.app().pdf_source().is_none());
+    r.app_mut().companion.configure(Some(
+        format!("{}\n192.168.1.9:9331\nlive", "x".repeat(44)).as_bytes(),
+    ));
+    assert_eq!(r.app().pdf_source().unwrap().to_string(), url);
+    let start = r.action(action_id("preview-pdf"));
+    let (task, body) = live_post(&start).unwrap();
+    assert_eq!(body.get("url").unwrap().as_str(), Some(url));
+    assert!(r.app().downloads.previewing_pdf);
+    assert!(fetches(&start).is_empty());
+    r.action(ActionId::BACK);
+    assert!(!r.app().downloads.previewing_pdf);
+    assert!(r.app().live.is_none());
+    r.task_outcome(task, TaskOutcome::Cancelled);
+    assert_eq!(r.app().pdf_source().unwrap().to_string(), url);
+    let (job, _) = live_post(&r.action(action_id("preview-pdf"))).unwrap();
+    r.task_outcome(job, TaskOutcome::Cancelled);
+    assert!(r.app().downloads.preview_failed);
+    assert!(!r.app().companion.help);
+    assert_eq!(
+        r.app().downloads.transfer.as_ref().unwrap().phase,
+        downloads::Phase::Confirm
+    );
+    r.action(action_id("download-cancel"));
+    for denied in [
+        "https://example.org/manual.pdf?key=secret",
+        "https://example.org/file.txt",
+        "https://example.org/file.pdf#private",
+    ] {
+        r.open_url(denied);
+        assert!(r.app().pdf_source().is_none());
+        assert!(live_post(&r.action(action_id("preview-pdf"))).is_none());
+        r.action(action_id("download-cancel"));
+    }
+}
+
+#[test]
+fn opening_an_article_keeps_the_menu_a_page_back() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(&mut r, &format!("<title>A very long walk | News</title><header>News</header><nav><a href='/one'>One</a><a href='/two'>Two</a></nav><article><h1>A very long walk</h1><p>{}</p></article>", "A day in the hills. ".repeat(12)));
+    let page = r.app().loaded.as_ref().unwrap();
+    assert!(pieces(&page.document).0.iter().any(|piece| matches!(piece, Piece::Prose(runs) if runs.iter().map(|r|r.text.as_str()).collect::<String>() == "One Two")));
+    assert!(page.page > 0);
+    assert!(r
+        .app()
+        .current_pieces()
+        .iter()
+        .any(|piece| matches!(piece,Piece::Heading{text,..} if text=="A very long walk")));
+}
+
+#[test]
+fn responsive_pictures_choose_a_bounded_variant_without_switching_hosts() {
+    let mut r = runner(TextScale::Default);
+    let cmd = open_web_page(
+        &mut r,
+        "<!doctype html><main><img src='/huge.jpg' srcset='/sm.jpg 480w, /hero.jpg 960w,
+            https://other.org/ad.jpg 1080w, /huge.jpg 2400w'><p>Story</p></main>",
+    );
+    assert_eq!(
+        fetches(&cmd).len(),
+        1,
+        "{:?} {:?}",
+        r.app().loaded.as_ref().unwrap().document.blocks,
+        r.app().current_pieces()
+    );
+    assert_eq!(fetches(&cmd)[0].1, "https://example.com/hero.jpg");
+    assert!(r.app().current_pieces().iter().any(|piece| matches!(
+        piece,
+        Piece::Picture {
+            width: 960,
+            height: 540,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn native_svg_uses_the_same_restricted_decoder_as_page_view() {
+    let good=br##"<svg viewBox="0 0 60 60" width="60" height="60" xmlns="http://www.w3.org/2000/svg"><path d="M0 0L60 60H0Z" fill="#222"/></svg>"##;
+    let image = pictures::prepare_for(good, 60, 60, false).unwrap();
+    assert!(image.pixels.iter().any(|&p| p < 64));
+    assert!(pictures::prepare_for(b"<svg><script>bad()</script></svg>", 60, 60, true).is_none());
+}
+
+#[test]
+fn a_large_navigation_prefix_keeps_the_article_headline() {
+    let mut r = runner(TextScale::Default);
+    let menu = "<a href='/topic'>Topic</a>".repeat(130);
+    let body = format!(
+        "<title>News</title><nav>{menu}</nav><header><h1>Today in science</h1></header>
+         <main><p>Report from the field.</p></main>"
+    );
+    open_web_page(&mut r, &body);
+    let loaded = r.app().loaded.as_ref().unwrap();
+    assert!(loaded.full.is_some());
+    assert!(loaded
+        .document
+        .visible_text()
+        .starts_with("Today in science"));
+    assert!(!loaded.document.visible_text().contains("Topic"));
 }

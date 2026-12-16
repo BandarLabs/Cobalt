@@ -93,3 +93,12 @@ off for 30 seconds. Switching modes never submits a form.
 
 See the [100-page benchmark](../../tools/browser-benchmark/README.md) for
 repeatable checks with and without the helper.
+
+## PDF previews
+
+With live pairing, **Preview PDF with computer** opens an eligible public
+PDF link in Chrome. It uses the original URL and never sends a local file.
+Use **More → Scroll down** to read further. Back returns to the download
+prompt. Saving is a separate action and keeps the original PDF in Books.
+Preview requires a connection and a Chrome installation with PDF viewing
+enabled. Books cannot open the saved PDF offline.

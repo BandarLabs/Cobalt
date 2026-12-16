@@ -163,6 +163,12 @@ impl Session {
             let builder = canvas(&address, self.size, self.pending.is_some());
             if self.menu {
                 builder.popover("browser-more", |m| {
+                    if self.url.path().to_ascii_lowercase().ends_with(".pdf") {
+                        return m
+                            .button("live-up", "Scroll up")
+                            .button("live-down", "Scroll down")
+                            .button("leave-live", "Back to download");
+                    }
                     m.button("live-pan", "Pan to point")
                         .button("live-up", "Scroll up")
                         .button("live-down", "Scroll down")

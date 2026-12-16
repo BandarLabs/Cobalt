@@ -746,6 +746,9 @@ impl Flattener {
                             width,
                             height,
                         });
+                        if image.link.is_none() && image.alt.trim().is_empty() {
+                            return;
+                        }
                     }
                 }
                 let alt = drawable(image.alt.trim());
@@ -999,6 +1002,19 @@ fn tidy(runs: Vec<Run>) -> Vec<Run> {
     for run in runs {
         if run.text.is_empty() {
             continue;
+        }
+        // Adjacent navigation links often rely on CSS margins. Keep the
+        // gap outside both tap targets and leave source text unchanged.
+        if let (Some(last), Some(link)) = (out.last(), run.link) {
+            if last.link.is_some_and(|other| other != link)
+                && last.text.ends_with(char::is_alphanumeric)
+                && run.text.starts_with(char::is_alphanumeric)
+            {
+                out.push(Run {
+                    text: " ".into(),
+                    ..Run::default()
+                });
+            }
         }
         match out.last_mut() {
             Some(last)

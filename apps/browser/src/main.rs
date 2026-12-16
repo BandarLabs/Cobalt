@@ -866,6 +866,19 @@ impl Browser {
                 kobo_web_document::host_stylesheet_links(bytes, url, &Limits::DEFAULT, media);
             self.sheets.begin(context, &census);
         }
+        // Avoid paginating hundreds of menu links to reach an article.
+        // Keep the full document available through the Reader switch.
+        let article = restore == 0
+            && lead == 0
+            && url.fragment().is_none()
+            && initial.is_none()
+            && self
+                .loaded
+                .as_ref()
+                .is_some_and(|loaded| long_article_menu(&loaded.document));
+        if article {
+            self.toggle_reader(context);
+        }
         let page = match (url.fragment(), place) {
             (_, Some(place)) if restore > 0 => {
                 self.place_page(context, place + lead).unwrap_or(restore)
@@ -905,7 +918,9 @@ impl Browser {
             // indexes on monochrome readers and authored RGB on colour panels.
             // Keep native forms, fragment/history positions and saved-copy notices
             // until those semantics have a matching painted presentation.
-            if bytes.len() <= AUTO_PAGE_BYTES
+            if !article
+                && page == 0
+                && bytes.len() <= AUTO_PAGE_BYTES
                 && (self.pictures.colour()
                     || (sample(url).is_none()
                         && self
@@ -1310,7 +1325,12 @@ impl Browser {
 
     /// The page the main content starts on, when the page marks one.
     fn main_page(&mut self, context: &Context) -> Option<usize> {
-        let main = self.loaded.as_ref()?.document.main.clone()?;
+        let document = &self.loaded.as_ref()?.document;
+        let main = document.main.clone()?;
+        // A lead photograph belongs with the story, before its first line.
+        if has_lead_photo(document) {
+            return Some(0);
+        }
         // Skipping a short header is useful. Searching through a long menu
         // must not force synchronous pagination of the entire document.
         for pair in 0..4 {
@@ -1896,14 +1916,18 @@ impl Browser {
         };
         let starting = live.starting();
         if live.reply(context, task, outcome).is_none() {
+            let preview = self.downloads.previewing_pdf;
             self.end_live(context);
-            self.companion.help = starting;
+            self.downloads.preview_failed = preview;
+            self.companion.help = starting && !preview;
         } else {
             if !live.starting() {
                 self.clock.stop(context);
             }
             if let Some(url) = live.download.take() {
-                self.downloads.offer(url);
+                if !self.downloads.enqueue(&url) {
+                    self.downloads.offer(url);
+                }
             }
         }
         true
@@ -1931,7 +1955,7 @@ impl Browser {
     }
 
     fn render_javascript(&mut self, context: &mut Context) {
-        let Some(url) = self.render_target().cloned() else {
+        let Some(url) = self.render_target().map(Url::without_fragment) else {
             return;
         };
         self.menu_open = false;
@@ -1957,7 +1981,30 @@ impl Browser {
         self.companion.help = true;
     }
 
+    fn pdf_source(&self) -> Option<&Url> {
+        self.downloads
+            .pdf_source()
+            .filter(|url| self.companion.can_interact(url))
+    }
+
+    fn preview_pdf(&mut self, context: &mut Context) {
+        let Some(mut tab) = self
+            .pdf_source()
+            .and_then(|url| self.companion.interact(url, &context.metrics()))
+        else {
+            return;
+        };
+        self.end_live(context);
+        self.downloads.preview_failed = tab.start(context).is_none();
+        if !self.downloads.preview_failed {
+            self.downloads.previewing_pdf = true;
+            self.live = Some(tab);
+            self.clock.start(context);
+        }
+    }
+
     fn end_live(&mut self, context: &mut Context) {
+        self.downloads.previewing_pdf = false;
         if let Some(session) = self.live.take() {
             self.clock.stop(context);
             session.close(context);
@@ -1965,9 +2012,11 @@ impl Browser {
     }
 
     fn show(&mut self, context: &mut Context) {
-        if let Some(screen) = self.downloads.screen() {
-            context.set_screen(screen);
-            return;
+        if !self.downloads.previewing_pdf {
+            if let Some(screen) = self.downloads.screen(self.pdf_source().is_some()) {
+                context.set_screen(screen);
+                return;
+            }
         }
         if let Some(live) = &self.live {
             live.show(context, self.loading_step());
@@ -3006,7 +3055,22 @@ impl KoboApp for Browser {
         reason = "keep related view transitions together"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
-        if self.downloads.action(context, action) {
+        if action == action_id("preview-pdf") {
+            self.preview_pdf(context);
+            self.show(context);
+            return;
+        }
+        if self.downloads.previewing_pdf
+            && (action == ActionId::BACK
+                || ["back", "cancel-load", "edit-address", "browser-close"]
+                    .iter()
+                    .any(|name| action == action_id(name)))
+        {
+            self.end_live(context);
+            self.show(context);
+            return;
+        }
+        if !self.downloads.previewing_pdf && self.downloads.action(context, action) {
             self.show(context);
             return;
         }
@@ -3731,6 +3795,9 @@ mod sheet_supply_tests;
 // A single search box on a link index is still editable through More → Forms.
 // Keep pages with other controls in Reader so they can be filled in directly.
 fn can_start_painted(document: &Document) -> bool {
+    if script_only(document) {
+        return false;
+    }
     let forms = forms::forms(&document.blocks);
     match forms.as_slice() {
         [] => true,
@@ -3740,6 +3807,56 @@ fn can_start_painted(document: &Document) -> bool {
         }
         _ => false,
     }
+}
+
+fn long_article_menu(document: &Document) -> bool {
+    use kobo_web_document::{Block, Inline};
+    let Some(&first) = document.reader.first() else {
+        return false;
+    };
+    if !matches!(document.blocks[first], Block::Heading { level: 1, .. }) {
+        return false;
+    }
+    // A long article can have many citations after the headline. Only
+    // count links in the prefix that the reader view would skip.
+    document.blocks[..first]
+        .iter()
+        .filter_map(|b| match b {
+            Block::Paragraph { content, .. } => Some(content),
+            _ => None,
+        })
+        .flatten()
+        .filter(|part| matches!(part, Inline::Link { .. }))
+        .nth(127)
+        .is_some()
+}
+
+// A script mount surrounded only by branding and footer links can look
+// like a finished page. Keep its links available while explaining the gap.
+fn script_only(document: &Document) -> bool {
+    use kobo_web_document::{Block, Inline, Warning};
+    !document.links.is_empty()
+        && document.blocks.len() <= 6
+        && document
+            .warnings
+            .iter()
+            .any(|w| matches!(w, Warning::ActiveContentRemoved(_)))
+        && document.blocks.iter().any(|b| matches!(b, Block::Image(_)))
+        && document.blocks.iter().all(|b| match b {
+            Block::Image(image) => {
+                image
+                    .width
+                    .zip(image.height)
+                    .is_some_and(|(w, h)| w > h.saturating_mul(3))
+                    && image.link.is_some()
+            }
+            Block::Paragraph { content, .. } => content.iter().all(|part| match part {
+                Inline::Link { .. } => true,
+                Inline::Text(text) | Inline::ColouredText { text, .. } => text.trim().is_empty(),
+                _ => false,
+            }),
+            _ => false,
+        })
 }
 
 fn is_loading_placeholder(pieces: &[Piece]) -> bool {
@@ -3756,13 +3873,32 @@ fn is_loading_placeholder(pieces: &[Piece]) -> bool {
     text.eq_ignore_ascii_case("loading") || text.eq_ignore_ascii_case("please wait")
 }
 
+fn has_lead_photo(document: &Document) -> bool {
+    matches!(document.blocks.first(), Some(kobo_web_document::Block::Image(image)) if image.width >= Some(480) && image.link.is_none())
+}
+
 /// Pages `document`, with the saved-copy note first when there is one.
 /// Returns the paginator and how many pieces come before the document's own.
 fn paginator_for(document: &Document, note: Option<&str>) -> (Paginator, usize) {
     let (mut pieces, mut anchors) = pieces(document);
     // A script shell cannot finish loading on a reader. Leave real
     // controls, short articles, image-only pages and links alone.
-    if pieces.is_empty() || is_loading_placeholder(&pieces) {
+    if script_only(document) {
+        let links = std::mem::take(&mut pieces);
+        anchors.clear();
+        if let Some(title) = &document.title {
+            pieces.push(Piece::Heading {
+                level: 1,
+                text: title.clone(),
+                spans: Vec::new(),
+                links: Vec::new(),
+            });
+        }
+        pieces.push(Piece::Note(
+            "This page needs JavaScript. Choose More → Render with JavaScript.".into(),
+        ));
+        pieces.extend(links.into_iter().filter(|p| matches!(p, Piece::Prose(_))));
+    } else if pieces.is_empty() || is_loading_placeholder(&pieces) {
         pieces.push(Piece::Note(
             "No readable content. This page may need JavaScript. Check the More menu for rendering options.".into(),
         ));
@@ -3782,7 +3918,7 @@ fn paginator_for(document: &Document, note: Option<&str>) -> (Paginator, usize) 
         .as_ref()
         .and_then(|name| anchors.iter().find(|(id, _)| id == name).map(|(_, at)| *at));
     let mut paginator = Paginator::new(pieces, anchors);
-    if let Some(at) = main.filter(|&at| lead == 0 && at >= 2) {
+    if let Some(at) = main.filter(|&at| lead == 0 && at >= 2 && !has_lead_photo(document)) {
         paginator.break_before_place(at);
     }
     (paginator, lead)

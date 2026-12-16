@@ -1039,9 +1039,9 @@ fn text_needs_reflow(commands: &[Command], width: u32, height: u32) -> bool {
         seen.push((x, y, right, bottom));
     }
     width >= 320
-        && columns
-            .values()
-            .any(|(left, right, lines)| lines.len() >= 5 && (right - left) * 3 < i64::from(width))
+        && columns.values().any(|(left, right, lines)| {
+            lines.len() >= 5 && (right - left) * 5 < i64::from(width) * 2
+        })
 }
 
 /// The fallback decision on a census alone, so the app can ask before it

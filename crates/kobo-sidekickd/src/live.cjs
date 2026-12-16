@@ -82,12 +82,34 @@ function fileLink(x, y, doc = document) {
   return url.href;
 }
 
+// Chrome's PDF viewer already paints at the device resolution. Emulating
+// a high-DPI screen here leaves the viewer in one corner of the frame.
+function liveViewport(target, width, height) {
+  const pdf = /\.pdf$/i.test(target.pathname);
+  const scale = pdf ? 1 : 2;
+  return { pdf, scale, width: width / scale, height: height / scale };
+}
+
+// An empty tile grid can appear well before Maps starts painting. Sample
+// below the search bar so the controls alone don't count as a loaded map.
+function emptyTiles(pixels) {
+  const counts = new Uint32Array(16);
+  let total = 0;
+  for (let i = Math.floor(pixels.length / 5); i < pixels.length; i += 53) {
+    counts[pixels[i] >> 4]++;
+    total++;
+  }
+  return counts[0] > total * 0.025 || Math.max(...counts) > total * 0.94;
+}
+
 async function liveTab(child, start, commands) {
   const target = validateStart(start);
   const isMap = target.hostname === "www.google.com" && target.pathname.startsWith("/maps");
   const session = randomBytes(16).toString("hex");
   const w = start.width,
     h = start.height;
+  const viewport = liveViewport(target, w, h);
+  const { scale, pdf } = viewport;
   const send = protocol(child, () => {});
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
@@ -95,13 +117,14 @@ async function liveTab(child, start, commands) {
   await send("Browser.setDownloadBehavior", { behavior: "deny" });
   await send("Browser.setPermission", { permission: { name: "geolocation" }, setting: "denied" });
   await tab("Emulation.setDeviceMetricsOverride", {
-    width: w / 2,
-    height: h / 2,
-    deviceScaleFactor: 2,
+    width: viewport.width,
+    height: viewport.height,
+    deviceScaleFactor: scale,
     mobile: false,
   });
   await tab("Network.enable");
   await tab("Network.setBlockedURLs", { urls: ["*.mp4", "*.webm"] });
+  if (pdf) target.hash = "toolbar=0&view=FitH";
   const { frameId, errorText } = await tab("Page.navigate", { url: target.href });
   if (errorText) throw Error("navigation");
   let previous,
@@ -148,8 +171,8 @@ async function liveTab(child, start, commands) {
         throw Error("point");
     }
     if (op === "tap" || op === "pan") {
-      const x = r.x / 2;
-      let y = r.y / 2;
+      const x = r.x / scale;
+      let y = r.y / scale;
       if (op === "tap" && !isMap) {
         download = await current.evaluate(`(${fileLink.toString()})(${x}, ${y})`);
         if (download) return true;
@@ -159,8 +182,8 @@ async function liveTab(child, start, commands) {
       }
       await mouse("mouseMoved", x, y);
       await mouse("mousePressed", x, y, { button: "left", buttons: 1, clickCount: 1 });
-      const dx = op === "pan" ? w / 4 - x : 0,
-        dy = op === "pan" ? h / 4 - y : 0;
+      const dx = op === "pan" ? viewport.width / 2 - x : 0,
+        dy = op === "pan" ? viewport.height / 2 - y : 0;
       if (op === "pan") {
         for (let i = 1; i <= 12; i++) {
           await mouse("mouseMoved", x + (dx * i) / 12, y + (dy * i) / 12, {
@@ -196,14 +219,19 @@ async function liveTab(child, start, commands) {
         await tab("Input.dispatchKeyEvent", { ...key, type: "keyUp" });
       }
     } else if (op === "down" || op === "up") {
-      await mouse("mouseWheel", w / 4, h / 4, {
+      await mouse("mouseWheel", viewport.width / 2, viewport.height / 2, {
         deltaX: 0,
-        deltaY: (op === "up" ? -1 : 1) * Math.floor(h * 0.42),
+        deltaY: (op === "up" ? -1 : 1) * Math.floor(viewport.height * 0.84),
       });
     } else if (op === "in" || op === "out") {
-      const x = anchored ? r.x / 2 : w / 4,
-        y = anchored ? r.y / 2 : h / 4;
-      if (isMap) {
+      const x = anchored ? r.x / scale : viewport.width / 2,
+        y = anchored ? r.y / scale : viewport.height / 2;
+      if (pdf) {
+        const key = op === "in" ? "+" : "-";
+        const event = { key, modifiers: 2, windowsVirtualKeyCode: key === "+" ? 187 : 189 };
+        await tab("Input.dispatchKeyEvent", { ...event, type: "rawKeyDown" });
+        await tab("Input.dispatchKeyEvent", { ...event, type: "keyUp" });
+      } else if (isMap) {
         // Maps caps large individual wheel deltas. Four short ticks give
         // roughly one map level and a single e-ink update.
         for (let tick = 0; tick < 4; tick++) {
@@ -225,29 +253,42 @@ async function liveTab(child, start, commands) {
   async function frame(op) {
     // Capture after input has settled. A dynamic site may also be refreshed
     // manually without repeating the action that initiated the update.
-    await pause(
-      op === "start"
-        ? isMap
-          ? 3000
-          : 1100
-        : op === "submit"
-          ? isMap
-            ? 2500
-            : 850
-          : op === "tap"
-            ? 450
-            : isMap
-              ? 1100
-              : 250,
-    );
-    await mouse("mouseMoved", -1, -1);
+    if (isMap) await mouse("mouseMoved", viewport.width - 8, Math.round(viewport.height / 3));
+    else await mouse("mouseMoved", -1, -1);
+    const editing = op === "tap" && !download &&
+      await previous.evaluate(`(${editable})(document.activeElement)`).catch(() => false);
+    if (isMap && op === "submit") {
+      await pause(1400);
+      for (let i = 0; i < 6; i++) {
+        const page = await world();
+        if (await page.evaluate(`(() => {
+          const result = document.querySelector('[role="main"] h1, [role="feed"]');
+          if (!result) return false;
+          const photo = result.closest('[role="main"]')?.querySelector('img[width], img[src*="googleusercontent"]');
+          return !photo || photo.complete;
+        })()`)) break;
+        await pause(200);
+      }
+    } else if (op === "start") {
+      await pause(isMap ? 1900 : 1100);
+    } else if (op === "submit") {
+      await pause(850);
+    } else if (!download && !editing) {
+      await pause(op === "tap" ? 450 : isMap ? 500 : 250);
+    }
     const doc = await world();
-    const { data } = await tab("Page.captureScreenshot", { format: "png", fromSurface: true });
-    const encoded = await doc.evaluate(
-      "(" + eink.toString() + ")(" + JSON.stringify(data) + "," + w + "," + h + ")",
-    );
-    if (!encoded || (await doc.evaluate("location.origin")) !== target.origin)
-      throw Error("frame changed");
+    let pixels;
+    for (let attempt = 0; ; attempt++) {
+      const { data } = await tab("Page.captureScreenshot", { format: "png", fromSurface: true });
+      const encoded = await doc.evaluate(
+        "(" + eink.toString() + ")(" + JSON.stringify(data) + "," + w + "," + h + ")",
+      );
+      if (!encoded || (await doc.evaluate("location.origin")) !== target.origin)
+        throw Error("frame changed");
+      pixels = Buffer.from(encoded, "base64");
+      if (!isMap || editing || attempt >= 4 || !emptyTiles(pixels)) break;
+      await pause(350);
+    }
     await doc.evaluate("globalThis.cobaltDocument = true");
     let value = null,
       search = false;
@@ -276,7 +317,7 @@ async function liveTab(child, start, commands) {
         width: w,
         height: h,
         origin: target.origin,
-        address: doc.href.slice(0, 4096),
+        address: (pdf ? doc.href.split("#")[0] : doc.href).slice(0, 4096),
         download,
         value,
         search,
@@ -284,7 +325,7 @@ async function liveTab(child, start, commands) {
     );
     const header = Buffer.alloc(4);
     header.writeUInt32LE(meta.length);
-    return Buffer.concat([header, meta, compress(Buffer.from(encoded, "base64"))]);
+    return Buffer.concat([header, meta, compress(pixels)]);
   }
   await writeFrame(await frame("start"));
   for (;;) {
@@ -314,6 +355,8 @@ async function liveMain() {
   validateStart(first);
   await withBrowser((child) => liveTab(child, first, lines), 15 * 60 * 1000);
 }
+module.exports.emptyTiles = emptyTiles;
+module.exports.liveViewport = liveViewport;
 module.exports.validateStart = validateStart;
 module.exports.mapSearchY = mapSearchY;
 module.exports.fileLink = fileLink;

@@ -94,3 +94,23 @@ test("only direct same-origin file links are offered to the reader", () => {
     assert.equal(link(href), null);
   }
 });
+
+test("PDF previews fill the panel and HTML keeps its high-DPI viewport", () => {
+  const view = path => live.liveViewport(new URL(path, "https://example.org"), 1072, 1172);
+  assert.deepEqual(view("/book.PDF"), { pdf: true, scale: 1, width: 1072, height: 1172 });
+  assert.deepEqual(view("/book.pdf.html"), { pdf: false, scale: 2, width: 536, height: 586 });
+});
+
+test("Maps waits for missing tiles even when the search field has appeared", () => {
+  const pixels = Buffer.alloc(20000);
+  pixels.fill(255, 0, 3000);
+  assert.equal(live.emptyTiles(pixels), true);
+  pixels.fill(204, 5000, 11000);
+  assert.equal(live.emptyTiles(pixels), true);
+  pixels.fill(238, 3000, 10000);
+  pixels.fill(170, 10000);
+  assert.equal(live.emptyTiles(pixels), false);
+  // A single missing strip can cover less than 5% of the whole frame.
+  pixels.fill(0, 12000, 12800);
+  assert.equal(live.emptyTiles(pixels), true);
+});
