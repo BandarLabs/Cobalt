@@ -662,10 +662,16 @@ impl Gallery {
                 draw: Gallery::overlay_page,
                 calls: "top_bar_overflow, row_overflow, rows_with_menu, modal",
             }],
-            (Tab::States, 0) => &[Part {
-                draw: Gallery::nothing_page,
-                calls: "empty_state",
-            }],
+            (Tab::States, 0) => &[
+                Part {
+                    draw: Gallery::nothing_page,
+                    calls: "empty_state",
+                },
+                Part {
+                    draw: |_, screen| screen.loading_page("Opening the shelf", Some((3, 8))),
+                    calls: "loading_page",
+                },
+            ],
             (Tab::States, 1) => &[Part {
                 draw: Gallery::offline_page,
                 calls: "failure_state",
