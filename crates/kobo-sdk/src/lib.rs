@@ -504,7 +504,7 @@ pub struct ScreenBuilder {
     page_turns: Option<kobo_ui::PageTurns>,
     /// A page position or reading menu asked for before the turns, kept
     /// until they arrive, so the order of the calls does not matter.
-    turn_extras: (Option<(u16, u16)>, Option<ActionId>),
+    turn_extras: (Option<(u16, u16)>, Option<ActionId>, Option<ActionId>),
     hold: Option<ActionId>,
     pinch: Option<kobo_ui::PinchActions>,
     owns_back: bool,
@@ -1616,6 +1616,48 @@ impl Context {
         }
         self.launch(url);
         true
+    }
+
+    /// How many tiles of `shape` fit in a column `width` pixels wide, below
+    /// whatever `placed` already takes, when `bands` rows of such columns share
+    /// the panel's height. Returns the columns across and the rows down.
+    ///
+    /// For a screen of several shelves side by side, each of which must fit
+    /// without turning a page. A tile's name is counted as two lines and its
+    /// second line as one, so a cover set a little short of the room is never
+    /// squeezed.
+    #[must_use]
+    pub fn tiles_in_column(
+        &self,
+        shape: TileShape,
+        width: i32,
+        bands: usize,
+        placed: &Screen,
+    ) -> (usize, usize) {
+        use kobo_ui::{FontSize, Space};
+        kobo_ui::with_text_scale(self.metrics.text_scale, || {
+            let used = placed
+                .layout_with(&self.metrics, &Chrome::measuring(true))
+                .content_used();
+            let area = self.screen_area(true);
+            let bands = i32::try_from(bands.max(1)).unwrap_or(1);
+            let gap = self.metrics.space(Space::Medium);
+            let room = (area.height - used - gap * bands) / bands;
+            let columns = self.metrics.grid_columns_for_width(shape, width).max(1);
+            let across = i32::try_from(columns).unwrap_or(1);
+            let airy = shape == TileShape::Cover;
+            let gutter = self
+                .metrics
+                .space(if airy { Space::Medium } else { Space::Small });
+            let row_gap = self
+                .metrics
+                .space(if airy { Space::Medium } else { Space::Tight });
+            let cell = (width - gutter * (across - 1)) / across;
+            let label_band = FontSize::Caption.line_height() * 3 + self.metrics.space(Space::Tight);
+            let cell_height = (cell * shape.eighths() / 8 + label_band).max(1);
+            let rows = ((room + row_gap) / (cell_height + row_gap)).max(1);
+            (columns, usize::try_from(rows).unwrap_or(1))
+        })
     }
 
     /// Asks the runtime to hand the panel to another application.
