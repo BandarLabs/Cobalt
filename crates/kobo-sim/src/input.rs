@@ -25,7 +25,7 @@ pub struct Replay {
 impl Replay {
     pub fn new(pose: &PanelPose<'_>) -> Self {
         Self {
-            decoder: TouchDecoder::default(),
+            decoder: TouchDecoder::default().with_pinches(),
             holds: HoldTracker::default(),
             keyboard: keys::Decoder::default(),
             way_up: None,
@@ -49,7 +49,10 @@ impl Replay {
                 next.raw_events = next.raw_events.saturating_add(1);
                 let event = next.decoder.push(*event, pose)?;
                 let held = next.holds.observe(event, millis);
-                let ended = matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel);
+                let ended = matches!(
+                    event,
+                    TouchEvent::Up { .. } | TouchEvent::Pinch { .. } | TouchEvent::Cancel
+                );
                 next.finger_down = !ended;
                 if next.dropping {
                     next.dropping = !ended;
@@ -60,7 +63,7 @@ impl Replay {
             .collect::<Vec<_>>();
         if decoded
             .iter()
-            .filter(|(event, _)| matches!(event, TouchEvent::Up { .. }))
+            .filter(|(event, _)| matches!(event, TouchEvent::Up { .. } | TouchEvent::Pinch { .. }))
             .count()
             > 1
         {

@@ -37,7 +37,8 @@ wait-for-id poem-menu
 wait-idle 3000
 tap Browse
 wait-for Poems
-expect The Lamb
+# Filed by poet's surname, the shelf opens on William Allingham.
+expect The Fairies
 clean
 shot browse
 tap-paged How Do I Love Thee?

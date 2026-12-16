@@ -3,6 +3,10 @@ name: Release train policy
 on:
   pull_request:
     branches: [main, beta]
+  # `route` is a required check, and a merge queue waits for every required
+  # check on its merge group too. The rule about main does not apply there,
+  # since only beta queues; the browser installer tests still run.
+  merge_group:
 
 permissions:
   contents: read

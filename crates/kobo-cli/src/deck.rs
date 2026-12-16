@@ -12,10 +12,11 @@ const USAGE: &str = concat!(
                      \x20      kobo deck set PAD [--page NAME] --label LABEL [--detail TEXT] \
                      (--run CMD | --url URL | --launch APP) [--confirm | --no-confirm] [--home DIR]\n\
                      \x20      kobo deck ls [--home DIR]\n\
-                     \x20      kobo deck show [--json] [--home DIR]\n\
+                     \x20      kobo deck show [--json | --editor] [--home DIR]\n\
                      \x20      kobo deck push ",
     "[", crate::targets::target_flags!(), " | --out PATH]",
     " [--home DIR]\n\
+                     Only --editor includes local commands. Never send its output to a reader.\n\
                      Assign a pad (1-15) on the computer-owned deck.toml. --launch and --url\n\
                      become shell commands Sidekick runs from the owner's home directory.\n",
     crate::targets::saved_reader_note!(),
@@ -398,7 +399,29 @@ fn list(arguments: &[String], json: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Reader snapshots contain opaque action IDs. Only the local editor may
+/// read the actual commands. An unconfigured deck opens as an empty editor.
+fn editor(layout: &Layout) -> serde_json::Value {
+    serde_json::json!({"pages": layout.pages.iter().map(|page| {
+        serde_json::json!({"name": page.name, "keys": page.keys.iter().map(|key| {
+            serde_json::json!({"label":key.label, "detail":key.detail, "run":key.run, "confirm":key.confirm})
+        }).collect::<Vec<_>>()})
+    }).collect::<Vec<_>>()})
+}
+
 fn show(arguments: &[String]) -> Result<(), String> {
+    if let [flag, rest @ ..] = arguments {
+        if flag == "--editor" {
+            let path = config_path(parse_home_only(rest)?)?;
+            let layout = if path.try_exists().map_err(|e| e.to_string())? {
+                load(&path)?
+            } else {
+                Layout::default()
+            };
+            crate::console::Console::print_json("deck show", &editor(&layout));
+            return Ok(());
+        }
+    }
     let mut json = false;
     let mut home = None;
     let mut index = 0;
@@ -1128,9 +1151,9 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::{
-        command, config_path, launch_command, load, open_url_command, parse_toml, push_toml_string,
-        sim_root, validate_detail, validate_label, write_store, Layout, Preset, CACHE_KEY,
-        LOCAL_PAIRING, PAIRED_KEY,
+        command, config_path, editor, launch_command, load, open_url_command, page_mut, parse_toml,
+        push_toml_string, sim_root, validate_detail, validate_label, write_store, Key, Layout,
+        Preset, CACHE_KEY, LOCAL_PAIRING, PAIRED_KEY,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1155,6 +1178,23 @@ mod tests {
 
     fn args(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_owned()).collect()
+    }
+
+    #[test]
+    fn local_commands_never_enter_the_reader_snapshot() {
+        let mut layout = Layout::default();
+        let page = page_mut(&mut layout, "Home").unwrap();
+        page.keys.push(Key {
+            label: "Pad".into(),
+            detail: String::new(),
+            run: "private_command".into(),
+            confirm: true,
+        });
+        assert_eq!(
+            editor(&layout)["pages"][0]["keys"][0]["run"],
+            "private_command"
+        );
+        assert!(!layout.to_json().contains("private_command"));
     }
 
     #[test]

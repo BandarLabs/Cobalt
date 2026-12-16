@@ -88,6 +88,10 @@ pub struct Plan {
     pub apps: Vec<String>,
     /// A newer platform release, verified digest and all, or nothing.
     pub platform: Option<PlatformUpdate>,
+    /// The owner asked for this check, from a computer. A platform release
+    /// found by it is installed even with the standing switch off: the
+    /// switch says what the reader does unasked.
+    pub asked: bool,
 }
 
 impl Plan {
@@ -163,7 +167,218 @@ fn plan_with(
         channel: chosen.channel,
         apps,
         platform,
+        asked: false,
     }
+}
+
+/// The folder under `root/state` holding a file for each ask that the
+/// running session check now, named for the ask.
+const ASKS: &str = "update-ask";
+/// The folder under `root/state` where the session leaves what the check
+/// found, in a file named for the ask it answers.
+const ANSWERS: &str = "update-answer";
+
+fn asks_folder(root: &Path) -> PathBuf {
+    root.join("state").join(ASKS)
+}
+
+fn answers_folder(root: &Path) -> PathBuf {
+    root.join("state").join(ANSWERS)
+}
+
+/// What a check that was asked for found.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Answer {
+    /// Nothing newer than this version is published on the channel.
+    Current(String),
+    /// This version is published and will be installed.
+    Found(String),
+    /// The check could not be made, and why.
+    Failed(String),
+}
+
+impl Answer {
+    /// The one line the answer is kept as.
+    #[must_use]
+    pub fn line(&self) -> String {
+        match self {
+            Self::Current(version) => format!("current {version}"),
+            Self::Found(version) => format!("found {version}"),
+            Self::Failed(why) => format!("failed {}", why.replace(['\n', '\r'], " ")),
+        }
+    }
+
+    /// Reads [`Answer::line`] back. Anything else is no answer.
+    #[must_use]
+    pub fn parse(line: &str) -> Option<Self> {
+        let (kind, rest) = line.trim().split_once(' ')?;
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return None;
+        }
+        match kind {
+            "current" => Some(Self::Current(rest.to_owned())),
+            "found" => Some(Self::Found(rest.to_owned())),
+            "failed" => Some(Self::Failed(rest.to_owned())),
+            _ => None,
+        }
+    }
+}
+
+/// Asks the running session to check for a newer Cobalt now, and returns
+/// the name the ask goes by.
+///
+/// The session looks for newer software a little after it starts and every
+/// few hours from then on, which is right for a reader left to itself and
+/// is a long wait for an owner who has just read that a release is out. A
+/// computer cannot reach into the session, and should not install anything
+/// itself: the session is the one place that knows whether the panel is in
+/// use, and the one writer the staged release has. So the ask is a file the
+/// session's own checker looks for, and everything after it is the path
+/// every background update already takes.
+///
+/// Each ask has a file of its own, named for it, and so does its answer.
+/// They are kept in two folders rather than beside the runtime's other
+/// records, whose names are each kept from applications, so the names an ask
+/// makes up can never be an application's. An
+/// asker that gave up after the session took its ask leaves that check
+/// running, and with one shared answer file the owner's retry would read
+/// the answer to the ask before it, and say an update was found before its
+/// own question had even been seen. With a name each, an answer is only
+/// ever read by the ask it answers, and taking back an ask can only take
+/// back one's own.
+///
+/// # Errors
+///
+/// [`DeviceError::Backend`] when the book partition refuses the write.
+pub fn ask(root: &Path) -> Result<String, DeviceError> {
+    let folder = asks_folder(root);
+    fs::create_dir_all(&folder).map_err(|_| DeviceError::Backend)?;
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let name = format!("{}-{since}", std::process::id());
+    fs::write(folder.join(&name), b"").map_err(|_| DeviceError::Backend)?;
+    Ok(name)
+}
+
+/// Takes back an ask nobody answered, with any answer that came too late
+/// for it, so a session started later does not act on a question from
+/// before it.
+pub fn withdraw(root: &Path, name: &str) {
+    let _ = fs::remove_file(asks_folder(root).join(name));
+    let _ = fs::remove_file(answers_folder(root).join(name));
+}
+
+/// Takes back every ask and answer there is, for a session that is just
+/// starting: whoever asked before it gave up waiting, and a session should
+/// not open by installing something on the word of a file it found.
+pub fn withdraw_all(root: &Path) {
+    for folder in [asks_folder(root), answers_folder(root)] {
+        // A file in a folder's place cannot hold asks, and would refuse
+        // every one made after it.
+        if folder.is_file() {
+            let _ = fs::remove_file(&folder);
+        }
+        let _ = fs::remove_dir_all(&folder);
+    }
+}
+
+/// The asks waiting for a check, by name, each taken so it is answered
+/// once. Several askers at once are all answered by the one check.
+#[must_use]
+pub fn take_asks(root: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(asks_folder(root)) else {
+        return Vec::new();
+    };
+    let mut taken = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        // A name is made by `ask` and becomes part of a path, so anything
+        // else is not an ask of ours to answer.
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'-')
+        {
+            continue;
+        }
+        if fs::remove_file(entry.path()).is_ok() {
+            taken.push(name);
+        }
+    }
+    taken
+}
+
+/// Leaves what an asked-for check found where [`answered`] reads it for the
+/// ask `name`. Written beside and renamed over, so half an answer is never
+/// read.
+pub fn answer(root: &Path, name: &str, answer: &Answer) {
+    let folder = answers_folder(root);
+    if fs::create_dir_all(&folder).is_err() {
+        return;
+    }
+    let path = folder.join(name);
+    let next = folder.join(format!("{name}.next"));
+    if fs::write(&next, format!("{}\n", answer.line())).is_ok() {
+        let _ = fs::rename(&next, &path);
+    }
+}
+
+/// The answer to the ask `name`, once the session has left one. Read once:
+/// the file goes with it.
+#[must_use]
+pub fn answered(root: &Path, name: &str) -> Option<Answer> {
+    let path = answers_folder(root).join(name);
+    let answer = fs::read_to_string(&path)
+        .ok()
+        .and_then(|line| Answer::parse(&line))?;
+    let _ = fs::remove_file(path);
+    Some(answer)
+}
+
+/// [`plan`] for a check the owner asked for, with what to tell them.
+///
+/// Unlike the unasked check, this one says when it could not be made. There
+/// a failure is an empty plan and another try in a few hours, with nobody
+/// to tell. Here somebody is waiting, and "nothing newer" said about a
+/// release list that could not be read is the wrong answer in the one case
+/// they asked to be sure. The platform is looked for whatever the standing
+/// switch says. Applications come along only if their switch is on.
+#[must_use]
+pub fn asked_plan(root: &Path, chosen: Preferences, installed: &str) -> (Plan, Answer) {
+    asked_plan_with(
+        chosen,
+        installed,
+        || stale_apps(root, chosen.channel),
+        || platform_update_checked(installed, chosen.channel),
+    )
+}
+
+fn asked_plan_with(
+    chosen: Preferences,
+    installed: &str,
+    apps: impl FnOnce() -> Vec<String>,
+    platform: impl FnOnce() -> Result<Option<PlatformUpdate>, &'static str>,
+) -> (Plan, Answer) {
+    let (platform, answer) = match platform() {
+        Ok(Some(update)) => {
+            let answer = Answer::Found(update.version.clone());
+            (Some(update), answer)
+        }
+        Ok(None) => (None, Answer::Current(installed.to_owned())),
+        Err(why) => (None, Answer::Failed(why.to_owned())),
+    };
+    let plan = Plan {
+        channel: chosen.channel,
+        apps: if chosen.apps { apps() } else { Vec::new() },
+        platform,
+        asked: true,
+    };
+    (plan, answer)
 }
 
 fn state_file(root: &Path) -> PathBuf {
@@ -219,24 +434,39 @@ fn stale_apps(root: &Path, channel: UpdateChannel) -> Vec<String> {
 /// A strictly newer published release, with its signed manifest verified, or
 /// nothing. All-or-nothing on purpose: unsigned metadata is not an update.
 fn platform_update(installed: &str, channel: UpdateChannel) -> Option<PlatformUpdate> {
+    platform_update_checked(installed, channel).ok().flatten()
+}
+
+/// The newest release on `channel` when it is newer than `installed`, and
+/// why not when that could not be found out.
+fn platform_update_checked(
+    installed: &str,
+    channel: UpdateChannel,
+) -> Result<Option<PlatformUpdate>, &'static str> {
+    const UNREAD: &str = "the list of releases could not be read";
+    const UNVOUCHED: &str = "the newest release could not be verified";
     let endpoint = match channel {
         UpdateChannel::Stable => STABLE_RELEASES,
         UpdateChannel::Beta => BETA_RELEASES,
     };
-    let body = kobo_net::fetch(endpoint, RELEASE_LIMIT).ok()?;
-    let body = String::from_utf8(body).ok()?;
+    let body = kobo_net::fetch(endpoint, RELEASE_LIMIT).map_err(|_| UNREAD)?;
+    let body = String::from_utf8(body).map_err(|_| UNREAD)?;
     let release = match channel {
         UpdateChannel::Stable => release_from(&body),
         UpdateChannel::Beta => beta_release_from(&body),
-    }?;
-    if !newer(&release.version, installed) {
-        return None;
     }
-    let manifest = kobo_net::fetch(&release.manifest, MANIFEST_LIMIT).ok()?;
-    let signature = kobo_net::fetch(&release.signature, SIGNATURE_LIMIT).ok()?;
-    let signature = String::from_utf8(signature).ok()?;
-    let manifest = kobo_app_store::verify_release_manifest(&manifest, &signature).ok()?;
+    .ok_or(UNREAD)?;
+    if !newer(&release.version, installed) {
+        return Ok(None);
+    }
+    let manifest = kobo_net::fetch(&release.manifest, MANIFEST_LIMIT).map_err(|_| UNVOUCHED)?;
+    let signature = kobo_net::fetch(&release.signature, SIGNATURE_LIMIT).map_err(|_| UNVOUCHED)?;
+    let signature = String::from_utf8(signature).map_err(|_| UNVOUCHED)?;
+    let manifest =
+        kobo_app_store::verify_release_manifest(&manifest, &signature).map_err(|_| UNVOUCHED)?;
     platform_from_manifest(release, &manifest)
+        .map(Some)
+        .ok_or(UNVOUCHED)
 }
 
 fn platform_from_manifest(
@@ -454,6 +684,146 @@ mod tests {
     };
     use kobo_protocol::UpdateChannel;
     use std::fs;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("kobod-update-ask-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("a scratch folder");
+        root
+    }
+
+    fn release(version: &str) -> PlatformUpdate {
+        PlatformUpdate {
+            version: version.to_owned(),
+            url: "https://example.test/cobalt.tgz".to_owned(),
+            sha256: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn an_ask_is_taken_once_and_its_answer_is_read_back_by_whoever_asked() {
+        use super::{answer, answered, ask, take_asks, withdraw, Answer};
+        let root = scratch("once");
+        assert!(take_asks(&root).is_empty(), "nothing was asked");
+        let asked = ask(&root).expect("asked");
+        assert_eq!(answered(&root, &asked), None);
+        assert_eq!(take_asks(&root), vec![asked.clone()]);
+        assert!(take_asks(&root).is_empty(), "an ask is answered once");
+        answer(&root, &asked, &Answer::Found("0.3.74".to_owned()));
+        assert_eq!(
+            answered(&root, &asked),
+            Some(Answer::Found("0.3.74".to_owned()))
+        );
+        assert_eq!(answered(&root, &asked), None, "an answer is read once");
+        // An ask nobody took is not left for a later session.
+        let asked = ask(&root).expect("asked");
+        withdraw(&root, &asked);
+        assert!(take_asks(&root).is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_answer_to_one_ask_is_never_read_as_the_answer_to_another() {
+        use super::{answer, answered, ask, take_asks, withdraw, Answer};
+        let root = scratch("two");
+        let first = ask(&root).expect("asked");
+        assert_eq!(take_asks(&root), vec![first.clone()]);
+        // The first asker gave up while its check was still running, and
+        // asked again.
+        withdraw(&root, &first);
+        let second = ask(&root).expect("asked");
+        assert_ne!(first, second);
+        answer(&root, &first, &Answer::Found("0.3.74".to_owned()));
+        assert_eq!(answered(&root, &second), None);
+        // Withdrawing the first did not take back the second.
+        assert_eq!(take_asks(&root), vec![second]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_session_starting_takes_back_every_ask_and_answer_it_finds() {
+        use super::{answer, ask, take_asks, withdraw_all, Answer};
+        let root = scratch("start");
+        let first = ask(&root).expect("asked");
+        answer(&root, &first, &Answer::Current("0.3.73".to_owned()));
+        ask(&root).expect("asked");
+        withdraw_all(&root);
+        assert!(take_asks(&root).is_empty());
+        assert!(!root.join("state/update-ask").exists());
+        assert!(!root.join("state/update-answer").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn every_answer_is_one_line_that_reads_back_as_itself() {
+        use super::Answer;
+        for answer in [
+            Answer::Current("0.3.73".to_owned()),
+            Answer::Found("0.3.74".to_owned()),
+            Answer::Failed("the list of releases could not be read".to_owned()),
+        ] {
+            let line = answer.line();
+            assert!(!line.contains('\n'));
+            assert_eq!(Answer::parse(&line), Some(answer));
+        }
+        assert_eq!(
+            Answer::Failed("two\nlines".to_owned()).line(),
+            "failed two lines"
+        );
+        for not_an_answer in ["", "found", "found ", "installed 0.3.74", "usage: kobod"] {
+            assert_eq!(Answer::parse(not_an_answer), None, "{not_an_answer:?}");
+        }
+    }
+
+    #[test]
+    fn a_check_that_was_asked_for_looks_for_cobalt_even_with_its_switch_off() {
+        use super::{asked_plan_with, Answer};
+        let chosen = Preferences {
+            cobalt: false,
+            apps: false,
+            channel: UpdateChannel::Stable,
+        };
+        let mut app_checks = 0;
+        let (plan, answer) = asked_plan_with(
+            chosen,
+            "0.3.73",
+            || {
+                app_checks += 1;
+                vec!["todo".to_owned()]
+            },
+            || Ok(Some(release("0.3.74"))),
+        );
+        assert_eq!(answer, Answer::Found("0.3.74".to_owned()));
+        assert_eq!(plan.platform, Some(release("0.3.74")));
+        assert!(plan.asked);
+        // The owner asked about Cobalt. Applications keep to their switch.
+        assert_eq!(app_checks, 0);
+        assert!(plan.apps.is_empty());
+    }
+
+    #[test]
+    fn a_check_that_could_not_be_made_says_so_and_is_not_called_up_to_date() {
+        use super::{asked_plan_with, Answer};
+        let chosen = Preferences::default();
+        let (plan, answer) = asked_plan_with(chosen, "0.3.73", Vec::new, || {
+            Err("the list of releases could not be read")
+        });
+        assert_eq!(
+            answer,
+            Answer::Failed("the list of releases could not be read".to_owned())
+        );
+        assert!(plan.is_empty());
+        let (plan, answer) = asked_plan_with(chosen, "0.3.73", Vec::new, || Ok(None));
+        assert_eq!(answer, Answer::Current("0.3.73".to_owned()));
+        assert!(plan.is_empty());
+    }
+
+    #[test]
+    fn a_check_nobody_asked_for_is_never_marked_as_asked() {
+        let plan = plan_with(Preferences::default(), Vec::new, || Some(release("9.9.9")));
+        assert!(!plan.asked);
+    }
 
     #[test]
     fn a_reader_who_chose_nothing_gets_both_updates() {

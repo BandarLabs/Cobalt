@@ -1,0 +1,40 @@
+wait-for Search the web
+tap-id samples
+wait-for Sample pages
+tap-id browser-more
+tap-id navigate
+tap-id page-view
+wait-for-id browser-close
+shot index-page
+tap-id browser-more
+tap-id navigate
+tap-id links
+expect links on this page
+shot scoped-links
+tap-id link-0
+wait-for Notes on reading from paper
+tap-id back
+wait-for Sample pages
+tap-id browser-more
+tap-id navigate
+tap-id native-reader
+tap-id link-0
+wait-for Notes on reading from paper
+tap-id browser-more
+tap-id navigate
+tap-id page-view
+wait-for-id browser-close
+expect 1 of
+shot article-page-1
+tap-at 1000,700
+wait 300
+expect 2 of
+shot article-page-2
+tap-at 40,700
+wait 300
+expect 1 of
+tap-id browser-more
+tap-id navigate
+tap-id native-reader
+expect Notes on reading from paper screens
+shot reader-return

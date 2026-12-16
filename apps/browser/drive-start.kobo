@@ -1,0 +1,55 @@
+wait-for Search the web
+shot start-page
+tap-id address
+expect Search the web or enter a website address
+shot start-keyboard
+tap-id kb.layer
+shot number-keyboard
+tap-id kb.shift
+shot symbol-keyboard
+tap-id kb.layer
+tap-id kb.cancel
+tap-id samples
+expect Sample pages
+tap-id browser-more
+tap-id navigate
+tap-id page-view
+expect samples.browse.invalid
+shot page-address-bar
+tap-id edit-address
+expect browse.invalid/|
+shot page-address-edit
+tap-id kb.home
+tap-id kb.r0c0
+expect q|https
+tap-id kb.backspace
+tap-id kb.end
+
+tap-id kb.r0c0
+expect browse.invalid/q|
+tap-id kb.cancel
+expect samples.browse.invalid
+shot page-keyboard-dismissed
+tap-id browser-zoom
+tap-id zoom-more
+tap-id zoom-done
+expect samples.browse.invalid
+shot page-zoomed
+tap-id browser-more
+expect Set as home
+shot browser-menu
+tap-id set-home
+tap-id browser-more
+tap-id add-favourite
+tap-id browser-more
+tap-id edit-address
+tap-id url-slash
+tap-id url-dot
+tap-id url-com
+tap-id url-colon
+expect /..com:
+shot url-keyboard
+tap-id kb.cancel
+tap-id reload
+expect samples.browse.invalid
+shot page-reloaded

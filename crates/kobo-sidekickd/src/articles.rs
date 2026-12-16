@@ -28,12 +28,22 @@ const SYNC_PATIENCE: Duration = Duration::from_secs(150);
 const MOST_ANSWER: usize = 64 * 1024;
 
 /// The target flags for the reader at `peer`.
+///
+/// A reader on the network is held to being one saved on this computer.
+/// The pairing code it asked with says it was paired once; the companion
+/// then reads who is at that address over SSH, held to the key the reader
+/// was saved with, so the articles go to that reader and never to another
+/// Kobo that has the address by the time they are sent.
 #[must_use]
 pub fn target_for(peer: IpAddr) -> Vec<String> {
     if peer.is_loopback() {
         vec!["--sim".to_owned()]
     } else {
-        vec!["--device".to_owned(), peer.to_string()]
+        vec![
+            "--device".to_owned(),
+            peer.to_string(),
+            "--saved-only".to_owned(),
+        ]
     }
 }
 
@@ -136,9 +146,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_reader_on_the_network_is_reached_at_the_address_it_asked_from() {
+    fn a_reader_on_the_network_is_reached_at_the_address_it_asked_from_and_only_if_saved() {
         let peer: IpAddr = "192.168.1.23".parse().expect("an address");
-        assert_eq!(target_for(peer), ["--device", "192.168.1.23"]);
+        assert_eq!(
+            target_for(peer),
+            ["--device", "192.168.1.23", "--saved-only"]
+        );
+        let tailnet: IpAddr = "100.79.53.5".parse().expect("an address");
+        assert_eq!(
+            target_for(tailnet),
+            ["--device", "100.79.53.5", "--saved-only"]
+        );
     }
 
     #[test]

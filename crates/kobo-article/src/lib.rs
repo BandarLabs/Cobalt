@@ -25,7 +25,7 @@
 //!
 //! This is a host crate. Nothing that runs on the reader depends on it.
 
-pub mod address;
+pub use kobo_doc::address;
 pub mod body;
 pub mod book;
 pub mod extract;
@@ -175,38 +175,35 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::BadAddress(address) if address.is_empty() => {
-                out.write_str("The page needs a full web address starting with https://.")
+                out.write_str("Enter a complete article link starting with http:// or https://.")
             }
             Self::BadAddress(address) => write!(
                 out,
-                "{address} is not a web address. Give one starting with https://."
+                "Invalid article link {address:?}. Use a full address starting with http:// or https://."
             ),
             Self::Unreachable(why) => write!(out, "The page could not be fetched: {why}."),
             Self::NotAWebPage(what) => {
                 write!(out, "The address points to {what}, not a web page.")
             }
             Self::NotAnArticle => out.write_str(
-                "No article was found on this page. It may be a home page, a list of links, \
-                 or a page that only fills itself in with scripts.",
+                "No article found. Check that the link opens the article itself.",
             ),
             Self::Blocked => out.write_str(
-                "The site answered with a check for people instead of the page, so it could \
-                 not be read here.",
+                "The site requires human verification before it shows the article.",
             ),
             Self::Paywalled => out.write_str(
-                "This story is behind a paywall, so the page holds too little of it to send.",
+                "The full article is behind a paywall.",
             ),
             Self::MostlyLeftOut => out.write_str(
-                "Most of this page's text is in menus, side notes or forms, which a book \
-                 leaves out, so the article could not be saved whole.",
+                "Most of this page's text is in menus, side notes or forms, so Cobalt can’t extract a complete article.",
             ),
             Self::TooComplex { elements, limit } => write!(
                 out,
-                "The page has {elements} elements, more than the {limit} an article is read from."
+                "The page has {elements} elements. Cobalt can process up to {limit}."
             ),
             Self::PageTooLarge { bytes, limit } => write!(
                 out,
-                "The page is {}, and pages over {} are not clipped.",
+                "This page is {}. The maximum page size is {}.",
                 megabytes(*bytes),
                 megabytes(*limit)
             ),
@@ -1056,6 +1053,62 @@ pub fn clip(
     fetch: &dyn Fetch,
     options: &Options,
 ) -> Result<Clipping, Refusal> {
+    clip_as(html, page, fetch, options, None)
+}
+
+/// Makes a book of `html`, a passage the owner chose on `page` and made
+/// into a page of its own.
+///
+/// The book says it came from `page`, as it did, but it is known by the
+/// passage as well as the address. Known by the address alone, it would be
+/// taken on the reader for the whole article from that page, and either
+/// would replace the other.
+///
+/// # Errors
+///
+/// The refusals of [`clip`].
+pub fn clip_selection(
+    html: &str,
+    page: &str,
+    fetch: &dyn Fetch,
+    options: &Options,
+) -> Result<Clipping, Refusal> {
+    clip_as(html, page, fetch, options, Some(html))
+}
+
+/// What a book from `source` is known by, and a book of `passage` from it
+/// when it holds only a passage.
+///
+/// A digest of the whole address rather than the address with its
+/// punctuation flattened, which two different pages could share, and one
+/// that differs for every passage, so that an article and the passages
+/// taken from it never stand for one another. The kind is said in words,
+/// so a person looking at a book can tell which it is.
+#[must_use]
+pub fn identifier(source: &str, passage: Option<&str>) -> String {
+    match passage {
+        None => format!(
+            "urn:cobalt:article-{}",
+            kobo_net::sha256::hex_digest(source.as_bytes())
+        ),
+        Some(passage) => {
+            // An address never holds a zero byte, so the two cannot run
+            // into each other.
+            let mut both = source.as_bytes().to_vec();
+            both.push(0);
+            both.extend_from_slice(passage.as_bytes());
+            format!("urn:cobalt:excerpt-{}", kobo_net::sha256::hex_digest(&both))
+        }
+    }
+}
+
+fn clip_as(
+    html: &str,
+    page: &str,
+    fetch: &dyn Fetch,
+    options: &Options,
+    passage: Option<&str>,
+) -> Result<Clipping, Refusal> {
     check_page(html, page)?;
     let article = extract::extract(html, page)?;
     let title = if article.title.is_empty() {
@@ -1143,6 +1196,7 @@ pub fn clip(
             publisher: site.clone(),
             date: article.published.clone(),
             source: Some(source.to_owned()),
+            identifier: Some(identifier(source, passage)),
             modified: modified_time(options),
             stylesheet: Some(book::STYLESHEET.to_owned()),
             pages: vec![Page {
@@ -1308,7 +1362,7 @@ mod tests {
         let check = "<!DOCTYPE html><html><head><title>Just a moment...</title></head>\
                      <body><div id=\"challenge-platform\"></div></body></html>";
         assert_eq!(fetch_page(PAGE, &Serves(check)), Err(Refusal::Blocked));
-        assert!(Refusal::Blocked.to_string().contains("check for people"));
+        assert!(Refusal::Blocked.to_string().contains("human verification"));
         // An ordinary page is fetched as it was.
         let page = "<html><head><title>Tides</title></head><body><p>The tide.</p></body></html>";
         assert_eq!(
@@ -1550,8 +1604,7 @@ mod tests {
         assert_eq!(refusal, Refusal::MostlyLeftOut);
         assert_eq!(
             refusal.to_string(),
-            "Most of this page's text is in menus, side notes or forms, which a book leaves out, \
-             so the article could not be saved whole."
+            "Most of this page's text is in menus, side notes or forms, so Cobalt can’t extract a complete article."
         );
     }
 

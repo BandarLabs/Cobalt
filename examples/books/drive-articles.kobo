@@ -18,7 +18,9 @@ shot books-articles-shelf
 # An article opens in the shared reader like any book, and Back returns to
 # the shelf it was opened from.
 tap Harbour wall to be rebuilt after winter storms
-wait-for Saved from
+wait-for The east wall of the harbour
+expect Mara Lindqvist
+expect The Harbour Gazette
 clean
 shot books-article-open
 tap-id 4294967295

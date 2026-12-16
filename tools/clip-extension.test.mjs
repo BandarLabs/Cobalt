@@ -245,6 +245,18 @@ test("the toolbar button shows the outcome, so a send is seen with notifications
   assert.equal(did.titles.at(-1), manifest.action.default_title);
 });
 
+test("an article that replaced an older copy or was there already is said to be, not to have landed", async () => {
+  for (const [landing, heading] of [["updated", "Updated on your Kobo"], ["already", "Already on your Kobo"], ["new", "Landed on your Kobo"], [undefined, "Landed on your Kobo"]]) {
+    const { listeners, did } = loaded({ page: PAGE });
+    listeners.action(TAB);
+    await settled();
+    listeners.reply({ type: "done", outcome: "landed", landing, title: "Tides", message: `${heading}: Tides` });
+    assert.equal(did.badges.at(-1), "\u2713");
+    assert.equal(did.titles.at(-1), `${heading}: Tides`, String(landing));
+    assert.equal(did.notices.at(-1).title, heading, String(landing));
+  }
+});
+
 test("a send that fails, or a page that cannot be sent, marks the button and says why in its title", async () => {
   const { listeners, did } = loaded({ page: PAGE });
   listeners.action({ id: 3, url: "chrome://extensions", title: "Extensions" });

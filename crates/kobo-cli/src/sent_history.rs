@@ -22,6 +22,13 @@ const FILE: &str = "sent-history.jsonl";
 /// How many entries are kept. Older ones are dropped as new ones arrive.
 const KEEP: usize = 200;
 
+/// Both interfaces show the same newest transfers in the same order.
+pub const HISTORY_SHOWN: usize = 50;
+
+pub fn history_json(entries: &[Entry]) -> serde_json::Value {
+    entries.iter().map(Entry::json).collect()
+}
+
 /// What became of one thing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Outcome {

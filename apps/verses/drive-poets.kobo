@@ -1,0 +1,37 @@
+# Browse by poet: the Poets tab lists each poet once with how many of their
+# poems are here, a poet opens their poems under their name, a poem opens,
+# and Back returns to the poet and then to the page of poets it came from.
+wait-for-id poem-menu
+wait-idle 3000
+tap Browse
+wait-for The Fairies
+clean
+shot browse-poems
+tap Poets
+wait-for William Allingham
+expect Matthew Arnold
+clean
+shot poets
+# The page key turns the list of poets on and back.
+page next
+wait-idle
+expect-missing William Allingham
+page back
+wait-idle
+expect William Allingham
+tap-paged William Blake
+wait-for To Spring
+expect-missing William Allingham
+clean
+shot poet
+tap-paged The Tiger
+wait-for Tiger, tiger, burning bright
+# Back returns to the poet's page the poem was chosen from, and then to the
+# page of poets.
+tap Back
+wait-for William Blake
+expect The Tiger
+expect-missing Browse
+tap Back
+wait-for Browse
+expect William Blake

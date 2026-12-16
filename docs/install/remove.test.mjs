@@ -9,17 +9,19 @@ const script = await readFile(new URL("./remove/remove.js", import.meta.url), "u
 const html = await readFile(new URL("./remove/index.html", import.meta.url), "utf8");
 
 // A folder tree held in memory, refusing missing entries the way File System
-// Access does. `refuse` names entries whose removal the system turns down.
-function directory(name, contents = {}, refuse = new Set()) {
+// Access does. `refuse` names entries whose removal the system turns down,
+// and `unreadable` entries that are there but cannot be opened.
+function directory(name, contents = {}, refuse = new Set(), unreadable = new Set()) {
   const entries = new Map(Object.entries(contents).map(([key, value]) => [key,
     typeof value === "string"
       ? { kind: "file", text: value, async getFile() { return new Blob([this.text]); } }
-      : directory(key, value, refuse)
+      : directory(key, value, refuse, unreadable)
   ]));
   return {
     name, kind: "directory",
     async queryPermission() { return "granted"; },
     async getDirectoryHandle(key) {
+      if (entries.has(key) && unreadable.has(key)) throw new DOMException(key, "NotReadableError");
       const entry = entries.get(key);
       if (entry?.kind !== "directory") throw new DOMException(key, "NotFoundError");
       return entry;
@@ -99,6 +101,57 @@ test("a reader is removed and the owner's data stays", async () => {
   assert.equal(await version(drive), null);
   const cobalt = await (await drive.getDirectoryHandle(".adds")).getDirectoryHandle("cobalt");
   assert.equal(cobalt.has("data"), true);
+});
+
+test("an older copy that cannot be read is kept, and the page says it could not be checked", async () => {
+  const drive = directory("KOBOeReader", {
+    ".kobo": { version: "N249000000000,4.1.15,4.38.23697\n" },
+    ".adds": {
+      "cobalt-launch.sh": "#!/bin/sh\n",
+      cobalt: { VERSION: "0.3.58\n", bin: { kobod: "binary" } },
+      "cobalt.prev": { data: { draft: { "a.txt": "the only copy" } } }
+    }
+  }, new Set(), new Set(["cobalt.prev"]));
+  const ui = page([drive]);
+  await ui.click("#remove-pick");
+  await ui.click("#remove-go");
+
+  assert.equal(await version(drive), null);
+  assert.equal((await drive.getDirectoryHandle(".adds")).has("cobalt.prev"), true);
+  assert.doesNotMatch(ui.node("#remove-result").innerHTML, /your data is still there/);
+  assert.match(ui.node("#remove-result").innerHTML, /cobalt\.prev/);
+});
+
+test("an older copy that holds a stopped restore's set-aside data is kept", async () => {
+  const drive = directory("KOBOeReader", {
+    ".kobo": { version: "N249000000000,4.1.15,4.38.23697\n" },
+    ".adds": {
+      cobalt: { VERSION: "0.3.58\n", bin: { kobod: "binary" } },
+      "cobalt.prev": { ".restore-old": { data: { "a.txt": "before the restore" } } }
+    }
+  });
+  const ui = page([drive]);
+  await ui.click("#remove-pick");
+  await ui.click("#remove-go");
+
+  assert.match(ui.node("#remove-result").innerHTML, /Cobalt is off the reader/);
+  assert.equal((await drive.getDirectoryHandle(".adds")).has("cobalt.prev"), true);
+});
+
+test("an older copy with nothing of the owner's in it goes", async () => {
+  const drive = directory("KOBOeReader", {
+    ".kobo": { version: "N249000000000,4.1.15,4.38.23697\n" },
+    ".adds": {
+      cobalt: { VERSION: "0.3.58\n", bin: { kobod: "binary" } },
+      "cobalt.prev": { bin: { kobod: "older binary" } }
+    }
+  });
+  const ui = page([drive]);
+  await ui.click("#remove-pick");
+  await ui.click("#remove-go");
+
+  assert.match(ui.node("#remove-result").innerHTML, /your data is still there/);
+  assert.equal((await drive.getDirectoryHandle(".adds")).has("cobalt.prev"), false);
 });
 
 test("a drive refused after a reader was chosen leaves Remove dark, and the reader untouched", async () => {

@@ -7,6 +7,7 @@
         "arxiv",
         "audiobook",
         "brief",
+        "browser",
         "calibre-web",
         "fanshelf",
         "gutenbird",
@@ -85,25 +86,31 @@
     "arxiv": [
       {
         "name": "arxiv.png",
-        "caption": "The newest Artificial Intelligence preprints listed newest first in the Preprints app on a Kobo",
+        "caption": "Recent Artificial Intelligence papers",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "arxiv/abstract.png",
-        "caption": "Abstract",
-        "width": 1072,
-        "height": 1448
-      },
-      {
-        "name": "arxiv/figure.png",
-        "caption": "Figure",
+        "caption": "Read the abstract before opening the paper",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "arxiv/formulas.png",
-        "caption": "Formulas",
+        "caption": "Numbered equations in the text",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "arxiv/figure.png",
+        "caption": "A plot with its caption",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "arxiv/table.png",
+        "caption": "Table headings aligned with the data",
         "width": 1072,
         "height": 1448
       }
@@ -182,6 +189,7 @@
         "height": 1448
       }
     ],
+    "browser": [],
     "calibre-web": [
       {
         "name": "calibre-web.png",
@@ -309,7 +317,7 @@
     "fanshelf": [
       {
         "name": "fanshelf.png",
-        "caption": "A followed work in Fanshelf naming its author, fandom, rating and chapter count, with a Download EPUB button.",
+        "caption": "A followed work in Fanshelf with actions to read it or download new chapters.",
         "width": 1072,
         "height": 1448
       },
@@ -373,31 +381,31 @@
     "flashcards": [
       {
         "name": "flashcards.png",
-        "caption": "A Flashcards review showing the revealed answer with Again, Hard, Good and Easy rating buttons.",
-        "width": 1072,
-        "height": 1448
-      },
-      {
-        "name": "flashcards/companion-review.png",
-        "caption": "Companion review",
-        "width": 1072,
-        "height": 1448
-      },
-      {
-        "name": "flashcards/complete.png",
-        "caption": "Complete",
+        "caption": "Reveal and rate an answer",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "flashcards/first-use.png",
-        "caption": "First use",
+        "caption": "Start with a sample or import a deck",
         "width": 1072,
         "height": 1448
       },
       {
-        "name": "flashcards/japanese.png",
-        "caption": "Japanese",
+        "name": "flashcards/long-answer.png",
+        "caption": "A longer answer",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "flashcards/complete.png",
+        "caption": "End of a review",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "flashcards/companion-review.png",
+        "caption": "A card with a star chart",
         "width": 1072,
         "height": 1448
       }
@@ -419,13 +427,19 @@
     "gallery": [
       {
         "name": "components.png",
-        "caption": "Text and document components",
+        "caption": "Headings, body text and facts",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "gallery/controls.png",
-        "caption": "A search field, filter chips and playback controls",
+        "caption": "Search, filters and playback controls",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "gallery/buttons.png",
+        "caption": "Primary, secondary and disabled actions",
         "width": 1072,
         "height": 1448
       }
@@ -465,7 +479,19 @@
       },
       {
         "name": "gutenbird/book.png",
-        "caption": "A book with its cover, edition and description",
+        "caption": "Choose an edition and start reading",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "gutenbird/reading.png",
+        "caption": "A downloaded text with its title above the first paragraph",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "gutenbird/bookmarks.png",
+        "caption": "Return to a bookmarked page",
         "width": 1072,
         "height": 1448
       }
@@ -717,7 +743,7 @@
     "needles": [
       {
         "name": "needles.png",
-        "caption": "Needles row counter showing the current row, section and repeat progress, with +1 row and Undo.",
+        "caption": "Row counter and repeat progress",
         "width": 1072,
         "height": 1448
       },
@@ -790,6 +816,18 @@
       {
         "name": "paperterm.png",
         "caption": "Paperterm showing a laptop terminal session in portrait, with the keyboard open.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "paperterm/welcome.png",
+        "caption": "Connect a computer or try a preview",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "paperterm/preview.png",
+        "caption": "Offline preview with sample output",
         "width": 1072,
         "height": 1448
       },
@@ -875,25 +913,37 @@
     "pubquiz": [
       {
         "name": "pubquiz.png",
-        "caption": "Pub Quiz pass-around question on Ada's turn, with four numbered answer choices.",
+        "caption": "Pass the reader to the next player",
         "width": 1072,
         "height": 1448
       },
       {
-        "name": "pubquiz/keyboard.png",
-        "caption": "Keyboard",
+        "name": "pubquiz/home.png",
+        "caption": "Choose a group game or a solo round",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "pubquiz/setup.png",
+        "caption": "Set the difficulty and category",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "pubquiz/players.png",
-        "caption": "Players",
+        "caption": "Choose players",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "pubquiz/keyboard.png",
+        "caption": "Rename a player",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "pubquiz/renamed.png",
-        "caption": "Renamed",
+        "caption": "Updated player list",
         "width": 1072,
         "height": 1448
       }
@@ -902,6 +952,12 @@
       {
         "name": "readeck/inbox.png",
         "caption": "Readeck inbox on a Kobo listing four public-domain essays with their reading times.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "readeck/controls.png",
+        "caption": "Reading settings and article actions",
         "width": 1072,
         "height": 1448
       }

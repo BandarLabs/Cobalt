@@ -4,6 +4,13 @@ Read and search saved articles from your HTTPS Readeck instance. Mark articles
 read, archive, favorite/unfavorite, or confirm deletion. Changes appear only
 after the server acknowledges them; writes are not automatically retried.
 
+<table>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/inbox.png" alt="Four saved essays and their reading times"><br>Inbox</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/controls.png" alt="Change the type size, mark an article as read or archive it"><br>Article controls</td>
+</tr>
+</table>
+
 ## Requirements
 
 Requires Cobalt **0.3.25 or newer**, the first release containing the Readeck

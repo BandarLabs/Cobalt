@@ -137,7 +137,7 @@ pub(super) fn run_json(program: &Path, line: &[String]) -> Result<Value, Respons
         .args(line)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|error| failed(&format!("Could not run the kobo command: {error}")))?;
+        .map_err(|error| failed(&format!("Couldn’t start the Cobalt helper. {error}")))?;
     if !output.status.success() {
         return Err(command_failed(&output));
     }
@@ -148,7 +148,9 @@ pub(super) fn run_json(program: &Path, line: &[String]) -> Result<Value, Respons
         .find(|line| line.trim_start().starts_with('{'));
     let value: Value = last
         .and_then(|line| serde_json::from_str(line).ok())
-        .ok_or_else(|| failed("The kobo command did not answer in JSON."))?;
+        .ok_or_else(|| {
+            failed("Cobalt couldn’t read the helper’s response. Check for updates and try again.")
+        })?;
     Ok(match value.get("data") {
         Some(data) if value.get("command").is_some() => data.clone(),
         _ => value,
@@ -156,12 +158,12 @@ pub(super) fn run_json(program: &Path, line: &[String]) -> Result<Value, Respons
 }
 
 /// Runs a change and waits for it, answering what it said.
-fn run_change(program: &Path, line: &[String]) -> Result<String, Response> {
+pub(super) fn run_change(program: &Path, line: &[String]) -> Result<String, Response> {
     let output = std::process::Command::new(program)
         .args(line)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|error| failed(&format!("Could not run the kobo command: {error}")))?;
+        .map_err(|error| failed(&format!("Couldn’t start the Cobalt helper. {error}")))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {
@@ -253,6 +255,10 @@ fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), S
     };
     let wrong = || format!("That is not a value for {what}.");
     let line = match what {
+        "sleep.appearance" => {
+            let mode = kobod::appearance::Choice::from_word(value).ok_or_else(wrong)?;
+            words(&["appearance", mode.word()])
+        }
         "sleep.stay" => words(&["sleep", "stay", on_off(value).ok_or_else(wrong)?]),
         "sleep.after" => {
             let minutes = ["5", "15", "30", "60"]
@@ -260,6 +266,12 @@ fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), S
                 .find(|minutes| *minutes == value)
                 .ok_or_else(wrong)?;
             words(&["sleep", "after", minutes])
+        }
+        "wallpaper.edition" if kobo_ui::NewsEdition::parse(value).is_some() => {
+            words(&["wallpaper", "edition", value])
+        }
+        "wallpaper.mode" if matches!(value, "auto" | "battery") => {
+            words(&["wallpaper", "mode", value])
         }
         "wallpaper.choose" => words(&["wallpaper", "choose", plain_name(value).ok_or_else(wrong)?]),
         "wallpaper.rm" => words(&["wallpaper", "rm", plain_name(value).ok_or_else(wrong)?]),
@@ -275,6 +287,9 @@ fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), S
             let which = what.trim_start_matches("updates.");
             words(&["updates", which, on_off(value).ok_or_else(wrong)?])
         }
+        // A check asked of the Cobalt open on the reader. It takes no
+        // value: there is one thing to ask.
+        "updates.now" if value.is_empty() => words(&["updates", "now"]),
         "updates.channel" => {
             let channel = ["stable", "beta"]
                 .into_iter()
@@ -287,7 +302,16 @@ fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), S
             words(&["timezone", "set", zone.id])
         }
         "timezone.clear" => words(&["timezone", "clear"]),
-        "frame.rm" | "musicstand.rm" | "vault.rm" => {
+        // Frame takes several photos off in one change, named with commas
+        // between them, so a selection is one list written on the reader.
+        "frame.rm" => {
+            let mut line = words(&["frame", "rm"]);
+            for id in value.split(',') {
+                line.push(plain_name(id.trim()).ok_or_else(wrong)?.to_owned());
+            }
+            line
+        }
+        "musicstand.rm" | "vault.rm" => {
             let app = what.trim_end_matches(".rm");
             words(&[app, "rm", plain_name(value).ok_or_else(wrong)?])
         }
@@ -334,6 +358,15 @@ pub fn change(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(said) => said,
         Err(refusal) => return refusal,
     };
+    // A removal for a reader that did not answer was kept in the queue for
+    // it. Asking that reader what it holds now would only fail again, so
+    // the answer is what was said, with nothing new about the reader.
+    if said
+        .lines()
+        .any(|line| line.starts_with("Waiting for your Kobo: "))
+    {
+        return Response::ok(&json!({ "said": said, "now": null, "kept": true }));
+    }
     let question = QUESTIONS
         .iter()
         .find(|question| question.name == answer)
@@ -514,31 +547,52 @@ pub fn push(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(name) => name,
         Err(refusal) => return refusal,
     };
+    let (title, mut line, cleanup) = match push_line(&shared.machine.scratch, &body) {
+        Ok(found) => found,
+        Err(refusal) => return refusal,
+    };
+    line.extend(["--reader".to_owned(), reader]);
+    start_command(shared, Kind::Send, title, None, line, None, move || {
+        if let Some(folder) = cleanup {
+            let _ = fs::remove_dir_all(folder);
+        }
+    })
+}
+
+/// The command a push runs, before its reader is added: its title, its
+/// words, and the drop folder to clear once it has run.
+///
+/// `--replace` is on the line only when the window sent `replace: true`,
+/// which it does only when the owner ticked the box that says so. Every
+/// other push adds to what the reader has.
+fn push_line(
+    scratch: &Path,
+    body: &Value,
+) -> Result<(&'static str, Vec<String>, Option<PathBuf>), Response> {
     let flag = |name: &str| body.get(name).and_then(Value::as_bool) == Some(true);
-    let scratch = &shared.machine.scratch;
-    let (title, mut line, cleanup) = match text(&body, "app").unwrap_or_default() {
+    let (title, mut line, cleanup) = match text(body, "app").unwrap_or_default() {
         "frame" => {
-            let Some(folder) = text(&body, "drop").and_then(|name| drop_folder(scratch, name))
+            let Some(folder) = text(body, "drop").and_then(|name| drop_folder(scratch, name))
             else {
-                return bad("Choose the photos again.");
+                return Err(bad("Choose the photos again."));
             };
             let mut line = vec![
                 "frame".to_owned(),
                 "push".to_owned(),
                 folder.display().to_string(),
             ];
-            match text(&body, "fit") {
+            match text(body, "fit") {
                 None => {}
                 Some(fit @ ("crop" | "pad")) => line.extend(["--fit".to_owned(), fit.to_owned()]),
-                Some(_) => return bad("Fit is crop or pad."),
+                Some(_) => return Err(bad("Fit is crop or pad.")),
             }
             // Without a name Frame would file the photos under the drop
             // folder's, which means nothing to anyone.
-            let album = text(&body, "album")
+            let album = text(body, "album")
                 .filter(|album| !album.trim().is_empty())
                 .unwrap_or("Photos");
             let Some(album) = album_name(album) else {
-                return bad("An album name is one line of up to 60 characters.");
+                return Err(bad("An album name is one line of up to 60 characters."));
             };
             line.extend(["--album".to_owned(), album.to_owned()]);
             ("Sending photos to Frame", line, Some(folder))
@@ -547,26 +601,23 @@ pub fn push(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         // one score, named after the folder they are in, which is why the
         // window puts them in a folder of the score's name.
         "musicstand" => {
-            let Some((folder, entries)) = dropped(scratch, text(&body, "drop")) else {
-                return bad("Choose the scores again.");
+            let Some((folder, entries)) = dropped(scratch, text(body, "drop")) else {
+                return Err(bad("Choose the scores again."));
             };
             let mut line = vec!["musicstand".to_owned(), "push".to_owned()];
             line.extend(entries);
             ("Sending scores to Music Stand", line, Some(folder))
         }
         "wallpaper" => {
-            let Some((folder, pictures)) = dropped(scratch, text(&body, "drop")) else {
-                return bad("Choose the pictures again.");
+            let Some((folder, pictures)) = dropped(scratch, text(body, "drop")) else {
+                return Err(bad("Choose the pictures again."));
             };
             let mut line = vec!["wallpaper".to_owned(), "add".to_owned()];
             line.extend(pictures);
             ("Sending sleep pictures", line, Some(folder))
         }
         "vault" => {
-            let folder = match owner_folder(text(&body, "folder").unwrap_or_default()) {
-                Ok(folder) => folder,
-                Err(refusal) => return refusal,
-            };
+            let folder = owner_folder(text(body, "folder").unwrap_or_default())?;
             let verb = if flag("plan") { "plan" } else { "push" };
             let mut line = vec![
                 "vault".to_owned(),
@@ -581,7 +632,7 @@ pub fn push(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
                 .filter_map(Value::as_str)
             {
                 let Some(exclude) = album_name(exclude) else {
-                    return bad("Each folder to leave out is one line of text.");
+                    return Err(bad("Each folder to leave out is one line of text."));
                 };
                 line.extend(["--exclude".to_owned(), exclude.to_owned()]);
             }
@@ -592,19 +643,14 @@ pub fn push(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
             };
             (title, line, None)
         }
-        _ => return bad("That app takes nothing from here."),
+        _ => return Err(bad("That app takes nothing from here.")),
     };
     // Sleep pictures are added one name at a time and have nothing to
     // replace wholesale.
     if flag("replace") && line.first().is_some_and(|command| command != "wallpaper") {
         line.push("--replace".to_owned());
     }
-    line.extend(["--reader".to_owned(), reader]);
-    start_command(shared, Kind::Send, title, None, line, None, move || {
-        if let Some(folder) = cleanup {
-            let _ = fs::remove_dir_all(folder);
-        }
-    })
+    Ok((title, line, cleanup))
 }
 
 /// A station address for the Birds listener: http, a host and a port, and
@@ -845,17 +891,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_push_from_the_frame_panel_replaces_only_when_the_owner_ticked_replace() {
+        let scratch = std::env::temp_dir().join(format!("push-line-{}", std::process::id()));
+        let folder = scratch.join("drop-photos");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("harbour.jpg"), b"jpeg").unwrap();
+        let line = |body: Value| {
+            push_line(&scratch, &body)
+                .map(|(_, line, _)| line)
+                .unwrap_or_default()
+        };
+        let adding = [
+            json!({ "app": "frame", "drop": "drop-photos", "album": "11 December 2026", "fit": "crop" }),
+            json!({ "app": "frame", "drop": "drop-photos", "replace": false }),
+            json!({ "app": "frame", "drop": "drop-photos", "replace": "true" }),
+        ];
+        for body in adding {
+            let words = line(body.clone());
+            assert_eq!(words.first().map(String::as_str), Some("frame"), "{body}");
+            assert!(
+                !words
+                    .iter()
+                    .any(|word| word == "--replace" || word == "--delete"),
+                "{body}"
+            );
+        }
+        let replacing = line(json!({ "app": "frame", "drop": "drop-photos", "replace": true }));
+        assert_eq!(replacing.last().map(String::as_str), Some("--replace"));
+        fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
     fn a_change_is_only_ever_a_fixed_command_with_a_checked_value() {
         let line =
             |what: &str, value: &str| change_line(what, value).map(|(line, _)| line.join(" "));
         assert_eq!(line("sleep.stay", "true").unwrap(), "sleep stay on");
         assert_eq!(line("sleep.after", "30").unwrap(), "sleep after 30");
         assert!(line("sleep.after", "7").is_err());
+        for mode in ["light", "dark", "auto"] {
+            assert_eq!(
+                line("sleep.appearance", mode).unwrap(),
+                format!("appearance {mode}")
+            );
+            assert_eq!(change_line("sleep.appearance", mode).unwrap().1, "sleep");
+        }
+        assert!(line("sleep.appearance", "unknown").is_err());
+        assert_eq!(
+            line("wallpaper.edition", "IN:top,science").unwrap(),
+            "wallpaper edition IN:top,science"
+        );
+        assert!(line("wallpaper.edition", "IN:top,--sim").is_err());
         assert_eq!(line("wallpaper.logo", "top").unwrap(), "wallpaper logo top");
         assert_eq!(
             line("wallpaper.choose", "picture-harbour.jpg").unwrap(),
             "wallpaper choose picture-harbour.jpg"
         );
+        assert_eq!(
+            line("frame.rm", "photo-a,photo-b").unwrap(),
+            "frame rm photo-a photo-b"
+        );
+        assert!(line("frame.rm", "photo-a,--sim").is_err());
+        assert!(line("musicstand.rm", "a,b").is_err());
         for hostile in ["--sim", "../x", "a b", ".hidden", ""] {
             assert!(line("wallpaper.choose", hostile).is_err(), "{hostile}");
             assert!(line("frame.rm", hostile).is_err(), "{hostile}");
@@ -865,6 +961,9 @@ mod tests {
             "updates channel beta"
         );
         assert_eq!(line("updates.apps", "off").unwrap(), "updates apps off");
+        // One thing to ask, so it takes no value and refuses one.
+        assert_eq!(line("updates.now", "").unwrap(), "updates now");
+        assert!(line("updates.now", "--volume").is_err());
         assert_eq!(
             line("timezone.set", "Asia/Calcutta").unwrap(),
             "timezone set Asia/Kolkata"

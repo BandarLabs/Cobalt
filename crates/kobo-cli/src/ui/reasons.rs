@@ -27,7 +27,7 @@ pub fn reason(kind: Kind, volume: Option<&str>, said: &str) -> Option<String> {
     let stopped_on = stopped_on(said)?;
     match kind {
         Kind::Reader if reader_went(&stopped_on, volume) => {
-            Some("The reader was disconnected before this finished.")
+            Some("Your Kobo disconnected.")
         }
         Kind::Reader => writing_to_the_reader(&stopped_on).or_else(|| dictionary(&stopped_on)),
         // A command that reaches a reader over SSH stops on what ssh said
@@ -36,8 +36,8 @@ pub fn reason(kind: Kind, volume: Option<&str>, said: &str) -> Option<String> {
         Kind::Send => sending(&stopped_on).or_else(|| {
             said.lines()
                 .any(|line| {
-                    line
-                        == "The device did not answer. In order of how often each one is the cause:"
+                    Some(line) == crate::connect::OFFLINE_HELP.lines().next()
+                        || line == "The device did not answer. In order of how often each one is the cause:"
                 })
                 .then_some(SILENT)
         }),
@@ -88,12 +88,9 @@ pub fn eject(said: &str) -> String {
         .and_then(|(path, _)| program_named(path));
     match user {
         Some(program) => format!(
-            "The reader could not be ejected because {program} is still using it. Close what \
-             it has open from the reader, then eject again."
+            "{program} is using your Kobo. Close any Kobo files in {program}, then eject again."
         ),
-        None => "The reader could not be ejected because something on this computer is still \
-                 using it. Close any file or window from the reader, then eject again."
-            .to_owned(),
+        None => "Your Kobo is in use. Close any open files on it, then eject again.".to_owned(),
     }
 }
 
@@ -139,14 +136,14 @@ pub fn browser(title: &str, adding: bool, said: &str) -> String {
     let what = if adding {
         format!("Send to Kobo could not be added to {title}.")
     } else {
-        format!("Send to Kobo could not be taken out of {title}.")
+        format!("Couldn’t remove Send to Kobo from {title}.")
     };
     let Some(stopped_on) = stopped_on(said) else {
         return what;
     };
     match os_error(&stopped_on) {
         Some(Trouble::NotAllowed | Trouble::ReadOnly) => {
-            format!("{what} This computer did not allow a change to the folder {title} keeps its extensions in.")
+            format!("{what} Check write access to the {title} extensions folder.")
         }
         Some(Trouble::Full) => format!("{what} This computer's disk is full."),
         None => {
@@ -177,24 +174,20 @@ fn writing_to_the_reader(stopped_on: &str) -> Option<&'static str> {
         || stopped_on.starts_with("refusing prebuilt package")
     {
         return Some(
-            "The copy of Cobalt kept on this computer is damaged, so nothing was put on the \
-             reader.",
+            "The Cobalt installer is damaged. Nothing was installed. Download a fresh copy and try again.",
         );
     }
     match os_error(stopped_on)? {
         Trouble::Full => Some(
-            "The reader ran out of room part way through. Remove some books from it and try \
-             again.",
+            "Your Kobo is out of space. Free up some storage and try again.",
         ),
         Trouble::ReadOnly => Some(
-            "The reader's storage can only be read at the moment, so nothing could be written \
-             to it. Eject it, unplug it, plug it in again and tap Connect.",
+            "Your Kobo’s storage is read-only. Eject it, reconnect it and tap Connect.",
         ),
         Trouble::NotAllowed if cfg!(target_os = "macos") => Some(
-            "macOS did not allow writing to the reader. Allow it in System Settings, under \
-             Privacy & Security, Files and Folders, and try again.",
+            "macOS blocked write access to your Kobo. In System Settings → Privacy & Security → Files and Folders, allow access to removable volumes.",
         ),
-        Trouble::NotAllowed => Some("This computer did not allow writing to the reader."),
+        Trouble::NotAllowed => Some("This computer blocked write access to your Kobo. Check drive permissions and try again."),
     }
 }
 
@@ -209,15 +202,13 @@ fn dictionary(stopped_on: &str) -> Option<&'static str> {
     stopped_on
         .contains("so it would not load all of both")
         .then_some(
-            "The reader would not load all of it beside the dictionaries it already has. \
-             Remove one here, then add it again.",
+            "This dictionary exceeds your Kobo’s dictionary limit. Remove another dictionary and try again.",
         )
 }
 
-/// What is said of a reader that stayed silent, however the command put it.
+/// Shown when a saved reader is unreachable over Wi-Fi.
 pub const SILENT: &str =
-    "The reader did not answer. Wake it with its power button and check that it is \
-                      on the same Wi-Fi as this computer.";
+    "Couldn’t reach your Kobo. Wake it and check that both devices are on the same Wi-Fi network.";
 
 /// Why an update of this computer stopped.
 ///
@@ -251,10 +242,7 @@ fn updating(said: &str) -> Option<String> {
 
 fn sending(stopped_on: &str) -> Option<&'static str> {
     if stopped_on.starts_with("No reader saved.") {
-        return Some(
-            "No reader has been set up from this computer yet. Plug one in and set it up \
-             under Reader.",
-        );
+        return Some("Connect your Kobo by USB and set it up under Reader.");
     }
     // The four ways the command says a reader stayed silent, with or
     // without its name and with or without having waited for it.
@@ -330,7 +318,7 @@ mod tests {
             "refusing prebuilt package: unexpected member",
         ] {
             let reason = reason(Kind::Reader, None, &ended_on(sentence)).expect("a reason");
-            assert!(reason.contains("nothing was put on the reader"), "{reason}");
+            assert!(reason.contains("Nothing was installed"), "{reason}");
             assert!(!reason.contains('/'), "a path reached the owner: {reason}");
         }
     }
@@ -344,14 +332,14 @@ mod tests {
             &ended_on("write /Volumes/KOBOeReader/.adds/cobalt/bin/kobod: No space left on device (os error 28)"),
         )
         .expect("a reason");
-        assert!(full.contains("ran out of room"), "{full}");
+        assert!(full.contains("out of space"), "{full}");
         let locked = reason(
             Kind::Reader,
             None,
             &ended_on("create /Volumes/KOBOeReader/.adds: Read-only file system (os error 30)"),
         )
         .expect("a reason");
-        assert!(locked.contains("can only be read"), "{locked}");
+        assert!(locked.contains("read-only"), "{locked}");
         for number in [1, 13] {
             let refused = reason(
                 Kind::Reader,
@@ -361,7 +349,7 @@ mod tests {
                 )),
             )
             .expect("a reason");
-            assert!(refused.contains("did not allow writing"), "{refused}");
+            assert!(refused.contains("blocked write access"), "{refused}");
             assert_eq!(
                 refused.contains("System Settings"),
                 cfg!(target_os = "macos"),
@@ -386,7 +374,7 @@ mod tests {
             "No reader is answering. Wake it (press power), check Wi-Fi in Cobalt Settings, and run this again.",
         ] {
             let silent = reason(Kind::Send, None, &ended_on(sentence)).expect("a reason");
-            assert!(silent.contains("did not answer"), "{silent}");
+            assert!(silent.contains("Couldn’t reach your Kobo"), "{silent}");
             assert!(!silent.contains("kobo") && !silent.contains("run "), "{silent}");
         }
     }
@@ -484,7 +472,7 @@ mod tests {
              then kobo dict remove NAME.",
         );
         let why = reason_of(Kind::Reader, &said);
-        assert!(why.starts_with("The reader would not load all of it"));
+        assert!(why.starts_with("This dictionary exceeds"));
         assert!(!why.contains("/Volumes") && !why.contains("kobo dict"));
     }
 
@@ -499,7 +487,7 @@ mod tests {
             crate::connect::OFFLINE_HELP
         );
         let why = reason_of(Kind::Send, &said);
-        assert!(why.starts_with("The reader did not answer."));
+        assert!(why.starts_with("Couldn’t reach your Kobo."));
         assert!(!why.contains("ssh") && !why.contains("192.168"));
         // The same words from a job that writes over USB mean nothing of
         // the kind, and are left alone.
@@ -513,7 +501,7 @@ mod tests {
             return;
         }
         let reason = reason(Kind::Reader, None, said).expect("a reason");
-        assert!(reason.contains("ran out of room"), "{reason}");
+        assert!(reason.contains("out of space"), "{reason}");
     }
 
     #[test]
@@ -525,14 +513,14 @@ mod tests {
         let told = browser("Chrome", true, said);
         assert_eq!(
             told,
-            "Send to Kobo could not be added to Chrome. This computer did not allow a change to the folder Chrome keeps its extensions in."
+            "Send to Kobo could not be added to Chrome. Check write access to the Chrome extensions folder."
         );
         assert!(!told.contains('/'), "{told}");
         // Taking it out says so, and a command that said nothing leaves
         // the plain fact.
         assert_eq!(
             browser("Firefox", false, ""),
-            "Send to Kobo could not be taken out of Firefox."
+            "Couldn’t remove Send to Kobo from Firefox."
         );
         // What is not recognised is passed on, without the command's name.
         assert_eq!(
@@ -552,7 +540,7 @@ mod tests {
         ));
         assert_eq!(
             reason(Kind::Reader, Some(gone), &said).as_deref(),
-            Some("The reader was disconnected before this finished.")
+            Some("Your Kobo disconnected.")
         );
         // A file missing from a reader that is still there is not that.
         let here = std::env::temp_dir();
@@ -573,19 +561,16 @@ mod tests {
         let app = "diskutil eject /Volumes/KOBOeReader failed: Unmount of disk4 failed: at least one volume could not be unmounted\nUnmount was dissented by PID 623 (/System/Applications/Preview.app/Contents/MacOS/Preview)\nDissenter parent PPID 1 (/sbin/launchd)";
         assert_eq!(
             eject(app),
-            "The reader could not be ejected because Preview is still using it. Close what it has open from the reader, then eject again."
+            "Preview is using your Kobo. Close any Kobo files in Preview, then eject again."
         );
         let tool = "diskutil eject /Volumes/KOBOeReader failed: Unmount of disk4 failed: at least one volume could not be unmounted\nUnmount was dissented by PID 63705 (/usr/bin/perl)";
         assert!(
-            eject(tool).contains("because perl is still using it"),
+            eject(tool).contains("perl is using your Kobo"),
             "{}",
             eject(tool)
         );
         let unsaid = eject("diskutil eject /Volumes/KOBOeReader failed: Volume failed to eject");
-        assert!(
-            unsaid.contains("something on this computer is still using it"),
-            "{unsaid}"
-        );
+        assert!(unsaid.contains("Your Kobo is in use"), "{unsaid}");
         for told in [eject(app), eject(tool), unsaid] {
             assert!(
                 !told.contains("diskutil") && !told.contains("/Volumes"),

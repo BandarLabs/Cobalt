@@ -45,6 +45,7 @@ pub const HELP: &str = "Apps on a reader, plugged in or on Wi-Fi
 
   kobo apps installed          List the apps on the reader
   kobo apps available          List the published apps the reader can install
+  kobo apps update-all         Update installed apps compatible with this Kobo
   kobo apps install APP...     Install apps, or update ones already there
   kobo apps remove APP         Remove an app and keep its data
 
@@ -71,7 +72,10 @@ reader with a Cobalt too old to be asked says so, and still lists its apps.";
 /// Whether `verb` is one of the verbs this module answers.
 #[must_use]
 pub fn handles(verb: &str) -> bool {
-    matches!(verb, "installed" | "available" | "install" | "remove")
+    matches!(
+        verb,
+        "installed" | "available" | "install" | "update-all" | "remove"
+    )
 }
 
 /// What kind of thing went wrong, for a caller that does more with a
@@ -728,8 +732,8 @@ fn parse(verb: &str, arguments: &[String]) -> Result<Options, String> {
     let wanted = match verb {
         "install" if options.names.is_empty() => Some("kobo apps install APP..."),
         "remove" if options.names.is_empty() => Some("kobo apps remove APP"),
-        "installed" | "available" if !options.names.is_empty() => {
-            Some("kobo apps installed | available")
+        "installed" | "available" | "update-all" if !options.names.is_empty() => {
+            Some("kobo apps installed | available | update-all")
         }
         _ => None,
     };
@@ -760,7 +764,10 @@ pub fn command(verb: &str, arguments: &[String]) -> Result<(), String> {
     // Each failure has already been said in full beside the app it belongs
     // to. This is only the status: a script installing five apps must not
     // read success because the last one worked.
-    match (result.failed, options.names.len()) {
+    let requested = result.data["results"]
+        .as_array()
+        .map_or(options.names.len(), Vec::len);
+    match (result.failed, requested) {
         (0, _) => Ok(()),
         (_, 1) => Err("the app was not installed".to_owned()),
         (failed, asked) => Err(format!("{failed} of {asked} apps were not installed")),
@@ -798,7 +805,8 @@ fn run(
     match verb {
         "installed" => list_installed(&mut answer, installation, key)?,
         "available" => list_available(&mut answer, installation, key, fetch)?,
-        "install" => install_named(&mut answer, &options.names, installation, key, fetch)?,
+        "install" => install_named(&mut answer, Some(&options.names), installation, key, fetch)?,
+        "update-all" => install_named(&mut answer, None, installation, key, fetch)?,
         // Joined, so `kobo apps remove music stand` works unquoted, as
         // `kobo apps setup` does. Remove takes one app, so there is no
         // second name for the words to be confused with.
@@ -886,17 +894,37 @@ fn list_available(
     Ok(())
 }
 
+/// Use the same update eligibility on USB and Wi-Fi.
+pub(super) fn update_ids(apps: &[AppInfo], runs: impl Fn(&AppInfo) -> bool) -> Vec<String> {
+    apps.iter()
+        .filter(|app| app.has_update() && runs(app))
+        .map(|app| app.id.clone())
+        .collect()
+}
+
 /// Installs each named app in turn. One that fails is said and counted and
 /// the rest still run, because the apps are independent and an owner who
 /// asked for five should not get none over a typing mistake in the third.
 fn install_named(
     answer: &mut Answer,
-    names: &[String],
+    names: Option<&[String]>,
     installation: &Installation,
     key: &Ed25519PublicKey,
     mut fetch: impl FnMut(&str, u32) -> Result<Vec<u8>, DeviceError>,
 ) -> Result<(), String> {
     let apps = installation.available(key, &mut fetch)?;
+    let updates;
+    let names = if let Some(named) = names {
+        named
+    } else {
+        updates = update_ids(&apps, |app| installation.runs(app));
+        if updates.is_empty() {
+            answer
+                .text
+                .push_str("No compatible app updates available.\n");
+        }
+        &updates
+    };
     let mut results = Vec::new();
     for name in names {
         let outcome = find(&apps, name).and_then(|app| {

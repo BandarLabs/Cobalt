@@ -5,15 +5,18 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The panel for one app the reader has: what it holds, how to add to it,
-/// and whatever runs on this computer for it. Each control runs the `kobo`
-/// command a terminal would type, through the window's server.
+/// Reader operations use the same local kobo command as Terminal. The
+/// existing server handles long transfers. Private input stays on the Mac.
 struct AppPanel: View {
     @EnvironmentObject private var store: Companion
+    @EnvironmentObject private var session: ToolSession
     var app: PanelApp
 
     var body: some View {
         Page {
+            ToolHeader(app: app)
+            let target = ToolTarget(app: app, reader: store.panelReader ?? "")
+            ToolFeedback(target: target)
             Group {
                 switch app {
                 case .frame: FramePanel()
@@ -23,11 +26,82 @@ struct AppPanel: View {
                 case .birds: BirdsPanel()
                 case .paperterm: PapertermPanel()
                 case .syncthing: SyncPanel()
+                default: ReaderTool(app: app)
                 }
             }
             .environment(\.panelApp, app)
+            .disabled(session.active != nil)
+            if [.frame, .vault, .flashcards, .birds, .syncthing].contains(app) {
+                LibraryActions(target: target)
+                    .disabled(session.active != nil || store.panels.job?.running == true || store.send.job?.running == true)
+            }
         }
         .navigationTitle(app.title)
+        .toolbar {
+            if store.sendableReaders.count > 1 {
+                Picker("Reader", selection: Binding(get: { store.panelReader ?? "" }, set: { name in
+                    store.sendTo(reader: name)
+                    store.settlePanels()
+                })) {
+                    ForEach(store.sendableReaders, id: \.self) { Text($0).tag($0) }
+                }.pickerStyle(.menu)
+            }
+        }
+    }
+}
+
+private struct ToolHeader: View {
+    var app: PanelApp
+
+    private var introduction: (title: String, detail: String) {
+        switch app {
+        case .frame:
+            return ("Photo albums", "Create an album and choose how photos fit your Kobo’s screen.")
+        case .musicstand:
+            return ("Sheet music", "Add a PDF or images of sheet music, or turn a recording into a score.")
+        case .vault:
+            return ("Markdown notes", "Preview and send Markdown files from a folder on this Mac.")
+        case .flashcards:
+            return ("Study decks", "Find a shared Anki deck or import one from this Mac.")
+        case .birds:
+            return ("Bird sightings", "Connect to a bird station to display its latest collage on your Kobo.")
+        case .paperterm:
+            return ("Terminal session", "Start a session here, then open Paperterm on your Kobo.")
+        case .syncthing:
+            return ("Folder sync", "Choose which folders to share with your Kobo, then turn on Sync.")
+        case .sidekick: return ("Connect this Mac", "Pair your Kobo and answer requests from your coding tools.")
+        case .deck: return ("Control this Mac", "Choose what happens on your Mac when you tap a pad on your Kobo.")
+        case .fieldbook: return ("Bird checklists", "Make a field pack from a species list or save a checklist from your Kobo.")
+        case .nonograms: return ("Photo puzzles", "Choose a picture to see which puzzle sizes you can solve without guessing.")
+        case .needles: return ("Knitting patterns", "Preview a pattern and send it to Needles.")
+        case .feeds: return ("Feed subscriptions", "Choose an OPML file exported from your feed reader.")
+        case .panels: return ("Comics", "Check the pages and cover of a CBZ comic before sending it.")
+        case .parser: return ("Interactive fiction", "Check whether a story plays in Parser before sending it.")
+        case .readlater: return ("Sign in to Wallabag", "Find your client ID and secret in Wallabag under Settings → API clients.")
+        case .access: return ("App access", "Manage the keys and trusted certificates stored on your Kobo.")
+        case .receive: return ("Save a copy on this Mac", "Choose Export in the app on your Kobo first. The original stays on your reader.")
+        }
+    }
+
+    var body: some View {
+        let intro = introduction
+        HStack(spacing: 16) {
+            Image(systemName: app.symbol)
+                .font(.system(size: 29, weight: .light))
+                .foregroundStyle(.secondary)
+                .frame(width: 40)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(intro.title).font(Faces.reader(23)).accessibilityAddTraits(.isHeader)
+                Text(intro.detail)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Metrics.margin)
+        .padding(.top, 26)
+        .padding(.bottom, 4)
     }
 }
 
@@ -72,7 +146,10 @@ struct PanelJobRow: View {
                     Elapsed(Said.elapsed(store.clock.timeIntervalSince(job.began)))
                 }
             } else if job.ok == true {
-                Notice(lastLine(job.text) ?? "Done.", kind: .done) {
+                // A send kept for a reader that did not answer says so in
+                // the words Send to Kobo uses, not the command's own advice
+                // on sending the queue from a terminal.
+                Notice(Advice.keptWaiting(job.text) ?? lastLine(job.text) ?? "Done.", kind: .done) {
                     Button("OK") { store.dismissPanelJob() }
                 }
             } else {
@@ -101,25 +178,33 @@ struct ReadAtRow<Value: Equatable & Sendable>: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            if reading.busy {
-                ProgressView().controlSize(.small)
-                Text("Fetching from your Kobo…").foregroundStyle(.secondary)
-            } else if let at = reading.at {
-                Text(readAt(at)).foregroundStyle(.secondary)
+        if !reading.busy, !reading.problem.isEmpty {
+            let last = reading.at.map { "Last updated " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
+            Notice(reading.problem, detail: last, kind: .caution) {
+                Button("Try Again") { Task { await again() } }
             }
-            Spacer(minLength: 8)
-            Button {
-                Task { await again() }
-            } label: {
-                Label("Refresh", systemImage: "arrow.clockwise")
+        } else {
+            HStack(spacing: 8) {
+                if reading.busy {
+                    ProgressView().controlSize(.small)
+                    Text(reading.at == nil ? "Loading…" : "Refreshing…")
+                } else if let at = reading.at {
+                    Text(readAt(at))
+                }
+                Spacer(minLength: 8)
+                if !reading.busy {
+                    Button {
+                        Task { await again() }
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .fixedSize()
+                }
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .disabled(reading.busy)
-            .help("Refresh")
+            .font(.callout)
+            .foregroundStyle(.secondary)
         }
-        .font(.callout)
     }
 }
 
@@ -216,11 +301,16 @@ enum PhotoExport {
 
 private struct FramePanel: View {
     @EnvironmentObject private var store: Companion
+    @EnvironmentObject private var session: ToolSession
     @State private var photos: [PhotosPickerItem] = []
     @State private var files: [URL] = []
     @State private var album = ""
     @State private var fit = "crop"
     @State private var replace = false
+    /// Set while the owner is asked to agree to a send that replaces what
+    /// the reader holds, the one send that takes photos off it.
+    @State private var confirmingReplace = false
+    @State private var askingReader = false
 
     private var chosen: Int { photos.count + files.count }
     private var busy: Bool { store.panels.job?.running == true }
@@ -230,13 +320,17 @@ private struct FramePanel: View {
             Section("Add Photos") {
                 HStack(spacing: 8) {
                     PhotosPicker(selection: $photos, maxSelectionCount: 200, matching: .images, photoLibrary: .shared()) {
-                        Text("Add from Photos…")
+                        Label("Choose from Photos…", systemImage: "photo.on.rectangle")
                     }
-                    Button("Add Files…") {
+                    .buttonStyle(.borderedProminent)
+                    Button {
                         files = chooseFiles([.image], folders: false)
+                    } label: {
+                        Label("Choose Files…", systemImage: "folder")
                     }
                     Spacer(minLength: 0)
                 }
+                .controlSize(.large)
                 .disabled(busy)
                 if chosen > 0 {
                     LabeledContent("Selected", value: chosen == 1 ? "1 photo" : "\(chosen) photos")
@@ -246,44 +340,44 @@ private struct FramePanel: View {
                         Text("Fit to Screen").tag("pad")
                     }
                     .pickerStyle(.segmented)
-                    Toggle("Replace what is on the reader", isOn: $replace)
+                    Toggle("Replace all photos on your Kobo", isOn: $replace)
                     HStack {
+                        Button("Preview Changes") { preview() }
                         Spacer(minLength: 0)
                         Button("Cancel") { reset() }
-                        Button(chosen == 1 ? "Send 1 Photo" : "Send \(chosen) Photos") { send() }
-                            .buttonStyle(.borderedProminent)
-                            .keyboardShortcut(.defaultAction)
+                        Button(chosen == 1 ? "Send 1 Photo" : "Send \(chosen) Photos") {
+                            if store.sendableReaders.count > 1 {
+                                askingReader = true
+                            } else if replace {
+                                confirmingReplace = true
+                            } else {
+                                send()
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
                     }
                     .disabled(busy)
+                    // With several readers saved, which one is asked with
+                    // the replacing in the same question, so the owner
+                    // answers once.
+                    .whichKobo(
+                        asking: $askingReader,
+                        title: replace ? "Replace the photos on which Kobo?" : WhichKobo.sendTitle,
+                        message: replace ? Self.replacing(nil) : nil,
+                        destructive: replace
+                    ) { reader in send(to: reader) }
+                    .confirmationDialog("Replace the photos on your Kobo?", isPresented: $confirmingReplace) {
+                        Button("Replace", role: .destructive) { send() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(Self.replacing(store.panels.frame.value?.photos.count))
+                    }
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
             }
-            Section {
-                if let shelf = store.panels.frame.value {
-                    if shelf.photos.isEmpty {
-                        Text("No Photos").foregroundStyle(.secondary)
-                    }
-                    ForEach(shelf.albums, id: \.name) { album in
-                        DisclosureGroup {
-                            ForEach(album.photos) { photo in
-                                LabeledContent((photo.name as NSString).deletingPathExtension, value: taken(photo))
-                                    .contextMenu {
-                                        Button("Remove from Frame") {
-                                            Task { await store.changeReader("frame.rm", to: photo.id) }
-                                        }
-                                    }
-                            }
-                        } label: {
-                            LabeledContent(album.name, value: album.photos.count == 1 ? "1 photo" : "\(album.photos.count) photos")
-                        }
-                    }
-                }
-                ProblemRow(text: store.panels.frame.problem)
-                ReadAtRow(reading: store.panels.frame) { await store.loadFrame() }
-            } header: {
-                Text("On Your Kobo")
-            }
+            FrameShelfSection()
         }
         .task(id: store.panels.reader) { await store.loadFrame() }
     }
@@ -295,25 +389,42 @@ private struct FramePanel: View {
         replace = false
     }
 
+    /// What a replacing send takes off the reader, counted when the
+    /// panel knows what is there.
+    static func replacing(_ onReader: Int?) -> String {
+        switch onReader {
+        case .some(1): return "This replaces the current photo with your selection."
+        case .some(let count) where count > 1: return "Only the photos you’re sending will remain. Your Kobo currently has \(count) photos."
+        default: return "Only the photos you’re sending will remain on your Kobo."
+        }
+    }
+
     /// The album photos go into when none is named: the day they were
     /// sent, so each sending stays together on the reader.
     private var today: String {
         store.clock.formatted(.dateTime.day().month(.wide).year())
     }
 
-    private func taken(_ photo: FramePhoto) -> String {
-        guard let seconds = photo.taken else { return "" }
-        return Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .omitted)
+    private func preview() {
+        let items = photos
+        let urls = files
+        let typed = album.trimmingCharacters(in: .whitespaces)
+        let options = ["--fit", fit, "--album", typed.isEmpty ? today : typed] + (replace ? ["--replace"] : [])
+        session.previewChanges(.frame, reader: store.panels.reader, options: options) { folder in
+            try copy(urls, into: folder)
+            try await PhotoExport.write(items, into: folder)
+            return [folder.path]
+        }
     }
 
-    private func send() {
+    private func send(to reader: String? = nil) {
         let items = photos
         let urls = files
         let typed = album.trimmingCharacters(in: .whitespaces)
         let options = PushOptions(fit: fit, album: typed.isEmpty ? today : typed, replace: replace)
         reset()
         Task {
-            await store.push(.frame, server: "frame", options: options) { folder in
+            await store.push(.frame, server: "frame", options: options, to: reader) { folder in
                 try copy(urls, into: folder)
                 try await PhotoExport.write(items, into: folder)
             }
@@ -321,24 +432,157 @@ private struct FramePanel: View {
     }
 }
 
+/// What Frame holds on the reader: its photos, album by album, as small
+/// pictures that can be chosen and deleted.
+///
+/// While the reader is asleep it shows what Frame held when it was last
+/// read, and the row under it says when that was.
+private struct FrameShelfSection: View {
+    @EnvironmentObject private var store: Companion
+    @State private var selection: Set<String> = []
+    @State private var confirmingDelete = false
+
+    private let columns = [GridItem(.adaptive(minimum: 92, maximum: 104), spacing: 10)]
+    private var changing: Bool { store.panels.changing != nil }
+
+    var body: some View {
+        Section {
+            if let shelf = store.panels.frame.value {
+                if shelf.photos.isEmpty, store.panels.frame.problem.isEmpty, !store.panels.frame.busy {
+                    Text("No photos on your Kobo yet.").foregroundStyle(.secondary)
+                }
+                ForEach(shelf.albums, id: \.name) { album in
+                    VStack(alignment: .leading, spacing: 8) {
+                        LabeledContent(album.name, value: album.photos.count == 1 ? "1 photo" : "\(album.photos.count) photos")
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                            ForEach(album.photos) { photo in
+                                FrameTile(photo: photo, data: store.panels.thumbnails[photo.id], selected: selection.contains(photo.id)) {
+                                    if selection.contains(photo.id) { selection.remove(photo.id) } else { selection.insert(photo.id) }
+                                }
+                                .contextMenu {
+                                    Button(selection.contains(photo.id) && selection.count > 1 ? "Delete \(selection.count) Photos…" : "Delete…") {
+                                        if !selection.contains(photo.id) { selection = [photo.id] }
+                                        confirmingDelete = true
+                                    }
+                                }
+                                .task { await store.loadThumbnail(photo) }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                if !selection.isEmpty {
+                    HStack {
+                        Text(selection.count == 1 ? "1 photo selected" : "\(selection.count) photos selected")
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        Button("Deselect All") { selection = [] }
+                        Button(selection.count == 1 ? "Delete 1 Photo…" : "Delete \(selection.count) Photos…") { confirmingDelete = true }
+                    }
+                    .disabled(changing)
+                }
+            }
+            if let waiting = store.panels.frameWaiting {
+                Text("\(waiting) is queued in Send to Kobo until your Kobo reconnects.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ReadAtRow(reading: store.panels.frame) { await store.loadFrame() }
+        } header: {
+            Text("On Your Kobo")
+        }
+        .confirmationDialog(selection.count == 1 ? "Delete 1 photo from your Kobo?" : "Delete \(selection.count) photos from your Kobo?", isPresented: $confirmingDelete) {
+            Button("Delete", role: .destructive) {
+                let chosen = Array(selection)
+                Task { await store.removeFramePhotos(chosen) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .onChange(of: store.panels.frame.value) { shelf in
+            // A photo that is gone, by this change or another, is no
+            // longer chosen.
+            let ids = Set(shelf?.photos.map(\.id) ?? [])
+            selection.formIntersection(ids)
+        }
+        .onChange(of: store.panels.reader) { _ in selection = [] }
+    }
+}
+
+/// One photo on the reader, in the shape of the reader's screen, ringed
+/// in the accent colour while it is chosen, as a sleep picture is.
+private struct FrameTile: View {
+    var photo: FramePhoto
+    var data: Data?
+    var selected: Bool
+    var toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            VStack(spacing: 4) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                    if let data, let image = NSImage(data: data) {
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Image(systemName: "photo")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 84, height: 112)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .animation(.easeOut(duration: 0.2), value: data != nil)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.3), lineWidth: selected ? 3 : 1)
+                }
+                Text(taken)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(width: 92)
+            }
+        }
+        .buttonStyle(.plain)
+        .help((photo.name as NSString).deletingPathExtension)
+        .accessibilityLabel((photo.name as NSString).deletingPathExtension)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var taken: String {
+        guard let seconds = photo.taken, seconds > 0 else { return " " }
+        return Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(.dateTime.day().month(.abbreviated).year(.twoDigits))
+    }
+}
+
 // MARK: - Music Stand
 
 private struct MusicStandPanel: View {
     @EnvironmentObject private var store: Companion
+    @EnvironmentObject private var session: ToolSession
     @State private var files: [URL] = []
     @State private var title = ""
     @State private var replace = false
+    @State private var askingReader = false
 
     private var busy: Bool { store.panels.job?.running == true }
+    @State private var confirmingReplace = false
+    private let replaceWarning = "Scores on your Kobo that aren’t in this selection will be deleted."
+
     private var pages: [URL] { files.filter { $0.pathExtension.lowercased() != "pdf" } }
 
     var body: some View {
         Sections {
             Section("Add Scores") {
                 HStack {
-                    Button("Add Files…") {
+                    Button("Choose Sheet Music…") {
                         files = chooseFiles([.pdf, .png, .jpeg])
                     }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .disabled(busy)
                     Spacer(minLength: 0)
                 }
@@ -347,16 +591,28 @@ private struct MusicStandPanel: View {
                     if !pages.isEmpty {
                         TextField("Title", text: $title, prompt: Text("Required for images"))
                     }
-                    Toggle("Replace what is on the reader", isOn: $replace)
+                    Toggle("Replace all scores on your Kobo", isOn: $replace)
                     HStack {
+                        Button("Preview Changes") { preview() }
+                        .disabled(!pages.isEmpty && cleanTitle.isEmpty)
                         Spacer(minLength: 0)
                         Button("Cancel") { reset() }
-                        Button("Send") { send() }
-                            .buttonStyle(.borderedProminent)
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(!pages.isEmpty && cleanTitle.isEmpty)
+                        Button(replace ? "Review and Send…" : "Send Scores") {
+                            if store.sendableReaders.count > 1 { askingReader = true }
+                            else if replace { confirmingReplace = true }
+                            else { send() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!pages.isEmpty && cleanTitle.isEmpty)
                     }
                     .disabled(busy)
+                    .whichKobo(asking: $askingReader, title: replace ? "Replace scores on which Kobo?" : WhichKobo.sendTitle,
+                               message: replace ? replaceWarning : nil, destructive: replace) { reader in send(to: reader) }
+                    .confirmationDialog("Replace all scores on your Kobo?", isPresented: $confirmingReplace) {
+                        Button("Replace Scores", role: .destructive) { send() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: { Text(replaceWarning) }
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
@@ -364,8 +620,8 @@ private struct MusicStandPanel: View {
             ListenSection()
             Section("On Your Kobo") {
                 if let shelf = store.panels.scores.value {
-                    if shelf.scores.isEmpty {
-                        Text("No Scores").foregroundStyle(.secondary)
+                    if shelf.scores.isEmpty, store.panels.scores.problem.isEmpty, !store.panels.scores.busy {
+                        Text("No scores on your Kobo yet.").foregroundStyle(.secondary)
                     }
                     ForEach(shelf.scores) { score in
                         LabeledContent(score.title, value: score.pages == 1 ? "1 page" : "\(score.pages) pages")
@@ -379,7 +635,6 @@ private struct MusicStandPanel: View {
                         Notice("Couldn’t open \(failure.input).", detail: failure.reason, kind: .caution)
                     }
                 }
-                ProblemRow(text: store.panels.scores.problem)
                 ReadAtRow(reading: store.panels.scores) { await store.loadScores() }
             }
         }
@@ -409,14 +664,30 @@ private struct MusicStandPanel: View {
         replace = false
     }
 
-    private func send() {
+    private func preview() {
+        let pdfs = files.filter { $0.pathExtension.lowercased() == "pdf" }
+        let pictures = pages
+        let name = cleanTitle
+        session.previewChanges(.musicstand, reader: store.panels.reader, options: replace ? ["--replace"] : []) { folder in
+            var scores = pdfs.map(\.path)
+            if !pictures.isEmpty {
+                let score = folder.appendingPathComponent(name, isDirectory: true)
+                try FileManager.default.createDirectory(at: score, withIntermediateDirectories: true)
+                try copy(pictures, into: score)
+                scores.append(score.path)
+            }
+            return scores
+        }
+    }
+
+    private func send(to reader: String? = nil) {
         let pdfs = files.filter { $0.pathExtension.lowercased() == "pdf" }
         let pictures = pages
         let name = cleanTitle
         let options = PushOptions(replace: replace)
         reset()
         Task {
-            await store.push(.musicstand, server: "musicstand", options: options) { folder in
+            await store.push(.musicstand, server: "musicstand", options: options, to: reader) { folder in
                 try copy(pdfs, into: folder)
                 if !pictures.isEmpty {
                     // Page pictures in one folder are one score, named
@@ -437,51 +708,70 @@ private struct VaultPanel: View {
     @State private var folder: String?
     @State private var leaveOut = ""
     @State private var replace = false
+    @State private var askingReader = false
+
+    @State private var confirmingDeletion = false
 
     private var busy: Bool { store.panels.job?.running == true }
 
     var body: some View {
         Sections {
-            Section("On This Mac") {
-                Picker("Folder", selection: Binding(get: { folder ?? "" }, set: { choose($0.isEmpty ? nil : $0) })) {
-                    if folder == nil { Text("None").tag("") }
-                    ForEach(store.panels.vaults) { vault in
-                        Text(vault.name).tag(vault.path)
-                    }
-                    if let folder, !store.panels.vaults.contains(where: { $0.path == folder }) {
-                        Text((folder as NSString).lastPathComponent).tag(folder)
-                    }
-                }
-                HStack {
-                    if let folder {
-                        Text((folder as NSString).abbreviatingWithTildeInPath)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer(minLength: 8)
-                    Button("Choose Folder…") {
-                        if let picked = chooseFiles([.folder], many: false, folders: true).first {
-                            choose(picked.path)
+            Section("Notes on This Mac") {
+                if !store.panels.vaults.isEmpty {
+                    Picker("Vault", selection: Binding(get: { folder ?? "" }, set: { choose($0.isEmpty ? nil : $0) })) {
+                        if folder == nil { Text("Choose a vault").tag("") }
+                        ForEach(store.panels.vaults) { vault in
+                            Text(vault.name).tag(vault.path)
+                        }
+                        if let folder, !store.panels.vaults.contains(where: { $0.path == folder }) {
+                            Text((folder as NSString).lastPathComponent).tag(folder)
                         }
                     }
                 }
-                TextField("Exclude", text: $leaveOut, prompt: Text("Folder names, separated by commas"))
-                Toggle("Delete notes missing from this folder", isOn: $replace)
-                HStack {
-                    Spacer(minLength: 0)
-                    Button("Preview Changes") { send(plan: true) }
-                    Button("Send") { send(plan: false) }
+                if let folder {
+                    HStack {
+                        Label((folder as NSString).abbreviatingWithTildeInPath, systemImage: "folder")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(folder)
+                        Spacer(minLength: 8)
+                        Button("Change Folder…", action: pickFolder)
+                    }
+                    TextField("Exclude folders", text: $leaveOut, prompt: Text("Names separated by commas"))
+                    Toggle("Delete notes on Kobo that are missing from this folder", isOn: $replace)
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button("Preview Changes") { send(plan: true) }
+                        Button(replace ? "Review and Send…" : "Send Notes") {
+                            if store.sendableReaders.count > 1 { askingReader = true }
+                            else if replace { confirmingDeletion = true }
+                            else { send(plan: false) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .disabled(busy)
+                    .whichKobo(asking: $askingReader, title: replace ? "Replace notes on which Kobo?" : WhichKobo.sendTitle,
+                               message: replace ? removalWarning : nil, destructive: replace) { reader in
+                        send(plan: false, to: reader)
+                    }
+                    .confirmationDialog("Send notes and delete missing notes?", isPresented: $confirmingDeletion) {
+                        Button("Send and Delete", role: .destructive) { send(plan: false) }
+                        Button("Cancel", role: .cancel) {}
+                    } message: { Text(removalWarning) }
+                } else {
+                    Button("Choose Folder…", action: pickFolder)
+                        .controlSize(.large)
                         .buttonStyle(.borderedProminent)
                 }
-                .disabled(folder == nil || busy)
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
             }
             Section("On Your Kobo") {
                 if let shelf = store.panels.notes.value {
                     if shelf.notes.isEmpty {
-                        Text("No Notes").foregroundStyle(.secondary)
+                        if store.panels.notes.problem.isEmpty, !store.panels.notes.busy {
+                            Text("No notes on your Kobo yet.").foregroundStyle(.secondary)
+                        }
                     } else {
                         LabeledContent("Notes", value: "\(shelf.notes.count)")
                         // Folder by folder only when there is more than one.
@@ -490,11 +780,11 @@ private struct VaultPanel: View {
                         }
                     }
                 }
-                ProblemRow(text: store.panels.notes.problem)
                 ReadAtRow(reading: store.panels.notes) { await store.loadNotes() }
             }
         }
         .task(id: store.panels.reader) {
+            replace = false
             folder = PanelMemory.notesFolder(of: store.panels.reader)
             await store.loadVaults()
             if folder == nil, let first = store.panels.vaults.first { choose(first.path) }
@@ -502,16 +792,61 @@ private struct VaultPanel: View {
         }
     }
 
+    private var removalWarning: String {
+        "Notes on the Kobo that aren’t in the selected folder will be deleted. Files on this Mac stay unchanged."
+    }
+
+    private func pickFolder() {
+        if let picked = chooseFiles([.folder], many: false, folders: true).first {
+            choose(picked.path)
+        }
+    }
+
     private func choose(_ path: String?) {
+        replace = false
         folder = path
         PanelMemory.setNotesFolder(path, of: store.panels.reader)
     }
 
-    private func send(plan: Bool) {
+    private func send(plan: Bool, to reader: String? = nil) {
         guard let folder else { return }
         let exclude = leaveOut.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let options = PushOptions(replace: replace, exclude: exclude, plan: plan)
-        Task { await store.pushNotes(folder: folder, options: options) }
+        Task { await store.pushNotes(folder: folder, options: options, to: reader) }
+    }
+}
+
+// MARK: - Which Kobo
+
+/// Asks which saved reader a send from a panel goes to.
+///
+/// Asked only when more than one reader is saved, before each send, with
+/// the panel's own reader first. One saved reader is the answer already.
+struct WhichKobo: ViewModifier {
+    static let sendTitle = "Send to which Kobo?"
+
+    @EnvironmentObject private var store: Companion
+    @Binding var asking: Bool
+    var title: String
+    var message: String?
+    var destructive: Bool
+    var send: (String) -> Void
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(title, isPresented: $asking) {
+            ForEach(store.sendableReaders, id: \.self) { name in
+                Button(name, role: destructive ? .destructive : nil) { send(name) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let message { Text(message) }
+        }
+    }
+}
+
+extension View {
+    func whichKobo(asking: Binding<Bool>, title: String = WhichKobo.sendTitle, message: String? = nil, destructive: Bool = false, send: @escaping (String) -> Void) -> some View {
+        modifier(WhichKobo(asking: asking, title: title, message: message, destructive: destructive, send: send))
     }
 }
 
@@ -531,12 +866,13 @@ private struct FlashcardsPanel: View {
         Sections {
             Section("Find Decks") {
                 HStack(spacing: 8) {
-                    TextField("Search", text: $search, prompt: Text("Spanish, anatomy, capitals"))
+                    TextField("Search AnkiWeb", text: $search, prompt: Text("Search decks by topic"))
+                        .textFieldStyle(.roundedBorder)
                         .labelsHidden()
                         .onSubmit(find)
                     Button("Find on AnkiWeb", action: find)
                 }
-                Text("Opens in your browser. Download a deck, then import it here.")
+                Text("Download a deck from AnkiWeb, then import the .apkg or .colpkg file here.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -547,6 +883,8 @@ private struct FlashcardsPanel: View {
                             Task { await store.offer(file: deck) }
                         }
                     }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .disabled(sending?.running == true)
                     Spacer(minLength: 0)
                 }
@@ -669,7 +1007,7 @@ private struct BirdsPanel: View {
             Section("Station") {
                 TextField("Address", text: $address, prompt: Text("http://localhost:8080"))
                     .disabled(listener?.running == true)
-                Toggle("Listen", isOn: Binding(
+                Toggle("Send new collages automatically", isOn: Binding(
                     get: { listener?.running == true },
                     set: { on in
                         Task {
@@ -685,12 +1023,12 @@ private struct BirdsPanel: View {
                 if let listener, listener.running {
                     LabeledContent("Status", value: status(listener))
                     if listener.state == "failing", let cause = listener.cause {
-                        Notice("Can’t reach your Kobo.", detail: cause, kind: .caution)
+                        Notice("Couldn’t update the collage.", detail: cause, kind: .caution)
                     }
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
-                ProblemRow(text: store.panels.birds.problem)
+                ReadAtRow(reading: store.panels.birds) { await store.loadBirds() }
             }
             // The station draws the collage the reader is sent, so while
             // deliveries work it is the same picture.
@@ -726,7 +1064,7 @@ private struct BirdsPanel: View {
     private func status(_ listener: BirdsListener) -> String {
         switch listener.state {
         case "starting": return "Starting"
-        case "failing": return "Not delivering"
+        case "failing": return "Update failed"
         default:
             guard let at = listener.deliveredAt else { return "Listening" }
             let ago = store.clock.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(at)))
@@ -751,23 +1089,22 @@ private struct PapertermPanel: View {
         Sections {
             Section("On This Mac") {
                 if let state {
-                    LabeledContent {
-                        Text(pairing(state))
-                    } label: {
-                        Text("Pairing")
+                    LabeledContent("Pairing", value: pairing(state))
+                    LabeledContent("Stream", value: stream(state))
+                    DisclosureGroup("Connection details") {
                         if let hosts = pairedHosts(state) {
-                            Text(hosts)
+                            LabeledContent("Paired addresses") {
+                                Text(hosts).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            }
                         }
+                        LabeledContent("Port", value: String(state.port))
                     }
-                    LabeledContent {
-                        Text(stream(state))
-                    } label: {
-                        Text("Stream")
-                        Text("Port \(String(state.port))")
+                    if heldByAnother {
+                        Notice("Port \(String(state.port)) is in use. Close the app using it, then refresh.", kind: .caution)
                     }
                     if store.panels.streamInTheWay, state.running != nil {
-                        Notice("A stream is already sharing on port \(String(state.port)).", detail: "Stop it to open a new one.", kind: .caution) {
-                            Button("Stop It") { Task { await store.stopStreamAndOpen() } }
+                        Notice("A session is using port \(String(state.port)).", detail: "Stop it to open a new one.", kind: .caution) {
+                            Button("Stop Stream") { Task { await store.stopStreamAndOpen() } }
                             Button("Cancel") { store.keepStream() }
                         }
                     }
@@ -782,7 +1119,6 @@ private struct PapertermPanel: View {
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
-                ProblemRow(text: store.panels.paperterm.problem)
                 ReadAtRow(reading: store.panels.paperterm) { await store.loadPaperterm() }
             }
         }
@@ -881,7 +1217,6 @@ private struct SyncPanel: View {
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
-                ProblemRow(text: store.panels.sync.problem)
                 ReadAtRow(reading: store.panels.sync) { await store.loadSync() }
             }
         }

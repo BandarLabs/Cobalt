@@ -90,12 +90,20 @@ tap-at 536,724
 wait-idle
 clean
 shot type-panel
+# The total varies with the figures in the current HTML edition.
+expect Page 5 of
 tap-at 520,207
 wait-idle
 clean
 shot type-panel-tapped
 expect-missing Ready offline
-expect Page 5 of 89
+expect-missing Text size
+expect-missing Page 5 of
+# The page number lives in the controls. Reopen them to check that
+# dismissing the panel kept the same page.
+tap-at 536,724
+wait-idle
+expect Page 5 of
 # Back puts the type panel away first, as it does in every reading app, and
 # only then leaves the paper. By its action, not its word: the page says
 # "back" in its own text.

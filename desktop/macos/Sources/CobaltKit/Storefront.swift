@@ -34,6 +34,40 @@ public enum AppsTarget: Equatable, Sendable {
         case .wifi(let name): return "wifi \(name)"
         }
     }
+
+    /// Which reader this is, as nearly as the window can tell, for a
+    /// question that has to be carried out on the reader it was asked
+    /// about.
+    public var pin: AppsPin {
+        switch self {
+        case .cable(let reader):
+            return AppsPin(reader: .cable(reader.volume), model: reader.model, modelCode: reader.modelCode, savedAs: reader.savedAs, cobalt: reader.cobalt?.cobaltVersion)
+        case .wifi(let name):
+            return AppsPin(reader: .wifi(name))
+        }
+    }
+}
+
+/// A reader held on to while the owner is asked about it.
+///
+/// Every Kobo mounts its card under the same name unless the owner renamed
+/// it, so the volume alone cannot tell one reader on the cable from the
+/// next. The model, the name it was saved under and its Cobalt go with it,
+/// and a reader that differs in any of them is taken for another one.
+public struct AppsPin: Equatable, Sendable {
+    public var reader: AppsReader
+    public var model: String?
+    public var modelCode: String?
+    public var savedAs: String?
+    public var cobalt: String?
+
+    public init(reader: AppsReader, model: String? = nil, modelCode: String? = nil, savedAs: String? = nil, cobalt: String? = nil) {
+        self.reader = reader
+        self.model = model
+        self.modelCode = modelCode
+        self.savedAs = savedAs
+        self.cobalt = cobalt
+    }
 }
 
 /// An app as the store shows it: what the store says it is, laid over with
@@ -290,11 +324,9 @@ public enum StoreWords {
         return hasCatalog ? "Every app on this reader is up to date." : "Updates are not known without the app catalog."
     }
 
-    /// How many cells stand side by side in a width. A cell narrower than
-    /// this cuts its one line of description to a few words, and more than
-    /// four across turns a list to be read down into a table to be searched.
+    /// Allow room for a preview, three lines of text and an install action.
     public static func columns(across width: Double) -> Int {
-        min(max(Int(width / 270), 1), 4)
+        min(max(Int(width / 360), 1), 3)
     }
 
     /// Why one app has no button where its neighbours have one, in the two
@@ -315,13 +347,13 @@ public enum StoreWords {
     /// What stands in the way when no reader is within reach. A reader on
     /// Wi-Fi with Cobalt open will do as well as one on the cable, so the
     /// sentence never asks for the cable alone.
-    public static let noReader = "Installing needs your Kobo on Wi-Fi with Cobalt open, or plugged in."
+    public static let noReader = "Open Cobalt on your Kobo over Wi-Fi or connect it by USB to install apps."
 
     /// Why an app cannot be installed from here as things stand, or nothing
     /// when it can. One sentence, and always a reason.
     public static func obstacle(to entry: StoreEntry, target: AppsTarget?, hasCatalog: Bool) -> String {
         guard let target else { return noReader }
-        guard target.hasCobalt else { return "Installing needs Cobalt on the reader." }
+        guard target.hasCobalt else { return "Install Cobalt on your Kobo first." }
         if entry.isInstalled && !entry.updateAvailable { return "" }
         if !entry.runsOnThisReader {
             let wanted = entry.minimumCobaltVersion ?? ""
@@ -332,7 +364,7 @@ public enum StoreWords {
             return "Needs \(Advice.fileSize(entry.bytes))\(free)."
         }
         if !entry.offered, !entry.isInstalled {
-            return hasCatalog ? "The catalog for this reader does not offer it." : ""
+            return hasCatalog ? "This app isn’t available for your Kobo." : ""
         }
         return ""
     }

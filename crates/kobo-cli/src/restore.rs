@@ -73,7 +73,7 @@ const STAGE: &str = ".restore-new";
 /// Where a restore keeps what it swapped out until every file reads back.
 /// Found on the reader, it means a restore stopped partway, and what is in
 /// it may be the only copy of something, so nothing ever deletes it unasked.
-const ASIDE: &str = ".restore-old";
+pub(crate) const ASIDE: &str = ".restore-old";
 
 /// A backup read back against its manifest and found whole.
 pub(crate) struct Held {
@@ -944,10 +944,10 @@ fn apply_on_volume(installation: &Path, writes: &Writes) -> Result<usize, String
 ///
 /// The script arrives on the shell's input, so a dropped connection would
 /// otherwise stop it wherever it had got to, and partway through the swaps
-/// that leaves some folders restored and some not. Ignoring the hang-up and
-/// the broken pipe lets the shell finish the lines it has already received:
-/// the swaps and read-backs are a few short lines after all the data, so by
-/// the time any of them can run, the rest are already on the reader.
+/// that leaves some folders restored and some not. The swaps and read-backs
+/// travel as one function the shell has read whole before it starts any of
+/// them, and ignoring the hang-up and the broken pipe lets it finish that
+/// function once started, even with nobody left to hear how it went.
 fn script_opening(root: &str, needed_kilobytes: u64) -> String {
     format!(
         "set -u\n\
@@ -1050,6 +1050,13 @@ fn feed_script(
         }
         writeln!(shell, "check {}", put.sha256)?;
     }
+    // The shell runs each line as it arrives, so swaps sent as lines of their
+    // own would start while the rest were still on the way, and a connection
+    // lost after the first would leave one folder restored and the others
+    // not. Sent as one function, nothing of it runs until the shell has read
+    // its closing brace, and the line that calls it comes after that: input
+    // that ends anywhere short of the call leaves the reader as it was.
+    writeln!(shell, "commit() {{")?;
     writeln!(
         shell,
         "mkdir -p \"$old\" && : > \"$old/.swapped\" || fail 'a folder could not be made on the reader'"
@@ -1066,7 +1073,9 @@ fn feed_script(
             backup::shell_word(&put.path)
         )?;
     }
-    shell.write_all(b"rm -rf \"$old\" \"$stage\"\nsync\necho \"kobo-restore: verified $count\"\n")
+    shell.write_all(
+        b"rm -rf \"$old\" \"$stage\"\nsync\necho \"kobo-restore: verified $count\"\n}\ncommit\n",
+    )
 }
 
 /// Room the stage needs on the reader, with a megabyte to spare.

@@ -145,6 +145,26 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// How an article that landed landed: `new`, `updated` when it replaced an
+/// older copy of itself, or `already` when the reader had exactly this.
+///
+/// The extension once said every one of them had landed, so an owner whose
+/// passage had replaced the whole article on the reader was told it arrived.
+/// It is a word of its own beside the sentence, so the extension can say it
+/// in its heading, and an older extension that does not read it still says
+/// what it always did.
+#[must_use]
+pub fn landed(landing: &str, title: &str, message: &str) -> String {
+    kobo_json::ObjectBuilder::new()
+        .set("type", "done")
+        .set("outcome", "landed")
+        .set("landing", landing)
+        .set("title", title)
+        .set("message", message)
+        .build()
+        .to_json()
+}
+
 /// A step under way, for the extension's notification.
 #[must_use]
 pub fn progress(text: &str) -> String {
@@ -261,17 +281,20 @@ pub(crate) fn handle_with(
     match send(&article) {
         Ok(delivery::Landing::Landed {
             already, updated, ..
-        }) => done(
-            "landed",
-            &article.title,
-            &if already {
-                format!("Already on your Kobo: {}", article.title)
+        }) => {
+            let (landing, heading) = if already {
+                ("already", "Already on your Kobo")
             } else if updated {
-                format!("Updated on your Kobo: {}", article.title)
+                ("updated", "Updated on your Kobo")
             } else {
-                format!("Landed on your Kobo: {}", article.title)
-            },
-        ),
+                ("new", "Landed on your Kobo")
+            };
+            landed(
+                landing,
+                &article.title,
+                &format!("{heading}: {}", article.title),
+            )
+        }
         Ok(delivery::Landing::Waiting { why }) => done(
             "waiting",
             &article.title,
@@ -423,6 +446,60 @@ mod tests {
         assert_eq!(
             reply(&answer),
             ("landed".to_owned(), "Landed on your Kobo: Tides".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_extension_hears_whether_the_article_was_new_replaced_an_older_copy_or_was_there_already()
+    {
+        let landing = |already: bool, updated: bool| {
+            let answer = handle_with(
+                br#"{"url":"https://a.example/x","html":"<p>hi</p>"}"#,
+                &mut |_| {},
+                |_| Ok(article()),
+                |_| {
+                    Ok(delivery::Landing::Landed {
+                        reader: "the reader".to_owned(),
+                        also: 0,
+                        already,
+                        updated,
+                    })
+                },
+            );
+            let value = kobo_json::parse(&answer).expect("json");
+            let said = value
+                .get("landing")
+                .and_then(kobo_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            (said, reply(&answer))
+        };
+        assert_eq!(
+            landing(false, false),
+            (
+                "new".to_owned(),
+                ("landed".to_owned(), "Landed on your Kobo: Tides".to_owned())
+            )
+        );
+        assert_eq!(
+            landing(false, true),
+            (
+                "updated".to_owned(),
+                (
+                    "landed".to_owned(),
+                    "Updated on your Kobo: Tides".to_owned()
+                )
+            )
+        );
+        assert_eq!(
+            landing(true, false),
+            (
+                "already".to_owned(),
+                (
+                    "landed".to_owned(),
+                    "Already on your Kobo: Tides".to_owned()
+                )
+            )
         );
     }
 

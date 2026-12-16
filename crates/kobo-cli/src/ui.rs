@@ -80,8 +80,8 @@ Opens Cobalt in a window. From it you can install Cobalt on a reader over
 USB, update or remove it, add and remove apps, set up Send to Kobo in your
 browsers, and send files and web articles to the reader.
 
-The window is a page this command serves to this computer and nothing else.
-It stays open until you close the window or press Ctrl-C here.
+On Mac, an open Cobalt window comes to the front and this command exits.
+Otherwise, close the new window or press Ctrl-C here to finish.
 
   --browser           Open in your default browser, not the Cobalt window
   --no-open           Print the address and open nothing
@@ -166,6 +166,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         return arrival::find();
     }
     let options = parse(arguments)?;
+    let custom_location = options.volume.is_some() || options.release_dir.is_some();
     let machine = api::Machine::here(options.volume, options.release_dir)?;
     let program = machine.program.clone();
     let scratch = machine.scratch.clone();
@@ -182,6 +183,13 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     // belongs to the app that started this, and it stands aside for the
     // background service when that is already looking.
     std::thread::spawn(|| crate::queue::watch_until(|| false, |_| {}, false));
+    // And what `kobo sidekick keep` does: the helper Sync on the reader asks
+    // is kept running, and the reader's pairing kept naming where this
+    // computer is. What it does is kept for the window to say, never
+    // printed, for the same reason.
+    std::thread::spawn(|| {
+        crate::sidekick::keep::keep_until(|| false, crate::sidekick::keep::heard, false);
+    });
 
     if options.showing == Showing::ForApp {
         // The one line the app is waiting for, and nothing else on this
@@ -204,7 +212,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         Shown::Window(child) => {
             window = Some(child);
             server.shared.tie();
-            println!("Cobalt is open in its own window. Close the window to finish, or press Ctrl-C here.");
+            println!("Opening Cobalt…");
         }
         Shown::Browser => {
             println!(
@@ -236,6 +244,20 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             .is_some_and(|child| !matches!(child.try_wait(), Ok(None)))
     });
     let _ = std::fs::remove_dir_all(scratch);
+    // The Mac app exits with 10 after handing focus to the existing window.
+    // Only the temporary server from this invocation stopped.
+    if window
+        .as_mut()
+        .and_then(|child| child.try_wait().ok().flatten())
+        .and_then(|status| status.code())
+        == Some(10)
+    {
+        if custom_location {
+            return Err("Cobalt was already open. Quit it and run this command again to use the requested location.".to_owned());
+        }
+        println!("Cobalt was already open.");
+        return Ok(());
+    }
     println!(
         "{}",
         match stopped {

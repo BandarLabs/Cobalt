@@ -12,7 +12,7 @@ the reader can reach your own servers by name.
 </tr>
 </table>
 
-One reader has run this: a Clara BW on firmware 4.46.23852, approved from a
+One reader has run this: a Clara BW on firmware 4.46, approved from a
 phone and reached over its tailnet.
 [First run on a reader](#first-run-on-a-reader) says what that showed, the
 exit node carrying traffic among it, and what nobody has seen yet. The rest
@@ -352,7 +352,7 @@ Files sent to the reader with Taildrop are not accepted.
 
 ## First run on a reader
 
-A Clara BW (N365, firmware 4.46.23852, kernel 4.9.77) has run this, been
+A Clara BW (N365, firmware 4.46, kernel 4.9.77) has run this, been
 approved from a phone and been reached over its tailnet. What that showed:
 
 - The kernel has the tunnel driver, and the daemon brought `tailscale0` up

@@ -7,18 +7,16 @@ expect-missing No photo on this shelf can be read
 expect-missing Push them again
 clean
 shot damaged
-# A fresh push adds a readable photo; Frame finds it when it is opened again.
+# A fresh push adds a readable photo; Frame finds it when it is opened again
+# and goes straight to it, past the two it already knows will not open.
 companion frame push scripts/fixtures/frame/lighthouse.jpg --album Coast --sim
 lifecycle background
 lifecycle foreground
-wait-for Next photo
-expect Try again
-expect This photograph could not be opened.
-clean
-shot damaged-after-push
-tap Next photo
 wait-for-id next
 wait-idle
+expect-missing This photograph could not be opened.
+clean
+shot damaged-after-push
 tap-at 536,724
 wait-for Photo 3 of 3
 expect lighthouse.jpg

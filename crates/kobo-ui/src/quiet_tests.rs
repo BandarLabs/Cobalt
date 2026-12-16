@@ -132,7 +132,7 @@ fn a_heading_that_opens_a_second_section_is_set_four_millimetres_below_the_first
 }
 
 #[test]
-fn content_starts_three_millimetres_under_the_bar_except_on_a_page_of_a_book() {
+fn content_starts_two_millimetres_under_the_bar_except_on_a_page_of_a_book() {
     for (name, metrics) in PANELS {
         let quiet = pairing().layout_for(&metrics).content.y;
         let folio = pairing()
@@ -142,7 +142,7 @@ fn content_starts_three_millimetres_under_the_bar_except_on_a_page_of_a_book() {
             .y;
         assert_eq!(
             quiet - folio,
-            metrics.tenth_mm(30) - metrics.space(Space::Tight),
+            metrics.tenth_mm(20) - metrics.space(Space::Tight),
             "{name}"
         );
 
@@ -309,6 +309,21 @@ fn a_screen_with_no_room_to_spare_gives_the_room_back_before_it_loses_a_line() {
             }
         }
         assert!(spaced > 0, "{name}: the room was never kept");
+        // The last whole line can leave more than a millimetre on a
+        // particular panel. Exercise the boundary at a smaller usable height.
+        if given_back == 0 {
+            let quiet = build(20);
+            let folio = build(20).with_typography(Typography::Folio);
+            let mut panel = metrics;
+            while folio.validate(&panel).is_empty() {
+                if quiet.layout_for(&panel).content.y == folio.layout_for(&panel).content.y {
+                    assert!(quiet.validate(&panel).is_empty(), "{name}");
+                    given_back += 1;
+                    break;
+                }
+                panel.height -= 1;
+            }
+        }
         assert!(given_back > 0, "{name}: the room was never needed back");
     }
 }
@@ -570,6 +585,7 @@ fn a_table_that_is_only_its_heading_row_and_too_wide_for_columns_is_still_drawn(
                 rows: vec![TableRow {
                     header: true,
                     cells: cells.clone(),
+                    spans: Vec::new(),
                 }],
                 weights: Vec::new(),
             }],

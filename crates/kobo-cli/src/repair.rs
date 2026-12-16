@@ -221,6 +221,15 @@ pub fn findings(probe: &Probe) -> Vec<Finding> {
             }
         }
     }
+    // The menu entry and the launch script only start a release, so with no
+    // complete one to start they are not missing, they are gone with it. A
+    // removal from the browser takes the program, the entry and the script
+    // and leaves the owner's folders where they were, and putting the entry
+    // back then would give the owner a menu item that cannot start anything.
+    // Installing again writes both, as the incomplete program's line says.
+    if !probe.current_complete && !candidate {
+        return found;
+    }
     if !probe.entry {
         found.push(Finding::EntryMissing);
     }
@@ -754,6 +763,70 @@ mod tests {
             b"mine"
         );
         let _ = fs::remove_dir_all(volume);
+    }
+
+    /// What a removal from the browser leaves: the owner's folders in
+    /// `.adds/cobalt`, and no program, menu entry or launch script.
+    fn removed_from_the_browser(name: &str) -> std::path::PathBuf {
+        let volume =
+            std::env::temp_dir().join(format!("kobo-repair-removed-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&volume);
+        fs::create_dir_all(volume.join(".adds/cobalt/apps/feeds")).expect("apps");
+        fs::write(volume.join(".adds/cobalt/apps/feeds/state"), b"mine").expect("state");
+        fs::create_dir_all(volume.join(".adds/nm")).expect("nm");
+        fs::write(volume.join(".adds/nm/doc"), b"").expect("marker");
+        volume
+    }
+
+    #[test]
+    fn after_cobalt_was_removed_repair_puts_back_no_menu_entry_or_launch_script() {
+        let volume = removed_from_the_browser("usb");
+        let found = findings(&probe_volume(&volume));
+        assert_eq!(found, vec![Finding::ProgramIncomplete]);
+        assert!(plan_lines(&found, Some(Path::new("/b"))).is_empty());
+        apply_volume(&volume, &found).expect("nothing to apply");
+        assert!(!volume.join(crate::menu::CONFIG).exists());
+        assert!(!volume.join(crate::bootstrap::RELATIVE_PATH).exists());
+        let _ = fs::remove_dir_all(volume);
+    }
+
+    #[test]
+    fn after_cobalt_was_removed_repair_over_ssh_plans_no_change_either() {
+        let probe = parse_probe("library=loaded\nmarker=1\ncurrent_exists=1\n");
+        let found = findings(&probe);
+        assert_eq!(found, vec![Finding::ProgramIncomplete]);
+        assert!(plan_lines(&found, Some(Path::new("/b"))).is_empty());
+    }
+
+    #[test]
+    fn after_kobo_setup_undo_repair_finds_cobalt_not_installed_and_changes_nothing() {
+        let volume = removed_from_the_browser("undo");
+        let release = volume.join(".adds/cobalt");
+        fs::create_dir_all(release.join("bin")).expect("bin");
+        for file in ["start.sh", "bin/kobod", "bin/kobo-launcher", "VERSION"] {
+            fs::write(release.join(file), b"x").expect("file");
+        }
+        crate::setup::remove_payload(&volume).expect("removed");
+        let found = findings(&probe_volume(&volume));
+        assert_eq!(found, vec![Finding::NotInstalled]);
+        assert!(plan_lines(&found, Some(Path::new("/b"))).is_empty());
+        let _ = fs::remove_dir_all(volume);
+    }
+
+    #[test]
+    fn an_older_complete_release_is_still_one_the_menu_can_start() {
+        let mut probe = healthy();
+        probe.current_complete = false;
+        probe.entry = false;
+        probe.script = Script::Missing;
+        assert_eq!(
+            findings(&probe),
+            vec![
+                Finding::UpdateInterrupted,
+                Finding::EntryMissing,
+                Finding::ScriptMissing
+            ]
+        );
     }
 
     #[test]

@@ -376,11 +376,30 @@ impl Stand {
         if !self.startup.manifest_loaded {
             return (screen.activity("Opening your music shelf", None).build(), 1);
         }
-        for (input, reason) in &self.failures {
-            screen = screen.banner(
-                BannerLevel::Error,
-                format!("{input} did not import: {reason}"),
-            );
+        // Leave room to open the scores that succeeded, even when an entire
+        // folder failed. The computer has the full paths and diagnostics.
+        let failure = match self.failures.as_slice() {
+            [] => None,
+            [(input, reason)] => {
+                let file = input.rsplit(['/', '\\']).next().unwrap_or(input);
+                let message = format!("{file} did not import: {reason}");
+                let short = context.clamped_row(&message, 3, true);
+                Some(if short == message {
+                    message
+                } else {
+                    format!(
+                        "Import failed for {}. Check your computer for details.",
+                        context.one_line_row(file, true)
+                    )
+                })
+            }
+            many => Some(format!(
+                "{} files did not import. Check your computer for details.",
+                many.len()
+            )),
+        };
+        if let Some(message) = failure {
+            screen = screen.banner(BannerLevel::Error, message);
         }
         if self.scores.is_empty() {
             return (

@@ -91,6 +91,9 @@ pub enum Held {
     Article,
     /// A book or a document the owner sent, bound for `Books`.
     Book,
+    /// Files for one of the other apps, such as photos for Frame, delivered
+    /// later by the same command that would have sent them at once.
+    App,
 }
 
 impl Held {
@@ -100,6 +103,7 @@ impl Held {
         match self {
             Self::Article => "article",
             Self::Book => "book",
+            Self::App => "app",
         }
     }
 
@@ -107,6 +111,7 @@ impl Held {
         match word {
             None | Some("article") => Some(Self::Article),
             Some("book") => Some(Self::Book),
+            Some("app") => Some(Self::App),
             // Written by a newer companion. Left where it is for that one to
             // send, and never guessed at.
             Some(_) => None,
@@ -117,10 +122,15 @@ impl Held {
     /// so a companion from before books could wait finds a record with no
     /// EPUB beside it and passes over it, where one named `.epub` would be
     /// sent to the articles shelf whatever it was.
+    ///
+    /// What an app is sent is a folder, because one send can be a dozen
+    /// photos or a score of many pages, and the command that delivers it
+    /// reads them where they lie.
     fn suffix(self) -> &'static str {
         match self {
             Self::Article => ".epub",
             Self::Book => ".book",
+            Self::App => ".parcel",
         }
     }
 }
@@ -135,6 +145,9 @@ pub struct Parcel {
     pub file_name: String,
     pub held: Held,
     pub bytes: Vec<u8>,
+    /// For an app, the command that delivers it, without the reader: the
+    /// files are read from the queue by that command rather than held here.
+    pub(crate) line: Vec<String>,
 }
 
 impl Parcel {
@@ -240,7 +253,7 @@ pub(crate) fn deliver_to_folders(
     if let Some(mark) = identity_of(&article.epub) {
         // In name order, the order the reader's shell lists them in, so the
         // simulator replaces the same copy the reader would.
-        let mut held: Vec<(PathBuf, Vec<u8>)> = fs::read_dir(&folder)
+        let mut books: Vec<(PathBuf, Vec<u8>)> = fs::read_dir(&folder)
             .into_iter()
             .flatten()
             .flatten()
@@ -251,10 +264,14 @@ pub(crate) fn deliver_to_folders(
             })
             .filter_map(|path| {
                 let bytes = fs::read(&path).ok()?;
-                contains(&bytes, mark.as_bytes()).then_some((path, bytes))
+                Some((path, bytes))
             })
             .collect();
-        held.sort_by(|one, other| one.0.cmp(&other.0));
+        books.sort_by(|one, other| one.0.cmp(&other.0));
+        let mut held: Vec<&(PathBuf, Vec<u8>)> = books
+            .iter()
+            .filter(|(_, bytes)| contains(bytes, mark.as_bytes()))
+            .collect();
         let name_of = |path: &Path| {
             path.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -262,6 +279,14 @@ pub(crate) fn deliver_to_folders(
         };
         if let Some((same, _)) = held.iter().find(|(_, bytes)| *bytes == article.epub) {
             return Ok(Saved::Already(name_of(same)));
+        }
+        if held.is_empty() {
+            if let Some(former) = former_identity(&article.epub) {
+                held = books
+                    .iter()
+                    .filter(|(_, bytes)| former.iter().all(|mark| contains(bytes, mark.as_bytes())))
+                    .collect();
+            }
         }
         if let Some((older, _)) = held.first() {
             replace(older, &article.epub, "article")?;
@@ -355,7 +380,8 @@ pub(crate) fn announce(inbox: &Path, tag: &str, record: &str, what: &str) -> Res
 /// What a clipped book is known by, as its package writes it.
 ///
 /// Every clip of one article carries the same identifier, made from the
-/// address it lives at, and the book is stored uncompressed, so the
+/// address it lives at, and every clip of one passage from it another, made
+/// from the address and the passage. The book is stored uncompressed, so the
 /// identifier can be looked for in the bytes of the books already on a
 /// reader without opening any of them. Returned with the brackets either
 /// side, so one identifier is never found inside a longer one. `None` for a
@@ -376,6 +402,45 @@ fn identity_of(epub: &[u8]) -> Option<String> {
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
     });
     plain.then(|| format!(">{identifier}<"))
+}
+
+/// What an article sent before books were known by their whole address is
+/// recognised by: the identifier it was given then, and the address it says
+/// it came from, which must both be in it.
+///
+/// The old identifier alone is shared by addresses that differ only in
+/// their punctuation, so a book for `/a/b` must not be taken for the one for
+/// `/a-b`. The address is looked for as the package writes it, inside its
+/// element, so a longer address is never taken for a shorter one.
+///
+/// Only a whole article has a former self. A passage was known by its page's
+/// address too, and cannot be told from the article that way, so an article
+/// sent again may replace a passage an older version sent, once. A passage
+/// sent now has no former self, and never replaces anything but its own copy.
+fn former_identity(epub: &[u8]) -> Option<[String; 2]> {
+    const OPENING: &[u8] = b"<dc:source>";
+    identity_of(epub)?.strip_prefix(">urn:cobalt:article-")?;
+    let start = epub
+        .windows(OPENING.len())
+        .position(|window| window == OPENING)?
+        + OPENING.len();
+    let rest = epub.get(start..)?;
+    let end = rest.iter().take(4096).position(|byte| *byte == b'<')?;
+    let written = std::str::from_utf8(&rest[..end]).ok()?;
+    // A line break would make several patterns of one for the reader's grep.
+    if written.is_empty() || written.contains(['\n', '\r']) {
+        return None;
+    }
+    let source = written
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    Some([
+        format!(">{}<", kobo_doc::epub::source_identifier(&source)),
+        format!("<dc:source>{written}</dc:source>"),
+    ])
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -441,12 +506,17 @@ pub(crate) fn taken(
 /// nothing to write. Otherwise the first copy in name order is replaced in
 /// place and keeps its name, and any older duplicates beside it are left
 /// alone, because they are the owner's files and not this script's to take.
+/// When no copy carries the identifier, one an older version sent is looked
+/// for by what it was known by then, as [`former_identity`] says.
 pub(crate) fn device_script(article: &Article) -> String {
     let mark = super::base64_encode(identity_of(&article.epub).unwrap_or_default().as_bytes());
+    let [former, whence] = former_identity(&article.epub).unwrap_or_default();
     let (before, after) = notice_halves(article);
     format!(
         "{opening}\
          mark=$(printf '%s' '{mark}' | base64 -d)\n\
+         former=$(printf '%s' '{former}' | base64 -d)\n\
+         whence=$(printf '%s' '{whence}' | base64 -d)\n\
          digest='{digest}'\n\
          older=''\n\
          if [ -n \"$mark\" ]; then\n\
@@ -455,6 +525,12 @@ pub(crate) fn device_script(article: &Article) -> String {
          set -- $(sha256sum < \"$held\")\n\
          if [ \"$1\" = \"$digest\" ]; then printf 'already=%s\\n' \"${{held##*/}}\"; exit 0; fi\n\
          [ -n \"$older\" ] || older=\"$held\"\n\
+         done\n\
+         fi\n\
+         if [ -z \"$older\" ] && [ -n \"$former\" ]; then\n\
+         for held in \"$dir\"/*.epub; do\n\
+         [ -f \"$held\" ] && grep -qF -- \"$former\" \"$held\" && grep -qF -- \"$whence\" \"$held\" || continue\n\
+         older=\"$held\"; break\n\
          done\n\
          fi\n\
          partial=\"$dir/.clip-$$.writing\"\n\
@@ -468,6 +544,8 @@ pub(crate) fn device_script(article: &Article) -> String {
          fi\n\
          {announcing}",
         opening = opening_script(DEVICE_ARTICLES, stem_of(&article.file_name)),
+        former = super::base64_encode(former.as_bytes()),
+        whence = super::base64_encode(whence.as_bytes()),
         digest = crate::sha256::hex_digest(&article.epub),
         epub = super::base64_encode(&article.epub),
         replacing = REPLACING_SCRIPT,
@@ -661,9 +739,41 @@ pub struct Waiting {
     /// The version of the kobo that put it in the queue. None for one kept
     /// before queued things said so.
     pub(crate) written_by: Option<String>,
+    /// For files kept for an app: which app, and how it is sent there.
+    pub app: Option<AppSend>,
+}
+
+/// How files kept for an app are sent once the reader is back: the app's
+/// own command, with the options the owner chose when they sent them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AppSend {
+    /// The command, such as `frame`.
+    pub app: String,
+    /// Its verb, such as `push`.
+    pub verb: String,
+    /// The options the send was made with, such as `--album Summer`.
+    pub options: Vec<String>,
+    /// What a removal takes off the reader, by the app's own ids.
+    pub names: Vec<String>,
+    /// A folder of the owner's that is read where it is when the reader is
+    /// back, rather than a copy kept in the queue.
+    pub path: Option<String>,
+    /// Whether the folder in the queue is handed over whole, as one
+    /// argument, rather than each thing in it as one.
+    pub whole: bool,
+    /// Why the reader would not take it the last time it was tried. Kept
+    /// so that the owner can see it, and so that the watcher does not try
+    /// the same refusal every half minute while the reader is awake.
+    pub refused: Option<String>,
 }
 
 impl Waiting {
+    /// Whether the reader would not take it the last time it was tried.
+    #[must_use]
+    pub fn was_refused(&self) -> bool {
+        self.app.as_ref().is_some_and(|send| send.refused.is_some())
+    }
+
     /// When it joined the queue, in seconds since 1970. Its name begins with
     /// the moment it was made, so there is no second clock to disagree.
     #[must_use]
@@ -677,7 +787,7 @@ impl Waiting {
         u64::try_from(millis / 1000).unwrap_or(0)
     }
 
-    fn file(&self, queue: &Path) -> PathBuf {
+    pub(crate) fn file(&self, queue: &Path) -> PathBuf {
         queue.join(format!("{}{}", self.id, self.held.suffix()))
     }
 
@@ -688,7 +798,9 @@ impl Waiting {
         if let Some(site) = &self.site {
             record = record.set("site", site.as_str());
         }
-        if self.held == Held::Book {
+        // An article says nothing, as articles kept before there were
+        // other kinds said nothing.
+        if self.held != Held::Article {
             record = record.set("kind", self.held.word());
         }
         if let Some(reader) = &self.reader {
@@ -702,6 +814,24 @@ impl Waiting {
         }
         if let Some(version) = &self.written_by {
             record = record.set("written_by", version.as_str());
+        }
+        if let Some(send) = &self.app {
+            record = record
+                .set("app", send.app.as_str())
+                .set("verb", send.verb.as_str())
+                .set("options", send.options.clone());
+            if !send.names.is_empty() {
+                record = record.set("names", send.names.clone());
+            }
+            if let Some(path) = &send.path {
+                record = record.set("path", path.as_str());
+            }
+            if send.whole {
+                record = record.set("whole", true);
+            }
+            if let Some(refused) = &send.refused {
+                record = record.set("refused", refused.as_str());
+            }
         }
         record.build().to_json()
     }
@@ -737,6 +867,7 @@ pub fn enqueue(queue: &Path, article: &Article, reader: Option<&str>) -> Result<
             .as_deref()
             .map(crate::sent_history::kept_address),
         written_by: Some(VERSION.to_owned()),
+        app: None,
     };
     write_whole(&waiting.file(queue), &article.epub)?;
     write_whole(
@@ -814,6 +945,7 @@ pub fn enqueue_book(queue: &Path, book: KeptBook<'_>) -> Result<Kept, String> {
         digest: Some(book.digest.to_owned()),
         url: None,
         written_by: Some(VERSION.to_owned()),
+        app: None,
     };
     let file = waiting.file(queue);
     let partial = file.with_extension("writing");
@@ -876,7 +1008,41 @@ pub fn waiting(queue: &Path) -> Vec<Waiting> {
                 digest: text("sha256"),
                 url: text("url"),
                 written_by: text("written_by"),
+                app: None,
             };
+            if waiting.held == Held::App {
+                // An app send whose record cannot say how to send it is
+                // one a newer kobo wrote in a way this one does not read.
+                waiting.app = Some(AppSend {
+                    app: text("app")?,
+                    verb: text("verb")?,
+                    options: record
+                        .get("options")
+                        .and_then(kobo_json::Value::as_array)?
+                        .iter()
+                        .map(|option| option.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<_>>>()?,
+                    names: match record.get("names") {
+                        None => Vec::new(),
+                        Some(names) => names
+                            .as_array()?
+                            .iter()
+                            .map(|name| name.as_str().map(str::to_owned))
+                            .collect::<Option<Vec<_>>>()?,
+                    },
+                    path: text("path"),
+                    whole: record.get("whole").and_then(kobo_json::Value::as_bool) == Some(true),
+                    refused: text("refused"),
+                });
+                // Its files are a folder, counted whole; a folder of the
+                // owner's read where it is costs the queue nothing.
+                let folder = waiting.file(queue);
+                if !fs::metadata(&folder).ok()?.is_dir() {
+                    return None;
+                }
+                waiting.bytes = folder_bytes(&folder);
+                return Some(waiting);
+            }
             // A record without its file is a write that never finished, or
             // one whose file somebody took away; either way there is
             // nothing to send.
@@ -906,6 +1072,22 @@ fn queue_order(id: &str) -> (u128, u128, u128, String) {
     )
 }
 
+/// How many bytes the files under `folder` hold, its folders included, and
+/// never following a link out of it.
+pub(crate) fn folder_bytes(folder: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => folder_bytes(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map_or(0, |meta| meta.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
 fn load(queue: &Path, waiting: &Waiting) -> std::io::Result<Parcel> {
     Ok(Parcel {
         title: waiting.title.clone(),
@@ -914,13 +1096,100 @@ fn load(queue: &Path, waiting: &Waiting) -> std::io::Result<Parcel> {
         file_name: waiting.file_name.clone(),
         held: waiting.held,
         bytes: fs::read(waiting.file(queue))?,
+        line: Vec::new(),
     })
 }
 
 fn forget(queue: &Path, waiting: &Waiting) {
     // The record goes first: without it the file is never sent again.
     let _ = fs::remove_file(queue.join(format!("{}.json", waiting.id)));
-    let _ = fs::remove_file(waiting.file(queue));
+    if waiting.held == Held::App {
+        let _ = fs::remove_dir_all(waiting.file(queue));
+    } else {
+        let _ = fs::remove_file(waiting.file(queue));
+    }
+}
+
+/// Writes down why the reader would not take what was kept for an app.
+fn note_refused(queue: &Path, waiting: &Waiting, why: &str) {
+    let mut noted = waiting.clone();
+    if let Some(send) = noted.app.as_mut() {
+        send.refused = Some(why.to_owned());
+    }
+    let _ = write_whole(
+        &queue.join(format!("{}.json", waiting.id)),
+        noted.record().as_bytes(),
+    );
+}
+
+/// Files for an app to keep for a reader: what the queue lists them as,
+/// how they will be sent, and how they are put in the queue's folder.
+pub struct KeptForApp<'a> {
+    /// What the queue lists them as, such as "12 photos for Frame".
+    pub title: &'a str,
+    pub send: AppSend,
+    /// How many bytes they will take in the queue, for the cap.
+    pub bytes: u64,
+    /// The serial of the saved reader they are for. An app send always
+    /// names one, because files meant for one reader's Frame have no
+    /// business on another's.
+    pub reader: &'a str,
+    /// Puts the files in the folder it is given.
+    pub fill: &'a dyn Fn(&Path) -> Result<(), String>,
+}
+
+/// Puts files for an app in the queue.
+///
+/// The folder is filled under another name and moved into place, and the
+/// record is written last, so a queue read half way through a copy finds
+/// nothing to send rather than half the photos.
+pub fn enqueue_app(queue: &Path, kept: &KeptForApp<'_>) -> Result<Waiting, String> {
+    make_private_folder(queue)
+        .map_err(|error| format!("could not make the queue at {}: {error}", queue.display()))?;
+    let held: u64 = waiting(queue).iter().map(|waiting| waiting.bytes).sum();
+    if held.saturating_add(kept.bytes) > MOST_WAITING_BYTES {
+        return Err(crate::console::unsupported(format!(
+            "{} is waiting for your Kobo already, and {} more would pass the {} that may \
+             wait at once. Wake the reader and run kobo queue send.",
+            crate::books::size_words(held),
+            crate::books::size_words(kept.bytes),
+            crate::books::size_words(MOST_WAITING_BYTES)
+        )));
+    }
+    let mut waiting = Waiting {
+        id: unique(),
+        title: kept.title.to_owned(),
+        site: None,
+        file_name: kept.title.to_owned(),
+        held: Held::App,
+        bytes: kept.bytes,
+        reader: Some(kept.reader.to_owned()),
+        digest: None,
+        url: None,
+        written_by: Some(VERSION.to_owned()),
+        app: Some(kept.send.clone()),
+    };
+    let folder = waiting.file(queue);
+    let partial = folder.with_extension("writing");
+    let _ = fs::remove_dir_all(&partial);
+    make_private_folder(&partial)
+        .map_err(|error| format!("could not keep the files for the reader: {error}"))?;
+    if let Err(error) = (kept.fill)(&partial).and_then(|()| {
+        fs::rename(&partial, &folder)
+            .map_err(|error| format!("could not keep the files for the reader: {error}"))
+    }) {
+        let _ = fs::remove_dir_all(&partial);
+        return Err(error);
+    }
+    waiting.bytes = folder_bytes(&folder);
+    write_whole(
+        &queue.join(format!("{}.json", waiting.id)),
+        waiting.record().as_bytes(),
+    )
+    .inspect_err(|_| {
+        let _ = fs::remove_dir_all(&folder);
+    })?;
+    Ok(waiting)
 }
 
 /// Takes one thing out of the queue without sending it, and says whether it
@@ -952,6 +1221,9 @@ pub struct Report {
     pub delivered: Vec<String>,
     /// How many of those were books and not articles.
     pub books: usize,
+    /// Which of those were files for an app, by the title the queue gave
+    /// them.
+    pub apps: Vec<String>,
     /// The queue entries that replaced an older copy on the reader. Each is
     /// in `delivered` as well.
     pub updated: Vec<String>,
@@ -987,7 +1259,10 @@ impl Report {
     /// went in the same sync are counted beside it, where a Books that knows
     /// to look can find them and one that does not is not misled.
     pub fn to_json(&self) -> String {
-        let articles = self.delivered.len().saturating_sub(self.books);
+        let articles = self
+            .delivered
+            .len()
+            .saturating_sub(self.books + self.apps.len());
         let mut reply = kobo_json::ObjectBuilder::new()
             .set("delivered", u32::try_from(articles).unwrap_or(u32::MAX))
             .set("waiting", u32::try_from(self.waiting).unwrap_or(u32::MAX));
@@ -1003,7 +1278,11 @@ impl Report {
     /// What landed, counted in words: "2 articles and 1 book".
     #[must_use]
     pub fn landed_words(&self) -> String {
-        things_word(self.delivered.len().saturating_sub(self.books), self.books)
+        let articles = self
+            .delivered
+            .len()
+            .saturating_sub(self.books + self.apps.len());
+        with_apps(things_word(articles, self.books), &self.apps)
     }
 }
 
@@ -1045,6 +1324,11 @@ pub struct Addressed<'a> {
     pub serial: Option<&'a str>,
     /// Whether this reader also takes what was sent to no reader by name.
     pub unnamed: bool,
+    /// Whether files an app's reader once refused are tried again. Only
+    /// when the owner asks, with `kobo queue send`: the watcher trying the
+    /// same refusal every half minute would spend the reader's radio on
+    /// an answer that has not changed.
+    pub again: bool,
 }
 
 impl Addressed<'_> {
@@ -1055,6 +1339,7 @@ impl Addressed<'_> {
     pub const UNASKED: Self = Self {
         serial: None,
         unnamed: true,
+        again: false,
     };
 
     fn takes(self, entry: &Waiting) -> bool {
@@ -1073,6 +1358,94 @@ impl Addressed<'_> {
 /// Why a book sent to one reader by name was not sent to the one reached.
 pub const UNCONFIRMED: &str =
     "Books sent to a particular reader wait for it, and this one could not be asked which reader it is.";
+
+/// Whether a sync given `patience`, with `time_left` of it, leaves `entry`
+/// for a sync with more time.
+///
+/// A book that could not finish in the time left at the slowest speed worth
+/// waiting for is not started. Cut off half way it would have spent the
+/// reader's radio and the rest of this sync on nothing, and a sync with the
+/// time for it is the one that should carry it.
+///
+/// Files for an app that could not finish that way even in the longest sync
+/// there is would never be started at all, and the queue took them. Their
+/// app shapes them before they go, as Frame makes a photo the size of the
+/// screen, so they often need far less, and a sync with that longest time
+/// tries them with all it has.
+fn leaves_for_later(entry: &Waiting, patience: Duration, time_left: Duration) -> bool {
+    if beyond_any_sync(entry) {
+        patience < LONGEST_SYNC
+    } else {
+        entry.held != Held::Article && crate::books::copy_time(entry.bytes) > time_left
+    }
+}
+
+/// Whether `entry` is files for an app too large to finish in the longest
+/// sync at the slowest speed worth waiting for.
+fn beyond_any_sync(entry: &Waiting) -> bool {
+    entry.held == Held::App && crate::books::copy_time(entry.bytes) > LONGEST_SYNC
+}
+
+/// What files for an app that did not finish in the longest sync are kept
+/// with, for the owner to read.
+const TOO_MANY_AT_ONCE: &str = "They did not finish going over in the two hours a sync \
+     may take. Remove them with kobo queue remove and send fewer at a time.";
+
+/// Sends one app's files with the app's own command, and says whether they
+/// went (`Some(true)`), were refused and stay for the owner (`Some(false)`),
+/// or found the reader gone, which ends the sync (`None`).
+///
+/// Files refused before are tried again only when `again` says the owner
+/// asked, with `kobo queue send`. Files beyond any sync that run out of
+/// time are kept the same way, with [`TOO_MANY_AT_ONCE`]: tried again at
+/// every look, they would hold the reader's radio for two hours at a time
+/// and never arrive.
+fn sync_app(
+    queue: &Path,
+    entry: &Waiting,
+    (time_left, again, beyond_any_sync): (Duration, bool, bool),
+    send: &mut impl FnMut(&Parcel, Duration) -> Result<Saved, Missed>,
+    report: &mut Report,
+) -> Option<bool> {
+    if entry.was_refused() && !again {
+        return Some(false);
+    }
+    let parcel = match crate::app_sends::parcel(queue, entry) {
+        Ok(parcel) => parcel,
+        Err(why) => {
+            note_refused(queue, entry, &why);
+            report.problem = Some(format!("Your Kobo did not get {}.", entry.title));
+            report.detail = Some(why);
+            return Some(false);
+        }
+    };
+    match send(&parcel, time_left) {
+        Ok(_) => {
+            forget(queue, entry);
+            note_sent(queue, entry, None);
+            report.delivered.push(entry.title.clone());
+            report.apps.push(entry.title.clone());
+            Some(true)
+        }
+        Err(Missed::Away(reason)) if beyond_any_sync && reason == crate::app_sends::RAN_OUT => {
+            note_refused(queue, entry, TOO_MANY_AT_ONCE);
+            report.problem = Some(format!("Your Kobo did not get {}.", entry.title));
+            report.detail = Some(TOO_MANY_AT_ONCE.to_owned());
+            Some(false)
+        }
+        Err(Missed::Away(reason)) => {
+            report.problem = Some(AWAY.to_owned());
+            report.detail = Some(reason);
+            None
+        }
+        Err(Missed::Refused(reason)) => {
+            note_refused(queue, entry, &reason);
+            report.problem = Some(format!("Your Kobo would not take {}.", entry.title));
+            report.detail = Some(reason);
+            Some(false)
+        }
+    }
+}
 
 /// Sends what is waiting and addressed to `reader`, articles first and each
 /// kind oldest first, until `patience` runs out or the reader stops
@@ -1107,6 +1480,7 @@ pub fn patience_for_all(waiting: &[Waiting]) -> Duration {
         .map(|entry| match entry.held {
             Held::Article => COPY_PATIENCE,
             Held::Book => crate::books::patience_for(entry.bytes),
+            Held::App => crate::app_sends::patience_for(entry.bytes),
         })
         .sum();
     whole.clamp(COPY_PATIENCE, LONGEST_SYNC)
@@ -1117,6 +1491,7 @@ fn deliver_parcel(reader: &Reader, parcel: &Parcel, patience: Duration) -> Resul
     match parcel.held {
         Held::Article => deliver(reader, &parcel.clone().into_article(), patience),
         Held::Book => crate::books::deliver_kept(reader, parcel, patience),
+        Held::App => crate::app_sends::deliver(reader, parcel, patience),
     }
 }
 
@@ -1136,8 +1511,12 @@ pub(crate) fn sync_with(
 /// at the head would spend the whole of a short sync, such as the one the
 /// reader's own Sync button gets, and the articles behind it would wait for
 /// a longer one that may be a day away.
+///
+/// Files for apps go among the books, in the order they were sent, because
+/// that order can matter to them: photos sent to replace an album and then
+/// a few more added to it have to arrive the same way round.
 fn in_sending_order(mut queued: Vec<Waiting>) -> Vec<Waiting> {
-    queued.sort_by_key(|waiting| waiting.held == Held::Book);
+    queued.sort_by_key(|waiting| waiting.held != Held::Article);
     queued
 }
 
@@ -1175,11 +1554,15 @@ pub(crate) fn sync_only(
         if time_left < LEAST_COPY {
             break;
         }
-        // A book that could not finish in the time left at the slowest speed
-        // worth waiting for is not started. Cut off half way it would have
-        // spent the reader's radio and the rest of this sync on nothing, and
-        // a sync with the time for it is the one that should carry it.
-        if entry.held == Held::Book && crate::books::copy_time(entry.bytes) > time_left {
+        if leaves_for_later(entry, patience, time_left) {
+            continue;
+        }
+        if entry.held == Held::App {
+            let timing = (time_left, addressed.again, beyond_any_sync(entry));
+            let Some(went) = sync_app(queue, entry, timing, &mut send, &mut report) else {
+                break;
+            };
+            left -= usize::from(went);
             continue;
         }
         let parcel = match load(queue, entry) {
@@ -1199,7 +1582,7 @@ pub(crate) fn sync_only(
                     "{} waiting for your Kobo could not be read on this computer, and is kept.",
                     match entry.held {
                         Held::Article => "An article",
-                        Held::Book => "A book",
+                        Held::Book | Held::App => "A book",
                     }
                 ));
                 report.detail = Some(format!("{}: {error}", entry.file(queue).display()));
@@ -1241,7 +1624,7 @@ pub(crate) fn sync_only(
                     "Your Kobo would not take {}.",
                     match entry.held {
                         Held::Article => "an article",
-                        Held::Book => "a book",
+                        Held::Book | Held::App => "a book",
                     }
                 ));
                 report.detail = Some(reason);
@@ -1320,6 +1703,7 @@ pub(crate) fn send_with(
     let addressed = Addressed {
         serial,
         unnamed: true,
+        again: false,
     };
     let report = sync_only(queue, SEND_PATIENCE, addressed, |parcel, left| {
         send(&reader, parcel, left)
@@ -1635,13 +2019,37 @@ pub fn things_word(articles: usize, books: usize) -> String {
     }
 }
 
+/// [`things_word`], with what went to apps after it: by its title when
+/// there is one, such as "12 photos for Frame", and counted when there are
+/// more.
+pub fn with_apps(things: String, apps: &[String]) -> String {
+    let apps = match apps {
+        [] => return things,
+        [one] => one.clone(),
+        several => format!("{} sends for apps", several.len()),
+    };
+    if things == "nothing" {
+        apps
+    } else {
+        format!("{things} and {apps}")
+    }
+}
+
 /// [`things_word`] for what is waiting.
 pub fn waiting_words(waiting: &[Waiting]) -> String {
     let books = waiting
         .iter()
         .filter(|waiting| waiting.held == Held::Book)
         .count();
-    things_word(waiting.len() - books, books)
+    let apps: Vec<String> = waiting
+        .iter()
+        .filter(|waiting| waiting.held == Held::App)
+        .map(|waiting| waiting.title.clone())
+        .collect();
+    with_apps(
+        things_word(waiting.len() - books - apps.len(), books),
+        &apps,
+    )
 }
 
 #[cfg(test)]
@@ -1990,6 +2398,200 @@ mod tests {
             String::from_utf8_lossy(&output.stderr).contains("would not take the name Tides.epub"),
             "{output:?}"
         );
+        let _ = fs::remove_dir_all(&card);
+    }
+
+    /// A page with an article on it, as a browser would hand it over.
+    fn page(title: &str, subject: &str) -> String {
+        let paragraph = format!(
+            "<p>{subject} is the matter of this whole page, and the page goes on about \
+             {subject} at length, sentence after sentence, so that any reader would take \
+             it for an article and keep every word of it.</p>"
+        );
+        format!(
+            "<!DOCTYPE html><html><head><title>{title}</title></head><body><article>\
+             <h1>{title}</h1>{}</article></body></html>",
+            paragraph.repeat(8)
+        )
+    }
+
+    /// A book made as one sent from the browser is made, with nothing
+    /// fetched and the same bytes for the same ask every time.
+    fn from_the_browser(url: &str, title: &str, html: &str, selection: Option<&str>) -> Article {
+        let mut ask = kobo_json::ObjectBuilder::new()
+            .set("url", url)
+            .set("title", title)
+            .set("html", html);
+        if let Some(selection) = selection {
+            ask = ask.set("kind", "selection").set("selection", selection);
+        }
+        let asked = crate::clip_host::asked(ask.build().to_json().as_bytes()).expect("an ask");
+        let source = crate::clip_host::source_of(&asked);
+        let options = kobo_article::Options {
+            pictures: false,
+            modified: Some("2026-12-12T09:00:00Z".to_owned()),
+            ..kobo_article::Options::default()
+        };
+        let clipping = crate::clip::make(&source, &options).expect("a book");
+        crate::clip::article_of(&clipping, Some(source.page()))
+    }
+
+    /// A whole page, a passage of it, and a page whose address differs only
+    /// in a slash, sent in the order that once left one book of the three.
+    fn three_sends() -> [Article; 3] {
+        let tides = page("Tides", "The pull of the moon");
+        [
+            from_the_browser("https://site.example/a-b", "Tides", &tides, None),
+            from_the_browser(
+                "https://site.example/a-b",
+                "Tides",
+                &tides,
+                Some("<p>The pull of the moon raises the sea twice a day.</p>"),
+            ),
+            from_the_browser(
+                "https://site.example/a/b",
+                "Currents",
+                &page("Currents", "The run of the current"),
+                None,
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_passage_and_a_page_at_an_address_that_reads_alike_each_land_as_books_of_their_own() {
+        let card = scratch("distinct-card");
+        let inbox = card.join("inbox");
+        let sends = three_sends();
+        let landed: Vec<Result<Saved, String>> = sends
+            .iter()
+            .map(|article| deliver_to_folders(&card, &inbox, article))
+            .collect();
+        assert_eq!(
+            landed,
+            [
+                Ok(Saved::New("Tides.epub".to_owned())),
+                Ok(Saved::New("Tides (2).epub".to_owned())),
+                Ok(Saved::New("Currents.epub".to_owned())),
+            ]
+        );
+        // Each is still known for itself when it is sent again.
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &sends[0]),
+            Ok(Saved::Already("Tides.epub".to_owned()))
+        );
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &sends[1]),
+            Ok(Saved::Already("Tides (2).epub".to_owned()))
+        );
+        let _ = fs::remove_dir_all(&card);
+    }
+
+    /// Runs the script that saves `article` on a reader against `card`, a
+    /// folder standing in for the reader's, and says what it said.
+    #[cfg(unix)]
+    fn saved_by_script(card: &Path, article: &Article) -> String {
+        let script = device_script(article)
+            .replace(DEVICE_ARTICLES, &card.join("Articles").to_string_lossy())
+            .replace(DEVICE_INBOX, &card.join("inbox").to_string_lossy());
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .expect("sh runs");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_reader_script_keeps_a_passage_and_a_page_at_an_address_that_reads_alike_apart() {
+        let card = scratch("distinct-script-card");
+        let run = |article: &Article| saved_by_script(&card, article);
+        let sends = three_sends();
+        let said: Vec<String> = sends.iter().map(run).collect();
+        assert_eq!(
+            said,
+            [
+                "saved=Tides.epub",
+                "saved=Tides (2).epub",
+                "saved=Currents.epub"
+            ]
+        );
+        assert_eq!(run(&sends[1]), "already=Tides (2).epub");
+        let _ = fs::remove_dir_all(&card);
+    }
+
+    /// An article as an older version made it, known by its address with
+    /// the punctuation flattened.
+    fn sent_before(url: &str, title: &str) -> Vec<u8> {
+        kobo_doc::epub::write_publication(&kobo_doc::epub::Publication {
+            title: title.to_owned(),
+            author: None,
+            language: "en".to_owned(),
+            publisher: None,
+            date: None,
+            source: Some(url.to_owned()),
+            identifier: None,
+            modified: "2026-12-01T09:00:00Z".to_owned(),
+            stylesheet: None,
+            pages: vec![kobo_doc::epub::Page {
+                title: title.to_owned(),
+                body: "<p>As it read a week ago.</p>".to_owned(),
+            }],
+            resources: Vec::new(),
+        })
+        .expect("a small book fits a zip")
+    }
+
+    /// A card holding what an older version sent from `/a/b` and `/a-b`,
+    /// the first in name order being the one from the other address.
+    fn card_from_before(name: &str) -> PathBuf {
+        let card = scratch(name);
+        let folder = card.join(ARTICLES);
+        fs::create_dir_all(&folder).expect("an articles folder");
+        let currents = sent_before("https://site.example/a/b", "Currents");
+        fs::write(folder.join("Currents.epub"), currents).expect("an older book");
+        let tides = sent_before("https://site.example/a-b", "Tides");
+        fs::write(folder.join("Tides.epub"), tides).expect("an older book");
+        card
+    }
+
+    #[test]
+    fn an_article_an_older_version_sent_is_updated_and_one_from_an_address_that_reads_alike_is_not()
+    {
+        let card = card_from_before("former-card");
+        let inbox = card.join("inbox");
+        let currents = fs::read(card.join(ARTICLES).join("Currents.epub")).expect("a book");
+        let [tides, passage, _] = three_sends();
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &tides),
+            Ok(Saved::Updated("Tides.epub".to_owned()))
+        );
+        assert_eq!(
+            fs::read(card.join(ARTICLES).join("Currents.epub")).expect("a book"),
+            currents,
+            "the book from the other address was left as it was"
+        );
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &passage),
+            Ok(Saved::New("Tides (2).epub".to_owned())),
+            "a passage never stands in for the article it came from"
+        );
+        let _ = fs::remove_dir_all(&card);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_reader_script_updates_an_article_an_older_version_sent_and_only_that_one() {
+        let card = card_from_before("former-script-card");
+        let currents = fs::read(card.join(ARTICLES).join("Currents.epub")).expect("a book");
+        let [tides, passage, _] = three_sends();
+        assert_eq!(saved_by_script(&card, &tides), "updated=Tides.epub");
+        assert_eq!(
+            fs::read(card.join(ARTICLES).join("Currents.epub")).expect("a book"),
+            currents
+        );
+        assert_eq!(saved_by_script(&card, &passage), "saved=Tides (2).epub");
         let _ = fs::remove_dir_all(&card);
     }
 
@@ -2347,6 +2949,7 @@ mod tests {
         let to_the_bedroom = Addressed {
             serial: Some("N111"),
             unnamed: true,
+            again: false,
         };
         let report = sync_only(
             &queue,
@@ -2364,6 +2967,7 @@ mod tests {
         let to_the_study = Addressed {
             serial: Some("N222"),
             unnamed: false,
+            again: false,
         };
         let report = sync_only(
             &queue,
@@ -2383,6 +2987,7 @@ mod tests {
         let to_the_bedroom = Addressed {
             serial: Some("N111"),
             unnamed: true,
+            again: false,
         };
         let report = sync_only(
             &queue,
@@ -2399,6 +3004,7 @@ mod tests {
         let to_the_study = Addressed {
             serial: Some("N222"),
             unnamed: false,
+            again: false,
         };
         let report = sync_only(
             &queue,
@@ -2459,6 +3065,7 @@ mod tests {
         let only_its_own = Addressed {
             serial: Some("N222"),
             unnamed: false,
+            again: false,
         };
         let report = sync_only(&queue, Duration::from_secs(60), only_its_own, |_, _| {
             panic!("an article for nobody by name went to a reader that takes only its own")
@@ -2605,6 +3212,98 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, kept.id);
         assert!(!novel.file(&queue).exists());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    /// Photos kept for the reader with serial `N111`, which come to `bytes`
+    /// before Frame makes each the size of the screen. The file is given its
+    /// length without being written, so a gigabyte takes no room on the disk.
+    fn photos_for_frame(queue: &Path, bytes: u64) -> Waiting {
+        enqueue_app(
+            queue,
+            &KeptForApp {
+                title: "900 photos for Frame",
+                send: AppSend {
+                    app: "frame".to_owned(),
+                    verb: "push".to_owned(),
+                    options: Vec::new(),
+                    names: Vec::new(),
+                    path: None,
+                    whole: false,
+                    refused: None,
+                },
+                bytes,
+                reader: "N111",
+                fill: &|into: &Path| {
+                    fs::File::create(into.join("harbour.png"))
+                        .and_then(|file| file.set_len(bytes))
+                        .map_err(|error| error.to_string())
+                },
+            },
+        )
+        .expect("kept")
+    }
+
+    const TO_N111: Addressed<'static> = Addressed {
+        serial: Some("N111"),
+        unnamed: false,
+        again: false,
+    };
+
+    #[test]
+    fn photos_too_large_for_the_slowest_copy_in_any_sync_are_still_tried_by_a_sync_with_the_most_time(
+    ) {
+        let queue = scratch("photo-batch");
+        photos_for_frame(&queue, 1 << 30);
+        assert!(
+            crate::books::copy_time(1 << 30) > LONGEST_SYNC,
+            "a gigabyte of photos, as the outside review sent"
+        );
+        let given = std::cell::RefCell::new(Vec::new());
+        let send = |_: &Parcel, left: Duration| {
+            given.borrow_mut().push(left);
+            Ok(Saved::New(String::new()))
+        };
+        sync_only(&queue, SEND_PATIENCE, TO_N111, send);
+        assert!(
+            given.borrow().is_empty(),
+            "a clip's minute was spent on photos it could not finish"
+        );
+        let report = sync_only(&queue, patience_for_all(&waiting(&queue)), TO_N111, send);
+        let given = given.into_inner();
+        let [left] = given.as_slice() else {
+            panic!("tried {} times", given.len());
+        };
+        assert!(*left > LONGEST_SYNC - Duration::from_secs(60), "{left:?}");
+        assert_eq!(report.delivered, ["900 photos for Frame"]);
+        assert!(waiting(&queue).is_empty());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn photos_that_did_not_finish_in_the_longest_sync_wait_for_the_owner_to_send_fewer() {
+        let queue = scratch("photo-batch-ran-out");
+        photos_for_frame(&queue, 1 << 30);
+        let report = sync_only(
+            &queue,
+            patience_for_all(&waiting(&queue)),
+            TO_N111,
+            |_, _| Err(Missed::Away(crate::app_sends::RAN_OUT.to_owned())),
+        );
+        assert_eq!(
+            report.problem.as_deref(),
+            Some("Your Kobo did not get 900 photos for Frame.")
+        );
+        let detail = report.detail.unwrap_or_default();
+        assert!(detail.contains("send fewer at a time"), "{detail}");
+        let [kept] = waiting(&queue).try_into().expect("still waiting");
+        assert!(kept.was_refused(), "the watcher would try it every look");
+        let mut asked = 0;
+        sync_only(&queue, LONGEST_SYNC, TO_N111, |_, _| {
+            asked += 1;
+            Ok(Saved::New(String::new()))
+        });
+        assert_eq!(asked, 0, "the watcher tried it again");
         let _ = fs::remove_dir_all(&queue);
     }
 

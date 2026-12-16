@@ -50,8 +50,9 @@ const DELIVERY_PATIENCE: Duration = Duration::from_secs(60);
 const DEVICE_TRUST: &str = "/mnt/onboard/.adds/cobalt/trust";
 const DEVICE_STATE: &str = "/mnt/onboard/.adds/cobalt/state";
 
-const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet]\n\
-                     \x20      kobo sidekick setup [AGENT] | run [--foreground] | status | stop | sample | test\n\
+const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --browser-live | --no-browser]\n\
+                     \x20      kobo sidekick setup [AGENT] | run [--foreground] | status [--json] | stop | sample | test [--json]\n\
+                     \x20      kobo sidekick keep [--once]\n\
                      \n\
                      The helper on this computer that the reader's Sidekick and Deck apps talk to: a\n\
                      coding agent's questions are answered from the reader, and Deck's pads run here.\n\
@@ -62,7 +63,17 @@ const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader
                      \x20 run      Start the helper in the background. --foreground keeps it in this\n\
                      \x20          terminal and shows what it says.\n\
                      \x20 status   Whether the helper is running and whether a reader is watching.\n\
-                     \x20 stop     Stop the helper this command started.\n\
+                     \x20 stop     Stop the helper this command started. The Cobalt window then\n\
+                     \x20          leaves it stopped until kobo sidekick run.\n\
+                     \x20 keep     Keep the helper running, which Sync on the reader's Articles\n\
+                     \x20          shelf needs, and the reader's pairing current, looking every\n\
+                     \x20          minute until stopped. A helper that stopped is started again, and\n\
+                     \x20          one left from before an update is started from the new release.\n\
+                     \x20          When this computer's network address changes, the reader paired\n\
+                     \x20          by kobo sidekick init is paired again at the new address, keeping\n\
+                     \x20          its Tailscale name, once that reader is found on the same network\n\
+                     \x20          and proves it is the saved one. The Cobalt window does this while\n\
+                     \x20          it is open. --once looks once and stops.\n\
                      \x20 sample   Run the helper with made-up questions, to see the reader's side\n\
                      \x20          with no agent set up.\n\
                      \x20 test     Send the running helper one harmless question and print the answer\n\
@@ -70,7 +81,7 @@ const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader
 
 /// What `kobo sidekick init --help` prints: the usage, and what each way of
 /// choosing this computer's address means for where the pairing works.
-const INIT_HELP: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet]
+const INIT_HELP: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --browser-live | --no-browser]
 
 Pairs Sidekick, Deck, Books and Paperterm on the reader with this computer.
 Each is given where to reach this computer:
@@ -79,6 +90,11 @@ Each is given where to reach this computer:
                   on a tailnet, its Tailscale name as well, which works from any
                   network while Tailscale is on here and on the reader. Each app
                   tries the one that last answered first, then the other.
+  --browser       Pair Browse for on-demand rendering. Selected page URLs go to this
+                  computer over TLS. Requires Node.js and Chrome or Chromium.
+  --browser-live  Also enable interactive tabs via Render with JavaScript.
+                  Taps and text sent in these tabs go through this computer.
+  --no-browser    Remove this reader’s Browse pairing.
   --tailnet       This computer's Tailscale name only.
   --host ADDRESS  The address or name you give, only. Repeat it to name more in
                   the certificates; the reader is given the first, or the
@@ -107,11 +123,31 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             ("init", extra) => init(extra),
             ("setup", extra) => setup(extra),
             ("run", extra) => run(extra),
+            ("status", [flag]) if flag == "--json" => {
+                let running = listening();
+                crate::console::Console::print_json(
+                    "sidekick status",
+                    &serde_json::json!({
+                        "running": running,
+                        "watching": if running { reader_watching() } else { None },
+                        "managed": read_pid().is_some(),
+                    }),
+                );
+                Ok(())
+            }
             ("status", []) => {
                 status();
                 Ok(())
             }
             ("stop", []) => stop(),
+            ("keep", []) => {
+                keep::command(false);
+                Ok(())
+            }
+            ("keep", [once]) if once == "--once" => {
+                keep::command(true);
+                Ok(())
+            }
             ("sample", []) => sample(),
             ("test", extra) => test(extra),
             _ => Err(USAGE.to_owned()),
@@ -128,7 +164,17 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
 /// one, the address and codes are printed for the reader's screens instead.
 fn init(arguments: &[String]) -> Result<(), String> {
     let (target, rest) = super::targets::TargetArgs::parse(arguments)?;
-    let (hosts, prefer_tailnet) = parse_hosts(&rest)?;
+    let mut browser = None;
+    let mut hosts_only = Vec::new();
+    for word in rest {
+        match word.as_str() {
+            "--browser" | "--browser-live" | "--no-browser" if browser.is_none() => {
+                browser = Some((word != "--no-browser", word == "--browser-live"));
+            }
+            _ => hosts_only.push(word),
+        }
+    }
+    let (hosts, prefer_tailnet) = parse_hosts(&hosts_only)?;
     let helper = locate()?;
     // The reader is found before anything is minted, so a name that does not
     // resolve leaves nothing half done behind it.
@@ -142,7 +188,15 @@ fn init(arguments: &[String]) -> Result<(), String> {
         computers,
         helper_is_stale,
     } = mint(&helper, &hosts, prefer_tailnet, simulator)?;
-    let pairing = Pairing::gather(&computers)?;
+    let mut pairing = Pairing::gather(&computers)?;
+    if let Some((enable, live)) = browser {
+        if destination.is_none() {
+            return Err("Choose a saved reader, --device or --sim to pair Browse.".into());
+        }
+        pairing
+            .apps
+            .push(browser_pairing(enable, live, &computers, simulator)?);
+    }
     let Some(destination) = destination else {
         println!(
             "No reader is saved on this computer, so nothing was written to one.\n\
@@ -163,7 +217,7 @@ fn init(arguments: &[String]) -> Result<(), String> {
             );
             false
         }
-        Destination::Reader(host) => {
+        Destination::Reader(host, name) => {
             let changed = deliver(host, &pairing.roots, &pairing.apps).map_err(|error| {
                 format!(
                     "{error}\n\nThis computer is ready. Run kobo sidekick init again once the \
@@ -182,9 +236,24 @@ fn init(arguments: &[String]) -> Result<(), String> {
             // Only sharpens what a later Paperterm session says if this
             // computer moves, so failing to write it undoes nothing.
             let _ignored = kobo_stream::record_paired_hosts(&computers);
+            // Which reader holds this pairing, so it is that reader, and no
+            // other, that is paired again when this computer moves.
+            keep::remember_paired_reader(host, name.as_deref());
             changed
         }
     };
+    if let Some((enable, live)) = browser {
+        println!(
+            "{}",
+            if live {
+                "Interactive browsing enabled. This computer receives taps and text in live tabs, including Google Maps."
+            } else if enable {
+                "In Browse, choose More → Render with JavaScript to request a snapshot."
+            } else {
+                "Removed the Browse pairing."
+            }
+        );
+    }
     if restart {
         println!("{RESTART_ONCE}");
     }
@@ -238,6 +307,18 @@ fn mint(
     if let Some(named) = &plan.named {
         println!("{named}");
     }
+    mint_planned(helper, plan, local.as_deref(), simulator)
+}
+
+/// Mints both identities for hosts already decided, saying nothing: `init`
+/// has said what the plan is, and the keeper that pairs a reader again
+/// speaks only once it is done.
+fn mint_planned(
+    helper: &Path,
+    plan: super::tailnet::Plan,
+    local: Option<&str>,
+    simulator: bool,
+) -> Result<Minted, String> {
     // The helper finds the local address itself each time it starts and
     // keeps what it is given here for good. So it is given every host but
     // that one: an address the router handed out would otherwise stay in its
@@ -245,7 +326,7 @@ fn mint(
     let extra: Vec<String> = plan
         .certificate
         .iter()
-        .filter(|host| Some(host.as_str()) != local.as_deref())
+        .filter(|host| Some(host.as_str()) != local)
         .cloned()
         .collect();
     let leaf = config()?.join("cert.pem");
@@ -253,6 +334,7 @@ fn mint(
     let output = Command::new(helper)
         .arg("init")
         .args(super::host_flags(&extra))
+        .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("run {}: {error}", helper.display()))?;
     if !output.status.success() {
@@ -330,7 +412,9 @@ fn parse_hosts(rest: &[String]) -> Result<(Vec<String>, bool), String> {
 /// Where the pairing goes.
 enum Destination {
     Simulator,
-    Reader(String),
+    /// A reader's address, and the name it is saved under when it was
+    /// named by one.
+    Reader(String, Option<String>),
 }
 
 /// The target named on the command line, or the reader saved on this
@@ -345,17 +429,19 @@ fn destination(target: &super::targets::TargetArgs) -> Result<Option<Destination
                 if !super::valid_device_host(&host) {
                     return Err(format!("{host:?} is not an address this can reach"));
                 }
-                Destination::Reader(host)
+                Destination::Reader(host, None)
             }
-            Target::Nickname(name) => Destination::Reader(super::targets::resolve_nickname(&name)?),
+            Target::Nickname(name) => {
+                Destination::Reader(super::targets::resolve_nickname(&name)?, Some(name))
+            }
         }));
     }
     Ok(match super::targets::configured_default() {
-        Some(DefaultReader::Address(host)) => Some(Destination::Reader(host)),
+        Some(DefaultReader::Address(host)) => Some(Destination::Reader(host, None)),
         Some(DefaultReader::Nickname(name)) => {
             let host = super::targets::resolve_nickname(&name)?;
             println!("Using your saved reader \"{name}\" at {host}.");
-            Some(Destination::Reader(host))
+            Some(Destination::Reader(host, Some(name)))
         }
         None => None,
     })
@@ -375,6 +461,63 @@ pub(crate) struct AppPairing {
     key: &'static str,
     /// What is written under the key, or `None` to remove the key.
     value: Option<String>,
+}
+
+// A separate random credential keeps the browser out of Sidekick's other routes.
+fn browser_pairing(
+    enable: bool,
+    live: bool,
+    computers: &[String],
+    simulator: bool,
+) -> Result<AppPairing, String> {
+    let mut pairing = AppPairing {
+        app: "browser",
+        key: "chromium",
+        value: None,
+    };
+    if !enable {
+        return Ok(pairing);
+    }
+    let file = config()?.join("browser-token");
+    let token = if file.exists() {
+        fs::read_to_string(&file).map_err(|e| e.to_string())?
+    } else {
+        use std::io::Write;
+        let mut bytes = [0_u8; 32];
+        kobo_abi::entropy::random_bytes(&mut bytes).map_err(|e| e.to_string())?;
+        let token = super::base64_encode(&bytes);
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+            .open(&file)
+            .and_then(|mut f| f.write_all(token.as_bytes()))
+            .map_err(|e| e.to_string())?;
+        token
+    };
+    if token.len() != 44 {
+        return Err("Invalid Browse pairing file".into());
+    }
+    let mut lines = vec![token];
+    if simulator {
+        lines.push(host_port("127.0.0.1", READER_PORT));
+    } else {
+        lines.extend(
+            computers
+                .iter()
+                .take(2)
+                .map(|host| host_port(host, READER_PORT)),
+        );
+    }
+    if live {
+        lines.push("live".to_owned());
+    }
+    pairing.value = Some(lines.join("\n"));
+    Ok(pairing)
 }
 
 impl AppPairing {
@@ -502,7 +645,10 @@ impl Pairing {
                 &self.paperterm_code,
             ),
         ];
-        for pairing in local {
+        for pairing in local
+            .iter()
+            .chain(self.apps.iter().filter(|app| app.app == "browser"))
+        {
             let directory = kobo_sim::simulated_state_root(pairing.app);
             fs::create_dir_all(&directory)
                 .map_err(|error| format!("create {}: {error}", directory.display()))?;
@@ -510,6 +656,8 @@ impl Pairing {
             if let Some(value) = &pairing.value {
                 fs::write(&path, value.as_bytes())
                     .map_err(|error| format!("write {}: {error}", path.display()))?;
+            } else {
+                forget_simulated(pairing.app, pairing.key)?;
             }
             // The simulator reaches this computer at loopback alone, so a
             // hosts record from a reader's pairing has no place here.
@@ -667,6 +815,8 @@ fn run(arguments: &[String]) -> Result<(), String> {
     if listening() {
         return Err("the Sidekick helper is already running".to_owned());
     }
+    // Asked for by name, so the window is free to keep it running again.
+    keep::release_hold();
     if foreground {
         let status = Command::new(&helper)
             .arg("run")
@@ -707,6 +857,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
     while Instant::now() < deadline {
         if listening() {
             write_pid(pid)?;
+            keep::remember_helper(&helper);
             println!(
                 "Sidekick helper started in the background (PID {pid}).\nRun 'kobo sidekick test' to send the reader a harmless question, or 'kobo sidekick stop' to stop it."
             );
@@ -735,7 +886,14 @@ fn status() {
         println!("  started  PID {pid} by this companion");
     }
     if !running {
-        println!("Run 'kobo sidekick run' to start it.");
+        if keep::held() {
+            println!(
+                "Stopped with 'kobo sidekick stop', so the Cobalt window leaves it stopped. Run \
+                 'kobo sidekick run' to start it."
+            );
+        } else {
+            println!("Run 'kobo sidekick run' to start it.");
+        }
         return;
     }
     println!("{}", reader_line(reader_watching()));
@@ -784,6 +942,9 @@ fn stop() -> Result<(), String> {
             Ok(())
         };
     };
+    // Stopped by name, so the window does not start it again behind the
+    // owner's back; kobo sidekick run lifts this.
+    keep::hold();
     // A helper that is not answering has gone, and the number it left behind
     // may by now belong to something else entirely. Signalling it would end
     // that instead, so a silent helper's record is only cleared.
@@ -792,6 +953,13 @@ fn stop() -> Result<(), String> {
         println!("The Sidekick helper is not running.");
         return Ok(());
     }
+    halt(pid)?;
+    println!("Sidekick helper stopped.");
+    Ok(())
+}
+
+/// Ends the helper running as `pid` and waits until it no longer answers.
+fn halt(pid: u32) -> Result<(), String> {
     let signalled = stop_command(pid)
         .status()
         .map_err(|error| format!("stop PID {pid}: {error}"))?;
@@ -803,7 +971,6 @@ fn stop() -> Result<(), String> {
     while Instant::now() < deadline {
         if !listening() {
             clear_pid();
-            println!("Sidekick helper stopped.");
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -864,16 +1031,19 @@ fn sample() -> Result<(), String> {
 
 /// Sends the reader a question of the companion's own and prints the answer.
 fn test(arguments: &[String]) -> Result<(), String> {
-    if !arguments.is_empty() {
-        return Err(USAGE.to_owned());
-    }
-    if !listening() {
+    test_with(arguments, listening)
+}
+
+fn test_with(arguments: &[String], is_listening: impl FnOnce() -> bool) -> Result<(), String> {
+    let json = match arguments {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => return Err(USAGE.to_owned()),
+    };
+    if !is_listening() {
         return Err(
             "the Sidekick helper is not running; start it with 'kobo sidekick run'".to_owned(),
         );
-    }
-    if reader_watching() == Some(false) {
-        println!("Sidekick is not open on a reader yet. Open it there; this test waits for it.");
     }
     // Nothing here runs anything. The detail says so, because the whole point
     // of the test is that answering it is safe either way. An agent's own
@@ -885,7 +1055,7 @@ fn test(arguments: &[String]) -> Result<(), String> {
         .set("tool", "Sample")
         .set(
             "detail",
-            "This is a test from your computer. Nothing runs whichever you choose.",
+            "This is a test. Choosing Allow or Deny won’t run a command.",
         )
         .set("choices", kobo_json::Value::Array(Vec::new()))
         .set("permission", true)
@@ -893,32 +1063,26 @@ fn test(arguments: &[String]) -> Result<(), String> {
         .set("wait_for_reader", true)
         .build()
         .to_json();
-    println!(
-        "Sent a test question to the reader. Pick it up and answer; waiting up to {} seconds.",
-        TEST_PATIENCE.as_secs()
-    );
-    let reply = post_ask(&body, TEST_PATIENCE)?;
-    let decision = kobo_json::parse(&reply)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("decision")
-                .and_then(kobo_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
-    match decision.as_str() {
-        "allow" => println!("The reader answered: allow. The whole path works."),
-        "deny" => println!("The reader answered: deny. The whole path works."),
-        "" | "pass" => println!(
-            "The reader left it for the terminal, which is also an answer: the question reached it and came back."
-        ),
-        other => println!("The reader answered: {other}. The whole path works."),
+    if !json {
+        println!("Open Sidekick on your Kobo and answer the test question.");
+    }
+    let decision = post_ask(&body, TEST_PATIENCE)?;
+    if json {
+        crate::console::Console::print_json(
+            "sidekick test",
+            &serde_json::json!({"decision":decision}),
+        );
+    } else {
+        match decision {
+            "allow" => println!("Your Kobo answered Allow."),
+            "deny" => println!("Your Kobo answered Deny."),
+            _ => println!("The question was left for the terminal or timed out. Choose Allow or Deny to test the connection."),
+        }
     }
     Ok(())
 }
 
-fn post_ask(body: &str, patience: Duration) -> Result<String, String> {
+fn post_ask(body: &str, patience: Duration) -> Result<&'static str, String> {
     let mut stream = TcpStream::connect(("127.0.0.1", HOOK_PORT))
         .map_err(|error| format!("reach the helper on port {HOOK_PORT}: {error}"))?;
     stream
@@ -941,18 +1105,35 @@ fn post_ask(body: &str, patience: Duration) -> Result<String, String> {
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
         ) {
             format!(
-                "nobody answered on the reader within {} minutes; the question is still waiting there",
+                "No answer arrived within {} minutes. Open Sidekick on your Kobo and try again.",
                 patience.as_secs() / 60
             )
         } else {
             format!("wait for the answer: {error}")
         }
     })?;
+    test_decision(&response)
+}
+
+// A pass can mean either an explicit deferral or a timeout. A missing
+// decision or an HTTP error never establishes a successful round trip.
+fn test_decision(response: &[u8]) -> Result<&'static str, String> {
+    let invalid = "Sidekick returned an invalid reply. Restart the helper and try again.";
     let head = response
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
-        .ok_or("the helper sent something this companion could not read")?;
-    Ok(String::from_utf8_lossy(&response[head + 4..]).into_owned())
+        .ok_or(invalid)?;
+    if !response.starts_with(b"HTTP/1.1 200 ") {
+        return Err(invalid.to_owned());
+    }
+    let data: serde_json::Value =
+        serde_json::from_slice(&response[head + 4..]).map_err(|_| invalid)?;
+    match data["decision"].as_str() {
+        Some("allow") => Ok("allow"),
+        Some("deny") => Ok("deny"),
+        Some("pass") => Ok("pass"),
+        _ => Err(invalid.to_owned()),
+    }
 }
 
 /// Whether anything is answering where the helper listens.
@@ -973,6 +1154,11 @@ fn companion() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("kobo"))
 }
 
+/// The helper's file name on this system.
+fn helper_name() -> String {
+    format!("kobo-sidekickd{}", std::env::consts::EXE_SUFFIX)
+}
+
 /// The helper beside this binary first, then whatever is on PATH.
 ///
 /// Beside first because that is where a release puts them together, and an
@@ -981,7 +1167,7 @@ fn companion() -> PathBuf {
 /// builtin and not a program: starting it directly found nothing on Linux or
 /// Windows, and on Windows the helper is also named with `.exe`.
 fn locate() -> Result<PathBuf, String> {
-    let name = format!("kobo-sidekickd{}", std::env::consts::EXE_SUFFIX);
+    let name = helper_name();
     let beside = std::env::current_exe()
         .ok()
         .and_then(|here| here.parent().map(|directory| directory.join(&name)));
@@ -1001,6 +1187,9 @@ fn locate() -> Result<PathBuf, String> {
 
 /// The helper's own folder, found the way the helper finds it, so the two
 /// never disagree about where the pairing code lives.
+#[path = "sidekick_keep.rs"]
+pub(crate) mod keep;
+
 fn config() -> Result<PathBuf, String> {
     if let Some(root) = std::env::var_os("KOBO_SIDEKICK_CONFIG_DIR") {
         return Ok(PathBuf::from(root).join("sidekick"));
@@ -1047,14 +1236,14 @@ mod tests {
     fn every_verb_is_one_the_other_helpers_already_use() {
         // Sync established setup, run, status and stop, and an owner who has
         // used one helper should not have to learn another vocabulary.
-        for verb in ["setup", "run", "status", "stop", "sample", "test"] {
+        for verb in ["setup", "run", "status", "stop", "sample", "test", "keep"] {
             assert!(USAGE.contains(verb), "{verb} is not in the usage line");
         }
     }
 
     #[test]
     fn an_unknown_verb_prints_the_usage_rather_than_guessing() {
-        for arguments in [vec![], words(&["restart"]), words(&["status", "--json"])] {
+        for arguments in [vec![], words(&["restart"]), words(&["status", "--unknown"])] {
             let error = command(&arguments).expect_err("refused");
             assert_eq!(error, USAGE, "{arguments:?}");
         }
@@ -1281,10 +1470,32 @@ mod tests {
     }
 
     #[test]
+    fn a_test_requires_a_recognised_answer_and_a_successful_response() {
+        for decision in ["allow", "deny", "pass"] {
+            let body = serde_json::json!({"decision":decision});
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{body}");
+            assert_eq!(super::test_decision(reply.as_bytes()).unwrap(), decision);
+        }
+        for reply in [
+            "HTTP/1.1 403 Forbidden\r\n\r\n{\"decision\":\"allow\"}",
+            "HTTP/1.1 200 OK\r\n\r\n{}",
+            "HTTP/1.1 200 OK\r\n\r\n{\"decision\":\"chose\"}",
+            "not a response",
+        ] {
+            assert!(super::test_decision(reply.as_bytes()).is_err());
+        }
+        assert!(super::test_with(&words(&["--json"]), || false)
+            .unwrap_err()
+            .contains("kobo sidekick run"));
+    }
+
+    #[test]
     fn test_refuses_extra_arguments_and_says_how_to_start_the_helper() {
         // With nothing listening, `test` has one useful thing to say, and it
         // is not a connection error.
-        let error = command(&words(&["test"])).expect_err("nothing is listening");
+        // Never send a sample question to a real helper running on the test host.
+        assert!(super::test_with(&words(&["extra"]), || panic!("unexpected probe")).is_err());
+        let error = super::test_with(&[], || false).expect_err("nothing is listening");
         assert!(
             error.contains("kobo sidekick run"),
             "the way out is missing: {error}"

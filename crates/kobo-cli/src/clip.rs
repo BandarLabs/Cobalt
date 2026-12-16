@@ -18,7 +18,7 @@ usage: kobo clip URL [--sim | --device IP | --reader NAME] [--colour] [--no-pict
        kobo clip PAGE.html --url URL [same options]
        kobo clip URL --out FILE.epub|FOLDER
        kobo clip URL --later
-       kobo clip sync [--sim | --device IP | --reader NAME]
+       kobo clip sync [--sim | --device IP | --reader NAME] [--saved-only] [--json]
        kobo clip install --browser chrome|edge|brave|chromium|firefox|safari | --all
        kobo clip uninstall [--browser NAME | --all]
 
@@ -43,6 +43,9 @@ A page clipped again replaces the copy the reader has, under the same name,
 when anything in it changed, and leaves it alone when nothing did.
 
 kobo clip sync sends what is waiting now, books kept by kobo send among it.
+--saved-only sends only to a reader saved on this computer that proves it is
+that reader with the key it was saved with, which is how Sync on the reader
+is answered; --json prints the result as one line for a program.
 kobo queue lists what is waiting and removes what was sent by mistake.
 
 install adds Send to Kobo to a browser's toolbar and right-click menu, and
@@ -271,7 +274,7 @@ pub(crate) fn make(
             kobo_article::clip(&html, url, &fetch, options)
         }
         Source::Html { html, url } => kobo_article::clip_rendered(html, url, &fetch, options),
-        Source::Selection { html, url } => kobo_article::clip(html, url, &fetch, options),
+        Source::Selection { html, url } => kobo_article::clip_selection(html, url, &fetch, options),
         Source::Address(address) => {
             eprintln!("Fetching {address}");
             // Read against wherever the address redirected to, so the page's
@@ -492,8 +495,7 @@ fn said_of(refusal: &kobo_article::Refusal) -> String {
         // download here could get: a subscriber's browser shows the whole
         // of a story behind a paywall.
         Refusal::Blocked | Refusal::NotAnArticle | Refusal::Paywalled => format!(
-            "{refusal} Open it in Chrome, Edge, Brave or Firefox and use Send to Kobo there, \
-             which sends the page as you see it."
+            "{refusal} Open the full article in your browser, then use the Send to Kobo extension."
         ),
         _ => refusal.to_string(),
     }
@@ -593,11 +595,15 @@ const SYNC_PATIENCE: std::time::Duration = std::time::Duration::from_secs(100);
 /// helper runs this for Sync on the reader, and hands the line to Books.
 fn sync(arguments: &[String]) -> Result<(), String> {
     let (target, rest) = super::targets::TargetArgs::parse(arguments)?;
-    let json = match rest.as_slice() {
-        [] => false,
-        [flag] if flag == "--json" => true,
-        _ => return Err(USAGE.to_owned()),
-    };
+    let mut json = false;
+    let mut saved_only = false;
+    for flag in &rest {
+        match flag.as_str() {
+            "--json" if !json => json = true,
+            "--saved-only" if !saved_only => saved_only = true,
+            _ => return Err(USAGE.to_owned()),
+        }
+    }
     let reader = match target.resolve()? {
         super::targets::Target::Simulator => delivery::Reader::Simulator,
         super::targets::Target::Address(host) => {
@@ -617,14 +623,31 @@ fn sync(arguments: &[String]) -> Result<(), String> {
     // the same one connection it always has.
     let serial = match &reader {
         delivery::Reader::Device(host)
-            if delivery::waiting(&queue)
-                .iter()
-                .any(|entry| entry.reader.is_some()) =>
+            if saved_only
+                || delivery::waiting(&queue)
+                    .iter()
+                    .any(|entry| entry.reader.is_some()) =>
         {
             super::targets::probe_serial(host)
         }
         _ => None,
     };
+    if saved_only {
+        if let delivery::Reader::Device(host) = &reader {
+            if let Err(problem) = saved_reader_proven(host, serial.as_deref()) {
+                let report = delivery::Report {
+                    waiting: delivery::waiting(&queue).len(),
+                    problem: Some(problem.clone()),
+                    ..delivery::Report::default()
+                };
+                if json {
+                    println!("{}", report.to_json());
+                    return Ok(());
+                }
+                return Err(problem);
+            }
+        }
+    }
     let report = delivery::sync_for(
         &queue,
         &reader,
@@ -632,6 +655,7 @@ fn sync(arguments: &[String]) -> Result<(), String> {
         delivery::Addressed {
             serial: serial.as_deref(),
             unnamed: true,
+            again: false,
         },
     );
     if json {
@@ -668,6 +692,41 @@ fn sync(arguments: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the reader at `host`, which said `serial` and proved it with its
+/// key, is one saved on this computer, or what to say when it is not.
+///
+/// This is how the Sidekick helper answers Sync on a reader. The question
+/// came with the pairing code, which every reader paired with this computer
+/// holds; the code says the asker was paired, not that the address it asked
+/// from is still that reader by the time the articles go. The serial is read
+/// over SSH held to the saved reader's key, so what is sent goes to a reader
+/// this computer saved and to no other Kobo on the network.
+fn saved_reader_proven(host: &str, serial: Option<&str>) -> Result<(), String> {
+    let path = super::readers::store_path();
+    let _held = super::readers::changing();
+    let mut store = super::readers::Store::load(&path).unwrap_or_default();
+    match serial {
+        Some(serial) if store.readers.iter().any(|reader| reader.serial == serial) => {
+            // Where it asked from is where it is now. Over a tailnet that is
+            // its tailnet address, which is how sending reaches it away from
+            // home, so it is kept beside the others.
+            store.remember(serial, host, None);
+            let _ = store.save(&path);
+            Ok(())
+        }
+        Some(_) => Err(format!(
+            "The Kobo at {host} is not a reader saved on this computer, so nothing was sent to \
+             it. Save it with kobo pair to send to it."
+        )),
+        None => Err(super::reader_keys::refusal_at(host).unwrap_or_else(|| {
+            format!(
+                "The reader at {host} did not say who it is, so nothing was sent to it. Try Sync \
+                 again."
+            )
+        })),
+    }
+}
+
 fn parse(arguments: &[String]) -> Result<Request, String> {
     let mut source = None;
     let mut url = None;
@@ -687,7 +746,9 @@ fn parse(arguments: &[String]) -> Result<Request, String> {
             "--colour" | "--color" => options.colour = true,
             "--no-pictures" => options.pictures = false,
             flag if flag.starts_with("--") => {
-                return Err(format!("kobo clip does not know {flag}\n\n{USAGE}"));
+                return Err(format!(
+                    "Unknown clip option {flag:?}. Run 'kobo clip --help' for details."
+                ));
             }
             _ if source.is_none() => source = Some(word.clone()),
             _ => return Err(USAGE.to_owned()),
@@ -977,7 +1038,7 @@ mod tests {
             panic!("an unknown flag was accepted");
         };
         assert!(
-            said.starts_with("kobo clip does not know --kindle"),
+            said.starts_with("Unknown clip option \"--kindle\""),
             "{said}"
         );
     }

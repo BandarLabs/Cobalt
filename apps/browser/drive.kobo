@@ -1,0 +1,53 @@
+wait-for Search the web
+tap-id samples
+wait-for Sample pages
+wait-for-id link-0
+clean
+shot browser-index
+tap-id link-0
+expect Notes on reading from paper screens
+expect 1 of
+clean
+shot browser-article
+tap-at 1000,800
+expect 2 of
+clean
+shot browser-article-page-2
+tap-id browser-more
+tap-id navigate
+tap-id links
+expect links on this page
+clean
+shot browser-links-article
+tap-id return
+expect 2 of
+tap-id back
+expect Sample pages
+tap-id forward
+expect 2 of
+tap-id back
+tap-id link-1
+expect Refresh and ghosting
+clean
+shot browser-fragment
+tap-id back
+tap-id link-2
+expect A page of many links
+tap-id browser-more
+tap-id navigate
+tap-id links
+expect on this page
+clean
+shot browser-links
+tap-id links-next
+expect 2 of
+clean
+shot browser-links-page-2
+tap-id return
+tap-id back
+tap-id edit-address
+expect browse.invalid/|
+clean
+shot browser-address
+tap-id kb.cancel
+expect Sample pages

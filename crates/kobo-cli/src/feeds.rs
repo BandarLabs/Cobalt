@@ -19,6 +19,7 @@ const USAGE: &str = concat!(
                      push copies a checked list to the reader's Feeds shelf,\n\
                      where Feeds ▸ Import OPML lists it.\n",
     crate::targets::saved_reader_note!(),
+    crate::app_sends::waits_note!(),
 );
 
 /// Where the reader keeps the files Feeds may read.

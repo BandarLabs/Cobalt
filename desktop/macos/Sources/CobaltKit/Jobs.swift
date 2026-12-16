@@ -34,6 +34,15 @@ public struct FollowedJob: Equatable, Identifiable, Sendable {
     /// Why it failed, in the window's own words, when the server has them.
     public var reason: String?
 
+    /// Whether the reader this job was writing to over a cable has gone.
+    /// A job sent to a reader on Wi-Fi has no volume, and the reader not
+    /// being plugged in is how that job was meant to run, so it is never
+    /// reported as pulled out.
+    public func readerPulled(in state: ServerState?) -> Bool {
+        guard let volume, let state else { return false }
+        return !state.readers.contains { $0.volume == volume }
+    }
+
     /// What to tell the owner about a failure. For the failures it knows,
     /// the server says it with no file or command in it. For the rest it is
     /// the sentence the command stopped on, and failing that, that it said
@@ -41,7 +50,7 @@ public struct FollowedJob: Equatable, Identifiable, Sendable {
     public var whyFailed: String {
         if let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return reason }
         let stoppedOn = Said.sentence(Said.failure(text))
-        return stoppedOn.isEmpty ? "The command stopped without saying why." : stoppedOn
+        return stoppedOn.isEmpty ? "The operation stopped unexpectedly." : stoppedOn
     }
 
     public init(id: Int, kind: JobKind, title: String, volume: String?, began: Date, again: Again? = nil) {
@@ -105,10 +114,10 @@ public struct JobScene: Equatable, Sendable {
     /// release that rewords one leaves a stage showing as not yet done
     /// and loses nothing, since everything it said is still there to open.
     private static let installStages: [(title: String, done: String)] = [
-        ("Reading the reader", "Ready to install Cobalt"),
-        ("Copying Cobalt to the reader", "\nSet up "),
-        ("Ejecting the reader", "volume ejected"),
-        ("Finding the reader on Wi-Fi", "The reader is back on Wi-Fi"),
+        ("Checking your Kobo", "Ready to install Cobalt"),
+        ("Copying Cobalt to your Kobo", "\nSet up "),
+        ("Ejecting your Kobo", "volume ejected"),
+        ("Finding your Kobo on Wi-Fi", "The reader is back on Wi-Fi"),
     ]
 
     /// The same four things in the server's own account of them, which is
@@ -117,10 +126,10 @@ public struct JobScene: Equatable, Sendable {
     /// share has one name in both, so an install reads the same whichever
     /// way its progress is known.
     private static let told: [(title: String, stage: SetupStage)] = [
-        ("Copying Cobalt to the reader", .writing),
-        ("Ejecting the reader", .eject),
-        ("Finding the reader on Wi-Fi", .finding),
-        ("Saving it on this computer", .securing),
+        ("Copying Cobalt to your Kobo", .writing),
+        ("Ejecting your Kobo", .eject),
+        ("Finding your Kobo on Wi-Fi", .finding),
+        ("Pairing with this Mac", .securing),
     ]
 
     static func stages(of job: FollowedJob) -> [Stage] {
@@ -208,7 +217,16 @@ public struct JobScene: Equatable, Sendable {
     public static func scene(for job: FollowedJob, state: ServerState?, now: Date) -> JobScene {
         let reader = state?.readers.first { $0.volume == job.volume }
         if job.failed {
-            var scene = JobScene(phase: .failed, heading: "\(job.title.isEmpty ? "The work" : job.title) did not finish.")
+            let heading: String
+            switch job.title {
+            case "Installing Cobalt", "Installing Cobalt again": heading = "Installation failed"
+            case "Updating Cobalt": heading = "Cobalt update failed"
+            case "Removing Cobalt": heading = "Couldn’t remove Cobalt"
+            case "Repairing Cobalt": heading = "Couldn’t repair Cobalt"
+            case "": heading = "Operation failed"
+            default: heading = "\(job.title) failed"
+            }
+            var scene = JobScene(phase: .failed, heading: heading)
             scene.reason = job.whyFailed
             scene.aftermath = Advice.afterFailure(volume: job.volume, state: state)
             scene.next = Said.reflow(job.text)
@@ -252,15 +270,17 @@ public struct JobScene: Equatable, Sendable {
         }
         let silence = now.timeIntervalSince(job.lastHeard)
         if silence >= stuckAfter {
-            scene.quiet = "Nothing new for \(Said.elapsed(silence)), which is longer than any step should take. Quitting Cobalt does not stop it. To stop it, end the kobo process in Activity Monitor, then look at the reader here before trying again."
+            scene.quiet = "No progress for \(Said.elapsed(silence)). Keep your Kobo connected. Closing Cobalt won’t stop this operation."
         } else if silence >= quietAfter {
-            scene.quiet = "Nothing new for \(Said.elapsed(silence)). It is still running."
+            scene.quiet = "Still working. Last update \(Said.elapsed(silence)) ago."
         }
         // An install ejects the reader itself near the end and then waits
         // for it on Wi-Fi, so a reader that has gone is only news when the
         // job had not got that far.
         if job.volume != nil, state != nil, reader == nil, report.isEmpty, !job.text.contains("ejected") {
-            scene.pulled = "The reader was disconnected while this was running. Wait for the command to stop; it says how far it got."
+            scene.waiting = ""
+            scene.quiet = ""
+            scene.pulled = "Your Kobo disconnected. Wait for the current step to stop before reconnecting."
         }
         return scene
     }

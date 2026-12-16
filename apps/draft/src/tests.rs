@@ -779,6 +779,14 @@ fn words_that_could_not_be_saved_are_said_and_kept_until_they_can_be() {
     assert_eq!(reader.stored("d0.0").as_deref(), Some("Kept \n"));
     // Keys do nothing while the page is not on the panel.
     reader.keys("lost?");
+    // Leaving the page lets go of nothing, and opening the draft again
+    // brings back the words the store never took, not the older ones it
+    // still holds.
+    reader.back();
+    assert!(reader.says("Drafts"), "{:?}", reader.screen());
+    reader.tap("open-0");
+    assert!(reader.says("could not be saved"), "{:?}", reader.screen());
+    assert_eq!(reader.stored("d0.0").as_deref(), Some("Kept \n"));
     reader.tap(SAVE_AGAIN);
     assert_eq!(reader.stored("d0.0").as_deref(), Some("Kept somehow \n"));
     assert_eq!(reader.prose(), [format!("Kept somehow {CARET}")]);

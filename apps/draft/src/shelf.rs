@@ -299,10 +299,30 @@ impl Saver {
 
     /// Notes that `key` already holds `bytes` in the store, so that typing
     /// the same words again writes nothing.
+    ///
+    /// Words the store refused are newer than anything it holds, so they
+    /// are not replaced by what it read back: a draft closed after a failed
+    /// write and opened again would otherwise come back without them, and
+    /// the next save would make the loss permanent.
     pub fn loaded(&mut self, key: &str, bytes: Vec<u8>) {
+        if self.unsaved(key).is_some() {
+            return;
+        }
         if let Ok(record) = Record::restored(bytes, MAX_STORE_VALUE) {
             self.records.insert(key.to_owned(), (record, None));
         }
+    }
+
+    /// What `key` should hold, when that has not yet reached the store.
+    ///
+    /// A draft opened again while its last words are still waiting, or were
+    /// refused, is opened on these rather than on the store's older copy.
+    #[must_use]
+    pub fn unsaved(&self, key: &str) -> Option<&[u8]> {
+        self.records
+            .get(key)
+            .filter(|(record, _)| record.status() != Status::Saved)
+            .map(|(record, _)| record.bytes())
     }
 
     /// Sends every record that has changed and is not already on its way.

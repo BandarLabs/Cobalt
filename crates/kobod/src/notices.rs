@@ -80,6 +80,9 @@ pub enum Opens {
     One(u64),
     /// The list, because it stood for several.
     List,
+    /// Nothing: the card is the runtime's own warning that the battery is
+    /// low, and a tap only takes it away. See [`crate::battery`].
+    Battery,
 }
 
 /// The card to draw, and what tapping it opens.
@@ -510,6 +513,20 @@ pub fn room_on(screen: Option<&kobo_ui::Screen>, typing: bool) -> Room {
         Some(screen) if screen.reading || screen.auto_hide_top_bar => Room::Quiet,
         Some(screen) if !typing && screen.overlay.is_none() => Room::Show,
         _ => Room::Hold,
+    }
+}
+
+/// Where a card that `opens` would stand, given where news would.
+///
+/// A battery warning is not news. The band that shows the battery is hidden
+/// on a reading page, so a card is the only way an owner deep in a book
+/// learns the reader is about to stop, and it goes over the page. It still
+/// waits behind a keyboard or a question, for the same reason news does.
+#[must_use]
+pub fn room_for(opens: &Opens, room: Room) -> Room {
+    match (opens, room) {
+        (Opens::Battery, Room::Quiet) => Room::Show,
+        _ => room,
     }
 }
 

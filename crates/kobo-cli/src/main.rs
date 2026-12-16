@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod account;
+mod app_sends;
 mod apps;
 mod authorize;
 mod backup;
@@ -19,6 +20,7 @@ mod beta_store_smoke;
 mod birds;
 mod books;
 mod bootstrap;
+mod cable;
 mod clip;
 mod clip_delivery;
 mod clip_host;
@@ -27,6 +29,7 @@ mod connect;
 mod console;
 mod deck;
 mod detect;
+mod developer;
 mod devsession;
 mod dict;
 mod drive;
@@ -50,6 +53,7 @@ mod panels;
 mod post;
 mod publish;
 mod queue;
+mod reader_keys;
 mod readers;
 mod readlater;
 mod receipts;
@@ -60,6 +64,7 @@ mod restore;
 mod runtime_dev;
 mod sent_history;
 mod server_secret;
+mod shared;
 mod stream_demo;
 mod stream_status;
 mod vault;
@@ -474,7 +479,7 @@ fn main() -> ExitCode {
         let arguments = match with_default_reader(&arguments) {
             Ok(filled) => filled,
             Err(error) => {
-                eprintln!("kobo: {}", console::display(&error));
+                eprintln!("kobo: {}", diagnostic(&arguments, &error));
                 return ExitCode::from(console::category_of(&error));
             }
         };
@@ -489,10 +494,83 @@ fn main() -> ExitCode {
     match run(&arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("kobo: {}", console::display(&error));
+            eprintln!("kobo: {}", diagnostic(&arguments, &error));
             ExitCode::from(console::category_of(&error))
         }
     }
+}
+
+/// Keep the exit category and the original error for callers. Only the
+/// terminal presentation gets a shorter usage and a link to the full help.
+fn diagnostic(arguments: &[String], error: &str) -> String {
+    let message = console::display(error);
+    let Some(word) = arguments.first() else {
+        return message.to_owned();
+    };
+    if error.starts_with("unknown command '") {
+        let hint = nearest_command(word).map_or_else(
+            || "Run 'kobo --help' to list commands.".to_owned(),
+            |name| format!("Did you mean 'kobo {name}'?"),
+        );
+        return format!("Unknown command {word:?}. {hint}");
+    }
+    let command = canonical(word);
+    if !is_command(command) || !error.starts_with(console::USAGE_PREFIX) {
+        return message.to_owned();
+    }
+
+    let mut body = message;
+    while let Some(rest) = body.strip_prefix(console::USAGE_PREFIX) {
+        body = rest;
+    }
+    // A specific parser error often precedes a copy of the whole manual.
+    // Keep the cause, including any continuation lines.
+    let (cause, _) = body.split_once("\n\nusage: kobo ").unwrap_or((body, ""));
+    let help = format!("kobo {command} --help");
+    if cause.contains(&help) && !cause.contains("\n\n") {
+        return cause.to_owned();
+    }
+    let synopsis = format!("kobo {command} ");
+    if cause.starts_with(&synopsis) && cause.contains("\n\n") {
+        let forms = cause.split_once("\n\n").map_or(cause, |(forms, _)| forms);
+        let requested = arguments.get(1).map(String::as_str);
+        let mut lines = forms
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with(&synopsis));
+        // Prefer a matching subcommand. Showing only the first form would
+        // suggest "status" for a missing channel or sleep timer.
+        let relevant = lines
+            .clone()
+            .find(|line| line.split_whitespace().nth(2) == requested);
+        let usage = relevant.map_or_else(
+            || lines.by_ref().take(3).collect::<Vec<_>>().join("\n       "),
+            str::to_owned,
+        );
+        return format!("Usage: {usage}\nRun '{help}' for all options.");
+    }
+    if cause.starts_with(&synopsis) && !cause.contains(": ") && !cause.contains('\n') {
+        return format!("Usage: {cause}\nRun '{help}' for details.");
+    }
+    format!("{cause}\nRun '{help}' for details.")
+}
+
+/// Only suggest an unambiguous public command. Never run a correction.
+fn nearest_command(word: &str) -> Option<&'static str> {
+    if !(3..=32).contains(&word.len())
+        || !word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    let limit = if word.len() < 4 { 1 } else { 2 };
+    let mut candidates = COMMAND_REFERENCE.lines().filter_map(reference_command);
+    let (name, distance) = candidates
+        .clone()
+        .map(|name| (name, apps::distance(name, word)))
+        .min_by_key(|(_, distance)| *distance)?;
+    (distance <= limit
+        && !candidates.any(|other| other != name && apps::distance(other, word) == distance))
+    .then_some(name)
 }
 
 /// Other names for commands that already exist.
@@ -599,24 +677,36 @@ const SEND_USAGE: &str = concat!(
     "  OPML lists                          Feeds\n",
     "  CBZ comics                          Panels\n",
     "  story files                         Parser\n",
-    "  APKG/COLPKG decks                   Flashcards, which imports them first\n",
+    "  APKG decks                          Flashcards, into the collection on\n",
+    "                                      the reader\n",
+    "  a COLPKG collection                 Flashcards, in place of every deck:\n",
+    "                                      you are asked\n",
     "\n",
     "--to APP chooses the app yourself, for a file more than one app opens.\n",
     "--to books sends a PDF or a Markdown file to Books as a document. Books\n",
     "lists a PDF or a Kobo EPUB, and the Kobo's own reader opens it.\n",
     "A file sent to Books under the name of one already there replaces it,\n",
     "and the same file sent again is left as it is.\n",
+    "Look for new books in Books > Recent on supported readers.\n",
+    "\n",
+    "Print to Kobo saves page images in Books > Printed. On your Kobo, turn on\n",
+    "Settings > Wi-Fi > Print to Kobo. Keep Cobalt awake on the same Wi-Fi.\n",
+    "Add the printer on your computer. Choose Fit to Page to avoid cropping.\n",
+    "On macOS or Linux with CUPS: lp -d PRINTER -o fit-to-page FILE.pdf\n",
+    "Approve the first print on your Kobo. Only allow devices you recognize.\n",
+    "\n",
     "--replace sends to an app that keeps one thing at a time (Panels keeps\n",
     "one comic) without asking first.\n",
     "--preview renders or checks the file on this computer; nothing is sent.\n",
     "--retry repeats the last send that failed.\n",
     "\n",
-    "A book or a document for Books does not need the reader awake. When the\n",
+    "A file for a saved reader does not need the reader awake. When the\n",
     "reader does not answer, the file waits on this computer and goes over the\n",
-    "next time the reader is on Wi-Fi, if background sending is on (kobo queue\n",
-    "background on) or Cobalt is open. --later keeps it waiting without trying\n",
-    "now. kobo queue lists what is waiting, sends it and removes it. The other\n",
-    "apps take a file only while the reader is awake.\n",
+    "next time that reader is on Wi-Fi, if background sending is on (kobo queue\n",
+    "background on) or Cobalt is open, and never to another reader. --later\n",
+    "keeps it waiting without trying now. kobo queue lists what is waiting,\n",
+    "sends it and removes it. Flashcards decks do not wait: they are imported\n",
+    "first.\n",
     targets::saved_reader_note!()
 );
 
@@ -637,7 +727,7 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     let options = SendOptions::parse(&rest)?;
     let file = options
         .file
-        .ok_or_else(|| console::usage("kobo send FILE [--to APP]: name the file to send"))?;
+        .ok_or_else(|| console::usage("Choose a file to send. Example: kobo send book.epub"))?;
     let path = Path::new(&file);
     let folder = path.is_dir();
     let Some(chosen) = send_companion(&file, options.app.as_deref())? else {
@@ -670,21 +760,16 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     if let Some(advice) = not_a_push(chosen, &file) {
         return advice;
     }
-    // Books is the one app a file can wait for, because getting a book to
-    // it is a copy into a folder and needs nothing of the app. The others
-    // talk to the reader as they send, and say so when asked to wait.
+    // A book waits as a file in a folder. Every other app's file waits
+    // with the app's own command, which is run once the reader is back.
     if chosen == detect::Companion::Books {
         return send_to_books(&file, &target, options.later, &target_words);
     }
-    if options.later {
-        return Err(console::unsupported(format!(
-            "{} takes a file only while the reader is awake, so {file} cannot wait for it. \
-             Send it without --later when the reader is on Wi-Fi.",
-            chosen.title()
-        )));
-    }
-
-    let (reader_label, device_flags, target_label) = send_target(&target.resolve()?)?;
+    let Some((reader_label, device_flags, target_label)) =
+        app_destination(chosen, &file, &target.resolve()?, options.later)?
+    else {
+        return Ok(());
+    };
 
     // Preparing is real work: hashing the content is what makes "already
     // sent" mean the same bytes, and it is what a resumed send compares. A
@@ -710,6 +795,11 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
         return Ok(());
     }
     if !options.replace && !replacing_is_agreed(chosen, &file, &reader_label)? {
+        return Ok(());
+    }
+    let replace_collection =
+        chosen == detect::Companion::Flashcards && flashcards::replaces_every_deck(&file);
+    if replace_collection && !options.replace && !flashcards::replacing_is_agreed(&file)? {
         return Ok(());
     }
 
@@ -896,7 +986,9 @@ fn send_companion(file: &str, named: Option<&str>) -> Result<Option<detect::Comp
     let path = Path::new(file);
     let folder = path.is_dir();
     if !folder && !path.is_file() {
-        return Err(format!("{file} is not a file or folder on this computer."));
+        return Err(format!(
+            "Can't open {file:?}. Check the path and file permissions."
+        ));
     }
     let candidates = if folder {
         detect::folder_candidates(path)
@@ -947,20 +1039,81 @@ fn send_target(resolved: &targets::Target) -> Result<(String, Vec<String>, Strin
     Ok((reader_label, device_flags, target_label))
 }
 
+/// Where a file for an app other than Books goes, or `None` when it was
+/// kept for its reader instead.
+///
+/// A saved reader is looked for the way a book's is, and when it does not
+/// answer, or `--later` says not to look, the file waits for that reader,
+/// named by its serial so it goes to no other. A reader given by address
+/// or the simulator is sent to at once, as before, because neither names a
+/// reader the queue could recognise when it comes back.
+fn app_destination(
+    chosen: detect::Companion,
+    file: &str,
+    resolved: &targets::Target,
+    later: bool,
+) -> Result<Option<(String, Vec<String>, String)>, String> {
+    let targets::Target::Nickname(name) = resolved else {
+        if later {
+            return Err(console::usage(
+                "--later keeps a file for a saved reader; name one with --reader NAME",
+            ));
+        }
+        return send_target(resolved).map(Some);
+    };
+    let store = readers::Store::load(&readers::store_path())?;
+    let (Some(saved), Some(kind)) = (store.find(name), app_sends::kind(chosen.name(), "push"))
+    else {
+        // The resolver words a name nobody saved, with the names that are.
+        return send_target(resolved).map(Some);
+    };
+    let serial = saved.serial.clone();
+    if !later {
+        let found = if targets::somebody_is_there() {
+            targets::resolve_nickname(name)
+        } else {
+            targets::resolve_nickname_now(name)
+        };
+        if let Ok(address) = found {
+            let target_label = targets::probe_serial(&address).unwrap_or_else(|| address.clone());
+            return Ok(Some((
+                format!("\"{name}\""),
+                vec!["--device".to_owned(), address],
+                target_label,
+            )));
+        }
+    }
+    let parsed = app_sends::Parsed {
+        kind: kind.app,
+        verb: kind.verb,
+        inputs: vec![PathBuf::from(file)],
+        names: Vec::new(),
+        options: Vec::new(),
+        reader: None,
+    };
+    let kept = app_sends::keep(&clip_delivery::queue_folder(), &parsed, &serial)?;
+    println!(
+        "{}",
+        app_sends::kept_words(
+            &kept.title,
+            kept.bytes,
+            if later { "" } else { clip_delivery::AWAY }
+        )
+    );
+    Ok(None)
+}
+
 /// The answer for an app that takes this file some other way than a push.
 ///
-/// Decks are a two-step import and Fanshelf fetches its own books. Each says
-/// how it is done instead of pretending a push happened, and neither claims
-/// success: nothing reached the reader. Fanshelf is only ever reached by
-/// naming it, now that a book goes to Books, so its answer says where the
-/// file can go.
+/// Fanshelf fetches its own books, so it says how it is done instead of
+/// pretending a push happened, and claims no success: nothing reached the
+/// reader. It is only ever reached by naming it, now that a book goes to
+/// Books, so its answer says where the file can go. Decks used to be
+/// answered here too, with the commands of a two-step import over USB, and
+/// that refusal was all the window's Import Deck ever said; they now go
+/// into the reader's collection over Wi-Fi like any other send.
 fn not_a_push(chosen: detect::Companion, file: &str) -> Option<Result<(), String>> {
     let advice = match chosen {
-        detect::Companion::Flashcards => format!(
-            "{file} is a study deck. Flashcards imports decks into a collection first, then \
-             copies it over USB:\n  kobo flashcards import {file} --merge COLLECTION.cobfc\n  \
-             kobo flashcards stage COLLECTION.cobfc --kobo-root MOUNT"
-        ),
         detect::Companion::Fanshelf => format!(
             "Fanshelf downloads the works on its shelf itself and takes no files: add the \
              work from the app on the reader. To read {file} on the reader, send it to \
@@ -1048,9 +1201,19 @@ fn send_dispatch(
         detect::Companion::Needles => needles::command(&forwarded),
         detect::Companion::MusicStand => musicstand::command(&forwarded),
         detect::Companion::Vault => vault_push(file, device_flags),
-        // Answered before anything is resolved: Books by its own send, the
-        // other two by not_a_push. None of them reaches a transfer here.
-        detect::Companion::Books | detect::Companion::Flashcards | detect::Companion::Fanshelf => {
+        // A deck goes into the collection the reader has. A whole collection
+        // gets here only once replacing it was agreed in send_file.
+        detect::Companion::Flashcards => {
+            let mut added = vec!["add".to_owned(), file.to_owned()];
+            if flashcards::replaces_every_deck(file) {
+                added.push("--replace".to_owned());
+            }
+            added.extend(device_flags.iter().cloned());
+            flashcards::command(&added)
+        }
+        // Answered before anything is resolved: Books by its own send,
+        // Fanshelf by not_a_push. Neither reaches a transfer here.
+        detect::Companion::Books | detect::Companion::Fanshelf => {
             receipts::Pending::clear(&pending_path);
             return Ok(());
         }
@@ -1256,11 +1419,10 @@ impl SendOptions {
                 _ if options.file.is_none() && !argument.starts_with('-') => {
                     options.file = Some(argument.clone());
                 }
-                other => {
-                    return Err(console::usage(format!(
-                        "kobo send does not know {other}. See kobo send --help."
-                    )))
+                other if other.starts_with('-') => {
+                    return Err(console::usage(format!("Unknown send option {other:?}.")))
                 }
+                _ => return Err(console::usage("Send one file or folder at a time.")),
             }
         }
         Ok(options)
@@ -1386,7 +1548,7 @@ fn with_default_reader(arguments: &[String]) -> Result<Vec<String>, String> {
 }
 
 fn run(arguments: &[String]) -> Result<(), String> {
-    if let Some(help) = unanswered_help(arguments) {
+    if let Some(help) = help_asked_for(arguments) {
         return print_command_help(&help);
     }
     run_command(arguments)
@@ -1398,7 +1560,19 @@ fn run(arguments: &[String]) -> Result<(), String> {
     reason = "one arm per command, so its length is the number of commands"
 )]
 fn run_command(arguments: &[String]) -> Result<(), String> {
-    let filled = with_default_reader(arguments)?;
+    // What `ssh` runs to carry a connection down the cable. Answered before
+    // anything looks for a reader: it is inside a connection to one.
+    if arguments.first().is_some_and(|first| first == cable::CARRY) {
+        return cable::carry(&arguments[1..]);
+    }
+    // A send to an app for a saved reader that is not there waits for it,
+    // as a book does; one whose reader answers goes to the address it
+    // answered at.
+    let filled = match app_sends::reach_or_keep(arguments)? {
+        app_sends::Reach::Kept => return Ok(()),
+        app_sends::Reach::Line(line) => line,
+        app_sends::Reach::Unchanged => with_default_reader(arguments)?,
+    };
     let arguments = filled.as_slice();
     let Some(command) = arguments.first().map(String::as_str) else {
         return run_owner_menu();
@@ -1413,6 +1587,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "frame" => frame::command(&arguments[1..]),
         "musicstand" => musicstand::command(&arguments[1..]),
         "wallpaper" => wallpaper::command(&arguments[1..]),
+        "appearance" => wallpaper::appearance_command(&arguments[1..]),
         "sleep" => wallpaper::sleep_command(&arguments[1..]),
         "updates" => wallpaper::updates_command(&arguments[1..]),
         "timezone" => wallpaper::timezone_command(&arguments[1..]),
@@ -1576,6 +1751,7 @@ const PARSER_USAGE: &str = concat!(
      inspect reports format, title and Parser compatibility.\n\
      push validates with the interpreter's shared inspector first.\n",
     targets::saved_reader_note!(),
+    app_sends::waits_note!(),
 );
 
 fn parser_command(arguments: &[String]) -> Result<(), String> {
@@ -1943,11 +2119,14 @@ fn stream_pair_reader(
     let restart = sidekick::deliver(reader, &[("stream", root)], &apps)?;
     // Remember the pairing by serial, so the next command can name this
     // reader and find it again after its address changes.
-    if let Some(identity) = identify_device(reader).filter(connect::Identity::is_kobo) {
+    // The key is kept with it, so every later connection is held to this
+    // reader and no other Kobo that takes its address.
+    if let Some(identity) = identify_any(reader).filter(connect::Identity::is_kobo) {
         let path = readers::store_path();
         let mut store = readers::Store::load(&path)?;
         store.record_pairing(&identity.serial, reader, nickname);
         store.save(&path)?;
+        reader_keys::pin(&identity.serial, identity.host_key.as_deref())?;
     }
     // Said once the reader actually holds the pairing, which the mint used to
     // claim before anyone knew whether this point would be reached.
@@ -2130,19 +2309,31 @@ fn pair_command(arguments: &[String]) -> Result<(), String> {
             }
         }
     };
-    let identity = identify_device(&address)
+    // Asked without judging the key: saving is the owner saying this is
+    // their reader, and the key it shows now is the one it is held to.
+    let identity = identify_any(&address)
         .filter(connect::Identity::is_kobo)
         .ok_or_else(|| console::target(format!("{address} did not answer as a Kobo")))?;
     let path = readers::store_path();
     let mut store = readers::Store::load(&path)?;
     store.name(&identity.serial, &address, &name)?;
     store.save(&path)?;
+    let replaced = reader_keys::pin(&identity.serial, identity.host_key.as_deref())?;
     println!(
         "{}",
         saved_reader_line(&identity.summary(), &name, &address)
     );
+    if replaced {
+        println!("{KEY_REPLACED}");
+    }
     Ok(())
 }
+
+/// Said when saving a reader replaced the key kept for it. A reset reader
+/// makes a new key, and so would another device in its place, so the owner
+/// is told rather than left to find out.
+const KEY_REPLACED: &str = "Its SSH key is not the one kept for it before. The new key is kept \
+                            now, and only a reader with it is taken for this one.";
 
 /// What `pair` and `setup` print once a reader is saved, so the two say the
 /// same thing about the same outcome.
@@ -2186,7 +2377,10 @@ fn sweep_for_readers(announce: bool) -> ReaderSearch {
     let mut readers = Vec::new();
     for address in connect::sweep(&subnet, connect::PROBE_TIMEOUT) {
         let host = address.to_string();
-        if let Some(identity) = identify_device(&host) {
+        // Every Kobo is listed, a saved one with another key included: this
+        // is the owner choosing, and the one they choose is saved with the
+        // key it shows.
+        if let Some(identity) = identify_any(&host) {
             if identity.is_kobo() {
                 println!("  {host}  {}", identity.summary());
                 readers.push(host);
@@ -2699,6 +2893,17 @@ pub(crate) fn installed_host() -> Option<InstalledHost> {
         app: app.is_dir().then_some(app),
         running: selected.join("kobo").canonicalize().ok().as_ref() == Some(&current),
     })
+}
+
+/// The folder of the release the installer has selected, which its
+/// launcher starts, when this computer has an installed one.
+pub(crate) fn selected_release() -> Option<PathBuf> {
+    let home = kobo_abi::home_directory()?;
+    let data = env::var_os("XDG_DATA_HOME").map_or_else(
+        || Path::new(&home).join(".local").join("share"),
+        PathBuf::from,
+    );
+    managed_host_directory(&data.join("kobo")).ok()
 }
 
 fn managed_host_directory(root: &Path) -> Result<PathBuf, String> {
@@ -3597,6 +3802,14 @@ fn generated_app_source() -> String {
 }
 
 fn dev(arguments: &[String]) -> Result<(), String> {
+    // A verb that drives a reader is read before the simulator's forms,
+    // which would otherwise take it for the address to serve on.
+    if arguments
+        .first()
+        .is_some_and(|word| developer::is_verb(word))
+    {
+        return developer::command(arguments);
+    }
     if arguments.first().is_some_and(|arg| arg == "--runtime") {
         return runtime_dev::run(&arguments[1..]);
     }
@@ -4093,7 +4306,7 @@ fn list_devices(arguments: &[String]) -> Result<(), String> {
     let mut readers = Vec::new();
     let mut others = 0_usize;
     for address in &answered {
-        match identify_device(&address.to_string()) {
+        match identify_any(&address.to_string()) {
             Some(identity) if identity.is_kobo() => {
                 readers.push((*address, identity.summary()));
             }
@@ -4183,10 +4396,103 @@ fn parse_app_link(arguments: &[String]) -> Result<(&str, &str), String> {
 /// listening. No key, a different SSH server, or a machine that is simply not
 /// ours all fail here, and every one of them is an ordinary result on a home
 /// network rather than a reason to abandon the sweep.
+/// What answers at `host`, taken for the reader it says it is only when it
+/// proves it.
+///
+/// A Kobo that says the serial of a saved reader and shows another key is
+/// not that reader, whatever else it says, so it comes back as nothing at
+/// all: every search that asks here passes it over as it would a silent
+/// address, and the reason is kept for the search to give. A saved reader
+/// seen for the first time since keys were kept has its key kept now.
 fn identify_device(host: &str) -> Option<connect::Identity> {
+    identify_any(host).filter(|identity| reader_keys::admit(host, identity))
+}
+
+/// What answers at `host`, with the key it showed and nothing judged.
+///
+/// For the owner saving a reader, where the key shown is the one to keep,
+/// and for lists of what is on the network, which act on nothing.
+fn identify_any(host: &str) -> Option<connect::Identity> {
     if !valid_device_host(host) {
         return None;
     }
+    if cable::is_host(host) {
+        return identify_on_cable(host);
+    }
+    if let Some(identity) = identify_through_shared(host) {
+        return Some(identity);
+    }
+    let seen = reader_keys::seeing_file();
+    let output = run_shell_session(
+        seeing_ssh_command(&format!("root@{host}"), &seen),
+        &connect::identity_script(),
+        DEVICE_IDENTITY_TIMEOUT,
+    );
+    let host_key = reader_keys::seen(&seen);
+    let _ = fs::remove_file(&seen);
+    let output = output.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut identity = connect::Identity::parse(&String::from_utf8_lossy(&output.stdout));
+    identity.host_key = host_key;
+    Some(identity)
+}
+
+/// How long a shared connection has to say who it leads to. It answers in
+/// a tenth of a second when it is alive, so this is only how long a dead one
+/// is waited for before a login of its own is made instead.
+const SHARED_IDENTITY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What answers at `host` through the connection its commands already
+/// share, when there is one.
+///
+/// That connection was held to the saved reader's kept key when it was
+/// made, so what answers through it is that reader, and the key it showed
+/// is the kept one. Asking through it spares the reader a second key
+/// exchange for every command. A connection that fails, or that leads to
+/// anything else, is ended here, and whenever this has no answer the caller
+/// signs in afresh and judges what it finds as it always has.
+fn identify_through_shared(host: &str) -> Option<connect::Identity> {
+    let serial = reader_keys::pinned_at(host)?;
+    if !shared::live(host) {
+        return None;
+    }
+    let kept = reader_keys::kept(&serial)?;
+    // Out of time is not a verdict on the connection: a reader busy with
+    // something else answers late, and whether the connection has stopped
+    // answering altogether is settled where the command was ended.
+    let output = run_remote_shell(
+        &format!("root@{host}"),
+        &connect::identity_script(),
+        SHARED_IDENTITY_TIMEOUT,
+    )
+    .ok()?;
+    let answered = output
+        .status
+        .success()
+        .then(|| connect::Identity::parse(&String::from_utf8_lossy(&output.stdout)))
+        .filter(|identity| identity.serial == serial);
+    let Some(mut identity) = answered else {
+        shared::drop_connection(host);
+        return None;
+    };
+    identity.host_key = Some(kept);
+    Some(identity)
+}
+
+/// What answers on the cable as the saved reader `host` is spelt for.
+///
+/// A reader met on a network is identified by a login that accepts whatever
+/// key is shown and judges it afterwards, because nothing is known about an
+/// address until something answers at it. The cable is the other way round.
+/// The line already says whose it is, so the login is held to that reader's
+/// kept key from its first byte, and anything else on the line is refused by
+/// `ssh` itself. A reader with no kept key is not identified this way at
+/// all: there would be nothing to hold it to.
+fn identify_on_cable(host: &str) -> Option<connect::Identity> {
+    let serial = cable::serial_of(host)?;
+    let kept = reader_keys::kept(&serial)?;
     let output = run_remote_shell(
         &format!("root@{host}"),
         &connect::identity_script(),
@@ -4196,9 +4502,12 @@ fn identify_device(host: &str) -> Option<connect::Identity> {
     if !output.status.success() {
         return None;
     }
-    Some(connect::Identity::parse(&String::from_utf8_lossy(
-        &output.stdout,
-    )))
+    let mut identity = connect::Identity::parse(&String::from_utf8_lossy(&output.stdout));
+    if identity.serial != serial {
+        return None;
+    }
+    identity.host_key = Some(kept);
+    Some(identity)
 }
 
 fn parse_devices(arguments: &[String]) -> Result<(String, bool), String> {
@@ -5520,6 +5829,11 @@ fn cleanup_remote_fixed_artifact(
 /// them what was wrong.
 #[must_use]
 fn unreachable_device(mut error: String) -> String {
+    // A reader that was refused for its key answered; the checklist is for
+    // one that never did.
+    if reader_keys::is_refusal(&error) {
+        return error;
+    }
     error.push_str("\n\n");
     error.push_str(connect::OFFLINE_HELP);
     console::target(error)
@@ -5603,6 +5917,71 @@ enum Tty {
 }
 
 fn remote_ssh_command(remote: &str, tty: Tty) -> Command {
+    shaped_ssh_command(
+        remote,
+        tty,
+        reader_keys::options_for(host_of(remote)),
+        cable::Sharing::Shared,
+    )
+}
+
+/// The host of a `user@host` remote.
+fn host_of(remote: &str) -> &str {
+    remote.rsplit_once('@').map_or(remote, |(_, host)| host)
+}
+
+/// An `ssh` invocation for a login that identifies whatever answers, and
+/// writes the key it showed to `seen` to be judged once its serial is known.
+fn seeing_ssh_command(remote: &str, seen: &Path) -> Command {
+    shaped_ssh_command(
+        remote,
+        Tty::No,
+        Some(reader_keys::seeing_options(seen)),
+        cable::Sharing::Alone,
+    )
+}
+
+/// The `ssh` invocation every connection to a reader is made with, its host
+/// key checked by `keys` when they are given and against the address when
+/// they are not.
+///
+/// A reader on the cable is reached with the same invocation and a few
+/// options more, which is the whole of what makes every command work there:
+/// see [`cable`]. `sharing` says how such a connection uses the line. On a
+/// network it only says whether the connection may be a channel of the one
+/// a saved reader's commands share: see [`shared`].
+fn shaped_ssh_command(
+    remote: &str,
+    tty: Tty,
+    keys: Option<Vec<String>>,
+    sharing: cable::Sharing,
+) -> Command {
+    let mut command = plain_ssh_command(tty, keys.clone());
+    let host = host_of(remote);
+    let held_to_a_kept_key = keys.is_some();
+    let keeper = move |options: Vec<String>| {
+        let mut keeper = plain_ssh_command(Tty::No, keys);
+        keeper.args(options).arg(remote);
+        keeper
+    };
+    let line = if cable::is_host(host) {
+        cable::prepare(host, sharing, keeper)
+    } else if sharing == cable::Sharing::Shared && held_to_a_kept_key {
+        // A saved reader on a network, held to its kept key: its commands
+        // share one connection as the cable's do. See [`shared`].
+        shared::prepare(host, keeper)
+    } else {
+        None
+    };
+    if let Some(options) = line {
+        command.args(options);
+    }
+    command.arg(remote);
+    command
+}
+
+/// [`shaped_ssh_command`] before it is told where to connect.
+fn plain_ssh_command(tty: Tty, keys: Option<Vec<String>>) -> Command {
     let mut command = Command::new("ssh");
     command
         .args([
@@ -5615,11 +5994,20 @@ fn remote_ssh_command(remote: &str, tty: Tty) -> Command {
     if let Some(key) = device_key_path() {
         command.args(["-o", "IdentitiesOnly=yes", "-i"]).arg(key);
     }
-    // BatchMode cannot ask about a host key it has not seen, so ssh's default
-    // of asking refuses every reader met for the first time, before its
-    // serial can be read. A key that has changed is still refused.
-    command.args(["-o", "StrictHostKeyChecking=accept-new"]);
-    command.arg(remote);
+    // ssh takes the first value it is given for an option, so the keys come
+    // before anything that could name another way of checking them.
+    match keys {
+        Some(options) => {
+            command.args(options);
+        }
+        None => {
+            // BatchMode cannot ask about a host key it has not seen, so
+            // ssh's default of asking refuses every reader met for the first
+            // time, before its serial can be read. A key that has changed is
+            // still refused.
+            command.args(["-o", "StrictHostKeyChecking=accept-new"]);
+        }
+    }
     command
 }
 
@@ -5669,6 +6057,17 @@ fn run_fed_session(
     feed: impl FnOnce(&mut dyn Write) -> std::io::Result<()> + Send + 'static,
     timeout: Duration,
 ) -> Result<RemoteShellOutput, String> {
+    let host = command
+        .get_args()
+        .last()
+        .map(|remote| {
+            let remote = remote.to_string_lossy();
+            remote
+                .rsplit_once('@')
+                .map_or(remote.as_ref(), |(_, host)| host)
+                .to_owned()
+        })
+        .unwrap_or_default();
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -5690,6 +6089,23 @@ fn run_fed_session(
     let stdout_reader = thread::spawn(move || read_remote_pipe(stdout));
     let stderr_reader = thread::spawn(move || read_remote_pipe(stderr));
     let status = wait_for_remote_child(&mut child, "remote shell session", timeout);
+    if status.is_err() {
+        // A command that is a channel of a shared connection hands that
+        // connection its pipes. Ended here, a connection that still
+        // answers closes them at once, and nothing else riding it is
+        // disturbed. One that has stopped answering keeps them open, and
+        // the readers below would wait on a session already given up on
+        // for as long as it took to notice. Only that one is ended, so
+        // the next command makes its own.
+        let patience = Instant::now() + SHARED_CLOSE_WAIT;
+        let closed = || stdout_reader.is_finished() && stderr_reader.is_finished();
+        while !closed() && Instant::now() < patience {
+            thread::sleep(Duration::from_millis(50));
+        }
+        if !closed() {
+            end_shared_connection(&host);
+        }
+    }
     let writer_result = writer
         .join()
         .map_err(|_| "remote shell stdin writer panicked".to_owned())?;
@@ -5702,6 +6118,14 @@ fn run_fed_session(
         .map_err(|_| "remote shell stderr reader panicked".to_owned())?
         .map_err(|error| format!("read remote stderr: {error}"))?;
     let status = status.map_err(|error| remote_shell_error(error, &stdout, &stderr))?;
+    // ssh ends a session whose key is not the saved reader's before the
+    // script reads a byte. Said in its own words that is a page of capital
+    // letters about an attack; said plainly it is which reader this is not.
+    if status.code() == Some(255) {
+        if let Some(refusal) = reader_keys::refusal_in(&host, &String::from_utf8_lossy(&stderr)) {
+            return Err(refusal);
+        }
+    }
     if let Err(error) = writer_result {
         // A script that decides not to read the rest of its input (because it
         // refused, or because it ended in `exec`) closes the pipe under this
@@ -5722,6 +6146,20 @@ fn run_fed_session(
         stdout,
         stderr,
     })
+}
+
+/// How long a command that ran out of time waits for its pipes to close
+/// before the connection it shared is taken to have stopped answering.
+const SHARED_CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// Ends the connection the commands for `host` share, on the cable or on a
+/// network, when there is one.
+fn end_shared_connection(host: &str) {
+    if cable::is_host(host) {
+        cable::drop_connection(host);
+    } else {
+        shared::drop_connection(host);
+    }
 }
 
 fn remote_shell_error(message: String, stdout: &[u8], stderr: &[u8]) -> String {
@@ -6057,15 +6495,9 @@ fn build_package_bytes() -> Result<BuiltPackage, String> {
 
 /// What to say when the cable is in but nothing usable is behind it.
 const NO_READER_FOUND: &str = "\
-No mounted reader found. A Kobo appears as a removable drive holding a
-.kobo/version file, and only while it is showing 'Connected' on its own
-screen.
-
-  1. Plug the cable into the reader and this machine directly, not through a
-     hub or a charger-only cable.
-  2. The reader asks whether to connect. Tap 'Connect'. It will not mount
-     until you do.
-  3. If it is already mounted somewhere unusual, name it: kobo setup --volume /path";
+No mounted reader found. Connect your Kobo with a USB data cable and tap Connect.
+If it doesn't appear, try a different cable or plug directly into this computer.
+For a custom mount point, use 'kobo setup --volume /path/to/Kobo'.";
 
 /// Which direction `kobo setup` was pointed in.
 ///
@@ -6222,16 +6654,21 @@ fn parse_setup(arguments: &[String]) -> Result<SetupOptions, String> {
             "--no-sample" => options.sample = false,
             "--no-backup" => options.backup = false,
             "--dry-run" => options.dry_run = true,
+            "--beta" => {
+                return Err(console::usage(
+                    "USB setup installs Stable. After pairing, run 'kobo updates channel beta' to switch your Kobo to Beta.",
+                ));
+            }
             other => {
                 return Err(crate::console::usage(format!(
-                    "{SETUP_OPTIONS}\nunknown option '{other}'"
+                    "Unknown setup option {other:?}.\n\nusage: {SETUP_OPTIONS}"
                 )));
             }
         }
         index += 1;
     }
     if options.source && options.release_dir.is_some() {
-        return Err("--source and --release-dir are mutually exclusive".to_owned());
+        return Err("Choose either --source or --release-dir.".to_owned());
     }
     if options.non_interactive && !options.yes && !options.dry_run {
         return Err(crate::console::usage(
@@ -6246,7 +6683,7 @@ fn chosen_reader(volume: Option<&Path>) -> Result<setup::Mounted, String> {
     if let Some(path) = volume {
         return setup::read_reader(path).ok_or_else(|| {
             format!(
-                "{} is not a mounted reader: no {}/version naming a Kobo serial",
+                "{} is not a mounted reader. Select the Kobo drive containing {}/version.",
                 path.display(),
                 setup::SYSTEM_FOLDER
             )
@@ -6260,8 +6697,8 @@ fn wait_for_mounted_reader(volume: Option<&Path>, wait: bool) -> Result<setup::M
         return chosen_reader(volume);
     }
     println!(
-        "Connect a charged Kobo with a data-capable USB cable, tap Connect on the reader,\n\
-             and leave the mounted volume connected. Waiting up to 10 minutes..."
+        "Connect your Kobo with a USB data cable and tap Connect on its screen.\n\
+             Waiting up to 10 minutes for your Kobo…"
     );
     let deadline = Instant::now() + Duration::from_secs(600);
     loop {
@@ -6831,7 +7268,9 @@ fn await_reader(subnet: &str, reader: &setup::Mounted, harden: bool) {
     let mut identities = std::collections::BTreeMap::new();
     let arrival = setup::wait_for_reader(
         || connect::sweep(subnet, connect::PROBE_TIMEOUT),
-        |address| match identify_device(&address.to_string()) {
+        // The serial came over the cable, which is as sure as this gets, so
+        // the reader is found by it and saved with the key it shows now.
+        |address| match identify_any(&address.to_string()) {
             Some(identity) => {
                 let verdict = setup::verdict_for(&identity, &reader.serial);
                 identities.insert(address, identity);
@@ -6857,11 +7296,12 @@ fn await_reader(subnet: &str, reader: &setup::Mounted, harden: bool) {
         setup::Arrival::Found(address) => {
             let address = address.to_string();
             println!("The reader is back on Wi-Fi at {address}.");
-            let summary = identities
+            let found = identities
                 .values()
-                .find(|identity| identity.serial == reader.serial)
-                .map_or_else(|| reader.summary(), connect::Identity::summary);
-            match save_set_up_reader(&reader.serial, &address) {
+                .find(|identity| identity.serial == reader.serial);
+            let summary = found.map_or_else(|| reader.summary(), connect::Identity::summary);
+            let key = found.and_then(|identity| identity.host_key.clone());
+            match save_set_up_reader(&reader.serial, &address, key.as_deref()) {
                 Ok(name) => println!("{}", saved_reader_line(&summary, &name, &address)),
                 Err(error) => println!(
                     "It could not be saved on this computer ({}). Save it with:\n  kobo pair",
@@ -6911,12 +7351,13 @@ fn await_reader(subnet: &str, reader: &setup::Mounted, harden: bool) {
 /// name the owner gave it: running setup again to update Cobalt must not
 /// rename `study` back to `kobo`. A new one is saved as `kobo`, or as the
 /// first free `kobo-N` when another reader already has that name.
-fn save_set_up_reader(serial: &str, address: &str) -> Result<String, String> {
+fn save_set_up_reader(serial: &str, address: &str, key: Option<&str>) -> Result<String, String> {
     let path = readers::store_path();
     let mut store = readers::Store::load(&path)?;
     let name = setup_reader_name(&store, serial);
     store.name(serial, address, &name)?;
     store.save(&path)?;
+    reader_keys::pin(serial, key)?;
     Ok(name)
 }
 
@@ -7014,7 +7455,16 @@ fn harden_root_ssh(host: &str) {
 /// login ride the first one's master, which proves nothing about the
 /// reloaded server.
 fn run_remote_shell_by_key(remote: &str, script: &str) -> Result<RemoteShellOutput, String> {
-    let mut command = remote_shell_command(remote);
+    // On the cable the commands for a reader share one connection, and this
+    // login must not be a channel of it for the same reason it must not ride
+    // an owner's own multiplexing. ssh takes the first value it is given, so
+    // saying so afterwards, as below, would be too late there.
+    let mut command = shaped_ssh_command(
+        remote,
+        Tty::No,
+        reader_keys::options_for(host_of(remote)),
+        cable::Sharing::Alone,
+    );
     command.args([
         "-o",
         "PreferredAuthentications=publickey",
@@ -7302,6 +7752,9 @@ fn describe_unmenu(removed: menu::Removed) -> String {
 
 /// Puts a reader back to how it shipped.
 fn undo_setup(reader: &setup::Mounted, eject: bool) -> Result<(), String> {
+    // Asked before the settings go back, so a refusal leaves the whole
+    // reader as it was rather than half undone.
+    setup::refuse_stopped_restore(&reader.volume)?;
     let settings = setup::restore_settings(&reader.volume)?;
     let removal = setup::remove_payload(&reader.volume)?;
     let ssh = setup::disable_ssh(&reader.volume)?;
@@ -8958,6 +9411,7 @@ const SECRET_DELIMITER: &str = "COBALT_SECRET_VALUE_ENDS_HERE";
 #[derive(Debug, Eq, PartialEq)]
 enum SecretAction {
     Set { name: String, source: PathBuf },
+    SetInput { name: String },
     List,
     Remove { name: String },
 }
@@ -8984,7 +9438,7 @@ impl SecretTarget {
 }
 
 const SECRET_USAGE: &str = concat!(
-    "usage: kobo secret set <name> [--from PATH] [--device IP | --reader NAME | --volume PATH | --sim]\n\
+    "usage: kobo secret set <name> [--from PATH | --stdin] [--device IP | --reader NAME | --volume PATH | --sim]\n\
      \x20      kobo secret set <name> --app APP --server HTTPS_URL (--from PATH | --stdin) \
      [--device IP | --reader NAME | --sim]\n\
      \x20      kobo secret list [--device IP | --reader NAME | --volume PATH | --sim]\n\
@@ -9053,13 +9507,17 @@ fn read_secret_file(path: &Path) -> Result<String, String> {
     if !metadata.is_file() {
         return Err("Choose a regular file containing the credential.".to_owned());
     }
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .and_then(|file| {
-            file.take((SECRET_MAXIMUM_BYTES + 1) as u64)
-                .read_to_end(&mut bytes)
-        })
+    let file = fs::File::open(path)
         .map_err(|error| format!("Read credential file {}: {error}", path.display()))?;
+    read_credential(file, path)
+}
+
+fn read_credential(input: impl Read, path: &Path) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    input
+        .take((SECRET_MAXIMUM_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Read credential from {}: {error}", path.display()))?;
     if bytes.len() > SECRET_MAXIMUM_BYTES {
         return Err(format!(
             "{} is too large; choose a credential file of at most {SECRET_MAXIMUM_BYTES} bytes",
@@ -9136,6 +9594,7 @@ fn parse_secret(arguments: &[String]) -> Result<(SecretAction, SecretTarget), St
     };
     let mut target = None;
     let mut source = None;
+    let mut stdin = false;
     let mut index = 0;
     while index < rest.len() {
         let flag = rest[index].as_str();
@@ -9161,7 +9620,11 @@ fn parse_secret(arguments: &[String]) -> Result<(SecretAction, SecretTarget), St
                 select_secret_target(&mut target, SecretTarget::Sim)?;
                 index += 1;
             }
-            "--from" => {
+            "--stdin" if verb == "set" && source.is_none() && !stdin => {
+                stdin = true;
+                index += 1;
+            }
+            "--from" if !stdin => {
                 if verb != "set" || source.is_some() {
                     return Err("Use --from once, with set only.".to_owned());
                 }
@@ -9173,6 +9636,9 @@ fn parse_secret(arguments: &[String]) -> Result<(SecretAction, SecretTarget), St
     }
     let target = target.ok_or_else(|| SECRET_USAGE.to_owned())?;
     let action = match verb.as_str() {
+        "set" if stdin => SecretAction::SetInput {
+            name: name.expect("set parsed a name"),
+        },
         "set" => {
             let name = name.expect("set parsed a name");
             let source = match source {
@@ -9363,8 +9829,12 @@ fn secret_command(arguments: &[String]) -> Result<(), String> {
     }
     let (action, target) = parse_secret(arguments)?;
     match (&action, &target) {
-        (SecretAction::Set { name, source }, _) => {
-            let value = read_secret_file(source)?;
+        (SecretAction::Set { name, .. } | SecretAction::SetInput { name }, _) => {
+            let value = if let SecretAction::Set { source, .. } = &action {
+                read_secret_file(source)?
+            } else {
+                read_credential(std::io::stdin().lock(), Path::new("standard input"))?
+            };
             // The value is never printed and never passed as an argument, so
             // it does not reach a terminal, a shell history or the remote
             // process table. Only its length is reported.
@@ -9480,6 +9950,7 @@ fn trust_command(arguments: &[String]) -> Result<(), String> {
         (SecretAction::Set { name, source }, target) => trust_set(&name, &source, &target),
         (SecretAction::Remove { name }, target) => trust_remove(&name, &target),
         (SecretAction::List, target) => trust_list(&target),
+        (SecretAction::SetInput { .. }, _) => Err(TRUST_USAGE.to_owned()),
     }
 }
 
@@ -9748,8 +10219,8 @@ Getting started:
   pair [NAME]            Save or rename a reader that is already on Wi-Fi
   readers [list] | find | rename NAME NEW_NAME | forget NAME | eject
                          The readers saved on this computer
-  apps [search WORD | setup APP]  Find apps and read their setup steps
-  apps installed | available | install APP... | remove APP
+  apps [search WORD | setup APP | connect APP]  Find apps and read their setup steps
+  apps installed | available | install APP... | update-all | remove APP
                          See and change the apps on a reader, plugged in or
                          on Wi-Fi
   ui                     Open Cobalt in a window: set up a reader, manage its
@@ -9759,16 +10230,18 @@ Getting started:
 Send things to your apps. These go to the reader kobo setup saved; add
 --reader NAME, --device IP or --sim to send somewhere else:
   send FILE [--to APP] [--replace] [--later]  Send a file to the app that opens it;
-                         a book waits for a reader that is asleep
+                         Books wait for a sleeping reader. For Print to Kobo, see send --help.
   frame init | push PHOTOS [--fit crop|pad] | plan | restore | ls | rm ID   Photos for Frame
   musicstand init | push SCORE.pdf | plan | ls | rm ID | score RECORDING | models  Scores for Music Stand
   wallpaper ls | add PICTURE... | choose NAME | border on|off | logo top|bottom | rm NAME
                          The picture the reader shows while it sleeps
+  appearance status | light | dark | auto  Choose the reader’s screen appearance
+  wallpaper get NAME --out FILE  Save a copy of a sleep picture
   sleep status | stay on|off | after MINUTES  How the reader sleeps
-  updates status | notes | cobalt on|off | apps on|off | channel stable|beta
-                         How the reader updates itself
+  updates status | notes | now | cobalt on|off | apps on|off | channel stable|beta
+                         Check and install a reader update or change automatic updates
   timezone status | set ZONE | clear | list  The reader's time zone
-  vault init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault
+  vault find | init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault
   flashcards --help      Import Anki decks and stage them for Flashcards
   fieldbook --help       Field packs in, eBird checklists out
   panels push COMIC.cbz  A comic for Panels
@@ -9780,10 +10253,10 @@ Send things to your apps. These go to the reader kobo setup saved; add
   birds listen --source URL | status | stop  Mirror BirdNET-Go to Birds
   post login --gateway URL --token-file PATH  Sign Post in to a Hermes gateway
   readlater login --server URL ...  Sign Read Later in to Wallabag
-  sync setup DIR --folder NAME | run | status | stop  Keep a folder in sync
+  sync setup DIR --folder NAME | run | status | pause | resume | stop  Keep a folder in sync
   export --app APP --out DIR  Receive a copy an app prepared for you
-  sidekick init | setup | run | status | stop | sample | test  The Sidekick helper
-  stream init | stream -- COMMAND  Pair Paperterm, then serve it a terminal
+  sidekick init | setup | run | status | stop | keep | sample | test  The Sidekick helper
+  stream init | status | stop | stream -- COMMAND  Pair Paperterm, then serve it a terminal
 
 Send a web article to the reader:
   clip URL | clip PAGE.html --url URL [--out FILE.epub] [--colour]  Send it, or save it with --out
@@ -9791,10 +10264,12 @@ Send a web article to the reader:
 
 What is waiting for a reader that was asleep or away when it was sent:
   queue [list] | send | remove NUMBER... | remove --all  See it, send it now, or take it back
+  queue history [--json]  Recent transfers and failures on this computer
   queue watch | background on|off|status  Send it by itself when the reader is next on Wi-Fi
 
 A dictionary for looking words up while reading:
-  dict install FILE [--name NAME] | list | remove NAME | check FILE  A TSV or StarDict dictionary
+  dict install FILE [--name NAME] | list [--json] | remove NAME | check FILE
+                         Manage dictionaries on a saved reader or a mounted Kobo
 
 Credentials an app asks for by name:
   connect APP            Connect an account app: asks for the server and
@@ -9804,6 +10279,7 @@ Credentials an app asks for by name:
   report [--out FILE] [--include-paths]  A diagnostic snapshot to share with a helper
 
 Keep your Cobalt data and the way into Cobalt safe:
+  backup last [--json]   Show the newest backup for the reader
   backup [--volume PATH]  Copy your Cobalt data off the reader to this computer
   repair [--dry-run]     Find why Cobalt will not start from the menu, and fix it
   restore [--from DIR]   Put a backup back on the reader, apps and all
@@ -9812,6 +10288,8 @@ Build apps:
   new <name>             Create a Rust application
   dev [address]          Run this app in the browser simulator
   dev --runtime [address] [--apps IDs]  Run the launcher and selected local apps
+  dev tap X,Y | swipe X1,Y1 X2,Y2 | key KEY... | screen | awake SECONDS | grab | record
+                         Drive a reader that has developer mode on
   drive --script PATH [--record DIR]  Tap through the simulator and save screenshots
   build [--device]       Build the host workspace or the device binaries
   deploy --device IP [--package PATH]  Install over Wi-Fi, no reboot
@@ -9886,6 +10364,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "send",
     "setup",
     "sidekick",
+    "appearance",
     "sleep",
     "stream",
     "sync",
@@ -9915,16 +10394,36 @@ fn unanswered_help(arguments: &[String]) -> Option<String> {
         .then(|| reference_usage(command))
 }
 
+/// [`unanswered_help`], and the same for `kobo help COMMAND`, which is
+/// `kobo COMMAND --help` for whoever reaches for help that way round.
+///
+/// Alone, before a word that is no command, or before a command that prints
+/// its own help, `help` is still the whole list: nothing is run on the
+/// strength of it.
+fn help_asked_for(arguments: &[String]) -> Option<String> {
+    match arguments {
+        [help, command] if help == "help" && canonical(command) != "help" => {
+            unanswered_help(&[command.clone(), "--help".to_owned()])
+        }
+        _ => unanswered_help(arguments),
+    }
+}
+
 /// Whether `run` dispatches this word. Kept beside the reference so a new
 /// command cannot be added to one and forgotten in the other; a test holds
 /// the two together.
 fn is_command(word: &str) -> bool {
-    COMMAND_REFERENCE.lines().any(|line| {
-        line.strip_prefix("  ")
-            .filter(|text| !text.starts_with(' '))
-            .and_then(|text| text.split_whitespace().next())
-            .is_some_and(|first| first == word)
-    }) || matches!(word, "shell" | "stop" | "present" | "tap" | "smoke-display")
+    COMMAND_REFERENCE
+        .lines()
+        .filter_map(reference_command)
+        .any(|name| name == word)
+        || matches!(word, "shell" | "stop" | "present" | "tap" | "smoke-display")
+}
+
+fn reference_command(line: &str) -> Option<&str> {
+    line.strip_prefix("  ")
+        .filter(|text| !text.starts_with(' '))
+        .and_then(|text| text.split_whitespace().next())
 }
 
 /// One command's lines from the reference, as a usage.
@@ -9934,6 +10433,7 @@ fn is_command(word: &str) -> bool {
 /// the purpose written below the form and any continuation joined to it.
 fn reference_usage(command: &str) -> String {
     match command {
+        "dev" => return developer::USAGE.to_owned(),
         "drive" => return DRIVE_USAGE.to_owned(),
         "session" => return SESSION_USAGE.to_owned(),
         "record" => return RECORD_USAGE.to_owned(),

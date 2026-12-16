@@ -204,6 +204,50 @@ fn switch(apps: &mut [Hosted], front: u64, wanted: u64) -> io::Result<u64> {
     Ok(wanted)
 }
 
+fn open_program(
+    server: &AppServer,
+    socket: &Path,
+    programs: &BTreeMap<String, Program>,
+    apps: &mut Vec<Hosted>,
+    front: u64,
+    next_id: &mut u64,
+    name: &str,
+) -> io::Result<u64> {
+    let available = {
+        let catalog = server
+            .apps
+            .lock()
+            .map_err(|_| io::Error::other("catalog unavailable"))?;
+        catalog
+            .catalog
+            .iter()
+            .find(|entry| entry.id == name)
+            .is_none_or(kobo_protocol::AppInfo::is_installed)
+    };
+    if !available {
+        Err(io::Error::other(format!(
+            "{name} is not installed in this simulation"
+        )))
+    } else if let Some(id) = apps.iter().find(|app| app.name == name).map(|app| app.id) {
+        Ok(id)
+    } else if let Some(program) = programs.get(name) {
+        let id = *next_id;
+        *next_id = next_id
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("session identities exhausted"))?;
+        make_room(apps, front)
+            .and_then(|()| start(server, socket, name, program, id))
+            .map(|app| {
+                apps.push(app);
+                id
+            })
+    } else {
+        Err(io::Error::other(format!(
+            "{name} is not included in this simulation"
+        )))
+    }
+}
+
 fn make_room(apps: &mut Vec<Hosted>, front: u64) -> io::Result<()> {
     if apps.len() < navigation::MAX_HOSTED {
         return Ok(());
@@ -276,43 +320,41 @@ pub fn run(
         admit_power_fault(&apps[index].session, &mut power)?;
         power.step(&mut apps, front)?;
         if power.awake() {
-            if let Some(name) = apps[index].session.next_launch()? {
-                let available = {
-                    let catalog = server
-                        .apps
-                        .lock()
-                        .map_err(|_| io::Error::other("catalog unavailable"))?;
-                    catalog
-                        .catalog
-                        .iter()
-                        .find(|entry| entry.id == name)
-                        .is_none_or(kobo_protocol::AppInfo::is_installed)
-                };
-                let launched = if !available {
-                    Err(io::Error::other(format!(
-                        "{name} is not installed in this simulation"
-                    )))
-                } else if let Some(id) = apps.iter().find(|app| app.name == name).map(|app| app.id)
-                {
-                    Ok(id)
-                } else if let Some(program) = programs.get(&name) {
-                    let id = next_id;
-                    next_id = next_id
-                        .checked_add(1)
-                        .ok_or_else(|| io::Error::other("session identities exhausted"))?;
-                    make_room(&mut apps, front)
-                        .and_then(|()| start(&server, socket, &name, program, id))
-                        .map(|app| {
-                            apps.push(app);
-                            id
-                        })
+            if let Some(target) = apps[index].session.next_launch()? {
+                let web = kobo_protocol::is_web_url(&target);
+                if web && apps[index].name == kobo_protocol::WEB_BROWSER {
+                    continue;
+                }
+                let name = if web {
+                    kobo_protocol::WEB_BROWSER.to_owned()
                 } else {
-                    Err(io::Error::other(format!(
-                        "{name} is not included in this simulation"
-                    )))
+                    target.clone()
                 };
+                let launched = open_program(
+                    &server,
+                    socket,
+                    programs,
+                    &mut apps,
+                    front,
+                    &mut next_id,
+                    &name,
+                );
                 match launched {
-                    Ok(wanted) => front = switch(&mut apps, front, wanted)?,
+                    Ok(wanted) => {
+                        front = switch(&mut apps, front, wanted)?;
+                        if web {
+                            if let Some(browser) = apps.iter().find(|app| app.id == front) {
+                                crate::write_shared(
+                                    &browser.session.writer,
+                                    &kobo_protocol::Frame {
+                                        version: kobo_protocol::VERSION,
+                                        request_id: 0,
+                                        message: Message::Launch { name: target },
+                                    },
+                                )?;
+                            }
+                        }
+                    }
                     Err(error) => {
                         eprintln!("Could not open {name}: {error}");
                         if let Some(app) = apps.iter().find(|app| app.id == front) {

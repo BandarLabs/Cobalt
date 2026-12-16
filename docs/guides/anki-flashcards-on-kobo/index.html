@@ -87,7 +87,9 @@ kobo flashcards push collection.cobfc</code></pre>
 <figure><span class="panel-shot"><img src="../../media/site/apps/flashcards/japanese.png" width="1072" height="1448" loading="lazy" alt="A card, with Again, Hard, Good and Easy"></span><figcaption>A card, with Again, Hard, Good and Easy</figcaption></figure>
 </div>
 <h2>Add more decks</h2>
-<p>The reader holds one collection. To add a deck, merge it with the collection you already have into a new file, then push that file:</p>
+<p>The reader holds one collection. The quickest way to add a deck to it is to send the deck. Cobalt reads the collection on the reader over Wi-Fi, adds the deck on your computer and sends the result back, keeping the review log. Import Deck in the Cobalt window does the same.</p>
+<pre><code>kobo send new.apkg</code></pre>
+<p>To do it step by step, merge the deck with the collection you already have into a new file, then push that file:</p>
 <pre><code>kobo flashcards import new.apkg --merge combined.cobfc --merge-into collection.cobfc
 kobo flashcards push combined.cobfc</code></pre>
 <p>A push keeps the reader's review log. To replace the collection from a <code>.colpkg</code>, use <code>--replace</code> in place of <code>--merge</code>. Instead of pushing, <code>kobo flashcards stage collection.cobfc --kobo-root MOUNT</code> copies it to a reader plugged in over USB.</p>

@@ -37,20 +37,26 @@ use super::targets;
 
 const USAGE: &str = "\
 usage: kobo queue [list] [--json]
+       kobo queue history [--json]
        kobo queue send [--sim | --device IP | --reader NAME]
        kobo queue remove NUMBER... | --all
        kobo queue watch [--once]
        kobo queue background on | off | status
 
-What is waiting for your Kobo: the books and documents kobo send kept, and the
-articles kobo clip kept, because the reader was asleep or away when they were
-sent. They wait on this computer and nowhere else.
+What is waiting for your Kobo: the books, documents and files for apps that
+kobo send and the apps' own push commands kept, and the articles kobo clip
+kept, because the reader was asleep or away when they were sent. They wait on
+this computer and nowhere else, and a file sent to a saved reader goes to that
+reader and no other.
 
   list        What is waiting, numbered, oldest first. This is what kobo queue
               prints with nothing after it. --json prints it for a program.
+  history     The last 50 transfers and failures, newest first.
   send        Send what is waiting now. The reader has to be awake and on
               Wi-Fi. With no reader named, each thing goes to the reader it
-              was sent to, and an article goes to your saved reader.
+              was sent to, and an article goes to your saved reader. Files
+              an app on the reader would not take are tried again only here;
+              list says why they were not taken.
   remove      Take things out of the queue without sending them, by the
               numbers list gives. --all empties it.
   watch       Look for the reader every half minute and send what is waiting
@@ -102,14 +108,50 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         None => list(&[]),
         Some(("--json", _)) => list(arguments),
         Some(("list", rest)) => list(rest),
+        Some(("history", rest)) => history(rest),
         Some(("send", rest)) => send(rest),
         Some(("remove", rest)) => remove(rest),
         Some(("watch", rest)) => watch(rest),
         Some(("background", rest)) => background(rest),
         Some((other, _)) => Err(console::usage(format!(
-            "kobo queue does not know {other}\n\n{USAGE}"
+            "Unknown queue command {other:?}.\n\n{USAGE}"
         ))),
     }
+}
+
+fn history(arguments: &[String]) -> Result<(), String> {
+    use crate::sent_history::{self, Outcome};
+    let (as_json, rest) = super::take_json(arguments);
+    if !rest.is_empty() {
+        return Err(console::usage(USAGE));
+    }
+    let entries = sent_history::recent(&delivery::queue_folder(), sent_history::HISTORY_SHOWN);
+    if as_json {
+        console::Console::print_json(
+            "queue history",
+            &json!({"history": sent_history::history_json(&entries)}),
+        );
+    } else if entries.is_empty() {
+        println!("No recent transfers on this computer.");
+    } else {
+        let now = super::steps::now();
+        let clean = |s: &str| s.replace(char::is_control, " ");
+        for entry in entries {
+            let outcome = match entry.outcome {
+                Outcome::Sent => "Sent",
+                Outcome::Failed => "Failed",
+            };
+            println!(
+                "{outcome}  {}  {}",
+                clean(&entry.title),
+                age_words(entry.at, now)
+            );
+            if let Some(note) = entry.note {
+                println!("  {}", clean(&note));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The saved readers, or none when the store cannot be read: a queue can
@@ -145,10 +187,15 @@ pub(crate) fn age_words(since: u64, now: u64) -> String {
 /// One waiting thing as a line of the list: what it is called, what it is,
 /// and the facts that tell two like it apart.
 fn line(number: usize, waiting: &Waiting, store: &Store, now: u64) -> String {
+    // Files for an app are named for the app already, as "2 photos for
+    // Frame", so the kind would only say "app" again.
     let mut facts = vec![
         waiting.held.word().to_owned(),
         super::books::size_words(waiting.bytes),
     ];
+    if waiting.held == Held::App {
+        facts.remove(0);
+    }
     if let Some(site) = &waiting.site {
         facts.push(site.clone());
     }
@@ -160,8 +207,15 @@ fn line(number: usize, waiting: &Waiting, store: &Store, now: u64) -> String {
         facts.push(format!("for \"{name}\""));
     }
     facts.push(age_words(waiting.since(), now));
+    if let Some(why) = waiting
+        .app
+        .as_ref()
+        .and_then(|send| send.refused.as_deref())
+    {
+        facts.push(format!("not taken: {why}"));
+    }
     let shown = match waiting.held {
-        Held::Article => waiting.title.as_str(),
+        Held::Article | Held::App => waiting.title.as_str(),
         Held::Book => waiting.file_name.as_str(),
     };
     format!("{number:>3}  {shown}\n       {}", facts.join(", "))
@@ -231,17 +285,29 @@ pub fn listing(
         "waiting": waiting
             .iter()
             .enumerate()
-            .map(|(index, entry)| json!({
-                "number": index + 1,
-                "id": entry.id,
-                "title": entry.title,
-                "file": entry.file_name,
-                "kind": entry.held.word(),
-                "bytes": entry.bytes,
-                "site": entry.site,
-                "reader": entry.reader.as_deref().and_then(|serial| name_of(store, serial)),
-                "since": entry.since(),
-            }))
+            .map(|(index, entry)| {
+                let mut listed = json!({
+                    "number": index + 1,
+                    "id": entry.id,
+                    "title": entry.title,
+                    "file": entry.file_name,
+                    "kind": entry.held.word(),
+                    "bytes": entry.bytes,
+                    "site": entry.site,
+                    "reader": entry.reader.as_deref().and_then(|serial| name_of(store, serial)),
+                    "since": entry.since(),
+                });
+                // Only files for an app say which app, and why the reader
+                // last would not take them, so a list of books reads as it
+                // always did.
+                if let Some(send) = &entry.app {
+                    listed["app"] = json!(send.app);
+                    if let Some(why) = &send.refused {
+                        listed["refused"] = json!(why);
+                    }
+                }
+                listed
+            })
             .collect::<Vec<_>>(),
         "background": {
             "supported": !matches!(background, Background::Unsupported(_)),
@@ -301,7 +367,7 @@ fn remove(arguments: &[String]) -> Result<(), String> {
             println!(
                 "Removed {} from the queue. It was not sent.",
                 match entry.held {
-                    Held::Article => &entry.title,
+                    Held::Article | Held::App => &entry.title,
                     Held::Book => &entry.file_name,
                 }
             );
@@ -456,6 +522,7 @@ fn send(arguments: &[String]) -> Result<(), String> {
             Addressed {
                 serial: serial.as_deref(),
                 unnamed,
+                again: true,
             },
         );
         if let Some(detail) = report
@@ -513,16 +580,40 @@ pub(crate) struct Net<'a> {
 /// What the watcher remembers between looks.
 #[derive(Debug, Default)]
 pub(crate) struct Memory {
-    /// Machines that answered and were not the reader, and when.
-    strangers: HashMap<String, Instant>,
+    /// Machines that answered and were not the reader being looked for,
+    /// the serial each gave when it was a Kobo, and when.
+    ///
+    /// What a machine said is kept, and not only that it was a stranger,
+    /// because one look goes after every reader with something waiting. A
+    /// Kobo met while looking for another is the one the next search is for,
+    /// and taking it for a stranger to all of them left a sleeping reader
+    /// keeping the awake one's books from it.
+    strangers: HashMap<String, (Option<String>, Instant)>,
     swept: Option<Instant>,
 }
 
 impl Memory {
-    fn is_stranger(&self, address: &str, now: Instant) -> bool {
-        self.strangers
-            .get(address)
-            .is_some_and(|met| now.duration_since(*met) < STRANGER_FOR)
+    /// Whether `address` answered lately as something other than the reader
+    /// with `serial`.
+    fn is_stranger(&self, address: &str, serial: &str, now: Instant) -> bool {
+        self.strangers.get(address).is_some_and(|(said, met)| {
+            now.duration_since(*met) < STRANGER_FOR && said.as_deref() != Some(serial)
+        })
+    }
+
+    /// The addresses that answered lately as the reader with `serial` while
+    /// another reader was looked for, in address order.
+    fn met_as(&self, serial: &str, now: Instant) -> Vec<String> {
+        let mut met: Vec<String> = self
+            .strangers
+            .iter()
+            .filter(|(_, (said, met))| {
+                now.duration_since(*met) < STRANGER_FOR && said.as_deref() == Some(serial)
+            })
+            .map(|(address, _)| address.clone())
+            .collect();
+        met.sort();
+        met
     }
 }
 
@@ -535,6 +626,10 @@ impl Memory {
 /// there. Nothing is ever taken for the reader on its address alone: an
 /// address is a lease, and a book for one reader delivered to the Kobo that
 /// inherited its address is a mistake nobody would find.
+///
+/// Between the two, an address that said it was this reader while another
+/// was looked for is asked again, so a reader met on another's old address
+/// is found in the same look without waiting for the next sweep.
 pub(crate) fn find(
     reader: &SavedReader,
     memory: &mut Memory,
@@ -542,18 +637,24 @@ pub(crate) fn find(
     now: Instant,
 ) -> Option<String> {
     let is_reader = |address: &str, memory: &mut Memory| {
-        if memory.is_stranger(address, now) || !(net.knock)(address) {
+        if memory.is_stranger(address, &reader.serial, now) || !(net.knock)(address) {
             return false;
         }
-        if (net.serial)(address).as_deref() == Some(reader.serial.as_str()) {
+        let said = (net.serial)(address);
+        if said.as_deref() == Some(reader.serial.as_str()) {
             return true;
         }
-        memory.strangers.insert(address.to_owned(), now);
+        memory.strangers.insert(address.to_owned(), (said, now));
         false
     };
     for address in &reader.addresses {
         if is_reader(address, memory) {
             return Some(address.clone());
+        }
+    }
+    for address in memory.met_as(&reader.serial, now) {
+        if !reader.addresses.contains(&address) && is_reader(&address, memory) {
+            return Some(address);
         }
     }
     let subnet = (net.subnet)()?;
@@ -683,7 +784,12 @@ impl Seen {
 /// One look: every reader the queue has something for is looked for, and
 /// sent what it is owed if it answers. Returns what there is to say.
 fn look(queue: &Path, memory: &mut Memory, seen: &mut Seen) -> Vec<String> {
-    let waiting = delivery::waiting(queue);
+    // Files an app's reader refused wait for the owner to send them again
+    // with kobo queue send, so they are no reason to go looking.
+    let waiting: Vec<Waiting> = delivery::waiting(queue)
+        .into_iter()
+        .filter(|entry| !entry.was_refused())
+        .collect();
     if waiting.is_empty() {
         return Vec::new();
     }
@@ -698,7 +804,7 @@ fn look(queue: &Path, memory: &mut Memory, seen: &mut Seen) -> Vec<String> {
         // look, and the next command, find it at the first knock.
         if !stop.reader.addresses.contains(&address) {
             store.remember(&stop.reader.serial, &address, None);
-            let _ = store.save(&path);
+            super::readers::keep_address(&path, &stop.reader.serial, &address);
         }
         let report = delivery::sync_for(
             queue,
@@ -707,6 +813,7 @@ fn look(queue: &Path, memory: &mut Memory, seen: &mut Seen) -> Vec<String> {
             Addressed {
                 serial: Some(&stop.reader.serial),
                 unnamed: stop.unnamed,
+                again: false,
             },
         );
         if !report.delivered.is_empty() || !report.already.is_empty() {
@@ -1456,6 +1563,33 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_met_while_another_was_looked_for_is_still_found_in_the_same_look() {
+        // The study's Kobo sleeps, and the one in the hall has taken the
+        // address it was last seen at.
+        let world = World::new(&[("192.168.1.20", "N222")], Some("192.168.1"));
+        let study = reader("study", "N111", &["192.168.1.20"]);
+        let hall = reader("hall", "N222", &["192.168.1.30"]);
+        let mut memory = Memory::default();
+        let now = Instant::now();
+        assert_eq!(world.find(&study, &mut memory, now), None);
+        assert_eq!(
+            world.find(&hall, &mut memory, now).as_deref(),
+            Some("192.168.1.20"),
+            "the hall's Kobo said who it was, and was passed over for not being the study's"
+        );
+        assert_eq!(
+            world.find(&study, &mut memory, now + LOOK_EVERY),
+            None,
+            "it is still not the study's"
+        );
+        assert_eq!(
+            *world.logins.borrow(),
+            ["192.168.1.20", "192.168.1.20"],
+            "asked once for each reader it might have been, and not again for the study's"
+        );
+    }
+
+    #[test]
     fn a_network_the_reader_was_never_on_is_not_swept() {
         let world = World::new(&[("10.0.0.5", "N111")], Some("10.0.0"));
         let kobo = reader("kobo", "N111", &["192.168.1.20"]);
@@ -1549,6 +1683,38 @@ mod tests {
             said,
             "  2  Middlemarch.epub\n       book, 1.2 MB, for \"study\", 2 hours ago"
         );
+    }
+
+    #[test]
+    fn files_for_an_app_are_listed_by_what_they_are_with_why_the_reader_would_not_take_them() {
+        let mut photos = waiting("1700000000000-1-0", Held::App, Some("N222"));
+        photos.title = "2 photos for Frame".to_owned();
+        photos.bytes = 4_096;
+        photos.app = Some(delivery::AppSend {
+            app: "frame".to_owned(),
+            verb: "push".to_owned(),
+            refused: Some("Frame is not installed on this reader.".to_owned()),
+            ..delivery::AppSend::default()
+        });
+        assert_eq!(
+            line(1, &photos, &two_readers(), 1_700_000_000 + 60),
+            "  1  2 photos for Frame\n       4 KB, for \"study\", just now, not taken: \
+             Frame is not installed on this reader."
+        );
+        let home = scratch("listing-app");
+        let listed = listing(
+            &[photos, waiting("1700000000001-1-0", Held::Book, None)],
+            &two_readers(),
+            &Agent::here(),
+            &home,
+        );
+        assert_eq!(listed["waiting"][0]["app"], "frame");
+        assert_eq!(
+            listed["waiting"][0]["refused"],
+            "Frame is not installed on this reader."
+        );
+        assert!(listed["waiting"][1].get("app").is_none());
+        let _ = fs::remove_dir_all(&home);
     }
 
     fn agent(kind: Kind, home: &Path, ran: &Arc<Mutex<Vec<String>>>) -> Agent {

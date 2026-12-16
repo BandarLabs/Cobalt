@@ -1,4 +1,6 @@
 {
   "shelf.png": "Popular Project Gutenberg books with their covers",
-  "book.png": "A book with its cover, edition and description"
+  "book.png": "Choose an edition and start reading",
+  "reading.png": "A downloaded text with its title above the first paragraph",
+  "bookmarks.png": "Return to a bookmarked page"
 }

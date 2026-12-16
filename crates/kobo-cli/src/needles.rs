@@ -34,6 +34,7 @@ const USAGE: &str = concat!(
     "A push adds the pattern to the ones already on the reader, replacing one of the same title.\n",
     "--replace leaves only this pattern there.\n",
     crate::targets::saved_reader_note!(),
+    crate::app_sends::waits_note!(),
 );
 
 pub fn command(arguments: &[String]) -> Result<(), String> {
@@ -435,6 +436,27 @@ fn chart_beside(input: &Path, name: &str) -> Option<PathBuf> {
     }
     let path = input.parent().unwrap_or_else(|| Path::new(".")).join(name);
     path.is_file().then_some(path)
+}
+
+/// The chart files a pattern on this computer refers to and has beside it.
+///
+/// A push that waits for the reader keeps a copy of the pattern in the
+/// queue, and the push that runs later looks for its charts beside that
+/// copy. Kept without them, the pattern went over with its charts shown as
+/// their captions and the push said it had succeeded. A PDF is left out: its
+/// text is read by a converter, and a chart in one is not a file beside it.
+pub(crate) fn charts_beside(input: &Path) -> Vec<PathBuf> {
+    if !has_extension(input, "md") && !has_extension(input, "txt") {
+        return Vec::new();
+    }
+    let Ok(bytes) = read_pattern(input) else {
+        return Vec::new();
+    };
+    let (_, _, charts) = outline(&bytes, input);
+    charts
+        .iter()
+        .filter_map(|chart| chart_beside(input, chart))
+        .collect()
 }
 
 /// What the reader will do with the pattern, said before it goes anywhere.

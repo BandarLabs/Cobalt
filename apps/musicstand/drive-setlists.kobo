@@ -77,7 +77,7 @@ wait-idle
 tap-at 536,724
 wait-for Minuet
 expect 1 of 2 · top half
-tap-at 942,489
+tap-at 942,846
 wait-idle
 tap-id 4294967295
 wait-for Setlists

@@ -19,7 +19,16 @@
 //! forgotten put the question straight back up a few seconds after Cancel,
 //! over and over, with nothing else on the panel reachable in between.
 //! Opening the application again asks again.
+//!
+//! The battery can end a yes. Below the low battery floor and not charging,
+//! the holds stop counting and the reader sleeps as usual, which is what the
+//! question's applications promise their owners. The yes itself is kept, so
+//! a charger, or a battery well back above the floor, brings the holds back
+//! for the same open applications without asking again. Checked only when a
+//! request arrived, a hold granted at 23 percent kept a frame on a shelf
+//! awake past 13 percent, renewing every photo, and would have run it flat.
 
+use kobo_policy::{Capability, PowerPolicy};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -37,6 +46,18 @@ pub enum Ask {
     Confirm,
     /// The owner already said no to this application while it is open.
     Refused,
+    /// The battery is below the floor and not charging. Any yes the owner
+    /// gave stands, and counts again once the battery allows it.
+    LowBattery,
+}
+
+/// What the battery just did to the holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Turn {
+    /// Below the floor and not charging: no hold counts from now.
+    Ended,
+    /// Charging, or back above the floor: the holds count again.
+    Restored,
 }
 
 /// The holds the owner agreed to, by application name, each with the time
@@ -45,13 +66,27 @@ pub enum Ask {
 pub struct Holds {
     until: BTreeMap<String, Instant>,
     refused: BTreeSet<String>,
+    /// Whether the battery has ended the holds. One flag rather than one per
+    /// application, because the battery is the reader's, not an
+    /// application's.
+    low_battery: bool,
+    policy: PowerPolicy,
 }
 
 impl Holds {
     /// An application asks to keep the reader awake for `seconds`.
     #[must_use]
     pub fn ask(&mut self, app: &str, seconds: u32, now: Instant) -> Ask {
-        if self.refused.contains(app) {
+        if self.low_battery {
+            // A renewal from an application the owner said yes to still
+            // shows it is in use, so its hold is moved on unseen and is
+            // there to come back when the battery allows. One that was never
+            // agreed to is not put to the owner on a reader about to sleep.
+            if self.until.contains_key(app) {
+                let _ = self.hold(app, seconds, now);
+            }
+            Ask::LowBattery
+        } else if self.refused.contains(app) {
             Ask::Refused
         } else if self.until.contains_key(app) {
             Ask::Granted(self.hold(app, seconds, now))
@@ -60,9 +95,12 @@ impl Holds {
         }
     }
 
-    /// The owner said yes. Returns how long the hold lasts.
-    pub fn confirm(&mut self, app: &str, seconds: u32, now: Instant) -> Duration {
-        self.hold(app, seconds, now)
+    /// The owner said yes. Returns how long the hold lasts, or `None` when
+    /// the battery fell below the floor while the question was up: the yes
+    /// is kept for when it allows, but nothing is held now.
+    pub fn confirm(&mut self, app: &str, seconds: u32, now: Instant) -> Option<Duration> {
+        let held = self.hold(app, seconds, now);
+        (!self.low_battery).then_some(held)
     }
 
     /// The owner said no. The application is not asked about again until
@@ -91,9 +129,36 @@ impl Holds {
     /// awake under a book. A hold that ran out is no hold, though the
     /// application keeps the owner's yes until it lets go, so asking again
     /// late still needs no second question.
+    ///
+    /// Nothing holds while the battery has ended the holds.
     #[must_use]
     pub fn holds(&self, app: &str, now: Instant) -> bool {
-        self.until.get(app).is_some_and(|until| *until > now)
+        !self.low_battery && self.until.get(app).is_some_and(|until| *until > now)
+    }
+
+    /// Takes a battery reading, and says when it ended or restored the
+    /// holds.
+    ///
+    /// The holds end at the policy's low battery floor, the one a new
+    /// request is refused at, and come back on a charger or a few points
+    /// above it. See [`PowerPolicy::hold_stands_at_battery`].
+    pub fn observe_battery(&mut self, percent: u8, charging: bool) -> Option<Turn> {
+        let standing = !self.low_battery;
+        let stands =
+            self.policy
+                .hold_stands_at_battery(Capability::KeepAwake, standing, percent, charging);
+        if stands == standing {
+            return None;
+        }
+        self.low_battery = !stands;
+        Some(if stands { Turn::Restored } else { Turn::Ended })
+    }
+
+    /// Whether any application has the owner's yes, so a battery turn that
+    /// changes nothing anybody holds is not reported as if it did.
+    #[must_use]
+    pub fn any_agreed(&self) -> bool {
+        !self.until.is_empty()
     }
 
     fn hold(&mut self, app: &str, seconds: u32, now: Instant) -> Duration {
@@ -124,7 +189,10 @@ mod tests {
         let now = Instant::now();
         assert_eq!(holds.ask("frame", 960, now), Ask::Confirm);
         assert!(!holds.holds("frame", now));
-        assert_eq!(holds.confirm("frame", 960, now), Duration::from_secs(960));
+        assert_eq!(
+            holds.confirm("frame", 960, now),
+            Some(Duration::from_secs(960))
+        );
         assert!(holds.holds("frame", now));
         let later = now + Duration::from_secs(900);
         assert_eq!(
@@ -148,7 +216,7 @@ mod tests {
     fn a_hold_runs_out_after_an_hour_at_most_unless_it_is_renewed() {
         let mut holds = Holds::default();
         let now = Instant::now();
-        assert_eq!(holds.confirm("musicstand", 4 * 3600, now), MAX_HOLD);
+        assert_eq!(holds.confirm("musicstand", 4 * 3600, now), Some(MAX_HOLD));
         assert!(!holds.holds("musicstand", now + MAX_HOLD));
         // The yes still stands, so a late renewal is not asked again.
         assert!(matches!(
@@ -190,6 +258,83 @@ mod tests {
         holds.release("birds");
         assert!(holds.holds("frame", now));
         assert!(!holds.holds("birds", now));
+    }
+
+    #[test]
+    fn a_hold_granted_at_23_percent_ends_when_the_battery_falls_below_the_floor_on_battery() {
+        let mut holds = Holds::default();
+        let now = Instant::now();
+        assert_eq!(holds.observe_battery(23, false), None);
+        let _ = holds.confirm("frame", 960, now);
+        assert!(holds.holds("frame", now));
+        assert_eq!(holds.observe_battery(15, false), None);
+        assert!(holds.holds("frame", now));
+        assert_eq!(holds.observe_battery(14, false), Some(Turn::Ended));
+        assert!(!holds.holds("frame", now));
+        // The next renewal is told why, and the owner is not asked.
+        assert_eq!(holds.ask("frame", 960, now), Ask::LowBattery);
+    }
+
+    #[test]
+    fn a_hold_ended_for_the_battery_comes_back_without_asking_when_charging_starts() {
+        let mut holds = Holds::default();
+        let now = Instant::now();
+        let _ = holds.observe_battery(23, false);
+        let _ = holds.confirm("frame", 960, now);
+        let _ = holds.observe_battery(14, false);
+        let later = now + Duration::from_secs(600);
+        assert_eq!(holds.observe_battery(13, true), Some(Turn::Restored));
+        assert!(holds.holds("frame", later));
+        assert_eq!(
+            holds.ask("frame", 960, later),
+            Ask::Granted(Duration::from_secs(960))
+        );
+    }
+
+    #[test]
+    fn a_renewal_while_the_battery_holds_off_keeps_the_hold_for_when_it_comes_back() {
+        let mut holds = Holds::default();
+        let now = Instant::now();
+        let _ = holds.confirm("frame", 90, now);
+        let _ = holds.observe_battery(14, false);
+        let later = now + Duration::from_secs(80);
+        assert_eq!(holds.ask("frame", 90, later), Ask::LowBattery);
+        // Past the first hold's end, the renewal is what is left.
+        let charged = now + Duration::from_secs(120);
+        let _ = holds.observe_battery(14, true);
+        assert!(holds.holds("frame", charged));
+    }
+
+    #[test]
+    fn a_battery_wobbling_at_the_floor_does_not_end_and_restore_the_hold_each_time() {
+        let mut holds = Holds::default();
+        let _ = holds.confirm("frame", 960, Instant::now());
+        assert_eq!(holds.observe_battery(14, false), Some(Turn::Ended));
+        assert_eq!(holds.observe_battery(15, false), None);
+        assert_eq!(holds.observe_battery(14, false), None);
+        assert_eq!(holds.observe_battery(17, false), None);
+        assert_eq!(holds.observe_battery(18, false), Some(Turn::Restored));
+    }
+
+    #[test]
+    fn an_application_never_agreed_to_is_not_put_to_the_owner_on_a_low_battery() {
+        let mut holds = Holds::default();
+        let now = Instant::now();
+        let _ = holds.observe_battery(10, false);
+        assert_eq!(holds.ask("frame", 960, now), Ask::LowBattery);
+        assert!(!holds.any_agreed());
+    }
+
+    #[test]
+    fn a_yes_given_after_the_battery_fell_holds_nothing_until_it_allows() {
+        let mut holds = Holds::default();
+        let now = Instant::now();
+        assert_eq!(holds.ask("frame", 960, now), Ask::Confirm);
+        let _ = holds.observe_battery(14, false);
+        assert_eq!(holds.confirm("frame", 960, now), None);
+        assert!(!holds.holds("frame", now));
+        let _ = holds.observe_battery(14, true);
+        assert!(holds.holds("frame", now));
     }
 
     #[test]

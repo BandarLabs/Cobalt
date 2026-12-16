@@ -3,8 +3,8 @@
   "display_name": "Lichess",
   "short_label": "Lichess",
   "summary": "Play Lichess games, challenge players, solve puzzles, or play offline.",
-  "version": "1.0.28",
-  "release_notes": "The Store page now says this is an unofficial client, not affiliated with or endorsed by Lichess.",
+  "version": "1.0.30",
+  "release_notes": "Play the computer and Play online now sit together, with offline play clearly marked.",
   "glyph": "chess-white-knight",
   "capabilities": [
     "network",

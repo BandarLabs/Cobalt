@@ -21,6 +21,9 @@ public struct SleepPicture: Decodable, Equatable, Sendable, Identifiable {
     public var title: String
     /// Sent from a computer, and so the only kind that can be removed.
     public var sent: Bool
+    public var dynamic: Bool?
+    public var hint: String?
+    public var isDynamic: Bool { dynamic ?? name.hasPrefix("moons-") }
     public var chosen: Bool
     public var id: String { name }
 
@@ -42,6 +45,10 @@ public struct Wallpapers: Decodable, Equatable, Sendable {
     public var border: Bool
     /// "top" or "bottom".
     public var logo: String
+    public var mode: String?
+    public var edition: String?
+    public var countries: [[String]]?
+    public var sections: [String]?
     public var pictures: [SleepPicture]
 
     public init(chosen: String, border: Bool, logo: String, pictures: [SleepPicture]) {
@@ -57,6 +64,7 @@ public struct SleepSettings: Decodable, Equatable, Sendable {
     public var stay: Bool
     public var afterMinutes: Int
     public var afterChoices: [Int]
+    public var appearance: String?
     public var wallpaper: Wallpapers
 
     public init(stay: Bool, afterMinutes: Int, afterChoices: [Int], wallpaper: Wallpapers) {
@@ -84,6 +92,8 @@ public struct ReleaseNotes: Decodable, Equatable, Sendable {
     public var installed: String?
     public var channel: String
     public var releases: [Release]
+    /// Older companions did not report the commands available on the Kobo.
+    public var canUpdateNow: Bool?
 }
 
 /// The newest backup of a Kobo on this Mac, as `kobo backup last` reads it.
@@ -148,23 +158,30 @@ public struct TimeZoneList: Decodable, Equatable, Sendable {
 }
 
 /// One photo in Frame.
-public struct FramePhoto: Decodable, Equatable, Sendable, Identifiable {
+public struct FramePhoto: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     /// When it was taken, in seconds since 1970, as Frame keeps it: from
     /// the camera's record, or the file's date when there is none.
     public var taken: Int?
     public var album: String
     public var name: String
+    /// The size of its file on the reader. With the id it names one
+    /// picture, which is what a small copy kept on this Mac is filed under.
+    public var bytes: Int?
 
-    public init(id: String, taken: Int?, album: String, name: String) {
+    public init(id: String, taken: Int?, album: String, name: String, bytes: Int? = nil) {
         self.id = id
         self.taken = taken
         self.album = album
         self.name = name
+        self.bytes = bytes
     }
+
+    /// The name the reader serves the photo's picture under.
+    public var pictureName: String { "frame.\(id).png" }
 }
 
-public struct FrameShelf: Decodable, Equatable, Sendable {
+public struct FrameShelf: Codable, Equatable, Sendable {
     public var photos: [FramePhoto]
 
     public init(photos: [FramePhoto]) { self.photos = photos }
@@ -397,9 +414,28 @@ public struct SyncState: Decodable, Equatable, Sendable {
 }
 
 /// What a change said, and what the reader holds afterwards.
+///
+/// A change kept in the queue for a reader that did not answer has no
+/// afterwards yet: `now` is empty and `kept` says why.
 public struct Changed<Now: Decodable & Equatable & Sendable>: Decodable, Equatable, Sendable {
     public var said: String
-    public var now: Now
+    public var now: Now?
+    public var kept: Bool
+
+    enum CodingKeys: String, CodingKey { case said, now, kept }
+
+    public init(said: String, now: Now?, kept: Bool = false) {
+        self.said = said
+        self.now = now
+        self.kept = kept
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        said = try container.decode(String.self, forKey: .said)
+        now = try container.decodeIfPresent(Now.self, forKey: .now)
+        kept = try container.decodeIfPresent(Bool.self, forKey: .kept) ?? false
+    }
 }
 
 /// A folder the server made for the window to copy files into.
@@ -435,6 +471,17 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
     case birds
     case paperterm
     case syncthing
+    case sidekick
+    case deck
+    case fieldbook
+    case nonograms
+    case needles
+    case feeds = "rss"
+    case panels
+    case parser
+    case readlater
+    case access
+    case receive
 
     public var id: String { rawValue }
 
@@ -447,6 +494,17 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
         case .birds: return "Birds"
         case .paperterm: return "Paperterm"
         case .syncthing: return "Sync"
+        case .sidekick: return "Sidekick"
+        case .deck: return "Deck"
+        case .fieldbook: return "Fieldbook"
+        case .nonograms: return "Nonograms"
+        case .needles: return "Needles"
+        case .feeds: return "Feeds"
+        case .panels: return "Panels"
+        case .parser: return "Parser"
+        case .readlater: return "Read Later"
+        case .access: return "Keys & Certificates"
+        case .receive: return "Receive Files"
         }
     }
 
@@ -459,12 +517,49 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
         case .birds: return "bird"
         case .paperterm: return "terminal"
         case .syncthing: return "arrow.triangle.2.circlepath"
+        case .sidekick: return "person.wave.2"
+        case .deck: return "square.grid.3x3"
+        case .fieldbook: return "binoculars"
+        case .nonograms: return "square.grid.3x3.fill"
+        case .needles: return "scissors"
+        case .feeds: return "dot.radiowaves.left.and.right"
+        case .panels: return "rectangle.split.3x1"
+        case .parser: return "text.book.closed"
+        case .readlater: return "bookmark"
+        case .access: return "key"
+        case .receive: return "square.and.arrow.down"
         }
     }
 
     /// The panels for the apps a reader has, in sidebar order.
     public static func shown(for installed: [String]) -> [PanelApp] {
-        allCases.filter { installed.contains($0.rawValue) }
+        allCases.filter { $0 != .access && $0 != .receive && installed.contains($0.rawValue) }
+    }
+
+    /// Books is built into Cobalt, so it isn't in apps installed. Inkling
+    /// exports its result directly. The other apps publish SDK offers.
+    public static func exportSources(installed: [String]) -> [String] {
+        ["books"] + ["chat", "draft", "habits", "inkling", "todo", "verses"].filter(installed.contains)
+    }
+
+    /// Setup examples come from the catalogue. Match known tools only.
+    /// Never run the example or treat it as arguments.
+    public static func setupTool(_ example: String) -> PanelApp? {
+        let words = example.split(separator: " ")
+        guard words.count >= 2, words[0] == "kobo" else { return nil }
+        if words[1] == "connect" { return words.dropFirst(2).first == "readlater" ? .readlater : nil }
+        return tool(for: String(words[1]))
+    }
+
+    public static func tool(for command: String) -> PanelApp? {
+        switch command {
+        case "stream": .paperterm
+        case "sync": .syncthing
+        case "feeds": .feeds
+        case "trust", "secret": .access
+        case "export": .receive
+        default: PanelApp(rawValue: command)
+        }
     }
 }
 

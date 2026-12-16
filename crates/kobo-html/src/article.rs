@@ -64,6 +64,51 @@ const FURNITURE_NAMES: [&str; 4] = ["breadcrumb", "newsletter", "skip-link", "st
 /// hyphens taken out, because each design system spells them its own way.
 const UNSEEN_NAMES: [&str; 3] = ["sronly", "visuallyhidden", "screenreader"];
 
+/// Words in a class that name the labels a page hangs around an article: its
+/// menus, and the tags and categories it files the article under.
+///
+/// Matched as whole words of the class, split at spaces, hyphens and
+/// underscores, so `nav` is found in `site-nav` and not in `canvas`. A name
+/// alone still settles nothing. Pages also write these words on the element
+/// that wraps everything, `nav-open` on a whole page being the usual one, so
+/// a block named this way is taken out only when it holds no prose of its
+/// own. See [`settle`].
+///
+/// Read from the class and never the id. An id is as often an anchor made
+/// from a heading's words, and a chapter called "Navigation" or "Tags" would
+/// lose its heading for being named after itself.
+const SIGNPOST_NAMES: [&str; 6] = [
+    "nav",
+    "navbar",
+    "navigation",
+    "tags",
+    "categories",
+    "taxonomies",
+];
+
+/// The word in a class that names the discussion under an article.
+///
+/// Apart from [`SIGNPOST_NAMES`] because a discussion is prose, often more of
+/// it than the article has, so what it holds cannot be what tells it from an
+/// article. Where it stands does that. See [`settle`].
+const DISCUSSION_NAME: &str = "comments";
+
+/// The word in a link's address that makes a closing line an invitation to
+/// subscribe. See [`is_sign_up`].
+const SIGN_UP_ADDRESS: &str = "newsletter";
+
+/// Elements that are complete in their opening tag and never have a closing
+/// one.
+///
+/// They have to be known by name, because pages mostly write them without the
+/// closing slash. A slider written `<input hidden>` was taken for the start of
+/// a hidden block, its closing tag was looked for and never found, and the cut
+/// ran from there to the end of the page: a page of 465 words opened as 63.
+const VOID: [&str; 13] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
+    "wbr",
+];
+
 /// The fewest links a list needs before it is read as a menu.
 const MENU_LINKS: usize = 3;
 
@@ -97,6 +142,12 @@ enum Mark {
     Main,
     /// Marked as furniture by its role or by being hidden.
     Furniture,
+    /// Named in its class as a menu or a row of tags. Only until [`settle`]
+    /// has weighed the name against what the block holds.
+    Signpost,
+    /// Named in its class as the discussion under the article. Only until
+    /// [`settle`] has looked at where it stands.
+    Discussion,
 }
 
 struct Tag {
@@ -116,8 +167,12 @@ struct Tag {
 /// them would show every element the page had meant to keep out of sight.
 #[must_use]
 pub fn main_content(html: &str) -> String {
-    let (tags, styles) = scan(html);
-    let (from, to, whole) = match best_region(&tags) {
+    let (mut tags, styles) = scan(html);
+    let Settled {
+        first_prose,
+        discussions,
+    } = settle(html, &mut tags);
+    let (from, to, whole) = match best_region(&tags, &discussions) {
         Some((first, last)) => (first, last, false),
         None => (0, tags.len(), true),
     };
@@ -135,6 +190,13 @@ pub fn main_content(html: &str) -> String {
     // article starts. A page's own title bar, a status label and a row of
     // category links all live there, inside the region the page marked.
     let headline = headline(html, &tags, from, last);
+    let title = (from..last)
+        .find(|&index| !tags[index].closing && tags[index].name == "h1")
+        .map(|open| {
+            let close = closing_of(&tags, open).map_or(last, |close| close.min(last));
+            plain(&text_between(html, &tags, open, close))
+        })
+        .filter(|title| !title.is_empty());
     let from = headline.unwrap_or(from);
     let start = match headline {
         Some(index) => tags[index].start,
@@ -159,7 +221,13 @@ pub fn main_content(html: &str) -> String {
             && (tag.mark == Mark::Furniture
                 || FURNITURE.contains(&tag.name.as_str())
                 || (whole && tag.name == "header")
-                || is_menu(html, &tags, index));
+                || is_menu(
+                    html,
+                    &tags,
+                    index,
+                    first_prose.is_some_and(|prose| prose < index),
+                )
+                || is_sign_up(html, &tags, index, last));
         if strip {
             out.push_str(&html[cursor..tag.start]);
             let close = if tag.self_closing {
@@ -173,7 +241,13 @@ pub fn main_content(html: &str) -> String {
         }
         if !tag.closing && tag.name == "img" {
             let markup = &html[tag.start..tag.end];
-            if let Some(rewritten) = fitted_image(markup).or_else(|| lazy_image(markup)) {
+            let rewritten = fitted_image(markup).or_else(|| lazy_image(markup));
+            let rewritten = if says_again(html, &tags, index, title.as_deref()) {
+                Some(undescribed(rewritten.as_deref().unwrap_or(markup)))
+            } else {
+                rewritten
+            };
+            if let Some(rewritten) = rewritten {
                 out.push_str(&html[cursor..tag.start]);
                 out.push_str(&rewritten);
                 cursor = tag.end;
@@ -187,6 +261,19 @@ pub fn main_content(html: &str) -> String {
     out
 }
 
+/// The online reader and offline saver must agree on which objects
+/// represent static figures. Never fetch a generic embedded document.
+#[must_use]
+pub fn picture_source<'a>(name: &str, inside: &'a str) -> Option<&'a str> {
+    match name {
+        "img" => attribute(inside, "src"),
+        "object" if attribute(inside, "type")?.eq_ignore_ascii_case("image/svg+xml") => {
+            attribute(inside, "data")
+        }
+        _ => None,
+    }
+}
+
 /// The address of every picture the markup shows, in the order it shows them,
 /// spelled the way the reader will ask for them.
 ///
@@ -198,10 +285,10 @@ pub fn main_content(html: &str) -> String {
 pub fn picture_sources(html: &str) -> Vec<String> {
     let (tags, _) = scan(html);
     tags.iter()
-        .filter(|tag| !tag.closing && tag.name == "img")
+        .filter(|tag| !tag.closing && matches!(tag.name.as_str(), "img" | "object"))
         .filter_map(|tag| {
             let inside = &html[tag.start + 1..tag.end - 1];
-            attribute(inside, "src")
+            picture_source(&tag.name, inside)
                 .filter(|source| !source.is_empty())
                 .map(crate::decode_entities)
         })
@@ -261,36 +348,45 @@ fn scan(html: &str) -> (Vec<Tag>, Vec<(usize, usize)>) {
         // `newsletter-post`, and with that word taken at face value each of
         // its articles was cut to nothing while the comments under it stayed.
         let region = main || name == "article" || name == "main";
+        let class = attribute(inside, "class").map(str::to_ascii_lowercase);
         let furniture = role
             .as_deref()
             .is_some_and(|role| FURNITURE_ROLES.contains(&role))
             || attribute(inside, "aria-hidden").is_some_and(|value| value == "true")
             || (!region
-                && ["class", "id"].iter().any(|name| {
-                    attribute(inside, name).is_some_and(|value| {
-                        let value = value.to_ascii_lowercase();
-                        FURNITURE_NAMES.iter().any(|word| value.contains(word))
-                    })
+                && class
+                    .as_deref()
+                    .is_some_and(|value| FURNITURE_NAMES.iter().any(|word| value.contains(word))))
+            || (!region
+                && attribute(inside, "id").is_some_and(|value| {
+                    let value = value.to_ascii_lowercase();
+                    FURNITURE_NAMES.iter().any(|word| value.contains(word))
                 }))
             || has_bare_attribute(inside, "hidden")
             || attribute(inside, "type").is_some_and(|kind| kind.eq_ignore_ascii_case("button"))
-            || attribute(inside, "class").is_some_and(|value| {
-                let value = value.to_ascii_lowercase().replace(['-', '_'], "");
+            || class.as_deref().is_some_and(|value| {
+                let value = value.replace(['-', '_'], "");
                 UNSEEN_NAMES.iter().any(|word| value.contains(word))
             });
+        // The elements a whole page hangs from are never a block beside the
+        // article, whatever state a script has written into their class.
+        let named = !region && name != "html" && name != "body";
+        let mark = if furniture {
+            Mark::Furniture
+        } else if main {
+            Mark::Main
+        } else if named && !closing {
+            named_as(class.as_deref().unwrap_or_default())
+        } else {
+            Mark::Plain
+        };
         tags.push(Tag {
             start,
             end,
-            self_closing: inside.ends_with('/'),
+            self_closing: inside.ends_with('/') || VOID.contains(&name.as_str()),
             name,
             closing,
-            mark: if furniture {
-                Mark::Furniture
-            } else if main {
-                Mark::Main
-            } else {
-                Mark::Plain
-            },
+            mark,
         });
         at = end;
     }
@@ -327,7 +423,13 @@ fn headline(html: &str, tags: &[Tag], from: usize, last: usize) -> Option<usize>
 /// tags with no spaces between them. A word or two ahead of the first link is
 /// the row's own label ("Labels", "Tags") and goes with it. A paragraph is
 /// never a menu, because a sentence may well be mostly links.
-fn is_menu(html: &str, tags: &[Tag], open: usize) -> bool {
+///
+/// `after_prose` says the article has begun above this element. There, a
+/// label set as a heading over even one short link is a signpost to another
+/// page, "Related topics" over a single topic, and is read as a menu however
+/// few links it has. Above the prose the same shape is the article's own
+/// short title over its author's name, so there the count still decides.
+fn is_menu(html: &str, tags: &[Tag], open: usize, after_prose: bool) -> bool {
     let tag = &tags[open];
     if tag.closing
         || tag.self_closing
@@ -339,9 +441,14 @@ fn is_menu(html: &str, tags: &[Tag], open: usize) -> bool {
     let mut depth = 1_usize;
     let mut links = 0;
     let mut label_words = 0;
+    let mut in_heading = false;
+    let mut headed = true;
     let mut index = open;
     loop {
         let tag = &tags[index];
+        if matches!(tag.name.as_str(), "h2" | "h3" | "h4" | "h5" | "h6") {
+            in_heading = !tag.closing;
+        }
         if index > open && tag.name == name && !tag.self_closing {
             if tag.closing {
                 depth -= 1;
@@ -385,6 +492,7 @@ fn is_menu(html: &str, tags: &[Tag], open: usize) -> bool {
                 // Text outside every link is something to read, unless it is
                 // a short label ahead of the first one.
                 label_words += text.split_whitespace().count();
+                headed &= in_heading;
                 if links > 0 || label_words > 2 {
                     return false;
                 }
@@ -395,7 +503,254 @@ fn is_menu(html: &str, tags: &[Tag], open: usize) -> bool {
             break;
         }
     }
-    links >= MENU_LINKS
+    links >= MENU_LINKS || (after_prose && links > 0 && label_words > 0 && headed)
+}
+
+/// What a class says a block is, before its contents have been looked at.
+fn named_as(class: &str) -> Mark {
+    let mut mark = Mark::Plain;
+    for word in class.split(|c: char| c.is_whitespace() || c == '-' || c == '_') {
+        if word == DISCUSSION_NAME {
+            return Mark::Discussion;
+        }
+        if SIGNPOST_NAMES.contains(&word) {
+            mark = Mark::Signpost;
+        }
+    }
+    mark
+}
+
+/// What [`settle`] found out about the page on its way through it.
+struct Settled {
+    /// The first paragraph of prose on the page, which is where its article
+    /// has begun at the latest.
+    first_prose: Option<usize>,
+    /// The first and last tag of each discussion that was taken for one.
+    discussions: Vec<(usize, usize)>,
+}
+
+/// Decides which of the blocks a page names as menus, tags or comments are
+/// furniture, and marks them so.
+///
+/// A name is a claim, and the same words are written on wrappers that hold
+/// the whole page: `nav-open` while a menu is showing, `has-comments` on a
+/// post that has some. Believing every name would cut such a page to nothing,
+/// and nothing is the one result worse than furniture. So each claim is
+/// checked against something a wrapper cannot also be.
+///
+/// A menu or a row of tags holds links and labels and no prose, so a block
+/// named as one is furniture when the words in it outside any link come to
+/// less than a sentence. A block named as comments that is that small is a
+/// link to the discussion or a count of it, and goes the same way.
+///
+/// A discussion with replies in it is prose, so it is known by where it
+/// stands instead: under the article, which means after the page's first
+/// paragraph of prose, and never around the page's title. A wrapper named for
+/// its comments stands above that paragraph or holds that title.
+fn settle(html: &str, tags: &mut [Tag]) -> Settled {
+    let small: Vec<usize> = (0..tags.len())
+        .filter(|&open| {
+            let tag = &tags[open];
+            matches!(tag.mark, Mark::Signpost | Mark::Discussion)
+                && !tag.self_closing
+                && closing_of(tags, open)
+                    .is_some_and(|close| loose_words(html, tags, open, close) < PROSE_WORDS)
+        })
+        .collect();
+    for open in small {
+        tags[open].mark = Mark::Furniture;
+    }
+    let first_prose = prose_from(html, tags, 0, tags.len());
+    let mut discussions = Vec::new();
+    for open in 0..tags.len() {
+        match tags[open].mark {
+            Mark::Discussion => {}
+            Mark::Signpost => {
+                tags[open].mark = Mark::Plain;
+                continue;
+            }
+            _ => continue,
+        }
+        let close = closing_of(tags, open).filter(|&close| {
+            !tags[open].self_closing
+                && first_prose.is_some_and(|prose| prose < open)
+                && !tags[open..close]
+                    .iter()
+                    .any(|tag| !tag.closing && tag.name == "h1")
+        });
+        if let Some(close) = close {
+            tags[open].mark = Mark::Furniture;
+            discussions.push((open, close));
+        } else {
+            tags[open].mark = Mark::Plain;
+        }
+    }
+    Settled {
+        first_prose,
+        discussions,
+    }
+}
+
+/// The number of words between two tags that are not inside a link, counted
+/// no further than is needed to call them prose.
+///
+/// The words of a link are what a menu is made of, so they say nothing about
+/// whether a block is one. What stands outside every link is either a label
+/// or something to read.
+fn loose_words(html: &str, tags: &[Tag], from: usize, to: usize) -> usize {
+    let to = to.min(tags.len());
+    let mut words = 0;
+    let mut index = from;
+    while index < to && words < PROSE_WORDS {
+        let tag = &tags[index];
+        let passed_over = index > from
+            && !tag.closing
+            && !tag.self_closing
+            && (tag.name == "a" || tag.mark == Mark::Furniture);
+        if passed_over {
+            index = closing_of(tags, index).map_or(to, |close| close.max(index + 1));
+            continue;
+        }
+        let text_end = tags.get(index + 1).map_or(html.len(), |next| next.start);
+        words += html[tag.end..text_end.max(tag.end)]
+            .split_whitespace()
+            .count();
+        index += 1;
+    }
+    words
+}
+
+/// The first paragraph of prose between two tags that is not inside
+/// furniture.
+fn prose_from(html: &str, tags: &[Tag], from: usize, to: usize) -> Option<usize> {
+    let to = to.min(tags.len());
+    let mut index = from;
+    while index < to {
+        let tag = &tags[index];
+        if !tag.closing && !tag.self_closing {
+            if tag.mark == Mark::Furniture || FURNITURE.contains(&tag.name.as_str()) {
+                index = closing_of(tags, index).map_or(to, |close| close + 1);
+                continue;
+            }
+            if tag.name == "p"
+                && words_between(html, tags, index, paragraph_end(tags, index, to)) >= PROSE_WORDS
+            {
+                return Some(index);
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Where the paragraph opening at `open` stops: at its closing tag, or at the
+/// next paragraph when it was never closed, which pages written by hand
+/// leave out as often as not.
+fn paragraph_end(tags: &[Tag], open: usize, to: usize) -> usize {
+    (open + 1..to.min(tags.len()))
+        .find(|&index| tags[index].name == "p")
+        .unwrap_or(to)
+}
+
+/// Whether the paragraph opening at `open` is an invitation to subscribe that
+/// closes the article.
+///
+/// News pages end their stories with a line that begins "Sign up for our
+/// newsletter" and is written as one more paragraph of the story, with
+/// nothing in its markup to tell it apart. Three things together do: it
+/// opens with a link whose address names a newsletter, most of its words are
+/// links, and no prose follows it. A sentence in the middle of an article
+/// that cites a newsletter fails the last of these and is kept.
+fn is_sign_up(html: &str, tags: &[Tag], open: usize, last: usize) -> bool {
+    let tag = &tags[open];
+    if tag.closing || tag.name != "p" {
+        return false;
+    }
+    let invites = tags.get(open + 1).is_some_and(|link| {
+        !link.closing
+            && link.name == "a"
+            && html[tag.end..link.start].trim().is_empty()
+            && attribute(&html[link.start + 1..link.end - 1], "href")
+                .is_some_and(|address| address.to_ascii_lowercase().contains(SIGN_UP_ADDRESS))
+    });
+    if !invites {
+        return false;
+    }
+    let end = paragraph_end(tags, open, last);
+    let mut linked = 0;
+    let mut index = open + 1;
+    while index < end {
+        if !tags[index].closing && tags[index].name == "a" {
+            let close = closing_of(tags, index).map_or(end, |close| close.min(end));
+            linked += words_between(html, tags, index, close);
+            index = close.max(index + 1);
+        } else {
+            index += 1;
+        }
+    }
+    linked * 2 > words_between(html, tags, open, end) && prose_from(html, tags, end, last).is_none()
+}
+
+/// Whether the picture at `index` is described in words the page has already
+/// written: its headline, or the text directly beside the picture.
+///
+/// A description stands in for a picture until the picture arrives, and for
+/// good when it cannot be drawn. A lead picture described by the article's
+/// title, or an author's portrait described by the name printed next to it,
+/// then says the same line twice running at the top of the first page.
+fn says_again(html: &str, tags: &[Tag], index: usize, title: Option<&str>) -> bool {
+    let tag = &tags[index];
+    let Some(described) = attribute(&html[tag.start + 1..tag.end - 1], "alt")
+        .map(plain)
+        .filter(|described| !described.is_empty())
+    else {
+        return false;
+    };
+    let before = index
+        .checked_sub(1)
+        .map_or("", |previous| &html[tags[previous].end..tag.start]);
+    let after = tags
+        .get(index + 1)
+        .map_or("", |next| &html[tag.end..next.start.max(tag.end)]);
+    title == Some(described.as_str()) || plain(before) == described || plain(after) == described
+}
+
+/// A picture's tag written again with nothing said about what it shows.
+///
+/// A tag that names no picture is left out altogether, because without a
+/// description there is nothing left of it to show.
+fn undescribed(markup: &str) -> String {
+    markup
+        .strip_prefix('<')
+        .and_then(|markup| markup.strip_suffix('>'))
+        .and_then(|inside| attribute(inside, "src"))
+        .filter(|source| !source.is_empty())
+        .map_or_else(String::new, |source| {
+            format!("<img src=\"{}\" alt=\"\">", source.replace('"', "&quot;"))
+        })
+}
+
+/// Text reduced to its letters and digits in lower case, with one space
+/// between words, so that the same words compare equal however they were
+/// spaced, cased and punctuated.
+fn plain(text: &str) -> String {
+    crate::decode_entities(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The text between two tags, with the tags themselves left out.
+fn text_between(html: &str, tags: &[Tag], from: usize, to: usize) -> String {
+    let mut text = String::new();
+    for index in from..to.min(tags.len()) {
+        let run_end = tags.get(index + 1).map_or(html.len(), |next| next.start);
+        text.push_str(&html[tags[index].end..run_end.max(tags[index].end)]);
+        text.push(' ');
+    }
+    text
 }
 
 /// Whether a picture sits between two tags.
@@ -465,12 +820,22 @@ fn closing_of(tags: &[Tag], open: usize) -> Option<usize> {
 /// When one region sits inside another and holds nearly all of its
 /// paragraphs, the inner one is the article and the outer one is the article
 /// plus whatever the page hung around it, so the inner one wins.
-fn best_region(tags: &[Tag]) -> Option<(usize, usize)> {
+///
+/// The paragraphs of a discussion are not counted for anybody, and a reply
+/// marked as an `<article>` of its own is not weighed at all. A post with
+/// forty replies under it has more of their paragraphs than its own, and
+/// counted, they made the region holding both the winner: an article of 750
+/// words opened as 2054, most of them other people's.
+fn best_region(tags: &[Tag], discussions: &[(usize, usize)]) -> Option<(usize, usize)> {
+    let mut discussed = vec![false; tags.len()];
+    for (open, close) in discussions {
+        discussed[*open..=*close].fill(true);
+    }
     let mut paragraphs = Vec::with_capacity(tags.len() + 1);
     let mut count = 0_usize;
     paragraphs.push(0);
-    for tag in tags {
-        if !tag.closing && tag.name == "p" {
+    for (tag, discussed) in tags.iter().zip(&discussed) {
+        if !tag.closing && tag.name == "p" && !discussed {
             count += 1;
         }
         paragraphs.push(count);
@@ -478,8 +843,10 @@ fn best_region(tags: &[Tag]) -> Option<(usize, usize)> {
     let candidates: Vec<(usize, usize, usize)> = tags
         .iter()
         .enumerate()
-        .filter(|(_, tag)| {
-            !tag.closing && (tag.name == "article" || tag.name == "main" || tag.mark == Mark::Main)
+        .filter(|(open, tag)| {
+            !tag.closing
+                && !discussed[*open]
+                && (tag.name == "article" || tag.name == "main" || tag.mark == Mark::Main)
         })
         .take(MAX_CANDIDATES)
         .map(|(open, _)| {
@@ -908,6 +1275,191 @@ mod tests {
         let cut = main_content(page);
         assert!(cut.contains("opening of a column"));
         assert!(cut.contains("The title"));
+    }
+
+    #[test]
+    fn a_hidden_control_with_no_closing_tag_does_not_take_the_rest_of_the_article_with_it() {
+        let page = "<main><h1>Two drafts</h1><p>Drag the slider to compare them.</p>\
+            <input type=\"range\" id=\"split\" hidden>\
+            <p>The first draft spends the screen on a headline.</p>\
+            <hr aria-hidden=\"true\"><p>The second one shows the whole queue.</p></main>";
+        let cut = main_content(page);
+        assert!(cut.contains("Drag the slider"), "{cut}");
+        assert!(cut.contains("spends the screen"), "{cut}");
+        assert!(cut.contains("the whole queue"), "{cut}");
+        assert!(!cut.contains("<input"), "{cut}");
+    }
+
+    #[test]
+    fn a_menu_named_in_its_class_is_left_out_though_its_links_read_like_sentences() {
+        // A mailing list archive written by hand: no `<nav>`, no `<article>`,
+        // and a product menu whose entries each carry a line of description.
+        let page = "<body><table><tr><td><div class=\"nav\"><ul>\
+            <li><a href=\"/\">Products</a><ul>\
+            <li><a href=\"/kiln/\">Kiln &nbsp; <i>a firing schedule planner for potters</i></a>\
+            <li><a href=\"/glaze/\">Glaze &nbsp; <i>recipes worked out by weight and by \
+            volume</i></a></ul><li><a href=\"/lists/\">Mailing lists</a></ul></div></table>\
+            <pre>From: a potter\nThe new kiln held its temperature for nine hours.</pre></body>";
+        let cut = main_content(page);
+        assert!(cut.contains("held its temperature"), "{cut}");
+        for chrome in ["Products", "firing schedule", "by volume", "Mailing lists"] {
+            assert!(!cut.contains(chrome), "{chrome} was kept in {cut}");
+        }
+    }
+
+    #[test]
+    fn a_wrapper_named_for_the_state_of_its_menu_is_not_taken_for_the_menu() {
+        let page = "<body class=\"nav-open\"><div id=page class=\"site nav-closed\">\
+            <pre>The whole of a letter, set as it was typed, which runs to more than a \
+            dozen words and has no paragraph tags anywhere in it.</pre></div></body>";
+        let cut = main_content(page);
+        assert!(cut.contains("set as it was typed"), "{cut}");
+    }
+
+    #[test]
+    fn the_discussion_under_an_article_is_left_out_though_it_is_longer_than_the_article() {
+        let reply = "<li><article class=\"comment-body\"><p>A reply.</p><p>It goes on.</p>\
+            <p>And on.</p><a href=#respond>Reply</a></article></li>";
+        let page = format!(
+            "<main><article><p>The post begins with a sentence long enough to be read as the \
+             prose it is.</p><p>It ends here.</p></article>\
+             <div id=\"comments\" class=\"comments-area\"><h2>Four thoughts on this</h2>\
+             <ol class=\"comment-list\">{reply}{reply}{reply}{reply}</ol>\
+             <div id=respond><h3>Leave a Reply</h3></div></div></main>"
+        );
+        let cut = main_content(&page);
+        assert!(cut.starts_with("<article><p>The post begins"), "{cut}");
+        assert!(cut.contains("It ends here."), "{cut}");
+        for chrome in ["Four thoughts", "A reply.", "And on.", "Leave a Reply"] {
+            assert!(!cut.contains(chrome), "{chrome} was kept in {cut}");
+        }
+    }
+
+    #[test]
+    fn a_reply_marked_as_an_article_of_its_own_is_never_taken_for_the_article() {
+        let page = "<body><article><h1>A short post</h1><p>The post is one paragraph of \
+            prose, and it is what the reader came to this page for.</p></article>\
+            <section class=\"comments\"><article><p>The first reply has a great deal to say \
+            about it.</p><p>More.</p><p>More still.</p><p>And a last word.</p></article>\
+            </section></body>";
+        let cut = main_content(page);
+        assert!(cut.contains("what the reader came"), "{cut}");
+        assert!(!cut.contains("More still."), "{cut}");
+    }
+
+    #[test]
+    fn a_wrapper_named_for_having_comments_is_not_taken_for_the_discussion() {
+        // Above the first paragraph, and again around the title after one.
+        let above = "<body><div class=\"post has-comments\"><h2>A post</h2><p>The post is a \
+            paragraph of prose that runs well past a dozen words in all.</p></div></body>";
+        assert!(main_content(above).contains("paragraph of prose"));
+        let around = "<body><p>A standfirst for the whole site, which is itself a sentence of \
+            more than a dozen words.</p><div class=\"post has-comments\"><h1>A post</h1>\
+            <p>The post is a paragraph of prose that runs well past a dozen words.</p></div>\
+            </body>";
+        assert!(main_content(around).contains("paragraph of prose"));
+    }
+
+    #[test]
+    fn a_chapter_about_comments_is_not_the_discussion() {
+        // An anchor made from a heading's words is an id, and says what the
+        // chapter is about rather than what the block is.
+        let page = "<article><h1>Style</h1><p>Names are chosen for the reader who comes to \
+            the code a year later and has forgotten all of it.</p>\
+            <section id=\"comments\"><h2 id=\"tags\">Comments</h2><p>A comment says why the \
+            line is there, because the line already says what it does.</p></section></article>";
+        let cut = main_content(page);
+        assert!(cut.contains("Comments</h2>"), "{cut}");
+        assert!(cut.contains("says why the line is there"), "{cut}");
+    }
+
+    #[test]
+    fn tags_and_a_link_to_the_comments_beside_the_byline_are_left_out() {
+        let page = "<article><h1>Firing the kiln</h1><div class=\"meta\">\
+            <span class=\"author\">A. Potter</span> <time>2 December</time>\
+            <h3 class=\"page-taxonomies-title\">Categories</h3>\
+            <ul class=\"page-taxonomies\"><li>stoneware</li><li>glazes</li></ul>\
+            <ul class=\"tags unstyled\"><li><a href=/t/psa>Studio-Announcements</a></li></ul>\
+            <a class=\"comments\" href=\"#post-comments\">Comments</a></div>\
+            <p>The kiln had sat in its crate since the spring.</p></article>";
+        let cut = main_content(page);
+        assert!(cut.contains("A. Potter"), "{cut}");
+        assert!(cut.contains("2 December"), "{cut}");
+        assert!(cut.contains("since the spring"), "{cut}");
+        for chrome in [
+            "Categories",
+            "stoneware",
+            "glazes",
+            "Studio-Announcements",
+            "Comments",
+        ] {
+            assert!(!cut.contains(chrome), "{chrome} was kept in {cut}");
+        }
+    }
+
+    #[test]
+    fn a_picture_described_by_the_headline_or_by_the_name_beside_it_is_not_described_again() {
+        let page = "<article><h1>Firing the kiln: a first attempt</h1>\
+            <a href=/potter><img class=avatar src=/p.png alt=\"A. Potter\"> A. Potter</a>\
+            <img src=/lead.jpg alt=\"Firing the Kiln &ndash; a first attempt\">\
+            <img alt=\"Firing the kiln: a first attempt\">\
+            <p>The kiln had sat in its crate since the spring.</p>\
+            <img src=/shelf.jpg alt=\"Three bowls on the top shelf\"></article>";
+        let cut = main_content(page);
+        assert_eq!(cut.matches("A. Potter").count(), 1, "{cut}");
+        assert_eq!(cut.matches("a first attempt").count(), 1, "{cut}");
+        assert_eq!(
+            picture_sources(&cut),
+            ["/p.png", "/lead.jpg", "/shelf.jpg"],
+            "{cut}"
+        );
+        assert!(
+            cut.contains("alt=\"Three bowls on the top shelf\""),
+            "{cut}"
+        );
+    }
+
+    #[test]
+    fn a_heading_over_one_topic_link_after_the_article_is_left_out() {
+        let page = "<article><h1>Firing the kiln</h1><p>The kiln had sat in its crate since \
+            the spring, and nobody had dared to plug it in.</p>\
+            <div><div><h2>Related topics</h2></div><ul><li><a href=/t/kilns>Kilns</a></li></ul>\
+            </div></article>";
+        let cut = main_content(page);
+        assert!(cut.contains("dared to plug it in"), "{cut}");
+        assert!(!cut.contains("Related topics"), "{cut}");
+        assert!(!cut.contains("Kilns"), "{cut}");
+    }
+
+    #[test]
+    fn a_short_title_over_its_author_above_the_article_is_kept() {
+        let page = "<article><div><h2>Kiln notes</h2><a href=/potter>A. Potter</a></div>\
+            <p>The kiln had sat in its crate since the spring, and nobody had dared to plug \
+            it in.</p></article>";
+        let cut = main_content(page);
+        assert!(cut.contains("Kiln notes"), "{cut}");
+        assert!(cut.contains("A. Potter"), "{cut}");
+    }
+
+    #[test]
+    fn an_invitation_to_subscribe_that_closes_the_article_is_left_out() {
+        let page = "<article><p>The kiln had sat in its crate since the spring, and nobody had \
+            dared to plug it in.</p><p><a href=\"/newsletters/studio\">Sign up for our Studio \
+            Notes newsletter</a> to hear about each firing. <a href=/abroad>Outside the \
+            country? Sign up here</a>.</p><div><h2>Related topics</h2>\
+            <a href=/t/kilns>Kilns</a></div></article>";
+        let cut = main_content(page);
+        assert!(cut.contains("dared to plug it in"), "{cut}");
+        assert!(!cut.contains("Sign up"), "{cut}");
+    }
+
+    #[test]
+    fn a_sentence_that_cites_a_newsletter_in_the_middle_of_an_article_is_kept() {
+        let page = "<article><p><a href=\"/newsletter/12\">Issue twelve of the newsletter</a> \
+            said so.</p><p>The kiln had sat in its crate since the spring, and nobody had \
+            dared to plug it in.</p></article>";
+        let cut = main_content(page);
+        assert!(cut.contains("Issue twelve"), "{cut}");
     }
 
     #[test]

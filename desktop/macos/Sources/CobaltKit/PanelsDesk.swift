@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 /// One answer the window keeps, with when it arrived and whether it is
 /// being asked again. The last answer stays on screen while a new one is
@@ -7,8 +8,13 @@ public struct Reading<Value: Equatable & Sendable>: Equatable, Sendable {
     public var value: Value?
     public var at: Date?
     public var busy = false
-    /// Why the last asking did not work, as a sentence. Empty when it did.
-    public var problem = ""
+    // Keep the previous failure if a refresh is cancelled, but don't show
+    // it alongside an active retry or the cached data's loading indicator.
+    private var lastProblem = ""
+    public var problem: String {
+        get { busy ? "" : lastProblem }
+        set { lastProblem = newValue }
+    }
 
     public init(value: Value? = nil, at: Date? = nil) {
         self.value = value
@@ -38,13 +44,24 @@ public struct PanelsDesk: Equatable, Sendable {
     /// sharing on Paperterm's port: a second one would find the port taken.
     public var streamInTheWay = false
     /// A terminal is to open once the pairing or the stopping that is
-    /// running now has worked.
-    var terminalOwed = false
+    /// running now has worked: the helper action that was started, so a
+    /// stop can be followed by a pairing and a pairing is not repeated.
+    var terminalOwedAfter: String?
+    var terminalOwed: Bool { terminalOwedAfter != nil }
     public var scoreModels = Reading<ScoreModels>()
     /// The score being made from a recording, until it is sent or put away.
     public var draft: ScoreDraft?
     /// Sleep pictures fetched to show, by name.
     public var pictures: [String: Data] = [:]
+    /// What a removal of Frame's photos left waiting in the queue, by the
+    /// name the queue gives it, while the reader did not answer.
+    public var frameWaiting: String?
+    /// Small copies of Frame's photos, by photo id.
+    public var thumbnails: [String: Data] = [:]
+    /// Frame's photos waiting for a small copy, fetched one at a time for
+    /// the same reason as the sleep pictures.
+    var thumbnailsWaiting: [FramePhoto] = []
+    var fetchingThumbnail = false
     /// Pictures waiting to be fetched, and whether one is being fetched:
     /// they are fetched one at a time, because each is a connection to a
     /// reader with one processor, and a dozen at once starve all of them.
@@ -55,6 +72,13 @@ public struct PanelsDesk: Equatable, Sendable {
     public var changing: String?
     /// Why the last change did not happen.
     public var problem = ""
+    /// What the Kobo's Cobalt found when it was asked to check for a newer
+    /// release, in the command's own sentence. Empty until it is asked.
+    public var updateSaid = ""
+    /// Why that check was not made: a Cobalt too old to be asked, or one
+    /// that is not open. Kept apart from `problem`, which is drawn with the
+    /// switches, because this belongs beside the button that asked.
+    public var updateProblem = ""
     /// The push or helper job a panel started, and which panel.
     public var job: FollowedJob?
     public var jobFor: PanelApp?
@@ -101,6 +125,20 @@ public enum PanelMemory {
     public static func setNotesFolder(_ path: String?, of reader: String) {
         defaults.set(path, forKey: "notesFolder.\(reader)")
     }
+
+    /// What Frame held on a reader when it was last read, and when.
+    public static func frame(of reader: String) -> (shelf: FrameShelf, at: Date)? {
+        guard let held = defaults.dictionary(forKey: "frame.\(reader)"),
+              let data = held["shelf"] as? Data,
+              let at = held["at"] as? Double,
+              let shelf = try? JSONDecoder().decode(FrameShelf.self, from: data) else { return nil }
+        return (shelf, Date(timeIntervalSince1970: at))
+    }
+
+    public static func remember(frame shelf: FrameShelf, of reader: String, at date: Date) {
+        guard let data = try? JSONEncoder().encode(shelf) else { return }
+        defaults.set(["shelf": data, "at": date.timeIntervalSince1970], forKey: "frame.\(reader)")
+    }
 }
 
 extension Companion {
@@ -111,14 +149,63 @@ extension Companion {
         return saved.first?.name ?? send.info?.readers.first?.name
     }
 
+    /// The saved readers a send from a panel can go to, the panel's own
+    /// first. More than one is a question for the owner before each send,
+    /// because photos meant for one reader have no business on another.
+    public var sendableReaders: [String] {
+        let names = send.info?.readers.map(\.name) ?? saved.map(\.name)
+        let own = panels.reader
+        return names.contains(own) ? [own] + names.filter { $0 != own } : names
+    }
+
     /// The apps the panel reader has, as last known: asked over Wi-Fi, or
     /// read off the cable when it is the reader plugged in.
-    public var panelApps: [PanelApp] {
+    public var installedToolIDs: [String] {
         var ids = panels.installed.value ?? []
-        if let plugged = apps.installed, saved.contains(where: { $0.name == panelReader && $0.volume != nil }) {
+        if let plugged = apps.installed, toolsMatchStore {
             ids += plugged.map(\.id)
         }
-        return PanelApp.shown(for: ids)
+        return Array(Set(ids)).sorted()
+    }
+
+    public var panelApps: [PanelApp] { PanelApp.shown(for: installedToolIDs) }
+
+    public struct ToolGroup: Identifiable {
+        public let id: String
+        public let tools: [PanelApp]
+    }
+
+    public var toolGroups: [ToolGroup] {
+        guard panelReader != nil else { return [] }
+        let connections: [PanelApp] = [.sidekick, .deck, .paperterm, .syncthing, .readlater]
+        let installed = panelApps
+        let content = installed.filter { !connections.contains($0) }.sorted { $0.title < $1.title }
+        return [
+            ToolGroup(id: "Reader Tools", tools: [.receive] + content),
+            ToolGroup(id: "Connections", tools: connections.filter(installed.contains) + [.access])
+        ]
+    }
+
+    public var readerTools: [PanelApp] { toolGroups.flatMap(\.tools) }
+
+    public var toolsMatchStore: Bool {
+        guard let panelReader else { return false }
+        switch appsTarget {
+        case .wifi(let name): return name == panelReader
+        case .cable(let device):
+            return (device.savedAs ?? saved.first { $0.volume == device.volume }?.name) == panelReader
+        case nil: return false
+        }
+    }
+
+    /// The app panel the window shows in front of the place, when it shows
+    /// one. A panel stays open only while the reader it is for has the
+    /// app: choosing another reader can take it away. While one is shown
+    /// the place behind it is out of sight, and what the menus would do to
+    /// that place waits until the owner goes back to it.
+    public var shownPanel: PanelApp? {
+        guard let panel, link == .connected, readerTools.contains(panel) else { return nil }
+        return panel
     }
 
     /// Points the panels at the panel reader, bringing back what was known
@@ -134,6 +221,9 @@ extension Companion {
         if let known = PanelMemory.apps(of: name) {
             fresh.installed = Reading(value: known.apps, at: known.at)
         }
+        if let known = PanelMemory.frame(of: name) {
+            fresh.frame = Reading(value: known.shelf, at: known.at)
+        }
         panels = fresh
     }
 
@@ -146,6 +236,26 @@ extension Companion {
         if let answer, panels.reader == name {
             PanelMemory.remember(answer.apps, of: name, at: clock)
         }
+    }
+
+    /// Brings the sidebar's panels into line with apps just read off the
+    /// reader the Apps place is about, when it is also the panel reader.
+    ///
+    /// The panels keep their own list, asked over Wi-Fi and remembered per
+    /// reader. An install or a removal from the Apps place does not touch
+    /// that list, so without this a removed app kept its panel and a new
+    /// one had none until the panels next asked.
+    func panelAppsRead(_ installed: [AppEntry], on target: AppsTarget) {
+        settlePanels()
+        let name: String?
+        switch target {
+        case .wifi(let saved): name = saved
+        case .cable(let reader): name = reader.savedAs ?? saved.first { $0.volume == reader.volume }?.name
+        }
+        guard let name, !name.isEmpty, name == panels.reader else { return }
+        let ids = installed.map(\.id)
+        panels.installed = Reading(value: ids, at: clock)
+        PanelMemory.remember(ids, of: name, at: clock)
     }
 
     public func loadScoreModels() async {
@@ -173,12 +283,12 @@ extension Companion {
     }
 
     /// Sends the score that was made to Music Stand, as one score.
-    public func sendScore() async {
+    public func sendScore(to reader: String? = nil) async {
         guard let client, panels.job?.running != true, let draft = panels.draft, draft.made != nil,
               !panels.reader.isEmpty else { return }
         panels.listenProblem = ""
         do {
-            let id = try await client.push(app: "musicstand", drop: draft.into, reader: panels.reader)
+            let id = try await client.push(app: "musicstand", drop: draft.into, reader: reader ?? panels.reader)
             panels.draft = nil
             startPanelJob(id, for: .musicstand, title: Self.pushTitle("musicstand"), listening: true)
         } catch {
@@ -192,12 +302,73 @@ extension Companion {
         panels.draft = nil
     }
 
-    public func loadSleep() async { await ask(\.sleep, "sleep") { (answer: SleepSettings) in answer } }
-    public func loadUpdates() async { await ask(\.updates, "updates") { (answer: UpdateChoices) in answer } }
+    public func loadSleep() async {
+        guard panels.changing == nil else { return }
+        await ask(\.sleep, "sleep") { (answer: SleepSettings) in answer }
+    }
+    public func loadUpdates() async {
+        guard panels.changing == nil else { return }
+        let prior = panels.updates.value?.channel
+        let current = await ask(\.updates, "updates") { (answer: UpdateChoices) in answer }
+        if let current, prior != current.channel {
+            panels.updateSaid = ""
+            panels.updateProblem = ""
+        }
+    }
     public func loadReleases() async { await ask(\.releases, "notes") { (answer: ReleaseNotes) in answer } }
     public func loadLastBackup() async { await ask(\.lastBackup, "lastbackup") { (answer: LastBackup) in answer } }
     public func loadZone() async { await ask(\.zone, "timezone") { (answer: ReaderTimeZone) in answer } }
-    public func loadFrame() async { await ask(\.frame, "frame") { (answer: FrameShelf) in answer } }
+    /// Asks the reader what Frame holds, and keeps the answer so that a
+    /// reader asleep later is shown as it was when last read, with when.
+    public func loadFrame() async {
+        let name = panels.reader
+        if let shelf = await ask(\.frame, "frame", keep: { (answer: FrameShelf) in answer }), panels.reader == name {
+            PanelMemory.remember(frame: shelf, of: name, at: clock)
+        }
+    }
+
+    /// Takes the chosen photos off Frame in one change, or keeps the
+    /// change in the queue for a reader that did not answer.
+    public func removeFramePhotos(_ ids: [String]) async {
+        guard !ids.isEmpty else { return }
+        panels.frameWaiting = nil
+        await changeReader("frame.rm", to: ids.joined(separator: ","))
+        if let shelf = panels.frame.value, let at = panels.frame.at {
+            PanelMemory.remember(frame: shelf, of: panels.reader, at: at)
+        }
+    }
+
+    /// Fetches a small copy of one Frame photo to show, once.
+    ///
+    /// The reader sends the photo as Frame shows it, a full screen's worth;
+    /// only a copy a few hundred points across is kept, here and on disk,
+    /// filed under the photo and its size. The panel opening again finds it
+    /// there and asks the reader for nothing.
+    public func loadThumbnail(_ photo: FramePhoto) async {
+        guard client != nil, panels.thumbnails[photo.id] == nil, !panels.reader.isEmpty else { return }
+        let reader = panels.reader
+        if let kept = ThumbnailShelf.read(photo, of: reader) {
+            panels.thumbnails[photo.id] = kept
+            return
+        }
+        guard !panels.thumbnailsWaiting.contains(where: { $0.id == photo.id }) else { return }
+        panels.thumbnailsWaiting.append(photo)
+        guard !panels.fetchingThumbnail else { return }
+        panels.fetchingThumbnail = true
+        defer { if panels.reader == reader { panels.fetchingThumbnail = false } }
+        while let client, panels.reader == reader, !panels.thumbnailsWaiting.isEmpty {
+            let next = panels.thumbnailsWaiting.removeFirst()
+            guard let data = try? await client.sleepPicture(named: next.pictureName, reader: reader) else {
+                // A reader that stopped answering is asked again when the
+                // panel next opens, not once for every photo meanwhile.
+                panels.thumbnailsWaiting.removeAll()
+                break
+            }
+            guard panels.reader == reader, let small = ThumbnailShelf.shrink(data) else { continue }
+            panels.thumbnails[next.id] = small
+            ThumbnailShelf.keep(small, for: next, of: reader)
+        }
+    }
     public func loadScores() async { await ask(\.scores, "musicstand") { (answer: ScoreShelf) in answer } }
     public func loadNotes() async { await ask(\.notes, "vault") { (answer: NoteShelf) in answer } }
     public func loadBirds() async { await ask(\.birds, "birds", ofReader: false) { (answer: BirdsListener) in answer } }
@@ -218,14 +389,35 @@ extension Companion {
         panels.streamInTheWay = false
         await loadPaperterm()
         guard let state = panels.paperterm.value else { return }
-        if state.running != nil {
-            panels.streamInTheWay = true
-        } else if let other = state.listener {
-            panels.problem = Self.portTaken(other, port: state.port)
-        } else if !state.reaches {
-            await owe(.paperterm, "pair")
-        } else {
-            openTerminal(state)
+        await goTowardsTerminal(state, justPaired: false)
+    }
+
+    /// What comes next on the way to a terminal, from what Paperterm's
+    /// status says now.
+    enum PapertermStep: Equatable {
+        case streamInTheWay
+        case portTaken(String)
+        case pair
+        case open
+    }
+
+    /// Decides the next step the same way whether the owner has just asked
+    /// or a stream has just been stopped for them. A pairing that has just
+    /// worked is not made again: the reader was reached a moment ago, and
+    /// asking twice would go round for as long as the status lags.
+    static func papertermStep(_ state: PapertermState, justPaired: Bool) -> PapertermStep {
+        if state.running != nil { return .streamInTheWay }
+        if let other = state.listener { return .portTaken(portTaken(other, port: state.port)) }
+        if !state.reaches, !justPaired { return .pair }
+        return .open
+    }
+
+    private func goTowardsTerminal(_ state: PapertermState, justPaired: Bool) async {
+        switch Self.papertermStep(state, justPaired: justPaired) {
+        case .streamInTheWay: panels.streamInTheWay = true
+        case .portTaken(let sentence): panels.problem = sentence
+        case .pair: await owe(.paperterm, "pair")
+        case .open: openTerminal(state)
         }
     }
 
@@ -243,30 +435,32 @@ extension Companion {
 
     /// Starts a Paperterm job with a terminal owed at its end.
     private func owe(_ app: PanelApp, _ action: String) async {
-        panels.terminalOwed = true
+        panels.terminalOwedAfter = action
         await helper(app, action)
         if panels.job?.running != true || panels.jobFor != app {
-            panels.terminalOwed = false
+            panels.terminalOwedAfter = nil
         }
     }
 
-    /// Opens the terminal a finished Paperterm job was owed, when it worked.
+    /// Goes on towards the terminal a finished Paperterm job was owed,
+    /// when it worked.
+    ///
+    /// Stopping a stream says nothing about whether the reader can reach
+    /// this Mac, so the status is read again and the same steps are taken
+    /// as when the owner first asked: a pairing that has gone stale is made
+    /// again before the window opens.
     ///
     /// The job's own last words tell the owner to run the command the
     /// window is about to run for them, so the job is put away rather than
     /// left saying so.
     private func papertermJobFinished() async {
-        let owed = panels.terminalOwed
-        panels.terminalOwed = false
+        let owed = panels.terminalOwedAfter
+        panels.terminalOwedAfter = nil
         await loadPaperterm()
-        guard owed, panels.job?.ok == true, let state = panels.paperterm.value else { return }
+        guard let owed, panels.job?.ok == true, let state = panels.paperterm.value else { return }
         panels.job = nil
         panels.jobFor = nil
-        if state.running != nil {
-            panels.streamInTheWay = true
-        } else {
-            openTerminal(state)
-        }
+        await goTowardsTerminal(state, justPaired: owed == "pair")
     }
 
     private func openTerminal(_ state: PapertermState) {
@@ -317,11 +511,13 @@ extension Companion {
         panels[keyPath: slot].busy = true
         do {
             let answer: Answer = try await client.read(what, reader: ofReader ? name : nil)
-            guard panels.reader == name else { return nil }
+            // A completed write has already replaced the pending read with
+            // the reader’s newer answer. Never undo it with an older reply.
+            guard panels.reader == name, panels[keyPath: slot].busy else { return nil }
             panels[keyPath: slot] = Reading(value: keep(answer), at: clock)
             return answer
         } catch {
-            guard panels.reader == name else { return nil }
+            guard panels.reader == name, panels[keyPath: slot].busy else { return nil }
             panels[keyPath: slot].busy = false
             // A question given up because its panel closed has no answer
             // to report; the panel asks again when it opens.
@@ -336,6 +532,10 @@ extension Companion {
     public func changeReader(_ what: String, to value: String) async {
         guard let client, panels.changing == nil, !panels.reader.isEmpty else { return }
         let name = panels.reader
+        if what == "updates.channel" || what == Self.updateNow {
+            panels.updateSaid = ""
+            panels.updateProblem = ""
+        }
         panels.changing = what
         panels.problem = ""
         defer { if panels.reader == name { panels.changing = nil } }
@@ -343,35 +543,65 @@ extension Companion {
             switch what.split(separator: ".").first.map(String.init) ?? "" {
             case "sleep", "wallpaper":
                 let changed: Changed<SleepSettings> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.sleep = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now {
+                    panels.sleep = Reading(value: now, at: clock)
+                    if what == "sleep.appearance", now.appearance != value {
+                        panels.sleep.problem = "Couldn’t confirm the screen appearance. Refresh to check your Kobo."
+                    }
+                }
             case "updates":
                 let changed: Changed<UpdateChoices> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.updates = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now {
+                    panels.updates = Reading(value: now, at: clock)
+                    if what == "updates.channel", now.channel != value {
+                        panels.updates.problem = "Your Kobo still reports the \(now.channel) channel. Refresh and try again."
+                    }
+                }
+                if panels.reader == name, what == Self.updateNow {
+                    panels.updateSaid = changed.said
+                    panels.updateProblem = ""
+                }
             case "timezone":
                 let changed: Changed<ReaderTimeZone> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.zone = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.zone = Reading(value: now, at: clock) }
             case "frame":
                 let changed: Changed<FrameShelf> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.frame = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.frame = Reading(value: now, at: clock) }
+                if panels.reader == name, changed.kept { panels.frameWaiting = Advice.keptName(changed.said) }
             case "musicstand":
                 let changed: Changed<ScoreShelf> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.scores = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.scores = Reading(value: now, at: clock) }
             case "vault":
                 let changed: Changed<NoteShelf> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.notes = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.notes = Reading(value: now, at: clock) }
             default:
                 return
             }
         } catch {
-            if panels.reader == name { panels.problem = heard(error).sentence }
+            guard panels.reader == name else { return }
+            if what == Self.updateNow {
+                panels.updateSaid = ""
+                panels.updateProblem = heard(error).sentence
+            } else {
+                panels.problem = heard(error).sentence
+            }
         }
+    }
+
+    /// The change that asks a Kobo's Cobalt to check for a newer release.
+    public static let updateNow = "updates.now"
+
+    /// Asks the Kobo's Cobalt to check for a newer release now. What it
+    /// finds it installs by itself, as it would have in a few hours.
+    public func askForUpdate() async {
+        await changeReader(Self.updateNow, to: "")
     }
 
     /// Fetches one sleep picture to show, once.
     public func loadSleepPicture(_ name: String) async {
         guard client != nil, panels.pictures[name] == nil, !panels.reader.isEmpty, name != "cobalt" else { return }
         let reader = panels.reader
-        if let kept = PictureShelf.read(name, of: reader) {
+        if cacheWallpapers, let kept = PictureShelf.read(name, of: reader) {
             panels.pictures[name] = kept
             return
         }
@@ -384,7 +614,7 @@ extension Companion {
             let next = panels.picturesWaiting.removeFirst()
             if let data = try? await client.sleepPicture(named: next, reader: reader), panels.reader == reader {
                 panels.pictures[next] = data
-                PictureShelf.keep(data, as: next, of: reader)
+                if cacheWallpapers { PictureShelf.keep(data, as: next, of: reader) }
             }
         }
     }
@@ -392,13 +622,16 @@ extension Companion {
     /// Copies files into a fresh folder the server made, then starts the
     /// push that sends them. `prepare` writes the files into the folder; it
     /// is where photos from the Photos library are written out.
-    public func push(_ app: PanelApp?, server name: String, options: PushOptions = PushOptions(), prepare: @Sendable (URL) async throws -> Void) async {
+    ///
+    /// `reader` is the saved reader the owner chose to send to, when more
+    /// than one is saved; without it the send goes to the panel's reader.
+    public func push(_ app: PanelApp?, server name: String, options: PushOptions = PushOptions(), to reader: String? = nil, prepare: @Sendable (URL) async throws -> Void) async {
         guard let client, panels.job?.running != true, !panels.reader.isEmpty else { return }
         panels.problem = ""
         do {
             let drop = try await client.newDrop()
             try await prepare(URL(fileURLWithPath: drop.folder, isDirectory: true))
-            let id = try await client.push(app: name, drop: drop.drop, options: options, reader: panels.reader)
+            let id = try await client.push(app: name, drop: drop.drop, options: options, reader: reader ?? panels.reader)
             startPanelJob(id, for: app, title: Self.pushTitle(name))
         } catch {
             panels.problem = heard(error).sentence
@@ -406,11 +639,11 @@ extension Companion {
     }
 
     /// Sends a notes folder of the owner's to Vault, or only compares it.
-    public func pushNotes(folder: String, options: PushOptions) async {
+    public func pushNotes(folder: String, options: PushOptions, to reader: String? = nil) async {
         guard let client, panels.job?.running != true, !panels.reader.isEmpty else { return }
         panels.problem = ""
         do {
-            let id = try await client.push(app: "vault", folder: folder, options: options, reader: panels.reader)
+            let id = try await client.push(app: "vault", folder: folder, options: options, reader: reader ?? panels.reader)
             startPanelJob(id, for: .vault, title: options.plan ? "Comparing the notes with the reader" : "Sending notes to Vault")
         } catch {
             panels.problem = heard(error).sentence
@@ -426,7 +659,8 @@ extension Companion {
         case .birds: what = "birds"
         case .paperterm: what = "paperterm"
         case .musicstand: what = "musicstand"
-        default: what = "sync"
+        case .syncthing: what = "sync"
+        default: return
         }
         panels.listenProblem = ""
         do {
@@ -477,6 +711,8 @@ extension Companion {
 
     /// Reads again what a finished panel job changed.
     func panelJobFinished() async {
+        // What a send kept for the reader shows in Send to Kobo at once.
+        if let job = panels.job, Advice.keptWaiting(job.text) != nil { await loadSend() }
         switch panels.jobFor {
         case .frame: await loadFrame()
         case .musicstand:
@@ -499,7 +735,7 @@ extension Companion {
         case .birds: await loadBirds()
         case .syncthing: await loadSync()
         case .paperterm: await papertermJobFinished()
-        case .flashcards: break
+        case .some: break
         case nil:
             await loadLastBackup()
             await loadSleep()
@@ -532,6 +768,49 @@ extension Companion {
     }
 }
 
+/// Small copies of Frame's photos kept on this Mac, a folder per reader,
+/// each filed under the photo's id and the size of its file on the reader.
+enum ThumbnailShelf {
+    /// The longest side of a kept copy, in pixels: sharp in a tile on a
+    /// Retina screen, and a few kilobytes rather than the megabyte the
+    /// reader's screen-sized picture is.
+    static let longest = 240
+
+    static func file(_ photo: FramePhoto, of reader: String) -> URL? {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let safe = reader.map { $0.isLetter || $0.isNumber ? $0 : "-" }
+        let id = photo.id.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "-" }
+        return caches.appendingPathComponent("Cobalt/frame-thumbnails/\(String(safe))/\(String(id))-\(photo.bytes ?? 0).png")
+    }
+
+    static func read(_ photo: FramePhoto, of reader: String) -> Data? {
+        guard photo.bytes != nil, let file = file(photo, of: reader) else { return nil }
+        return try? Data(contentsOf: file)
+    }
+
+    static func keep(_ data: Data, for photo: FramePhoto, of reader: String) {
+        guard photo.bytes != nil, let file = file(photo, of: reader) else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
+    }
+
+    /// The picture made small, as a PNG.
+    static func shrink(_ data: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: longest,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let out = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return out as Data
+    }
+}
+
 /// Sleep pictures kept on this Mac between launches, a folder per reader.
 ///
 /// A picture's name says what it is: Frame's carry a digest of the photo,
@@ -545,12 +824,12 @@ enum PictureShelf {
     }
 
     static func read(_ name: String, of reader: String) -> Data? {
-        guard let folder = folder(of: reader) else { return nil }
+        guard !name.hasPrefix("moons-"), let folder = folder(of: reader) else { return nil }
         return try? Data(contentsOf: folder.appendingPathComponent(name))
     }
 
     static func keep(_ data: Data, as name: String, of reader: String) {
-        guard let folder = folder(of: reader) else { return }
+        guard !name.hasPrefix("moons-"), let folder = folder(of: reader) else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? data.write(to: folder.appendingPathComponent(name), options: .atomic)
     }

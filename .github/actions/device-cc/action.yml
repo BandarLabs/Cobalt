@@ -1,0 +1,84 @@
+name: Device C cross-compiler
+description: >-
+  Installs the pinned Zig as armv7-musl-cc, the C compiler for the device's
+  musl target. Every job that builds device code needs the same one, so it
+  lives here once rather than once per job.
+
+runs:
+  using: composite
+  steps:
+    # A run that fetched the pinned Zig archive leaves it in the Actions
+    # cache, so a later run does not depend on the mirrors answering. All
+    # three timed out together twice on 2026-11-24 and failed beta. The
+    # restored copy is held to the same digest as a download.
+    - name: Restore the pinned Zig archive
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/zig.tar.xz
+        key: zig-x86_64-linux-0.16.0-70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
+    # The device target is musl, but the C in the dependency tree was being
+    # compiled by the glibc armhf cross-compiler. Ubuntu's armhf toolchain
+    # now defaults to 64-bit time_t, so SQLite's calls to stat, fcntl and
+    # nanosleep emit glibc's __stat64_time64 and friends, which musl has
+    # never defined. Nothing noticed while only ring compiled C, because it
+    # calls none of them. Zig ships musl headers for every target it emits,
+    # so it is the cross-compiler for the device rather than a fourth apt
+    # package pretending musl and glibc are interchangeable.
+    - name: Install the musl cross-compiler the device C needs
+      shell: bash
+      run: |
+        set -eu
+        # Community mirrors listed at https://ziglang.org/download/community-mirrors.txt.
+        # Every source must match the same reviewed digest before extraction.
+        # Bound each attempt: ziglang.org has stalled indefinitely on CI runners.
+        zig_downloaded=false
+        if [ -f /tmp/zig.tar.xz ] \
+          && echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" \
+            | sha256sum -c -; then
+          zig_downloaded=true
+        fi
+        for zig_url in \
+          'https://pkg.hexops.org/zig/zig-x86_64-linux-0.16.0.tar.xz?source=cobalt-ci' \
+          'https://ziglang.freetls.fastly.net/zig-x86_64-linux-0.16.0.tar.xz?source=cobalt-ci' \
+          'https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz'; do
+          if [ "$zig_downloaded" = true ]; then
+            break
+          fi
+          if curl -fL --connect-timeout 15 --max-time 120 \
+            --speed-limit 1024 --speed-time 20 -o /tmp/zig.tar.xz "$zig_url" \
+            && echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" \
+              | sha256sum -c -; then
+            zig_downloaded=true
+            break
+          fi
+          echo "::warning::Could not obtain the pinned Zig archive from $zig_url"
+        done
+        if [ "$zig_downloaded" != true ]; then
+          echo "No source supplied the pinned Zig archive" >&2
+          exit 1
+        fi
+        sudo tar -xJf /tmp/zig.tar.xz -C /opt
+        sudo tee /usr/local/bin/armv7-musl-cc >/dev/null <<'CC'
+        #!/bin/sh
+        # cc-rs passes --target=armv7-unknown-linux-musleabihf. Zig spells the
+        # same machine arm-linux-musleabihf and refuses "armv7", so the triple
+        # comes from here and the one we are handed is dropped.
+        zig=/opt/zig-x86_64-linux-0.16.0/zig
+        count=$#
+        index=0
+        while [ "$index" -lt "$count" ]; do
+          argument="$1"
+          shift
+          case "$argument" in
+            --target=*) ;;
+            *) set -- "$@" "$argument" ;;
+          esac
+          index=$((index + 1))
+        done
+        # Zig instruments with UBSan by default and does not link its runtime,
+        # so sqlite3.c ends up referencing __ubsan_handle_* that nothing
+        # defines. The device build is not a sanitiser run.
+        exec "$zig" cc -target arm-linux-musleabihf -fno-sanitize=undefined "$@"
+        CC
+        sudo chmod +x /usr/local/bin/armv7-musl-cc
+        armv7-musl-cc --version

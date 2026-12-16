@@ -963,8 +963,6 @@ dependencies = [
 [[package]]
 name = "fontdue"
 version = "0.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e57e16b3fe8ff4364c0661fdaac543fb38b29ea9bc9c2f45612d90adf931d2b"
 dependencies = [
  "hashbrown 0.15.5",
  "ttf-parser 0.21.1",
@@ -1579,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-doc"
-version = "0.3.69"
+version = "0.3.74"
 dependencies = [
  "kobo-html",
  "miniz_oxide 0.9.1",
@@ -1588,7 +1586,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-flashcards-format"
-version = "0.3.69"
+version = "0.3.74"
 dependencies = [
  "flate2",
  "kobo-image",
@@ -1628,29 +1626,31 @@ dependencies = [
 
 [[package]]
 name = "kobo-html"
-version = "0.3.69"
+version = "0.3.74"
 
 [[package]]
 name = "kobo-image"
-version = "0.3.69"
+version = "0.3.74"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "kobo-text"
-version = "0.3.69"
+version = "0.3.74"
 dependencies = [
  "fontdue",
  "kobo-ui",
+ "rustybuzz",
  "unicode-linebreak",
  "unicode-segmentation",
 ]
 
 [[package]]
 name = "kobo-ui"
-version = "0.3.69"
+version = "0.3.74"
 dependencies = [
+ "kobo-image",
  "qrcodegen",
  "unicode-segmentation",
  "unicode-width",

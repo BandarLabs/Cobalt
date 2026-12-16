@@ -113,6 +113,51 @@ struct PapertermTests {
         #expect(opened() == [["/opt/kobo/launcher/kobo", "stream", "terminal"]])
     }
 
+    @Test("Stopping a stream for a Mac whose pairing has gone stale pairs again before Terminal opens")
+    func stopThenPair() async {
+        let board = Board()
+        board.inTurn("POST /api/helper", [.json(200, #"{"job": 33}"#), .json(200, #"{"job": 34}"#)])
+        board.inTurn("GET /api/reader/read", [
+            .json(200, Self.status(listener: Self.streamRunning)),
+            .json(200, Self.status(paired: true, reaches: false)),
+            .json(200, Self.status()),
+        ])
+        board.inTurn("GET /api/job", [
+            .json(200, jobJSON(id: 33, title: "Stopping the stream", running: false, ok: "true", text: "Stopped the stream on port 9332 (pid 51116).\n", kind: "computer", volume: nil)),
+            .json(200, jobJSON(id: 34, title: "Pairing Paperterm", running: false, ok: "true", text: "Next: run kobo stream terminal, then open Paperterm on the reader.\n", kind: "send", volume: nil)),
+        ])
+        let (store, stage, opened) = await window(board)
+        defer { stage.close() }
+        await store.openPaperterm()
+        #expect(store.panels.streamInTheWay)
+        await store.stopStreamAndOpen()
+        await store.tick()
+        // The stream is gone, but the reader still could not dial in, so
+        // the window pairs rather than opening a terminal nobody reaches.
+        #expect(opened().isEmpty)
+        #expect(helpers(stage) == [
+            ["what": "paperterm", "action": "stop", "reader": "kobo"],
+            ["what": "paperterm", "action": "pair", "reader": "kobo"],
+        ])
+        #expect(store.panels.job?.title == "Pairing Paperterm")
+        await store.tick()
+        #expect(opened() == [["/opt/kobo/launcher/kobo", "stream", "terminal"]])
+        #expect(store.panels.job == nil)
+        #expect(!store.panels.terminalOwed)
+    }
+
+    @Test("The next step towards a terminal is the same after a stop as on first asking, and a pairing that just worked is not made twice")
+    func nextStep() {
+        let stream = PortListener(pid: 1, name: "kobo", stream: true)
+        let other = PortListener(pid: 7, name: "nginx", stream: false)
+        #expect(Companion.papertermStep(PapertermState(paired: true, reaches: true), justPaired: false) == .open)
+        #expect(Companion.papertermStep(PapertermState(paired: true, reaches: false), justPaired: false) == .pair)
+        #expect(Companion.papertermStep(PapertermState(paired: false, reaches: false), justPaired: false) == .pair)
+        #expect(Companion.papertermStep(PapertermState(paired: true, reaches: false), justPaired: true) == .open)
+        #expect(Companion.papertermStep(PapertermState(paired: true, reaches: true, listener: stream), justPaired: true) == .streamInTheWay)
+        #expect(Companion.papertermStep(PapertermState(paired: true, reaches: false, listener: other), justPaired: false) == .portTaken("Port 9332 is in use by nginx."))
+    }
+
     @Test("Keeping the stream that was in the way opens nothing and stops nothing")
     func keepStream() async {
         let board = Board(["GET /api/reader/read": .json(200, Self.status(listener: Self.streamRunning))])

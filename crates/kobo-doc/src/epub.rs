@@ -85,6 +85,7 @@ fn rename_formulae(
     part: &mut Document,
     chapter: usize,
     sources: &mut BTreeMap<String, String>,
+    alternatives: &mut BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     let mut renamed = BTreeMap::new();
     for (formula, latex) in std::mem::take(&mut part.formulae) {
@@ -93,6 +94,9 @@ fn rename_formulae(
             crate::FORMULA_PICTURE_PREFIX,
             formula.trim_start_matches(crate::FORMULA_PICTURE_PREFIX)
         );
+        if let Some(alt) = part.presented_formulae.remove(&formula) {
+            alternatives.insert(book_wide.clone(), alt);
+        }
         renamed.insert(formula, book_wide.clone());
         sources.insert(book_wide, latex);
     }
@@ -149,6 +153,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
     // The formulae met while the chapters were read, which are pictures the
     // book refers to without the archive holding a member for any of them.
     let mut formulae: BTreeMap<String, String> = BTreeMap::new();
+    let mut presented_formulae = BTreeMap::new();
     // One allowance for the whole spine: a count applied afresh to every
     // chapter is thirty counts, which is not a limit on how many pictures a
     // book asks for.
@@ -197,7 +202,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
         // book with a broken link should read as.
         let mut part = part;
         let inside = directory_of(&name);
-        let renamed = rename_formulae(&mut part, parts, &mut formulae);
+        let renamed = rename_formulae(&mut part, parts, &mut formulae, &mut presented_formulae);
         for block in &mut part.blocks {
             if let Block::Picture { name: source, .. } = block {
                 match renamed.get(source.as_str()) {
@@ -206,32 +211,39 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
                 }
             }
         }
-        // The names inside this file are only unique within it -- most books
-        // number their sections from one in every chapter -- so each is keyed
-        // by the file it was written in before it joins the book's own map.
-        for (id, at) in part.anchors {
-            anchors.insert(format!("{name}#{id}"), start + at);
-        }
-        // A link's target was written relative to this file too, and its
-        // fragment is the whole point: a footnote marker points at a place
-        // inside a chapter, not at the chapter.
-        for mut link in part.links {
-            link.block += start;
-            link.target = match fragment_of(&link.target) {
-                Some(fragment) => format!("{}#{fragment}", resolve(&inside, &link.target)),
-                None => resolve(&inside, &link.target),
-            };
-            links.push(link);
-        }
-        starts.push((name, start));
+        // The builder can merge a leading rule into the spine break, or
+        // discard an empty block. Resolve chapter-local positions against
+        // the blocks actually kept. A removed rule points at the next words.
+        let mut positions = Vec::with_capacity(part.blocks.len());
         let mut rich = part.rich;
         for (part_index, block) in part.blocks.into_iter().enumerate() {
+            positions.push(builder.len());
             if let Some(styled) = rich.remove(&part_index) {
                 builder.push_rich(block, styled);
             } else {
                 builder.push(block);
             }
         }
+        // The names inside this file are only unique within it -- most books
+        // number their sections from one in every chapter -- so each is keyed
+        // by the file it was written in before it joins the book's own map.
+        for (id, at) in part.anchors {
+            if let Some(&target) = positions.get(at) {
+                anchors.insert(format!("{name}#{id}"), target);
+            }
+        }
+        // A link's target was written relative to this file too, and its
+        // fragment is the whole point: a footnote marker points at a place
+        // inside a chapter, not at the chapter. One that names only the
+        // fragment, as a note marker usually does, means this same file:
+        // joined to the folder like a file name, it named the folder and
+        // went nowhere.
+        links.extend(
+            part.links
+                .into_iter()
+                .filter_map(|link| chapter_link(link, &name, &inside, &positions)),
+        );
+        starts.push((name, start));
         parts += 1;
     }
 
@@ -253,8 +265,24 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
     // The formulae the chapters referred to, which no archive member
     // corresponds to and which nothing has drawn yet.
     document.formulae = formulae;
+    document.presented_formulae = presented_formulae;
     document.truncated |= truncated;
     Ok(document)
+}
+
+fn chapter_link(
+    mut link: crate::Link,
+    name: &str,
+    inside: &str,
+    positions: &[usize],
+) -> Option<crate::Link> {
+    link.block = *positions.get(link.block)?;
+    link.target = match fragment_of(&link.target) {
+        Some(fragment) if link.target.starts_with('#') => format!("{name}#{fragment}"),
+        Some(fragment) => format!("{}#{fragment}", resolve(inside, &link.target)),
+        None => resolve(inside, &link.target),
+    };
+    Some(link)
 }
 
 const MAX_STYLESHEET_BYTES: usize = 256 * 1024;
@@ -1288,11 +1316,43 @@ pub fn write(
     author: Option<&str>,
     chapters: &[Chapter],
 ) -> Result<Vec<u8>, zip::Fault> {
+    write_book(title, author, chapters, None)
+}
+
+/// A single-page picture book for readers that accept EPUB documents.
+/// The caller supplies a decoded and verified PNG or JPEG in its original encoding.
+///
+/// # Errors
+/// Returns an archive error if the members cannot be represented.
+pub fn write_picture(title: &str, bytes: Vec<u8>, png: bool) -> Result<Vec<u8>, zip::Fault> {
+    let page = Chapter {
+        title: title.into(),
+        body: String::new(),
+    };
+    write_book(title, None, &[page], Some((bytes, png)))
+}
+
+fn write_book(
+    title: &str,
+    author: Option<&str>,
+    chapters: &[Chapter],
+    picture: Option<(Vec<u8>, bool)>,
+) -> Result<Vec<u8>, zip::Fault> {
     let identifier = format!("urn:cobalt:{}", slug(title));
     let mut manifest = String::new();
     let mut spine = String::new();
     let mut nav = String::new();
     let mut files: Vec<(String, Vec<u8>)> = Vec::with_capacity(chapters.len());
+    let image = picture.map(|(bytes, png)| {
+        let kind = if png { "png" } else { "jpeg" };
+        let name = format!("picture.{kind}");
+        let _ = writeln!(
+            manifest,
+            r#"    <item id="picture" href="{name}" media-type="image/{kind}"/>"#
+        );
+        files.push((format!("OEBPS/{name}"), bytes));
+        name
+    });
     for (index, chapter) in chapters.iter().enumerate() {
         let id = format!("ch{}", index + 1);
         let href = format!("{id}.xhtml");
@@ -1311,7 +1371,10 @@ pub fn write(
         );
         files.push((
             format!("OEBPS/{href}"),
-            chapter_xhtml(&chapter.title, &chapter.body).into_bytes(),
+            match &image {
+                Some(name) => format!(r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>{0}</title></head><body><p><img src="{name}" alt="{0}"/></p></body></html>"#, escape(&chapter.title)).into_bytes(),
+                None => chapter_xhtml(&chapter.title, &chapter.body).into_bytes(),
+            },
         ));
     }
 
@@ -1450,6 +1513,18 @@ fn escape(text: &str) -> String {
     out
 }
 
+/// The identifier a book from `source` was given before a caller could
+/// choose one, and is still given when it does not.
+///
+/// Every run of anything but letters and digits becomes one dash, so two
+/// addresses that differ only there, such as `/a/b` and `/a-b`, share it.
+/// A caller that replaces books by identifier says one of its own, and uses
+/// this only to recognise the books it sent before it did.
+#[must_use]
+pub fn source_identifier(source: &str) -> String {
+    format!("urn:cobalt:{}", slug(source))
+}
+
 /// A lowercase identifier safe to put in a URN.
 fn slug(title: &str) -> String {
     let mut out = String::new();
@@ -1486,9 +1561,13 @@ pub struct Publication {
     pub publisher: Option<String>,
     /// When it was published, as `YYYY`, `YYYY-MM-DD` or a full timestamp.
     pub date: Option<String>,
-    /// Where it came from, written as `dc:source` and used for the identifier
-    /// so that saving the same page twice gives the same book.
+    /// Where it came from, written as `dc:source`.
     pub source: Option<String>,
+    /// What the book is known by, so that saving the same page twice gives
+    /// the same book and anything else gives another. Left empty, it is made
+    /// from the source or the title as every book was before there was a
+    /// choice, by [`source_identifier`].
+    pub identifier: Option<String>,
     /// When the book was made, as `YYYY-MM-DDThh:mm:ssZ`. EPUB 3 requires it,
     /// and this crate has no clock, so the caller says.
     pub modified: String,
@@ -1534,10 +1613,10 @@ pub struct Resource {
 /// resource name would escape the package or collide with the book's own
 /// files.
 pub fn write_publication(book: &Publication) -> Result<Vec<u8>, zip::Fault> {
-    let identifier = format!(
-        "urn:cobalt:{}",
-        slug(book.source.as_deref().unwrap_or(&book.title))
-    );
+    let identifier = book
+        .identifier
+        .clone()
+        .unwrap_or_else(|| source_identifier(book.source.as_deref().unwrap_or(&book.title)));
     let language = if book.language.trim().is_empty() {
         "en"
     } else {
@@ -1781,6 +1860,27 @@ mod tests {
                 b"<html><body><h1>Chapter Two</h1><p>It got worse.</p></body></html>",
             ),
         ])
+    }
+
+    #[test]
+    fn a_rule_after_the_licence_does_not_shift_chapter_anchors() {
+        let package = opf(
+            r#"<itemref idref="one"/><itemref idref="two"/>"#,
+            r#"<item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>
+               <item id="two" href="two.xhtml" media-type="application/xhtml+xml"/>"#,
+        );
+        let bytes=archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/one.xhtml",b"<p>Cover</p>"),
+            ("OEBPS/two.xhtml",br##"<p>*** START OF THE PROJECT GUTENBERG EBOOK</p><hr/><h1 id="start">Title</h1><p>By <a href="#start">the author</a></p>"##),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(
+            doc.blocks[doc.anchors["OEBPS/two.xhtml#start"]].text(),
+            Some("Title")
+        );
+        assert_eq!(doc.blocks[doc.links[0].block].text(), Some("By the author"));
     }
 
     #[test]
@@ -2289,6 +2389,40 @@ mod tests {
     }
 
     #[test]
+    fn a_link_that_names_only_a_place_goes_to_that_place_in_its_own_file() {
+        // A note marker is usually written as `#note`, with no file before
+        // the fragment, because the note is further down the same chapter.
+        // Joined to the chapter's folder as though it were a file name, it
+        // named the folder and went nowhere.
+        let package = opf(
+            r#"<itemref idref="one"/><itemref idref="two"/>"#,
+            r#"<item id="one" href="text/p1.xhtml" media-type="application/xhtml+xml"/>
+               <item id="two" href="text/p2.xhtml" media-type="application/xhtml+xml"/>"#,
+        );
+        let one = br##"<h1>One</h1><p>A claim.<a href="#note">1</a></p><p id="note">The note in one.</p>"##;
+        let two = br##"<h1>Two</h1><p>Another.<a href="#note">2</a></p><p id="note">The note in two.</p>"##;
+        let bytes = archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            ("OEBPS/text/p1.xhtml", one),
+            ("OEBPS/text/p2.xhtml", two),
+        ]);
+        let document = parse(&bytes).expect("a readable book");
+        let lands_on = |words: &str| {
+            let link = document
+                .links
+                .iter()
+                .find(|link| link.text == words)
+                .unwrap_or_else(|| panic!("no link reads {words:?}"));
+            document
+                .destination(link)
+                .and_then(|block| document.blocks[block].text())
+        };
+        assert_eq!(lands_on("1"), Some("The note in one."));
+        assert_eq!(lands_on("2"), Some("The note in two."));
+    }
+
+    #[test]
     fn a_named_place_survives_a_licence_at_both_ends_of_the_book() {
         // Every real Gutenberg book has both markers, and the licence at the
         // end removes blocks too. Measuring the length before against after
@@ -2776,6 +2910,25 @@ mod tests {
         assert_eq!(slug(""), "book");
     }
 
+    #[test]
+    fn a_book_is_known_by_the_identifier_its_maker_chose_and_otherwise_by_its_source() {
+        let opf = |book: &Publication| {
+            let bytes = write_publication(book).expect("a small book fits a zip");
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let chosen = Publication {
+            identifier: Some("urn:cobalt:article-0a1b".to_owned()),
+            ..publication()
+        };
+        assert!(opf(&chosen).contains(">urn:cobalt:article-0a1b<"));
+        assert!(opf(&publication()).contains(">urn:cobalt:https-example-org-tides<"));
+        assert_eq!(
+            source_identifier("https://example.org/a/b"),
+            source_identifier("https://example.org/a-b"),
+            "the identifier made from an address alone is why a maker chooses one"
+        );
+    }
+
     fn publication() -> Publication {
         Publication {
             title: "Tides & Moons".to_owned(),
@@ -2784,6 +2937,7 @@ mod tests {
             publisher: Some("Example News".to_owned()),
             date: Some("2024-05-01".to_owned()),
             source: Some("https://example.org/tides".to_owned()),
+            identifier: None,
             modified: "2026-11-08T12:00:00Z".to_owned(),
             stylesheet: Some("figcaption { font-style: italic; }".to_owned()),
             pages: vec![

@@ -177,6 +177,34 @@ class SimulatorRunnerTests(unittest.TestCase):
         with patch.object(runner.urllib.request, 'urlopen', unreachable):
             self.assertTrue(runner.answering('https://case0.example/'))
 
+    def test_an_app_has_launched_once_it_paints_a_screen_even_one_with_no_words(self):
+        def layout(body):
+            class Answer:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_):
+                    return False
+
+                def read(self):
+                    return json.dumps(body).encode()
+            return lambda *_, **__: Answer()
+
+        def unreachable(*_, **__):
+            raise OSError('refused')
+
+        picture = {'kind': 'Picture', 'lines': []}
+        cases = [
+            (layout({'paints': 1, 'nodes': [picture]}), True),
+            (layout({'paints': 2, 'nodes': [{'kind': 'Text', 'lines': ['Home']}]}), True),
+            (layout({'paints': 0, 'nodes': []}), False),
+            (layout({'paints': 1, 'nodes': []}), False),
+            (unreachable, False),
+        ]
+        for number, (opened, painted) in enumerate(cases):
+            with patch.object(runner.urllib.request, 'urlopen', opened):
+                self.assertEqual(runner.painted('127.0.0.1:1'), painted, number)
+
     def run_fixture(self, startup_failure=False):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -203,7 +231,9 @@ else:
 ''')
             fake.chmod(0o755)
             env = dict(os.environ, TEST_STATE_FILE=str(marker), TEST_STARTUP_FAILURE=str(int(startup_failure)))
-            with patch.object(runner, 'ROOT', root):
+            # The fake simulator serves no layout, so its first screen is taken
+            # as painted once it has printed its address.
+            with patch.object(runner, 'ROOT', root), patch.object(runner, 'painted', lambda _: True):
                 result = runner.run_app('fixture', fake, out, env, 3)
             self.assertEqual(result['status'], 'fail')
             self.assertEqual(result['launched'], not startup_failure)
