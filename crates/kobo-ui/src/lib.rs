@@ -2672,7 +2672,12 @@ impl Screen {
         } else {
             0
         };
-        let margin = if self.page_turns.is_some_and(|turns| turns.menu.is_some()) {
+        // A single centred composition (for instance a short poem) needs
+        // the full column to keep its original line breaks. Flowing book
+        // pages use the same inset as the reader's paginator.
+        let centred = matches!(self.nodes.first(), Some(Node::Flex { .. }))
+            && matches!(self.nodes.last(), Some(Node::Flex { .. }));
+        let margin = if !centred && self.page_turns.is_some_and(|turns| turns.menu.is_some()) {
             metrics.page_gutter(prose)
         } else {
             margin

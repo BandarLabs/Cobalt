@@ -4433,7 +4433,7 @@ impl Lichess {
         }
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions))]
     #[allow(
         clippy::too_many_lines,
         reason = "named simulator fixtures keep each review screen deterministic and self-contained"
@@ -4690,7 +4690,7 @@ impl Lichess {
         true
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(any(test, debug_assertions)))]
     fn install_demo(&mut self, _scenario: &str) -> bool {
         false
     }
