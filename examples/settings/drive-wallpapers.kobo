@@ -29,6 +29,9 @@ wait-for English edition
 tap-id edition-in
 tap-id edition-science
 tap-id edition-business
+expect Prefer wider coverage
+tap-id edition-coverage
+tap-id edition-coverage
 shot wallpapers-edition
 tap-id edition-save
 wait-for Choose an English edition

@@ -77,7 +77,7 @@ const USAGE: &str = concat!(
      \x20                 changes the picture at each sleep.\n\
      \x20 mode auto|battery   Desk refresh on power, or save battery always.\n\
      \x20 location LAT,LON,CITY|clear   Weather sends coordinates to Open-Meteo.\n\
-     \x20 edition IN:top,business,science   Choose the personal Google News paper.\n\
+     \x20 edition IN:top,business,science   Use Google News. Append :feed for feed order.\n\
      \x20 highlight TEXT|clear   A favourite line for Reading life.\n\
      \x20 agenda FILE|clear   Tab-separated local date, HH:MM and event.\n\
      \x20 border on|off   Keep all of the picture inside a white border, or\n\

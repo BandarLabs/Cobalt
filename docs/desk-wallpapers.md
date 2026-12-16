@@ -83,11 +83,19 @@ New Zealand (NZ), Ireland (IE), Singapore (SG), South Africa (ZA) and
 the Philippines (PH). Choose from top, world, business, technology,
 sports, science, health and entertainment.
 
+**Prefer wider coverage** is on by default. Within the first eight stories
+in each section, Cobalt favours stories with more distinct publisher names
+in the Google News grouping. Ties keep feed order. Syndicated stories can
+appear under several names, so this count cannot establish credibility
+or independent confirmation. If grouping is missing, feed order applies.
+To keep feed order, switch the preference off or append `:feed` to the
+selection, for example `IN:top,science,business:feed`.
+
 Google News receives the edition and sections. Its RSS feed is for
-personal, non-commercial reading only. Cobalt requests headline feeds,
-shows publishers and skips duplicate titles. It favours headlines that fit
-the printed columns. It does not open the articles
-or download publishers’ photos. Switching wallpapers stops those requests.
+personal, non-commercial reading only. Cobalt shows publishers, skips
+duplicate titles and does not open articles or download publisher photos.
+Switching wallpapers stops those requests.
+
 **NASA News** is a separate edition from NASA’s own feed.
 
 ## Online sources

@@ -267,6 +267,7 @@ private struct NewspaperEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var country: String
     @State private var selected: [String]
+    @State private var preferCoverage: Bool
     let wallpaper: Wallpapers
     let save: (String) -> Void
 
@@ -275,7 +276,8 @@ private struct NewspaperEditor: View {
         self.save = save
         let parts = (wallpaper.edition ?? "IN:top").split(separator: ":")
         _country = State(initialValue: parts.first.map(String.init) ?? "IN")
-        _selected = State(initialValue: parts.last?.split(separator: ",").map(String.init) ?? [])
+        _selected = State(initialValue: parts.dropFirst().first?.split(separator: ",").map(String.init) ?? [])
+        _preferCoverage = State(initialValue: parts.last != "feed")
     }
 
     var body: some View {
@@ -297,6 +299,7 @@ private struct NewspaperEditor: View {
                 ))
                 .disabled(selected.count >= 3 && !selected.contains(topic))
             }
+            Toggle("Prefer stories listed by more publishers", isOn: $preferCoverage)
             Text("Google News receives your country and sections. For personal, non-commercial use only.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -304,7 +307,7 @@ private struct NewspaperEditor: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Use This Edition") {
-                    save(country + ":" + selected.joined(separator: ","))
+                    save(country + ":" + selected.joined(separator: ",") + (preferCoverage ? "" : ":feed"))
                     dismiss()
                 }
                 .disabled(selected.isEmpty || selected.count > 3)

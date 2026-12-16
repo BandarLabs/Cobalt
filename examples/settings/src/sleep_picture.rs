@@ -336,6 +336,8 @@ impl Picker {
             self.editor = None;
             context.store().save(NewsEdition::KEY, self.edition.kept());
             self.choose(context, "newspaper");
+        } else if action == action_id("edition-coverage") {
+            draft.prefer_coverage = !draft.prefer_coverage;
         } else if let Some((code, _)) = NewsEdition::COUNTRIES.into_iter().find(|(code, _)| {
             action == action_id(&format!("edition-{}", code.to_ascii_lowercase()))
         }) {
@@ -382,6 +384,7 @@ impl Picker {
             .chips(countries)
             .section("Choose one to three sections in reading order")
             .chips(topics)
+            .toggle("edition-coverage", "Prefer wider coverage", "Favour stories listed by more publishers.", draft.prefer_coverage)
             .secondary("Google News receives your country and sections. For personal, non-commercial use only.")
             .bottom_action("edition-save", "Use this edition")
             .build()
@@ -1198,10 +1201,12 @@ mod tests {
         assert!(context.take_commands().is_empty());
         assert!(picker.on_action(&mut context, tile));
         assert_eq!(picker.editor.as_ref().unwrap().country, "IN");
-        for key in ["gb", "science", "world", "health", "top", "sports", "save"] {
+        for key in [
+            "gb", "science", "world", "health", "top", "sports", "coverage", "save",
+        ] {
             assert!(picker.on_action(&mut context, action_id(&format!("edition-{key}"))));
         }
-        assert_eq!(picker.edition.kept(), "GB:science,world,sports");
+        assert_eq!(picker.edition.kept(), "GB:science,world,sports:feed");
         assert!(picker.editor.is_none());
         assert_eq!(picker.chosen.as_deref(), Some("newspaper"));
         let commands = format!("{:?}", context.take_commands());

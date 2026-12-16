@@ -4,6 +4,7 @@
 pub struct NewsEdition {
     pub country: &'static str,
     pub sections: Vec<&'static str>,
+    pub prefer_coverage: bool,
 }
 
 impl Default for NewsEdition {
@@ -11,6 +12,7 @@ impl Default for NewsEdition {
         Self {
             country: "IN",
             sections: vec!["top"],
+            prefer_coverage: true,
         }
     }
 }
@@ -43,6 +45,9 @@ impl NewsEdition {
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         let (region, topics) = value.trim().split_once(':')?;
+        let (topics, prefer_coverage) = topics
+            .strip_suffix(":feed")
+            .map_or((topics, true), |s| (s, false));
         let country = Self::COUNTRIES
             .iter()
             .find(|(c, _)| c.eq_ignore_ascii_case(region))?
@@ -57,12 +62,17 @@ impl NewsEdition {
             }
             sections.push(key);
         }
-        Some(Self { country, sections })
+        Some(Self {
+            country,
+            sections,
+            prefer_coverage,
+        })
     }
 
     #[must_use]
     pub fn kept(&self) -> String {
-        format!("{}:{}", self.country, self.sections.join(","))
+        let suffix = if self.prefer_coverage { "" } else { ":feed" };
+        format!("{}:{}{suffix}", self.country, self.sections.join(","))
     }
 
     #[must_use]
@@ -81,7 +91,12 @@ mod tests {
     fn edition_has_one_to_three_distinct_topics_in_reading_order() {
         let ed = NewsEdition::parse("gb:science,TOP,sports").unwrap();
         assert_eq!(ed.kept(), "GB:science,top,sports");
+        assert!(ed.prefer_coverage);
+        let plain = NewsEdition::parse("IN:world,science:feed").unwrap();
+        assert!(!plain.prefer_coverage);
+        assert_eq!(plain.kept(), "IN:world,science:feed");
         for bad in [
+            "IN:science:unknown",
             "IN:",
             "xx:top",
             "GB:health,health",

@@ -221,6 +221,32 @@ fn history(get: &Get<'_>, now: SleepMoment, day: usize, data: &mut DeskData) -> 
     Some(())
 }
 
+// Google News currently lists the publishers of related articles in
+// escaped HTML. Count distinct labels only. These can include syndication,
+// so this is a coverage hint, never a reliability or verification score.
+// With no recognised markup every story ties and feed order wins.
+fn coverage(item: &str) -> usize {
+    let mut names = Vec::new();
+    let description = between(item, "<description>", "</description>").unwrap_or_default();
+    for entry in description.split("&lt;li&gt;").skip(1).take(12) {
+        let Some(name) = entry
+            .split_once("&lt;font ")
+            .and_then(|(_, font)| between(font, "&gt;", "&lt;/font&gt;"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 160)
+        else {
+            continue;
+        };
+        if !names
+            .iter()
+            .any(|other: &&str| other.eq_ignore_ascii_case(name))
+        {
+            names.push(name);
+        }
+    }
+    names.len().max(1)
+}
+
 // Titles and publisher names only. No article links, tracking redirects,
 // publisher images or HTML from the description are loaded.
 fn newspaper(edition: &NewsEdition, get: &Get<'_>) -> Option<DeskData> {
@@ -254,7 +280,12 @@ fn newspaper(edition: &NewsEdition, get: &Get<'_>) -> Option<DeskData> {
                 if text.is_empty() || text.chars().count() >= 320 {
                     return None;
                 }
-                Some((text.to_owned(), (topic.to_owned(), publisher)))
+                let breadth = if edition.prefer_coverage {
+                    coverage(item)
+                } else {
+                    1
+                };
+                Some((text.to_owned(), (topic.to_owned(), publisher), breadth))
             })
             .take(8)
             .collect::<Vec<_>>();
@@ -265,14 +296,13 @@ fn newspaper(edition: &NewsEdition, get: &Get<'_>) -> Option<DeskData> {
         ..DeskData::default()
     };
     for n in 0..3 {
-        // Preserve feed order among titles that will fit the column.
-        // A long wire title can still be used if no shorter one is available.
-        let limit = if n == 0 { 105 } else { 80 };
-        let (title, source) = columns
+        // min_by_key keeps the first equal item. Never promote a short
+        // headline just because it is easier to typeset.
+        let (title, source, _) = columns
             .get(n % columns.len())?
             .iter()
-            .filter(|(title, _)| !data.headlines.iter().any(|s| s.eq_ignore_ascii_case(title)))
-            .min_by_key(|(title, _)| title.chars().count().saturating_sub(limit))?;
+            .filter(|(title, _, _)| !data.headlines.iter().any(|s| s.eq_ignore_ascii_case(title)))
+            .min_by_key(|(_, _, count)| std::cmp::Reverse(*count))?;
         data.headlines.push(title.clone());
         data.sources.push(source.clone());
     }
@@ -490,7 +520,7 @@ mod tests {
             use std::fmt::Write as _;
             assert!(url.starts_with("https://news.google.com/rss"));
             assert!(url.ends_with("hl=en-IN&gl=IN&ceid=IN:en"));
-            let long = "Long story ".repeat(18);
+            let long = "Long story ".repeat(12);
             let titles = if url.contains("/SCIENCE?") {
                 ["Same", long.as_str(), "Space"]
             } else {
@@ -502,7 +532,10 @@ mod tests {
             }
             Some(rss.into_bytes())
         }).unwrap();
-        assert_eq!(result.headlines, ["Same", "Space", "Markets"]);
+        assert_eq!(
+            result.headlines,
+            ["Same", "Long story ".repeat(12).trim(), "Markets"]
+        );
         assert_eq!(result.sources[1], ("science".into(), "Daily".into()));
         assert!(newspaper(&edition, &|_, _| Some(
             b"<item><title>Missing source</title></item>".to_vec()
@@ -511,6 +544,45 @@ mod tests {
         assert!(Request::new(Scene::Newspaper, NOW, false, None).is_none());
         assert!(Request::newspaper(NOW, false, "IN:").is_none());
         assert!(Request::newspaper(NOW, false, "IN:business").is_some());
+    }
+
+    #[test]
+    fn coverage_counts_distinct_publishers_and_keeps_feed_order_on_ties() {
+        use std::fmt::Write as _;
+        let mut rss = String::new();
+        for (title, publishers) in [
+            ("Brief", "A a A"),
+            ("Original report", "B C D"),
+            ("Follow-up", "B D C"),
+        ] {
+            write!(
+                rss,
+                "<item><title>{title}</title><source url='unused'>Daily</source><description>"
+            )
+            .unwrap();
+            for name in publishers.split_whitespace() {
+                rss.push_str("&lt;li&gt;&lt;font color='black'&gt;");
+                rss.push_str(name);
+                rss.push_str("&lt;/font&gt;&lt;/li&gt;");
+            }
+            rss.push_str("</description></item>");
+        }
+        let read = |selection| {
+            newspaper(&NewsEdition::parse(selection).unwrap(), &|_, _| {
+                Some(rss.as_bytes().to_vec())
+            })
+            .unwrap()
+            .headlines
+        };
+        assert_eq!(read("NZ:top"), ["Original report", "Follow-up", "Brief"]);
+        assert_eq!(
+            read("NZ:top:feed"),
+            ["Brief", "Original report", "Follow-up"]
+        );
+        assert_eq!(
+            coverage("<description>Unrecognised layout</description>"),
+            1
+        );
     }
 
     #[test]
