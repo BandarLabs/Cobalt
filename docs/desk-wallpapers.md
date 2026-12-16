@@ -1,6 +1,6 @@
 # Sleep wallpapers
 
-In Settings, open **Power & Battery**, turn on **Stay in Cobalt** and
+In Settings, open **Battery & sleep**, turn on **Stay in Cobalt when asleep** and
 choose **Sleep wallpaper**. The Mac app has the same Static and Dynamic
 collections. The examples below use sample data and show both random choices.
 
@@ -82,7 +82,12 @@ city, file or quotation to remove it.
 
 Choose **Dynamic → Morning paper** on the reader or Mac. Pick an English
 edition, then one to three sections in the order you want to read them.
-Tap **Use this edition**. On a paired computer, this example selects the
+Tap **Use this edition**. The tick marks your saved choice. On the reader,
+saving starts the download if Wi-Fi is connected. If you press power
+straight away, the moon calendar may appear briefly. The complete paper
+replaces it automatically. If a section fails, the calendar stays in place.
+
+On a paired computer, this example selects the
 India edition with Top, Science and Business in that order.
 
 ```sh
@@ -122,7 +127,8 @@ including the personal, non-commercial limit on free weather requests.
 Wi-Fi must already be enabled and connected for a feed to refresh.
 The first screen uses cached data or allows up to 850 milliseconds for
 fresh data. If it is missing, a complete local photograph, artwork or
-moon calendar takes its place. A late response can fill the cache for
-next time. During scheduled sync the previous page stays on screen until
+moon calendar takes its place. If the download finishes within the
+14-second sync window, the full page replaces the local picture during
+the same sleep. During scheduled sync the previous page stays on screen until
 the new one is ready. The sleeping reader shows no setup prompts,
 loading messages or sample data.

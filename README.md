@@ -229,8 +229,8 @@ screenshots and the matching commands.
 ## Dynamic wallpapers
 
 A sleeping Kobo can show the weather by the door, the next meeting on your
-desk or the phases of the moon. In **Settings → Power & Battery**, turn on
-**Stay in Cobalt**, then choose **Sleep wallpaper → Dynamic**. Choose
+desk or the phases of the moon. In **Settings → Battery & sleep**, turn on
+**Stay in Cobalt when asleep**, then choose **Sleep wallpaper → Dynamic**. Choose
 **Static** for a picture that stays put until you wake the reader.
 
 Each panel shows a desk mockup on the left, a greyscale preview in the

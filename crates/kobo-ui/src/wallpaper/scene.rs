@@ -34,7 +34,7 @@ scenes! {
     Earth => ("earth", "Earth from space", "The latest available NASA EPIC photograph, dated at capture."),
     Astronomy => ("astronomy", "Astronomy", "A new astronomy photograph and a little of its story each day."),
     News => ("paper", "NASA News", "Photography and headlines from NASA, twice daily."),
-    Newspaper => ("newspaper", "Morning paper", "Choose an English edition and up to three sections. Personal use only."),
+    Newspaper => ("newspaper", "Morning paper", "Uses Wi-Fi. The moon calendar shows until the paper is ready. Personal use only."),
     Family => ("family", "Family frame", "Rotates through your Frame photos, visible while asleep."),
     History => ("history", "On this day", "An event from this date in Wikipedia’s history feed."),
     Botanical => ("botanical", "Botanical almanac", "A different illustrated plant study each day."),
@@ -42,7 +42,7 @@ scenes! {
     Reading => ("reading", "Reading life", "Your Books cover, progress, streak and chosen line. Visible while asleep."),
     Sky => ("sky", "Tonight’s sky", "Stars and planets at 9 pm, with approximate local moonrise."),
     Postcards => ("postcards", "Postcards", "A new landscape and place each day."),
-    Schedule => ("schedule", "Through the day", "Weather at dawn, art by day, sunset at dusk, stars at night."),
+    Schedule => ("schedule", "Through the day", "06:00 weather, 10:00 art, 16:00 daylight, 19:00 stars, midnight moons."),
     StaticRandom => ("random-static", "Random pictures", "A different wallpaper on each sleep. Includes your sent pictures."),
 }
 
@@ -462,6 +462,29 @@ pub(super) fn foot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn through_the_day_turns_to_the_sky_at_seven_and_moons_at_local_midnight() {
+        let mut at = SleepMoment {
+            unix: 1_797_413_400,
+            offset_minutes: 330,
+        };
+        let day = at.day_number();
+        for (hour, expected) in [
+            (0, SleepScene::MoonsNight),
+            (6, SleepScene::Weather),
+            (10, SleepScene::Museum),
+            (16, SleepScene::Daylight),
+            (19, SleepScene::Sky),
+            (24, SleepScene::MoonsNight),
+        ] {
+            let boundary = at.instant(day, hour);
+            at.unix = boundary - 1;
+            assert_eq!(SleepScene::Schedule.next_refresh(at, false), Some(boundary));
+            at.unix += 1;
+            assert_eq!(SleepScene::Schedule.resolve(at, false), expected);
+        }
+    }
 
     #[test]
     fn shuffle_changes_at_boundaries_and_never_discloses_private_data() {

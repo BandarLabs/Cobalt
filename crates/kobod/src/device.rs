@@ -4511,6 +4511,7 @@ fn host_applications(
         let mut sleep_after = kobod::power::sleep_after(Path::new(COBALT_ROOT));
         let mut sleep_after_read = Instant::now();
         let mut wake_watch = kobod::power::WakeWatch::default();
+        let mut wallpaper = desk::Clock::default();
         // News for the owner, and the card announcing it. See
         // [`kobod::notices`]. The card is in `status.notice` while it is up.
         let mut notices = kobod::notices::Notices::open(&Path::new(COBALT_ROOT).join(NOTICES));
@@ -4533,6 +4534,7 @@ fn host_applications(
             // the runtime is still serving the panel rather than merely that
             // the process has not been reaped.
             watchdog.beat();
+            wallpaper.expire(now);
             if let Some(radio) = bluetooth.as_ref().filter(|radio| radio.scan_expired(now)) {
                 while_beating(watchdog, || radio.stop_scan());
             }
@@ -7062,6 +7064,11 @@ fn host_applications(
                                 .shelf
                                 .handle(&request)
                                 .unwrap_or_else(|| apps[index].store.handle(&request));
+                            if apps[index].name == "settings" {
+                                if let kobo_protocol::StoreResult::Saved { key } = &result {
+                                    wallpaper.saved(key, wifi.as_ref());
+                                }
+                            }
                             // Sync asks for a window by saving its settings or
                             // a request, and only by that: it has no way to
                             // start the engine itself.
@@ -7366,7 +7373,7 @@ fn host_applications(
                         };
                         let mut failures = 0;
                         let mut picture_up = false;
-                        let mut clock = desk::Clock::default();
+                        let mut clock = std::mem::take(&mut wallpaper);
                         let mut rest = if apps.iter().any(|app| app.shells.is_open()) {
                             Some(None)
                         } else if free_to_sleep() {

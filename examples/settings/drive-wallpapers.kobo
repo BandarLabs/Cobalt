@@ -1,7 +1,7 @@
 # Static changes on sleep. Dynamic changes on a schedule.
 wait-for Settings
-tap-paged Power & Battery
-wait-for Charge
+tap-paged Battery & sleep
+wait-for Stay in Cobalt when asleep
 tap-id sleep-in-place
 wait-for Wakes on the same screen
 tap-paged Sleep wallpaper
@@ -34,8 +34,15 @@ tap-id edition-coverage
 tap-id edition-coverage
 shot wallpapers-edition
 tap-id edition-save
-wait-for Choose an English edition
+wait-for The moon calendar shows
 shot wallpapers-newspaper
+tap-id sleep-picture-next
+wait-for Reading life
+tap-id sleep-picture-next
+wait-for Through the day
+tap Through the day
+wait-for 19:00 stars
+shot wallpapers-schedule
 tap-id wall-static
 wait-for Random pictures
 tap Random pictures
