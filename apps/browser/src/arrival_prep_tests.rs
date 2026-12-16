@@ -490,7 +490,7 @@ fn the_ready_owned_payload_yields_a_labelled_host_artifact() {
     assert!(payload.diagnostics().ink > 50);
 }
 
-/// The former bars hid a whole node (ContentOverflow). The shorter bars
+/// The former bars hid a whole node (`ContentOverflow`). The shorter bars
 /// leave a few pixels for that node, still too little for a line of text.
 /// The same page must fit at the larger sizes below.
 #[test]
