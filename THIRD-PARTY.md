@@ -250,3 +250,7 @@ copyright notice, conditions and disclaimer are reproduced verbatim in
 installed on the reader with Cobalt. The corresponding source is
 <https://github.com/tailscale/tailscale/tree/v1.104.7>, and the digests are
 listed in [`apps/tailscale/THIRD-PARTY.md`](apps/tailscale/THIRD-PARTY.md).
+
+## PDF rendering
+
+The separate PDF worker links MuPDF. See [source and licence information](tools/pdf/NOTICE.md).

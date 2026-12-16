@@ -391,7 +391,9 @@ pub const BROWSER_BAR_VERSION: u8 = 19;
 /// without gestures keep the original flag and length on every version.
 pub const PINCH_VERSION: u8 = 19;
 
-pub const VERSION: u8 = 19;
+/// Page requests sent only to a runtime with a PDF worker.
+pub const PDF_VERSION: u8 = 20;
+pub const VERSION: u8 = PDF_VERSION;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -444,7 +446,7 @@ const PRE_FOLIO_VERSIONS: [u8; 2] = [DICTIONARY_VERSION, LEGACY_VERSION];
 /// application can still be speaking it. A test holds it to the release
 /// registry's `tools/protocol-minimums.json`, so removing one is a visible
 /// decision rather than a side effect.
-pub const ACCEPTED_VERSIONS: [u8; 10] = [
+pub const ACCEPTED_VERSIONS: [u8; 11] = [
     DICTIONARY_VERSION,
     LEGACY_VERSION,
     FOLIO_VERSION,
@@ -455,10 +457,9 @@ pub const ACCEPTED_VERSIONS: [u8; 10] = [
     PICTURE_BLEED_VERSION,
     CONTROLS_VERSION,
     QUIET_TYPE_VERSION,
-    // Eighteen, named by the terminal runs it added now that nineteen is the
-    // newest. It stays here because every application published against it is
-    // still installed on somebody's reader.
+    // Keep older installed applications working across runtime updates.
     TERMINAL_STYLE_VERSION,
+    PINCH_VERSION,
     VERSION,
 ];
 
@@ -853,6 +854,17 @@ pub enum Task {
         headers: Vec<Header>,
         max_bytes: u32,
     },
+    /// One PDF crop from a library ID or a published app shelf key.
+    /// Pane zero fits the whole page. Panes 1–4 follow the two columns.
+    PdfPage {
+        id: String,
+        shelf: bool,
+        page: u32,
+        width: u16,
+        height: u16,
+        pane: u8,
+        colour: bool,
+    },
     /// Reads a file from the application's own directory.
     ReadFile { path: String },
     /// Waits, without holding a wake lock.
@@ -901,6 +913,27 @@ impl Task {
                     && headers.len() <= MAX_HEADERS
                     && headers.iter().all(Header::is_well_formed)
                     && credential.as_ref().is_none_or(Credential::is_well_formed)
+            }
+            Self::PdfPage {
+                id,
+                shelf,
+                page,
+                width,
+                height,
+                pane,
+                colour,
+            } => {
+                (if *shelf {
+                    is_valid_key(id)
+                } else {
+                    valid_library_id(id)
+                }) && id.to_ascii_lowercase().ends_with(".pdf")
+                    && *page < 1_000_000
+                    && *pane <= 4
+                    && (1..=4096).contains(width)
+                    && (1..=4096).contains(height)
+                    && u32::from(*width) * u32::from(*height) * if *colour { 3 } else { 1 }
+                        <= MAX_TASK_BYTES_U32 - 16
             }
             Self::ReadFile { path } => path.len() <= MAX_STRING_LEN,
             Self::Sleep { .. } => true,
@@ -2397,12 +2430,12 @@ pub struct LibraryEntry {
 impl LibraryEntry {
     /// Whether the built-in reader can page this.
     ///
-    /// PDF nothing here parses, and a Kepub is EPUB with the stock reader's
+    /// A Kepub is EPUB with the stock reader's
     /// own spans threaded through the markup: opening one as plain EPUB shows
     /// the spans rather than the book.
     #[must_use]
     pub const fn is_readable(&self) -> bool {
-        self.on_card && self.kind != 5 && self.kind != 6
+        self.on_card && self.kind != 6
     }
 }
 
@@ -3029,81 +3062,104 @@ fn take_credential(reader: &mut Reader<'_>) -> Result<Option<Credential>, Protoc
     Ok(credential)
 }
 
+fn encode_work(payload: &mut Vec<u8>, work: &Task) -> Result<(), ProtocolError> {
+    match work {
+        Task::Fetch {
+            url,
+            offset,
+            max_bytes,
+            credential,
+            headers,
+        } => {
+            payload.push(0);
+            push_string(payload, url)?;
+            push_u32(payload, *offset);
+            push_u32(payload, *max_bytes);
+            push_credential(payload, credential.as_ref())?;
+            payload.push(
+                u8::try_from(headers.len())
+                    .map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
+            );
+            for header in headers {
+                push_string(payload, &header.name)?;
+                push_string(payload, &header.value)?;
+            }
+        }
+        Task::PdfPage {
+            id,
+            shelf,
+            page,
+            width,
+            height,
+            pane,
+            colour,
+        } => {
+            payload.push(5);
+            push_string(payload, id)?;
+            payload.push(u8::from(*shelf));
+            push_u32(payload, *page);
+            push_u16(payload, *width);
+            push_u16(payload, *height);
+            payload.push(*pane);
+            payload.push(u8::from(*colour));
+        }
+        Task::ReadFile { path } => {
+            payload.push(1);
+            push_string(payload, path)?;
+        }
+        Task::Sleep { seconds } => {
+            payload.push(2);
+            push_u32(payload, *seconds);
+        }
+        Task::Post {
+            url,
+            body,
+            content_type,
+            credential,
+            headers,
+            max_bytes,
+        }
+        | Task::Update {
+            url,
+            body,
+            content_type,
+            credential,
+            headers,
+            max_bytes,
+            ..
+        } => {
+            if let Task::Update { method, .. } = work {
+                payload.push(4);
+                payload.push(match method {
+                    UpdateMethod::Put => 0,
+                    UpdateMethod::Patch => 1,
+                });
+            } else {
+                payload.push(3);
+            }
+            push_string(payload, url)?;
+            push_long_string(payload, body)?;
+            push_string(payload, content_type)?;
+            push_credential(payload, credential.as_ref())?;
+            payload.push(
+                u8::try_from(headers.len())
+                    .map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
+            );
+            for header in headers {
+                push_string(payload, &header.name)?;
+                push_string(payload, &header.value)?;
+            }
+            push_u32(payload, *max_bytes);
+        }
+    }
+    Ok(())
+}
+
 fn encode_task_message(payload: &mut Vec<u8>, message: &Message) -> Result<(), ProtocolError> {
     match message {
         Message::Spawn { task, work } => {
             push_u32(payload, task.0);
-            match work {
-                Task::Fetch {
-                    url,
-                    offset,
-                    max_bytes,
-                    credential,
-                    headers,
-                } => {
-                    payload.push(0);
-                    push_string(payload, url)?;
-                    push_u32(payload, *offset);
-                    push_u32(payload, *max_bytes);
-                    push_credential(payload, credential.as_ref())?;
-                    payload.push(
-                        u8::try_from(headers.len())
-                            .map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
-                    );
-                    for header in headers {
-                        push_string(payload, &header.name)?;
-                        push_string(payload, &header.value)?;
-                    }
-                }
-                Task::ReadFile { path } => {
-                    payload.push(1);
-                    push_string(payload, path)?;
-                }
-                Task::Sleep { seconds } => {
-                    payload.push(2);
-                    push_u32(payload, *seconds);
-                }
-                Task::Post {
-                    url,
-                    body,
-                    content_type,
-                    credential,
-                    headers,
-                    max_bytes,
-                }
-                | Task::Update {
-                    url,
-                    body,
-                    content_type,
-                    credential,
-                    headers,
-                    max_bytes,
-                    ..
-                } => {
-                    if let Task::Update { method, .. } = work {
-                        payload.push(4);
-                        payload.push(match method {
-                            UpdateMethod::Put => 0,
-                            UpdateMethod::Patch => 1,
-                        });
-                    } else {
-                        payload.push(3);
-                    }
-                    push_string(payload, url)?;
-                    push_long_string(payload, body)?;
-                    push_string(payload, content_type)?;
-                    push_credential(payload, credential.as_ref())?;
-                    payload.push(
-                        u8::try_from(headers.len())
-                            .map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
-                    );
-                    for header in headers {
-                        push_string(payload, &header.name)?;
-                        push_string(payload, &header.value)?;
-                    }
-                    push_u32(payload, *max_bytes);
-                }
-            }
+            encode_work(payload, work)?;
         }
         Message::Cancel { task } => push_u32(payload, task.0),
         Message::TaskOutcome { task, outcome } => {
@@ -3406,6 +3462,12 @@ fn encoded_task_len(work: &Task) -> Result<usize, ProtocolError> {
         Task::ReadFile { path } => {
             add_encoded_len(&mut length, encoded_string_len(path)?)?;
         }
+        Task::PdfPage { id, .. } => {
+            if !work.is_sendable() {
+                return Err(ProtocolError::InvalidValue("PDF page"));
+            }
+            add_encoded_len(&mut length, encoded_string_len(id)? + 11)?;
+        }
         Task::Sleep { .. } => add_encoded_len(&mut length, 4)?,
         Task::Post {
             url,
@@ -3486,6 +3548,16 @@ fn begin_picture_layout(
     Ok((begin_picture_tag(format), 12))
 }
 
+fn task_layout(work: &Task, version: u8) -> Result<(u8, usize), ProtocolError> {
+    if matches!(work, Task::PdfPage { .. }) && version < PDF_VERSION {
+        return Err(ProtocolError::UnsupportedVersion(version));
+    }
+    if matches!(work, Task::Update { .. }) && version < UPDATE_TASK_VERSION {
+        return Err(ProtocolError::UnsupportedVersion(version));
+    }
+    Ok((9, encoded_task_len(work)?))
+}
+
 fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
     match message {
         Message::Hello { name } => Ok((1, encoded_string_len(name)?)),
@@ -3515,12 +3587,7 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
         }
         Message::DeviceRequest(request) => Ok((7, device_request_len(request, version)?)),
         Message::DeviceResult(result) => Ok((8, device_result_len(result, version)?)),
-        Message::Spawn { work, .. } => {
-            if matches!(work, Task::Update { .. }) && version < UPDATE_TASK_VERSION {
-                return Err(ProtocolError::UnsupportedVersion(version));
-            }
-            Ok((9, encoded_task_len(work)?))
-        }
+        Message::Spawn { work, .. } => task_layout(work, version),
         Message::Cancel { .. } => Ok((10, 4)),
         Message::TaskOutcome { outcome, .. } => Ok((11, task_outcome_len(outcome)?)),
         Message::StoreRequest(request) => Ok((13, store_request_len(request)?)),
@@ -6300,6 +6367,21 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                         credential,
                         headers,
                     }
+                }
+                5 if version >= PDF_VERSION => {
+                    let work = Task::PdfPage {
+                        id: reader.string()?,
+                        shelf: read_boolean(&mut reader, "PDF shelf")?,
+                        page: reader.u32()?,
+                        width: reader.u16()?,
+                        height: reader.u16()?,
+                        pane: reader.u8()?,
+                        colour: read_boolean(&mut reader, "PDF colour")?,
+                    };
+                    if !work.is_sendable() {
+                        return Err(ProtocolError::InvalidValue("PDF page"));
+                    }
+                    work
                 }
                 1 => Task::ReadFile {
                     path: reader.string()?,

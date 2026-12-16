@@ -135,6 +135,7 @@ public struct BrowserDesk: Equatable, Sendable {
 
 /// How far a file has got on its way to the reader.
 public enum FileStage: Equatable, Sendable {
+    case pdf(URL)
     case idle(problem: String)
     case uploading(name: String, size: Int64, sent: Int64)
     /// The server has the file and the owner has something to decide: which
@@ -1306,7 +1307,7 @@ public final class Companion: ObservableObject {
 
     /// Takes a file the owner chose or dropped, and gets it as far as it
     /// can go without a decision from them.
-    public func offer(file: URL) async {
+    public func offer(file: URL, original: Bool = false) async {
         guard let client else { return }
         let name = file.lastPathComponent
         if send.job?.running == true || isUploading {
@@ -1324,6 +1325,10 @@ public final class Companion: ObservableObject {
         }
         guard let size = values?.fileSize.map(Int64.init) else {
             send.file = .idle(problem: "\(name) could not be read. Check that it is still where it was.")
+            return
+        }
+        if !original, file.pathExtension.lowercased() == "pdf", size > 0 {
+            send.file = .pdf(file)
             return
         }
         let refusal = Advice.uploadRefusal(name: name, size: size, limit: computer?.uploadLimit)

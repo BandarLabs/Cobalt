@@ -3,8 +3,8 @@
 //! Books is an included application. It lists files on the card (`/mnt/onboard`,
 //! `/mnt/sd`, the books Cobalt applications keep) and titles from the stock
 //! Kobo library. EPUB, Markdown, HTML and plain text open in the shared reader,
-//! at the page and text size they were closed at. PDF and Kobo Store books are
-//! listed on a shelf of their own and say they open in the Kobo reader. A Kobo
+//! at the page and text size they were closed at. PDFs open one page at a time.
+//! Kobo Store books stay on the Kobo reader shelf. A Kobo
 //! Store title that has not been downloaded is listed and says so when opened.
 //!
 //! ## Why it opens on the book being read
@@ -214,7 +214,7 @@ impl Kind {
     }
 
     const fn is_readable(self) -> bool {
-        !matches!(self, Self::Pdf | Self::Kepub)
+        !matches!(self, Self::Kepub)
     }
 
     /// Whether the book is a package with a cover and a title page to read.
@@ -266,7 +266,7 @@ impl Document {
     /// Whether tapping it opens it here rather than explaining why not,
     /// where `largest` is the most Books can open under this runtime.
     const fn opens_here(&self, largest: u32) -> bool {
-        self.belongs_here() && self.bytes <= largest
+        self.belongs_here() && (matches!(self.kind, Kind::Pdf) || self.bytes <= largest)
     }
 
     /// Whether it has to be asked for a range at a time.
@@ -353,7 +353,7 @@ enum Shelf {
     Articles,
     /// What was opened or arrived lately, newest first.
     Recent,
-    /// Kobo Store books, PDFs and titles not yet downloaded.
+    /// Kobo Store books and titles not yet downloaded.
     KoboReader,
     /// Articles put away, reached from the Articles shelf rather than home.
     Archive,
@@ -455,9 +455,15 @@ enum Filter {
 impl Filter {
     fn for_shelf(pile: Shelf) -> &'static [Self] {
         if pile == Shelf::KoboReader {
-            &[Self::All, Self::Downloaded, Self::Cloud, Self::Pdf]
+            &[Self::All, Self::Downloaded, Self::Cloud]
         } else {
-            &[Self::All, Self::Reading, Self::Epub, Self::Documents]
+            &[
+                Self::All,
+                Self::Reading,
+                Self::Epub,
+                Self::Pdf,
+                Self::Documents,
+            ]
         }
     }
 
@@ -499,6 +505,7 @@ struct Books {
     page: usize,
     documents: Vec<Document>,
     book: BookView,
+    pdf: Option<kobo_bookview::pdf::Pdf>,
     open_title: Option<String>,
     // Reuse the exact title and picture handle already on the panel.
     opening_header: Option<ScreenBuilder>,
@@ -622,6 +629,7 @@ impl Books {
             documents: Vec::new(),
             // Books passes on the answers a copy of the reader's notes waits
             // for, in `on_save` and `on_shelf`, so the notes may offer one.
+            pdf: None,
             book: BookView::new().keeping_copies(),
             open_title: None,
             opening_header: None,
@@ -1854,6 +1862,9 @@ impl Books {
     }
 
     fn reading(&self) -> Screen {
+        if let Some(pdf) = &self.pdf {
+            return pdf.screen();
+        }
         let title = self.open_title.as_deref().unwrap_or("Reading");
         self.book.screen(title).unwrap_or_else(Self::missing_reader)
     }
@@ -1882,10 +1893,6 @@ impl Books {
             format!("This book is in your Kobo library but is not downloaded yet. Open it in the Kobo reader to download it. {IN_KOBO_READER}")
         } else if document.is_some_and(|document| document.kind == Kind::Kepub) {
             format!("Books from the Kobo Store open in the Kobo reader. {IN_KOBO_READER}")
-        } else if document.is_some_and(|document| document.kind == Kind::Pdf) {
-            format!(
-                "PDFs open in the Kobo reader. Books cannot show PDF pages yet. {IN_KOBO_READER}"
-            )
         } else if let Some(document) = document.filter(|document| document.bytes > self.largest()) {
             format!(
                 "Books can open files up to {} MB, and this one is {}. Open it in the app it came from, or in the Kobo reader if you copied it on yourself.",
@@ -2443,6 +2450,9 @@ impl Books {
     /// The open book, with the page it is on and how many it has.
     fn open_place(&mut self) -> Option<(String, u32, u32)> {
         let id = self.opened.clone()?;
+        if let Some(pdf) = &self.pdf {
+            return pdf.position().map(|(page, pages)| (id, page, pages));
+        }
         let (page, pages) = self.book.reader_mut().map_or((1, 1), |reader| {
             if reader.layout_pending() {
                 // Preserve the last exact count. Zero of one is an
@@ -2484,6 +2494,25 @@ impl Books {
         }
         self.opening_header = None;
         self.opening_preview = None;
+        if document.kind == Kind::Pdf {
+            self.stop_fetching();
+            let page = self
+                .recent
+                .iter()
+                .find(|r| r.id == document.id)
+                .map_or(0, |r| r.page.saturating_sub(1));
+            self.opened = Some(document.id.clone());
+            self.pdf = Some(kobo_bookview::pdf::Pdf::open(
+                context,
+                document.id,
+                document.title,
+                false,
+                page,
+            ));
+            self.view = View::Reading;
+            self.show(context);
+            return;
+        }
         if let Some(body) = document.body.as_ref() {
             let bytes = fixture_bytes(&document, body);
             self.finish_open(context, index, &document, &bytes, &mut |_| {});
@@ -2725,6 +2754,9 @@ impl Books {
     fn close_reader(&mut self, context: &mut Context) {
         self.keep_position(context);
         self.note_reading(context);
+        if let Some(pdf) = self.pdf.take() {
+            pdf.close(context);
+        }
         self.book.close(context);
         self.opening_header = None;
         self.opening_preview = None;
@@ -2741,6 +2773,10 @@ impl Books {
     /// rather than given up on, because the usual cause is a write that
     /// collided with something else and will go through the next time.
     fn keep_position(&mut self, context: &mut Context) {
+        if self.pdf.is_some() {
+            self.note_place(context);
+            return;
+        }
         let (Some(id), Some(memory)) = (&self.reading_id, self.book.memory()) else {
             return;
         };
@@ -2752,6 +2788,14 @@ impl Books {
     }
 
     fn read_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if let Some(pdf) = &mut self.pdf {
+            if pdf.act(context, action) {
+                self.close_reader(context);
+            } else {
+                self.show(context);
+            }
+            return true;
+        }
         if !matches!(self.view, View::Reading) {
             return false;
         }
@@ -2868,8 +2912,8 @@ impl Books {
                 self.show(context);
             }
             Outcome::Save => {
-                self.keep_position(context);
                 self.show(context);
+                self.keep_position(context);
             }
             Outcome::Elsewhere | Outcome::Repaint => self.show(context),
         }
@@ -3516,6 +3560,16 @@ impl KoboApp for Books {
     }
 
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        if let Some(paint) = self
+            .pdf
+            .as_mut()
+            .and_then(|pdf| pdf.woke(context, task, &outcome))
+        {
+            if paint {
+                self.show(context);
+            }
+            return;
+        }
         if let Some((syncing, quiet)) = self.articles.syncing {
             if syncing == task {
                 self.articles.syncing = None;
@@ -4206,12 +4260,7 @@ mod tests {
         let text = words(&screen);
         assert!(text.contains("The Open Sea"), "{text}");
         assert!(text.contains("Notes on a Rainy Afternoon"), "{text}");
-        assert!(
-            !text.contains("Timetable"),
-            "a PDF is on the Kobo reader's shelf"
-        );
-        let elsewhere = words(&shown(runner.action(action_id("shelf-kobo-reader"))));
-        assert!(elsewhere.contains("Timetable"), "{elsewhere}");
+        assert!(text.contains("Timetable"), "{text}");
     }
 
     #[test]
@@ -4846,30 +4895,16 @@ mod tests {
     }
 
     #[test]
-    fn a_pdf_is_listed_and_will_not_open() {
+    fn pdf_opens_from_the_library_and_returns_to_its_shelf() {
         let mut runner = AppRunner::new(Books::seeded());
         runner.start();
-        runner.action(action_id("shelf-kobo-reader"));
-        let screen = open(&mut runner, Kind::Pdf);
-        let text = words(&screen);
-        assert!(
-            text.contains("PDFs open in the Kobo reader"),
-            "opening a PDF did not say where to read it: {text}"
-        );
-        assert!(
-            matches!(runner.app().view, View::Unreadable(_)),
-            "a PDF tap left the shelf as if nothing happened"
-        );
-        assert!(
-            !runner.app().book.is_open(),
-            "a PDF was opened in the reader"
-        );
+        runner.action(action_id("shelf-library"));
+        open(&mut runner, Kind::Pdf);
+        assert!(runner.app().pdf.is_some());
+        assert!(!runner.app().book.is_open());
         runner.action(ActionId::BACK);
-        assert_eq!(
-            runner.app().view,
-            View::Shelf(super::Shelf::KoboReader),
-            "the bar's back arrow did not return to the shelf it came from"
-        );
+        assert_eq!(runner.app().view, View::Shelf(super::Shelf::Library));
+        assert!(runner.app().pdf.is_none());
     }
 
     #[test]
@@ -5618,12 +5653,12 @@ mod tests {
             .iter()
             .map(|document| document.title.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(order, ["Notes", "Timetable", "Piranesi"]);
+        assert_eq!(order, ["Timetable", "Notes", "Piranesi"]);
     }
 
     /// A card of `count` documents filed the way a managed library files
     /// them, an author to a folder and a book to a folder inside it. Every
-    /// seventh is a PDF, which is listed and opens elsewhere.
+    /// seventh is a PDF, which now opens here too.
     fn a_card_of(count: u32) -> Vec<LibraryEntry> {
         (0..count)
             .map(|n| {
@@ -5676,9 +5711,7 @@ mod tests {
             truncated: false,
         }));
         let text = words(&home);
-        // 286 of the 2,000 are PDFs and stand on the Kobo reader's shelf.
-        assert!(text.contains("1714 books"), "{text}");
-        assert!(text.contains("286 books"), "{text}");
+        assert!(text.contains("2000 books"), "{text}");
         assert!(
             !text.contains("not shown"),
             "a whole listing was called partial: {text}"
@@ -6164,40 +6197,38 @@ mod tests {
             truncated: false,
         });
         let shelf = shown(runner.action(action_id("shelf-kobo-reader")));
-        assert!(words(&shelf).contains("3 books"));
-        assert_eq!(titles(&shelf), ["Atlas", "Cloud", "Sea"]);
+        assert!(words(&shelf).contains("2 books"));
+        assert_eq!(titles(&shelf), ["Cloud", "Sea"]);
         runner.action(action_id(super::SORT));
         let ordered = runner.action(action_id("order-size"));
         assert_eq!(
             saved(&ordered, super::KOBO_ORDER).as_deref(),
             Some(&b"order-size"[..])
         );
-        assert_eq!(titles(&shown(ordered)), ["Sea", "Atlas", "Cloud"]);
+        assert_eq!(titles(&shown(ordered)), ["Sea", "Cloud"]);
         runner.action(action_id(super::FILTER));
         let downloaded = shown(runner.action(action_id("filter-downloaded")));
-        assert_eq!(titles(&downloaded), ["Sea", "Atlas"]);
+        assert_eq!(titles(&downloaded), ["Sea"]);
         assert!(downloaded.validate(&CLARA_BW_METRICS).is_empty());
         runner.action(action_id(super::SEARCH));
         let empty = shown(runner.type_text("Cloud"));
         assert!(words(&empty).contains("No matching books"));
         assert_eq!(
             titles(&shown(runner.action(action_id("reset-shelf")))).len(),
-            3
+            2
         );
         assert_eq!(
             titles(&shown(runner.action(action_id("filter-cloud")))),
             ["Cloud"]
         );
+        runner.action(ActionId::BACK);
+        let local = shown(runner.action(action_id("shelf-library")));
+        assert_eq!(titles(&local).len(), 2);
+        assert!(words(&local).contains("Sort: Recent"));
         assert_eq!(
             titles(&shown(runner.action(action_id("filter-pdf")))),
             ["Atlas"]
         );
-        runner.action(action_id(super::SORT));
-        assert_eq!(titles(&shown(runner.action(ActionId::BACK))), ["Atlas"]);
-        runner.action(ActionId::BACK);
-        let local = shown(runner.action(action_id("shelf-library")));
-        assert_eq!(titles(&local), ["Notes"]);
-        assert!(words(&local).contains("Sort: Recent"));
     }
 
     #[test]

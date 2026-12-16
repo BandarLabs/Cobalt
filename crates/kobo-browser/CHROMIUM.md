@@ -106,4 +106,4 @@ PDF link in Chrome. It uses the original URL and never sends a local file.
 Use **More → Scroll down** to read further. Back returns to the download
 prompt. Saving is a separate action and keeps the original PDF in Books.
 Preview requires a connection and a Chrome installation with PDF viewing
-enabled. Books cannot open the saved PDF offline.
+enabled. After saving, Books and Browse can open the PDF offline.

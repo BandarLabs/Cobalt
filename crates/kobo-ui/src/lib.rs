@@ -18506,6 +18506,42 @@ fn draw_picture(surface: &mut Surface, rect: Rect, pixels: PicturePixels<'_>, cl
         .filter(|colour| colour.len() >= source_width * source_height * 3);
     let target_width = rect.width as usize;
     let target_height = rect.height as usize;
+    // A page rasterised at the panel resolution needs no sampling. A
+    // cached cover scaled up uses one source pixel per destination pixel.
+    // Compute that mapping once per column, not twice per pixel on ARM.
+    if colour.is_none()
+        && surface.chroma.is_none()
+        && target_width >= source_width
+        && target_height >= source_height
+        && visible.x >= 0
+        && visible.y >= 0
+        && (visible.x + visible.width) as usize <= surface.width
+        && (visible.y + visible.height) as usize <= surface.height
+    {
+        let left = (visible.x - rect.x) as usize;
+        let width = visible.width as usize;
+        let columns: Vec<usize> = if target_width == source_width {
+            Vec::new()
+        } else {
+            (left..left + width)
+                .map(|x| x * source_width / target_width)
+                .collect()
+        };
+        for y in visible.y..visible.y + visible.height {
+            let offset = (y - rect.y) as usize * source_height / target_height * source_width;
+            let start = y as usize * surface.width + visible.x as usize;
+            let dest = &mut surface.pixels[start..start + width];
+            let src = &pixels.grey[offset..offset + source_width];
+            if columns.is_empty() {
+                dest.copy_from_slice(&src[left..left + width]);
+            } else {
+                for (out, &x) in dest.iter_mut().zip(&columns) {
+                    *out = src[x];
+                }
+            }
+        }
+        return;
+    }
     for y in visible.y..visible.y + visible.height {
         let row = (y - rect.y) as usize;
         let from_y = row * source_height / target_height;
