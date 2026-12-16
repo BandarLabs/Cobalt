@@ -3677,7 +3677,8 @@ mod tests {
         const BUILDER: &str = include_str!("../../../crates/kobo-sdk/src/builder.rs");
         // Not controls: they build, inspect or arrange, and there is nothing
         // for an eye to check.
-        const NOT_DRAWN: [(&str, &str); 17] = [
+        const NOT_DRAWN: [(&str, &str); 18] = [
+            ("pinch_zoom", "binds two-finger gestures to existing actions without drawing a control"),
             ("picture_links", "adds invisible hit regions to the picture already shown"),
             ("compact_browser_bar", "a protocol 19 navigation bar that replaces the gallery tabs and cannot open on older supported runtimes"),
             ("loading_browser_bar", "the same browser bar with Stop while Browse loads a page"),
