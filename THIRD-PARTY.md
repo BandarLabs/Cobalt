@@ -137,6 +137,7 @@ the artifacts that contain them.
 | Atkinson Hyperlegible (Regular and Bold, with a plain zero) | SIL Open Font License 1.1 | `crates/kobo-text/fonts/LICENSE-AtkinsonHyperlegible.txt`; the change in `licenses/SOURCE-AtkinsonHyperlegible.md` |
 | DejaVu Sans Mono | Bitstream Vera and Arev fonts licence | `crates/kobo-text/fonts/LICENSE-DejaVu.txt` |
 | Literata (Regular, SemiBold and Italic, Latin subset) | SIL Open Font License 1.1 | `crates/kobo-text/fonts/LICENSE-Literata.txt`; subset recipe in `licenses/SOURCE-Literata.md` |
+| Cobalt Han (Noto Sans SC subset) | SIL Open Font License 1.1 | `crates/kobo-text/fonts/LICENSE-Cobalt-Han.txt` and `crates/kobo-text/fonts/subset_han.py` |
 | Cobalt Japanese (derived Noto Sans CJK JP subset) | SIL Open Font License 1.1 | `licenses/LICENSE-Cobalt-Japanese-font.txt`; source and deterministic subset recipe in `licenses/SOURCE-Cobalt-Japanese-font.md` |
 
 Both licences permit embedding and redistribution. The OFL forbids selling the font on

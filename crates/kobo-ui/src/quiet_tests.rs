@@ -585,6 +585,7 @@ fn a_table_that_is_only_its_heading_row_and_too_wide_for_columns_is_still_drawn(
                 rows: vec![TableRow {
                     header: true,
                     cells: cells.clone(),
+                    spans: Vec::new(),
                 }],
                 weights: Vec::new(),
             }],

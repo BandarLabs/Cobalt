@@ -1,0 +1,2018 @@
+//! Per-property cascade and inherited values for the future box tree.
+//!
+//! This is separate from the older reader's visibility approximation. A box
+//! renderer must ask for computed values on each DOM element, not flatten
+//! markup into paragraphs before applying CSS.
+
+/// Properties the first box-tree phase understands. More properties belong
+/// here as their parsing and used-value rules are implemented and tested.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Property {
+    Display,
+    Position,
+    Float,
+    Clear,
+    /// EXTENDED-CSS opt-in only: `content` (`""` or normal/none).
+    Content,
+    Top,
+    Right,
+    Bottom,
+    Left,
+    Color,
+    Width,
+    Height,
+    BoxSizing,
+    FlexGrow,
+    FlexShrink,
+    FlexBasis,
+    MinWidth,
+    MinHeight,
+    /// CANDIDATE FL40 (ext entry only): px `max-height` (or `none`=auto); stored in `Positioned::max_height`; not inherited.
+    MaxHeight,
+    OverflowHidden,
+    BoxShadow,
+    OutlineSolid,
+    OutlineWidth,
+    OutlineColor,
+    OutlineOffset,
+    ColumnGap,
+    MaxWidth,
+    JustifyContent,
+    AlignItems,
+    MarginLeft,
+    MarginRight,
+    MarginTop,
+    MarginBottom,
+    Direction,
+    UnicodeBidi,
+    TextAlign,
+    VerticalAlign,
+    /// CANDIDATE (ext entry only): `list-style-type: none`; inherited. Every other value is refused by the parser.
+    ListStyleType,
+    /// CANDIDATE FL38 (ext entry only): `visibility: hidden|visible`; inherited (stored in `Positioned::hidden`).
+    Visibility,
+    /// CANDIDATE (ext entry only): `white-space: nowrap|normal`; inherited. See `BoxTree::from_style` for the admission check.
+    WhiteSpace,
+    /// EXPERIMENTAL: `text-decoration` underline|none only; not inherited.
+    TextDecoration,
+    FontFamily,
+    FontSize,
+    FontWeight,
+    FontStyle,
+    LineHeight,
+    BackgroundColor,
+    /// `mask-image`/`-webkit-mask-image` with a value other than `none`. The image itself is
+    /// never fetched or rasterised; the flag exists so the element does not paint a solid box
+    /// where a mask would have cut it out.
+    MaskImage,
+    PaddingLeft,
+    PaddingRight,
+    PaddingTop,
+    PaddingBottom,
+    BorderTopWidth,
+    BorderRightWidth,
+    BorderBottomWidth,
+    BorderLeftWidth,
+    BorderTopStyle,
+    BorderRightStyle,
+    BorderBottomStyle,
+    BorderLeftStyle,
+    BorderTopColor,
+    BorderRightColor,
+    BorderBottomColor,
+    BorderLeftColor,
+    BackgroundClip,
+    BackgroundLayers,
+    /// `background-image: url(...)`: index into the style tree's URL table plus one; 0 is none.
+    BackgroundImageUrl,
+    BackgroundSize,
+    BackgroundPosition,
+    BackgroundRepeat,
+}
+
+impl Property {
+    /// Properties kept together in [`Decor`]: none of them is inherited.
+    const DECOR: [Self; 18] = [
+        Self::BorderTopWidth,
+        Self::BorderRightWidth,
+        Self::BorderBottomWidth,
+        Self::BorderLeftWidth,
+        Self::BorderTopStyle,
+        Self::BorderRightStyle,
+        Self::BorderBottomStyle,
+        Self::BorderLeftStyle,
+        Self::BorderTopColor,
+        Self::BorderRightColor,
+        Self::BorderBottomColor,
+        Self::BorderLeftColor,
+        Self::BackgroundClip,
+        Self::BackgroundLayers,
+        Self::BackgroundImageUrl,
+        Self::BackgroundSize,
+        Self::BackgroundPosition,
+        Self::BackgroundRepeat,
+    ];
+}
+
+/// Ext-only hard box shadow (FL26): one outer shadow, blur 0, no inset, spread >= 0, explicit opaque colour. The shape is the
+/// border box grown by `spread` and moved by (`dx`, `dy`); only the part outside the border box is painted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Shadow {
+    pub dx: i32,
+    pub dy: i32,
+    pub spread: u32,
+    pub rgb: u32,
+}
+
+/// Which box edge the background colour is clipped to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Clip {
+    Border,
+    Padding,
+    Content,
+}
+
+/// Retained line style. Non-solid styles need separately proven geometry;
+/// parsing one does not mean every border shape can be painted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BorderStyle {
+    None,
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+/// Computed borders and background layer clipping. Sides are top, right,
+/// bottom, left. A border whose style is `none` has no width when used.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Decor {
+    pub border_width: [u32; 4],
+    pub border_style: [BorderStyle; 4],
+    pub border_color: [BorderColor; 4],
+    /// Number of background layers: the length of the `background-image` list.
+    pub layers: u8,
+    /// `background-clip` list; it repeats to cover every layer.
+    pub clips: [Clip; 4],
+    pub clip_len: u8,
+    /// The one background image's URL as an index into the style tree's table
+    /// plus one; 0 means none. Placement is in `bg`.
+    pub image: u16,
+    pub bg: crate::bg_image::Spec,
+}
+
+impl Decor {
+    pub const INITIAL: Self = Self {
+        border_width: [3; 4],
+        border_style: [BorderStyle::None; 4],
+        border_color: [BorderColor::CurrentColor; 4],
+        layers: 1,
+        clips: [Clip::Border; 4],
+        clip_len: 1,
+        image: 0,
+        bg: crate::bg_image::Spec::INITIAL,
+    };
+
+    /// Whether any border would be drawn in a colour other than transparent.
+    #[must_use]
+    pub fn has_painted_border(self) -> bool {
+        (0..4).any(|side| {
+            self.border_style[side] != BorderStyle::None
+                && self.border_width[side] > 0
+                && self.border_color[side] != BorderColor::Transparent
+        })
+    }
+
+    /// Used border widths, with `none` styles collapsed to zero.
+    #[must_use]
+    pub fn used_border(self) -> [u32; 4] {
+        let mut used = [0; 4];
+        for (side, slot) in used.iter_mut().enumerate() {
+            if self.border_style[side] != BorderStyle::None {
+                *slot = self.border_width[side];
+            }
+        }
+        used
+    }
+
+    /// The clip of the bottom-most layer, which is the one that bounds the
+    /// background colour (CSS Backgrounds 3, section 3.2).
+    #[must_use]
+    pub fn colour_clip(self) -> Clip {
+        let layers = usize::from(self.layers.max(1));
+        let len = usize::from(self.clip_len.max(1));
+        self.clips[(layers - 1) % len]
+    }
+
+    fn get(self, property: Property) -> Value {
+        match property {
+            Property::BorderTopWidth => Value::Padding(self.border_width[0]),
+            Property::BorderRightWidth => Value::Padding(self.border_width[1]),
+            Property::BorderBottomWidth => Value::Padding(self.border_width[2]),
+            Property::BorderLeftWidth => Value::Padding(self.border_width[3]),
+            Property::BorderTopStyle => Value::BorderStyle(self.border_style[0]),
+            Property::BorderRightStyle => Value::BorderStyle(self.border_style[1]),
+            Property::BorderBottomStyle => Value::BorderStyle(self.border_style[2]),
+            Property::BorderLeftStyle => Value::BorderStyle(self.border_style[3]),
+            Property::BorderTopColor => Value::BorderColor(self.border_color[0]),
+            Property::BorderRightColor => Value::BorderColor(self.border_color[1]),
+            Property::BorderBottomColor => Value::BorderColor(self.border_color[2]),
+            Property::BorderLeftColor => Value::BorderColor(self.border_color[3]),
+            Property::BackgroundClip => Value::BackgroundClips {
+                clips: self.clips,
+                len: self.clip_len,
+            },
+            Property::BackgroundImageUrl => Value::BackgroundImage(self.image),
+            Property::BackgroundSize => Value::BackgroundSize(self.bg.size),
+            Property::BackgroundPosition => Value::BackgroundPosition(self.bg.x, self.bg.y),
+            Property::BackgroundRepeat => {
+                Value::BackgroundRepeat(self.bg.repeat_x, self.bg.repeat_y)
+            }
+            _ => Value::BackgroundLayers(self.layers),
+        }
+    }
+
+    fn set(&mut self, property: Property, value: Value) {
+        match (property, value) {
+            (Property::BorderTopWidth, Value::Padding(px)) => self.border_width[0] = px,
+            (Property::BorderRightWidth, Value::Padding(px)) => self.border_width[1] = px,
+            (Property::BorderBottomWidth, Value::Padding(px)) => self.border_width[2] = px,
+            (Property::BorderLeftWidth, Value::Padding(px)) => self.border_width[3] = px,
+            (Property::BorderTopStyle, Value::BorderStyle(v)) => self.border_style[0] = v,
+            (Property::BorderRightStyle, Value::BorderStyle(v)) => self.border_style[1] = v,
+            (Property::BorderBottomStyle, Value::BorderStyle(v)) => self.border_style[2] = v,
+            (Property::BorderLeftStyle, Value::BorderStyle(v)) => self.border_style[3] = v,
+            (Property::BorderTopColor, Value::BorderColor(v)) => self.border_color[0] = v,
+            (Property::BorderRightColor, Value::BorderColor(v)) => self.border_color[1] = v,
+            (Property::BorderBottomColor, Value::BorderColor(v)) => self.border_color[2] = v,
+            (Property::BorderLeftColor, Value::BorderColor(v)) => self.border_color[3] = v,
+            (Property::BackgroundClip, Value::BackgroundClips { clips, len }) => {
+                self.clips = clips;
+                self.clip_len = len;
+            }
+            (Property::BackgroundLayers, Value::BackgroundLayers(n)) => self.layers = n,
+            (Property::BackgroundImageUrl, Value::BackgroundImage(id)) => self.image = id,
+            (Property::BackgroundSize, Value::BackgroundSize(size)) => self.bg.size = size,
+            (Property::BackgroundPosition, Value::BackgroundPosition(x, y)) => {
+                self.bg.x = x;
+                self.bg.y = y;
+            }
+            (Property::BackgroundRepeat, Value::BackgroundRepeat(x, y)) => {
+                self.bg.repeat_x = x;
+                self.bg.repeat_y = y;
+            }
+            _ => unreachable!("resolved decor value has the wrong type"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BorderColor {
+    Transparent,
+    CurrentColor,
+    Opaque(u32),
+}
+
+/// Bounded absolute leaf layout uses the initial containing block.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Position {
+    Static,
+    Absolute,
+    /// CANDIDATE (ext entry only): all-auto offsets, no overlap-capable feature on the page.
+    Relative,
+    /// CANDIDATE (FL32, ext entry only): `position:fixed`. The `BoxTree` conversion maps it to `Absolute` only when no ancestor is
+    /// positioned (then the containing block is the initial containing block, as for fixed at scroll offset 0); otherwise refuses.
+    Fixed,
+    /// CANDIDATE (FL35, ext entry only): `position:sticky`. The `BoxTree` conversion maps it to `Relative` (all-auto offsets) only when its
+    /// offsets are all auto or exactly `top:0` (a sticky box never moves at scroll offset 0 then); anything else refuses.
+    Sticky,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Float {
+    None,
+    Left,
+    Right,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Clear {
+    None,
+    Both,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Content {
+    /// `normal`/`none`: no generated box; the only legal value on an element.
+    Normal,
+    /// The empty string `""`.
+    Empty,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Positioned {
+    pub position: Position,
+    pub offsets: [Margin; 4],
+    /// Float/clear are not inherited. Only `left`/`right`/`both` are ever parsed.
+    pub float: Float,
+    pub clear: Clear,
+    /// Not inherited. Only meaningful on a pseudo-element's computed style.
+    pub content: Content,
+    /// CANDIDATE FL38 (ext only): computed `visibility:hidden`. INHERITED (the cascade copies the parent's value).
+    pub hidden: bool,
+    /// CANDIDATE FL40 (ext only): `max-height` as a px length, `Auto` = none. NOT inherited. Folded into `height` by the box tree.
+    pub max_height: Length,
+}
+impl Positioned {
+    pub const INITIAL: Self = Self {
+        position: Position::Static,
+        offsets: [Margin::Auto; 4],
+        float: Float::None,
+        clear: Clear::None,
+        content: Content::Normal,
+        hidden: false,
+        max_height: Length::Auto,
+    };
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Display {
+    None,
+    Block,
+    Inline,
+    InlineBlock,
+    ListItem,
+    /// Scratch flex-row slice: block-level flex container.
+    Flex,
+    /// Inline-level flex container. The outer inline-level display is not
+    /// modelled; the container itself is a flex container exactly as `Flex`
+    /// is, which is what flex-item blockification keys off.
+    InlineFlex,
+    Table,
+    TableRowGroup,
+    TableRow,
+    TableCell,
+    TableCaption,
+    TableColumn,
+}
+
+/// How a box participates in its parent's formatting context: the OUTER half of the CSS display
+/// pair. `Display` stays the value the cascade parses and derives its two axes from it, so a new
+/// display value declares its axes once instead of adding an arm to every consumer. The INNER axis
+/// is `BoxKind`, which is what decides how a box lays out its own children.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Outer {
+    Block,
+    Inline,
+}
+
+impl Display {
+    /// The outer axis. Table roles and list items are block-level in this engine's block flow;
+    /// `inline`, `inline-block` and `inline-flex` are the inline-level ones.
+    #[must_use]
+    /// Deliberately exhaustive: a new display value has to choose its axis HERE, at the one place
+    /// the axes live, instead of inheriting a wildcard answer nobody looked at.
+    pub const fn outer(self) -> Outer {
+        match self {
+            Self::Inline | Self::InlineBlock | Self::InlineFlex => Outer::Inline,
+            Self::None
+            | Self::Block
+            | Self::ListItem
+            | Self::Flex
+            | Self::Table
+            | Self::TableRowGroup
+            | Self::TableRow
+            | Self::TableCell
+            | Self::TableCaption
+            | Self::TableColumn => Outer::Block,
+        }
+    }
+
+    /// The inner axis, for the one question every consumer of flex currently asks: is this a flex
+    /// container? Spelled here so `inline-flex` does not need its own arm at each site.
+    #[must_use]
+    pub const fn is_flex_container(self) -> bool {
+        matches!(self, Self::Flex | Self::InlineFlex)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Value {
+    Display(Display),
+    Position(Position),
+    Float(Float),
+    Clear(Clear),
+    Content(Content),
+    Offset(Margin),
+    /// Opaque sRGB. Painting on a monochrome panel converts this later.
+    Color(u32),
+    Width(Length),
+    Height(Length),
+    BoxSizing(BoxSizing),
+    /// Scratch flex slice: non-negative integer flex-grow only.
+    FlexGrow(u32),
+    FlexShrink(u32),
+    /// Scratch: auto or px only (percent/content/keywords refuse).
+    FlexBasis(Length),
+    MinWidth(Length),
+    MinHeight(Length),
+    /// CANDIDATE FL40 (ext only).
+    MaxHeight(Length),
+    OverflowHidden(bool),
+    /// Ext-only hard shadow (FL26): `None` is `box-shadow: none`.
+    BoxShadow(Option<Shadow>),
+    OutlineSolid(bool),
+    OutlineWidth(u32),
+    OutlineColor(Option<u32>),
+    OutlineOffset(u32),
+    ColumnGap(Length),
+    MaxWidth(Length),
+    JustifyContent(JustifyContent),
+    AlignItems(AlignItems),
+    Margin(Margin),
+    /// MEASUREMENT-ONLY: signed `rem` margin in ten-thousandths of a rem. Rewritten to `Margin(Px)` by
+    /// the style tree against the root font size; unresolved it computes font size 0 (refused).
+    MarginRem(i32),
+    /// CANDIDATE FL36 (ext only): `width:<n>rem` in ten-thousandths; the style tree rewrites it to `Width(Px)` or refuses.
+    WidthRem(u32),
+    /// CANDIDATE FL36 (ext only): `height:<n>rem`, same contract as `WidthRem`.
+    HeightRem(u32),
+    /// CANDIDATE (ext only): `max-width:<n>rem` in ten-thousandths; the style tree rewrites it to `MaxWidth(Px)` or refuses.
+    MaxWidthRem(u32),
+    /// CANDIDATE (ext only): `min-width:<n>rem`, same contract as `MaxWidthRem`.
+    MinWidthRem(u32),
+    /// CANDIDATE (ext only): `min-height:<n>rem`, same contract as `MaxWidthRem`.
+    MinHeightRem(u32),
+    Direction(Direction),
+    UnicodeBidi(UnicodeBidi),
+    TextAlign(TextAlign),
+    VerticalAlign(VerticalAlign),
+    /// `true` only for an explicit `list-style-type: none`; `false` is the unmodelled default marker.
+    ListStyleNone(bool),
+    /// CANDIDATE FL38 (ext only): `visibility`; true means hidden.
+    Visibility(bool),
+    /// CANDIDATE (ext entry only): `white-space: nowrap` (true) or `normal` (false).
+    WhiteSpaceNowrap(bool),
+    WhiteSpacePre,
+    TextDecoration(TextDecoration),
+    BackgroundColor(Option<u32>),
+    MaskImage(bool),
+    BorderColor(BorderColor),
+    BorderStyle(BorderStyle),
+    BackgroundCurrentColor,
+    Padding(u32),
+    Flag(bool),
+    BackgroundClips {
+        clips: [Clip; 4],
+        len: u8,
+    },
+    BackgroundLayers(u8),
+    BackgroundImage(u16),
+    BackgroundSize(crate::bg_image::Size),
+    BackgroundPosition(crate::bg_image::Pos, crate::bg_image::Pos),
+    BackgroundRepeat(bool, bool),
+    FontFamily(Option<GenericFamily>, Option<crate::font_family::FamilyKey>),
+    FontSize(u32),
+    FontSizePercent(u32),
+    /// `rem` font size in ten-thousandths. Rewritten to `FontSize(px)` by the style
+    /// tree against the root computed font size before cascade; if it ever reaches
+    /// the cascade it computes to 0, which the style tree refuses.
+    FontSizeRem(u32),
+    /// Absolute weight 100..=900 in steps of 100; 400 is normal, 700 bold.
+    FontWeight(u16),
+    /// `bolder`/`lighter` resolve against the inherited weight at cascade.
+    FontWeightRelative {
+        bolder: bool,
+    },
+    FontStyle(FontStyle),
+    LineHeight(Option<u32>),
+    /// Unitless number in hundredths, inherited before multiplying font size.
+    LineHeightNumber(u32),
+    /// CANDIDATE (ext entry only): 3-5 decimal unitless multiplier as number * `100_000`, kept in its own domain so it never
+    /// aliases `LineHeightNumber` hundredths.
+    LineHeightPrecise(u32),
+    /// Percentage of this element's font size, computed before inheritance.
+    LineHeightPercent(u32),
+    Inherit,
+    Initial,
+    Unset,
+    Revert,
+}
+
+/// Retention only. No generic is bound to a font provider yet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GenericFamily {
+    Serif,
+    SansSerif,
+    Monospace,
+}
+
+/// CSS width before resolving a percentage against the containing block.
+/// Percent uses hundredths of one percent to avoid floats on the device.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Length {
+    Auto,
+    Px(u32),
+    Percent(u32),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoxSizing {
+    ContentBox,
+    BorderBox,
+}
+
+/// MEASUREMENT-ONLY padding-em carrier: high bit set, low bits are ten-thousandths of an em.
+pub const PADDING_EM_FLAG: u32 = 1 << 31;
+/// Inexact em padding: never a real px value; the style tree refuses it (`ComputedValue`).
+/// MEASUREMENT-ONLY padding-rem carrier (bit 30): ten-thousandths of a rem, resolved by the style tree.
+/// CANDIDATE FL37 (ext only): bit 31 of a `Length::Percent` payload marks `<n>em` (ten-thousandths) on width/height until the end of
+/// the cascade resolves it against the element's own font size; an unresolved carrier makes the style tree refuse the page.
+pub const LENGTH_EM_FLAG: u32 = 1 << 31;
+pub const PADDING_REM_FLAG: u32 = 1 << 30;
+pub const PADDING_UNREPRESENTABLE: u32 = u32::MAX;
+
+/// Computed horizontal margin before resolving percentage against block width.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Margin {
+    Auto,
+    Px(i32),
+    Percent(i32),
+    /// Hundredths of one em, resolved against the element's own computed
+    /// font size at the end of the cascade. Only exact integer pixels
+    /// resolve; a subpixel or overflowing product stays `Em` so geometry
+    /// passes refuse it instead of rounding.
+    Em(i32),
+}
+
+/// Scratch flex slice: main-axis distribution of free space.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JustifyContent {
+    FlexStart,
+    FlexEnd,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// Scratch flex slice: cross-axis alignment (baseline refused).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AlignItems {
+    Stretch,
+    FlexStart,
+    FlexEnd,
+    Center,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Direction {
+    Ltr,
+    Rtl,
+}
+
+/// CSS inline bidi control. Not inherited.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnicodeBidi {
+    Normal,
+    Embed,
+    Override,
+    Isolate,
+    IsolateOverride,
+    Plaintext,
+}
+
+/// Direction-relative initial value is preserved for inheritance/initial.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextAlign {
+    Initial,
+    Left,
+    Right,
+    Center,
+}
+
+/// Table-cell alignment subset. Inline vertical-align remains unmodelled.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VerticalAlign {
+    Baseline,
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// EXPERIMENTAL: the parser accepts only `none` and `underline`. `Unpainted` (candidate-local pub growth, ext entry)
+/// exists ONLY as the user-agent value of `s`/`strike`/`del` (line-through) and `abbr[title]`/`acronym[title]` (dotted
+/// underline): nothing paints it, so any page carrying it is refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextDecoration {
+    None,
+    Underline,
+    Unpainted,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FontStyle {
+    Normal,
+    Italic,
+    Oblique,
+}
+
+/// CSS 2.1 §15.6 bolder/lighter table on hundred-step weights.
+#[must_use]
+pub const fn relative_weight(weight: u16, bolder: bool) -> u16 {
+    if bolder {
+        match weight {
+            0..=300 => 400,
+            400..=500 => 700,
+            _ => 900,
+        }
+    } else {
+        match weight {
+            0..=500 => 100,
+            600..=700 => 400,
+            _ => 700,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Origin {
+    UserAgent,
+    User,
+    Author,
+}
+
+/// A selector-matched declaration, retaining cascade metadata. Layers and
+/// animations are not represented here yet and must not silently enter this
+/// path until their precedence rules are implemented.
+#[derive(Clone, Copy, Debug)]
+pub struct Declaration {
+    pub property: Property,
+    pub value: Value,
+    pub origin: Origin,
+    pub important: bool,
+    /// Selector specificity is lexicographic (ID, class, type), not decimal.
+    pub specificity: (u16, u16, u16),
+    pub source_order: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These CSS features vary independently."
+)]
+pub struct Computed {
+    /// A mask image is present and cannot be evaluated, so this element's own background is
+    /// suppressed: an unloadable mask makes the masked area transparent (CSS Masking).
+    pub mask_image: bool,
+    pub display: Display,
+    pub positioned: Positioned,
+    pub color: u32,
+    pub width: Length,
+    pub height: Length,
+    pub box_sizing: BoxSizing,
+    pub flex_grow: u32,
+    pub flex_shrink: u32,
+    pub flex_basis: Length,
+    pub min_width: Length,
+    pub min_height: Length,
+    pub overflow_hidden: bool,
+    pub box_shadow: Option<Shadow>,
+    pub outline_solid: bool,
+    pub outline_width: u32,
+    pub outline_color: Option<u32>,
+    pub outline_offset: u32,
+    pub column_gap: Length,
+    pub max_width: Length,
+    pub justify_content: JustifyContent,
+    pub align_items: AlignItems,
+    pub margin_left: Margin,
+    pub margin_right: Margin,
+    pub margin_top: Margin,
+    pub margin_bottom: Margin,
+    pub direction: Direction,
+    pub unicode_bidi: UnicodeBidi,
+    pub text_align: TextAlign,
+    pub vertical_align: VerticalAlign,
+    /// Inherited. `true` only for an explicit `list-style-type: none` (no marker); `false` keeps the
+    /// default marker, which no painter models, so a list-item box stays a refused `ListItem`.
+    pub list_style_none: bool,
+    /// CANDIDATE (ext entry only): computed `white-space: nowrap`; inherited. Admitted only for texts without a break opportunity.
+    pub white_space_nowrap: bool,
+    /// Page-view preserved whitespace; exact paint consumers remain unsupported.
+    pub white_space_pre: bool,
+    /// Not inherited; a decorating box paints its own and descendant text (restricted paths only).
+    pub text_decoration: TextDecoration,
+    /// Computed CSS font-size in integer pixels. Relative sizes need an explicit parent.
+    pub font_size: u32,
+    /// Explicit generic family, retained but not admitted for rendering.
+    /// None is the existing unresolved default; it does not bind a UA face.
+    pub font_family: Option<GenericFamily>,
+    /// Interned declared list (retention only, inherited with `font_family`); resolves only against the owning
+    /// tree's `StyleTree::families`. Nothing consumes it yet.
+    pub font_family_list: Option<crate::font_family::FamilyKey>,
+    /// Computed weight 100..=900; painters that lack a matching face refuse.
+    pub font_weight: u16,
+    /// Italic/oblique text is computed but refused by the restricted painter.
+    pub font_style: FontStyle,
+    /// Normal uses font metrics; explicit pixel line-height is inherited.
+    pub line_height: Option<u32>,
+    pub line_height_number: Option<u32>,
+    /// CANDIDATE (ext entry only): see `Value::LineHeightPrecise`. Mutually exclusive with `line_height`/`line_height_number`.
+    pub line_height_precise: Option<u32>,
+    /// Page-view only: a percent or em line-height whose computed length is not a whole pixel, in hundredths of a
+    /// pixel. `line_height` stays `Some(0)` so every exact-geometry gate still refuses it; the Basic page painter rounds
+    /// this to the nearest whole pixel and counts it.
+    pub line_height_centipx: Option<u32>,
+    /// Transparent unless explicitly painted; unlike foreground color, not inherited.
+    pub background_color: Option<u32>,
+    /// Keep the computed keyword until this element's used color is known.
+    pub background_current_color: bool,
+    pub padding_left: u32,
+    pub padding_right: u32,
+    pub padding_top: u32,
+    pub padding_bottom: u32,
+    pub decor: Decor,
+}
+
+impl Computed {
+    /// FL28: this box would draw a visible outline (solid style and a non-zero width).
+    #[must_use]
+    pub fn paints_outline(&self) -> bool {
+        self.outline_solid && self.outline_width > 0
+    }
+    pub const INITIAL: Self = Self {
+        mask_image: false,
+        display: Display::Inline,
+        positioned: Positioned::INITIAL,
+        color: 0x00_00_00,
+        width: Length::Auto,
+        height: Length::Auto,
+        box_sizing: BoxSizing::ContentBox,
+        flex_grow: 0,
+        flex_shrink: 1,
+        flex_basis: Length::Auto,
+        min_width: Length::Auto,
+        min_height: Length::Auto,
+        overflow_hidden: false,
+        box_shadow: None,
+        outline_solid: false,
+        outline_width: 3,
+        outline_color: None,
+        outline_offset: 0,
+        column_gap: Length::Auto,
+        max_width: Length::Auto,
+        justify_content: JustifyContent::FlexStart,
+        align_items: AlignItems::Stretch,
+        margin_left: Margin::Px(0),
+        margin_right: Margin::Px(0),
+        margin_top: Margin::Px(0),
+        margin_bottom: Margin::Px(0),
+        direction: Direction::Ltr,
+        unicode_bidi: UnicodeBidi::Normal,
+        text_align: TextAlign::Initial,
+        vertical_align: VerticalAlign::Baseline,
+        list_style_none: false,
+        white_space_nowrap: false,
+        white_space_pre: false,
+        text_decoration: TextDecoration::None,
+        font_size: 16,
+        font_family: None,
+        font_family_list: None,
+        font_weight: 400,
+        font_style: FontStyle::Normal,
+        line_height: None,
+        line_height_number: None,
+        line_height_precise: None,
+        line_height_centipx: None,
+        background_color: None,
+        background_current_color: false,
+        padding_left: 0,
+        padding_right: 0,
+        padding_top: 0,
+        padding_bottom: 0,
+        decor: Decor::INITIAL,
+    };
+
+    fn computed_line_height(self) -> Value {
+        if let Some(precise) = self.line_height_precise {
+            return Value::LineHeightPrecise(precise);
+        }
+        self.line_height_number
+            .map_or(Value::LineHeight(self.line_height), Value::LineHeightNumber)
+    }
+
+    /// Exact used line-height. Fractional results need subpixel geometry.
+    #[must_use]
+    pub fn used_line_height(self, natural: u32) -> Option<u32> {
+        if let Some(n) = self.line_height_precise {
+            // CANDIDATE (ext): Chrome 156 resolves a unitless number through a float percent: pct = f32(n*100),
+            // v = f32(pct*font-size), height = floor(f32(v/100)*64)/64 (matches 225/225 + 970 held-out samples). Only a
+            // whole-pixel result is admitted, and only when exact integer arithmetic agrees too.
+            // Domain grounded in Chrome 156 (actual rects): font-size clamps at 10000px, so larger fonts are refused; the
+            // model was verified with fonts up to 10000px and multipliers up to 99.99999 (authored range 0 < n <= 9_999_999).
+            if n == 0 || n > 9_999_999 || self.font_size == 0 || self.font_size > 10_000 {
+                return None;
+            }
+            let n = u64::from(n);
+            let exact64 = u64::from(self.font_size).checked_mul(n)?.checked_mul(64)? / 100_000;
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss
+            )]
+            let chrome64 = {
+                let pct = (n as f64 / 100_000.0 * 100.0) as f32;
+                let v = pct * self.font_size as f32;
+                ((v / 100.0) * 64.0).floor() as u64
+            };
+            return (exact64 == chrome64 && exact64 % 64 == 0)
+                .then_some(u32::try_from(exact64 / 64).ok()?);
+        }
+        if let Some(number) = self.line_height_number {
+            let product = self.font_size.checked_mul(number)?;
+            if product % 100 != 0 {
+                return None;
+            }
+            Some(product / 100)
+        } else {
+            Some(self.line_height.unwrap_or(natural))
+        }
+    }
+
+    /// Resolve computed currentColor for painting on this element only.
+    #[must_use]
+    pub fn used_background_color(self) -> Option<u32> {
+        if self.mask_image {
+            // The mask decides which pixels survive; without it the honest paint is nothing,
+            // not a filled box. Counted as `mask-image-suppressed`.
+            return None;
+        }
+        if self.background_current_color {
+            Some(self.color)
+        } else {
+            self.background_color
+        }
+    }
+
+    /// Every property the cascade considers. A parsed declaration for a property NOT in this list
+    /// (or in [`Property::DECOR`], which is chained in below) is silently dropped - that is how
+    /// mask-image was lost after it had already reached the property match. Keep it in sync: the
+    /// test `every_property_is_cascaded_or_decor` pins the union against the variant count.
+    const CASCADED: [Property; 52] = [
+        Property::Display,
+        Property::Position,
+        Property::Float,
+        Property::Clear,
+        Property::Content,
+        Property::Top,
+        Property::Right,
+        Property::Bottom,
+        Property::Left,
+        Property::Color,
+        Property::Width,
+        Property::Height,
+        Property::BoxSizing,
+        Property::FlexGrow,
+        Property::FlexShrink,
+        Property::FlexBasis,
+        Property::MinWidth,
+        Property::MinHeight,
+        Property::MaxHeight,
+        Property::OverflowHidden,
+        Property::BoxShadow,
+        Property::OutlineSolid,
+        Property::OutlineWidth,
+        Property::OutlineColor,
+        Property::OutlineOffset,
+        Property::ColumnGap,
+        Property::MaxWidth,
+        Property::JustifyContent,
+        Property::AlignItems,
+        Property::MarginLeft,
+        Property::MarginRight,
+        Property::MarginTop,
+        Property::MarginBottom,
+        Property::Direction,
+        Property::UnicodeBidi,
+        Property::TextAlign,
+        Property::VerticalAlign,
+        Property::ListStyleType,
+        Property::Visibility,
+        Property::WhiteSpace,
+        Property::TextDecoration,
+        Property::FontFamily,
+        Property::FontSize,
+        Property::FontWeight,
+        Property::FontStyle,
+        Property::LineHeight,
+        Property::BackgroundColor,
+        // The cascade only considers properties named in this list; a parsed declaration for a
+        // property missing here is silently ignored, which is how mask-image was being lost
+        // after it had already reached the property match.
+        Property::MaskImage,
+        Property::PaddingLeft,
+        Property::PaddingRight,
+        Property::PaddingTop,
+        Property::PaddingBottom,
+    ];
+
+    #[must_use]
+    #[allow(clippy::too_many_lines)] // Per-property cascade over a bounded declaration list.
+    pub fn cascade(parent: Option<Self>, declarations: &[Declaration]) -> Self {
+        let initial = Self::INITIAL;
+        let mut computed = Self {
+            mask_image: false,
+            display: initial.display,
+            positioned: Positioned {
+                hidden: parent.unwrap_or(initial).positioned.hidden,
+                ..initial.positioned
+            },
+            color: parent.unwrap_or(initial).color,
+            width: initial.width,
+            height: initial.height,
+            box_sizing: initial.box_sizing,
+            flex_grow: 0,
+            flex_shrink: 1,
+            flex_basis: Length::Auto,
+            min_width: Length::Auto,
+            min_height: Length::Auto,
+            overflow_hidden: false,
+            box_shadow: None,
+            outline_solid: false,
+            outline_width: 3,
+            outline_color: None,
+            outline_offset: 0,
+            column_gap: Length::Auto,
+            max_width: Length::Auto,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
+            margin_left: initial.margin_left,
+            margin_right: initial.margin_right,
+            margin_top: initial.margin_top,
+            margin_bottom: initial.margin_bottom,
+            direction: parent.unwrap_or(initial).direction,
+            unicode_bidi: UnicodeBidi::Normal,
+            text_align: parent.unwrap_or(initial).text_align,
+            vertical_align: VerticalAlign::Baseline,
+            list_style_none: parent.unwrap_or(initial).list_style_none,
+            white_space_nowrap: parent.unwrap_or(initial).white_space_nowrap,
+            white_space_pre: parent.unwrap_or(initial).white_space_pre,
+            text_decoration: TextDecoration::None,
+            font_size: parent.unwrap_or(initial).font_size,
+            font_family: parent.unwrap_or(initial).font_family,
+            font_family_list: parent.unwrap_or(initial).font_family_list,
+            font_weight: parent.unwrap_or(initial).font_weight,
+            font_style: parent.unwrap_or(initial).font_style,
+            line_height: parent.unwrap_or(initial).line_height,
+            line_height_number: parent.unwrap_or(initial).line_height_number,
+            line_height_precise: parent.unwrap_or(initial).line_height_precise,
+            line_height_centipx: parent.unwrap_or(initial).line_height_centipx,
+            background_color: initial.background_color,
+            background_current_color: false,
+            padding_left: initial.padding_left,
+            padding_right: initial.padding_right,
+            padding_top: initial.padding_top,
+            padding_bottom: initial.padding_bottom,
+            decor: initial.decor,
+        };
+        for property in Self::CASCADED.into_iter().chain(Property::DECOR) {
+            let chosen = declarations
+                .iter()
+                .filter(|decl| decl.property == property)
+                .max_by_key(|decl| {
+                    (
+                        precedence(decl.origin, decl.important),
+                        decl.specificity,
+                        decl.source_order,
+                    )
+                });
+            let fallback = match property {
+                Property::Display => Value::Display(initial.display),
+                Property::Position => Value::Position(initial.positioned.position),
+                Property::Float => Value::Float(initial.positioned.float),
+                Property::Clear => Value::Clear(initial.positioned.clear),
+                Property::Content => Value::Content(initial.positioned.content),
+                Property::Top => Value::Offset(initial.positioned.offsets[0]),
+                Property::Right => Value::Offset(initial.positioned.offsets[1]),
+                Property::Bottom => Value::Offset(initial.positioned.offsets[2]),
+                Property::Left => Value::Offset(initial.positioned.offsets[3]),
+                Property::Color => Value::Color(parent.unwrap_or(initial).color),
+                Property::Width => Value::Width(initial.width),
+                Property::Height => Value::Height(initial.height),
+                Property::BoxSizing => Value::BoxSizing(initial.box_sizing),
+                Property::FlexGrow => Value::FlexGrow(initial.flex_grow),
+                Property::FlexShrink => Value::FlexShrink(initial.flex_shrink),
+                Property::FlexBasis => Value::FlexBasis(initial.flex_basis),
+                Property::MinWidth => Value::MinWidth(initial.min_width),
+                Property::MinHeight => Value::MinHeight(initial.min_height),
+                Property::MaxHeight => Value::MaxHeight(initial.positioned.max_height),
+                Property::OverflowHidden => Value::OverflowHidden(initial.overflow_hidden),
+                Property::BoxShadow => Value::BoxShadow(initial.box_shadow),
+                Property::OutlineSolid => Value::OutlineSolid(initial.outline_solid),
+                Property::OutlineWidth => Value::OutlineWidth(initial.outline_width),
+                Property::OutlineColor => Value::OutlineColor(initial.outline_color),
+                Property::OutlineOffset => Value::OutlineOffset(initial.outline_offset),
+                Property::ColumnGap => Value::ColumnGap(initial.column_gap),
+                Property::MaxWidth => Value::MaxWidth(initial.max_width),
+                Property::JustifyContent => Value::JustifyContent(initial.justify_content),
+                Property::AlignItems => Value::AlignItems(initial.align_items),
+                Property::MarginLeft => Value::Margin(initial.margin_left),
+                Property::MarginRight => Value::Margin(initial.margin_right),
+                Property::MarginTop => Value::Margin(initial.margin_top),
+                Property::MarginBottom => Value::Margin(initial.margin_bottom),
+                Property::UnicodeBidi => Value::UnicodeBidi(parent.unwrap_or(initial).unicode_bidi),
+                Property::Direction => Value::Direction(parent.unwrap_or(initial).direction),
+                Property::TextAlign => Value::TextAlign(parent.unwrap_or(initial).text_align),
+                Property::VerticalAlign => Value::VerticalAlign(initial.vertical_align),
+                Property::ListStyleType => {
+                    Value::ListStyleNone(parent.unwrap_or(initial).list_style_none)
+                }
+                Property::Visibility => {
+                    Value::Visibility(parent.unwrap_or(initial).positioned.hidden)
+                }
+                Property::WhiteSpace => {
+                    if parent.unwrap_or(initial).white_space_pre {
+                        Value::WhiteSpacePre
+                    } else {
+                        Value::WhiteSpaceNowrap(parent.unwrap_or(initial).white_space_nowrap)
+                    }
+                }
+                Property::TextDecoration => Value::TextDecoration(initial.text_decoration),
+                Property::FontFamily => Value::FontFamily(
+                    parent.unwrap_or(initial).font_family,
+                    parent.unwrap_or(initial).font_family_list,
+                ),
+                Property::FontSize => Value::FontSize(parent.unwrap_or(initial).font_size),
+                Property::FontWeight => Value::FontWeight(parent.unwrap_or(initial).font_weight),
+                Property::FontStyle => Value::FontStyle(parent.unwrap_or(initial).font_style),
+                Property::LineHeight => parent.unwrap_or(initial).computed_line_height(),
+                Property::BackgroundColor => Value::BackgroundColor(initial.background_color),
+                Property::MaskImage => Value::MaskImage(false),
+                Property::PaddingLeft => Value::Padding(initial.padding_left),
+                Property::PaddingRight => Value::Padding(initial.padding_right),
+                Property::PaddingTop => Value::Padding(initial.padding_top),
+                Property::PaddingBottom => Value::Padding(initial.padding_bottom),
+                decor => initial.decor.get(decor),
+            };
+            let value = chosen.map_or(fallback, |decl| {
+                resolve(
+                    decl.value,
+                    property,
+                    parent,
+                    initial,
+                    decl.origin,
+                    declarations,
+                )
+            });
+            match value {
+                Value::FontFamily(family, list) if property == Property::FontFamily => {
+                    computed.font_family = family;
+                    computed.font_family_list = list;
+                }
+                Value::Display(display) if property == Property::Display => {
+                    computed.display = display;
+                }
+                Value::Position(position) if property == Property::Position => {
+                    computed.positioned.position = position;
+                }
+                Value::Float(float) if property == Property::Float => {
+                    computed.positioned.float = float;
+                }
+                Value::Clear(clear) if property == Property::Clear => {
+                    computed.positioned.clear = clear;
+                }
+                Value::Content(content) if property == Property::Content => {
+                    computed.positioned.content = content;
+                }
+                Value::Offset(offset) if property == Property::Top => {
+                    computed.positioned.offsets[0] = offset;
+                }
+                Value::Offset(offset) if property == Property::Right => {
+                    computed.positioned.offsets[1] = offset;
+                }
+                Value::Offset(offset) if property == Property::Bottom => {
+                    computed.positioned.offsets[2] = offset;
+                }
+                Value::Offset(offset) if property == Property::Left => {
+                    computed.positioned.offsets[3] = offset;
+                }
+                Value::Color(color) if property == Property::Color => computed.color = color,
+                Value::Width(width) if property == Property::Width => computed.width = width,
+                Value::Height(height) if property == Property::Height => computed.height = height,
+                Value::FlexGrow(grow) if property == Property::FlexGrow => {
+                    computed.flex_grow = grow;
+                }
+                Value::FlexShrink(v) if property == Property::FlexShrink => {
+                    computed.flex_shrink = v;
+                }
+                Value::FlexBasis(v) if property == Property::FlexBasis => computed.flex_basis = v,
+                Value::MinWidth(v) if property == Property::MinWidth => computed.min_width = v,
+                Value::MinHeight(v) if property == Property::MinHeight => computed.min_height = v,
+                Value::MaxHeight(v) if property == Property::MaxHeight => {
+                    computed.positioned.max_height = v;
+                }
+                Value::OverflowHidden(v) if property == Property::OverflowHidden => {
+                    computed.overflow_hidden = v;
+                }
+                Value::BoxShadow(v) if property == Property::BoxShadow => computed.box_shadow = v,
+                Value::OutlineSolid(v) if property == Property::OutlineSolid => {
+                    computed.outline_solid = v;
+                }
+                Value::OutlineWidth(v) if property == Property::OutlineWidth => {
+                    computed.outline_width = v;
+                }
+                Value::OutlineColor(v) if property == Property::OutlineColor => {
+                    computed.outline_color = v;
+                }
+                Value::OutlineOffset(v) if property == Property::OutlineOffset => {
+                    computed.outline_offset = v;
+                }
+                Value::ColumnGap(v) if property == Property::ColumnGap => computed.column_gap = v,
+                Value::MaxWidth(v) if property == Property::MaxWidth => computed.max_width = v,
+                Value::JustifyContent(v) if property == Property::JustifyContent => {
+                    computed.justify_content = v;
+                }
+                Value::AlignItems(v) if property == Property::AlignItems => {
+                    computed.align_items = v;
+                }
+                Value::BoxSizing(sizing) if property == Property::BoxSizing => {
+                    computed.box_sizing = sizing;
+                }
+                Value::Margin(margin) if property == Property::MarginLeft => {
+                    computed.margin_left = margin;
+                }
+                Value::Margin(margin) if property == Property::MarginRight => {
+                    computed.margin_right = margin;
+                }
+                Value::Margin(margin) if property == Property::MarginTop => {
+                    computed.margin_top = margin;
+                }
+                Value::Margin(margin) if property == Property::MarginBottom => {
+                    computed.margin_bottom = margin;
+                }
+                Value::VerticalAlign(align) if property == Property::VerticalAlign => {
+                    computed.vertical_align = align;
+                }
+                Value::TextAlign(align) if property == Property::TextAlign => {
+                    computed.text_align = align;
+                }
+                Value::Visibility(hidden) if property == Property::Visibility => {
+                    computed.positioned.hidden = hidden;
+                }
+                Value::ListStyleNone(none) if property == Property::ListStyleType => {
+                    computed.list_style_none = none;
+                }
+                Value::WhiteSpacePre if property == Property::WhiteSpace => {
+                    computed.white_space_pre = true;
+                    computed.white_space_nowrap = false;
+                }
+                Value::WhiteSpaceNowrap(nowrap) if property == Property::WhiteSpace => {
+                    computed.white_space_nowrap = nowrap;
+                    computed.white_space_pre = false;
+                }
+                Value::TextDecoration(d) if property == Property::TextDecoration => {
+                    computed.text_decoration = d;
+                }
+                Value::UnicodeBidi(mode) if property == Property::UnicodeBidi => {
+                    computed.unicode_bidi = mode;
+                }
+                Value::Direction(direction) if property == Property::Direction => {
+                    computed.direction = direction;
+                }
+                Value::FontSize(px) if property == Property::FontSize => computed.font_size = px,
+                Value::FontWeight(weight) if property == Property::FontWeight => {
+                    computed.font_weight = weight;
+                }
+                Value::FontWeightRelative { bolder } if property == Property::FontWeight => {
+                    computed.font_weight =
+                        relative_weight(parent.unwrap_or(initial).font_weight, bolder);
+                }
+                Value::FontStyle(style) if property == Property::FontStyle => {
+                    computed.font_style = style;
+                }
+                Value::FontSizeRem(_) if property == Property::FontSize => computed.font_size = 0,
+                // Unresolved rem width/height never reaches a real tree (rewritten or refused before the cascade);
+                // an absurd percentage keeps any downstream use refusing instead of reading 0.
+                Value::WidthRem(_) if property == Property::Width => {
+                    computed.width = Length::Percent(u32::MAX);
+                }
+                Value::HeightRem(_) if property == Property::Height => {
+                    computed.height = Length::Percent(u32::MAX);
+                }
+                // Unresolved rem min/max never reaches a real tree (rewritten or refused before the
+                // cascade); the absurd-percentage marker is NOT width-clamp-admitted (Px only) and
+                // trips the stray gates, keeping any downstream use refusing.
+                Value::MaxWidthRem(_) if property == Property::MaxWidth => {
+                    computed.max_width = Length::Percent(u32::MAX);
+                }
+                Value::MinWidthRem(_) if property == Property::MinWidth => {
+                    computed.min_width = Length::Percent(u32::MAX);
+                }
+                Value::MinHeightRem(_) if property == Property::MinHeight => {
+                    computed.min_height = Length::Percent(u32::MAX);
+                }
+                Value::MarginRem(_) => {
+                    // Unresolved rem never reaches a real tree (the style tree rewrites or refuses it);
+                    // keep the inexact-em marker so downstream geometry refuses instead of using 0.
+                    match property {
+                        Property::MarginTop => computed.margin_top = Margin::Em(1),
+                        Property::MarginRight => computed.margin_right = Margin::Em(1),
+                        Property::MarginBottom => computed.margin_bottom = Margin::Em(1),
+                        Property::MarginLeft => computed.margin_left = Margin::Em(1),
+                        _ => unreachable!("rem margin on a non-margin property"),
+                    }
+                }
+                Value::FontSizePercent(percent) if property == Property::FontSize => {
+                    let product = parent.unwrap_or(initial).font_size.checked_mul(percent);
+                    computed.font_size = product
+                        .filter(|p| p % 10_000 == 0)
+                        .map_or(0, |p| p / 10_000);
+                }
+                Value::LineHeightPercent(percent) if property == Property::LineHeight => {
+                    let product = computed.font_size.checked_mul(percent);
+                    // Zero signals unrepresentable subpixel geometry to the style
+                    // tree and used-height gate, never a fallback to normal.
+                    computed.line_height = Some(
+                        product
+                            .filter(|p| p % 10_000 == 0)
+                            .map_or(0, |p| p / 10_000),
+                    );
+                    computed.line_height_number = None;
+                    computed.line_height_precise = None;
+                    // fs * percent / 10_000 px, in hundredths of a pixel.
+                    computed.line_height_centipx = match (product, computed.line_height) {
+                        (Some(p), Some(0)) => Some(p / 100),
+                        _ => None,
+                    };
+                }
+                Value::LineHeightNumber(number) if property == Property::LineHeight => {
+                    computed.line_height = None;
+                    computed.line_height_number = Some(number);
+                    computed.line_height_precise = None;
+                    computed.line_height_centipx = None;
+                }
+                Value::LineHeightPrecise(number) if property == Property::LineHeight => {
+                    computed.line_height = None;
+                    computed.line_height_number = None;
+                    computed.line_height_precise = Some(number);
+                    computed.line_height_centipx = None;
+                }
+                Value::LineHeight(px) if property == Property::LineHeight => {
+                    computed.line_height = px;
+                    computed.line_height_number = None;
+                    computed.line_height_precise = None;
+                    // `Some(0)` only arises from inheriting an unrepresentable fractional length, whose
+                    // exact size the parent carries.
+                    computed.line_height_centipx = if px == Some(0) {
+                        parent.unwrap_or(initial).line_height_centipx
+                    } else {
+                        None
+                    };
+                }
+                Value::BackgroundCurrentColor if property == Property::BackgroundColor => {
+                    computed.background_color = None;
+                    computed.background_current_color = true;
+                }
+                Value::MaskImage(present) if property == Property::MaskImage => {
+                    computed.mask_image = present;
+                }
+                Value::BackgroundColor(color) if property == Property::BackgroundColor => {
+                    computed.background_color = color;
+                    computed.background_current_color = false;
+                }
+                Value::Padding(px) if property == Property::PaddingLeft => {
+                    computed.padding_left = px;
+                }
+                Value::Padding(px) if property == Property::PaddingRight => {
+                    computed.padding_right = px;
+                }
+                Value::Padding(px) if property == Property::PaddingTop => computed.padding_top = px,
+                Value::Padding(px) if property == Property::PaddingBottom => {
+                    computed.padding_bottom = px;
+                }
+                value if Property::DECOR.contains(&property) => computed.decor.set(property, value),
+                _ => unreachable!("resolved property value has the wrong type"),
+            }
+        }
+        // Em margins resolve against this element's own computed font size,
+        // which the property loop has now settled. An inexact or overflowing
+        // product keeps the `Em` marker so downstream passes refuse the
+        // geometry instead of painting a rounded margin.
+        for margin in [
+            &mut computed.margin_top,
+            &mut computed.margin_right,
+            &mut computed.margin_bottom,
+            &mut computed.margin_left,
+        ] {
+            if let Margin::Em(hundredths) = *margin {
+                let product = i64::from(computed.font_size) * i64::from(hundredths);
+                if product % 10_000 == 0 {
+                    if let Ok(px) = i32::try_from(product / 10_000) {
+                        *margin = Margin::Px(px);
+                    }
+                }
+            }
+        }
+        for length in [&mut computed.width, &mut computed.height] {
+            if let Length::Percent(v) = *length {
+                if v & LENGTH_EM_FLAG != 0 {
+                    let product = u64::from(computed.font_size) * u64::from(v & !LENGTH_EM_FLAG);
+                    if product % 10_000 == 0 {
+                        if let Ok(px) = u32::try_from(product / 10_000) {
+                            *length = Length::Px(px);
+                        }
+                    }
+                }
+            }
+        }
+        for padding in [
+            &mut computed.padding_top,
+            &mut computed.padding_right,
+            &mut computed.padding_bottom,
+            &mut computed.padding_left,
+        ] {
+            if *padding != PADDING_UNREPRESENTABLE
+                && *padding & PADDING_EM_FLAG == 0
+                && *padding & PADDING_REM_FLAG != 0
+            {
+                // Unresolved rem carrier (the style tree resolves it before the cascade): never a px value.
+                *padding = PADDING_UNREPRESENTABLE;
+            } else if *padding != PADDING_UNREPRESENTABLE && *padding & PADDING_EM_FLAG != 0 {
+                let product =
+                    u64::from(computed.font_size) * u64::from(*padding & !PADDING_EM_FLAG);
+                *padding = if product % 10_000 == 0 {
+                    u32::try_from(product / 10_000)
+                        .ok()
+                        .filter(|px| *px < PADDING_EM_FLAG)
+                        .unwrap_or(PADDING_UNREPRESENTABLE)
+                } else {
+                    PADDING_UNREPRESENTABLE
+                };
+            }
+        }
+        computed
+    }
+}
+
+fn precedence(origin: Origin, important: bool) -> u8 {
+    match (origin, important) {
+        (Origin::UserAgent, false) => 0,
+        (Origin::User, false) => 1,
+        (Origin::Author, false) => 2,
+        (Origin::Author, true) => 3,
+        (Origin::User, true) => 4,
+        (Origin::UserAgent, true) => 5,
+    }
+}
+
+#[allow(clippy::too_many_lines)] // Explicit per-property initial/inherited values and origin rollback.
+#[expect(
+    clippy::large_types_passed_by_value,
+    reason = "Keep the existing by-value computed style interface."
+)]
+fn resolve(
+    value: Value,
+    property: Property,
+    parent: Option<Computed>,
+    initial: Computed,
+    origin: Origin,
+    declarations: &[Declaration],
+) -> Value {
+    let initial_value = match property {
+        Property::Display => Value::Display(initial.display),
+        Property::Position => Value::Position(initial.positioned.position),
+        Property::Float => Value::Float(initial.positioned.float),
+        Property::Clear => Value::Clear(initial.positioned.clear),
+        Property::Content => Value::Content(initial.positioned.content),
+        Property::Top => Value::Offset(initial.positioned.offsets[0]),
+        Property::Right => Value::Offset(initial.positioned.offsets[1]),
+        Property::Bottom => Value::Offset(initial.positioned.offsets[2]),
+        Property::Left => Value::Offset(initial.positioned.offsets[3]),
+        Property::Color => Value::Color(initial.color),
+        Property::Width => Value::Width(initial.width),
+        Property::Height => Value::Height(initial.height),
+        Property::BoxSizing => Value::BoxSizing(initial.box_sizing),
+        Property::FlexGrow => Value::FlexGrow(initial.flex_grow),
+        Property::FlexShrink => Value::FlexShrink(initial.flex_shrink),
+        Property::FlexBasis => Value::FlexBasis(initial.flex_basis),
+        Property::MinWidth => Value::MinWidth(initial.min_width),
+        Property::MinHeight => Value::MinHeight(initial.min_height),
+        Property::MaxHeight => Value::MaxHeight(initial.positioned.max_height),
+        Property::OverflowHidden => Value::OverflowHidden(initial.overflow_hidden),
+        Property::BoxShadow => Value::BoxShadow(initial.box_shadow),
+        Property::OutlineSolid => Value::OutlineSolid(initial.outline_solid),
+        Property::OutlineWidth => Value::OutlineWidth(initial.outline_width),
+        Property::OutlineColor => Value::OutlineColor(initial.outline_color),
+        Property::OutlineOffset => Value::OutlineOffset(initial.outline_offset),
+        Property::ColumnGap => Value::ColumnGap(initial.column_gap),
+        Property::MaxWidth => Value::MaxWidth(initial.max_width),
+        Property::JustifyContent => Value::JustifyContent(initial.justify_content),
+        Property::AlignItems => Value::AlignItems(initial.align_items),
+        Property::MarginLeft => Value::Margin(initial.margin_left),
+        Property::MarginRight => Value::Margin(initial.margin_right),
+        Property::MarginTop => Value::Margin(initial.margin_top),
+        Property::MarginBottom => Value::Margin(initial.margin_bottom),
+        Property::UnicodeBidi => Value::UnicodeBidi(initial.unicode_bidi),
+        Property::Direction => Value::Direction(initial.direction),
+        Property::TextAlign => Value::TextAlign(initial.text_align),
+        Property::VerticalAlign => Value::VerticalAlign(initial.vertical_align),
+        Property::ListStyleType => Value::ListStyleNone(initial.list_style_none),
+        Property::Visibility => Value::Visibility(initial.positioned.hidden),
+        Property::WhiteSpace => {
+            if initial.white_space_pre {
+                Value::WhiteSpacePre
+            } else {
+                Value::WhiteSpaceNowrap(initial.white_space_nowrap)
+            }
+        }
+        Property::TextDecoration => Value::TextDecoration(initial.text_decoration),
+        Property::FontFamily => Value::FontFamily(initial.font_family, initial.font_family_list),
+        Property::FontSize => Value::FontSize(initial.font_size),
+        Property::FontWeight => Value::FontWeight(initial.font_weight),
+        Property::FontStyle => Value::FontStyle(initial.font_style),
+        Property::LineHeight => Value::LineHeight(initial.line_height),
+        Property::BackgroundColor => Value::BackgroundColor(initial.background_color),
+        Property::PaddingLeft => Value::Padding(initial.padding_left),
+        Property::PaddingRight => Value::Padding(initial.padding_right),
+        Property::PaddingTop => Value::Padding(initial.padding_top),
+        Property::PaddingBottom => Value::Padding(initial.padding_bottom),
+        decor => initial.decor.get(decor),
+    };
+    let inherited = match property {
+        Property::Display => Value::Display(parent.unwrap_or(initial).display),
+        Property::Position => Value::Position(parent.unwrap_or(initial).positioned.position),
+        Property::Float => Value::Float(parent.unwrap_or(initial).positioned.float),
+        Property::Clear => Value::Clear(parent.unwrap_or(initial).positioned.clear),
+        Property::Content => Value::Content(parent.unwrap_or(initial).positioned.content),
+        Property::Top => Value::Offset(parent.unwrap_or(initial).positioned.offsets[0]),
+        Property::Right => Value::Offset(parent.unwrap_or(initial).positioned.offsets[1]),
+        Property::Bottom => Value::Offset(parent.unwrap_or(initial).positioned.offsets[2]),
+        Property::Left => Value::Offset(parent.unwrap_or(initial).positioned.offsets[3]),
+        Property::Color => Value::Color(parent.unwrap_or(initial).color),
+        Property::Width => Value::Width(parent.unwrap_or(initial).width),
+        Property::Height => Value::Height(parent.unwrap_or(initial).height),
+        Property::BoxSizing => Value::BoxSizing(parent.unwrap_or(initial).box_sizing),
+        Property::FlexGrow => Value::FlexGrow(parent.unwrap_or(initial).flex_grow),
+        Property::FlexShrink => Value::FlexShrink(parent.unwrap_or(initial).flex_shrink),
+        Property::FlexBasis => Value::FlexBasis(parent.unwrap_or(initial).flex_basis),
+        Property::MinWidth => Value::MinWidth(parent.unwrap_or(initial).min_width),
+        Property::MinHeight => Value::MinHeight(parent.unwrap_or(initial).min_height),
+        Property::MaxHeight => Value::MaxHeight(parent.unwrap_or(initial).positioned.max_height),
+        Property::OverflowHidden => {
+            Value::OverflowHidden(parent.unwrap_or(initial).overflow_hidden)
+        }
+        Property::BoxShadow => Value::BoxShadow(parent.unwrap_or(initial).box_shadow),
+        Property::OutlineSolid => Value::OutlineSolid(parent.unwrap_or(initial).outline_solid),
+        Property::OutlineWidth => Value::OutlineWidth(parent.unwrap_or(initial).outline_width),
+        Property::OutlineColor => Value::OutlineColor(parent.unwrap_or(initial).outline_color),
+        Property::OutlineOffset => Value::OutlineOffset(parent.unwrap_or(initial).outline_offset),
+        Property::ColumnGap => Value::ColumnGap(parent.unwrap_or(initial).column_gap),
+        Property::MaxWidth => Value::MaxWidth(parent.unwrap_or(initial).max_width),
+        Property::JustifyContent => {
+            Value::JustifyContent(parent.unwrap_or(initial).justify_content)
+        }
+        Property::AlignItems => Value::AlignItems(parent.unwrap_or(initial).align_items),
+        Property::MarginLeft => Value::Margin(parent.unwrap_or(initial).margin_left),
+        Property::MarginRight => Value::Margin(parent.unwrap_or(initial).margin_right),
+        Property::MarginTop => Value::Margin(parent.unwrap_or(initial).margin_top),
+        Property::MarginBottom => Value::Margin(parent.unwrap_or(initial).margin_bottom),
+        Property::UnicodeBidi => Value::UnicodeBidi(parent.unwrap_or(initial).unicode_bidi),
+        Property::Direction => Value::Direction(parent.unwrap_or(initial).direction),
+        Property::TextAlign => Value::TextAlign(parent.unwrap_or(initial).text_align),
+        Property::VerticalAlign => Value::VerticalAlign(parent.unwrap_or(initial).vertical_align),
+        Property::ListStyleType => Value::ListStyleNone(parent.unwrap_or(initial).list_style_none),
+        Property::Visibility => Value::Visibility(parent.unwrap_or(initial).positioned.hidden),
+        Property::WhiteSpace => {
+            if parent.unwrap_or(initial).white_space_pre {
+                Value::WhiteSpacePre
+            } else {
+                Value::WhiteSpaceNowrap(parent.unwrap_or(initial).white_space_nowrap)
+            }
+        }
+        Property::TextDecoration => {
+            Value::TextDecoration(parent.unwrap_or(initial).text_decoration)
+        }
+        Property::FontFamily => Value::FontFamily(
+            parent.unwrap_or(initial).font_family,
+            parent.unwrap_or(initial).font_family_list,
+        ),
+        Property::FontSize => Value::FontSize(parent.unwrap_or(initial).font_size),
+        Property::FontWeight => Value::FontWeight(parent.unwrap_or(initial).font_weight),
+        Property::FontStyle => Value::FontStyle(parent.unwrap_or(initial).font_style),
+        Property::LineHeight => parent.unwrap_or(initial).computed_line_height(),
+        Property::BackgroundColor => {
+            if parent.unwrap_or(initial).background_current_color {
+                Value::BackgroundCurrentColor
+            } else {
+                Value::BackgroundColor(parent.unwrap_or(initial).background_color)
+            }
+        }
+        Property::PaddingLeft => Value::Padding(parent.unwrap_or(initial).padding_left),
+        Property::PaddingRight => Value::Padding(parent.unwrap_or(initial).padding_right),
+        Property::PaddingTop => Value::Padding(parent.unwrap_or(initial).padding_top),
+        Property::PaddingBottom => Value::Padding(parent.unwrap_or(initial).padding_bottom),
+        decor => parent.unwrap_or(initial).decor.get(decor),
+    };
+    match value {
+        Value::Inherit => inherited,
+        Value::Initial => initial_value,
+        Value::Unset => match property {
+            Property::Color
+            | Property::Direction
+            | Property::TextAlign
+            | Property::ListStyleType
+            | Property::Visibility
+            | Property::WhiteSpace
+            | Property::FontFamily
+            | Property::FontSize
+            | Property::FontWeight
+            | Property::FontStyle
+            | Property::LineHeight => inherited,
+            _ => initial_value,
+        },
+        Value::Revert => {
+            // Revert crosses the *origin* boundary, even for important values.
+            // For author declarations the next lower origin is user or UA;
+            // user declarations fall back to UA. UA revert uses initial or
+            // inherited value. A layer-specific revert-layer is distinct.
+            let lower = declarations
+                .iter()
+                .filter(|decl| {
+                    decl.property == property && origin_rank(decl.origin) < origin_rank(origin)
+                })
+                .max_by_key(|decl| {
+                    (
+                        precedence(decl.origin, decl.important),
+                        decl.specificity,
+                        decl.source_order,
+                    )
+                });
+            lower.map_or_else(
+                || {
+                    if matches!(
+                        property,
+                        Property::Color
+                            | Property::Direction
+                            | Property::TextAlign
+                            | Property::ListStyleType
+                            | Property::Visibility
+                            | Property::WhiteSpace
+                            | Property::FontFamily
+                            | Property::FontSize
+                            | Property::FontWeight
+                            | Property::FontStyle
+                            | Property::LineHeight
+                    ) {
+                        inherited
+                    } else {
+                        initial_value
+                    }
+                },
+                |decl| {
+                    resolve(
+                        decl.value,
+                        property,
+                        parent,
+                        initial,
+                        decl.origin,
+                        declarations,
+                    )
+                },
+            )
+        }
+        concrete => concrete,
+    }
+}
+
+fn origin_rank(origin: Origin) -> u8 {
+    match origin {
+        Origin::UserAgent => 0,
+        Origin::User => 1,
+        Origin::Author => 2,
+    }
+}
+
+/// True when a width/height still carries an unresolved em marker (inexact or overflowing product).
+#[must_use]
+pub fn length_em_unresolved(length: Length) -> bool {
+    matches!(length, Length::Percent(v) if v & LENGTH_EM_FLAG != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn declaration(property: Property, value: Value, origin: Origin, order: u32) -> Declaration {
+        Declaration {
+            property,
+            value,
+            origin,
+            important: false,
+            specificity: (0, 1, 0),
+            source_order: order,
+        }
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines)]
+    fn display_is_not_inherited_but_color_is() {
+        let parent = Computed {
+            mask_image: false,
+            display: Display::Block,
+            positioned: Positioned::INITIAL,
+            color: 0x12_34_56,
+            width: Length::Px(42),
+            height: Length::Auto,
+            box_sizing: BoxSizing::ContentBox,
+            flex_grow: 0,
+            flex_shrink: 1,
+            flex_basis: Length::Auto,
+            min_width: Length::Auto,
+            min_height: Length::Auto,
+            overflow_hidden: false,
+            box_shadow: None,
+            outline_solid: false,
+            outline_width: 3,
+            outline_color: None,
+            outline_offset: 0,
+            column_gap: Length::Auto,
+            max_width: Length::Auto,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
+            margin_left: Margin::Px(0),
+            margin_right: Margin::Px(0),
+            margin_top: Margin::Px(0),
+            margin_bottom: Margin::Px(0),
+            direction: Direction::Ltr,
+            unicode_bidi: UnicodeBidi::Normal,
+            text_align: TextAlign::Initial,
+            vertical_align: VerticalAlign::Baseline,
+            list_style_none: false,
+            white_space_nowrap: false,
+            white_space_pre: false,
+            text_decoration: TextDecoration::None,
+            font_weight: 400,
+            font_style: FontStyle::Normal,
+            font_size: 16,
+            font_family: None,
+            font_family_list: None,
+            line_height: None,
+            line_height_number: None,
+            line_height_precise: None,
+            line_height_centipx: None,
+            background_color: None,
+            background_current_color: false,
+            padding_left: 0,
+            padding_right: 0,
+            padding_top: 0,
+            padding_bottom: 0,
+            decor: Decor::INITIAL,
+        };
+        assert_eq!(
+            Computed::cascade(Some(parent), &[]),
+            Computed {
+                mask_image: false,
+                display: Display::Inline,
+                positioned: Positioned::INITIAL,
+                color: parent.color,
+                width: Length::Auto,
+                height: Length::Auto,
+                box_sizing: BoxSizing::ContentBox,
+                flex_grow: 0,
+                flex_shrink: 1,
+                flex_basis: Length::Auto,
+                min_width: Length::Auto,
+                min_height: Length::Auto,
+                overflow_hidden: false,
+                box_shadow: None,
+                outline_solid: false,
+                outline_width: 3,
+                outline_color: None,
+                outline_offset: 0,
+                column_gap: Length::Auto,
+                max_width: Length::Auto,
+                justify_content: JustifyContent::FlexStart,
+                align_items: AlignItems::Stretch,
+                margin_left: Margin::Px(0),
+                margin_right: Margin::Px(0),
+                margin_top: Margin::Px(0),
+                margin_bottom: Margin::Px(0),
+                direction: Direction::Ltr,
+                unicode_bidi: UnicodeBidi::Normal,
+                text_align: TextAlign::Initial,
+                vertical_align: VerticalAlign::Baseline,
+                list_style_none: false,
+                white_space_nowrap: false,
+                white_space_pre: false,
+                text_decoration: TextDecoration::None,
+                font_weight: 400,
+                font_style: FontStyle::Normal,
+                font_size: 16,
+                font_family: None,
+                font_family_list: None,
+                line_height: None,
+                line_height_number: None,
+                line_height_precise: None,
+                line_height_centipx: None,
+                background_color: None,
+                background_current_color: false,
+                padding_left: 0,
+                padding_right: 0,
+                padding_top: 0,
+                padding_bottom: 0,
+                decor: Decor::INITIAL,
+            }
+        );
+    }
+
+    #[test]
+    fn font_size_inherits_and_css_wide_keywords_keep_their_scope() {
+        let parent = Computed {
+            font_weight: 400,
+            font_style: FontStyle::Normal,
+            font_size: 24,
+            ..Computed::INITIAL
+        };
+        assert_eq!(Computed::cascade(Some(parent), &[]).font_size, 24);
+        for (value, expected) in [
+            (Value::Inherit, 24),
+            (Value::Unset, 24),
+            (Value::Initial, 16),
+            (Value::FontSize(19), 19),
+        ] {
+            let declaration = declaration(Property::FontSize, value, Origin::Author, 0);
+            assert_eq!(
+                Computed::cascade(Some(parent), &[declaration]).font_size,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn width_defaults_auto_and_inherits_only_when_requested() {
+        let parent = Computed {
+            width: Length::Percent(3750),
+            ..Computed::INITIAL
+        };
+        assert_eq!(Computed::cascade(Some(parent), &[]).width, Length::Auto);
+        for (value, expected) in [
+            (Value::Inherit, parent.width),
+            (Value::Initial, Length::Auto),
+            (Value::Unset, Length::Auto),
+            (Value::Width(Length::Px(180)), Length::Px(180)),
+        ] {
+            let got = Computed::cascade(
+                Some(parent),
+                &[declaration(Property::Width, value, Origin::Author, 0)],
+            );
+            assert_eq!(got.width, expected);
+        }
+    }
+
+    #[test]
+    fn height_is_not_inherited_without_a_declaration() {
+        let parent = Computed {
+            height: Length::Px(240),
+            ..Computed::INITIAL
+        };
+        assert_eq!(Computed::cascade(Some(parent), &[]).height, Length::Auto);
+        for (value, expected) in [
+            (Value::Inherit, Length::Px(240)),
+            (Value::Initial, Length::Auto),
+            (Value::Unset, Length::Auto),
+            (Value::Height(Length::Percent(5000)), Length::Percent(5000)),
+        ] {
+            assert_eq!(
+                Computed::cascade(
+                    Some(parent),
+                    &[declaration(Property::Height, value, Origin::Author, 0)]
+                )
+                .height,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn importance_origin_specificity_and_order_are_distinct() {
+        let mut rules = vec![
+            declaration(
+                Property::Display,
+                Value::Display(Display::None),
+                Origin::Author,
+                3,
+            ),
+            declaration(
+                Property::Display,
+                Value::Display(Display::Block),
+                Origin::Author,
+                4,
+            ),
+        ];
+        assert_eq!(Computed::cascade(None, &rules).display, Display::Block);
+        rules[0].specificity = (1, 0, 0);
+        assert_eq!(Computed::cascade(None, &rules).display, Display::None);
+        rules[1].important = true;
+        assert_eq!(Computed::cascade(None, &rules).display, Display::Block);
+        rules.push(Declaration {
+            origin: Origin::User,
+            important: true,
+            ..rules[0]
+        });
+        assert_eq!(Computed::cascade(None, &rules).display, Display::None);
+        rules.push(Declaration {
+            origin: Origin::UserAgent,
+            important: true,
+            value: Value::Display(Display::ListItem),
+            ..rules[0]
+        });
+        assert_eq!(Computed::cascade(None, &rules).display, Display::ListItem);
+    }
+
+    #[test]
+    fn every_property_is_cascaded_or_decor() {
+        // The cascade iterates a fixed list. A property in neither CASCADED nor DECOR is parsed and
+        // then silently dropped, with no refusal count to show for it. This pins the union against
+        // the variant count so a new variant cannot be added unwired: if you add one, this fails
+        // and tells you to wire it.
+        const VARIANTS: usize = 70;
+        let union = Computed::CASCADED.len() + Property::DECOR.len();
+        assert_eq!(
+            union,
+            VARIANTS,
+            "CASCADED ({}) + DECOR ({}) must cover every Property variant ({VARIANTS})",
+            Computed::CASCADED.len(),
+            Property::DECOR.len()
+        );
+        // No duplicates: a property listed twice would hide a missing one.
+        let mut all: Vec<Property> = Computed::CASCADED
+            .iter()
+            .copied()
+            .chain(Property::DECOR)
+            .collect();
+        let total = all.len();
+        all.sort_by_key(|p| format!("{p:?}"));
+        all.dedup();
+        assert_eq!(
+            all.len(),
+            total,
+            "a property appears in both CASCADED and DECOR"
+        );
+    }
+
+    #[test]
+    fn mask_image_declaration_reaches_the_computed_style() {
+        let rules = [Declaration {
+            property: Property::MaskImage,
+            value: Value::MaskImage(true),
+            origin: Origin::Author,
+            important: false,
+            specificity: (0, 1, 0),
+            source_order: 0,
+        }];
+        let computed = Computed::cascade(None, &rules);
+        eprintln!(
+            "CASCADE mask_image={} bg={:?}",
+            computed.mask_image,
+            computed.used_background_color()
+        );
+        assert!(
+            computed.mask_image,
+            "a MaskImage declaration must set the flag"
+        );
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines)]
+    fn css_wide_keywords_resolve_per_property() {
+        let parent = Computed {
+            mask_image: false,
+            display: Display::Block,
+            positioned: Positioned::INITIAL,
+            color: 0x22_33_44,
+            width: Length::Px(42),
+            height: Length::Auto,
+            box_sizing: BoxSizing::ContentBox,
+            flex_grow: 0,
+            flex_shrink: 1,
+            flex_basis: Length::Auto,
+            min_width: Length::Auto,
+            min_height: Length::Auto,
+            overflow_hidden: false,
+            box_shadow: None,
+            outline_solid: false,
+            outline_width: 3,
+            outline_color: None,
+            outline_offset: 0,
+            column_gap: Length::Auto,
+            max_width: Length::Auto,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
+            margin_left: Margin::Px(0),
+            margin_right: Margin::Px(0),
+            margin_top: Margin::Px(0),
+            margin_bottom: Margin::Px(0),
+            direction: Direction::Ltr,
+            unicode_bidi: UnicodeBidi::Normal,
+            text_align: TextAlign::Initial,
+            vertical_align: VerticalAlign::Baseline,
+            list_style_none: false,
+            white_space_nowrap: false,
+            white_space_pre: false,
+            text_decoration: TextDecoration::None,
+            font_weight: 400,
+            font_style: FontStyle::Normal,
+            font_size: 16,
+            font_family: None,
+            font_family_list: None,
+            line_height: None,
+            line_height_number: None,
+            line_height_precise: None,
+            line_height_centipx: None,
+            background_color: None,
+            background_current_color: false,
+            padding_left: 0,
+            padding_right: 0,
+            padding_top: 0,
+            padding_bottom: 0,
+            decor: Decor::INITIAL,
+        };
+        for (keyword, expected_display, expected_color) in [
+            (Value::Inherit, Display::Block, parent.color),
+            (Value::Initial, Display::Inline, 0),
+            (Value::Unset, Display::Inline, parent.color),
+        ] {
+            let declarations = [
+                declaration(Property::Display, keyword, Origin::Author, 0),
+                declaration(Property::Color, keyword, Origin::Author, 1),
+            ];
+            assert_eq!(
+                Computed::cascade(Some(parent), &declarations),
+                Computed {
+                    mask_image: false,
+                    display: expected_display,
+                    positioned: Positioned::INITIAL,
+                    color: expected_color,
+                    width: Length::Auto,
+                    height: Length::Auto,
+                    box_sizing: BoxSizing::ContentBox,
+                    flex_grow: 0,
+                    flex_shrink: 1,
+                    flex_basis: Length::Auto,
+                    min_width: Length::Auto,
+                    min_height: Length::Auto,
+                    overflow_hidden: false,
+                    box_shadow: None,
+                    outline_solid: false,
+                    outline_width: 3,
+                    outline_color: None,
+                    outline_offset: 0,
+                    column_gap: Length::Auto,
+                    max_width: Length::Auto,
+                    justify_content: JustifyContent::FlexStart,
+                    align_items: AlignItems::Stretch,
+                    margin_left: Margin::Px(0),
+                    margin_right: Margin::Px(0),
+                    margin_top: Margin::Px(0),
+                    margin_bottom: Margin::Px(0),
+                    direction: Direction::Ltr,
+                    unicode_bidi: UnicodeBidi::Normal,
+                    text_align: TextAlign::Initial,
+                    vertical_align: VerticalAlign::Baseline,
+                    list_style_none: false,
+                    white_space_nowrap: false,
+                    white_space_pre: false,
+                    text_decoration: TextDecoration::None,
+                    font_weight: 400,
+                    font_style: FontStyle::Normal,
+                    font_size: 16,
+                    font_family: None,
+                    font_family_list: None,
+                    line_height: None,
+                    line_height_number: None,
+                    line_height_precise: None,
+                    line_height_centipx: None,
+                    background_color: None,
+                    background_current_color: false,
+                    padding_left: 0,
+                    padding_right: 0,
+                    padding_top: 0,
+                    padding_bottom: 0,
+                    decor: Decor::INITIAL,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn revert_uses_lower_origin_not_earlier_same_origin() {
+        let rules = [
+            declaration(
+                Property::Color,
+                Value::Color(0x11_11_11),
+                Origin::UserAgent,
+                0,
+            ),
+            declaration(Property::Color, Value::Color(0x22_22_22), Origin::User, 1),
+            declaration(Property::Color, Value::Color(0x33_33_33), Origin::Author, 2),
+            declaration(Property::Color, Value::Revert, Origin::Author, 3),
+        ];
+        assert_eq!(Computed::cascade(None, &rules).color, 0x22_22_22);
+    }
+}

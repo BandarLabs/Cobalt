@@ -4,8 +4,8 @@
   "short_label": "Fanshelf",
   "summary": "Save public AO3 works to a shelf made for offline reading.",
   "page_description": "Add AO3 works to a shelf, download them as EPUB and read them offline on your Kobo. Check works in progress for new chapters and follow tags. Fanshelf is unofficial and not affiliated with the Organization for Transformative Works.",
-  "version": "0.3.18",
-  "release_notes": "Followed tags, Updates and Manage now share a single row when there’s room.",
+  "version": "0.3.19",
+  "release_notes": "Tags, Updates and Manage share a row when space permits. Preview AO3 stories, resume reading and choose which downloads to remove.",
   "glyph": "heart",
   "capabilities": [
     "network"

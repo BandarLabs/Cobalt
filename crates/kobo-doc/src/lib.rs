@@ -37,6 +37,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod address;
 pub mod epub;
 pub mod html;
 /// Finding the article inside a web page, for a reader that opens pages

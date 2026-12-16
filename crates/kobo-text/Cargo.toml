@@ -9,10 +9,17 @@ repository.workspace = true
 description = "Real type for the Kobo application platform"
 
 [dependencies]
-fontdue = "=0.9.3"
+fontdue = { version = "=0.9.3", features = ["std"] }
+rustybuzz = "=0.20.1"
 kobo-ui = { version = "0.3.2", path = "../kobo-ui" }
 unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.12"
+
+[features]
+# Internal font-session capability; compiled when explicitly selected by the app.
+native-font-session = []
+# Test/diagnostic only: adds the bundled face pair on top of the native session.
+diagnostic-font-session = ["native-font-session"]
 
 [lints]
 workspace = true

@@ -1316,11 +1316,43 @@ pub fn write(
     author: Option<&str>,
     chapters: &[Chapter],
 ) -> Result<Vec<u8>, zip::Fault> {
+    write_book(title, author, chapters, None)
+}
+
+/// A single-page picture book for readers that accept EPUB documents.
+/// The caller supplies a decoded and verified PNG or JPEG in its original encoding.
+///
+/// # Errors
+/// Returns an archive error if the members cannot be represented.
+pub fn write_picture(title: &str, bytes: Vec<u8>, png: bool) -> Result<Vec<u8>, zip::Fault> {
+    let page = Chapter {
+        title: title.into(),
+        body: String::new(),
+    };
+    write_book(title, None, &[page], Some((bytes, png)))
+}
+
+fn write_book(
+    title: &str,
+    author: Option<&str>,
+    chapters: &[Chapter],
+    picture: Option<(Vec<u8>, bool)>,
+) -> Result<Vec<u8>, zip::Fault> {
     let identifier = format!("urn:cobalt:{}", slug(title));
     let mut manifest = String::new();
     let mut spine = String::new();
     let mut nav = String::new();
     let mut files: Vec<(String, Vec<u8>)> = Vec::with_capacity(chapters.len());
+    let image = picture.map(|(bytes, png)| {
+        let kind = if png { "png" } else { "jpeg" };
+        let name = format!("picture.{kind}");
+        let _ = writeln!(
+            manifest,
+            r#"    <item id="picture" href="{name}" media-type="image/{kind}"/>"#
+        );
+        files.push((format!("OEBPS/{name}"), bytes));
+        name
+    });
     for (index, chapter) in chapters.iter().enumerate() {
         let id = format!("ch{}", index + 1);
         let href = format!("{id}.xhtml");
@@ -1339,7 +1371,10 @@ pub fn write(
         );
         files.push((
             format!("OEBPS/{href}"),
-            chapter_xhtml(&chapter.title, &chapter.body).into_bytes(),
+            match &image {
+                Some(name) => format!(r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>{0}</title></head><body><p><img src="{name}" alt="{0}"/></p></body></html>"#, escape(&chapter.title)).into_bytes(),
+                None => chapter_xhtml(&chapter.title, &chapter.body).into_bytes(),
+            },
         ));
     }
 

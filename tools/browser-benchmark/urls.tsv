@@ -1,0 +1,101 @@
+id	group	url	marker	check
+001	Native	https://example.org/	documentation examples	Follow the information link and go back.
+002	Native	https://www.iana.org/help/example-domains	Example Domains	Open the standards link and return to the same paragraph.
+003	Native	https://www.w3.org/Provider/Style/URI	Cool URIs	Check headings, quotations and inline links.
+004	Native	https://www.w3.org/History/19921103-hypertext/hypertext/WWW/TheProject.html	World Wide Web	Check early HTML and legacy relative links.
+005	Native	https://www.w3.org/History.html	history	Check the timeline and archived links.
+006	Native	https://www.gnu.org/philosophy/free-sw.html	Free Software	Read a numbered list and use an anchor.
+007	Native	https://www.rfc-editor.org/rfc/rfc2119.html	MUST	Check the definition of SHOULD and the references.
+008	Native	https://www.rfc-editor.org/rfc/rfc3986.html	Uniform Resource Identifier	Check ASCII diagrams and deep anchors.
+009	Native	https://www.rfc-editor.org/rfc/rfc8259.html	JSON	Inspect grammar, whitespace and code indentation.
+010	Native	https://www.gutenberg.org/	Project Gutenberg	Reach a book through the catalog.
+011	Native	https://www.gutenberg.org/ebooks/1342	Pride and Prejudice	Distinguish HTML, EPUB and plain-text links.
+012	Native	https://www.gutenberg.org/files/1342/1342-h/1342-h.htm	Elizabeth	Turn ten pages, navigate back and check position.
+013	Native	https://www.gutenberg.org/files/11/11-h/11-h.htm	White Rabbit	Inspect illustrations, captions and chapter jumps.
+014	Native	https://www.gutenberg.org/files/84/84-h/84-h.htm	Frankenstein	Jump into the middle of a long book and resume.
+015	Native	https://standardebooks.org/	Standard Ebooks	Check cover proportions and author links.
+016	Native	https://standardebooks.org/ebooks/jane-austen/pride-and-prejudice	Jane Austen	Check cover art, title and download links.
+017	Native	https://www.paulgraham.com/articles.html	How to	Tap adjacent article links precisely.
+018	Native	https://www.paulgraham.com/makersschedule.html	Maker	Check paragraphs and footnotes.
+019	Native	https://www.gnu.org/gnu/manifesto.html	Manifesto	Check footnotes and emphasized text.
+020	Native	https://www.w3.org/Style/Examples/007/	CSS	Read a short page with authored margins.
+021	Native	https://www.theguardian.com/international	Guardian	Read a headline and check for a consent prompt.
+022	Native	https://lite.cnn.com/	CNN	Read the first headline and one story.
+023	Native	https://news.ycombinator.com/	Hacker News	Ranks must align with titles. Check the comments link separately.
+024	Native	https://news.ycombinator.com/newest	new	Open a title and return without losing the current page.
+025	Native	https://news.ycombinator.com/ask	Ask HN	Open a discussion and read nested replies.
+026	Native	https://lobste.rs/	Lobsters	Compare tags, timestamps and comment links.
+027	Native	https://old.reddit.com/r/ereader/	ereader	Check thread titles or record a site refusal.
+028	Native	https://books.toscrape.com/	Books to Scrape	Check prices, cover grid and Next link.
+029	Native	https://quotes.toscrape.com/	Albert Einstein	Compare with the JavaScript version and go to page two.
+030	Native	https://quotes.toscrape.com/page/2/	Next	Check pagination and author links.
+031	Mixed	https://en.wikipedia.org/wiki/Kobo_eReader	Kobo	Check the model table and headings.
+032	Mixed	https://en.wikipedia.org/wiki/Electronic_paper	electronic paper	Check diagrams, captions and footnotes.
+033	Mixed	https://en.wikipedia.org/wiki/Mathematics	Mathematics	Check equations and surrounding text.
+034	Mixed	https://en.wikipedia.org/wiki/Unicode	Unicode	Inspect symbols and character tables.
+035	Mixed	https://de.wikipedia.org/wiki/E-Book-Reader	E-Book	Check German compounds and umlauts.
+036	Mixed	https://fr.wikipedia.org/wiki/Liseuse	liseuse	Check accents and typographic punctuation.
+037	Mixed	https://es.wikipedia.org/wiki/Libro_electr%C3%B3nico	electrónico	Check UTF-8 paths and Spanish punctuation.
+038	Mixed	https://ja.wikipedia.org/wiki/%E9%9B%BB%E5%AD%90%E6%9B%B8%E7%B1%8D	電子書籍	Check Japanese glyph coverage and line breaks.
+039	Mixed	https://zh.wikipedia.org/wiki/%E7%94%B5%E5%AD%90%E4%B9%A6	电子书	Check Chinese glyphs and page breaks.
+040	Mixed	https://ar.wikipedia.org/wiki/%D9%83%D8%AA%D8%A7%D8%A8	كتاب	Check right-to-left paragraphs and linked Arabic.
+041	Mixed	https://he.wikipedia.org/wiki/%D7%A1%D7%A4%D7%A8	ספר	Check Hebrew mixed with numerals.
+042	Mixed	https://hi.wikipedia.org/wiki/%E0%A4%AA%E0%A5%81%E0%A4%B8%E0%A5%8D%E0%A4%A4%E0%A4%95	पुस्तक	Check Devanagari shaping and combining marks.
+043	Mixed	https://ru.wikipedia.org/wiki/%D0%9A%D0%BD%D0%B8%D0%B3%D0%B0	Книга	Check Cyrillic fallback and bold headings.
+044	Mixed	https://www.w3.org/International/questions/qa-html-encoding-declarations	encoding	Inspect encoding examples and punctuation.
+045	Mixed	https://developer.mozilla.org/en-US/docs/Web/HTML	HTML	Read a section and follow a reference link.
+046	Mixed	https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_grid_layout	grid	Check code samples and grid diagrams.
+047	Mixed	https://developer.mozilla.org/en-US/docs/Web/JavaScript	JavaScript	Check headings, code blocks and side navigation.
+048	Mixed	https://docs.python.org/3/tutorial/introduction.html	Python	Check prompts, indentation and horizontal clipping.
+049	Mixed	https://docs.python.org/3/library/stdtypes.html	Built-in Types	Find a subsection on a large reference page.
+050	Mixed	https://doc.rust-lang.org/book/ch01-02-hello-world.html	Hello	Read the code listing and go to the next chapter.
+051	Mixed	https://doc.rust-lang.org/std/	Rust	Check expandable sections and API links.
+052	Mixed	https://go.dev/doc/effective_go	Effective Go	Inspect long code blocks and anchors.
+053	Mixed	https://www.sqlite.org/lang_select.html	SELECT	Inspect syntax diagrams and cross-links.
+054	Mixed	https://git-scm.com/docs/git-status	git-status	Check command options and preformatted blocks.
+055	Mixed	https://www.rust-lang.org/	Rust	Check redirect handling and landing page text.
+056	Mixed	https://www.python.org/	Python	Check navigation and the news section.
+057	Mixed	https://www.mozilla.org/en-US/	Mozilla	Inspect responsive hero content and links.
+058	Mixed	https://www.w3.org/Style/Examples/007/center.en.html	Centering	Check authored margins and centering.
+059	Mixed	https://www.w3.org/Style/Examples/007/figures.en.html	Figures	Check figures, captions and float behavior.
+060	Mixed	https://css-tricks.com/snippets/css/a-guide-to-flexbox/	Flexbox	Compare diagrams and multi-column examples.
+061	JavaScript	https://quotes.toscrape.com/js/	Albert Einstein	The companion must populate quotes missing from the initial DOM.
+062	JavaScript	https://quotes.toscrape.com/js/page/2/	Marilyn Monroe	Compare the second set of quotes with Chrome.
+063	JavaScript	https://quotes.toscrape.com/js-delayed/	Albert Einstein	Measure delayed content and record a timeout separately.
+064	JavaScript	https://quotes.toscrape.com/scroll	Albert Einstein	Check the first batch. Further scrolling may require live scripts.
+065	JavaScript	https://www.scrapethissite.com/pages/ajax-javascript/	Oscar	Check the initial years. Do not count a nonworking filter as interactive.
+066	JavaScript	https://www.scrapethissite.com/pages/advanced/	Advanced	Compare the enhanced navigation with the initial HTML.
+067	JavaScript	https://todomvc.com/examples/react/dist/	todos	Check the initial user interface. Do not submit a task.
+068	JavaScript	https://todomvc.com/examples/vue/dist/	todos	Check the initial Vue render and text field.
+069	JavaScript	https://todomvc.com/examples/javascript-es6/dist/	todos	Compare the JavaScript example with the framework versions.
+070	JavaScript	https://demo.playwright.dev/todomvc/	todos	Check the first interactive view and its labels.
+071	JavaScript	https://react.dev/learn	Quick Start	Compare the page and loaded playgrounds.
+072	JavaScript	https://vuejs.org/guide/introduction.html	Introduction	Compare code examples and navigation.
+073	JavaScript	https://svelte.dev/playground/hello-world	Hello	Check editor fallback and visible output.
+074	JavaScript	https://angular.dev/tutorials/learn-angular	Angular	Check tutorial content after hydration.
+075	JavaScript	https://www.typescriptlang.org/play/	TypeScript	Check that unsupported editor controls do not freeze navigation.
+076	JavaScript	https://vega.github.io/vega-lite/examples/bar.html	Bar Chart	Compare a chart and its source code.
+077	JavaScript	https://vega.github.io/vega/examples/bar-chart/	Bar Chart	Record canvas or SVG omissions separately.
+078	JavaScript	https://echarts.apache.org/examples/en/index.html	Examples	Check the loaded gallery, labels and visible links.
+079	JavaScript	https://leafletjs.com/examples/quick-start/	Leaflet	Separate map tiles from attribution and text.
+080	JavaScript	https://www.google.com/maps	Maps	Check for consent walls or missing map imagery.
+081	JavaScript	https://earth.nullschool.net/	earth	Expect a graphics-heavy limit. Back must work.
+082	JavaScript	https://www.desmos.com/calculator	Expression 1	Check for a readable shell and record graph limitations.
+083	JavaScript	https://excalidraw.com/	Excalidraw	Check the shell and whether Back remains responsive.
+084	JavaScript	https://www.photopea.com/	Photopea	Record heavy app limits without opening local files.
+085	JavaScript	https://app.diagrams.net/	diagram	Check the initial choice screen without connecting storage.
+086	Limits	https://www.rfc-editor.org/rfc/rfc9110.html	HTTP Semantics	Exercise the snapshot size cap and native retry.
+087	Limits	https://html.spec.whatwg.org/multipage/	HTML Standard	Follow a chapter link and return.
+088	Limits	https://www.w3.org/TR/CSS2/	Cascading Style Sheets	Check long nested contents and anchors.
+089	Limits	https://www.w3.org/TR/WCAG22/	Accessibility Guidelines	Check long structured content and memory.
+090	Limits	https://en.wikipedia.org/wiki/List_of_countries_and_dependencies_by_population	population	Stress table layout, flags and footnotes.
+091	Limits	https://commons.wikimedia.org/wiki/Category:Featured_pictures	Featured pictures	Check image budgets and grayscale conversion.
+092	Limits	https://www.w3.org/WAI/tutorials/images/	Images	Inspect alt text and image links.
+093	Limits	https://www.w3.org/WAI/tutorials/tables/	Tables	Check row headers and example relationships.
+094	Limits	https://www.w3.org/WAI/tutorials/forms/	Forms	Check form labels without submitting data.
+095	Limits	https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf	PDF	Offer a download or a clear unsupported-file message.
+096	Limits	https://www.rfc-editor.org/rfc/rfc20.txt	ASCII	Preserve monospaced text and line endings.
+097	Limits	https://example.org/?benchmark=public	documentation examples	Verify that a query never reaches the companion.
+098	Limits	https://example.org/#benchmark	documentation examples	Keep the fragment local. Check same-page history.
+099	Limits	http://example.org/	documentation examples	Check HTTPS upgrade before handing off.
+100	Limits	https://example.org/cobalt-benchmark-missing-page	404	Handle an intentional missing page and recover with Back.

@@ -1,0 +1,603 @@
+//! Best-effort text paint with sourced runs and a shared line baseline.
+
+use crate::computed_style::{Direction, TextAlign};
+use crate::css_text_page::FontProvider;
+use crate::display_list::{Command, Rect, Rgb, Source};
+use crate::inline_lines::GlyphBitmap;
+
+/// Source text, weight, colour, CSS size, optional inline chip background
+/// as (background, horizontal padding left, horizontal padding right), and
+/// the leaf's resolved generic font family (None follows the block face).
+pub(crate) type Run = (
+    String,
+    bool,
+    u32,
+    u32,
+    bool,
+    bool,
+    Option<usize>,
+    Vec<crate::basic_bidi::Scope>,
+    Option<(u32, u32, u32)>,
+    Option<crate::computed_style::GenericFamily>,
+);
+
+pub(crate) struct Style {
+    pub size: u32,
+    pub line_height: u32,
+    pub align: TextAlign,
+    pub direction: Direction,
+    pub pre: bool,
+    pub background: u32,
+}
+
+/// Darken neutral low-contrast foregrounds against a light e-ink background.
+/// Authored chromatic colours must retain their RGB values on colour panels;
+/// replacing them with a neutral floor silently discarded their hue.
+fn contrast_floor(color: u32, background: u32) -> u32 {
+    let luminance = |c: u32| -> u32 {
+        (((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000
+    };
+    let red = (color >> 16) & 255;
+    let green = (color >> 8) & 255;
+    let blue = color & 255;
+    if red == green && green == blue && luminance(background) > 160 && luminance(color) > 128 {
+        0x0040_4040
+    } else {
+        color
+    }
+}
+
+fn placeholder(size: u32) -> GlyphBitmap {
+    let width = (size / 2).max(3);
+    let height = size.max(4);
+    let mut coverage = vec![0; (width * height) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            if x == 0 || x + 1 == width || y == 0 || y + 1 == height {
+                coverage[(y * width + x) as usize] = 255;
+            }
+        }
+    }
+    GlyphBitmap {
+        left: 0,
+        top: -i32::try_from(height).unwrap_or(256),
+        width,
+        height,
+        coverage,
+    }
+}
+
+/// Byte offset of the next occurrence of `ch` at or after `*offset`,
+/// advancing the cursor past it. The placer may re-request a character
+/// (e.g. measuring both sides of a line-break decision), so a forward-only
+/// scan can miss an occurrence that lies BEHIND the cursor; fall back to
+/// scanning the prefix so the cursor always lands on a real occurrence. A
+/// byte offset inside a multi-byte character would panic the next slice.
+/// The line breaker collapses every ASCII whitespace character (newline, tab,
+/// carriage return, form feed) to one `' '` glyph, so a `' '` glyph can come
+/// from any of them in the source run.
+fn same_char(source: char, glyph: char) -> bool {
+    source == glyph || (glyph == ' ' && source.is_ascii_whitespace())
+}
+
+fn next_occurrence(text: &str, offset: &mut usize, ch: char) -> usize {
+    *offset = (*offset).min(text.len());
+    while !text.is_char_boundary(*offset) {
+        *offset -= 1;
+    }
+    let found = text[*offset..]
+        .char_indices()
+        .find(|(_, c)| same_char(*c, ch))
+        .map(|(i, _)| *offset + i)
+        .or_else(|| {
+            text[..*offset]
+                .char_indices()
+                .find(|(_, c)| same_char(*c, ch))
+                .map(|(i, _)| i)
+        });
+    let Some(byte) = found else {
+        return *offset;
+    };
+    *offset = byte + ch.len_utf8();
+    byte
+}
+
+#[allow(clippy::too_many_lines)] // Measurement, baseline and mask placement share the same run data.
+#[expect(clippy::type_complexity)]
+pub(crate) fn paint<F: FontProvider>(
+    runs: &[Run],
+    font: &F,
+    font_sans: Option<&F>,
+    font_mono: Option<&F>,
+    style: &Style,
+    origin: (i64, i64),
+    width: u32,
+) -> Result<(Vec<Command>, i64, usize, u32, u32, u32, Option<i64>), &'static str> {
+    // Per-leaf family: generic sans/mono map to the supplied faces when the
+    // caller provides them; anything else stays on the block face.
+    let face_of = |leaf: usize| -> &F {
+        match runs[leaf].9 {
+            Some(crate::computed_style::GenericFamily::SansSerif) => font_sans.unwrap_or(font),
+            Some(crate::computed_style::GenericFamily::Monospace) => font_mono.unwrap_or(font),
+            _ => font,
+        }
+    };
+    let refs: Vec<_> = runs.iter().map(|r| (r.0.as_str(), r.1)).collect();
+    let size_of = |leaf: usize| runs[leaf].3.clamp(1, 256);
+    // Shape compatible font spans across DOM/style boundaries. Colour,
+    // decoration and source identity do not break OpenType context.
+    let mut shaped: Vec<Option<Vec<crate::css_text_page::PageCluster>>> =
+        (0..runs.len()).map(|_| None).collect();
+    let mut group_start = 0;
+    while group_start < runs.len() {
+        let mut group_end = group_start + 1;
+        while group_end < runs.len()
+            && runs[group_end].1 == runs[group_start].1
+            && runs[group_end].3 == runs[group_start].3
+            && runs[group_end].4 == runs[group_start].4
+            && runs[group_end].7 == runs[group_start].7
+            && runs[group_end].9 == runs[group_start].9
+        {
+            group_end += 1;
+        }
+        let text: String = runs[group_start..group_end]
+            .iter()
+            .map(|r| r.0.as_str())
+            .collect();
+        if let Some(clusters) = face_of(group_start).page_shape(
+            &text,
+            runs[group_start].3.clamp(1, 256),
+            runs[group_start].1,
+            runs[group_start].4,
+        ) {
+            let mut base = 0;
+            for leaf in group_start..group_end {
+                let end = base + runs[leaf].0.len();
+                let mut local = Vec::new();
+                for c in &clusters {
+                    if c.start >= end || c.end <= base {
+                        continue;
+                    }
+                    let origin = c.start >= base;
+                    local.push(crate::css_text_page::PageCluster {
+                        start: c.start.saturating_sub(base),
+                        end: c.end.min(end) - base,
+                        advance: if origin { c.advance } else { 0 },
+                        missing: origin && c.missing,
+                        bitmap: if origin {
+                            GlyphBitmap {
+                                left: c.bitmap.left,
+                                top: c.bitmap.top,
+                                width: c.bitmap.width,
+                                height: c.bitmap.height,
+                                coverage: c.bitmap.coverage.clone(),
+                            }
+                        } else {
+                            GlyphBitmap {
+                                left: 0,
+                                top: 0,
+                                width: 0,
+                                height: 0,
+                                coverage: Vec::new(),
+                            }
+                        },
+                    });
+                }
+                shaped[leaf] = Some(local);
+                base = end;
+            }
+        }
+        group_start = group_end;
+    }
+    let mut measure_offsets = vec![0_usize; runs.len()];
+    let glyph_width = |ch: char, leaf: usize| {
+        let size = size_of(leaf);
+        let byte = next_occurrence(&runs[leaf].0, &mut measure_offsets[leaf], ch);
+        // A space collapsed from a newline or tab is measured and painted as
+        // a real space, never as the shaped control-character cluster.
+        let collapsed_space = ch == ' '
+            && runs[leaf].0[byte..]
+                .chars()
+                .next()
+                .is_some_and(|c| c != ' ');
+        if let Some(clusters) = if collapsed_space {
+            &None
+        } else {
+            &shaped[leaf]
+        } {
+            if let Some(cluster) = clusters
+                .get(clusters.partition_point(|c| c.end <= byte))
+                .filter(|c| c.start <= byte && c.end > byte)
+            {
+                return Some(if cluster.start == byte {
+                    cluster.advance
+                } else {
+                    0
+                });
+            }
+        }
+        if face_of(leaf).has_glyph(ch, runs[leaf].1) == Some(false) {
+            return Some((size / 2).max(3));
+        }
+        Some(
+            face_of(leaf)
+                .page_advance(ch, size, runs[leaf].1, runs[leaf].4)
+                .unwrap_or((size / 2).max(3)),
+        )
+    };
+    let mut lines = crate::basic_text::place(&refs, width, style.pre, glyph_width)
+        .map_err(|_| "text-layout-bounded")?;
+    let scopes: Vec<_> = runs.iter().map(|r| r.7.as_slice()).collect();
+    let mirrored = crate::basic_bidi::reorder_scoped(&mut lines, &refs, style.direction, &scopes);
+    if lines.glyphs.is_empty() {
+        return Ok((Vec::new(), 0, 0, 0, 0, 0, None));
+    }
+    let mut struts = vec![(0_u32, 0_u32); lines.count as usize];
+    for g in &lines.glyphs {
+        let size = size_of(g.leaf);
+        let (height, baseline) = face_of(g.leaf)
+            .page_character_metrics(g.character, size, g.bold, runs[g.leaf].4)
+            .map_or((size + 4, i32::try_from(size).unwrap_or(16)), |m| {
+                (m.height, m.baseline)
+            });
+        let baseline = u32::try_from(baseline).unwrap_or(size).min(height);
+        let strut = &mut struts[g.line as usize];
+        strut.0 = strut.0.max(baseline);
+        strut.1 = strut.1.max(height.saturating_sub(baseline));
+    }
+    let mut line_tops = Vec::with_capacity(struts.len());
+    let mut line_heights = Vec::with_capacity(struts.len());
+    let mut total_height = 0_i64;
+    for strut in &mut struts {
+        let natural = strut.0.saturating_add(strut.1).max(style.size + 4);
+        let height = style.line_height.max(natural);
+        strut.0 += (height - strut.0 - strut.1) / 2;
+        line_tops.push(total_height);
+        line_heights.push(height);
+        total_height += i64::from(height);
+    }
+    let mut line_widths = vec![0_u32; struts.len()];
+    for g in &lines.glyphs {
+        line_widths[g.line as usize] =
+            line_widths[g.line as usize].max(g.x.saturating_add(g.advance));
+    }
+    let mut commands = Vec::new();
+    let mut missing = 0;
+    let mut chips = 0u32;
+    let mut chips_padded = 0u32;
+    let mut inline_family = 0u32;
+    let mut paint_offsets = vec![0_usize; runs.len()];
+    let mut from = 0;
+    while from < lines.glyphs.len() {
+        let first = lines.glyphs[from];
+        let mut to = from + 1;
+        while to < lines.glyphs.len()
+            && lines.glyphs[to].line == first.line
+            && lines.glyphs[to].leaf == first.leaf
+        {
+            to += 1;
+        }
+        let glyphs = &lines.glyphs[from..to];
+        let size = size_of(first.leaf);
+        let available = width.saturating_sub(line_widths[first.line as usize]);
+        let offset = match style.align {
+            TextAlign::Center => available / 2,
+            TextAlign::Right => available,
+            TextAlign::Initial if style.direction == Direction::Rtl => available,
+            _ => 0,
+        };
+        let mut text_start = usize::MAX;
+        let mut text_end = 0;
+        let missing_before = missing;
+        let mut pens = Vec::new();
+        let keep_text =
+            face_of(first.leaf).retain_page_text() && !mirrored[from..to].contains(&true);
+        let bitmaps: Vec<_> = glyphs
+            .iter()
+            .enumerate()
+            .map(|(local_index, g)| {
+                let byte =
+                    next_occurrence(&runs[g.leaf].0, &mut paint_offsets[g.leaf], g.character);
+                text_start = text_start.min(byte);
+                text_end = text_end.max(byte + g.character.len_utf8());
+                if keep_text {
+                    pens.push((byte, g.x));
+                }
+                if mirrored[from + local_index] {
+                    if let Some(ch) = unicode_bidi_mirroring::get_mirrored(g.character) {
+                        if let Some(bitmap) =
+                            face_of(g.leaf).page_raster(ch, size, g.bold, runs[g.leaf].4)
+                        {
+                            return bitmap;
+                        }
+                    }
+                }
+                if g.character == ' '
+                    && runs[g.leaf].0[byte..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c != ' ')
+                {
+                    // Collapsed newline or tab: a space has no ink.
+                    return GlyphBitmap {
+                        left: 0,
+                        top: 0,
+                        width: 0,
+                        height: 0,
+                        coverage: Vec::new(),
+                    };
+                }
+                if let Some(clusters) = &shaped[g.leaf] {
+                    if let Some(cluster) = clusters
+                        .get(clusters.partition_point(|c| c.end <= byte))
+                        .filter(|c| c.start <= byte && c.end > byte)
+                    {
+                        if cluster.start == byte {
+                            missing += usize::from(cluster.missing);
+                            return GlyphBitmap {
+                                left: cluster.bitmap.left,
+                                top: cluster.bitmap.top,
+                                width: cluster.bitmap.width,
+                                height: cluster.bitmap.height,
+                                coverage: cluster.bitmap.coverage.clone(),
+                            };
+                        }
+                        return GlyphBitmap {
+                            left: 0,
+                            top: 0,
+                            width: 0,
+                            height: 0,
+                            coverage: Vec::new(),
+                        };
+                    }
+                }
+                if face_of(g.leaf).has_glyph(g.character, g.bold) != Some(false) {
+                    if let Some(bitmap) =
+                        face_of(g.leaf).page_raster(g.character, size, g.bold, runs[g.leaf].4)
+                    {
+                        return bitmap;
+                    }
+                }
+                missing += 1;
+                placeholder(size)
+            })
+            .collect();
+        let baseline = i64::from(struts[first.line as usize].0);
+        let seg_left = glyphs.iter().map(|g| g.x).min().unwrap_or(first.x);
+        let seg_extent = glyphs
+            .iter()
+            .map(|g| g.x.saturating_add(g.advance))
+            .max()
+            .unwrap_or(seg_left)
+            .saturating_sub(seg_left);
+        if !std::ptr::eq(face_of(first.leaf), font) {
+            // Segment painted in a family other than the block's (e.g.
+            // inline code in a prose paragraph): counted, never refused.
+            inline_family += 1;
+        }
+        if let Some((chip, pad_left, pad_right)) = runs[first.leaf].8 {
+            // Inline-element background (e.g. `code { background: ... }`): one
+            // fill per (line, run) segment under the glyphs, covering the
+            // glyph-advance extent plus the inline's horizontal padding over
+            // the full line height. Vertical padding is not expanded: the
+            // chip already spans the line box.
+            if seg_extent > 0 {
+                chips += 1;
+                if pad_left != 0 || pad_right != 0 {
+                    chips_padded += 1;
+                }
+                commands.push(Command::Fill {
+                    rect: Rect {
+                        x: i32::try_from(
+                            origin.0 + i64::from(seg_left) - i64::from(pad_left)
+                                + i64::from(offset),
+                        )
+                        .map_err(|_| "chip-x")?,
+                        y: i32::try_from(origin.1 + line_tops[first.line as usize])
+                            .map_err(|_| "chip-y")?,
+                        width: seg_extent
+                            .saturating_add(pad_left)
+                            .saturating_add(pad_right),
+                        height: line_heights[first.line as usize],
+                    },
+                    color: Rgb(
+                        ((chip >> 16) & 255) as u8,
+                        ((chip >> 8) & 255) as u8,
+                        (chip & 255) as u8,
+                    ),
+                    source: Source {
+                        node: runs[first.leaf].6,
+                        action: None,
+                        text_range: None,
+                    },
+                });
+            }
+        }
+        let left = glyphs
+            .iter()
+            .zip(&bitmaps)
+            .map(|(g, b)| i64::from(g.x) + i64::from(b.left))
+            .min()
+            .unwrap_or(0);
+        let right = glyphs
+            .iter()
+            .zip(&bitmaps)
+            .map(|(g, b)| i64::from(g.x) + i64::from(b.left) + i64::from(b.width))
+            .max()
+            .unwrap_or(left);
+        let ink_top = bitmaps
+            .iter()
+            .map(|b| baseline + i64::from(b.top))
+            .min()
+            .unwrap_or(0);
+        let ink_bottom = bitmaps
+            .iter()
+            .map(|b| baseline + i64::from(b.top) + i64::from(b.height))
+            .max()
+            .unwrap_or(ink_top);
+        let w = u32::try_from(right - left).map_err(|_| "glyph-width")?;
+        let h = u32::try_from(ink_bottom - ink_top).map_err(|_| "glyph-height")?;
+        if w > 0 && h > 0 {
+            let count = usize::try_from(w)
+                .ok()
+                .and_then(|w| w.checked_mul(h as usize))
+                .filter(|&n| n <= 4_194_304)
+                .ok_or("glyph-mask-budget")?;
+            let mut mask = vec![0_u8; count];
+            for (g, bitmap) in glyphs.iter().zip(&bitmaps) {
+                let dx = i64::from(g.x) + i64::from(bitmap.left) - left;
+                let dy = baseline + i64::from(bitmap.top) - ink_top;
+                for y in 0..bitmap.height {
+                    for x in 0..bitmap.width {
+                        let dst =
+                            usize::try_from((dy + i64::from(y)) * i64::from(w) + dx + i64::from(x))
+                                .map_err(|_| "glyph-index")?;
+                        let src = (y * bitmap.width + x) as usize;
+                        if dst < mask.len() && src < bitmap.coverage.len() {
+                            mask[dst] = mask[dst].max(bitmap.coverage[src]);
+                        }
+                    }
+                }
+            }
+            let rect = Rect {
+                x: i32::try_from(origin.0 + left + i64::from(offset)).map_err(|_| "text-x")?,
+                y: i32::try_from(origin.1 + line_tops[first.line as usize] + ink_top)
+                    .map_err(|_| "text-y")?,
+                width: w,
+                height: h,
+            };
+            let color = contrast_floor(runs[first.leaf].2, style.background);
+            let text = if keep_text && missing == missing_before {
+                runs[first.leaf]
+                    .0
+                    .get(text_start..text_end)
+                    .and_then(|text| {
+                        let mut positions = pens
+                            .into_iter()
+                            .map(|(byte, x)| {
+                                Some((
+                                    byte.checked_sub(text_start)?,
+                                    i32::try_from(i64::from(x) - left).ok()?,
+                                ))
+                            })
+                            .collect::<Option<Vec<_>>>()?;
+                        positions.sort_unstable_by_key(|pen| pen.0);
+                        Some(Box::new(crate::display_list::TextRun {
+                            text: text.to_owned(),
+                            pens: positions,
+                            baseline: i32::try_from(baseline - ink_top).ok()?,
+                            size,
+                            bold: first.bold,
+                            italic: runs[first.leaf].4,
+                            monospace: font_mono
+                                .is_some_and(|mono| std::ptr::eq(face_of(first.leaf), mono)),
+                        }))
+                    })
+            } else {
+                None
+            };
+            commands.push(Command::GlyphRun {
+                text,
+                bounds: rect,
+                layout: rect,
+                coverage: mask,
+                color: Rgb(
+                    ((color >> 16) & 255) as u8,
+                    ((color >> 8) & 255) as u8,
+                    (color & 255) as u8,
+                ),
+                source: Source {
+                    node: runs[first.leaf].6,
+                    action: None,
+                    text_range: Some((text_start, text_end)),
+                },
+            });
+        }
+        if runs[first.leaf].5 {
+            let color = contrast_floor(runs[first.leaf].2, style.background);
+            commands.push(Command::Fill {
+                rect: Rect {
+                    x: i32::try_from(origin.0 + i64::from(seg_left) + i64::from(offset))
+                        .map_err(|_| "underline-x")?,
+                    y: i32::try_from(origin.1 + line_tops[first.line as usize] + baseline + 1)
+                        .map_err(|_| "underline-y")?,
+                    width: seg_extent,
+                    height: (size / 16).max(1),
+                },
+                color: Rgb(
+                    ((color >> 16) & 255) as u8,
+                    ((color >> 8) & 255) as u8,
+                    (color & 255) as u8,
+                ),
+                source: Source {
+                    node: runs[first.leaf].6,
+                    action: None,
+                    text_range: None,
+                },
+            });
+        }
+        from = to;
+    }
+    Ok((
+        commands,
+        total_height,
+        missing,
+        chips,
+        chips_padded,
+        inline_family,
+        struts.first().map(|s| i64::from(s.0)),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contrast_floor;
+    #[test]
+    fn cursor_remeasurement_and_absent_collapsed_space_stay_on_boundaries() {
+        let text = "a’ब";
+        let mut cursor = 0;
+        assert_eq!(super::next_occurrence(text, &mut cursor, 'a'), 0);
+        assert_eq!(super::next_occurrence(text, &mut cursor, '’'), 1);
+        assert_eq!(super::next_occurrence(text, &mut cursor, 'a'), 0);
+        assert!(text.is_char_boundary(cursor));
+        // A collapsed space can have originated from a tab or newline.
+        assert_eq!(super::next_occurrence(text, &mut cursor, ' '), 1);
+        assert_eq!(cursor, 1);
+        assert_eq!(super::next_occurrence(text, &mut cursor, 'ब'), 4);
+        assert_eq!(cursor, text.len());
+    }
+
+    #[test]
+    fn collapsed_space_maps_back_to_the_source_whitespace_character() {
+        for (text, at) in [("x;\ny", 2), ("x;\ty", 2), ("x; y", 2), ("x;\r\ny", 2)] {
+            let mut cursor = 0;
+            assert_eq!(super::next_occurrence(text, &mut cursor, 'x'), 0);
+            assert_eq!(super::next_occurrence(text, &mut cursor, ';'), 1);
+            assert_eq!(super::next_occurrence(text, &mut cursor, ' '), at);
+        }
+        assert!(super::same_char('\n', ' ') && super::same_char('\u{c}', ' '));
+        // NBSP is not collapsed whitespace and a letter never matches a space.
+        assert!(!super::same_char('\u{a0}', ' ') && !super::same_char('a', ' '));
+        assert!(!super::same_char('\n', 'a'));
+    }
+
+    #[test]
+    fn chromatic_text_keeps_authored_rgb_even_above_neutral_floor() {
+        for colour in [
+            0x00d0_7010,
+            0x00ff_ff00,
+            0x0000_ffff,
+            0x00ff_aabb,
+            0x00ff_00ff,
+        ] {
+            assert_eq!(contrast_floor(colour, 0x00ff_ffff), colour);
+        }
+    }
+
+    #[test]
+    fn light_text_on_light_paper_is_darkened() {
+        assert!(contrast_floor(0x00aa_aaaa, 0x00ff_ffff) <= 0x007f_7f7f);
+        assert_eq!(contrast_floor(0x0011_2233, 0x00ff_ffff), 0x0011_2233);
+        assert_eq!(contrast_floor(0x00ff_ffff, 0x0011_1111), 0x00ff_ffff);
+    }
+}

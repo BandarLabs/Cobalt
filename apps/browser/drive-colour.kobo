@@ -1,0 +1,19 @@
+wait-for Search the web
+tap-id samples
+wait-for Sample pages
+tap-id browser-more
+tap-id navigate
+tap-id native-reader
+tap-id link-4
+wait-for Native image sample
+wait-for-id browser-close
+tap-id browser-more
+tap-id navigate
+tap-id page-view
+wait-for-id browser-close
+shot-colour colour-text-link-images
+tap-id browser-more
+tap-id navigate
+tap-id native-reader
+wait-for Native image sample
+shot-colour semantic-reader-fallback

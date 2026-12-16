@@ -794,6 +794,7 @@ fn a_picture_asked_for_without_a_frame_lays_out_without_one() {
                 max_height_tenths_mm: 100,
                 framed,
                 bleed: false,
+                links: Vec::new(),
             }],
         )
         .layout()
@@ -830,6 +831,7 @@ fn large_pictures_fit_remaining_space_without_hiding_controls() {
                         max_height_tenths_mm: 5000,
                         framed: false,
                         bleed: false,
+                        links: Vec::new(),
                     },
                     Node::Grid {
                         id: NodeId(2),
@@ -892,6 +894,7 @@ fn validation_can_distinguish_a_missing_picture_from_layout() {
             max_height_tenths_mm: 100,
             framed: true,
             bleed: false,
+            links: Vec::new(),
         }],
     );
     let diagnostics = screen.diagnostics_with_pictures(
