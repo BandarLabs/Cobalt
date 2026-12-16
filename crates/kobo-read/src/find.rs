@@ -299,16 +299,16 @@ impl Reader {
             .iter()
             .enumerate()
             .map(|(index, hit)| {
-                Entry::row(
-                    format!("{}{index}", action::FOUND),
-                    &hit.excerpt,
-                    &self.whereabouts(hit.at, hit.offset),
-                    u16::try_from(index + 1).unwrap_or(u16::MAX),
-                )
+                let mut entry = Entry::new(None, format!("{}{index}", action::FOUND), &hit.excerpt);
+                entry.summary =
+                    kobo_ui::drawable_in(&self.whereabouts(hit.at, hit.offset), Face::Text)
+                        .into_owned();
+                entry
             })
             .collect();
         List {
             name: "reader-found",
+            heading: "Search results",
             intro: Some(kobo_ui::drawable_in(&intro, Face::Text).into_owned().into()),
             entries,
             bar: SEARCH_BAR.to_vec(),
