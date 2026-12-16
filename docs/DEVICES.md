@@ -327,7 +327,7 @@ How the reader is reached, and who else can reach it:
   computer's key there is no proof a key works. That leaves the firmware's
   password login as it shipped.
 - The archive also carries the firmware's empty first-login marker,
-  `/.login_pass_set`. Without it some firmware (a Libra Colour on 4.45.23697)
+  `/.login_pass_set`. Without it some firmware (a Libra Colour on 4.45)
   runs an interactive `passwd` on the first login, which swallows the script a
   computer command sends.
 
@@ -388,12 +388,12 @@ firmware ships one, switched off, gated on the name of a file on the book
 partition: `.kobo/ssh-disabled`. Renaming it to `ssh-enabled` is the firmware's
 documented mechanism, and the file says so in its own text. Renaming it back
 is the whole of the uninstall. This was found on a factory-reset Clara BW
-running 4.45.23697, and it replaces the worse answer that came before it:
+running 4.45, and it replaces the worse answer that came before it:
 `EnableDebugServices=true`, which brings up telnet and FTP as root **with no
 password at all** and still does not give you `kobo deploy`.
 
 > [!NOTE]
-> Which firmware first shipped the toggle may depend on the model: a Libra 2 on 4.38.23697 ships `.kobo/ssh-disabled`, and renaming it brings up a working OpenSSH. If your firmware lacks the toggle, install an SSH server yourself and copy your public key (`~/.ssh/kobo_cobalt.pub`) into root's `authorized_keys`. On readers whose `/etc/passwd` gives root a home of `/`, such as the i.MX6 models, that is `/.ssh/authorized_keys`, not `/root/.ssh/`.
+> Which firmware first shipped the toggle may depend on the model: a Libra 2 on 4.38 ships `.kobo/ssh-disabled`, and renaming it brings up a working OpenSSH. If your firmware lacks the toggle, install an SSH server yourself and copy your public key (`~/.ssh/kobo_cobalt.pub`) into root's `authorized_keys`. On readers whose `/etc/passwd` gives root a home of `/`, such as the i.MX6 models, that is `/.ssh/authorized_keys`, not `/root/.ssh/`.
 
 ### Why Cobalt itself is not a `KoboRoot.tgz`
 
@@ -468,7 +468,7 @@ mangled C++ symbols out of a proprietary binary and rewriting the GOT entry
 behind one of them under `mprotect`. None of that can be Rust in any useful
 sense, and all of it is `unsafe`, which this workspace confines to `kobo-abi`.
 It would be NickelMenu again, without NickelMenu's failsafe. The four symbols it
-depends on were checked against this device's firmware (4.45.23697) and are all
+depends on were checked against this device's firmware (4.45) and are all
 present.
 
 ### When it will not answer
@@ -557,7 +557,7 @@ its passive soak has completed.
 ### Tailscale across a session
 
 One reader has run the Tailscale service: a Clara BW (N365) on firmware
-4.46.23852, kernel 4.9.77, approved from a phone and reached over its tailnet
+4.46, kernel 4.9.77, approved from a phone and reached over its tailnet
 from a computer on the same Wi-Fi, and used as an exit node. Staying
 connected, the shared network, and everything on any other reader, have been
 tested against stand-ins for the two Tailscale programs, so a claim below
@@ -617,6 +617,96 @@ on any reader: its memory beside a heavier app, whether its link monitoring
 disturbs the hand-back when it stays connected, how long a reconnect takes
 after the radio returns, and whether a shared network's traffic is carried
 the same way. The app's README lists the evidence to capture on a first run.
+
+### Printing to the reader
+
+Two senders have tried this on a Clara BW, in December 2026: a Mac from its
+command line and a phone from its share sheet, on the same Wi-Fi. Both
+listed the reader by themselves and set it up as a driverless printer with
+the reader's screen as its only paper. Pages went through the question, the
+notice and the Printed pile in Books. The phone laid a web page out for that
+paper, and its 14 pages arrived whole and readable. A sender printing while
+the question waited was told the printer was busy, as it should be. Nothing
+has been tried from a Mac application's print dialog, or with a sleeping
+reader.
+
+With **Print to Kobo** switched on in Settings, under Wi-Fi, the session answers as
+a network printer that takes pictures of pages and nothing else. It listens
+on port 631 and answers local name lookups for a printer service, so a phone
+or a computer on the same Wi-Fi should list it without a driver. The paper it
+offers is the reader's own screen at 300 dots per inch, 90.8 by 122.6 mm on a
+Clara BW, and no other size. The Mac accepted that.
+
+What the reader keeps is what the sender drew on that paper, and the sender
+has to fit a page to it. A document already laid out for Letter or A4, such
+as a PDF or a text file printed from the command line, is cropped by the Mac
+to the reader's paper from its bottom-left corner, so a short page of text
+arrives blank. Print it fitted instead:
+
+```sh
+lp -d <printer> -o fit-to-page document.pdf
+```
+
+The whole page then arrives shrunk onto the reader's screen, small but
+readable. The Mac ignores the standard scaling choice a printer can
+advertise, so the reader cannot ask for fitting itself; offering A4 and
+Letter as well and shrinking on the reader was considered and left out,
+because the paper is meant to be the screen. A sender that lays its document
+out for the paper it is given needs nothing, but no print dialog has been
+tried yet.
+
+The printer is there only while the reader is awake and Cobalt is running.
+It stops when the reader sleeps and comes back about two seconds after it
+wakes, and a sleeping reader is not listed by anything. Pages on their way in
+do not keep the reader awake, so a long document sent to a reader left alone
+can be cut off by its sleep.
+
+The first time a sender prints, the reader asks on its own screen whether to
+allow it, over whatever application is in front. **Allow** is kept for that
+sender across restarts. **Refuse** lasts until the switch is turned off. A
+refused phone said the sender had no permission to use the printer, and
+trying again did not raise the question again, as intended: a refusal is
+meant to stop a sender asking. A refused Mac holds its job waiting for a
+password instead, which no password can release. A
+question nobody answers goes away after two minutes and the sender is told
+the printer is busy. A sender is known by its hardware address when the
+kernel's neighbour table has one, and by its network address otherwise, so a
+phone that changes its private address is asked again, and a machine on the
+same network that takes an allowed sender's address is taken for it. The
+question keeps strangers on a shared network from filling the reader. It is
+not a lock.
+
+The question names a sender the way its owner knows it. The reader asks the
+sender itself, at its address, what it calls itself on the network: a Mac
+answered with its name as typed ("Asha’s laptop"), and a phone, which
+offers its services only under a random identifier, answered with its
+host name, shown with the hyphens made spaces and without the apostrophe it
+drops ("Ashas phone"). A sender that says nothing is named by its
+address. What a sender sends with a job is not used: a Mac sent its login
+name and the phone the word "mobile".
+
+A printed document takes the name of the file or page it was printed from
+when the sender gives one, and a second copy of the same name is numbered:
+"Recipe.pdf", then "Recipe.pdf (1)". The Mac sent the title given to `lp -t`
+and the phone the page's title.
+
+Only senders on the reader's own local network are answered: both ends of a
+connection must be private addresses. A connection over the tailnet is
+closed unread, and the tailnet's own check counts the printer's port as
+accounted for only while the runtime is the program holding it.
+
+A page is shrunk by a whole number while it is read, so the runtime holds
+the page it keeps and one row of the page sent, never the page sent. A
+document is at most 500 pages and 32 MB as kept, and the reader keeps the 40
+newest. They are files of page pictures in `.adds/cobalt/data/printer`, and
+Books shows them in a pile called Printed, which appears once there is one.
+
+An earlier trial saw a reader's own multicast packets not reach a computer
+on the same Wi-Fi, with the cause not found. In the December trial the Mac
+found the printer, its subtypes, its address and its description within a
+second. Should a network drop the reader's multicast, senders that ask the
+group still hear the answer sent straight back to them, and senders that
+only listen for announcements will not see the reader.
 
 ### The three watchdogs
 

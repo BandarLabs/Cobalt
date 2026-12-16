@@ -71,6 +71,14 @@ metadata, not a measured panel. With `--ideal` they show the renderer's own
 RGB. Check an app on `clara-bw-391` as well, because that is what most readers
 have and an accent changes nothing there.
 
+Set `KOBO_SIM_SCHEME=dark` to see an app as a reader set to Dark shows it:
+light text on a dark page. An app does nothing to support it. The runtime
+turns the finished frame and leaves alone what would be wrong turned:
+pictures, covers, QR codes, game boards and the terminal. A drawing that is
+mostly paper and ink, such as a formula, turns with the text around it. The
+simulator is told the scheme and holds it, where a reader set to Auto follows
+the sun, so a check does not change with the hour it runs at.
+
 `tap` resolves the label against the layout the renderer produced and then taps
 the coordinate, through the panel's own touch transform and the renderer's own
 hit-testing. Dispatching the action directly would have been simpler and
@@ -122,6 +130,49 @@ touch node, so the digitiser, the transform, the multitouch decoder and the
 hit-testing all run as they do under a finger. Several `MS:X,Y` steps after
 the first run in one upload, timed on the device. It is behind `device-write`
 and an unlock phrase, and it always lifts.
+
+### Driving a reader with developer mode
+
+A reader whose owner has turned on Developer mode, at the foot of Settings,
+About, can be driven by an ordinary build of `kobo` with no unlock phrase. The
+reader shows a mark in its status bar for as long as the mode is on.
+
+```sh
+kobo dev screen                      # what is on the panel, and where
+kobo dev tap 536,724                 # a finger down and up at that point
+kobo dev swipe 900,700 200,700       # a finger drawn across, 300 ms unless a time is added
+kobo dev key h i enter               # keys, as a connected keyboard sends them
+kobo dev awake 600                   # no sleep for ten minutes
+kobo dev grab --out about.png        # a picture of the panel, as kobo shot --device saves
+kobo dev record --seconds 10         # a film of the panel, as kobo record makes
+```
+
+Each goes to the reader `kobo setup` saved, or to the one named with
+`--device IP` or `--reader NAME`. `kobo dev --help` explains every verb.
+
+`screen` prints the screen's number and the app it belongs to, then a line for
+each thing on it that says or does something: its kind, its rectangle as
+`x,y,width,height`, the action a tap in its middle sends or a dash, and its
+words. The rectangles and the points `tap` and `swipe` take are the same
+pixels, the ones a `grab` saves, so the middle of a rectangle is where to tap
+it. An app drawn sideways does not change them.
+
+These differ from `tap --device` above in where they enter. That one writes to
+the kernel's touch node, so it also tests the digitiser's transform and the
+decoder. These are handed to the running Cobalt session as the touch and key
+events the decoders produce, so they test everything from the session's loop
+onward and need Cobalt to be what is on the panel. The session reads the
+switch for every command, so turning the mode off stops the next one, and a
+reader with it off answers each with "Developer mode is off. Turn it on in
+Settings, About."
+
+That holds for `grab` and `record` too: each asks the session before it reads
+the panel. `kobo shot --device` and `kobo record --device` are older than
+developer mode and are not part of it. They read the panel over the saved
+login with the mode on or off, as anything signed in to the reader can.
+
+On the reader, the same commands are `kobod --dev tap 536,724` and so on, for
+a script that is already signed in over SSH.
 
 To record the simulator rather than photograph it one screen at a time:
 

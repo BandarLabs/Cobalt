@@ -1,0 +1,180 @@
+//! Static plots exported from PDF. The viewport is enough for pagination.
+//! Parse paths and rasterize on the decode worker only when the page is near.
+use kobo_image::Picture;
+use resvg::{tiny_skia, usvg};
+
+const MAX_BYTES: usize = 12 * 1024 * 1024;
+
+fn header(bytes: &[u8]) -> Option<&str> {
+    if bytes.len() > MAX_BYTES {
+        return None;
+    }
+    if !bytes.starts_with(b"<svg") && !bytes.starts_with(b"<?xml") {
+        return None;
+    }
+    let head = bytes.get(..bytes.len().min(4096))?;
+    let start = head.windows(4).position(|w| w == b"<svg")?;
+    let head = head.get(start..)?;
+    let end = head.iter().position(|&b| b == b'>')?;
+    std::str::from_utf8(&head[..end]).ok()
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the ratio is finite and clamped to a 4096 pixel box"
+)]
+pub(super) fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let tag = header(bytes)?;
+    let (width, height) = if let Some(view) = kobo_html::attribute(tag, "viewbox") {
+        let mut parts = view
+            .split(|c: char| c.is_ascii_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+            .skip(2);
+        (
+            parts.next()?.parse::<f64>().ok()?,
+            parts.next()?.parse::<f64>().ok()?,
+        )
+    } else {
+        let side = |key| {
+            kobo_html::attribute(tag, key)?
+                .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+                .parse::<f64>()
+                .ok()
+        };
+        (side("width")?, side("height")?)
+    };
+    if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+        return None;
+    }
+    let side = |n: f64| (4096. * (n / width.max(height))).round().clamp(1., 4096.) as u32;
+    Some((side(width), side(height)))
+}
+
+#[allow(clippy::cast_precision_loss, reason = "the raster fits the panel")]
+pub(super) fn draw(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
+    use usvg::roxmltree::{Document, ParsingOptions};
+    dimensions(bytes)?;
+    let svg = std::str::from_utf8(bytes).ok()?;
+    let doc = Document::parse_with_options(
+        svg,
+        ParsingOptions {
+            nodes_limit: 100_000,
+            ..ParsingOptions::default()
+        },
+    )
+    .ok()?;
+    if !doc.root_element().has_tag_name("svg") {
+        return None;
+    }
+    // PDF converters reuse paths for glyphs. Only allow local references to
+    // leaf graphics or groups without nested instances. Otherwise a few
+    // nested references could multiply a small file enormously.
+    let paths: std::collections::BTreeMap<_, _> = doc
+        .descendants()
+        .filter_map(|node| {
+            let id = node.attribute("id")?;
+            match node.tag_name().name() {
+                "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon"
+                | "image" => {}
+                "g" if !node.descendants().any(|n| n.has_tag_name("use")) => {}
+                _ => return None,
+            }
+            Some((id, node.range().len()))
+        })
+        .collect();
+    let mut expanded = 0_usize;
+    for node in doc.descendants().filter(usvg::roxmltree::Node::is_element) {
+        let name = node.tag_name().name();
+        if node.ancestors().take(65).count() > 64
+            || matches!(
+                name,
+                "filter" | "pattern" | "foreignObject" | "script" | "style"
+            )
+        {
+            return None;
+        }
+        if name == "use" {
+            let id = node
+                .attributes()
+                .find(|a| a.name() == "href")?
+                .value()
+                .strip_prefix('#')?;
+            expanded = expanded.checked_add(*paths.get(id)?)?;
+            if expanded > 32 * 1024 * 1024 {
+                return None;
+            }
+        }
+    }
+    let area = std::sync::atomic::AtomicU64::new(0);
+    let options = usvg::Options {
+        fontdb: super::diagrams::fonts(),
+        font_family: "Literata".into(),
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            resolve_data: Box::new(|_, data, _| {
+                let (w, h) = kobo_image::size(&data).ok()?;
+                let pixels = u64::from(w) * u64::from(h);
+                if area.fetch_add(pixels, std::sync::atomic::Ordering::Relaxed) + pixels
+                    > kobo_image::MAX_PIXELS
+                {
+                    return None;
+                }
+                if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+                    Some(usvg::ImageKind::PNG(data))
+                } else if data.starts_with(&[255, 216]) {
+                    Some(usvg::ImageKind::JPEG(data))
+                } else {
+                    None
+                }
+            }),
+        },
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_xmltree(&doc, &options).ok()?;
+    let size = tree.size();
+    if tree.root().children().is_empty() || fit.0.max(fit.1) > 4096 {
+        return None;
+    }
+    let mut pix = tiny_skia::Pixmap::new(fit.0, fit.1)?;
+    pix.fill(tiny_skia::Color::WHITE);
+    let transform =
+        tiny_skia::Transform::from_scale(fit.0 as f32 / size.width(), fit.1 as f32 / size.height());
+    resvg::render(&tree, transform, &mut pix.as_mut());
+    let rgb = pix
+        .data()
+        .chunks_exact(4)
+        .flat_map(|p| p[..3].iter().copied())
+        .collect();
+    Picture::from_rgb(fit.0, fit.1, rgb).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plot_uses_the_viewport_and_only_local_glyphs() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 50"><defs><path id="a" d="M0 0H100V50H0Z"/></defs><use xlink:href="#a"/></svg>"##;
+        assert_eq!(dimensions(svg), Some((4096, 2048)));
+        let pixels = draw(svg, (300, 150)).unwrap().into_grey();
+        assert_eq!(pixels.len(), 45000);
+        assert!(pixels.iter().all(|&g| g == 0));
+        let grouped = std::str::from_utf8(svg)
+            .unwrap()
+            .replace(r#"<path id="a""#, r#"<g id="a"><path"#)
+            .replace("</defs>", "</g></defs>");
+        assert!(draw(grouped.as_bytes(), (300, 150)).is_some());
+        let nested = grouped.replace("</g>", r##"<use xlink:href="#a"/></g>"##);
+        assert!(draw(nested.as_bytes(), (300, 150)).is_none());
+        for target in ["file:///a", "https://example.org/b.svg", "#missing"] {
+            let xml = std::str::from_utf8(svg).unwrap().replace("#a", target);
+            assert!(draw(xml.as_bytes(), (300, 150)).is_none());
+        }
+        assert!(draw(
+            br#"<svg viewBox="0 0 100 50"><filter id="x"/></svg>"#,
+            (200, 100)
+        )
+        .is_none());
+    }
+}

@@ -264,9 +264,10 @@ def main():
                 # One message per cause: a refused code names the code, and a
                 # computer with no deck.toml names the command that makes one.
                 trouble['status'] = 403
-                drive('tap Refresh', 'wait-for refused this pairing', 'wait-idle')
+                drive('tap Refresh', 'wait-for did not accept this pairing code', 'wait-idle')
                 refused = words(capture('10-code-refused'))
-                assert 'pairing code' in refused, refused
+                assert 'pairing code' in refused and 'Paired with' not in refused, refused
+                assert 'Computer: 127.0.0.1' in refused, refused
                 assert 'Wi-Fi' not in refused and 'Check that Sidekick is open' not in refused
                 trouble['status'] = 404
                 drive('tap Refresh', 'wait-for has no deck yet', 'wait-idle')

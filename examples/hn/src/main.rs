@@ -142,6 +142,40 @@ const SAVED_RETRY: &str = "saved-retry";
 /// Asks for a discussion again, from the banner that says why it is missing.
 const THREAD_RETRY: &str = "thread-retry";
 
+/// The fewest words a page must have, when it has no picture either, to be
+/// opened as an article.
+///
+/// A title and one sentence come to more than this. What came in under it,
+/// over a day of front pages, was the caption a code host's file viewer puts
+/// beside a PDF (four words) and a toy that draws itself with scripts
+/// (sixteen), and each opened as a book of two lines that looked like a
+/// failure nobody had owned up to. Set higher, this would turn away a short
+/// announcement the reader could have taken in at a glance; set lower, it
+/// hands them the two-line book again.
+const READABLE_WORDS: usize = 20;
+
+/// How many bytes of an article's text are read to make that count.
+///
+/// Several times what [`READABLE_WORDS`] words of ordinary length come to,
+/// and no more: the count is taken on every article that is opened, and a
+/// long one has shown it has something to read well before its ten thousandth
+/// word is turned from markup into text on a single slow core.
+const READABLE_SAMPLE: usize = 512;
+
+/// What the discussion says when the story's link is a PDF.
+const LINKS_TO_PDF: &str =
+    "This story links to a PDF, which this reader cannot open. The discussion is still here.";
+
+/// What the discussion says when a story whose link is a PDF is saved: the
+/// story is on the list, and there is no article to go with it.
+const SAVED_WITHOUT_PDF: &str = "The story is on the saved list. It links to a PDF, which \
+    this reader cannot open, so there is no article to save.";
+
+/// What the discussion says when the page behind a story has next to nothing
+/// on it.
+const NOTHING_TO_READ: &str = "This story's page has almost no text on it. It may show a file, \
+    or be built by scripts, which this reader does not run. The discussion is still here.";
+
 /// The bottom bar. Fixed, in this order, on every screen that has a list.
 ///
 /// Saved is last because it is the only one that is not Hacker News: the four
@@ -512,7 +546,10 @@ impl Hn {
             Some(index) if indices.contains(&index) => {
                 let mut entries = vec![("saved-forget", "Take off this list", Glyph::Trash)];
                 if self.stories.get(index).is_some_and(|story| {
-                    story.link.is_some()
+                    story
+                        .link
+                        .as_deref()
+                        .is_some_and(|link| !links_to_pdf(link))
                         && !self.keeper.is_kept(&story.id)
                         && !self.keeper.is_keeping(&story.id)
                 }) {
@@ -1141,6 +1178,13 @@ impl Hn {
             );
             return;
         };
+        if links_to_pdf(&link) {
+            // Said before anything is asked for. The answer is known from
+            // the address, and fetching most of a megabyte to say it would
+            // spend the radio on a file that cannot be shown.
+            self.say_in_thread(context, LINKS_TO_PDF.to_owned());
+            return;
+        }
         let id = story.id.clone();
         self.problem = None;
         self.reading = Some(article_identity(&link));
@@ -1217,6 +1261,12 @@ impl Hn {
                         context.cancel(task);
                     }
                     let memory = self.memory();
+                    if too_little_to_read(&kept.html) {
+                        // Kept by a version that kept whatever came back.
+                        self.reading = None;
+                        self.say_in_thread(context, NOTHING_TO_READ.to_owned());
+                        return;
+                    }
                     if self.book.open_kept(context, kept, memory) {
                         self.view = View::Reading;
                     } else {
@@ -1236,10 +1286,15 @@ impl Hn {
             Heard::Failed(id, advice) => {
                 self.keep_trouble.insert(id.clone(), advice);
                 if self.open_id() == Some(id.as_str()) && self.view == View::Thread {
-                    self.say_in_thread(
-                        context,
-                        format!("The article could not be saved for offline reading. {advice}"),
-                    );
+                    // A PDF is not an article that failed to save. There was
+                    // never one to save, and "could not be saved" reads as
+                    // something to try again.
+                    let said = if advice == kobo_bookview::offline::NOT_A_PAGE {
+                        SAVED_WITHOUT_PDF.to_owned()
+                    } else {
+                        format!("The article could not be saved for offline reading. {advice}")
+                    };
+                    self.say_in_thread(context, said);
                     return;
                 }
             }
@@ -1294,7 +1349,19 @@ impl Hn {
             return;
         };
         let link = story.link.clone().unwrap_or_default();
-        let source = String::from_utf8_lossy(body).into_owned();
+        if kobo_bookview::offline::is_pdf(body) {
+            self.reading = None;
+            self.say_in_thread(context, LINKS_TO_PDF.to_owned());
+            return;
+        }
+        // Cut once, here, and the same cut is what is weighed, kept and
+        // opened. It was cut again for each of those.
+        let cut = kobo_html::article::main_content(&String::from_utf8_lossy(body));
+        if too_little_to_read(&cut) {
+            self.reading = None;
+            self.say_in_thread(context, NOTHING_TO_READ.to_owned());
+            return;
+        }
         // A saved story whose article could not be kept earlier is kept now,
         // from the copy that has just arrived, rather than fetched twice.
         if self.marks.was_saved(&story.id)
@@ -1302,18 +1369,14 @@ impl Hn {
             && !self.keeper.is_keeping(&story.id)
         {
             self.keep_trouble.remove(&story.id);
-            self.keeper.keep_markup(
-                context,
-                &story.id,
-                &link,
-                &kobo_html::article::main_content(&source),
-            );
+            self.keeper.keep_markup(context, &story.id, &link, &cut);
         }
         let memory = self.memory();
-        if !self.book.open_article(context, &source, &link, memory) {
+        if !self.book.open_html(context, &cut, &link, memory) {
             self.say_in_thread(context, "This article arrived empty.".to_owned());
             return;
         }
+        self.book.set_web_source(&link);
         self.view = View::Reading;
         self.problem = None;
         self.show(context);
@@ -1357,6 +1420,13 @@ impl Hn {
         if self.marks.toggle_saved(&story) {
             if let Some(link) = &story.link {
                 self.keep_trouble.remove(&story.id);
+                if links_to_pdf(link) {
+                    self.keep_trouble
+                        .insert(story.id.clone(), kobo_bookview::offline::NOT_A_PAGE);
+                    self.remember(context);
+                    self.say_in_thread(context, SAVED_WITHOUT_PDF.to_owned());
+                    return;
+                }
                 if !self.keeper.keep_page(context, &story.id, link) && self.keeper.is_full() {
                     self.keep_trouble
                         .insert(story.id.clone(), kobo_bookview::offline::NO_ROOM);
@@ -1426,7 +1496,7 @@ impl Hn {
             return;
         };
         self.menu = None;
-        if let Some(link) = &story.link {
+        if let Some(link) = story.link.as_ref().filter(|link| !links_to_pdf(link)) {
             self.keep_trouble.remove(&story.id);
             if self.keeper.failed {
                 self.keeper.retry(context);
@@ -2141,8 +2211,44 @@ fn article_trouble(error: TaskError, site: Option<&str>) -> String {
                 The discussion is still here."
             .to_owned();
     }
-    let problem = Service::new(site.unwrap_or("The article's site")).explain(error);
+    let site = site.unwrap_or("The article's site");
+    if error == TaskError::Unauthorized {
+        // The SDK's sentence for a refusal is about an account, because every
+        // other application that hears one had sent a key. An article is
+        // asked for with nothing, so "did not accept your account" named an
+        // account the reader never had and a password they never typed.
+        return format!(
+            "{site} would not give this page to the reader. It may need a subscription \
+             or a full browser. The discussion is still here."
+        );
+    }
+    let problem = Service::new(site).explain(error);
     format!("{} The discussion is still here.", problem.message)
+}
+
+/// Whether a link's address says it is a PDF: its path, without any query or
+/// fragment, ends in `.pdf` in either case.
+fn links_to_pdf(link: &str) -> bool {
+    let path = link.split(['?', '#']).next().unwrap_or(link);
+    path.len() >= 4
+        && path.is_char_boundary(path.len() - 4)
+        && path[path.len() - 4..].eq_ignore_ascii_case(".pdf")
+}
+
+/// Whether an article cut from a page has too little in it to open: no
+/// picture, and fewer than [`READABLE_WORDS`] words.
+///
+/// A page that is one drawing and a caption is read by looking at it, so a
+/// picture is always enough. Letters are counted as well as words, at six to
+/// a word, because a script written without spaces makes one word of a whole
+/// paragraph, and an article in Japanese would be turned away as four words.
+fn too_little_to_read(cut: &str) -> bool {
+    if !kobo_html::article::picture_sources(cut).is_empty() {
+        return false;
+    }
+    let text = kobo_html::to_text_within(cut, READABLE_SAMPLE);
+    text.split_whitespace().take(READABLE_WORDS).count() < READABLE_WORDS
+        && text.chars().filter(|c| c.is_alphanumeric()).count() < READABLE_WORDS * 6
 }
 
 /// A failed fetch, said as a failure to reach Hacker News.
@@ -3982,6 +4088,21 @@ mod tests {
     }
 
     #[test]
+    fn an_article_hands_its_original_address_to_browse() {
+        let mut device = Device::default();
+        let mut runner = loaded_on(&mut device);
+        let (_, link) = open_linked(&mut runner, &mut device);
+        let commands = runner.action(action_id("read-article"));
+        let commands = device.settle(&mut runner, commands);
+        let page = fetch_for(&commands, &link).unwrap();
+        runner.task_outcome(page, TaskOutcome::Completed(ARTICLE.into()));
+        runner.action(action_id(kobo_read::action::CONTROLS));
+        runner.action(action_id(kobo_read::action::LINKS));
+        assert_eq!(runner.action(action_id(&link)), vec![Command::Launch(link)]);
+        assert_eq!(runner.app().view, View::Reading);
+    }
+
+    #[test]
     fn an_article_opens_at_the_menus_end_rather_than_on_them() {
         let mut device = Device::default();
         let mut runner = loaded_on(&mut device);
@@ -3993,6 +4114,95 @@ mod tests {
         let screen = format!("{:?}", runner.app().book.screen("t").unwrap());
         assert!(screen.contains("The headline"), "{screen}");
         assert!(!screen.contains("Front page"), "{screen}");
+    }
+
+    #[test]
+    fn a_story_that_links_to_a_pdf_says_so_without_asking_for_it() {
+        let mut device = Device::default();
+        let mut runner = loaded_on(&mut device);
+        let (index, _) = open_linked(&mut runner, &mut device);
+        let link = "https://example.org/papers/A-Result.PDF?download=1#page=2";
+        runner.app_mut().stories[index].link = Some(link.to_owned());
+        let commands = runner.action(action_id("read-article"));
+        let commands = device.settle(&mut runner, commands);
+        assert!(fetch_for(&commands, link).is_none(), "the PDF was fetched");
+        assert_eq!(runner.app().view, View::Thread);
+        assert_eq!(runner.app().note.as_deref(), Some(super::LINKS_TO_PDF));
+        // The word in the middle of an address is not the end of its path.
+        assert!(!super::links_to_pdf("https://example.org/pdf/1234"));
+        assert!(!super::links_to_pdf("https://example.org/a.pdf.html"));
+        assert!(super::links_to_pdf("https://example.org/a.pdf"));
+    }
+
+    #[test]
+    fn a_link_that_answers_with_a_pdf_says_so_rather_than_opening_its_bytes() {
+        let mut device = Device::default();
+        let mut runner = loaded_on(&mut device);
+        let (_, link) = open_linked(&mut runner, &mut device);
+        let commands = runner.action(action_id("read-article"));
+        let commands = device.settle(&mut runner, commands);
+        let page = fetch_for(&commands, &link).expect("an unsaved article is fetched");
+        let pdf = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /Catalog >>".to_vec();
+        runner.task_outcome(page, TaskOutcome::Completed(pdf));
+        assert_eq!(runner.app().view, View::Thread);
+        assert_eq!(runner.app().note.as_deref(), Some(super::LINKS_TO_PDF));
+    }
+
+    #[test]
+    fn a_page_with_next_to_nothing_on_it_says_so_rather_than_opening_as_a_book_of_two_lines() {
+        // What a code host's file viewer serves for a PDF to a reader that
+        // runs no scripts: the file's name, a link to its history, its size.
+        let viewer = "<html><body><nav><a href=\"/\">Home</a></nav><main><h1>paper.pdf</h1>\
+            <a href=\"/history\">History</a><span>997 KB</span></main></body></html>";
+        let mut device = Device::default();
+        let mut runner = loaded_on(&mut device);
+        let (_, link) = open_linked(&mut runner, &mut device);
+        let commands = runner.action(action_id("read-article"));
+        let commands = device.settle(&mut runner, commands);
+        let page = fetch_for(&commands, &link).expect("an unsaved article is fetched");
+        runner.task_outcome(page, TaskOutcome::Completed(viewer.into()));
+        assert_eq!(runner.app().view, View::Thread);
+        assert_eq!(runner.app().note.as_deref(), Some(super::NOTHING_TO_READ));
+    }
+
+    #[test]
+    fn a_page_that_is_a_picture_or_is_written_without_spaces_still_has_something_to_read() {
+        assert!(super::too_little_to_read("<h1>paper.pdf</h1><p>997 KB</p>"));
+        assert!(!super::too_little_to_read(
+            "<h1>Tuesday</h1><img src=\"strip.png\" alt=\"\">"
+        ));
+        let unspaced = format!("<p>{}</p>", "\u{6587}".repeat(200));
+        assert!(!super::too_little_to_read(&unspaced));
+        assert!(!super::too_little_to_read(ARTICLE));
+    }
+
+    #[test]
+    fn a_site_that_refuses_an_article_is_not_said_to_have_refused_an_account() {
+        // The article is asked for with no key, so there is no account for
+        // the site to have turned down.
+        let said = super::article_trouble(TaskError::Unauthorized, Some("example.com"));
+        assert!(
+            said.starts_with("example.com would not give this page"),
+            "{said}"
+        );
+        assert!(!said.contains("account"), "{said}");
+        assert!(!said.contains("password"), "{said}");
+        assert!(said.ends_with("The discussion is still here."), "{said}");
+    }
+
+    #[test]
+    fn saving_a_story_that_links_to_a_pdf_keeps_the_story_and_asks_for_nothing() {
+        let mut device = Device::default();
+        let mut runner = loaded_on(&mut device);
+        let (index, _) = open_linked(&mut runner, &mut device);
+        let link = "https://example.org/papers/a-result.pdf";
+        runner.app_mut().stories[index].link = Some(link.to_owned());
+        let id = runner.app().stories[index].id.clone();
+        let commands = runner.action(action_id("save"));
+        let commands = device.settle(&mut runner, commands);
+        assert!(fetch_for(&commands, link).is_none(), "the PDF was fetched");
+        assert!(runner.app().marks.was_saved(&id));
+        assert_eq!(runner.app().note.as_deref(), Some(super::SAVED_WITHOUT_PDF));
     }
 
     #[test]

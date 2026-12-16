@@ -1,5 +1,8 @@
 [workspace]
 members = [
+    "crates/kobo-browser",
+    "crates/kobo-web-document",
+    "crates/kobo-web-layout",
     "crates/kobo-abi",
     "crates/kobo-app-store",
     "crates/kobo-article",
@@ -65,6 +68,7 @@ members = [
     "apps/arxiv",
     "apps/backgammon",
     "apps/birds",
+    "apps/browser",
     "apps/calibre-web",
     "apps/crossword",
     "apps/draft",
@@ -105,7 +109,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.3.72"
+version = "0.3.74"
 edition = "2021"
 rust-version = "1.85.1"
 license = "AGPL-3.0-only"
@@ -136,3 +140,9 @@ codegen-units = 1
 lto = "thin"
 panic = "abort"
 strip = "symbols"
+
+# The reader's font rasteriser, with a bounded glyph cache: on a device with
+# half a gigabyte of memory an unbounded cache is the difference between
+# reading a book and being killed for the memory. See vendor/fontdue/COBALT-CHANGES.md.
+[patch.crates-io]
+fontdue = { path = "vendor/fontdue" }

@@ -21,6 +21,7 @@ fn a_picture_on_a_shelf_survives_the_wire() {
                 max_height_tenths_mm: 600,
                 framed: true,
                 bleed: false,
+                links: Vec::new(),
             },
         ],
     );
@@ -372,4 +373,53 @@ fn a_basic_credential_survives_an_encode_decode_round_trip() {
         panic!("not a spawn");
     };
     assert_eq!(back, work);
+}
+
+#[test]
+fn picture_touch_targets_require_browser_support_and_fit_the_source() {
+    let link = kobo_ui::PictureLink {
+        action: ActionId(11),
+        x: 10,
+        y: 20,
+        width: 90,
+        height: 80,
+    };
+    let picture = |version, links| Frame {
+        version,
+        request_id: 1,
+        message: Message::SetScreen(Screen::new(
+            1,
+            vec![Node::Picture {
+                id: NodeId(1),
+                handle: PictureHandle(1),
+                source: (100, 100),
+                max_height_tenths_mm: 400,
+                framed: false,
+                bleed: false,
+                links,
+            }],
+        )),
+    };
+    let frame = picture(BROWSER_BAR_VERSION, vec![link]);
+    assert_eq!(decode(&encode(&frame).unwrap()).unwrap(), frame);
+    assert!(encode(&picture(BROWSER_BAR_VERSION - 1, vec![link])).is_err());
+    assert!(encode(&picture(
+        VERSION,
+        vec![link; kobo_ui::MAX_PICTURE_LINKS + 1]
+    ))
+    .is_err());
+    for bad in [
+        kobo_ui::PictureLink {
+            x: u32::MAX,
+            ..link
+        },
+        kobo_ui::PictureLink { height: 81, ..link },
+        kobo_ui::PictureLink { width: 0, ..link },
+        kobo_ui::PictureLink {
+            action: ActionId::BACK,
+            ..link
+        },
+    ] {
+        assert!(encode(&picture(VERSION, vec![bad])).is_err());
+    }
 }

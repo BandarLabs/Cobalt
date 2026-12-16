@@ -518,7 +518,7 @@ impl Needles {
             ])
             // The second sleeve is the same rows again: a fresh count for
             // the section, and Undo beside +1 brings the old one back.
-            .button("restart-section", "Start section again")
+            .inline_action("restart-section", "Start section again")
             // Undo still sits beside the increment it reverses: a miscount is
             // fixed with a tap next to the tap that made it.
             .band(

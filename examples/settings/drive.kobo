@@ -7,12 +7,10 @@
 # At the largest text size the list runs to a second page, so the route
 # turns to rows it cannot see and turns back for the ones it left behind.
 wait-for Settings
-expect-missing Connections
 expect Bluetooth
 expect Wi-Fi
-expect On · Not connected
-expect-missing Device
-expect Power & Battery
+expect Not connected
+expect Battery & sleep
 expect 72% · Discharging
 expect-missing Checking…
 shot settings-home
@@ -23,8 +21,8 @@ wait-for This version of Cobalt cannot use Bluetooth on this reader.
 expect-missing Turn on to find devices
 shot settings-bluetooth-unsupported
 tap-id 4294967295
-wait-for Model and versions
-tap-paged Power & Battery
+wait-for About
+tap-paged Battery & sleep
 wait-for Charge
 expect 72%
 expect Status
@@ -41,13 +39,13 @@ tap-id sleep-in-place
 wait-for Goes back to the Kobo reader to sleep
 tap-id 4294967295
 wait-for Settings
-tap-paged Model and versions
+tap-paged About
 wait-for From your computer
 expect This reader
 expect Simulated Kobo Clara BW
 expect For support
 expect 1072 × 1448 pixels
-expect kobo setup
+expect by USB
 expect-missing SIMULATOR:
 expect-missing Reading this reader's details.
 shot settings-about
@@ -57,18 +55,18 @@ maybe-tap-id more
 tap-id 4294967295
 wait-for Settings
 maybe-tap-id previous
-wait-for Model and versions
+wait-for About
 tap-paged Software update
-wait-for Check for updates
+wait-for Check now
 expect Installed
-expect Nothing is downloaded until you choose to install it.
-expect Channel and automatic updates
-expect Stable · Cobalt and apps update on their own
+expect Cobalt
+expect Update options
+expect Stable · Automatic updates for Cobalt and apps
 shot settings-update
-tap Channel and automatic updates
+tap Update options
 wait-for Update Cobalt automatically
 expect Update apps automatically
-expect change back here at any time
+expect Switching back
 expect-missing state, and secrets
 shot settings-update-options
 tap-id channel-beta
@@ -76,9 +74,9 @@ wait-for Confirm update channel
 tap Cancel
 wait-for Update Cobalt automatically
 tap-id 4294967295
-wait-for Check for updates
+wait-for Check now
 scenario offline
-tap Check for updates
+tap Check now
 wait-for This reader is not on Wi-Fi.
 expect-missing this reader is not on a network
 expect Check again

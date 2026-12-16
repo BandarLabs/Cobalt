@@ -1,0 +1,18 @@
+wait-for Search the web
+tap-id samples
+wait-for samples.browse.invalid
+tap-id browser-more
+tap-id navigate
+tap-id page-view
+wait-for samples.browse.invalid
+shot-colour touch-start
+tap-id link-0
+wait-for Notes on reading from paper
+tap-id browser-more
+tap-id navigate
+tap-id page-view
+wait-for 1 of
+shot-colour touch-destination
+tap-id back
+wait-for samples.browse.invalid
+shot-colour touch-restored

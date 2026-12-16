@@ -21,6 +21,13 @@ const SHIPPED_PREFIX: &str = "cobalt.";
 const FRAME_PREFIX: &str = "frame.";
 /// Cobalt's own drawn picture, which needs nothing prepared.
 const COBALT: &str = "cobalt";
+
+/// Whether `name` is a picture the reader draws for itself at each sleep,
+/// Cobalt's own or a scene: nothing is prepared for one and no border
+/// applies to it.
+fn is_drawn(name: &str) -> bool {
+    name == COBALT || kobo_ui::SleepScene::from_name(name).is_some()
+}
 /// Settings' records, as the runtime and Settings both read them.
 const CHOICE: &str = "sleep-picture-choice";
 const FIT: &str = "sleep-picture-fit";
@@ -66,6 +73,9 @@ const USAGE: &str = concat!(
      \x20                 after its file; one with the same name is replaced.\n\
      \x20 choose NAME     Show this picture while asleep, by the name or the\n\
      \x20                 title ls shows. cobalt is Cobalt's own picture.\n\
+     \x20                 moons-night and moons-paper are the month and its\n\
+     \x20                 moon phases, drawn afresh each time the reader\n\
+     \x20                 falls asleep.\n\
      \x20 border on|off   Keep all of the picture inside a white border, or\n\
      \x20                 fill the screen and crop what overhangs.\n\
      \x20 logo top|bottom Where the Cobalt logo sits on the picture.\n\
@@ -194,6 +204,72 @@ const SLEEP_IN_PLACE: &str = "sleep-in-place";
 const SLEEP_IN_PLACE_DEFAULT: &str = "sleep-in-place-default";
 const SLEEP_AFTER: &str = "sleep-after";
 
+const APPEARANCE_USAGE: &str = "\
+usage: kobo appearance status [--json] [--reader NAME | --device IP | --sim]
+       kobo appearance light|dark|auto [--reader NAME | --device IP | --sim]
+
+Auto switches to dark at sunset and back to light at sunrise.";
+
+fn check_appearance(target: &Target) -> Result<(), String> {
+    if matches!(target, Target::Sim)
+        || installed_cobalt(target, false)?
+            .version
+            .as_deref()
+            .is_some_and(|v| kobo_app_store::cobalt_version_at_least(v, "0.3.73"))
+    {
+        Ok(())
+    } else {
+        Err("Update Cobalt on your Kobo to 0.3.73 or later to change screen appearance.".into())
+    }
+}
+
+fn appearance(target: &Target) -> Result<kobod::appearance::Choice, String> {
+    check_appearance(target)?;
+    Ok(Files::of(target)
+        .read(Place::State, kobod::appearance::APPEARANCE_KEY)?
+        .as_deref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(kobod::appearance::Choice::from_word)
+        .unwrap_or_default())
+}
+
+pub fn appearance_command(arguments: &[String]) -> Result<(), String> {
+    if arguments.is_empty() || super::wants_help(arguments) {
+        return super::print_command_help(APPEARANCE_USAGE);
+    }
+    let (as_json, rest) = super::take_json(arguments);
+    one(APPEARANCE_USAGE, &rest, |target, word| {
+        let choice = if word == "status" {
+            appearance(target)?
+        } else {
+            if as_json {
+                return Err(crate::console::usage(
+                    "Use --json with 'kobo appearance status'. Omit it when changing appearance.",
+                ));
+            }
+            let choice = kobod::appearance::Choice::from_word(word).ok_or_else(|| {
+                crate::console::usage("Choose light, dark or auto for screen appearance.")
+            })?;
+            check_appearance(target)?;
+            Files::of(target).write(
+                Place::State,
+                kobod::appearance::APPEARANCE_KEY,
+                choice.word().as_bytes(),
+            )?;
+            choice
+        };
+        if as_json {
+            crate::console::Console::print_json(
+                "appearance status",
+                &serde_json::json!({"appearance":choice.word()}),
+            );
+        } else {
+            println!("Screen appearance: {}", choice.word());
+        }
+        Ok(())
+    })
+}
+
 pub fn sleep_command(arguments: &[String]) -> Result<(), String> {
     if super::wants_help(arguments) {
         return super::print_command_help(SLEEP_USAGE);
@@ -211,10 +287,11 @@ pub fn sleep_command(arguments: &[String]) -> Result<(), String> {
             let sleep = sleep_settings(&target)?;
             let wallpapers = wallpapers(&target)?;
             if as_json {
-                crate::console::Console::print_json(
-                    "sleep status",
-                    &sleep_json(sleep, &wallpapers),
-                );
+                let mut data = sleep_json(sleep, &wallpapers);
+                if let Ok(choice) = appearance(&target) {
+                    data["appearance"] = choice.word().into();
+                }
+                crate::console::Console::print_json("sleep status", &data);
                 return Ok(());
             }
             let title = wallpapers
@@ -231,18 +308,21 @@ pub fn sleep_command(arguments: &[String]) -> Result<(), String> {
             Ok(())
         }
         "stay" => one(SLEEP_USAGE, rest, |target, word| {
-            let stay = match word {
-                "on" => true,
-                "off" => false,
-                _ => return Err(SLEEP_USAGE.to_owned()),
-            };
+            let stay =
+                match word {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(crate::console::usage(
+                        "Use on or off to choose whether your Kobo stays in Cobalt during sleep.",
+                    )),
+                };
             set_stay(target, stay)?;
             println!(
                 "{}",
                 if stay {
                     "The reader stays in Cobalt when asleep and wakes on the same screen."
                 } else {
-                    "The reader goes back to the Kobo reader to sleep."
+                    "Your Kobo leaves Cobalt when it goes to sleep."
                 }
             );
             Ok(())
@@ -252,9 +332,11 @@ pub fn sleep_command(arguments: &[String]) -> Result<(), String> {
                 .parse::<u16>()
                 .ok()
                 .filter(|minutes| SLEEP_AFTER_CHOICES.contains(minutes))
-                .ok_or_else(|| SLEEP_USAGE.to_owned())?;
+                .ok_or_else(|| {
+                    crate::console::usage("Choose a sleep timer of 5, 15, 30 or 60 minutes.")
+                })?;
             set_sleep_after(target, minutes)?;
-            println!("An untouched reader sleeps after {minutes} min.");
+            println!("Your Kobo will sleep after {minutes} minutes of inactivity.");
             Ok(())
         }),
         _ => Err(SLEEP_USAGE.to_owned()),
@@ -268,6 +350,9 @@ const UPDATES_USAGE: &str = concat!(
      \x20      kobo updates notes [--json] ",
     crate::targets::target_choice!(),
     "\n\
+     \x20      kobo updates now [--json] ",
+    crate::targets::target_choice!(),
+    "\n\
      \x20      kobo updates cobalt on|off ",
     crate::targets::target_choice!(),
     "\n\
@@ -278,9 +363,8 @@ const UPDATES_USAGE: &str = concat!(
     crate::targets::target_choice!(),
     "\n\
      \n\
-     How the reader updates itself, as Settings, Software update sets it on\n\
-     the reader. This is the reader's own choice; kobo update updates this\n\
-     computer's kobo command.\n\
+     Manage updates on your Kobo. To update the command on this computer,\n\
+     use kobo update.\n\
      \n\
      \x20 status              Whether Cobalt and its apps update by themselves,\n\
      \x20                     and which channel they come from.\n\
@@ -288,8 +372,13 @@ const UPDATES_USAGE: &str = concat!(
      \x20                     reader's channel newer than its Cobalt: what an\n\
      \x20                     update would bring. Read from GitHub by this\n\
      \x20                     computer.\n\
-     \x20 cobalt on|off       Install new Cobalt releases by itself, or not.\n\
-     \x20 apps on|off         Update installed apps by themselves, or not.\n\
+     \x20 now                 Check the selected channel and install any newer\n\
+     \x20                     release, even if automatic updates are off. Leave\n\
+     \x20                     your Kobo idle for a minute to download it. The\n\
+     \x20                     update takes effect the next time Cobalt starts.\n\
+     \x20                     Use notes to review releases without installing.\n\
+     \x20 cobalt on|off       Turn automatic Cobalt updates on or off.\n\
+     \x20 apps on|off         Turn automatic app updates on or off.\n\
      \x20 channel stable|beta Take releases from the stable or the beta\n\
      \x20                     channel. Beta gets changes first and is tested\n\
      \x20                     less; going back waits for stable to catch up.\n",
@@ -372,20 +461,171 @@ pub fn updates(target: &Target) -> Result<Updates, String> {
         }))
 }
 
-/// The Cobalt release the reader runs, as its install names it. The
-/// simulator has no install of its own to name.
-fn installed_cobalt(target: &Target) -> Result<Option<String>, String> {
-    match target {
-        Target::Sim => Ok(None),
-        Target::Device(host) => {
-            let output = remote(
-                host,
-                &format!("cat '{COBALT_ROOT}/VERSION' 2>/dev/null; true\n"),
-            )?;
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-            Ok((!text.is_empty()).then_some(text))
+/// A development build can replace the binaries without changing VERSION.
+/// Ask the installed binary first. Its usage lists the supported commands,
+/// so a backport can offer updates without guessing from a release number.
+#[derive(Default)]
+struct ReaderBuild {
+    version: Option<String>,
+    can_update_now: Option<bool>,
+}
+
+impl ReaderBuild {
+    fn read(output: &str) -> Self {
+        let mut build = Self::default();
+        let mut marker = None;
+        for line in output.lines().map(str::trim) {
+            if let Some(version) = line.strip_prefix("kobod ") {
+                if kobo_app_store::cobalt_version_at_least(version, "0.0.0") {
+                    build.version = Some(version.to_owned());
+                }
+            } else if let Some(version) = line.strip_prefix("marker ") {
+                if kobo_app_store::cobalt_version_at_least(version, "0.0.0") {
+                    marker = Some(version.to_owned());
+                }
+            } else if line.contains("usage: kobod ") {
+                build.can_update_now = Some(
+                    line.split_ascii_whitespace()
+                        .any(|word| word.trim_matches(['[', ']']) == "--update-now"),
+                );
+            }
+        }
+        build.version = build.version.or(marker);
+        build
+    }
+}
+
+fn installed_cobalt(target: &Target, check_updates: bool) -> Result<ReaderBuild, String> {
+    let Target::Device(host) = target else {
+        return Ok(ReaderBuild::default());
+    };
+    let mut script = format!(
+        "'{KOBOD}' 2>/dev/null | sed -n '1p'\n\
+         printf 'marker %s\\n' \"$(cat '{COBALT_ROOT}/VERSION' 2>/dev/null)\"\n"
+    );
+    if check_updates {
+        // Older binaries print usage on stderr and exit with a nonzero status.
+        let _ = writeln!(script, "'{KOBOD}' --help 2>&1 || true");
+    }
+    let output = remote(host, &script)?;
+    Ok(ReaderBuild::read(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// What the reader's Cobalt found when it was asked to check for a newer
+/// release.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UpdateFound {
+    /// Nothing newer than this version is on its channel.
+    Current(String),
+    /// This version is, and the reader will install it.
+    Newer(String),
+}
+
+impl UpdateFound {
+    /// What to tell the owner. A newer release is not installed by the time
+    /// this is said, so it says when it will be and not that it was.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::Current(version) => {
+                format!("Cobalt {version} is up to date on this channel.")
+            }
+            Self::Newer(version) => format!(
+                "Cobalt {version} is available. Leave your Kobo idle for a minute to let it download. \
+                 Once downloaded, the update takes effect the next time Cobalt starts."
+            ),
         }
     }
+
+    #[must_use]
+    pub fn json(&self) -> serde_json::Value {
+        let (found, version) = match self {
+            Self::Current(version) => ("current", version),
+            Self::Newer(version) => ("newer", version),
+        };
+        serde_json::json!({ "found": found, "version": version, "said": self.sentence() })
+    }
+
+    /// Reads what `kobod --update-now` printed and how it ended.
+    ///
+    /// The reader's Cobalt makes the check and words its own refusals, so
+    /// one of those is passed on as it was said. A Cobalt from before this
+    /// answers the flag with its usage, and a reader with no Cobalt has no
+    /// `kobod` to run, and each of those is said as what it is.
+    ///
+    /// # Errors
+    ///
+    /// The sentence that says why nothing was found out.
+    pub fn read(host: &str, worked: bool, stdout: &str, stderr: &str) -> Result<Self, String> {
+        if worked {
+            let line = stdout.lines().rev().find(|line| !line.trim().is_empty());
+            return match line.and_then(|line| line.trim().split_once(' ')) {
+                Some(("current", version)) => Ok(Self::Current(version.trim().to_owned())),
+                Some(("found", version)) => Ok(Self::Newer(version.trim().to_owned())),
+                _ => Err(format!(
+                    "The reader at {host} answered in a way this kobo does not know. \
+                     Update kobo on this computer: kobo update"
+                )),
+            };
+        }
+        if stderr.contains("usage: kobod") {
+            return Err("This version of Cobalt can only check for updates on your Kobo. Open Settings → Software update → Check for updates.".to_owned());
+        }
+        if stderr.contains("kobod: not found") || stderr.contains("No such file") {
+            return Err(format!("There is no Cobalt on the reader at {host}."));
+        }
+        let said = stderr
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(|line| line.strip_prefix("kobod: ").unwrap_or(line))
+            .unwrap_or_default();
+        if said.is_empty() {
+            return Err(format!(
+                "The reader at {host} did not check and did not say why."
+            ));
+        }
+        Err(said.to_owned())
+    }
+}
+
+/// Longer than the reader's Cobalt is given to answer, which is a minute.
+const UPDATE_ASK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
+
+/// Asks the Cobalt open on a reader to check for a newer release now.
+///
+/// Nothing is installed from here. The reader makes the check and installs
+/// what it finds by its own path, so this is the same update an owner gets
+/// by waiting, sooner.
+///
+/// # Errors
+///
+/// When the reader cannot be reached, its Cobalt is not open or is too old
+/// to be asked, or the check could not be made.
+pub fn ask_for_update(target: &Target) -> Result<UpdateFound, String> {
+    let Target::Device(host) = target else {
+        return Err("The simulator has no releases to check for. Name a reader.".to_owned());
+    };
+    let output = super::run_remote_shell(
+        &format!("root@{host}"),
+        &format!("exec '{COBALT_ROOT}/bin/kobod' --update-now\n"),
+        UPDATE_ASK_TIMEOUT,
+    )
+    .map_err(super::unreachable_device)?;
+    if output.status.code() == Some(255) {
+        return Err(super::unreachable_device(super::remote_shell_error(
+            format!("The reader at {host} did not answer"),
+            &output.stdout,
+            &output.stderr,
+        )));
+    }
+    UpdateFound::read(
+        host,
+        output.status.success(),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
 }
 
 /// Changes one of the reader's update choices and keeps the others.
@@ -413,11 +653,13 @@ pub fn updates_command(arguments: &[String]) -> Result<(), String> {
     let on_off = |word: &str| match word {
         "on" => Ok(true),
         "off" => Ok(false),
-        _ => Err(UPDATES_USAGE.to_owned()),
+        _ => Err(crate::console::usage(
+            "Choose on or off for automatic updates.",
+        )),
     };
     let say = |chosen: Updates| {
         println!(
-            "Cobalt updates by itself: {}\nApps update by themselves: {}\nChannel: {}",
+            "Automatic Cobalt updates: {}\nAutomatic app updates: {}\nKobo update channel: {}",
             if chosen.cobalt { "on" } else { "off" },
             if chosen.apps { "on" } else { "off" },
             if chosen.beta { "beta" } else { "stable" }
@@ -445,16 +687,32 @@ pub fn updates_command(arguments: &[String]) -> Result<(), String> {
                 return Err(UPDATES_USAGE.to_owned());
             }
             let beta = updates(&target)?.beta;
-            let installed = installed_cobalt(&target)?;
+            let build = installed_cobalt(&target, as_json)?;
+            let installed = build.version;
             let listing = crate::release_notes::fetch()?;
             let releases = crate::release_notes::newer(&listing, beta, installed.as_deref());
             if as_json {
-                crate::console::Console::print_json(
-                    "updates notes",
-                    &crate::release_notes::answer(installed.as_deref(), beta, &releases),
-                );
+                let mut data = crate::release_notes::answer(installed.as_deref(), beta, &releases);
+                if let Some(supported) = build.can_update_now {
+                    data["can_update_now"] = supported.into();
+                }
+                crate::console::Console::print_json("updates notes", &data);
             } else {
                 crate::release_notes::print(installed.as_deref(), beta, &releases);
+            }
+            Ok(())
+        }
+        "now" => {
+            let (as_json, rest) = super::take_json(rest);
+            let (named, target) = parse_for(UPDATES_USAGE, &rest)?;
+            if !named.is_empty() {
+                return Err(UPDATES_USAGE.to_owned());
+            }
+            let found = ask_for_update(&target)?;
+            if as_json {
+                crate::console::Console::print_json("updates now", &found.json());
+            } else {
+                println!("{}", found.sentence());
             }
             Ok(())
         }
@@ -472,7 +730,11 @@ pub fn updates_command(arguments: &[String]) -> Result<(), String> {
             let beta = match word {
                 "beta" => true,
                 "stable" => false,
-                _ => return Err(UPDATES_USAGE.to_owned()),
+                _ => {
+                    return Err(crate::console::usage(
+                        "Choose stable or beta for your Kobo’s update channel.",
+                    ))
+                }
             };
             say(change_updates(target, |chosen| chosen.beta = beta)?);
             Ok(())
@@ -786,6 +1048,11 @@ pub fn wallpapers(target: &Target) -> Result<Wallpapers, String> {
         title: "Cobalt".to_owned(),
         sent: false,
     }];
+    pictures.extend(kobo_ui::SleepScene::ALL.map(|scene| Wallpaper {
+        name: scene.name().to_owned(),
+        title: scene.title().to_owned(),
+        sent: false,
+    }));
     pictures.extend(
         super::SHIPPED_WALLPAPERS
             .iter()
@@ -883,9 +1150,10 @@ pub fn sleep_json(sleep: SleepSettings, wallpapers: &Wallpapers) -> serde_json::
 /// The bytes of one picture there is to choose, so a computer can show it.
 ///
 /// Cobalt's own drawn picture has none: it is drawn at each sleep, so there
-/// is nothing to show but its name. A shipped picture is the copy built into
-/// this command; one the owner sent, or a Frame photo, is read from the
-/// reader.
+/// is nothing to show but its name. A scene is drawn at each sleep too, but
+/// what it shows depends on the day, so it is drawn here as the reader would
+/// draw it now. A shipped picture is the copy built into this command; one
+/// the owner sent, or a Frame photo, is read from the reader.
 ///
 /// # Errors
 ///
@@ -894,6 +1162,9 @@ pub fn sleep_json(sleep: SleepSettings, wallpapers: &Wallpapers) -> serde_json::
 pub fn picture_bytes(target: &Target, name: &str) -> Result<Option<Vec<u8>>, String> {
     if name == COBALT {
         return Ok(None);
+    }
+    if let Some(scene) = kobo_ui::SleepScene::from_name(name) {
+        return scene_png(scene, &Files::of(target).panel()?).map(Some);
     }
     if let Some(file) = name.strip_prefix(SHIPPED_PREFIX) {
         return super::SHIPPED_WALLPAPERS
@@ -920,6 +1191,48 @@ pub fn picture_bytes(target: &Target, name: &str) -> Result<Option<Vec<u8>>, Str
     found
         .map(Some)
         .ok_or_else(|| format!("The reader has no picture called {name}"))
+}
+
+/// `scene` as a PNG, drawn for `panel` as it would be if the reader fell
+/// asleep now, by the clock in Greenwich: this is a picture to choose by,
+/// and the hours around the turn of a month when that names the wrong one
+/// do not change what it looks like.
+fn scene_png(scene: kobo_ui::SleepScene, panel: &Panel) -> Result<Vec<u8>, String> {
+    let wrong_size = || "the reader's panel has no size".to_owned();
+    let (width, height) = (
+        i32::try_from(panel.width).map_err(|_| wrong_size())?,
+        i32::try_from(panel.height).map_err(|_| wrong_size())?,
+    );
+    // The scene is set in real type, which this command otherwise never
+    // draws with, so the faces are loaded here the first time one is asked
+    // for.
+    kobo_text::install(kobo_ui::DisplayMetrics::for_panel(
+        width,
+        height,
+        i32::from(panel.pixels_per_inch),
+        kobo_ui::TextScale::default(),
+    ))
+    .map_err(|error| format!("{} could not be drawn: {error}", scene.title()))?;
+    let mut surface = kobo_ui::Surface::new(panel.width as usize, panel.height as usize);
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
+        .unwrap_or(0);
+    scene.draw(
+        &mut surface,
+        panel.colour,
+        kobo_ui::SleepMoment {
+            unix,
+            offset_minutes: 0,
+        },
+        None,
+    );
+    match &surface.chroma {
+        Some(plane) => kobo_image::encode_png_rgb(panel.width, panel.height, plane),
+        None => kobo_image::encode_png_grey(panel.width, panel.height, &surface.pixels),
+    }
+    .map_err(|error| format!("{} could not be saved as a picture: {error}", scene.title()))
 }
 
 /// Frame's names for its photos, from its manifest: a header line, then one
@@ -1079,7 +1392,7 @@ pub fn choose(target: &Target, word: &str) -> Result<Wallpaper, String> {
     let wallpapers = wallpapers(target)?;
     let picture = find(&wallpapers, word)?.clone();
     let files = Files::of(target);
-    if picture.name == COBALT {
+    if is_drawn(&picture.name) {
         files.remove(Place::Settings, PREPARED)?;
     } else {
         prepare_and_keep(&files, &picture.name, wallpapers.border)?;
@@ -1130,7 +1443,7 @@ pub fn set_border(target: &Target, border: bool) -> Result<(), String> {
     let wallpapers = wallpapers(target)?;
     let files = Files::of(target);
     files.write(Place::State, FIT, if border { b"whole" } else { b"fill" })?;
-    if wallpapers.chosen != COBALT && wallpapers.border != border {
+    if !is_drawn(&wallpapers.chosen) && wallpapers.border != border {
         prepare_and_keep(&files, &wallpapers.chosen, border)?;
     }
     Ok(())
@@ -1356,6 +1669,76 @@ fn remote(host: &str, script: &str) -> Result<super::RemoteShellOutput, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reader_binary_takes_precedence_over_an_older_install_marker() {
+        let build = ReaderBuild::read(
+            "kobod 0.3.73\nmarker 0.3.72\nkobod: usage: kobod [--apps installed]\n",
+        );
+        assert_eq!(build.version.as_deref(), Some("0.3.73"));
+        assert_eq!(build.can_update_now, Some(false));
+        let backport = ReaderBuild::read(
+            "kobod 0.3.72\nmarker 0.3.73\nusage: kobod [--update-now] [--apps installed]\n",
+        );
+        assert_eq!(backport.version.as_deref(), Some("0.3.72"));
+        assert_eq!(backport.can_update_now, Some(true));
+    }
+
+    #[test]
+    fn a_reader_without_a_version_banner_can_still_report_its_install() {
+        let build = ReaderBuild::read("kobod unknown\nmarker 0.3.69\n");
+        assert_eq!(build.version.as_deref(), Some("0.3.69"));
+        assert_eq!(build.can_update_now, None);
+        assert_eq!(ReaderBuild::read("marker \n").version, None);
+    }
+
+    #[test]
+    fn what_the_reader_found_is_read_from_its_last_line_and_said_as_what_happens_next() {
+        let current = UpdateFound::read("192.168.1.23", true, "current 0.3.73\n", "").unwrap();
+        assert_eq!(current, UpdateFound::Current("0.3.73".to_owned()));
+        assert_eq!(
+            current.sentence(),
+            "Cobalt 0.3.73 is up to date on this channel."
+        );
+        let newer = UpdateFound::read("192.168.1.23", true, "noise\nfound 0.3.74\n\n", "").unwrap();
+        assert_eq!(newer, UpdateFound::Newer("0.3.74".to_owned()));
+        // Not installed yet, so it does not say it was.
+        assert!(
+            newer.sentence().contains("is available"),
+            "{}",
+            newer.sentence()
+        );
+        assert!(newer.sentence().contains("next time Cobalt starts"));
+        assert_eq!(newer.json()["found"], "newer");
+        assert_eq!(newer.json()["version"], "0.3.74");
+        assert!(UpdateFound::read("192.168.1.23", true, "installed 0.3.74\n", "").is_err());
+        assert!(UpdateFound::read("192.168.1.23", true, "", "").is_err());
+    }
+
+    #[test]
+    fn a_reader_that_did_not_check_says_why_in_its_own_words_or_is_named_for_what_it_is() {
+        let read = |stderr: &str| UpdateFound::read("192.168.1.23", false, "", stderr).unwrap_err();
+        assert_eq!(
+            read("kobod: Cobalt did not answer. It checks for updates only while it is open on the reader.\n"),
+            "Cobalt did not answer. It checks for updates only while it is open on the reader."
+        );
+        let old = read("kobod: usage: kobod [--sim-socket PATH --frame PATH] [--present APP]\n");
+        assert!(
+            old.contains("Settings → Software update → Check for updates"),
+            "{old}"
+        );
+        assert!(!old.contains("192.168.1.23"), "{old}");
+        let none = read("sh: /mnt/onboard/.adds/cobalt/bin/kobod: not found\n");
+        assert!(none.contains("no Cobalt"), "{none}");
+        let silent = read("");
+        assert!(silent.contains("did not say why"), "{silent}");
+    }
+
+    #[test]
+    fn updates_now_takes_a_reader_and_nothing_else() {
+        assert!(updates_command(&arguments(&["now", "--sim"])).is_err());
+        assert!(updates_command(&arguments(&["now", "extra", "--sim"])).is_err());
+    }
 
     fn arguments(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()

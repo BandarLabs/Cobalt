@@ -188,8 +188,8 @@ def main():
                 # An empty shelf offers to add a work; the work number is the
                 # address form a reader copies off the archive.
                 drive("wait-for Add an AO3 work", "wait-idle", timeout=300)
-                drive("tap Add", "wait-for Work address or number")
-                drive("tap-id kb.layer", "type 4242", "tap Open work",
+                drive("tap-id number", "wait-for Work address or number")
+                drive("type 4242", "tap Open work",
                       "wait-for The Lantern Library", "wait-for River Quill",
                       "wait-for A synthetic fixture.", "wait-idle", timeout=300)
                 capture("fanshelf-epub-work")
@@ -202,7 +202,7 @@ def main():
                 # The frozen evidence clock also paces the one-second request
                 # spacing; advance it so the download fetch fires. A download
                 # started from the work screen opens the reader when it lands.
-                drive("tap Download EPUB", "clock advance 1500",
+                drive("tap-id download", "clock advance 1500",
                       "wait-for A Walk by the River", "wait-idle", timeout=300)
                 capture("fanshelf-epub-reading")
                 assert archive.epub_bytes == len(epub), \
@@ -214,6 +214,10 @@ def main():
                            "the book opened straight into BookView on its first "
                            "page (A Walk by the River, page 1 of 12)"))
 
+                # Compare the rendered page, since the text at page three
+                # depends on the reader's text size.
+                drive("tap-at 942 702", "tap-at 942 702", "wait-idle")
+                capture("fanshelf-epub-page")
                 drive("tap Back", "wait-for Read", timeout=300)
                 drive("tap Shelf", "wait-for reading", "wait-for Ready offline: 1 work",
                       "wait-idle", timeout=300)
@@ -225,10 +229,21 @@ def main():
                            "the downloaded copy persisted and the reading state "
                            "survived leaving the reader"))
 
+                drive("restart", "wait-for Continue reading", "wait-idle",
+                      "tap-id resume", "wait-idle", timeout=300)
+                capture("fanshelf-epub-resumed")
+                assert (out / "fanshelf-epub-page.png").read_bytes() == (
+                    out / "fanshelf-epub-resumed.png").read_bytes(), "resume changed the page"
+                assert archive.epub_bytes == len(epub), "resume fetched another EPUB"
+                result["checks"].append(dict(
+                    name="resume after restart", status="passed",
+                    detail="Continue reading opened the same page offline"))
+                drive("tap Back", "wait-for Read", "tap Shelf", "wait-idle")
+
                 # A chapter is posted. Checking finds it and downloads it in
                 # the same tap; nothing waits on a second screen.
                 archive.chapters = 13
-                drive("tap The Lantern Library", "wait-for-id more", "tap-id more",
+                drive("tap-id work-0", "wait-for-id more", "tap-id more",
                       "tap Check for new chapters", "clock advance 1500", "wait-idle",
                       "clock advance 1500", "wait-idle", "clock advance 1500",
                       "wait-for New chapters downloaded.", "wait-idle",
@@ -247,13 +262,13 @@ def main():
 
                 drive("tap Updates", "wait-for Update all", "tap Update all",
                       "clock advance 1500", "wait-idle", "clock advance 1500",
-                      "wait-for Checked 1 work. No new chapters.", "wait-idle",
+                      "wait-for Checked 1 work. No further chapters.", "wait-idle",
                       timeout=300)
                 capture("fanshelf-epub-update-all")
                 result["checks"].append(dict(
                     name="update all", status="passed",
                     detail="Update all checked the one work in progress and "
-                           "ended on a single sentence saying nothing was new"))
+                           "kept its unopened chapters ready to read"))
                 result["status"] = "passed"
             finally:
                 stop()

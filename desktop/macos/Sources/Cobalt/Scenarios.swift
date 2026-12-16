@@ -93,6 +93,7 @@ enum Scenarios {
                 if let lost { return .failure(lost) }
                 return .success(stage.client(patience: Patience(everything: 3600)))
             }
+            store.cacheWallpapers = false
             // A state in which the first answer never comes cannot be
             // waited for, so it is started and left to get as far as it
             // gets.
@@ -169,7 +170,7 @@ enum Scenarios {
     // the other half of what Swift 6.1 stops on, described above.
     private nonisolated static let clara = "/Volumes/KOBOeReader"
     private nonisolated static let libra = "/Volumes/KOBOeReader 1"
-    private static let noRelease = "This copy of the kobo command was not installed with a Cobalt release, so it has nothing to put on a reader. Install it from https://bandarlabs.github.io/Cobalt/ and open this window again."
+    private static let noRelease = "The Kobo installer is missing. Reinstall Cobalt from https://bandarlabs.github.io/Cobalt/ and reopen the app."
 
     private static func reader(
         volume: String = clara,
@@ -264,7 +265,7 @@ enum Scenarios {
 
     private static var installPlan: StandIn.Reply {
         ok([
-            "undo": false, "release": "0.3.37", "untested": NSNull(),
+            "undo": false, "release": "0.3.73", "untested": NSNull(),
             "lines": [
                 "would install Cobalt into /Volumes/KOBOeReader/.adds/cobalt",
                 "would enable the firmware's root SSH server by renaming .kobo/ssh-disabled",
@@ -554,7 +555,7 @@ enum Scenarios {
         var answer = sendAnswer(waiting: [])
         let now = Int(noon.timeIntervalSince1970)
         answer["history"] = [
-            ["id": "h0", "at": now - 120, "title": "https://tides.example.org/tables/2026", "url": "https://tides.example.org/tables/2026", "kind": "article", "outcome": "failed", "note": "The site answered with a check for people instead of the page, so it could not be read here."],
+            ["id": "h0", "at": now - 120, "title": "https://tides.example.org/tables/2026", "url": "https://tides.example.org/tables/2026", "kind": "article", "outcome": "failed", "note": "The site requires human verification before it shows the article."],
             ["id": "h1", "at": now - 900, "title": "How the Tide Tables Are Made, and Why They Are Sometimes Wrong", "url": "https://tides.example.org/how-the-tables-are-made", "site": "tides.example.org", "kind": "article", "outcome": "sent"],
             ["id": "h2", "at": now - 7_200, "title": "Common kingfisher", "url": "https://en.wikipedia.org/wiki/Common_kingfisher", "site": "en.wikipedia.org", "kind": "article", "outcome": "sent", "note": "It was already on your Kobo."],
             ["id": "h3", "at": now - 90_000, "title": "Middlemarch", "kind": "book", "outcome": "sent"],
@@ -596,6 +597,9 @@ enum Scenarios {
     nonisolated static func sleepPicture(named name: String) -> Data {
         let file = name.hasPrefix("cobalt.") ? String(name.dropFirst("cobalt.".count)) : name
         let asset = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("assets/wallpapers/\(file)")
+        if name.hasPrefix("moons-") {
+            return pictures.flatMap { try? Data(contentsOf: $0.appendingPathComponent(name)) } ?? Data()
+        }
         return (try? Data(contentsOf: asset)) ?? picture(named: name)
     }
 
@@ -631,10 +635,12 @@ enum Scenarios {
         "birds": ok(["running": false, "state": "stopped", "source": "http://localhost:8080", "delivered_at": NSNull(), "failing_since": NSNull(), "cause": NSNull(), "log": "/Users/owner/.local/state/cobalt/birds/listener.log"]),
         "sync": ok(["set_up": false]),
         "paperterm": ok(["paired": true, "reaches": true, "paired_hosts": ["192.168.1.40", "studio.tail0000.ts.net"], "address": "192.168.1.40", "port": 9332, "listener": NSNull(), "launcher": "/Users/owner/.local/share/kobo/launcher/kobo"]),
-        "sleep": ok(["stay": true, "after_minutes": 15, "after_choices": [5, 15, 30, 60], "wallpaper": [
+        "sleep": ok(["appearance": "auto", "stay": true, "after_minutes": 15, "after_choices": [5, 15, 30, 60], "wallpaper": [
             "chosen": "cobalt.great-wave.jpg", "border": false, "logo": "bottom",
             "pictures": [
                 ["name": "cobalt", "title": "Cobalt", "sent": false, "chosen": false],
+                ["name": "moons-night", "title": "Moons, night", "sent": false, "chosen": false],
+                ["name": "moons-paper", "title": "Moons, paper", "sent": false, "chosen": false],
                 ["name": "cobalt.great-wave.jpg", "title": "The Great Wave", "sent": false, "chosen": true],
                 ["name": "cobalt.dore-empyrean.jpg", "title": "The Empyrean", "sent": false, "chosen": false],
                 ["name": "cobalt.durer-melencolia.jpg", "title": "Melencolia I", "sent": false, "chosen": false],
@@ -646,6 +652,7 @@ enum Scenarios {
         "lastbackup": ok(["taken": "2026-11-19T08:30:00Z", "bytes": 21_852_384, "folder": "/Users/owner/.local/share/kobo/backups/N000/20261119T083000Z"]),
         "notes": ok([
             "installed": "0.3.37",
+            "can_update_now": true,
             "channel": "stable",
             "releases": [
                 [
@@ -665,6 +672,12 @@ enum Scenarios {
             ["id": "America/New_York", "city": "New York", "offset_minutes": -300],
         ]]),
     ]
+
+    private static func tool(_ name: String, _ app: PanelApp) -> Scenario {
+        var apps = ["sidekick", "deck", "draft"]
+        if app != .receive && app != .access && !apps.contains(app.rawValue) { apps.append(app.rawValue) }
+        return panel("tool-" + name, app, reads: ["apps": ok(["cobalt_version": "0.3.74", "apps": apps])])
+    }
 
     private static func panel(_ name: String, _ app: PanelApp, reads more: [String: StandIn.Reply] = [:], routes extra: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
         Scenario(
@@ -688,6 +701,7 @@ enum Scenarios {
                 case .birds: await store.loadBirds()
                 case .paperterm: await store.loadPaperterm()
                 case .syncthing: await store.loadSync()
+                default: break
                 }
                 await act?(store)
             }
@@ -779,7 +793,7 @@ enum Scenarios {
     }
 
     private static var panels: [Scenario] {
-        let unreachable = refuse(502, "unreachable", "Clara did not answer. Wake it, check that it is on Wi-Fi with Cobalt open, and try again.")
+        let unreachable = refuse(502, "unreachable", "Couldn’t reach Clara. Wake your Kobo and open Cobalt on the same Wi-Fi network as this Mac.")
         let syncRunning = ok(["format": "kobo-sync-status", "version": 1, "running": true, "home": "/x", "host_id": "H", "kobo_id": "K", "syncthing": "1.29.2", "folders": [
             ["id": "kobo-vault", "direction": "sendonly", "path": "/Users/owner/Documents/Notes", "state": "idle", "last_change": Int(noon.timeIntervalSince1970) - 600, "errors": 0],
             ["id": "kobo-out", "direction": "receiveonly", "path": "/Users/owner/Kobo", "state": "idle", "last_change": NSNull(), "errors": 0],
@@ -815,8 +829,31 @@ enum Scenarios {
                 await store.openPaperterm()
                 await store.tick()
             },
+            tool("sidekick", .sidekick),
+            tool("deck", .deck),
+            tool("fieldbook", .fieldbook),
+            tool("nonograms", .nonograms),
+            tool("needles", .needles),
+            tool("feeds", .feeds),
+            tool("panels", .panels),
+            tool("parser", .parser),
+            tool("readlater", .readlater),
+            tool("access", .access),
+            tool("receive", .receive),
             panel("panel-sync-unset", .syncthing),
             panel("panel-sync-running", .syncthing, reads: ["sync": syncRunning]),
+            Scenario(
+                name: "settings-updates",
+                routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: []))],
+                reads: panelReads,
+                act: { store, desk in
+                    desk.settingsTab = .updates
+                    await store.loadSend()
+                    await store.loadUpdates()
+                    await store.loadReleases()
+                },
+                surface: .readerSettings("Clara")
+            ),
             Scenario(
                 name: "settings-reader",
                 routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: []))],
@@ -836,6 +873,18 @@ enum Scenarios {
                 },
                 surface: .readerSettings("Clara")
             ),
+            // A saved Kobo that answered on Wi-Fi with nothing plugged in:
+            // its dictionaries are asked of it and listed with its settings.
+            wifiDictionaries("settings-reader-dictionaries", shelved([priberam, webster])),
+            wifiDictionaries("settings-reader-dictionaries-none", shelved([])),
+            wifiDictionaries("settings-reader-dictionary-installed", shelved([priberam, webster]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 41]), "GET /api/job": job(41, "Installing a dictionary", running: false, ok: true, text: "Installed Webster's 1913.")]) { store in
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000), on: store.dictionaryPin)
+                await store.tick()
+            },
+            // The Kobo asked to check for a newer release: what it found,
+            // and a Cobalt from before it could be asked.
+            updateAsked("settings-reader-update-found", ok(["said": "Cobalt 0.3.39 is available. The reader downloads it once its screen has been untouched for a minute, and runs it the next time Cobalt starts.", "now": ["cobalt": true, "apps": true, "channel": "stable"], "kept": false])),
+            updateAsked("settings-reader-update-too-old", refuse(500, "failed", "This version of Cobalt can only check for updates on your Kobo. Open Settings → Software update → Check for updates.")),
             Scenario(
                 name: "settings-reader-unreachable",
                 routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: []))],
@@ -912,6 +961,59 @@ enum Scenarios {
     private static let priberam: [String: Any] = ["name": "Priberam", "language": "pt-BR", "files": 1, "bytes": 6_120_000, "unloaded": 0]
     private static let oversized: [String: Any] = ["name": "Wiktionary", "language": "en", "files": 9, "bytes": 61_000_000, "unloaded": 5]
 
+    /// The settings of a saved Kobo found on Wi-Fi, with what it said of
+    /// its dictionaries.
+    private static func wifiDictionaries(_ name: String, _ held: StandIn.Reply, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
+        let saved: [[String: Any]] = [["name": "Clara", "volume": NSNull()]]
+        return Scenario(
+            name: name,
+            routes: with([
+                "GET /api/state": state(saved: saved),
+                "POST /api/readers/find": ok(["found": [onWifi("Clara", at: "192.168.1.23")], "saved": saved]),
+                "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: [])),
+                "GET /api/reader/wifi": ok(["on": true, "supported": true, "pending_restart": false]),
+                "GET /api/dictionaries": held,
+            ], more),
+            reads: panelReads,
+            act: { store, desk in
+                desk.settingsTab = .general
+                await store.lookForSavedReaders()
+                await store.loadSend()
+                store.sendTo(reader: "Clara")
+                store.settlePanels()
+                await store.readWifi(of: "Clara")
+                await store.loadSleep()
+                await store.loadUpdates()
+                await store.loadReleases()
+                await store.loadZones()
+                await store.loadZone()
+                await store.loadDictionaries()
+                await act?(store)
+            },
+            surface: .readerSettings("Clara")
+        )
+    }
+
+    /// A saved Kobo's settings after Update Now, with what came back.
+    private static func updateAsked(_ name: String, _ answer: StandIn.Reply) -> Scenario {
+        Scenario(
+            name: name,
+            routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: [])), "POST /api/reader/change": answer],
+            reads: panelReads,
+            act: { store, desk in
+                desk.settingsTab = .updates
+                await store.loadSend()
+                await store.loadSleep()
+                await store.loadUpdates()
+                await store.loadReleases()
+                await store.loadZones()
+                await store.loadZone()
+                await store.askForUpdate()
+            },
+            surface: .readerSettings("Clara")
+        )
+    }
+
     private static func dictionaries(_ name: String, _ held: StandIn.Reply, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
         Scenario(
             name: name,
@@ -940,7 +1042,7 @@ enum Scenarios {
             errand("check-none-saved", .check, state: withCobalt, send: sendAnswer(readers: [], waiting: [], reached: nil)),
             errand("check-running", .check, state: withCobalt, job: job(12, "Checking the reader", running: true, kind: "send", volume: nil), after: 6),
             errand("check-answered", .check, state: withCobalt, job: job(12, "Checking the reader", running: false, ok: true, text: answered, kind: "send", volume: nil)),
-            errand("check-asleep", .check, state: withCobalt, job: job(12, "Checking the reader", running: false, ok: false, text: asleep, kind: "send", volume: nil, reason: "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer.")),
+            errand("check-asleep", .check, state: withCobalt, job: job(12, "Checking the reader", running: false, ok: false, text: asleep, kind: "send", volume: nil, reason: "Couldn’t reach your Kobo. Wake it and check that both devices are on the same Wi-Fi network.")),
             dictionaries("dictionaries-two", shelved([priberam, webster])),
             dictionaries("dictionaries-none", shelved([])),
             dictionaries("dictionaries-past-the-limits", shelved([priberam, webster, oversized])),
@@ -949,16 +1051,16 @@ enum Scenarios {
             dictionaries("dictionaries-older-command", refuse(404, "not_found", "Not Found")),
             dictionaries("dictionaries-unreadable", refuse(500, "failed", "The reader’s dictionaries could not be read.")),
             dictionaries("dictionaries-installing", shelved([priberam]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: true)], act: { store in
-                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000), on: store.dictionaryPin)
             }),
             dictionaries("dictionaries-installed", shelved([priberam, webster]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: false, ok: true, text: "Installed Webster’s 1913 on the reader mounted at /Volumes/KOBOeReader: 109562 entries in 4 files, 27.4 MB.\n")], act: { store in
-                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000), on: store.dictionaryPin)
             }),
             dictionaries("dictionaries-no-room", shelved([priberam, oversized]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: false, ok: false, text: "kobo: Webster’s 1913 is 27.4 MB in 4 files, and the reader mounted at /Volumes/KOBOeReader already holds 67.1 MB in 10 files. The reader loads at most 32 dictionary files and 64.0 MB in all, so it would not load all of both. Remove one first: kobo dict list, then kobo dict remove NAME.\n", reason: "The reader would not load all of it beside the dictionaries it already has. Remove one here, then add it again.")], act: { store in
-                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000), on: store.dictionaryPin)
             }),
             dictionaries("dictionaries-not-a-dictionary", shelved([priberam]), more: ["POST /api/dictionaries/file": refuse(422, "unsupported_file", "A StarDict dictionary is several files that belong together. Put its .ifo, .idx and .dict files in one .zip and choose the zip.")], act: { store in
-                await store.addDictionary(file: file("websters-1913.ifo", bytes: 420))
+                await store.addDictionary(file: file("websters-1913.ifo", bytes: 420), on: store.dictionaryPin)
             }),
             Scenario(name: "ask-remove-dictionary", routes: ["GET /api/state": withCobalt], question: { _ in Questions.removal(ofDictionary: "Webster’s 1913") }),
             connecting("connect-form"),
@@ -995,6 +1097,18 @@ enum Scenarios {
         )
     }
 
+    private static func savedClara(_ name: String, online: Bool?, cable: Bool = false) -> Scenario {
+        let saved: [[String: Any]] = [["name": "Clara BW", "volume": NSNull()]]
+        var found = onWifi("Clara BW", at: online == true ? "192.168.1.23" : nil,
+                           battery: online == true ? ["percent": 82, "charging": cable] : nil)
+        if cable { found["via"] = "cable"; found["address"] = "cable" }
+        return Scenario(name: name, routes: [
+            "GET /api/state": state(saved: saved),
+            "POST /api/readers/find": online == nil ? .silence : ok(["found": [found], "saved": saved]),
+            "GET /api/send": ok(sendAnswer(readers: ["Clara BW"], waiting: online == true ? [] : threeWaiting))
+        ], reads: panelReads)
+    }
+
     private static var firstRun: [Scenario] {
         [
             Scenario(name: "path-tap-connect-stuck", routes: ["GET /api/state": state(attached: 1, saved: [])], act: { _, _ in drift = 25 }),
@@ -1013,6 +1127,10 @@ enum Scenarios {
             Scenario(name: "path-look-again-refused", routes: ["GET /api/state": state(saved: [], awaiting: true), "POST /api/reader/find": refuse(409, "busy", "Installing apps is still running. Wait for it to finish, then look again.")], act: { store, _ in await store.lookAgain() }),
             Scenario(name: "path-link", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: [])]),
             Scenario(name: "path-link-plan", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: []), "GET /api/plan": installPlan], act: { store, _ in await store.openPlan(undo: false) }),
+            savedClara("reader-clara-online", online: true),
+            savedClara("reader-clara-usb", online: true, cable: true),
+            savedClara("reader-clara-offline", online: false),
+            savedClara("reader-clara-scanning", online: nil),
             Scenario(name: "reader-none-with-saved", routes: ["GET /api/state": state(saved: twoSaved), "POST /api/readers/find": ok(["found": [onWifi("kobo"), onWifi("study")], "saved": twoSaved])], act: { store, _ in await store.lookForSavedReaders() }),
             // A saved reader found on Wi-Fi, with what its battery said.
             wifi("reader-wifi-battery", battery: ["percent": 64, "charging": false]),
@@ -1025,9 +1143,9 @@ enum Scenarios {
             // the reader says after the change.
             wifi("reader-none-saved-on-wifi", battery: ["percent": 64, "charging": false], keptOn: true),
             Scenario(name: "reader-wifi-kept-on", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked), "GET /api/reader/wifi": ok(["on": true, "supported": true, "pending_restart": true])]),
-            Scenario(name: "reader-wifi-unanswered", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked), "GET /api/reader/wifi": refuse(502, "unreachable", "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer.")]),
+            Scenario(name: "reader-wifi-unanswered", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked), "GET /api/reader/wifi": refuse(502, "unreachable", "Couldn’t reach your Kobo. Wake it and check that both devices are on the same Wi-Fi network.")]),
             Scenario(name: "reader-rename-refused", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked), "POST /api/readers/rename": refuse(409, "refused", "Another reader is already saved as “study”.")], act: { store, _ in await store.rename(saved: "kobo", to: "study") }),
-            Scenario(name: "path-add-another", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked)], act: { _, desk in desk.addingReader = true }),
+            Scenario(name: "path-add-another", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked)], act: { store, desk in desk.startAdding(store) }),
             Scenario(name: "reader-rename-too-long", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked)], act: { store, _ in await store.rename(saved: "kobo", to: String(repeating: "the reader in the study ", count: 3)) }),
             Scenario(name: "ask-rename", routes: ["GET /api/state": withCobalt], question: { _ in Questions.renaming("kobo").0 }),
             Scenario(name: "ask-forget", routes: ["GET /api/state": withCobalt], question: { _ in Questions.forgetting("kobo") }),
@@ -1044,7 +1162,7 @@ enum Scenarios {
             Scenario(name: "reader-two", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37"), reader(volume: libra, model: "Kobo Libra 2", firmware: "4.38.23171")])]),
             Scenario(name: "reader-chosen-of-two", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37"), reader(volume: libra, model: "Kobo Libra 2", firmware: "4.38.23171")])], act: { store, _ in store.choose(volume: libra) }),
             Scenario(name: "reader-refused", routes: ["GET /api/state": state([reader(model: "Kobo Clara Colour", firmware: "5.2.190625", refusal: "firmware 5.2.190625 cannot start Cobalt: NickelMenu is the only way in from the reader's own menus and it does not hook the 5.x firmware, so an installation here could never be launched")])]),
-            Scenario(name: "reader-untested", routes: ["GET /api/state": state([reader(model: "Kobo Elipsa 2E", untested: "untested model. Cobalt has not been tested on this Kobo, so the screen may not draw correctly. Before its first screen it asks for two taps on a dot, so that taps land where they are aimed.")])]),
+            Scenario(name: "reader-untested", routes: ["GET /api/state": state([reader(model: "Kobo Elipsa 2E", untested: "untested model. The display or touch controls may not work as expected. To calibrate touch, tap each dot as it appears. Your Kobo asks for confirmation before opening Cobalt for the first time. Restart your Kobo to return to the Kobo menu.")])]),
             Scenario(name: "reader-fresh", routes: ["GET /api/state": state([reader()])]),
             Scenario(name: "reader-behind", routes: ["GET /api/state": state([reader(standing: "behind", cobalt: "0.3.30")])]),
             Scenario(name: "reader-current", routes: ["GET /api/state": withCobalt]),
@@ -1058,14 +1176,15 @@ enum Scenarios {
                 stage.say(StandIn.routes(["GET /api/state": state(), "POST /api/reader/eject": ok(["ejected": true])]))
                 await store.eject(volume: clara)
             }),
-            Scenario(name: "reader-eject-failed", routes: ["GET /api/state": withCobalt, "POST /api/reader/eject": refuse(500, "failed", "The reader could not be ejected because Preview is still using it. Close what it has open from the reader, then eject again.")], act: { store, _ in await store.eject(volume: clara) }),
+            Scenario(name: "reader-eject-failed", routes: ["GET /api/state": withCobalt, "POST /api/reader/eject": refuse(500, "failed", "Preview is using your Kobo. Close any Kobo files in Preview, then eject again.")], act: { store, _ in await store.eject(volume: clara) }),
+            Scenario(name: "reader-plan-untested", routes: ["GET /api/state": state([reader(model: "Kobo Elipsa 2E", untested: "untested model. The display or touch controls may not work as expected. To calibrate touch, tap each dot as it appears. Your Kobo asks for confirmation before opening Cobalt for the first time. Restart your Kobo to return to the Kobo menu.")]), "GET /api/plan": installPlan], act: { store, _ in await store.prepareFirstInstall() }),
             Scenario(name: "reader-plan-install", routes: ["GET /api/state": state([reader()]), "GET /api/plan": installPlan], act: { store, _ in await store.openPlan(undo: false) }),
             Scenario(name: "reader-plan-remove", routes: ["GET /api/state": withCobalt, "GET /api/plan": removePlan], act: { store, _ in await store.openPlan(undo: true) }),
             Scenario(name: "reader-plan-busy", routes: ["GET /api/state": state([reader()]), "GET /api/plan": installPlan, "POST /api/reader/install": refuse(409, "busy", "Installing apps is still running on this reader. Wait for it to finish, then try again.")], act: { store, _ in
                 await store.openPlan(undo: false)
                 await store.agreeToPlan()
             }),
-            Scenario(name: "reader-plan-refused", routes: ["GET /api/state": state([reader()]), "GET /api/plan": refuse(409, "refused", "The Cobalt release on this computer was refused: its manifest signature does not match.")], act: { store, _ in await store.openPlan(undo: false) }),
+            Scenario(name: "reader-plan-refused", routes: ["GET /api/state": state([reader()]), "GET /api/plan": refuse(409, "refused", "Couldn’t verify the Cobalt installer. Download a fresh copy and try again. (The manifest signature doesn’t match.)")], act: { store, _ in await store.openPlan(undo: false) }),
         ]
     }
 
@@ -1115,7 +1234,7 @@ enum Scenarios {
                 name: "reader-failed-gone",
                 routes: [
                     "GET /api/state": state([], jobs: [running(3, "Updating Cobalt")]),
-                    "GET /api/job": job(3, "Updating Cobalt", running: false, ok: false, text: found + "kobo: could not write /Volumes/KOBOeReader/.adds/cobalt.staging/bin/kobod: No such file or directory (os error 2)\n", reason: "The reader was disconnected before this finished."),
+                    "GET /api/job": job(3, "Updating Cobalt", running: false, ok: false, text: found + "kobo: could not write /Volumes/KOBOeReader/.adds/cobalt.staging/bin/kobod: No such file or directory (os error 2)\n", reason: "Your Kobo disconnected."),
                 ],
                 act: { store, _ in await store.tick() }
             ),
@@ -1165,9 +1284,9 @@ enum Scenarios {
                 await store.loadStore()
                 await midway { await store.loadApps() }
             }),
-            Scenario(name: "store-offline", place: .apps, routes: with(appsBase, ["POST /api/apps/catalog": refuse(502, "unreachable", "The app catalog could not be reached: this computer does not seem to be online.")]), shots: .none, act: loaded()),
+            Scenario(name: "store-offline", place: .apps, routes: with(appsBase, ["POST /api/apps/catalog": refuse(502, "unreachable", "Couldn’t load the app catalog. Check your internet connection and try again.")]), shots: .none, act: loaded()),
             Scenario(name: "store-picture-fails", place: .apps, routes: appsBase, shots: .failing(["crossword.png", "habits.png"]), act: loaded()),
-            Scenario(name: "store-catalog-integrity", place: .apps, routes: with(appsBase, ["POST /api/apps/catalog": refuse(502, "integrity", "The app catalog was fetched and its signature does not match the key Cobalt was built with, so it was not used.")]), act: loaded()),
+            Scenario(name: "store-catalog-integrity", place: .apps, routes: with(appsBase, ["POST /api/apps/catalog": refuse(502, "integrity", "Cobalt couldn’t verify the catalog signature. Check for updates before trying again.")]), act: loaded()),
             Scenario(name: "store-reader-unreadable", place: .apps, routes: with(appsBase, ["GET /api/apps": refuse(500, "failed", "The apps on the reader could not be read: .adds/cobalt/apps is not a folder.")]), act: loaded()),
             Scenario(name: "store-without-store", place: .apps, routes: with(appsBase, ["GET /api/store": refuse(404, "not_found", "There is nothing at that address.")]), act: loaded()),
             Scenario(name: "store-on-reader", place: .apps, routes: appsBase, act: scoped(.onReader)),
@@ -1251,7 +1370,7 @@ enum Scenarios {
             }),
             sending("send-sending", running: true, text: "preparing Winter.cbz for Panels\n"),
             sending("send-sent", running: false, ok: true, text: "preparing Winter.cbz for Panels\nSent Winter.cbz to Panels on kobo.\n"),
-            sending("send-failed", running: false, ok: false, text: "preparing Winter.cbz for Panels\nkobo: \"kobo\" is not answering. Wake it (press power), check Wi-Fi in Cobalt Settings, and run this again.\n", reason: "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer."),
+            sending("send-failed", running: false, ok: false, text: "preparing Winter.cbz for Panels\nkobo: \"kobo\" is not answering. Wake it (press power), check Wi-Fi in Cobalt Settings, and run this again.\n", reason: "Couldn’t reach your Kobo. Wake it and check that both devices are on the same Wi-Fi network."),
             sending("send-network-denied", running: false, ok: false, text: "preparing Winter.cbz for Panels\nkobo: could not reach the reader at 192.168.1.20: No route to host (os error 65)\n"),
             Scenario(name: "send-unsupported", place: .send, routes: with(sendBase, ["POST /api/send/file": refuse(422, "unsupported_file", "No app on the reader takes a .numbers file, so Budget.numbers has nowhere to go.")]), act: { store, _ in
                 await store.loadSend()
@@ -1275,6 +1394,8 @@ enum Scenarios {
             }),
             book("send-book-waits", text: "preparing Middlemarch.epub for Books\nWaiting for your Kobo: Middlemarch.epub (1.2 MB). Your Kobo did not answer. It may be asleep or away from Wi-Fi. \(goesLater)\n"),
             book("send-book-already-waiting", text: "preparing Middlemarch.epub for Books\nMiddlemarch.epub is already waiting for your Kobo. \(goesLater)\n"),
+            book("send-book-history", routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendHistory)],
+                 text: "Using your saved reader \"kobo\".\npreparing Middlemarch.epub for Books\nSent Middlemarch.epub to Books on \"kobo\".\n"),
             book("send-book-sent", routes: sendIdle, text: "preparing Middlemarch.epub for Books\nSent Middlemarch.epub to Books on \"kobo\".\n"),
             Scenario(name: "send-queue-sending", place: .send, routes: with(sendBase, ["POST /api/send/queue": ok(["job": 10]), "GET /api/job": job(10, "Sending what is waiting", running: true, text: "", kind: "send", volume: nil)]), act: { store, _ in
                 await store.loadSend()
@@ -1345,7 +1466,7 @@ enum Scenarios {
             browsers("settings-browsers-removed", two, more: ["POST /api/browsers/remove": ok(["browsers": [browser("chrome", "Chrome", setUp: false), browser("safari", "Safari", setUp: false)], "said": "Removed."])], act: { store in
                 if let chrome = store.browser.list?.first { await store.change(browser: chrome, setUp: false) }
             }),
-            browsers("settings-browsers-failed", two, more: ["POST /api/browsers/setup": refuse(500, "failed", "Send to Kobo could not be added to Chrome. This computer did not allow a change to the folder Chrome keeps its extensions in.")], act: { store in
+            browsers("settings-browsers-failed", two, more: ["POST /api/browsers/setup": refuse(500, "failed", "Send to Kobo could not be added to Chrome. Check write access to the Chrome extensions folder.")], act: { store in
                 if let chrome = store.browser.list?.first { await store.change(browser: chrome, setUp: true) }
             }),
         ]

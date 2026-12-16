@@ -31,6 +31,11 @@ base64 = "0.22"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 
+[dev-dependencies]
+# The reader that opens what the printer keeps, so a test can hold the two
+# to each other.
+kobo-comic = { path = "../kobo-comic" }
+
 [lints]
 workspace = true
 

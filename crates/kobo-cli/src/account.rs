@@ -30,6 +30,10 @@ const USAGE: &str = "usage: kobo connect APP [--server URL] [--token-file PATH |
                      (Read Later), kitchencard (Kitchen Card), homepanel (Home Panel),\n\
                      zotero-reader (Stacks), post.\n\
                      \n\
+                     For Wallabag, use kobo connect readlater --server URL --client-id ID\n\
+                     --username NAME --stdin. Supply a JSON array of two strings on standard\n\
+                     input, the client secret followed by the password.\n\
+                     \n\
                      --ca trusts a private certificate authority for the check, for a home\n\
                      server with its own certificate. Install the same root on the reader with\n\
                      kobo trust set.";

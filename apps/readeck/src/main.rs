@@ -91,6 +91,7 @@ fn account(connecting: bool) -> CredentialSetup {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Bookmark {
     id: String,
+    source: Option<String>,
     title: String,
     summary: String,
     minutes: u16,
@@ -235,6 +236,13 @@ impl Readeck {
     fn show(&self, context: &mut Context) {
         context.set_screen(self.screen(context));
     }
+    fn show_article(&mut self) {
+        if let Some(url) = self.current().and_then(|entry| entry.source.clone()) {
+            self.book.set_web_source(&url);
+        }
+        self.view = View::Reading;
+    }
+
     fn current(&self) -> Option<&Bookmark> {
         self.bookmarks
             .iter()
@@ -451,12 +459,19 @@ impl Readeck {
             )
             .stepper_ends(light != Some(0), light != Some(100));
         screen
-            .divider()
-            .button("mark-read", "Mark read")
-            .button("archive", "Archive")
-            .button("favorite", if marked { "Unfavorite" } else { "Favorite" })
-            .button("delete", "Delete article")
-            .button("return-article", "Return to article")
+            .section("Article")
+            .rows([
+                ("mark-read", "Mark read", "", Glyph::Check),
+                (
+                    "favorite",
+                    if marked { "Unfavorite" } else { "Favorite" },
+                    "",
+                    Glyph::Heart,
+                ),
+                ("archive", "Archive", "", Glyph::Folder),
+                ("delete", "Delete article", "", Glyph::Trash),
+            ])
+            .bottom_action("return-article", "Return to article")
             .owns_back(true)
             .build()
     }
@@ -1132,7 +1147,7 @@ impl KoboApp for Readeck {
                     if std::str::from_utf8(&bytes)
                         .is_ok_and(|html| self.book.open_html(context, html, &origin, memory))
                     {
-                        self.view = View::Reading;
+                        self.show_article();
                         if let Some(server) = self.server.as_deref() {
                             if bytes.len() <= KEEP_LIMIT {
                                 context.store().cache(
@@ -1233,7 +1248,7 @@ impl Readeck {
             self.server.as_deref().unwrap_or_default()
         );
         if self.book.open_html(context, html, &origin, memory) {
-            self.view = View::Reading;
+            self.show_article();
         } else {
             self.problem = Some("This article could not be opened.".into());
         }
@@ -1382,6 +1397,11 @@ fn parse_bookmark(value: &Value) -> Option<Bookmark> {
         })
         .unwrap_or_default();
     Some(Bookmark {
+        source: value
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|url| kobo_sdk::is_web_url(url))
+            .map(str::to_owned),
         id: id.into(),
         title,
         summary: [site, authors]

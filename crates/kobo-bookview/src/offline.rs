@@ -102,6 +102,20 @@ const INDEX_MAGIC: &str = "kept-index-v1\n";
 pub const NO_ROOM: &str =
     "This reader has no room to keep more for offline reading. Remove something kept, then try again.";
 
+/// What the keeper says when a link gave it a PDF instead of a page.
+pub const NOT_A_PAGE: &str = "The link is to a PDF, which this reader cannot open.";
+
+/// Whether what a link answered with is a PDF rather than a web page.
+///
+/// Asked of the bytes and not of the address, because a paper is as often
+/// served from an address with no `.pdf` on it. Read as markup, a PDF is a
+/// few hundred kilobytes of broken characters with no tags in them, and it
+/// was kept and opened as an article of exactly that.
+#[must_use]
+pub fn is_pdf(body: &[u8]) -> bool {
+    body.trim_ascii_start().starts_with(b"%PDF-")
+}
+
 /// One article as it was kept: the cut markup, the address it came from, and
 /// its pictures under the names the markup gives them.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -221,6 +235,7 @@ struct Running {
     page: Option<String>,
     wanted: VecDeque<(String, String)>,
     fetching: Option<String>,
+    transfer: super::figures::Transfer,
     pictures: Vec<(String, Vec<u8>)>,
     weight: usize,
     upload: Option<ShelfUpload>,
@@ -536,7 +551,11 @@ impl Keeper {
             return;
         }
         if let Some((name, url)) = job.wanted.pop_front() {
-            match context.spawn(fetch(url.clone(), MAX_PICTURE_BYTES)) {
+            let mut request = fetch(url.clone(), MAX_PICTURE_BYTES);
+            if let Task::Fetch { offset, .. } = &mut request {
+                *offset = job.transfer.offset();
+            }
+            match context.spawn(request) {
                 Some(task) => {
                     job.task = Some(task);
                     job.fetching = Some(name);
@@ -565,6 +584,12 @@ impl Keeper {
         job.task = None;
         if job.page.take().is_some() {
             match outcome {
+                TaskOutcome::Completed(body) if is_pdf(body) => {
+                    let id = job.id.clone();
+                    self.job = None;
+                    self.pump(context);
+                    return Heard::Failed(id, NOT_A_PAGE);
+                }
                 TaskOutcome::Completed(body) => {
                     job.html = kobo_doc::web::main_content(&String::from_utf8_lossy(body));
                     job.wanted = wanted_pictures(&job.origin, &job.html, self.picture_hosts);
@@ -584,10 +609,22 @@ impl Keeper {
         } else if let Some(name) = job.fetching.take() {
             match outcome {
                 TaskOutcome::Completed(bytes) => {
-                    if kobo_image::size(bytes).is_ok() && job.weight + bytes.len() <= ARTICLE_BYTES
+                    if let Some(file) = job.transfer.take(bytes) {
+                        if job.weight + file.len() <= ARTICLE_BYTES
+                            && (super::figures::dimensions(&file).is_some()
+                                || kobo_image::size(&file).is_ok())
+                        {
+                            job.weight += file.len();
+                            job.pictures.push((name, file));
+                        }
+                    } else if job.weight + job.transfer.offset() as usize >= ARTICLE_BYTES {
+                        // The next range would put this article over its
+                        // offline limit. Leave room for later, smaller figures.
+                        job.transfer = super::figures::Transfer::default();
+                    } else if let Some(url) =
+                        picture_url_from(&job.origin, &name, self.picture_hosts)
                     {
-                        job.weight += bytes.len();
-                        job.pictures.push((name, bytes.clone()));
+                        job.wanted.push_front((name, url));
                     }
                 }
                 // The radio went, or the site stopped answering, part way
@@ -608,7 +645,9 @@ impl Keeper {
                 // A picture that is too large, or that the site will not
                 // give, is a picture the page reads without, exactly as it
                 // would online, so it does not fail the article.
-                TaskOutcome::Failed(_) | TaskOutcome::Cancelled => {}
+                TaskOutcome::Failed(_) | TaskOutcome::Cancelled => {
+                    job.transfer = super::figures::Transfer::default();
+                }
             }
         }
         self.advance(context);
@@ -1002,6 +1041,22 @@ mod tests {
             !keeper.is_busy(),
             "the rest of the queue was left to fail one by one"
         );
+    }
+
+    #[test]
+    fn a_link_that_answers_with_a_pdf_is_not_kept_as_an_article() {
+        let mut context = Context::default();
+        let mut keeper = loaded_keeper(&mut context);
+        assert!(keeper.keep_page(&mut context, "7", "https://example.com/paper/1234"));
+        let page = spawned_task(&context);
+        let heard = keeper.task(
+            &mut context,
+            page,
+            &TaskOutcome::Completed(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj".to_vec()),
+        );
+        assert!(matches!(heard, Heard::Failed(id, NOT_A_PAGE) if id == "7"));
+        assert!(uploaded(&context).is_none(), "a PDF was written as a page");
+        assert!(!keeper.is_keeping("7"));
     }
 
     #[test]

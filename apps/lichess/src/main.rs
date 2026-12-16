@@ -776,23 +776,22 @@ impl Lichess {
         if let Some(notice) = &self.notice {
             screen = screen.banner(notice.level, &notice.text);
         }
-        if room == Room::Full {
-            screen = screen.heading("Chess").secondary(
-                "Play the computer on this reader, or people online with a Lichess account.",
-            );
-        }
         let summary = |words: &'static str| if room == Room::Least { "" } else { words };
+        if room == Room::Full {
+            screen = screen.section("Play");
+        }
         screen
-            .primary_button(
-                "play-computer",
-                if self.computer_game_in_progress() {
-                    "Resume your game"
-                } else {
-                    "Play the computer"
-                },
-            )
-            .spacer(kobo_ui::Space::Medium)
             .rows([
+                (
+                    "play-computer",
+                    if self.computer_game_in_progress() {
+                        "Resume your game"
+                    } else {
+                        "Play the computer"
+                    },
+                    summary("Offline"),
+                    Glyph::ChessBlackKnight,
+                ),
                 (
                     "play-online",
                     "Play online",
@@ -954,9 +953,13 @@ impl Lichess {
     fn how_to_pages(context: &Context) -> Vec<Vec<usize>> {
         let metrics = context.metrics();
         let fits = |paragraphs: &[usize], pages: usize| {
-            !Self::how_to_page(paragraphs, 0, pages)
-                .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
-                .has_errors()
+            // A display turn can reuse the current page without asking the
+            // app to paginate again. Keep each paragraph whole either way.
+            let page = Self::how_to_page(paragraphs, 0, pages);
+            let chrome = kobo_sdk::Chrome::measuring(true);
+            [metrics, metrics.oriented(Orientation::Landscape)]
+                .iter()
+                .all(|panel| !page.diagnostics(panel, &chrome).has_errors())
         };
         let all = (0..Self::HOW_TO.len()).collect::<Vec<_>>();
         if fits(&all, 1) {
@@ -4430,7 +4433,7 @@ impl Lichess {
         }
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions))]
     #[allow(
         clippy::too_many_lines,
         reason = "named simulator fixtures keep each review screen deterministic and self-contained"
@@ -4687,7 +4690,7 @@ impl Lichess {
         true
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(any(test, debug_assertions)))]
     fn install_demo(&mut self, _scenario: &str) -> bool {
         false
     }
@@ -5848,6 +5851,11 @@ mod tests {
                 for page in 0..pages {
                     let screen = runner.app().how_to_screen(&runner.context());
                     let at = format!("{text_scale:?} {orientation:?} page {page}");
+                    let turned = screen.diagnostics(
+                        &metrics.oriented(Orientation::Landscape),
+                        &Chrome::measuring(true),
+                    );
+                    assert!(!turned.has_errors(), "{at} turned: {:?}", turned.issues);
                     let diagnostics = screen.diagnostics(&metrics, &Chrome::measuring(true));
                     assert!(
                         diagnostics.issues.is_empty(),

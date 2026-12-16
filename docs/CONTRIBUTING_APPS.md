@@ -6,6 +6,23 @@ reviewable outputs. Contributors do not hand-edit release catalogs,
 minimum-platform tables, package lists, signing configuration, GitHub
 releases, or Stable promotion inputs.
 
+## Screenshots for publication
+
+Use a fresh simulator profile with sample data or public works. Check each
+screen at full size, including the status bar and keyboard suggestions.
+Keep network scans, paired device names, addresses, account details, codes
+and private files out of the README and site. Check image metadata too.
+
+When replacing a screenshot, check the app README, the gallery under
+`docs/media/site/apps/`, its captions and any guides using the image.
+Refresh the thumbnails, the site and the companion app listing in order.
+
+```sh
+node tools/encode-app-thumbs.mjs
+node tools/generate-app-pages.mjs
+node tools/store-listing.mjs
+```
+
 ## Add an app
 
 Create `apps/<app-id>/` with:

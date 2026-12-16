@@ -14,8 +14,8 @@ struct ReaderPlace: View {
                 ErrandPane(errand: errand)
             } else if let job = store.reader.job {
                 JobPane(job: job)
-            } else if desk.addingReader, store.state != nil {
-                AddReader()
+            } else if desk.addingReader, let state = store.state, state.blocked.isEmpty {
+                ConnectReader(tap: (state.attached ?? 0) > state.readers.count)
             } else if store.state == nil {
                 EmptyState("Looking for a reader.") {
                     ProgressView()
@@ -24,7 +24,7 @@ struct ReaderPlace: View {
                 // Cobalt was installed from here and the reader has not
                 // been found since. The window was closed in between, and
                 // this is where it was.
-                Flow("The reader has not been found on Wi-Fi yet.") {
+                Flow("Reconnect your Kobo") {
                     ReaderDrawing(model: "", screen: .blank, present: false)
                 } content: {
                     LookAgainCauses(stage: .notFound)
@@ -48,6 +48,12 @@ struct ReaderPlace: View {
                 }
             }
         }
+        // A newly connected, writable Kobo goes straight to the read-only
+        // review. Closing it must not reopen it on every state refresh.
+        .task(id: desk.addingReader ? nil : store.chosen.reader?.volume) {
+            guard !desk.rendering, !desk.addingReader else { return }
+            await store.prepareFirstInstall()
+        }
         .sheet(isPresented: Binding(
             get: { desk.readerSettings != nil && !desk.rendering },
             set: { if !$0 { desk.readerSettings = nil } }
@@ -63,13 +69,23 @@ struct ReaderPlace: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                if !store.saved.isEmpty, !desk.addingReader, store.reader.job == nil,
+                   store.reader.plan == nil, store.reader.repair == nil, store.errand.open == nil,
+                   !store.awaitingReader {
+                    Button { desk.startAdding(store) } label: {
+                        Label("Add Reader", systemImage: "plus")
+                    }
+                    .labelStyle(.titleAndIcon)
+                    .disabled(store.reader.planning || store.reader.ejecting)
+                    .help("Set up another Kobo with this Mac")
+                }
                 if case .one(_, let among) = store.chosen, !among.isEmpty, store.reader.job == nil {
                     Button {
                         store.chooseAnother()
                     } label: {
                         Label("Choose Another Reader", systemImage: "arrow.left.arrow.right")
                     }
-                    .help("Choose another of the readers that are connected")
+                    .help("Choose a different Kobo")
                 }
                 if let reader = store.chosen.reader, store.computer?.ejects == true {
                     Button {
@@ -99,91 +115,24 @@ private struct NoReader: View {
                 Button(advice.button) { NSWorkspace.shared.open(advice.settings) }
             }
         case .unconnected:
-            Centred {
-                Masthead("The reader is plugged in but has not connected.", message: "Tap Connect on its screen, or unplug the cable and plug it in again if the question has gone.") {
-                    ReaderShell(screen: .connect)
-                }
-                TimelineView(.periodic(from: .now, by: 2)) { _ in
-                    if store.connectStuck {
-                        SaidView(blocks: FirstRun.connectCauses.map { .item($0) })
-                            .frame(maxWidth: 440, alignment: .leading)
-                            .padding(.horizontal, Metrics.margin)
-                    }
-                }
-            }
+            ConnectReader(tap: true)
         case .none, .present:
             absent
-                .task { await store.lookForSavedReaders() }
+
         }
     }
 
-    /// With nothing saved there is nothing but the picture and what to do,
-    /// in the middle of the pane. With readers saved the same picture heads
-    /// the list of them.
+    /// A first connection needs a USB cable. Saved readers can use Wi-Fi.
     @ViewBuilder
     private var absent: some View {
-        let near = onWifi
-        let title = near.map { "\($0) is on Wi-Fi." } ?? "No reader is connected."
-        let message = near == nil
-            ? "Plug in your Kobo with a cable that carries data and tap Connect on its screen."
-            : "Send and Cobalt updates reach it over Wi-Fi. Only a first install of Cobalt needs a cable that carries data."
         if store.saved.isEmpty {
-            Centred {
-                Masthead(title, message: message) {
-                    shell(near: near)
-                }
-                if !store.reader.notice.isEmpty {
-                    Notice(store.reader.notice, kind: .done)
-                        .frame(maxWidth: 440)
-                        .padding(.horizontal, Metrics.margin)
-                }
-            }
+            ConnectReader(tap: false)
         } else {
-            Page {
-                Masthead(title, message: message) {
-                    shell(near: near)
-                }
-                .padding(.top, 28)
-                .padding(.bottom, 4)
-                Sections {
-                    if !store.reader.notice.isEmpty || !store.reader.error.isEmpty {
-                        Section {
-                            if !store.reader.notice.isEmpty {
-                                Notice(store.reader.notice, kind: .done)
-                            }
-                            if !store.reader.error.isEmpty {
-                                Notice(store.reader.error, kind: .caution)
-                            }
-                        }
-                    }
-                    SavedReaders()
-                }
-            }
+            ReaderOverview()
         }
-    }
-
-    /// A saved reader found on Wi-Fi is there, with Cobalt on it, so it is
-    /// drawn as a plugged-in one is, showing the launcher. The dashed
-    /// outline is for when no reader can be reached at all.
-    @ViewBuilder
-    private func shell(near: String?) -> some View {
-        if near != nil {
-            ReaderShell(screen: .launcher)
-        } else {
-            ReaderShell(screen: .blank, present: false, width: ReaderShell.absent)
-        }
-    }
-
-    /// The first saved reader found on Wi-Fi, by name.
-    private var onWifi: String? {
-        store.saved.first { link in
-            if case .at = store.reader.onWifi[link.name] { return true }
-            return false
-        }?.name
     }
 }
 
-/// Two readers or more: nothing is done until one is chosen.
 private struct SeveralReaders: View {
     @EnvironmentObject private var store: Companion
     var readers: [Reader]
@@ -235,11 +184,34 @@ private struct OneReader: View {
     var body: some View {
         let advice = Advice.standing(of: reader, on: store.computer)
         Page {
-            Masthead(reader.model, message: Chrome.connection(of: reader)) {
-                ReaderShell(screen: shellScreen(of: reader))
+            ReaderHeader(screen: shellScreen(of: reader)) {
+                Text(reader.model).font(Faces.reader(26)).accessibilityAddTraits(.isHeader)
+                Label("Connected via USB", systemImage: "cable.connector")
+                    .font(.headline)
+                if let name = reader.savedAs {
+                    Text("Saved as “\(name)”").foregroundStyle(.secondary)
+                }
+                if advice.primary == .install, reader.cobalt == nil, !locked {
+                    Text("Review what Cobalt will install before making changes.")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !reader.supported, reader.cobalt == nil {
+                    Text("Installation unavailable").font(.headline)
+                    if store.computer?.ejects == true {
+                        Button("Eject Kobo") { Task { await store.eject(volume: reader.volume) } }
+                            .controlSize(.large)
+                            .disabled(store.reader.ejecting || !store.running.isEmpty)
+                    }
+                } else if advice.primary != nil || linking || updatesComputer {
+                    primaryActions(advice).controlSize(.large).padding(.top, 6)
+                } else if reader.cobalt != nil {
+                    Button("Manage Apps") { store.place = .apps }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .padding(.top, 6)
+                }
             }
-            .padding(.top, 28)
-            .padding(.bottom, 4)
             Sections {
                 notices(advice)
                 about(advice)
@@ -252,7 +224,7 @@ private struct OneReader: View {
                     }
                 }
                 if reader.cobalt != nil, !store.dictionary.unknownToServer {
-                    DictionariesSection(reader: reader)
+                    DictionariesSection(target: .cable(reader))
                 }
                 SavedReaders()
             }
@@ -280,19 +252,28 @@ private struct OneReader: View {
         if !advice.reason.isEmpty || linking || !untested.isEmpty || locked || another || finding != nil || !store.reader.error.isEmpty {
             Section {
                 if !advice.reason.isEmpty {
-                    Notice(advice.reason, kind: reader.cobaltProblem == nil ? .plain : .caution)
+                    if !reader.supported, reader.cobalt == nil {
+                        if reader.refusal?.contains("cannot start Cobalt") == true {
+                            Notice("Your Kobo’s firmware can’t open Cobalt from the Kobo menu.",
+                                   detail: "Nothing was installed. You can eject your Kobo and keep using it as usual.", kind: .caution)
+                        } else {
+                            Notice(Said.sentence(reader.refusal), detail: "Nothing was installed. You can safely eject your Kobo.", kind: .caution)
+                        }
+                    } else {
+                        Notice(advice.reason, kind: reader.cobaltProblem == nil ? .plain : .caution)
+                    }
                 }
                 if linking {
-                    Notice("This computer has not been linked to this reader, so it cannot send to it.")
+                    Notice("Pair this Mac with your Kobo to send files.")
                 }
                 if !untested.isEmpty {
-                    Notice(Said.sentence(untested))
+                    Notice(Said.sentence(untested), kind: .caution)
                 }
                 if locked {
                     Notice(Storage.readOnly, kind: .caution)
                 }
                 if another {
-                    Notice("Another Kobo is plugged in and has not connected. Tap Connect on its screen to see it here.")
+                    Notice("Tap Connect on your other Kobo to see it here.")
                 }
                 if let finding {
                     Notice(finding.said, kind: .caution)
@@ -311,7 +292,7 @@ private struct OneReader: View {
                 fact("Firmware", firmware)
             }
             fact("Cobalt", cobalt)
-            fact("This computer has", store.computer?.release.map { "Cobalt \($0)" } ?? "No release")
+            fact("On this Mac", store.computer?.release.map { "Cobalt \($0)" } ?? "No release")
             if reader.cobalt != nil || reader.backup != nil {
                 LabeledContent("Last backup") {
                     Text(Advice.lastBackup(reader.backup))
@@ -328,8 +309,24 @@ private struct OneReader: View {
             if let free = reader.freeBytes {
                 fact("Free space", Advice.fileSize(free))
             }
-            if hasActions(advice) {
-                actions(advice)
+            if repairs || advice.removable || (advice.repair && !linking) {
+                LabeledContent("Maintenance") {
+                    if repairs {
+                        Button("Repair…") { Task { await store.openRepairPlan() } }
+                    }
+                    if advice.removable || (advice.repair && !linking) {
+                        Menu("More Actions") {
+                            if advice.repair, !linking {
+                                Button("Install Again…") { plan(false) }
+                            }
+                            if advice.removable {
+                                Button("Remove Cobalt…", role: .destructive) { plan(true) }
+                            }
+                        }
+                        .fixedSize()
+                    }
+                }
+                .disabled(locked || store.reader.planning)
             }
         }
     }
@@ -354,37 +351,16 @@ private struct OneReader: View {
 
     private var repairs: Bool { reader.repair.contains(where: \.fixable) }
 
-    private func hasActions(_ advice: ReaderAdvice) -> Bool {
-        advice.primary != nil || linking || advice.repair || updatesComputer || advice.removable || repairs
-    }
-
-    /// What can be done to the reader, in one row at the foot of its facts.
-    /// The thing an owner most likely came to do is last and filled in, as
-    /// the button that carries on is in a sheet. Taking Cobalt off is first
-    /// and furthest from it.
-    private func actions(_ advice: ReaderAdvice) -> some View {
+    private func primaryActions(_ advice: ReaderAdvice) -> some View {
         HStack(spacing: 8) {
             if store.reader.planning {
                 ProgressView()
                     .controlSize(.small)
                     .accessibilityLabel("Reading what would change")
             }
-            Spacer(minLength: 0)
-            if advice.removable {
-                Button("Remove Cobalt…", role: .destructive) { plan(true) }
-                    .disabled(locked)
-            }
-            if repairs {
-                Button("Repair…") { Task { await store.openRepairPlan() } }
-                    .disabled(locked)
-            }
-            if advice.repair, !linking {
-                Button("Install Again…") { plan(false) }
-                    .disabled(locked)
-            }
             switch advice.primary {
             case .install:
-                Button("Install Cobalt…") { plan(false) }
+                Button("Review Installation…") { plan(false) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(locked)
@@ -395,14 +371,14 @@ private struct OneReader: View {
                     .disabled(locked)
             case nil:
                 if linking {
-                    Button("Link This Computer…") { plan(false) }
+                    Button("Pair This Mac…") { plan(false) }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                         .disabled(locked)
                 }
             }
             if updatesComputer {
-                Button("Update This Computer…") { store.open(errand: .update) }
+                Button("Update Cobalt on This Mac…") { store.open(errand: .update) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
@@ -421,12 +397,16 @@ private struct OneReader: View {
 /// networks ends in, with the same two things under it: a new name, and
 /// forgetting. The same two are on the row's own menu.
 struct SavedReaders: View {
+    var showScan = true
     @EnvironmentObject private var store: Companion
     @EnvironmentObject private var desk: Desk
 
     var body: some View {
         if !store.saved.isEmpty {
             Section("Saved Readers") {
+                if store.chosen != .none, !store.reader.scanError.isEmpty {
+                    Notice(store.reader.scanError, kind: .caution)
+                }
                 ForEach(store.saved) { link in
                     LabeledContent {
                         HStack(spacing: 14) {
@@ -460,14 +440,8 @@ struct SavedReaders: View {
                     }
                     .contextMenu { choices(for: link) }
                 }
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    if store.saved.contains(where: { $0.volume == nil }) {
-                        Button("Scan for Devices") { Task { await store.lookForSavedReaders(again: true) } }
-                            .disabled(store.reader.onWifi.values.contains(.looking))
-                            .help("Scan this Wi-Fi for the saved Kobos")
-                    }
-                    Button("Add Another Reader…") { desk.addingReader = true }
+                if showScan, store.saved.contains(where: { $0.volume == nil }) {
+                    HStack { Spacer(); ScanButton() }
                 }
             }
         }
@@ -477,11 +451,11 @@ struct SavedReaders: View {
     private func choices(for link: SavedLink) -> some View {
         Button("Settings…") { openSettings(of: link) }
         Divider()
-        Button("Rename…") { Questions.askToRename(link.name, store: store) }
-        Button("Forget…", role: .destructive) { Questions.askToForget(link.name, store: store) }
+        ReaderOptions(link: link)
     }
 
     private func openSettings(of link: SavedLink) {
+        desk.settingsTab = .display
         desk.readerSettings = link.name
     }
 
@@ -489,15 +463,16 @@ struct SavedReaders: View {
     /// A reader plugged in is described by its cable, and its reading from
     /// Wi-Fi is not shown, because it is from before the cable.
     private func battery(of link: SavedLink) -> Battery? {
-        guard link.volume == nil, case .at(_, let battery) = store.reader.onWifi[link.name] else { return nil }
+        guard link.volume == nil, case .at(_, let battery, _) = store.reader.onWifi[link.name] else { return nil }
         return battery
     }
 
     private func status(of link: SavedLink) -> String? {
-        if link.volume != nil { return "Connected" }
+        if link.volume != nil { return "Connected via USB" }
         switch store.reader.onWifi[link.name] {
         case .looking: return "Scanning Wi-Fi…"
-        case .at(let address, _): return "On Wi-Fi at \(address)"
+        case .at(_, _, true): return "Connected via USB"
+        case .at(let address, _, false): return "On Wi-Fi at \(address)"
         case .missing: return "Not found on this Wi-Fi"
         case nil: return nil
         }
@@ -529,8 +504,8 @@ struct KeepWifiOn: View {
     private var reason: String? {
         switch setting {
         case .unread(let sentence): return sentence
-        case .read(let wifi) where !wifi.supported: return "This reader's firmware has no such setting."
-        case .read(let wifi) where wifi.on == nil: return "The reader answered, and the setting could not be read."
+        case .read(let wifi) where !wifi.supported: return "This Kobo’s firmware doesn’t support this setting."
+        case .read(let wifi) where wifi.on == nil: return "Couldn’t read the Wi-Fi setting. Try again."
         default: return nil
         }
     }
@@ -538,7 +513,7 @@ struct KeepWifiOn: View {
     /// What the switch does, and when a change is still waiting for the
     /// Kobo reader to start, that too.
     private var said: String {
-        let what = "Lets sends arrive while the reader is idle in the Kobo reader. Uses more battery."
+        let what = "Receive files while the Kobo reader is idle. This uses more battery."
         guard read?.pendingRestart == true else { return what }
         return what + " Takes effect the next time the Kobo reader starts."
     }
@@ -568,7 +543,7 @@ struct KeepWifiOn: View {
 
 /// A saved reader's battery as the row shows it: the system's symbol and the
 /// level, the way the system lists a device's battery beside its name.
-private struct BatteryLevel: View {
+struct BatteryLevel: View {
     var battery: Battery
 
     var body: some View {
@@ -578,28 +553,10 @@ private struct BatteryLevel: View {
             Text("\(battery.percent)%")
                 .monospacedDigit()
         }
-        .foregroundStyle(.secondary)
-        .help("Battery \(Chrome.battery(battery)), when it was found on Wi-Fi")
+        .foregroundStyle(battery.charging ? Color.green : battery.percent <= 15 ? Color.red : Color.secondary)
+        .help("Battery \(Chrome.battery(battery)), when last connected")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Battery \(Chrome.battery(battery))")
-    }
-}
-
-/// The first step of the path, shown to an owner who has asked to add a
-/// reader while another is plugged in or saved. It gives way by itself
-/// when a new reader appears.
-struct AddReader: View {
-    @EnvironmentObject private var store: Companion
-    @EnvironmentObject private var desk: Desk
-
-    var body: some View {
-        EmptyState("Add another reader", message: "Plug in the Kobo with a cable that carries data and tap Connect on its screen.") {
-            ReaderShell(screen: .blank, present: false, width: ReaderShell.absent)
-        } actions: {
-            Button("Back") { desk.addingReader = false }
-                .keyboardShortcut(.cancelAction)
-        }
-        .onChange(of: store.state?.readers.count ?? 0) { _ in desk.addingReader = false }
     }
 }
 
@@ -628,7 +585,7 @@ extension Questions {
     static func forgetting(_ name: String) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = "Forget “\(name)”?"
-        alert.informativeText = "Cobalt stays on the reader. This computer stops sending to it."
+        alert.informativeText = "This Mac will stop sending files to your Kobo. Cobalt will stay installed."
         alert.addButton(withTitle: "Forget")
         alert.addButton(withTitle: "Cancel")
         alert.buttons.first?.hasDestructiveAction = true

@@ -22,8 +22,18 @@ enum Metrics {
 /// fills in.
 @MainActor
 final class Desk: ObservableObject {
+    let tools = ToolSession()
     /// The owner has asked to add another reader and is being shown how.
-    @Published var addingReader = false
+    @Published var arrival: ReaderArrival?
+    var addingReader: Bool { arrival != nil }
+
+    func startAdding(_ store: Companion) {
+        arrival = ReaderArrival(store.state?.readers ?? [])
+        store.place = .reader
+    }
+
+    @Published var showCommands = false
+    @Published var settingsTab = ReaderSettingsTab.display
     /// The saved Kobo whose settings are open over the window, by name.
     @Published var readerSettings: String?
     /// Raised to send the keyboard to the web address field, from the menu.
@@ -132,23 +142,26 @@ struct Notice<Actions: View>: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: symbol)
-                .symbolRenderingMode(.hierarchical)
+                .symbolRenderingMode(.monochrome)
                 .foregroundStyle(tint)
                 .frame(width: 16)
                 .accessibilityLabel(spoken)
             VStack(alignment: .leading, spacing: 4) {
                 Prose(text)
+                    .fontWeight(detail.isEmpty ? .regular : .medium)
                 if !detail.isEmpty {
                     Prose(detail)
                         .foregroundStyle(.secondary)
                 }
-                HStack(spacing: 8) { actions }
-                    .controlSize(.small)
-                    .padding(.top, 2)
+                if Actions.self != EmptyView.self {
+                    HStack(spacing: 8) { actions }
+                        .controlSize(.small)
+                        .padding(.top, 3)
+                }
             }
             Spacer(minLength: 0)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
     private var symbol: String {
@@ -162,7 +175,7 @@ struct Notice<Actions: View>: View {
     private var tint: Color {
         switch kind {
         case .plain: return .secondary
-        case .caution: return .yellow
+        case .caution: return .orange
         case .done: return .green
         }
     }
@@ -377,7 +390,7 @@ struct Masthead<Art: View, Actions: View>: View {
             art
             VStack(spacing: 5) {
                 Text(title)
-                    .font(.title2.weight(.semibold))
+                    .font(Faces.reader(22))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
@@ -387,8 +400,10 @@ struct Masthead<Art: View, Actions: View>: View {
                         .multilineTextAlignment(.center)
                 }
             }
-            HStack(spacing: 8) { actions }
-                .padding(.top, 2)
+            if Actions.self != EmptyView.self {
+                HStack(spacing: 8) { actions }
+                    .padding(.top, 4)
+            }
         }
         .frame(maxWidth: 440)
         .padding(.horizontal, Metrics.margin)
@@ -426,9 +441,6 @@ struct EmptySymbol: View {
 /// stand, what there is to read comes under it, and the buttons that move
 /// on sit at the trailing edge beneath, the one that carries on last.
 ///
-/// It is headed the way the place it took over was: the picture of what it
-/// is about, and under it what is happening in a line. Somebody who pressed
-/// Install on a reader's page is still looking at that reader.
 struct Flow<Art: View, Content: View, Buttons: View>: View {
     var title: String
     var subtitle: String
@@ -445,9 +457,21 @@ struct Flow<Art: View, Content: View, Buttons: View>: View {
     }
 
     var body: some View {
-        Page(width: 520) {
-            Masthead(title, message: subtitle) { art }
-                .padding(.top, 28)
+        Page(width: 560) {
+            HStack(spacing: 20) {
+                art
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(title)
+                        .font(Faces.reader(23))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    if !subtitle.isEmpty {
+                        Prose(subtitle).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, Metrics.margin)
+            .padding(.top, 28)
             VStack(alignment: .leading, spacing: 16) {
                 content
                 HStack(spacing: 8) {

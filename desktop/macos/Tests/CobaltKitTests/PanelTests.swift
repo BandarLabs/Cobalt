@@ -7,6 +7,19 @@ import Testing
 // run against the simulator, so a change to either side shows up here.
 
 @Suite struct PanelTests {
+    @Test("Retrying keeps the cached value without displaying the previous error during loading")
+    func retryDisplay() {
+        var reading = Reading(value: "cached")
+        reading.problem = "Offline"
+        reading.busy = true
+        #expect(reading.problem.isEmpty)
+        #expect(reading.value == "cached")
+        reading.busy = false
+        #expect(reading.problem == "Offline")
+        reading = Reading(value: "updated")
+        #expect(reading.problem.isEmpty)
+    }
+
     private func decode<Answer: Decodable>(_ type: Answer.Type, _ json: String) throws -> Answer {
         try Wire.decode(type, from: Data(json.utf8))
     }
@@ -53,6 +66,7 @@ import Testing
         let sleep = try decode(SleepSettings.self, """
         {"after_choices":[5,15,30,60],"after_minutes":15,"stay":false,"wallpaper":{"border":false,"chosen":"cobalt.great-wave.jpg","logo":"bottom","pictures":[{"chosen":false,"name":"cobalt","sent":false,"title":"Cobalt"},{"chosen":true,"name":"cobalt.great-wave.jpg","sent":false,"title":"The Great Wave"}]}}
         """)
+        #expect(sleep.appearance == nil)
         #expect(sleep.afterMinutes == 15)
         #expect(sleep.wallpaper.pictures.first?.drawn == true)
         #expect(sleep.wallpaper.pictures.last?.chosen == true)
@@ -70,6 +84,11 @@ import Testing
         let unknown = try decode(ReleaseNotes.self, #"{"channel":"stable","installed":null,"releases":[]}"#)
         #expect(unknown.installed == nil)
         #expect(unknown.releases.isEmpty)
+        #expect(unknown.canUpdateNow == nil)
+        let current = try decode(ReleaseNotes.self, #"{"channel":"beta","installed":"0.3.73","can_update_now":false,"releases":[]}"#)
+        #expect(current.canUpdateNow == false)
+        let supported = try decode(ReleaseNotes.self, #"{"channel":"beta","installed":"0.3.73","can_update_now":true,"releases":[]}"#)
+        #expect(supported.canUpdateNow == true)
     }
 
     @Test("The last backup is read as kobo backup last prints it, and a Kobo never backed up has none")
@@ -138,11 +157,9 @@ import Testing
     }
 
     @Test("Which apps a reader had, and what Frame held, are remembered per reader with when they were read")
-    func memory() {
-        let defaults = UserDefaults(suiteName: "PanelTests.\(UUID().uuidString)")!
-        let kept = PanelMemory.defaults
-        PanelMemory.defaults = defaults
-        defer { PanelMemory.defaults = kept }
+    func memory() async {
+        await PanelMemoryLease.take()
+        defer { PanelMemoryLease.end() }
         #expect(PanelMemory.apps(of: "Clara") == nil)
         let at = Date(timeIntervalSince1970: 1_765_000_000)
         PanelMemory.remember(["frame", "vault"], of: "Clara", at: at)
@@ -151,8 +168,7 @@ import Testing
         #expect(PanelMemory.apps(of: "Libra") == nil)
 
         // What Frame held is kept the same way, so a reader asleep still
-        // shows its photos and when they were read. Here, in the one test
-        // that changes where memory is kept, since tests run side by side.
+        // shows its photos and when they were read.
         #expect(PanelMemory.frame(of: "Clara") == nil)
         let shelf = FrameShelf(photos: [FramePhoto(id: "photo-a", taken: 1, album: "Sea", name: "a.jpg", bytes: 12)])
         PanelMemory.remember(frame: shelf, of: "Clara", at: at)
@@ -189,5 +205,39 @@ import Testing
         let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
         #expect(properties[kCGImagePropertyPixelHeight] as? Int == ThumbnailShelf.longest)
         #expect((properties[kCGImagePropertyPixelWidth] as? Int ?? 0) < ThumbnailShelf.longest)
+    }
+}
+
+@Suite struct CommandGuideTests {
+    @Test("Command reference collects wrapped descriptions and subcommands, stopping before output notes")
+    func index() {
+        let entries = CommandGuide.parse("""
+        Getting started:
+          apps setup APP  Show setup
+          apps update-all
+                         Update installed apps
+          app-list  List packages
+        Reading the output:
+          skip  This is not a command
+        """)
+        #expect(entries.map(\.id) == ["apps", "app-list"])
+        #expect(entries.first?.summary.contains("update-all Update installed apps") == true)
+    }
+
+    @Test("Terminal prompt quotes the launcher and treats arguments as data")
+    func arguments() throws {
+        let script = TerminalWindow.promptScript(launcher: "/usr/bin/printf", command: "kobo")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        let split = try #require(script.components(separatedBy: "\n").first { $0.hasPrefix("args=(") })
+        process.arguments = ["-f", "-c", "line=$1\n\(split)\nprint -rl -- \"${args[@]}\"", "test",
+                             #""two words" 'another name' $(echo bad) ; touch *.epub"#]
+        let out = Pipe()
+        process.standardOutput = out
+        try process.run()
+        process.waitUntilExit()
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        #expect(text == "two words\nanother name\n$(echo bad)\n;\ntouch\n*.epub\n")
+        #expect(process.terminationStatus == 0)
     }
 }

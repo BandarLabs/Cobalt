@@ -24,6 +24,7 @@ impl ScreenBuilder {
             page_turns: None,
             turn_extras: (None, None),
             hold: None,
+            pinch: None,
             owns_back: false,
             text_scale: None,
             overlay: None,
@@ -31,6 +32,7 @@ impl ScreenBuilder {
             reading_font: None,
             accent: ScreenAccent::Inherit,
             actions: Vec::new(),
+            runs: std::collections::BTreeMap::new(),
             warnings: Vec::new(),
         }
     }
@@ -58,6 +60,30 @@ impl ScreenBuilder {
         self
     }
 
+    /// A heading whose words are not all one style: a coloured title.
+    ///
+    /// The node stays a heading -- the level still decides the size, and
+    /// nothing that reads a heading had to learn about runs -- and the runs
+    /// are recorded against its id in the same call that adds it.
+    #[must_use]
+    pub fn coloured_heading_at_level(
+        mut self,
+        level: u8,
+        text: impl Into<String>,
+        spans: Vec<RichTextSpan>,
+    ) -> Self {
+        let id = self.next_id();
+        self.nodes.push(Node::Heading {
+            id,
+            text: text.into(),
+            level: level.max(1),
+        });
+        if !spans.is_empty() {
+            self.runs.insert(id, spans);
+        }
+        self
+    }
+
     #[must_use]
     pub fn text(mut self, text: impl Into<String>) -> Self {
         let id = self.next_id();
@@ -67,6 +93,29 @@ impl ScreenBuilder {
             links: Vec::new(),
         });
         self
+    }
+
+    /// Link standalone HTTP(S) addresses in a message or article. Keep settings,
+    /// credentials and other application text on the plain text path.
+    #[must_use]
+    pub fn text_with_web_links(self, text: &str) -> Self {
+        let mut offset = 0;
+        let links = text
+            .split_inclusive(char::is_whitespace)
+            .filter_map(|word| {
+                let start = offset;
+                offset += word.len();
+                let word = word
+                    .trim_end()
+                    .trim_start_matches(['(', '[', '<', '"', '\'']);
+                let mut url = word.trim_end_matches(['.', ',', ';', '!', '>', '"', '\'', ']']);
+                if url.ends_with(')') && url.matches(')').count() > url.matches('(').count() {
+                    url = &url[..url.len() - 1];
+                }
+                let at = start + text[start..offset].trim_end().len() - word.len();
+                kobo_protocol::is_web_url(url).then_some((url, at, at + url.len()))
+            });
+        self.text_linking(text, links.take(kobo_ui::MAX_TEXT_LINKS))
     }
 
     /// Adds publisher-styled book prose without exposing arbitrary geometry.
@@ -718,6 +767,31 @@ impl ScreenBuilder {
         )
     }
 
+    /// A quote whose words are not all one style.
+    ///
+    /// Recorded against the quote's id in the same call that adds the node, so
+    /// the runs and the quote cannot be built apart.
+    #[must_use]
+    pub fn coloured_quote(
+        mut self,
+        depth: u8,
+        text: impl Into<String>,
+        spans: Vec<RichTextSpan>,
+    ) -> Self {
+        let id = self.next_id();
+        self.nodes.push(Node::Quote {
+            id,
+            depth: depth.min(MAX_QUOTE_DEPTH),
+            role: QuoteRole::Body,
+            text: text.into(),
+            fold: None,
+        });
+        if !spans.is_empty() {
+            self.runs.insert(id, spans);
+        }
+        self
+    }
+
     /// A paragraph of a thread, saying what it is for.
     #[must_use]
     pub fn quote_as(self, depth: u8, role: QuoteRole, text: impl Into<String>) -> Self {
@@ -745,6 +819,32 @@ impl ScreenBuilder {
     #[must_use]
     pub fn button(self, name: impl AsRef<str>, label: impl Into<String>) -> Self {
         self.button_with_state(name, label, ControlState::Enabled)
+    }
+
+    /// Adds a short underlined action beside the content it affects.
+    /// Older runtimes draw the same action as an outlined button.
+    #[must_use]
+    pub fn inline_action(mut self, name: impl AsRef<str>, label: impl Into<String>) -> Self {
+        let action = self.register(name.as_ref());
+        let id = self.next_id();
+        self.nodes.push(Node::Button {
+            id,
+            action,
+            label: label.into(),
+            state: ControlState::Enabled,
+            emphasis: Emphasis::Inline,
+        });
+        self
+    }
+
+    /// A filled action with room for its label and finger padding.
+    #[must_use]
+    pub fn compact_primary(self, name: impl AsRef<str>, label: impl Into<String>) -> Self {
+        let mut screen = self.primary_button(name, label);
+        if let Some(Node::Button { emphasis, .. }) = screen.nodes.last_mut() {
+            *emphasis = Emphasis::CompactPrimary;
+        }
+        screen
     }
 
     /// Adds the one control the screen exists for, drawn filled.
@@ -1299,6 +1399,28 @@ impl ScreenBuilder {
         self
     }
 
+    /// Bind a two-finger spread and pinch to the same actions as zoom buttons.
+    /// The runtime recognises the gesture and sends one action on release.
+    /// A screen without this binding receives neither action. A point-enabled
+    /// picture handles its own gestures relative to its drawn bounds.
+    ///
+    /// Keep the buttons for single-touch displays. Requires protocol 19.
+    ///
+    /// ```
+    /// let screen = kobo_sdk::ScreenBuilder::new("photo")
+    ///     .pinch_zoom("enlarge", "reduce")
+    ///     .buttons([("reduce", "Zoom out"), ("enlarge", "Zoom in")])
+    ///     .build();
+    /// ```
+    #[must_use]
+    pub fn pinch_zoom(mut self, zoom_in: impl AsRef<str>, zoom_out: impl AsRef<str>) -> Self {
+        self.pinch = Some(kobo_ui::PinchActions {
+            zoom_in: self.register(zoom_in.as_ref()),
+            zoom_out: self.register(zoom_out.as_ref()),
+        });
+        self
+    }
+
     /// Sends an optional secondary `action` when a finger is held still on
     /// empty content.
     ///
@@ -1356,6 +1478,67 @@ impl ScreenBuilder {
             .collect::<Vec<_>>();
         self.warn_second_bottom_bar(id);
         self.nav_bar = Some(NavBar::new(id, destinations, selected.into()));
+        self.bottom_action = None;
+        self
+    }
+
+    /// The transport row of a browser: back, forward, reload, zoom, more.
+    ///
+    /// Pinned to the foot of the panel rather than set in the flow of the page:
+    /// a browser's navigation that scrolls away with the page is not
+    /// navigation. The style draws each destination as its mark in an equal
+    /// slot; see [`kobo_ui::BarStyle::BrowserCompact`].
+    #[must_use]
+    pub fn compact_browser_bar(self) -> Self {
+        self.browser_bar([
+            ("back", "Back", kobo_ui::Glyph::Previous),
+            ("forward", "Forward", kobo_ui::Glyph::Next),
+            ("reload", "Reload", kobo_ui::Glyph::Refresh),
+            ("browser-zoom", "Zoom", kobo_ui::Glyph::Search),
+            ("browser-more", "More", kobo_ui::Glyph::More),
+        ])
+    }
+
+    /// Pending navigation keeps the transport row, with Reload become Stop.
+    #[must_use]
+    pub fn loading_browser_bar(self) -> Self {
+        self.browser_bar([
+            ("back", "Back", kobo_ui::Glyph::Previous),
+            ("forward", "Forward", kobo_ui::Glyph::Next),
+            ("cancel-load", "Stop", kobo_ui::Glyph::Close),
+            ("browser-zoom", "Zoom", kobo_ui::Glyph::Search),
+            ("browser-more", "More", kobo_ui::Glyph::More),
+        ])
+    }
+
+    /// Recovery actions, which refer to the page that failed rather than to the
+    /// one before it: there is nothing to reload back to.
+    #[must_use]
+    pub fn recovery_browser_bar(self) -> Self {
+        self.browser_bar([
+            ("back", "Back", kobo_ui::Glyph::Previous),
+            ("forward", "Forward", kobo_ui::Glyph::Next),
+            ("reload", "Retry", kobo_ui::Glyph::Refresh),
+            ("edit-address", "Address", kobo_ui::Glyph::Keyboard),
+            ("go-home", "Home", kobo_ui::Glyph::Reader),
+        ])
+    }
+
+    fn browser_bar<I>(mut self, destinations: I) -> Self
+    where
+        I: IntoIterator<Item = (&'static str, &'static str, kobo_ui::Glyph)>,
+    {
+        let id = self.next_id();
+        let destinations = destinations
+            .into_iter()
+            .map(|(name, label, glyph)| {
+                BarAction::new(self.register(name), label).with_glyph(glyph)
+            })
+            .collect::<Vec<_>>();
+        self.warn_second_bottom_bar(id);
+        let mut bar = NavBar::new(id, destinations, None);
+        bar.style = kobo_ui::BarStyle::BrowserCompact;
+        self.nav_bar = Some(bar);
         self.bottom_action = None;
         self
     }
@@ -2048,7 +2231,17 @@ impl ScreenBuilder {
             max_height_tenths_mm: max_height_mm.saturating_mul(10),
             framed,
             bleed,
+            links: Vec::new(),
         });
+        self
+    }
+
+    /// Attach touch targets to the preceding picture in source pixels.
+    #[must_use]
+    pub fn picture_links(mut self, links: Vec<kobo_ui::PictureLink>) -> Self {
+        if let Some(Node::Picture { links: targets, .. }) = self.nodes.last_mut() {
+            *targets = links;
+        }
         self
     }
 
@@ -3205,6 +3398,12 @@ impl ScreenBuilder {
     pub fn build(self) -> Screen {
         Screen {
             id: self.id,
+            web_links: self
+                .actions
+                .into_iter()
+                .filter(|(target, _)| kobo_protocol::is_web_url(target))
+                .map(|(target, action)| (action, target))
+                .collect(),
             top_bar: self.top_bar,
             // Off unless the finished screen asks for it, so nothing loses a
             // bar by being built through the builder.
@@ -3214,6 +3413,7 @@ impl ScreenBuilder {
             bottom_action: self.bottom_action,
             page_turns: self.page_turns,
             hold: self.hold,
+            pinch: self.pinch,
             owns_back: self.owns_back,
             text_scale: self.text_scale,
             overlay: self.overlay,
@@ -3223,6 +3423,7 @@ impl ScreenBuilder {
             typography: kobo_ui::Typography::CURRENT,
             reading_font: self.reading_font,
             accent: self.accent,
+            runs: self.runs,
         }
     }
 

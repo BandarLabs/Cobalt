@@ -1,6 +1,8 @@
 # sweep: --bare --seed-root apps/paperterm/fixtures/saved
 # A reader with a saved pairing opens straight on the terminal and tries
 # the computer, with no setup in the way.
+# Keep the result independent of how long the local resolver takes to time out.
+scenario host-down
 wait-for Not connected
 # With no session to read the top bar stays drawn, so Back and the dots
 # are there without a touch.

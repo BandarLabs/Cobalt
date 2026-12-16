@@ -8,8 +8,13 @@ public struct Reading<Value: Equatable & Sendable>: Equatable, Sendable {
     public var value: Value?
     public var at: Date?
     public var busy = false
-    /// Why the last asking did not work, as a sentence. Empty when it did.
-    public var problem = ""
+    // Keep the previous failure if a refresh is cancelled, but don't show
+    // it alongside an active retry or the cached data's loading indicator.
+    private var lastProblem = ""
+    public var problem: String {
+        get { busy ? "" : lastProblem }
+        set { lastProblem = newValue }
+    }
 
     public init(value: Value? = nil, at: Date? = nil) {
         self.value = value
@@ -67,6 +72,13 @@ public struct PanelsDesk: Equatable, Sendable {
     public var changing: String?
     /// Why the last change did not happen.
     public var problem = ""
+    /// What the Kobo's Cobalt found when it was asked to check for a newer
+    /// release, in the command's own sentence. Empty until it is asked.
+    public var updateSaid = ""
+    /// Why that check was not made: a Cobalt too old to be asked, or one
+    /// that is not open. Kept apart from `problem`, which is drawn with the
+    /// switches, because this belongs beside the button that asked.
+    public var updateProblem = ""
     /// The push or helper job a panel started, and which panel.
     public var job: FollowedJob?
     public var jobFor: PanelApp?
@@ -148,12 +160,42 @@ extension Companion {
 
     /// The apps the panel reader has, as last known: asked over Wi-Fi, or
     /// read off the cable when it is the reader plugged in.
-    public var panelApps: [PanelApp] {
+    public var installedToolIDs: [String] {
         var ids = panels.installed.value ?? []
-        if let plugged = apps.installed, saved.contains(where: { $0.name == panelReader && $0.volume != nil }) {
+        if let plugged = apps.installed, toolsMatchStore {
             ids += plugged.map(\.id)
         }
-        return PanelApp.shown(for: ids)
+        return Array(Set(ids)).sorted()
+    }
+
+    public var panelApps: [PanelApp] { PanelApp.shown(for: installedToolIDs) }
+
+    public struct ToolGroup: Identifiable {
+        public let id: String
+        public let tools: [PanelApp]
+    }
+
+    public var toolGroups: [ToolGroup] {
+        guard panelReader != nil else { return [] }
+        let connections: [PanelApp] = [.sidekick, .deck, .paperterm, .syncthing, .readlater]
+        let installed = panelApps
+        let content = installed.filter { !connections.contains($0) }.sorted { $0.title < $1.title }
+        return [
+            ToolGroup(id: "Reader Tools", tools: [.receive] + content),
+            ToolGroup(id: "Connections", tools: connections.filter(installed.contains) + [.access])
+        ]
+    }
+
+    public var readerTools: [PanelApp] { toolGroups.flatMap(\.tools) }
+
+    public var toolsMatchStore: Bool {
+        guard let panelReader else { return false }
+        switch appsTarget {
+        case .wifi(let name): return name == panelReader
+        case .cable(let device):
+            return (device.savedAs ?? saved.first { $0.volume == device.volume }?.name) == panelReader
+        case nil: return false
+        }
     }
 
     /// The app panel the window shows in front of the place, when it shows
@@ -162,7 +204,7 @@ extension Companion {
     /// the place behind it is out of sight, and what the menus would do to
     /// that place waits until the owner goes back to it.
     public var shownPanel: PanelApp? {
-        guard let panel, link == .connected, panelApps.contains(panel) else { return nil }
+        guard let panel, link == .connected, readerTools.contains(panel) else { return nil }
         return panel
     }
 
@@ -260,8 +302,19 @@ extension Companion {
         panels.draft = nil
     }
 
-    public func loadSleep() async { await ask(\.sleep, "sleep") { (answer: SleepSettings) in answer } }
-    public func loadUpdates() async { await ask(\.updates, "updates") { (answer: UpdateChoices) in answer } }
+    public func loadSleep() async {
+        guard panels.changing == nil else { return }
+        await ask(\.sleep, "sleep") { (answer: SleepSettings) in answer }
+    }
+    public func loadUpdates() async {
+        guard panels.changing == nil else { return }
+        let prior = panels.updates.value?.channel
+        let current = await ask(\.updates, "updates") { (answer: UpdateChoices) in answer }
+        if let current, prior != current.channel {
+            panels.updateSaid = ""
+            panels.updateProblem = ""
+        }
+    }
     public func loadReleases() async { await ask(\.releases, "notes") { (answer: ReleaseNotes) in answer } }
     public func loadLastBackup() async { await ask(\.lastBackup, "lastbackup") { (answer: LastBackup) in answer } }
     public func loadZone() async { await ask(\.zone, "timezone") { (answer: ReaderTimeZone) in answer } }
@@ -458,11 +511,13 @@ extension Companion {
         panels[keyPath: slot].busy = true
         do {
             let answer: Answer = try await client.read(what, reader: ofReader ? name : nil)
-            guard panels.reader == name else { return nil }
+            // A completed write has already replaced the pending read with
+            // the reader’s newer answer. Never undo it with an older reply.
+            guard panels.reader == name, panels[keyPath: slot].busy else { return nil }
             panels[keyPath: slot] = Reading(value: keep(answer), at: clock)
             return answer
         } catch {
-            guard panels.reader == name else { return nil }
+            guard panels.reader == name, panels[keyPath: slot].busy else { return nil }
             panels[keyPath: slot].busy = false
             // A question given up because its panel closed has no answer
             // to report; the panel asks again when it opens.
@@ -477,6 +532,10 @@ extension Companion {
     public func changeReader(_ what: String, to value: String) async {
         guard let client, panels.changing == nil, !panels.reader.isEmpty else { return }
         let name = panels.reader
+        if what == "updates.channel" || what == Self.updateNow {
+            panels.updateSaid = ""
+            panels.updateProblem = ""
+        }
         panels.changing = what
         panels.problem = ""
         defer { if panels.reader == name { panels.changing = nil } }
@@ -484,10 +543,24 @@ extension Companion {
             switch what.split(separator: ".").first.map(String.init) ?? "" {
             case "sleep", "wallpaper":
                 let changed: Changed<SleepSettings> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name, let now = changed.now { panels.sleep = Reading(value: now, at: clock) }
+                if panels.reader == name, let now = changed.now {
+                    panels.sleep = Reading(value: now, at: clock)
+                    if what == "sleep.appearance", now.appearance != value {
+                        panels.sleep.problem = "Couldn’t confirm the screen appearance. Refresh to check your Kobo."
+                    }
+                }
             case "updates":
                 let changed: Changed<UpdateChoices> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name, let now = changed.now { panels.updates = Reading(value: now, at: clock) }
+                if panels.reader == name, let now = changed.now {
+                    panels.updates = Reading(value: now, at: clock)
+                    if what == "updates.channel", now.channel != value {
+                        panels.updates.problem = "Your Kobo still reports the \(now.channel) channel. Refresh and try again."
+                    }
+                }
+                if panels.reader == name, what == Self.updateNow {
+                    panels.updateSaid = changed.said
+                    panels.updateProblem = ""
+                }
             case "timezone":
                 let changed: Changed<ReaderTimeZone> = try await client.changeReader(what, to: value, reader: name)
                 if panels.reader == name, let now = changed.now { panels.zone = Reading(value: now, at: clock) }
@@ -505,15 +578,30 @@ extension Companion {
                 return
             }
         } catch {
-            if panels.reader == name { panels.problem = heard(error).sentence }
+            guard panels.reader == name else { return }
+            if what == Self.updateNow {
+                panels.updateSaid = ""
+                panels.updateProblem = heard(error).sentence
+            } else {
+                panels.problem = heard(error).sentence
+            }
         }
+    }
+
+    /// The change that asks a Kobo's Cobalt to check for a newer release.
+    public static let updateNow = "updates.now"
+
+    /// Asks the Kobo's Cobalt to check for a newer release now. What it
+    /// finds it installs by itself, as it would have in a few hours.
+    public func askForUpdate() async {
+        await changeReader(Self.updateNow, to: "")
     }
 
     /// Fetches one sleep picture to show, once.
     public func loadSleepPicture(_ name: String) async {
         guard client != nil, panels.pictures[name] == nil, !panels.reader.isEmpty, name != "cobalt" else { return }
         let reader = panels.reader
-        if let kept = PictureShelf.read(name, of: reader) {
+        if cacheWallpapers, let kept = PictureShelf.read(name, of: reader) {
             panels.pictures[name] = kept
             return
         }
@@ -526,7 +614,7 @@ extension Companion {
             let next = panels.picturesWaiting.removeFirst()
             if let data = try? await client.sleepPicture(named: next, reader: reader), panels.reader == reader {
                 panels.pictures[next] = data
-                PictureShelf.keep(data, as: next, of: reader)
+                if cacheWallpapers { PictureShelf.keep(data, as: next, of: reader) }
             }
         }
     }
@@ -571,7 +659,8 @@ extension Companion {
         case .birds: what = "birds"
         case .paperterm: what = "paperterm"
         case .musicstand: what = "musicstand"
-        default: what = "sync"
+        case .syncthing: what = "sync"
+        default: return
         }
         panels.listenProblem = ""
         do {
@@ -646,7 +735,7 @@ extension Companion {
         case .birds: await loadBirds()
         case .syncthing: await loadSync()
         case .paperterm: await papertermJobFinished()
-        case .flashcards: break
+        case .some: break
         case nil:
             await loadLastBackup()
             await loadSleep()
@@ -735,12 +824,12 @@ enum PictureShelf {
     }
 
     static func read(_ name: String, of reader: String) -> Data? {
-        guard let folder = folder(of: reader) else { return nil }
+        guard !name.hasPrefix("moons-"), let folder = folder(of: reader) else { return nil }
         return try? Data(contentsOf: folder.appendingPathComponent(name))
     }
 
     static func keep(_ data: Data, as name: String, of reader: String) {
-        guard let folder = folder(of: reader) else { return }
+        guard !name.hasPrefix("moons-"), let folder = folder(of: reader) else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? data.write(to: folder.appendingPathComponent(name), options: .atomic)
     }

@@ -12,7 +12,10 @@ const AUTHOR_MAX: usize = 140;
 const FANDOM_MAX: usize = 180;
 const RATING_MAX: usize = 80;
 const WARNINGS_MAX: usize = 360;
-const SUMMARY_MAX: usize = 520;
+// Keep the shared catalogue small enough for all 96 works. Longer prose
+// and extra tags are stored under one separate key per work.
+const PREVIEW_MAX: usize = 520;
+const SUMMARY_MAX: usize = 16 * 1024;
 const DATE_MAX: usize = 32;
 const URL_MAX: usize = 768;
 
@@ -34,6 +37,7 @@ pub struct Work {
     pub rating: String,
     pub warnings: String,
     pub summary: String,
+    pub details: String,
     pub chapters: u16,
     pub total_chapters: Option<u16>,
     pub complete: bool,
@@ -46,6 +50,31 @@ pub struct Work {
 }
 
 impl Work {
+    /// AO3 supplies separate list items. A comma can belong to a single
+    /// fandom name, so never try to reconstruct the list from punctuation.
+    pub fn fandoms(&self) -> impl Iterator<Item = &str> {
+        self.fandom.lines().filter(|name| !name.is_empty())
+    }
+
+    pub fn detail_key(&self) -> String {
+        format!("details.{}", self.id)
+    }
+
+    pub fn detail_bytes(&self) -> Option<Vec<u8>> {
+        (self.summary.len() > PREVIEW_MAX || !self.details.is_empty())
+            .then(|| format!("{}\t{}", escape(&self.summary), escape(&self.details)).into_bytes())
+    }
+
+    pub fn restore_details(&mut self, bytes: &[u8]) {
+        if let Some((summary, details)) = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|s| s.split_once('\t'))
+        {
+            self.summary = unescape(summary);
+            self.details = unescape(details);
+        }
+    }
+
     pub fn chapters_label(&self) -> String {
         format!(
             "{}/{}{}",
@@ -157,12 +186,28 @@ pub fn parse_work_page(id: &str, body: &str) -> ParsedWork {
     let author = attribute_text(body, "rel", "author", AUTHOR_MAX)
         .or_else(|| class_text(body, "byline heading", AUTHOR_MAX))
         .unwrap_or_else(|| "Anonymous".to_owned());
-    let fandom = dd_list(body, "fandom tags", FANDOM_MAX).unwrap_or_else(|| "Unspecified".into());
+    let fandom =
+        dd_list(body, "fandom tags", FANDOM_MAX, "\n").unwrap_or_else(|| "Unspecified".into());
     let rating =
         dd_class_text(body, "rating tags", RATING_MAX).unwrap_or_else(|| "Not Rated".into());
-    let warnings = dd_list(body, "warning tags", WARNINGS_MAX)
+    let warnings = dd_list(body, "warning tags", WARNINGS_MAX, ", ")
         .unwrap_or_else(|| "Creator Chose Not To Use Archive Warnings".into());
-    let summary = class_text(body, "summary module", SUMMARY_MAX).unwrap_or_default();
+    let summary = excerpt(
+        &class_text(body, "summary module", SUMMARY_MAX + 4).unwrap_or_default(),
+        SUMMARY_MAX,
+    );
+    let details = [
+        ("Words", dd_class_text(body, "words", 30)),
+        (
+            "Relationships",
+            dd_list(body, "relationship tags", 600, ", "),
+        ),
+        ("Tags", dd_list(body, "freeform tags", 1200, ", ")),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| value.map(|v| format!("{label}: {v}")))
+    .collect::<Vec<_>>()
+    .join("\n");
     let updated = dd_class_text(body, "updated", DATE_MAX)
         .or_else(|| dd_class_text(body, "published", DATE_MAX))
         .unwrap_or_default();
@@ -182,6 +227,7 @@ pub fn parse_work_page(id: &str, body: &str) -> ParsedWork {
         rating,
         warnings,
         summary,
+        details,
         chapters,
         total_chapters,
         complete,
@@ -257,7 +303,7 @@ fn dd_class_text(body: &str, class: &str, limit: usize) -> Option<String> {
 /// Fandoms and warnings arrive as one `<li>` per entry, and a plain text
 /// scrape would join them with nothing but a space: "Jane Austen Pride and
 /// Prejudice" reads as one long name when it is two. `dd_list` lifts the
-/// items out and comma-joins them, the way the archive presents them.
+/// items out before choosing a display or storage separator.
 fn dd_cell(body: &str, class: &str) -> Option<String> {
     let mut rest = body;
     while let Some(at) = rest.find('<') {
@@ -285,7 +331,7 @@ fn dd_cell(body: &str, class: &str) -> Option<String> {
     None
 }
 
-fn dd_list(body: &str, class: &str, limit: usize) -> Option<String> {
+fn dd_list(body: &str, class: &str, limit: usize, separator: &str) -> Option<String> {
     let cell = dd_cell(body, class)?;
     if !cell.contains("<li") {
         return Some(plain(&cell, limit));
@@ -299,7 +345,7 @@ fn dd_list(body: &str, class: &str, limit: usize) -> Option<String> {
     if items.is_empty() {
         return None;
     }
-    Some(bounded(&items.join(", "), limit))
+    Some(excerpt(&items.join(separator), limit))
 }
 
 fn tagged_class_text(body: &str, tag: &str, class: &str, limit: usize) -> Option<String> {
@@ -399,6 +445,13 @@ fn plain(html: &str, limit: usize) -> String {
     let decoded = decode_entities(&text);
     let compact = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
     bounded(&compact, limit)
+}
+
+fn excerpt(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    format!("{}…", bounded(text, limit - "…".len()))
 }
 
 fn bounded(text: &str, limit: usize) -> String {
@@ -598,7 +651,7 @@ pub fn encode_works(works: &[Work]) -> Vec<u8> {
             escape(&work.fandom),
             escape(&work.rating),
             escape(&work.warnings),
-            escape(&work.summary),
+            escape(&excerpt(&work.summary, PREVIEW_MAX)),
             work.chapters.to_string(),
             work.total_chapters
                 .map_or_else(|| "-".to_owned(), |total| total.to_string()),
@@ -675,6 +728,7 @@ pub fn decode_works(bytes: &[u8]) -> Vec<Work> {
                 rating: unescape(fields[4]),
                 warnings: unescape(fields[5]),
                 summary: unescape(fields[6]),
+                details: String::new(),
                 chapters: fields[7].parse().ok()?,
                 total_chapters: (fields[8] != "-").then(|| fields[8].parse().ok()).flatten(),
                 complete: fields[9] == "1",
@@ -796,6 +850,30 @@ mod tests {
     "#;
 
     #[test]
+    fn long_summaries_and_tags_survive_reopening_with_a_bounded_catalogue() {
+        let prose = format!("{}Final words.", "Mara turns the key. ".repeat(100));
+        let body = WORK.replace("A synthetic fixture.", &prose).replace(
+            "</blockquote>",
+            r#"</blockquote><dd class="words">34,718</dd>
+            <dd class="relationship tags"><ul><li>May &amp; Jo</li></ul></dd>
+            <dd class="freeform tags"><ul><li>Magic</li><li>Found Family</li></ul></dd></body>"#,
+        );
+        let ParsedWork::Work(work) = parse_work_page("42", &body) else {
+            panic!("work expected")
+        };
+        assert_eq!(work.summary, prose);
+        assert!(work.details.contains("34,718"));
+        assert!(work.details.contains("May & Jo"));
+        assert!(work.details.contains("Magic, Found Family"));
+        let catalogue = encode_works(std::slice::from_ref(&work));
+        let mut restored = decode_works(&catalogue).remove(0);
+        assert!(restored.summary.len() <= PREVIEW_MAX);
+        assert!(restored.summary.ends_with('…'));
+        restored.restore_details(&work.detail_bytes().unwrap());
+        assert_eq!(restored, *work);
+    }
+
+    #[test]
     fn parses_complete_metadata_and_epub() {
         let ParsedWork::Work(work) = parse_work_page("4242", WORK) else {
             panic!("work was not parsed");
@@ -803,8 +881,8 @@ mod tests {
         assert_eq!(work.title, "The Lantern Library");
         assert_eq!(work.author, "River Quill");
         assert_eq!(
-            work.fandom,
-            "Public Domain Fairy Tales, Whispered Cartographies"
+            work.fandoms().collect::<Vec<_>>(),
+            ["Public Domain Fairy Tales", "Whispered Cartographies"]
         );
         assert_eq!(work.rating, "Teen And Up Audiences");
         assert_eq!(work.warnings, "No Archive Warnings Apply");

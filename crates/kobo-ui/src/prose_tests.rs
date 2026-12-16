@@ -676,6 +676,61 @@ fn the_tailnet_mark_is_innermost_and_as_crisp_as_the_rest_of_the_band() {
 }
 
 #[test]
+fn the_developer_mark_is_inside_every_other_mark_and_as_crisp_as_they_are() {
+    let status = Status::standard("09:41", Some(Percent::new(80)), false, Signal::Fair, true)
+        .with_tailnet(true)
+        .with_developer(true);
+    let marks = band_marks(status.clone(), &CLARA_BW_METRICS);
+    assert_eq!(marks.len(), 5);
+    assert_eq!(marks[4].0, StatusMark::Developer);
+    assert!(
+        marks[4].1.x < marks[3].1.x,
+        "the developer mark is not inside the tailnet mark"
+    );
+    assert_eq!(
+        (marks[4].1.width, marks[4].1.height),
+        (marks[3].1.width, marks[3].1.height),
+        "the developer mark is not the size of the tailnet mark"
+    );
+    // Off draws nothing and takes no room, so a reader that never turns the
+    // mode on has the band it always had.
+    let without = Status::standard("09:41", Some(Percent::new(80)), false, Signal::Fair, true)
+        .with_tailnet(true);
+    assert_eq!(without.clone().with_developer(false), without);
+    assert_eq!(band_marks(without, &CLARA_BW_METRICS).len(), 4);
+
+    // A grey pixel here would select a greyscale refresh every time the
+    // clock ticks, for as long as the mode is on.
+    let screen = Screen::new(1, vec![]).with_top_bar(TopBar::new(NodeId(0), "Cobalt"));
+    let chrome = Chrome::with_back(false).with_status(status);
+    let stride = usize::try_from(CLARA_BW_METRICS.width).expect("a positive width");
+    let height = usize::try_from(CLARA_BW_METRICS.height).expect("a positive height");
+    let mut surface = Surface::new(stride, height);
+    surface.clear(tone::PAPER);
+    render_with(&screen, &CLARA_BW_METRICS, &chrome, &mut surface, None);
+    let mark = marks[4].1;
+    let (left, top) = (
+        usize::try_from(mark.x).expect("x"),
+        usize::try_from(mark.y).expect("y"),
+    );
+    let (wide, tall) = (
+        usize::try_from(mark.width).expect("width"),
+        usize::try_from(mark.height).expect("height"),
+    );
+    let mut ink = 0;
+    for row in top..top + tall {
+        for value in &surface.pixels[row * stride + left..row * stride + left + wide] {
+            assert!(
+                *value == tone::PAPER || *value == tone::INK,
+                "a grey pixel in the developer mark"
+            );
+            ink += usize::from(*value == tone::INK);
+        }
+    }
+    assert!(ink > 0, "the developer mark was given room and not drawn");
+}
+
+#[test]
 fn the_radio_does_not_move_as_the_battery_number_changes_width() {
     let signal_x = |level| {
         band_marks(

@@ -127,11 +127,10 @@ const MAX_KEPT: usize = 96;
 
 /// The ceiling on one paper's full text.
 ///
-/// A rendered paper is mostly markup, and the ones that overrun this are
-/// review articles with four hundred references. Truncation is reported on the
-/// page rather than hidden, because a paper that simply stops is otherwise
-/// indistinguishable from one that ended.
-const FULL_TEXT_BYTES: u32 = 768 * 1024;
+/// `MathML` repeats each expression in several forms. Even a paper with
+/// few illustrations can exceed a megabyte. Allow a full transport packet
+/// and keep the existing incomplete-article warning for longer responses.
+const FULL_TEXT_BYTES: u32 = 4 * 1024 * 1024;
 
 /// The headings arXiv's subjects are offered under, in arXiv's own order.
 ///
@@ -1385,7 +1384,7 @@ impl Arxiv {
                 "This paper is too long to open completely, so only the beginning is shown.",
             );
         } else if self.formulae_as_text {
-            screen=screen.banner(BannerLevel::Info,"Some formulas in the full text are shown as text. This paper has more mathematics than the reader can draw.");
+            screen = screen.banner(BannerLevel::Info, "Some equations are shown in plain text.");
         }
         screen
     }
@@ -2100,6 +2099,7 @@ impl Arxiv {
                 Some("arXiv has no readable rendering of this paper, only a PDF.".to_owned());
             return;
         }
+        self.book.set_web_source(&origin);
         self.formulae_as_text = self.book.formulae_as_text();
         // A rendering cut off at the byte ceiling has no closing tag, which is
         // the honest signal: the fetched bytes are markup, and a paper can sit
@@ -3287,7 +3287,11 @@ impl Arxiv {
     fn took_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
         // The reader's own sleep, which is what carries a figure from bytes to
         // pixels a half-step at a time.
-        match self.book.woke(context, task, &outcome) {
+        let step = self.book.woke(context, task, &outcome);
+        if self.view == View::FullText {
+            self.formulae_as_text = self.book.formulae_as_text();
+        }
+        match step {
             Step::Elsewhere => {}
             Step::Quiet => return,
             Step::Repaint => {

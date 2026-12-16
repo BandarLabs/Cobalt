@@ -15,7 +15,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -202,7 +202,7 @@ impl MtkPrerequisites {
 #[derive(Clone, Debug)]
 pub struct Bluetooth {
     backend: Backend,
-    scanning: Arc<AtomicBool>,
+    scan_until: Arc<Mutex<Option<Instant>>>,
     mtk: MtkPrerequisites,
 }
 
@@ -226,7 +226,7 @@ impl Bluetooth {
         let markers = MTK_MARKERS.map(Path::new);
         select_backend(Path::new("/sys/class/bluetooth"), &markers).map(|backend| Self {
             backend,
-            scanning: Arc::new(AtomicBool::new(false)),
+            scan_until: Arc::new(Mutex::new(None)),
             mtk: MtkPrerequisites::firmware(),
         })
     }
@@ -254,9 +254,7 @@ impl Bluetooth {
                 } else {
                     Vec::new()
                 };
-                if self.scanning.swap(false, Ordering::SeqCst) {
-                    let _ = self.dbus_call(ADAPTER, &["org.bluez.Adapter1.StopDiscovery"]);
-                }
+                self.stop_scan();
                 bluetooth_result(enabled, devices)
             }
             Backend::Bluetoothctl(_) => {
@@ -266,9 +264,7 @@ impl Bluetooth {
                 };
                 let enabled = property(&show, "Powered").is_some_and(|value| value == "yes");
                 let devices = self.ctl_devices();
-                if self.scanning.swap(false, Ordering::SeqCst) {
-                    let _ = self.ctl(&["scan", "off"]);
-                }
+                self.stop_scan();
                 bluetooth_result(enabled, devices)
             }
         }
@@ -368,8 +364,47 @@ impl Bluetooth {
         if let Err(error) = started {
             return DeviceResult::Failed(error);
         }
-        self.scanning.store(true, Ordering::SeqCst);
+        // Allow one vendor discovery cycle if the app leaves without
+        // collecting results. A new scan renews the deadline.
+        *self.deadline() = Some(Instant::now() + Duration::from_secs(10));
         bluetooth_result(true, Vec::new())
+    }
+
+    fn deadline(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
+        self.scan_until
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// True when the app never collected the results of its last scan.
+    #[must_use]
+    pub fn scan_expired(&self, now: Instant) -> bool {
+        self.deadline().is_some_and(|until| now >= until)
+    }
+
+    /// Stop only discovery started by this session.
+    pub fn stop_scan(&self) {
+        if self.deadline().take().is_some() {
+            match &self.backend {
+                Backend::Dbus { bus, .. } => {
+                    // The service may have exited since the request.
+                    if self.bus_running(bus) {
+                        let _ = self.dbus_call(ADAPTER, &["org.bluez.Adapter1.StopDiscovery"]);
+                    }
+                }
+                Backend::Bluetoothctl(_) => {
+                    let _ = self.ctl(&["scan", "off"]);
+                }
+            }
+        }
+    }
+
+    /// Clear discovery left running by the `MediaTek` service across
+    /// sessions, without starting the service or powering up the radio.
+    pub fn settle_inherited_scan(&self) {
+        if matches!(self.backend, Backend::Dbus { mtk: true, .. }) && self.mtk.met() {
+            self.stop_live_discovery(false);
+        }
     }
 
     /// Ends discovery before a stream starts.
@@ -384,30 +419,30 @@ impl Bluetooth {
     /// same, so a running daemon is asked whether it is discovering. One
     /// that is not running is not asked, because asking would start it.
     pub fn settle_scan(&self) {
-        let own = self.scanning.swap(false, Ordering::SeqCst);
-        match &self.backend {
-            Backend::Dbus { bus, mtk, .. } => {
-                if !own {
-                    if !self.bus_running(bus) {
-                        return;
-                    }
-                    if *mtk {
-                        MTK_USED.store(true, Ordering::SeqCst);
-                    }
-                    let discovering = self
-                        .dbus_property(ADAPTER, "org.bluez.Adapter1", "Discovering")
-                        .is_ok_and(|value| value.contains("boolean true"));
-                    if !discovering {
-                        return;
-                    }
-                }
-                let _ = self.dbus_call(ADAPTER, &["org.bluez.Adapter1.StopDiscovery"]);
-            }
-            Backend::Bluetoothctl(_) => {
-                if own {
-                    let _ = self.ctl(&["scan", "off"]);
-                }
-            }
+        if self.deadline().is_some() {
+            self.stop_scan();
+        } else {
+            self.stop_live_discovery(true);
+        }
+    }
+
+    fn stop_live_discovery(&self, before_stream: bool) {
+        let Backend::Dbus { bus, mtk, .. } = &self.backend else {
+            return;
+        };
+        if !self.bus_running(bus) {
+            return;
+        }
+        let discovering = self
+            .dbus_property(ADAPTER, "org.bluez.Adapter1", "Discovering")
+            .is_ok_and(|value| value.contains("boolean true"));
+        // Keep the existing safe hand-back for audio, but an idle service
+        // observed at startup alone should not force a reboot.
+        if *mtk && (before_stream || discovering) {
+            MTK_USED.store(true, Ordering::SeqCst);
+        }
+        if discovering {
+            let _ = self.dbus_call(ADAPTER, &["org.bluez.Adapter1.StopDiscovery"]);
         }
     }
 
@@ -416,6 +451,11 @@ impl Bluetooth {
         if !valid_address(address) {
             return DeviceResult::Failed(DeviceError::InvalidInput);
         }
+        // The radio cannot look for devices and talk to one at once. A scan
+        // is normally ended by the read that follows it, but an application
+        // that scans and then pairs without reading leaves it running under
+        // the pairing.
+        self.settle_scan();
         match &self.backend {
             Backend::Dbus { mtk, .. } => {
                 if *mtk {
@@ -447,6 +487,10 @@ impl Bluetooth {
 
     #[must_use]
     pub fn connect(&self, address: &str) -> DeviceResult {
+        if valid_address(address) {
+            // For the reason [`Bluetooth::pair`] gives.
+            self.settle_scan();
+        }
         self.device_action(address, "org.bluez.Device1.Connect", "connect")
     }
 
@@ -591,11 +635,18 @@ impl Bluetooth {
     }
 
     fn managed_devices(&self) -> Result<Vec<BluetoothDevice>, DeviceError> {
-        self.dbus_call(
-            MANAGER,
-            &["org.freedesktop.DBus.ObjectManager.GetManagedObjects"],
-        )
-        .map(|output| parse_managed_devices(&output))
+        let Backend::Dbus { tool, bus, .. } = &self.backend else {
+            return Err(DeviceError::Backend);
+        };
+        let mut command = Command::new(tool);
+        command
+            .args(["--system", "--print-reply", "--type=method_call"])
+            .arg(format!("--dest={bus}"))
+            .arg(MANAGER)
+            .arg("org.freedesktop.DBus.ObjectManager.GetManagedObjects");
+        run_output(command, COMMAND_TIMEOUT)
+            .and_then(|output| listing_text(&output))
+            .map(|output| parse_managed_devices(&output))
     }
 
     fn ctl(&self, arguments: &[&str]) -> Result<String, DeviceError> {
@@ -607,15 +658,27 @@ impl Bluetooth {
         run_output(command, COMMAND_TIMEOUT).and_then(output_text)
     }
 
+    /// [`Bluetooth::ctl`] for a reply that carries the names of devices,
+    /// judged as [`listing_text`] judges one: by how the call ended and not
+    /// by words in a name somebody else chose.
+    fn ctl_listing(&self, arguments: &[&str]) -> Result<String, DeviceError> {
+        let Backend::Bluetoothctl(tool) = &self.backend else {
+            return Err(DeviceError::Backend);
+        };
+        let mut command = Command::new(tool);
+        command.args(arguments);
+        run_output(command, COMMAND_TIMEOUT).and_then(|output| listing_text(&output))
+    }
+
     fn ctl_devices(&self) -> Vec<BluetoothDevice> {
-        let Ok(list) = self.ctl(&["devices"]) else {
+        let Ok(list) = self.ctl_listing(&["devices"]) else {
             return Vec::new();
         };
         parse_ctl_devices(&list)
             .into_iter()
             .take(MAX_RADIO_DEVICES)
             .map(|(address, listed_name)| {
-                let info = self.ctl(&["info", &address]).unwrap_or_default();
+                let info = self.ctl_listing(&["info", &address]).unwrap_or_default();
                 let name = property(&info, "Alias")
                     .or_else(|| property(&info, "Name"))
                     .unwrap_or(listed_name.as_str());
@@ -758,6 +821,24 @@ fn output_text(output: Output) -> Result<String, DeviceError> {
         Ok(stdout)
     } else {
         Err(classify_error(&combined))
+    }
+}
+
+/// The reply to a call that lists devices, which is full of names chosen by
+/// whoever owns each device in range.
+///
+/// Judged by how the call ended and by what it said on standard error, and
+/// not by its reply. [`output_text`] looks for the words of a failure in the
+/// reply as well, which is right for a call that answers with a word or two
+/// of its own. Here it meant a neighbour's speaker with "failed" or "not
+/// available" in its name turned the whole list into an error, and the
+/// reader showed no devices at all for as long as that speaker was in range.
+fn listing_text(output: &Output) -> Result<String, DeviceError> {
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if output.status.success() && !failure_text(&stderr) {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(classify_error(&stderr))
     }
 }
 
@@ -1066,8 +1147,8 @@ mod tests {
     use kobo_protocol::{BluetoothDeviceKind, DeviceError, DeviceResult};
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     fn root(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
@@ -1090,7 +1171,7 @@ mod tests {
                 bus: MTK_BUS,
                 mtk: true,
             },
-            scanning: Arc::new(AtomicBool::new(false)),
+            scan_until: Arc::new(Mutex::new(None)),
             mtk: MtkPrerequisites {
                 radio_node: root.join("stpbt"),
                 state_dir: root.join("bluedroid"),
@@ -1114,6 +1195,61 @@ mod tests {
         fs::write(&tool, script).expect("the stand-in tool");
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("executable");
         tool
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discovery_stops_only_for_a_live_scan_or_one_we_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = root("discovery");
+        let mut bluetooth = mtk_backend(&root);
+        let tool = root.join("dbus-send");
+        fs::write(&tool, r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+echo "$*" >> calls
+case "$*" in
+  *NameHasOwner*) test -f running && echo 'boolean true' || echo 'boolean false' ;;
+  *Properties.Get*Discovering*) test -f active && echo 'variant boolean true' || echo 'variant boolean false' ;;
+esac
+exit 0
+"#).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        bluetooth.backend = Backend::Dbus {
+            tool,
+            bus: MTK_BUS,
+            mtk: true,
+        };
+        let calls = || fs::read_to_string(root.join("calls")).unwrap();
+        bluetooth.settle_inherited_scan();
+        assert!(!root.join("calls").exists());
+        fs::write(root.join("stpbt"), b"").unwrap();
+        fs::create_dir(root.join("bluedroid")).unwrap();
+        bluetooth.settle_inherited_scan();
+        assert!(calls().contains("NameHasOwner"));
+        assert!(!calls().contains("Properties.Get"));
+        fs::write(root.join("running"), b"").unwrap();
+        bluetooth.settle_inherited_scan();
+        assert!(!calls().contains("StopDiscovery"));
+        fs::write(root.join("active"), b"").unwrap();
+        bluetooth.settle_inherited_scan();
+        assert_eq!(calls().matches("StopDiscovery").count(), 1);
+        assert!(matches!(bluetooth.scan(), DeviceResult::Bluetooth { .. }));
+        let now = Instant::now();
+        assert!(!bluetooth.scan_expired(now));
+        assert!(bluetooth.scan_expired(now + Duration::from_secs(10)));
+        bluetooth.clone().stop_scan();
+        assert!(!bluetooth.scan_expired(now + Duration::from_secs(11)));
+        bluetooth.stop_scan();
+        assert_eq!(calls().matches("StopDiscovery").count(), 2);
+        let _ = bluetooth.scan();
+        let _ = bluetooth.state();
+        assert!(!bluetooth.scan_expired(Instant::now() + Duration::from_secs(11)));
+        assert_eq!(calls().matches("StopDiscovery").count(), 3);
+        let _ = bluetooth.scan();
+        fs::remove_file(root.join("running")).unwrap();
+        bluetooth.stop_scan();
+        assert_eq!(calls().matches("StopDiscovery").count(), 3);
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// The vendor service and its helper are found by the name the kernel
@@ -1449,5 +1585,69 @@ mod tests {
             device_path("AA:BB:CC:DD:EE:FF"),
             "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_older_tool_lists_a_device_named_like_a_failure_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("kobo-hal-ctl-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a scratch folder");
+        let tool = root.join("bluetoothctl");
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\n\
+             if [ \"$1\" = devices ]; then\n\
+             echo 'Device AA:BB:CC:DD:EE:FF Failed Speaker'\n\
+             echo 'Device 11:22:33:44:55:66 Desk Keys'\n\
+             else\n\
+             echo \"Device $2\"\n\
+             echo '\tAlias: Failed Speaker (not available)'\n\
+             echo '\tIcon: audio-card'\n\
+             echo '\tPaired: yes'\n\
+             fi\n",
+        )
+        .expect("a stand-in tool");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("runnable");
+        let bluetooth = Bluetooth {
+            backend: Backend::Bluetoothctl(tool),
+            ..mtk_backend(&root)
+        };
+        let devices = bluetooth.ctl_devices();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(devices.len(), 2, "one name does not empty the list");
+        assert_eq!(devices[0].name, "Failed Speaker (not available)");
+        assert_eq!(devices[0].kind, BluetoothDeviceKind::Audio);
+        assert!(devices[0].paired, "what the tool said of it is still read");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_device_named_like_a_failure_does_not_fail_the_list() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{ExitStatus, Output};
+        let reply = |code: i32, stdout: &str, stderr: &str| Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        let listing = "string \"Name\" variant string \"Failed Speaker (not available)\"";
+        assert_eq!(
+            super::listing_text(&reply(0, listing, "")).as_deref(),
+            Ok(listing)
+        );
+        // The same words still fail a call that answers for itself.
+        assert!(super::output_text(reply(0, listing, "")).is_err());
+        // And a list that could not be had is still an error.
+        assert_eq!(
+            super::listing_text(&reply(
+                1,
+                "",
+                "Error org.freedesktop.DBus.Error.ServiceUnknown: unknown object"
+            )),
+            Err(DeviceError::NotFound)
+        );
+        assert!(super::listing_text(&reply(0, "", "Failed to open connection")).is_err());
     }
 }

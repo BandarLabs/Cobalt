@@ -804,8 +804,6 @@ impl Todo {
         } else if self.items.iter().any(|item| item.done) {
             screen = screen.buttons([(ADD, "Add"), (CLEAR_DONE, "Clear finished")]);
         } else if self.items.is_empty() {
-            // The one thing to do on an empty list, drawn as the one thing to
-            // do. A plain button beside nothing at all reads as a footnote.
             screen = screen.primary_button(ADD, "Add a task");
         } else {
             screen = screen.button(ADD, "Add");
@@ -1846,6 +1844,18 @@ mod tests {
             .filter(|node| matches!(node.kind, LayoutKind::RowTitleDone))
             .count();
         assert_eq!(struck, 1, "the wrong number of items were drawn finished");
+    }
+
+    #[test]
+    fn add_is_reachable_even_when_edit_and_select_fill_the_bar() {
+        let todo = started(&[("bread", false), ("milk", false)]);
+        let layout = todo.list().layout();
+        for name in [super::EDIT_LIST, super::SELECT, ADD] {
+            assert!(
+                layout.rect_of_action(action_id(name)).is_some(),
+                "missing {name}"
+            );
+        }
     }
 
     #[test]

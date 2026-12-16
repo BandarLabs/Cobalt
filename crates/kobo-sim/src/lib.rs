@@ -229,6 +229,28 @@ fn profile_appearance() -> kobo_ui::Appearance {
     }
 }
 
+/// The variable that sets how the simulated reader shows its screens:
+/// `dark` for light on dark, anything else for dark on light.
+///
+/// A reader takes this from its owner's choice in Settings and, on Auto,
+/// from the sun. A simulation has neither a kept choice nor an evening, and
+/// a frame that turned dark because the computer's clock passed sunset would
+/// fail a check that passed at noon. So the simulation is told, once, and
+/// holds that for the whole run.
+pub const SCHEME_VARIABLE: &str = "KOBO_SIM_SCHEME";
+
+/// Light or dark, as [`SCHEME_VARIABLE`] says.
+fn profile_scheme() -> kobo_ui::Scheme {
+    static SCHEME: std::sync::LazyLock<kobo_ui::Scheme> = std::sync::LazyLock::new(|| {
+        if std::env::var(SCHEME_VARIABLE).is_ok_and(|word| word.trim() == "dark") {
+            kobo_ui::Scheme::Dark
+        } else {
+            kobo_ui::Scheme::Light
+        }
+    });
+    *SCHEME
+}
+
 fn profile_metrics() -> DisplayMetrics {
     DisplayMetrics::for_panel(
         i32::try_from(PROFILE.width).unwrap_or(i32::MAX),
@@ -427,7 +449,9 @@ impl Simulator {
         kobo_ui::render_with(
             &self.screen,
             &profile_metrics(),
-            &kobo_ui::Chrome::default().with_appearance(profile_appearance()),
+            &kobo_ui::Chrome::default()
+                .with_appearance(profile_appearance())
+                .with_scheme(profile_scheme()),
             &mut surface,
             None,
         );
@@ -1676,7 +1700,8 @@ impl AppState {
         if self.switcher.as_ref().is_some_and(|open| !open.drawn()) {
             self.switcher = None;
         }
-        let kobo_hal::TouchEvent::Up { x, y } = event else {
+        let (kobo_hal::TouchEvent::Up { x, y } | kobo_hal::TouchEvent::Pinch { x, y, .. }) = event
+        else {
             return None;
         };
         let raw = POSE.display_to_touch(x, y)?;
@@ -1691,6 +1716,17 @@ impl AppState {
             i32::try_from(x).ok()?,
             i32::try_from(y).ok()?,
         );
+        if let kobo_hal::TouchEvent::Pinch { zoom_in, .. } = event {
+            if self.switcher.is_some() {
+                return None;
+            }
+            let layout = self
+                .screen
+                .layout_with(&physical.oriented(self.orientation), &self.chrome);
+            return layout
+                .hit_pinch(x, y, zoom_in)
+                .map(|action| Message::Action { action });
+        }
         // While the list of open applications is drawn, a finger chooses
         // from it or dismisses it and the application underneath hears
         // nothing.
@@ -1837,6 +1873,7 @@ impl AppState {
             Some(status),
         )
         .with_appearance(profile_appearance())
+        .with_scheme(profile_scheme())
         .with_notice(notice);
     }
 
@@ -2011,7 +2048,9 @@ impl AppState {
                 kobo_ui::render_oriented(
                     &screen,
                     &profile_metrics(),
-                    &kobo_ui::Chrome::with_back(false).with_appearance(profile_appearance()),
+                    &kobo_ui::Chrome::with_back(false)
+                        .with_appearance(profile_appearance())
+                        .with_scheme(profile_scheme()),
                     &(),
                     &mut surface,
                     None,
@@ -4326,7 +4365,7 @@ fn read_app_messages(
                 if state.runtime_navigation {
                     if state.lifecycle == Lifecycle::Foreground
                         && state.power_state == kobod::power::State::Awake
-                        && valid_app_name(&name)
+                        && (valid_app_name(&name) || kobo_protocol::is_web_url(&name))
                         && state.navigation.len() < 8
                     {
                         state.navigation.push_back(name);
@@ -4336,6 +4375,8 @@ fn read_app_messages(
                                 .into(),
                         );
                     }
+                } else if name.contains("://") {
+                    state.record("Info: requested a web link in the system browser".into());
                 } else {
                     state.record(format!(
                         "Info: asked to launch {name}; the simulator hosts one application"
@@ -5240,6 +5281,7 @@ fn valid_app_name(name: &str) -> bool {
 /// A failure is not fatal: `kobo-ui` keeps its bitmap, so the worst case is a
 /// preview that looks like the old one.
 fn install_typeface() {
+    kobo_text::enable_han_fallback();
     // The profile's own metrics, not the Clara default: glyph widths scale
     // with the panel's density, so a face built for 300 ppi measures every
     // line a third too wide on a 227 ppi Elipsa and validation rejects
@@ -7065,6 +7107,50 @@ mod tests {
         let before = session.state.lock().unwrap().hardware;
         assert!(session.change_hardware("battery 101 charging").is_err());
         assert_eq!(session.state.lock().unwrap().hardware, before);
+    }
+
+    #[test]
+    fn two_finger_replay_only_sends_the_bound_zoom_action() {
+        let (mut client, server) = channel::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(250)))
+            .unwrap();
+        let mut state = AppState::default();
+        let screen = Screen::new(4, Vec::new()).with_page_turns(ActionId(11), ActionId(12));
+        state.set_screen(screen.clone().with_pinch_zoom(ActionId(21), ActionId(22)));
+        let session = AppSession {
+            state: Arc::new(Mutex::new(state)),
+            writer: AppWriter::spawn_for(server, kobo_protocol::VERSION),
+        };
+        let gesture = |radii: [u32; 3]| {
+            for r in radii {
+                let (a, b) = POSE.display_to_touch(400 - r, 500).unwrap();
+                let (c, d) = POSE.display_to_touch(400 + r, 500).unwrap();
+                session
+                    .replay_input(&format!(
+                        "touch 3 57 0;3 53 {a};3 54 {b};0 2 0;3 57 1;3 53 {c};3 54 {d};0 2 0;0 0 0"
+                    ))
+                    .unwrap();
+            }
+            session.replay_input("touch 1 330 0;0 0 0").unwrap();
+        };
+        gesture([60, 100, 140]);
+        assert_eq!(
+            read_protocol_frame(&mut client).unwrap().message,
+            Message::Action {
+                action: ActionId(21)
+            }
+        );
+        gesture([140, 100, 60]);
+        assert_eq!(
+            read_protocol_frame(&mut client).unwrap().message,
+            Message::Action {
+                action: ActionId(22)
+            }
+        );
+        session.state.lock().unwrap().set_screen(screen);
+        gesture([60, 100, 140]);
+        assert!(read_protocol_frame(&mut client).is_err());
     }
 
     #[test]
