@@ -1249,3 +1249,206 @@ fn a_book_that_will_not_decode_says_what_to_do_instead_of_offering_a_player() {
     app.listed(&context, &entries, false);
     assert!(!format!("{:?}", app.screen(&context)).contains("Now playing"));
 }
+
+/// A book larger than what the shelf has left is refused before its first
+/// piece is written: the copy either lands whole or never starts, and the
+/// message carries the numbers that say why.
+#[test]
+fn a_book_too_large_for_the_shelf_is_refused_before_a_byte_is_written() {
+    use crate::server;
+    let runner = kobo_sdk::AppRunner::new(Audiobook::default());
+    let mut context = runner.context();
+    let mut app = Audiobook {
+        stage: Stage::Download,
+        shelf_used: Some(0),
+        download: Some(crate::Download {
+            book: server::Book {
+                id: "i-1".to_owned(),
+                title: "A Long Book".to_owned(),
+                author: "A. Reader".to_owned(),
+                duration_s: 36_000,
+                parts: vec![server::Part {
+                    ino: "1".to_owned(),
+                    name: "abs-1-000.mp3".to_owned(),
+                    bytes: 300 * 1024 * 1024,
+                }],
+            },
+            index: 0,
+            written: 0,
+            done: 0,
+            total: 300 * 1024 * 1024,
+            asked: 0,
+            task: None,
+            detail: false,
+            parts_written: Vec::new(),
+        }),
+        ..Audiobook::default()
+    };
+    app.begin_writing(&mut context);
+    let writes = store_requests(&context.take_commands())
+        .into_iter()
+        .filter(|request| matches!(request, kobo_sdk::StoreRequest::ShelfWrite { .. }))
+        .count();
+    assert_eq!(writes, 0, "a copy that cannot fit was started anyway");
+    assert_eq!(app.stage, Stage::Server);
+    assert!(app.download.is_none());
+    let said = app.remote_problem.clone().unwrap_or_default();
+    assert!(said.contains("300 MB"), "{said}");
+    assert!(said.contains("256 MB"), "{said}");
+}
+
+/// A cancel takes the parts it got through off the shelf, and the piece it
+/// was in the middle of, rather than leaving them there for nobody.
+#[test]
+fn a_cancelled_copy_takes_its_parts_away() {
+    use crate::server;
+    let runner = kobo_sdk::AppRunner::new(Audiobook::default());
+    let mut context = runner.context();
+    let mut app = Audiobook {
+        stage: Stage::Download,
+        download: Some(crate::Download {
+            book: server::Book {
+                id: "i-1".to_owned(),
+                title: "Two Parts".to_owned(),
+                author: String::new(),
+                duration_s: 600,
+                parts: vec![
+                    server::Part {
+                        ino: "1".to_owned(),
+                        name: "abs-1-000.mp3".to_owned(),
+                        bytes: 1_000,
+                    },
+                    server::Part {
+                        ino: "2".to_owned(),
+                        name: "abs-1-001.mp3".to_owned(),
+                        bytes: 2_000,
+                    },
+                ],
+            },
+            index: 1,
+            written: 0,
+            done: 1_000,
+            total: 3_000,
+            asked: 0,
+            task: None,
+            detail: false,
+            parts_written: vec!["abs-1-000.mp3".to_owned()],
+        }),
+        ..Audiobook::default()
+    };
+    app.cancel_download(&mut context);
+    let removed = store_requests(&context.take_commands())
+        .into_iter()
+        .filter_map(|request| match request {
+            kobo_sdk::StoreRequest::ShelfRemove { name } => Some(name),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(removed.contains(&"abs-1-000.mp3".to_owned()), "{removed:?}");
+    assert!(removed.contains(&"abs-1-001.mp3".to_owned()), "{removed:?}");
+    assert!(app.download.is_none());
+}
+
+/// A copy is only remembered as a book when the shelf holds every part of it
+/// at the size the server said, and a copy that is short a part goes.
+#[test]
+fn a_copy_is_a_book_only_when_every_part_is_at_its_size() {
+    use crate::server;
+    let runner = kobo_sdk::AppRunner::new(Audiobook::default());
+    let mut context = runner.context();
+    let mut app = Audiobook {
+        stage: Stage::Download,
+        download: Some(crate::Download {
+            book: server::Book {
+                id: "i-1".to_owned(),
+                title: "Two Parts".to_owned(),
+                author: String::new(),
+                duration_s: 600,
+                parts: vec![
+                    server::Part {
+                        ino: "1".to_owned(),
+                        name: "abs-1-000.mp3".to_owned(),
+                        bytes: 1_000,
+                    },
+                    server::Part {
+                        ino: "2".to_owned(),
+                        name: "abs-1-001.mp3".to_owned(),
+                        bytes: 2_000,
+                    },
+                ],
+            },
+            index: 2,
+            written: 0,
+            done: 3_000,
+            total: 3_000,
+            asked: 0,
+            task: None,
+            detail: false,
+            parts_written: vec!["abs-1-000.mp3".to_owned(), "abs-1-001.mp3".to_owned()],
+        }),
+        ..Audiobook::default()
+    };
+    app.check_download(
+        &mut context,
+        &[
+            ("abs-1-000.mp3".to_owned(), 1_000),
+            ("abs-1-001.mp3".to_owned(), 900),
+        ],
+    );
+    assert!(app.saved_books.is_empty(), "a short part became a book");
+    let removed = store_requests(&context.take_commands())
+        .into_iter()
+        .filter(|request| matches!(request, kobo_sdk::StoreRequest::ShelfRemove { .. }))
+        .count();
+    assert_eq!(removed, 2, "a copy that is not the book was left behind");
+
+    let mut app = Audiobook {
+        stage: Stage::Download,
+        download: Some(crate::Download {
+            book: server::Book {
+                id: "i-2".to_owned(),
+                title: "Whole".to_owned(),
+                author: String::new(),
+                duration_s: 600,
+                parts: vec![server::Part {
+                    ino: "1".to_owned(),
+                    name: "abs-2-000.mp3".to_owned(),
+                    bytes: 1_000,
+                }],
+            },
+            index: 1,
+            written: 0,
+            done: 1_000,
+            total: 1_000,
+            asked: 0,
+            task: None,
+            detail: false,
+            parts_written: vec!["abs-2-000.mp3".to_owned()],
+        }),
+        ..Audiobook::default()
+    };
+    app.check_download(&mut context, &[("abs-2-000.mp3".to_owned(), 1_000)]);
+    assert_eq!(app.saved_books.len(), 1, "{:?}", app.saved_books);
+    assert_eq!(app.saved_books[0].id, "i-2");
+}
+
+/// The screen that makes room for the next book, with copies on it and with
+/// none, both fit a Clara.
+#[test]
+fn the_copies_screen_fits_a_clara() {
+    let mut app = Audiobook {
+        stage: Stage::Copies,
+        saved_books: vec![crate::server::Saved {
+            id: "i-1".to_owned(),
+            title: "A researched history of the night sky, part seven".to_owned(),
+            author: "Ada Example".to_owned(),
+            names: vec!["abs-1-000.mp3".to_owned(), "abs-1-001.mp3".to_owned()],
+        }],
+        ..Audiobook::default()
+    };
+    let issues = app.screen(&Context::default()).validate(&CLARA_BW_METRICS);
+    assert!(issues.is_empty(), "{issues:?}");
+    app.saved_books.clear();
+    let issues = app.screen(&Context::default()).validate(&CLARA_BW_METRICS);
+    assert!(issues.is_empty(), "{issues:?}");
+}

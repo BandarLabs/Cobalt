@@ -284,6 +284,23 @@ catalog, author-section and EPUB requests through the runtime's server binding.
 Captures include actual layouts and source/binary/font provenance. No owner
 server, credentials or device storage is used.
 
+## Audiobookshelf books, copied and played
+
+After building `kobo-cli`, run:
+
+```sh
+python3 scripts/quality/check-audiobook-server-sim.py --output /tmp/audiobook-server-check
+```
+
+This starts a private, locally trusted HTTPS server that answers with the
+Audiobookshelf API's own shapes (libraries, a page of books, one book's files,
+a file by byte range) and drives the actual app with isolated storage. It
+checks the way in from an empty library, a key the server refuses, `kobo
+connect audiobook --sim` installing the key the server accepts, the shelf
+listing both a folder of MP3s and an M4B, a book copied file by file and
+played, and the copy listed and played again with the radio off. No owner
+server, credentials or device storage is used.
+
 ## Explicit HTTP updates
 
 The simulator handles `Task::Update` through the same policy and transport as

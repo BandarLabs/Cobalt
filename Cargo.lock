@@ -1004,6 +1004,8 @@ dependencies = [
  "kobo-doc",
  "kobo-image",
  "kobo-json",
+ "kobo-net",
+ "kobo-protocol",
  "kobo-sdk",
 ]
 
