@@ -9,6 +9,23 @@ expect-missing A Store Suggestion
 expect-missing A Store Preview
 expect Not downloaded
 shot books-kobo-reader
+tap-id shelf-sort
+wait-for Largest
+tap-id order-author
+wait-for Sort: Author
+tap-id shelf-filter
+wait-for Downloaded
+tap-id filter-cloud
+wait-for A Winter Crossing
+expect-missing The Lighthouse Keeper
+expect 1 book
+tap-id shelf-filter
+tap-id filter-downloaded
+wait-for The Lighthouse Keeper
+expect-missing A Winter Crossing
+tap-id shelf-filter
+tap-id filter-all
+wait-for A Winter Crossing
 tap A Winter Crossing
 wait-for not downloaded yet
 shot books-not-downloaded
