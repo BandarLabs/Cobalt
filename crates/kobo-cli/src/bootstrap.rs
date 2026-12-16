@@ -52,13 +52,9 @@ fn verify(path: &Path) -> Result<(), String> {
     if bytes != content().as_bytes() {
         return Err(format!("{} did not verify after writing", path.display()));
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o111 == 0 {
-            return Err(format!("{} is not executable", path.display()));
-        }
-    }
+    // Linux FAT mounts with showexec hide execute bits on shell scripts.
+    // We still set the mode when writing. The reader mounts the volume
+    // independently, so only file type and contents can be verified here.
     Ok(())
 }
 
@@ -328,6 +324,23 @@ mod tests {
         let _ignored = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("scratch root");
         root
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launcher_verification_accepts_hidden_execute_bits_but_checks_contents_and_type() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = scratch("showexec");
+        let path = root.join("launch.sh");
+        fs::write(&path, super::content()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        super::verify(&path).unwrap();
+        let link = root.join("link");
+        symlink(&path, &link).unwrap();
+        assert!(super::verify(&link).is_err());
+        fs::write(&path, "truncated").unwrap();
+        assert!(super::verify(&path).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
