@@ -35,63 +35,88 @@ type them. See [The companion window](#the-companion-window).
 
 ## The companion window
 
-`kobo ui` opens Cobalt in a window. It does four things:
+Run `kobo ui` to open Cobalt. The screenshots below show the native Mac
+app with sample data. On Linux and Windows, the browser interface has
+four sections called **Reader**, **Apps**, **Browser** and **Send**.
 
-- **Reader** walks a new reader in, one step at a time: plug it in, tap
-  Connect, read what installing changes, install, unplug, finish on the
-  reader, and wait while this computer finds it on Wi-Fi and saves it. Each
-  step moves on by itself when the window can see that it happened, and a
-  window closed half way opens again on the step it was at. When the reader
-  is not found in five minutes the window says the likely causes and looks
-  again from a button. For a reader that is already set up it shows the
-  model and firmware, the Cobalt on it and the release this computer would
-  install, and offers to update or remove it. Readers saved on this computer
-  are listed by name and can be renamed or forgotten.
-- **Apps** is a store. Every app is listed by a picture of its first screen,
-  its name and what it is for, under the group the website lists it in, with
-  updates and what is on the reader first. An app opens to a page with its
-  pictures, what it does, its version and size, what it needs, the access it
-  asks for, what changed and its setup steps, and installs, updates or
-  removes it over USB or Wi-Fi. The store can be read with no reader plugged in.
-- **Browser** sets up Send to Kobo for each browser found on this computer
-  and shows the one step left to take in the browser itself.
-- **Send** sends a file or a web article to the saved reader. A book or an
-  article sent while the reader is asleep waits and is listed there, with
-  what it is, its size and how long it has waited, and can be removed. What
-  waits goes by itself when the reader is next on Wi-Fi, for as long as the
-  window is open, and with the window closed once Keep sending when Cobalt is
-  closed is switched on.
+### Set up a Kobo
 
-On the page a browser shows, those are four places. The Mac app has three in
-its sidebar: the reader, by its model name while one is plugged in, **Apps**
-and **Send to Kobo**. What is set once is in its Settings window instead
-(Cobalt > Settings, or Command-comma): **Browsers** is what Browser does,
-and **General** has Keep sending when Cobalt is closed. Send to Kobo lists
-each browser with where it stands and a button that opens that pane.
+Plug in your Kobo with a USB data cable and tap **Connect** on its screen.
+Cobalt checks the model and firmware before you confirm the installation.
+If your model is untested, you’ll see a warning and may need to calibrate
+touch on first launch. If the Kobo cannot start Cobalt, the Mac explains
+why and offers to eject it.
 
-These are the Mac app's places and an app's page, with sample data:
+Leave the cable connected until Cobalt tells you to unplug it. Follow
+the prompts on the reader, then let the Mac find it on Wi-Fi. If you
+close the window during setup, reopen it to pick up where you left off.
 
-![The reader's page: a Kobo Clara BW with its firmware, the Cobalt on it, the last backup, free space and the Keep Wi-Fi on switch](media/desktop/mac-reader-1600w.webp)
+![The installer copying Cobalt to a Kobo Clara BW before ejecting it and pairing over Wi-Fi](media/desktop/mac-install.webp)
 
-![What installing Cobalt changes, said before anything is written, with Cancel and Install](media/desktop/mac-install-1600w.webp)
+### Manage your reader
 
-![The Apps place: updates first, then the apps on the reader, then every Store app by group](media/desktop/mac-store-1600w.webp)
+Open **Reader** to check the connection and battery. Choose **Add Reader**
+to set up another Kobo. **Find Readers** checks for saved devices on Wi-Fi.
 
-![An app's Store page: Lichess, with its screens, what it does, what is new and its version and size](media/desktop/mac-store-lichess-1600w.webp)
+![Clara BW connected over Wi-Fi, with an 82% battery and shortcuts to reader settings](media/desktop/mac-reader.webp)
 
-![The Send place: a comic on its way to the reader, a field for a web article, and an article and two books waiting for the reader](media/desktop/mac-send-1600w.webp)
+Choose **Display & Sleep** to change the screen appearance, sleep timer
+or wallpaper. Changes are saved on the selected Kobo.
 
-![Send with the browsers below it: Chrome one step from set up, Firefox not set up, Safari set up](media/desktop/mac-send-browsers-1600w.webp)
+<img src="media/desktop/mac-display.webp" width="560" alt="Display and Sleep settings with automatic dark mode, a sleep timer and wallpaper choices">
 
-![Recently sent: an article that could not be read, two that landed, and a book](media/desktop/mac-send-history-1600w.webp)
+### Browse and update apps
 
-The window says what it finds when things are not as expected: a reader that
-is plugged in but has not been told to connect, a drive macOS will not let
-`kobo` read, storage that is full or mounted read-only, a catalog that
-cannot be reached, a reader unplugged in the middle of an install.
+Open **Apps** to see available updates and installed apps. You can browse
+the catalog without connecting a reader.
 
-On a Mac the window is the Cobalt app. The installer puts it in the same
-folder as the `kobo` binary, which is the only place `kobo ui` looks for it,
+![Apps showing available updates, installed apps and games to download](media/desktop/mac-apps.webp)
+
+Select an app to see its screenshots, requirements and release notes.
+Install, update or remove apps over USB or Wi-Fi.
+
+![The Chess app page with screenshots, an Install button and version information](media/desktop/mac-chess.webp)
+
+### Send a file or article
+
+In **Send to Kobo**, drop a file or paste a link. If the reader is asleep,
+leave Cobalt open to deliver queued items when the reader reconnects.
+To keep sending after you close the window, turn on **Send in the background**
+in **Cobalt → Settings → General**.
+
+![Send to Kobo with a file drop area, an article link field and three items waiting for the reader](media/desktop/mac-send.webp)
+
+Check **Recent Transfers** to see what arrived and why a transfer failed.
+
+![Recent transfers with links to the original articles and a certificate error for one site](media/desktop/mac-history.webp)
+
+For browser shortcuts, go to **Cobalt → Settings → Browsers** on Mac,
+or open **Browser** in the browser interface.
+
+<img src="media/desktop/mac-browsers.webp" width="540" alt="Browser settings showing the remaining setup step for Chrome and how to send a page from Safari">
+
+### Reader Tools
+
+Preview a score in **Music Stand** before sending it to your Kobo.
+
+![Music Stand showing two pages of sheet music transcribed from a recording](media/desktop/mac-music-stand.webp)
+
+### Set up Sidekick and Deck
+
+Open Sidekick on the Kobo, then choose **Send Test Question** on the Mac.
+Either **Allow** or **Deny** confirms the connection.
+
+![Sidekick showing the Mac helper, pairing controls and the option to connect a coding tool](media/desktop/mac-sidekick.webp)
+
+In **Deck**, turn on **Ask before running** to confirm a tap on the
+Kobo before the Mac runs the action.
+
+![Deck in dark mode with Play, Pause and Next assigned to the first three pads](media/desktop/mac-deck.webp)
+
+### How Cobalt starts
+
+The installer puts Cobalt in the same folder as the `kobo` binary,
+which is the only place `kobo ui` looks for it,
 and a copy in Applications (`/Applications`, or `~/Applications` when that
 is not writable), which every install and update replaces with the current
 release's app. Opening the app from Applications or the Dock starts
@@ -119,11 +144,7 @@ when the window is closed or you press Ctrl-C. The page loads nothing from
 any other site; the pictures reach it through `kobo ui`. A job that is running is finished first, so closing the window
 during an install does not interrupt it.
 
-On a new Kobo, tap **Connect** after plugging it in. Cobalt checks the
-model and firmware and opens the installation review. Nothing is installed
-until you confirm. An untested model can proceed with a warning and may
-ask for touch calibration at first launch. If the Kobo cannot start Cobalt,
-the Mac explains why and offers to eject it.
+### Reader settings and commands
 
 After pairing, open **Reader** and choose **Display & Sleep**, **General**,
 **Updates** or **Backups**. Settings are read from the selected Kobo over
@@ -137,8 +158,6 @@ own update channel is separate.
 CLI. Open the corresponding Mac screen where available, or choose **Open
 in Terminal** for advanced options. Enter arguments and press Return to
 run the selected command. Control-C cancels the prompt.
-
-The following commands correspond to tasks in the window.
 
 | In the window | In a terminal |
 | --- | --- |
@@ -156,7 +175,7 @@ The following commands correspond to tasks in the window.
 | See the last 50 transfers and failures on this computer | `kobo queue history [--json]` |
 | Send Now | `kobo queue send` |
 | Remove a waiting book or article | `kobo queue remove NUMBER` |
-| Keep sending when Cobalt is closed | `kobo queue background on`, `off`, `status` |
+| Send in the background | `kobo queue background on`, `off`, `status` |
 | Keep Sync on the reader answered while Cobalt is open: the helper running, and the reader paired again when this computer's address changes | `kobo sidekick keep` |
 | List, add and remove a reader's dictionaries: a plugged-in reader's in Reader, a saved Kobo’s in Reader → General (Mac app) | `kobo dict list`, `install FILE`, `remove NAME`, each with `--volume PATH` for a plugged-in reader or `--reader NAME` for a saved one |
 | Connect an app's account, such as Home Panel's (Mac app) | `kobo connect APP` |

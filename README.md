@@ -188,39 +188,42 @@ Want an app that is not here? Add it to the
 
 ## Desktop app
 
-`kobo ui` opens Cobalt in a window on your computer. It sets up a reader,
-installs, updates and removes apps over the cable, and sends files and web
-articles to the reader over Wi-Fi. On a Mac the window is a native app;
-elsewhere it is a page in your browser.
+Use the native Mac app to install Cobalt over USB, then manage your Kobo
+over Wi-Fi. Open **Reader** to check the battery, change the sleep wallpaper,
+choose stable or beta updates, or make a backup.
 
-The Mac app also has a panel for each app on the reader that takes
-something from a computer: photos for Frame from the Photos library, scores
-for Music Stand, an Obsidian vault or any notes folder for Vault, Anki decks
-for Flashcards, the Birds listener, and Sync's folders. Its Settings change
-the reader's sleep, sleep wallpaper, updates and time zone.
-
-To get the Mac app, run the installer in Terminal. It puts Cobalt in
-Applications and installs the `kobo` command beside it:
+Run the installer in Terminal to add Cobalt to Applications and install
+the `kobo` command.
 
 ```sh
 curl -fsSL https://bandarlabs.github.io/Cobalt/install.sh | sh
 ```
 
 <p align="center">
-  <img src="docs/media/desktop/mac-store-lichess-1600w.webp" width="860" alt="The Cobalt Mac app on the Store page for Lichess, with three of its screens, what it does, what is new and its version and size">
+  <img src="docs/media/desktop/mac-reader.webp" width="860" alt="Clara BW connected over Wi-Fi, with an 82% battery and shortcuts to reader settings">
 </p>
+
+In **Apps**, browse the catalog and install updates. In **Send to Kobo**,
+drop in a book or paste an article link. If your Kobo is asleep, Cobalt
+holds the transfer until it reconnects.
 
 <p align="center">
-  <img src="docs/media/desktop/mac-store-1600w.webp" width="860" alt="The Cobalt Mac app on its Apps place: updates first, then the apps on the reader, then every Store app by group, each with a picture of its first screen">
+  <img src="docs/media/desktop/mac-send.webp" width="860" alt="Send to Kobo with a file drop area, an article link field and three items waiting for the reader">
 </p>
+
+The sidebar shows tools for the apps on your Kobo. Send sheet music to
+**Music Stand**, answer permission requests with **Sidekick**, or set up
+**Deck** to control your Mac from the reader.
 
 <p align="center">
-  <img src="docs/media/desktop/mac-send-1600w.webp" width="860" alt="The Cobalt Mac app on its Send place, handing a comic to the reader, with a field for a web article and an article and two books waiting for the reader"><br>
-  <sub>The Mac app in Cobalt 0.3.60, with sample data.</sub>
+  <img src="docs/media/desktop/mac-deck.webp" width="860" alt="Deck in dark mode with Play, Pause and Next assigned to the first three pads"><br>
+  <sub>Cobalt for Mac in light and dark mode, using sample data.</sub>
 </p>
 
-[docs/companion-cli.md](docs/companion-cli.md#the-companion-window) describes
-each part of the window.
+Open Cobalt from Applications or run `kobo ui`. On Linux and Windows,
+`kobo ui` opens the browser interface. See the
+[companion guide](docs/companion-cli.md#the-companion-window) for more
+screenshots and the matching commands.
 
 ## Features
 
