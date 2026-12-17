@@ -313,7 +313,16 @@ fn resolve_profile(
         let identity = &snapshot.identity;
         let claims_this_reader = identity.device_code == Some(profile.device_code)
             && identity.serial_prefix.as_deref() == Some(profile.serial_prefix);
-        if claims_this_reader {
+        // A candidate must not take away a session that worked from the
+        // live probe. A different kernel accounts for one hard blocker.
+        // Any other hard blocker still has to stop the normal write gate.
+        let probe_instead = !profile.write_ready
+            && identity
+                .kernel_release
+                .as_deref()
+                .is_some_and(|release| !release.is_empty() && release != profile.kernel_release)
+            && profile.unwaivable_write_blockers(snapshot).len() == 1;
+        if claims_this_reader && !probe_instead {
             let standing = if !profile.write_identity_blockers(snapshot).is_empty() {
                 Standing::UntestedFirmware
             } else if profile.write_ready {
@@ -1367,6 +1376,25 @@ mod tests {
     }
 
     #[test]
+    fn a_write_ready_profile_still_rejects_a_different_kernel() {
+        let mut snapshot = matched_snapshot();
+        snapshot.identity.kernel_release = Some("unmeasured-kernel".into());
+        let (profile, standing) =
+            super::resolve_profile(&snapshot, kobo_profile::TouchTransform::Direct).unwrap();
+        assert_eq!(profile.id, CLARA_BW_391.id);
+        assert_eq!(standing, super::Standing::UntestedFirmware);
+        assert!(matches!(
+            DisplaySession::open_verified(
+                profile,
+                snapshot,
+                Path::new("/dev/null"),
+                WritePolicy::OwnerAccepted,
+            ),
+            Err(super::DisplayError::WriteRejected(_))
+        ));
+    }
+
+    #[test]
     fn the_forma_candidate_is_only_claimed_for_its_measured_identity_and_pose() {
         use kobo_profile::{Standing, TouchTransform, FORMA_377};
         let mut snapshot = snapshot_for(
@@ -1393,6 +1421,29 @@ mod tests {
 
         snapshot.identity.kernel_release = Some("4.1.15-other".into());
         assert!(!profile.unwaivable_write_blockers(&snapshot).is_empty());
+        let (probed, standing) = resolve(&snapshot);
+        assert_eq!(standing, Standing::Unmeasured);
+        assert_eq!(probed.id, kobo_profile::provisional::PROVISIONAL_ID);
+        assert_eq!(probed.kernel_release, "4.1.15-other");
+        assert_eq!(probed.touch_transform, TouchTransform::Direct);
+        assert!(!probed.write_ready);
+        assert!(kobo_profile::write_ready_profile(&snapshot).is_err());
+        assert!(kobo_profile::attended_write_profile(&snapshot).is_err());
+        DisplaySession::open_verified(
+            probed,
+            snapshot.clone(),
+            Path::new("/dev/null"),
+            WritePolicy::OwnerAccepted,
+        )
+        .expect("a fresh probe can open for calibration");
+
+        // A second hard blocker cannot be hidden by deriving a new profile.
+        snapshot.identity.firmware_version = Some("5.0.1".into());
+        assert_eq!(resolve(&snapshot).0.id, profile.id);
+        assert!(!profile.unwaivable_write_blockers(&snapshot).is_empty());
+        snapshot.identity.firmware_version = Some("4.38.23828".into());
+        snapshot.identity.kernel_release = None;
+        assert_eq!(resolve(&snapshot).0.id, profile.id);
         snapshot.identity.kernel_release = Some(profile.kernel_release.into());
         snapshot.identity.device_code = Some(380);
         assert_eq!(resolve(&snapshot).1, Standing::Unmeasured);
