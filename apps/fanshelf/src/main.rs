@@ -209,7 +209,7 @@ struct Fanshelf {
     summary_page: usize,
     works_loaded: bool,
     tags_loaded: bool,
-    #[cfg(not(target_arch = "arm"))]
+    #[cfg(any(test, not(target_arch = "arm")))]
     demo: bool,
 }
 
@@ -267,7 +267,7 @@ impl Default for Fanshelf {
             summary_page: 0,
             works_loaded: false,
             tags_loaded: false,
-            #[cfg(not(target_arch = "arm"))]
+            #[cfg(any(test, not(target_arch = "arm")))]
             demo: std::env::var_os("FANSHELF_DEMO").is_some(),
         }
     }
@@ -414,12 +414,12 @@ impl Fanshelf {
         self.works_loaded && self.tags_loaded
     }
 
-    #[cfg(not(target_arch = "arm"))]
+    #[cfg(any(test, not(target_arch = "arm")))]
     fn demo_enabled(&self) -> bool {
         self.demo
     }
 
-    #[cfg(target_arch = "arm")]
+    #[cfg(all(not(test), target_arch = "arm"))]
     fn demo_enabled(&self) -> bool {
         false
     }
@@ -1489,7 +1489,7 @@ impl Fanshelf {
     /// What the shelf says its files weigh, for the offline line.
     fn took_shelf_list(&mut self, files: &[(String, u32)]) {
         self.shelf_sizes = Some(files.iter().cloned().collect());
-        #[cfg(not(target_arch = "arm"))]
+        #[cfg(any(test, not(target_arch = "arm")))]
         self.weigh_demo();
     }
 
@@ -1497,7 +1497,7 @@ impl Fanshelf {
     /// given the weight a short novel would have. Called from both sides,
     /// because the shelf's answer and the demonstration works arrive in
     /// either order.
-    #[cfg(not(target_arch = "arm"))]
+    #[cfg(any(test, not(target_arch = "arm")))]
     fn weigh_demo(&mut self) {
         if !self.demo {
             return;
@@ -1666,7 +1666,7 @@ impl Fanshelf {
         self.view = View::Work;
     }
 
-    #[cfg(not(target_arch = "arm"))]
+    #[cfg(any(test, not(target_arch = "arm")))]
     fn seed_demo(&mut self) {
         if !self.demo || !self.ready() || !self.works.is_empty() || !self.tags.is_empty() {
             return;
@@ -1738,7 +1738,7 @@ impl Fanshelf {
     }
 
     fn seed_demo_feed(&mut self) {
-        #[cfg(not(target_arch = "arm"))]
+        #[cfg(any(test, not(target_arch = "arm")))]
         if self.demo {
             self.feed = vec![
                 FeedWork {
@@ -1827,7 +1827,7 @@ impl KoboApp for Fanshelf {
                 }
             }
         }
-        #[cfg(not(target_arch = "arm"))]
+        #[cfg(any(test, not(target_arch = "arm")))]
         self.seed_demo();
 
         if let Some(progress) = self
