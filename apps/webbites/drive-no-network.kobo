@@ -1,0 +1,12 @@
+# sweep: --bare
+# First run, no key and no network: the app says why it has no QR code and
+# offers to try again, rather than showing a blank screen. (With a network the
+# same screen carries the QR code and the short code instead; that flow is
+# covered by the host-side tests, because it needs the live service.)
+scenario offline
+restart
+wait-for Could not get a sign-in code
+expect Sign in to WebBites
+expect Show QR code
+clean
+shot webbites-no-network
