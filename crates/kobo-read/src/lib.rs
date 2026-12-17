@@ -2478,7 +2478,6 @@ impl Reader {
                     entry.trailing = format!("Page {page}");
                 } else {
                     entry.icon = Some(Glyph::Globe);
-                    entry.trailing = "Web".into();
                 }
                 entry
             })
@@ -2573,6 +2572,10 @@ impl Reader {
             let Some(name) = self.link_action(link) else {
                 continue;
             };
+            // The original already has a dedicated entry above the page links.
+            if self.web_source.as_ref() == Some(&name) {
+                continue;
+            }
             if !found
                 .iter()
                 .any(|(text, target)| *text == link.text && *target == name)
@@ -6574,10 +6577,25 @@ mod tests {
             reader.links_here(),
             vec![("the website".to_string(), target.to_string())]
         );
+        let list = reader.links_list();
+        assert_eq!(list.entries[0].icon, Some(kobo_ui::Glyph::Globe));
+        assert!(list.entries[0].trailing.is_empty());
         let screen = reader.screen("A Book");
         let action = kobo_sdk::action_id(target);
         assert_eq!(screen.web_links, vec![(action, target.to_string())]);
         assert!(screen.layout_for(&panel()).rect_of_action(action).is_some());
+
+        let mut article = reader;
+        article.set_web_source(target);
+        assert_eq!(
+            article.links_here(),
+            vec![("Open original in Browse".to_owned(), target.to_owned())]
+        );
+        assert!(article
+            .screen("Article")
+            .layout_for(&panel())
+            .rect_of_action(action)
+            .is_some());
     }
 
     #[test]
