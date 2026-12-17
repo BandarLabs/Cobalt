@@ -50,6 +50,7 @@ mod nonograms;
 mod owner_start;
 mod package;
 mod panels;
+mod pdf;
 mod post;
 mod publish;
 mod queue;
@@ -663,6 +664,8 @@ const SEND_USAGE: &str = concat!(
     targets::target_choice!(),
     "\n       kobo send FILE --later\n",
     "       kobo send --preview FILE --out DIRECTORY [--to APP] [--profile PROFILE]\n",
+    "       kobo send FILE.pdf --as-epub [--later]\n",
+    "       kobo convert FILE.pdf --out BOOK.epub\n",
     "       kobo send --retry\n",
     "\n",
     "Sends a file or folder to the app on the reader that opens it, adds it to\n",
@@ -684,7 +687,7 @@ const SEND_USAGE: &str = concat!(
     "\n",
     "--to APP chooses the app yourself, for a file more than one app opens.\n",
     "--to books sends a PDF or a Markdown file to Books as a document. Books\n",
-    "lists a PDF or a Kobo EPUB, and the Kobo's own reader opens it.\n",
+    "opens PDFs a page at a time. Kobo EPUBs use the Kobo's own reader.\n",
     "A file sent to Books under the name of one already there replaces it,\n",
     "and the same file sent again is left as it is.\n",
     "Look for new books in Books > Recent on supported readers.\n",
@@ -729,6 +732,9 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
         .file
         .ok_or_else(|| console::usage("Choose a file to send. Example: kobo send book.epub"))?;
     let path = Path::new(&file);
+    if options.as_epub {
+        return send_converted(path, &target, options.later, &target_words);
+    }
     let folder = path.is_dir();
     let Some(chosen) = send_companion(&file, options.app.as_deref())? else {
         return Ok(());
@@ -1371,6 +1377,7 @@ fn target_words(arguments: &[String]) -> String {
     reason = "each flag is an independent request from the command line"
 )]
 struct SendOptions {
+    as_epub: bool,
     file: Option<String>,
     app: Option<String>,
     preview: bool,
@@ -1379,6 +1386,23 @@ struct SendOptions {
     later: bool,
     out: Option<String>,
     profile: Option<String>,
+}
+
+fn send_converted(
+    path: &Path,
+    target: &targets::TargetArgs,
+    later: bool,
+    target_words: &str,
+) -> Result<(), String> {
+    let output = path.with_extension("epub");
+    pdf::convert(path, &output)?;
+    println!("Created {}", output.display());
+    send_to_books(
+        output.to_str().ok_or("Invalid filename")?,
+        target,
+        later,
+        target_words,
+    )
 }
 
 impl SendOptions {
@@ -1397,6 +1421,7 @@ impl SendOptions {
                             .clone(),
                     );
                 }
+                "--as-epub" if !options.as_epub => options.as_epub = true,
                 "--preview" if !options.preview => options.preview = true,
                 "--replace" if !options.replace => options.replace = true,
                 "--later" if !options.later => options.later = true,
@@ -1424,6 +1449,15 @@ impl SendOptions {
                 }
                 _ => return Err(console::usage("Send one file or folder at a time.")),
             }
+        }
+        if options.as_epub
+            && (options.preview
+                || options.replace
+                || options.profile.is_some()
+                || options.out.is_some()
+                || options.app.as_deref().is_some_and(|a| a != "books"))
+        {
+            return Err("Use --as-epub with Books, or use kobo convert for a local copy.".into());
         }
         Ok(options)
     }
@@ -1604,6 +1638,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "sidekick" => sidekick::command(&arguments[1..]),
         "export" => exports::command(&arguments[1..]),
         "feeds" => feeds::command(&arguments[1..]),
+        "convert" => pdf::command(&arguments[1..]),
         "send" => send_file(&arguments[1..]),
         "report" => report_command(&arguments[1..]),
         "fieldbook" => fieldbook::command(&arguments[1..]),
@@ -6354,6 +6389,43 @@ impl BuiltPackage {
     }
 }
 
+fn package_pdf(members: &mut Vec<package::Member>) -> Result<(), String> {
+    let pdf = workspace_device_binary("cobalt-pdf");
+    let mut build = Command::new("sh");
+    build
+        .current_dir(workspace_manifest().parent().expect("workspace root"))
+        .args(["tools/pdf/build.sh", "arm"])
+        .arg(&pdf);
+    if std::env::var_os("CC_armv7_unknown_linux_musleabihf").is_none() {
+        build.env("CC_armv7_unknown_linux_musleabihf", find_device_cc()?);
+    }
+    run_status(&mut build, "build PDF worker")?;
+    verify_arm_elf(&pdf)?;
+    members.push(package::Member {
+        path: format!("{}/bin/cobalt-pdf", package::INSTALL_ROOT),
+        bytes: fs::read(&pdf).map_err(|error| format!("read {}: {error}", pdf.display()))?,
+        program: true,
+    });
+    members.push(text_member(
+        "licenses/MUPDF.md",
+        include_str!("../../../tools/pdf/NOTICE.md"),
+        false,
+    ));
+    members.push(text_member(
+        "licenses/MUPDF-AGPL.txt",
+        include_str!("../../../LICENSE"),
+        false,
+    ));
+    let notices = pdf.with_extension("notices");
+    members.push(package::Member {
+        path: format!("{}/licenses/MUPDF-COMPONENTS.txt", package::INSTALL_ROOT),
+        bytes: fs::read(&notices)
+            .map_err(|error| format!("read {}: {error}", notices.display()))?,
+        program: false,
+    });
+    Ok(())
+}
+
 /// Builds every device binary and packs them into the archive an owner
 /// installs.
 ///
@@ -6393,6 +6465,7 @@ fn build_package_bytes() -> Result<BuiltPackage, String> {
             program: true,
         });
     }
+    package_pdf(&mut members)?;
     // The Syncthing engine is deliberately not a member of this package.
     //
     // It is 27.9 MB, which was 44% of the release and took the archive from

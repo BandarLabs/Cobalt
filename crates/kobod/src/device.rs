@@ -9815,6 +9815,12 @@ fn start_application(
     let credential_app = name.clone();
     let app_data_root = app_data_root(&name);
     let tasks = TaskRunner::simulated(&app_data_root)
+        .with_pdf_roots(
+            kobo_policy::library::ROOTS
+                .iter()
+                .map(PathBuf::from)
+                .collect(),
+        )
         .with_fetch(Arc::new(kobo_net::fetch_from_controlled))
         .with_post(Arc::new(kobo_net::post_controlled))
         .with_updates(Arc::new(kobo_net::write_controlled))
@@ -10127,20 +10133,8 @@ fn physical_feedback_rect(
     }
 }
 
-/// The shape a press is drawn on, which for a row's button is its outline
-/// rather than its target.
-///
-/// A row's button answers anywhere in the full height of the row, so a finger
-/// that lands beside the outline still finds it, but the painter strokes an
-/// outline only a line of type tall in the middle of that target. Inverting
-/// the target put a black slab above and below the button, three times its
-/// height on a row with a long summary, as the Store's Update buttons showed.
-///
-/// These lines repeat the painter's `RowButton` arm in kobo-ui on purpose.
-/// Store apps link the painter, and any edit to that file moves the panic
-/// locations compiled into every one of them, so a fix there would have
-/// republished every app for something only the runtime draws. A test paints
-/// a row with the real painter and holds this outline to its stroke.
+/// Row actions accept taps across the full row height. Invert only the
+/// centred line of type, including its underline, even on a tall Store row.
 fn drawn_control(
     layout: &Layout,
     rect: kobo_ui::Rect,
@@ -10155,8 +10149,7 @@ fn drawn_control(
     }
     kobo_ui::with_text_scale(metrics.text_scale, || {
         let line = kobo_ui::FontSize::Body.line_height();
-        let tight = metrics.space(kobo_ui::Space::Tight);
-        let height = rect.height.min(line + tight * 2);
+        let height = rect.height.min(line);
         kobo_ui::Rect {
             y: rect.y + (rect.height - height) / 2,
             height,

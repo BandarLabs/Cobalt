@@ -1,0 +1,25 @@
+name: Stockfish device C++ compiler
+description: Provide ARMv7 hard-float musl g++ and its static C++ runtime for Lichess
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ runner.temp }}/stockfish-compiler.tar.xz
+        key: armv7-musl-bootlin-2f3a34458c3a8b961bd09f89669130fcdc4c1dbc6e31ada720527e4ad3741c11
+    - shell: bash
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        name=armv7-eabihf--musl--stable-2025.08-1
+        sha=2f3a34458c3a8b961bd09f89669130fcdc4c1dbc6e31ada720527e4ad3741c11
+        file=stockfish-compiler.tar.xz
+        if ! echo "$sha  $file" | sha256sum --check --status; then
+          curl -fL --retry 3 --connect-timeout 15 --max-time 600 -o "$file" \
+            "https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/$name.tar.xz"
+        fi
+        echo "$sha  $file" | sha256sum --check
+        tar -xJf "$file"
+        "$RUNNER_TEMP/$name/bin/arm-linux-g++" --version
+        echo "CXX_armv7_unknown_linux_musleabihf=$RUNNER_TEMP/$name/bin/arm-linux-g++" >> "$GITHUB_ENV"
+        echo "AR_armv7_unknown_linux_musleabihf=$RUNNER_TEMP/$name/bin/arm-linux-ar" >> "$GITHUB_ENV"

@@ -3,8 +3,8 @@
 //! Books is an included application. It lists files on the card (`/mnt/onboard`,
 //! `/mnt/sd`, the books Cobalt applications keep) and titles from the stock
 //! Kobo library. EPUB, Markdown, HTML and plain text open in the shared reader,
-//! at the page and text size they were closed at. PDF and Kobo Store books are
-//! listed on a shelf of their own and say they open in the Kobo reader. A Kobo
+//! at the page and text size they were closed at. PDFs open one page at a time.
+//! Kobo Store books stay on the Kobo reader shelf. A Kobo
 //! Store title that has not been downloaded is listed and says so when opened.
 //!
 //! ## Why it opens on the book being read
@@ -214,7 +214,7 @@ impl Kind {
     }
 
     const fn is_readable(self) -> bool {
-        !matches!(self, Self::Pdf | Self::Kepub)
+        !matches!(self, Self::Kepub)
     }
 
     /// Whether the book is a package with a cover and a title page to read.
@@ -266,7 +266,7 @@ impl Document {
     /// Whether tapping it opens it here rather than explaining why not,
     /// where `largest` is the most Books can open under this runtime.
     const fn opens_here(&self, largest: u32) -> bool {
-        self.belongs_here() && self.bytes <= largest
+        self.belongs_here() && (matches!(self.kind, Kind::Pdf) || self.bytes <= largest)
     }
 
     /// Whether it has to be asked for a range at a time.
@@ -353,7 +353,7 @@ enum Shelf {
     Articles,
     /// What was opened or arrived lately, newest first.
     Recent,
-    /// Kobo Store books, PDFs and titles not yet downloaded.
+    /// Kobo Store books and titles not yet downloaded.
     KoboReader,
     /// Articles put away, reached from the Articles shelf rather than home.
     Archive,
@@ -455,9 +455,15 @@ enum Filter {
 impl Filter {
     fn for_shelf(pile: Shelf) -> &'static [Self] {
         if pile == Shelf::KoboReader {
-            &[Self::All, Self::Downloaded, Self::Cloud, Self::Pdf]
+            &[Self::All, Self::Downloaded, Self::Cloud]
         } else {
-            &[Self::All, Self::Reading, Self::Epub, Self::Documents]
+            &[
+                Self::All,
+                Self::Reading,
+                Self::Epub,
+                Self::Pdf,
+                Self::Documents,
+            ]
         }
     }
 
@@ -499,7 +505,11 @@ struct Books {
     page: usize,
     documents: Vec<Document>,
     book: BookView,
+    pdf: Option<kobo_bookview::pdf::Pdf>,
     open_title: Option<String>,
+    // Reuse the exact title and picture handle already on the panel.
+    opening_header: Option<ScreenBuilder>,
+    opening_preview: Option<Screen>,
     /// Where every book was left, and at what size.
     ///
     /// Every open used to start from a blank record and nothing was ever
@@ -619,8 +629,11 @@ impl Books {
             documents: Vec::new(),
             // Books passes on the answers a copy of the reader's notes waits
             // for, in `on_save` and `on_shelf`, so the notes may offer one.
+            pdf: None,
             book: BookView::new().keeping_copies(),
             open_title: None,
+            opening_header: None,
+            opening_preview: None,
             progress: Progress::default(),
             reading_id: None,
             opened: None,
@@ -720,7 +733,23 @@ impl Books {
             // page left Books with the book still open, and Books opened that
             // book again the next time it came forward: the shelves could not
             // be reached at all. Back from a page closes the book.
-            View::Reading => self.reading().with_own_back(true),
+            View::Reading => {
+                // An image-only first page would otherwise be a blank panel
+                // between the end of pagination and the cover decode.
+                if let Some(header) = self
+                    .opening_header
+                    .as_ref()
+                    .filter(|_| self.book.preparing_cover())
+                {
+                    self.opening_preview.clone().unwrap_or_else(|| {
+                        header.clone().activity("Loading cover", Some(100)).build()
+                    })
+                } else {
+                    self.opening_header = None;
+                    self.opening_preview = None;
+                    self.reading().with_own_back(true)
+                }
+            }
             View::Unreadable(index) => self.unreadable(index),
             View::ConfirmDelete => self.confirm_delete(),
             View::PrintedPage => match self.printed.reading_screen() {
@@ -858,10 +887,8 @@ impl Books {
     /// A book arriving whole has no amount to count and nothing to cancel:
     /// its bytes land in one answer and Books is then busy setting them until
     /// the first page is up, so a Cancel there would be a button that did
-    /// nothing when pressed. It says it is opening and no more.
+    /// nothing when pressed. For EPUBs the bar tracks spine entries until a page is ready.
     fn arriving(&mut self, context: &mut Context, index: usize) -> Screen {
-        type Build = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
-        let picture = self.cover(context, HERO_HANDLE, index);
         let (received, total) = self
             .fetching
             .as_ref()
@@ -870,6 +897,22 @@ impl Books {
         // Until the first range says how long the file is, the listing's
         // word for it is the best there is.
         let total = total.or_else(|| document.map(|document| document.bytes));
+        let screen = self.opening_heading(context, index);
+        self.opening_header = Some(screen.clone());
+        if self.opening_in_ranges() {
+            screen
+                .transfer("Opening", u64::from(received), total.map(u64::from))
+                .cancellable(CANCEL_OPEN, "Cancel")
+                .build()
+        } else {
+            screen.activity("Opening", Some(0)).build()
+        }
+    }
+
+    fn opening_heading(&mut self, context: &mut Context, index: usize) -> ScreenBuilder {
+        type Build = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
+        let picture = self.cover(context, HERO_HANDLE, index);
+        let document = self.documents.get(index);
         let title = document.map_or_else(String::new, |document| document.title.clone());
         let author = document.and_then(|document| document.author.clone());
         let about: Build = Box::new(move |slot: ScreenBuilder| {
@@ -897,15 +940,7 @@ impl Books {
             }
             None => about(screen),
         };
-        let screen = screen.spacer(Space::Medium);
-        if self.opening_in_ranges() {
-            screen
-                .transfer("Opening", u64::from(received), total.map(u64::from))
-                .cancellable(CANCEL_OPEN, "Cancel")
-                .build()
-        } else {
-            screen.transfer("Opening", 0, None).build()
-        }
+        screen.spacer(Space::Medium)
     }
 
     /// The splash for a library that could not be listed or is empty.
@@ -1066,6 +1101,7 @@ impl Books {
                 None => slot,
             };
             let slot = match place {
+                Some(place) if place.page == 0 => slot.secondary("In progress"),
                 Some(place) if place.page >= place.pages && place.pages > 0 => {
                     slot.secondary("Finished").progress(100)
                 }
@@ -1826,6 +1862,9 @@ impl Books {
     }
 
     fn reading(&self) -> Screen {
+        if let Some(pdf) = &self.pdf {
+            return pdf.screen();
+        }
         let title = self.open_title.as_deref().unwrap_or("Reading");
         self.book.screen(title).unwrap_or_else(Self::missing_reader)
     }
@@ -1854,10 +1893,6 @@ impl Books {
             format!("This book is in your Kobo library but is not downloaded yet. Open it in the Kobo reader to download it. {IN_KOBO_READER}")
         } else if document.is_some_and(|document| document.kind == Kind::Kepub) {
             format!("Books from the Kobo Store open in the Kobo reader. {IN_KOBO_READER}")
-        } else if document.is_some_and(|document| document.kind == Kind::Pdf) {
-            format!(
-                "PDFs open in the Kobo reader. Books cannot show PDF pages yet. {IN_KOBO_READER}"
-            )
         } else if let Some(document) = document.filter(|document| document.bytes > self.largest()) {
             format!(
                 "Books can open files up to {} MB, and this one is {}. Open it in the app it came from, or in the Kobo reader if you copied it on yourself.",
@@ -2415,7 +2450,19 @@ impl Books {
     /// The open book, with the page it is on and how many it has.
     fn open_place(&mut self) -> Option<(String, u32, u32)> {
         let id = self.opened.clone()?;
+        if let Some(pdf) = &self.pdf {
+            return pdf.position().map(|(page, pages)| (id, page, pages));
+        }
         let (page, pages) = self.book.reader_mut().map_or((1, 1), |reader| {
+            if reader.layout_pending() {
+                // Preserve the last exact count. Zero of one is an
+                // opened book whose pagination has never completed.
+                return self
+                    .recent
+                    .iter()
+                    .find(|place| place.id == id && place.opened())
+                    .map_or((0, 1), |place| (place.page, place.pages));
+            }
             (
                 u32::try_from(reader.page_number()).unwrap_or(u32::MAX),
                 u32::try_from(reader.page_count()).unwrap_or(u32::MAX),
@@ -2445,9 +2492,30 @@ impl Books {
             self.show(context);
             return;
         }
+        self.opening_header = None;
+        self.opening_preview = None;
+        if document.kind == Kind::Pdf {
+            self.stop_fetching();
+            let page = self
+                .recent
+                .iter()
+                .find(|r| r.id == document.id)
+                .map_or(0, |r| r.page.saturating_sub(1));
+            self.opened = Some(document.id.clone());
+            self.pdf = Some(kobo_bookview::pdf::Pdf::open(
+                context,
+                document.id,
+                document.title,
+                false,
+                page,
+            ));
+            self.view = View::Reading;
+            self.show(context);
+            return;
+        }
         if let Some(body) = document.body.as_ref() {
             let bytes = fixture_bytes(&document, body);
-            self.finish_open(context, index, &document, &bytes);
+            self.finish_open(context, index, &document, &bytes, &mut |_| {});
             return;
         }
         self.view = View::Opening(index);
@@ -2528,7 +2596,13 @@ impl Books {
     }
 
     /// One answer to a range Books asked for.
-    fn on_range(&mut self, context: &mut Context, request: &DeviceRequest, result: &DeviceResult) {
+    fn on_range(
+        &mut self,
+        context: &mut Context,
+        request: &DeviceRequest,
+        result: &DeviceResult,
+        progress: &mut dyn FnMut(Screen),
+    ) {
         let Some(fetch) = self.fetching.as_mut() else {
             return;
         };
@@ -2548,7 +2622,7 @@ impl Books {
                 if let Some(fetch) = self.fetching.take() {
                     let id = fetch.assembly.id().to_owned();
                     let bytes = fetch.assembly.take();
-                    self.on_document(context, &id, &bytes);
+                    self.on_document(context, &id, &bytes, progress);
                 }
             }
             Arrival::Failed(fault) => {
@@ -2585,6 +2659,7 @@ impl Books {
         index: usize,
         document: &Document,
         bytes: &[u8],
+        progress: &mut dyn FnMut(Screen),
     ) {
         // An EPUB is a zip. One that is not, a download cut short or a file
         // renamed by mistake, used to open as its own bytes set as prose.
@@ -2598,22 +2673,75 @@ impl Books {
         }
         let id = position_id(&document.id);
         let memory = self.progress.memory(&id);
-        if self
-            .book
-            .open_bytes(context, document.kind.filename(), bytes, memory)
-            .is_ok()
+        let header = self.opening_header.take();
+        let parsed = if let Some(heading) = header.as_ref().filter(|_| document.kind == Kind::Epub)
         {
-            // A book whose package Books has not read yet, such as an article
-            // opened from its notice the moment it arrived, is still known by
-            // its file name, and the bar said "Electronic paper (3)". The
-            // package names it, and reading only that much is cheap.
-            let named = (document.kind == Kind::Epub)
-                .then(|| kobo_doc::epub::names(bytes).ok()?.title)
-                .flatten()
-                .map(|title| drawable(&title));
-            self.open_title = Some(named.unwrap_or_else(|| document.title.clone()));
+            let mut displayed = false;
+            let held = self
+                .placed
+                .get(&HERO_HANDLE)
+                .filter(|(key, _)| *key == format!("cover:{}", document.id));
+            kobo_doc::epub::parse_with_opening(bytes, |stage| {
+                use kobo_doc::epub::Opening;
+                if displayed {
+                    return;
+                }
+                let excerpt = match stage {
+                    Opening::Progress(percent) => {
+                        progress(heading.clone().activity("Opening", Some(percent)).build());
+                        return;
+                    }
+                    Opening::Excerpt(excerpt) if memory.at == 0 && memory.within == 0 => *excerpt,
+                    Opening::Excerpt(_) => return,
+                };
+                let mut pictures = std::collections::BTreeMap::new();
+                if let [kobo_doc::Block::Picture { name, .. }] = excerpt.blocks.as_slice() {
+                    let Some((_, picture)) = held else {
+                        return;
+                    };
+                    pictures.insert(name.clone(), *picture);
+                }
+                let cover = !pictures.is_empty();
+                let title = excerpt
+                    .title
+                    .as_deref()
+                    .map_or_else(|| document.title.clone(), drawable);
+                let first = kobo_read::Reader::open_incremental(
+                    excerpt,
+                    memory.clone(),
+                    &context.metrics(),
+                    pictures,
+                );
+                // A partial last page could still pick up the next spine item.
+                if cover || first.page_count() > 1 {
+                    let screen = first.screen(&title).with_own_back(true);
+                    if cover {
+                        self.opening_preview = Some(screen.clone());
+                    }
+                    displayed = true;
+                    progress(screen);
+                }
+            })
+        } else {
+            kobo_doc::read(document.kind.filename(), bytes)
+        };
+        if let Ok(parsed) = parsed {
+            let title = parsed
+                .title
+                .as_deref()
+                .filter(|_| document.kind == Kind::Epub)
+                .map(drawable);
+            self.open_title = Some(title.unwrap_or_else(|| document.title.clone()));
+            if document.body.is_none() {
+                self.book.open_incremental(context, parsed, memory);
+            } else {
+                self.book.open(context, parsed, memory);
+            }
             self.opened = Some(document.id.clone());
             self.reading_id = Some(id);
+            if self.book.preparing_cover() {
+                self.opening_header = header.or_else(|| Some(self.opening_heading(context, index)));
+            }
             self.view = View::Reading;
         } else {
             self.book.close(context);
@@ -2626,7 +2754,12 @@ impl Books {
     fn close_reader(&mut self, context: &mut Context) {
         self.keep_position(context);
         self.note_reading(context);
+        if let Some(pdf) = self.pdf.take() {
+            pdf.close(context);
+        }
         self.book.close(context);
+        self.opening_header = None;
+        self.opening_preview = None;
         self.open_title = None;
         self.opened = None;
         self.reading_id = None;
@@ -2640,6 +2773,10 @@ impl Books {
     /// rather than given up on, because the usual cause is a write that
     /// collided with something else and will go through the next time.
     fn keep_position(&mut self, context: &mut Context) {
+        if self.pdf.is_some() {
+            self.note_place(context);
+            return;
+        }
         let (Some(id), Some(memory)) = (&self.reading_id, self.book.memory()) else {
             return;
         };
@@ -2651,6 +2788,14 @@ impl Books {
     }
 
     fn read_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if let Some(pdf) = &mut self.pdf {
+            if pdf.act(context, action) {
+                self.close_reader(context);
+            } else {
+                self.show(context);
+            }
+            return true;
+        }
         if !matches!(self.view, View::Reading) {
             return false;
         }
@@ -2767,8 +2912,8 @@ impl Books {
                 self.show(context);
             }
             Outcome::Save => {
-                self.keep_position(context);
                 self.show(context);
+                self.keep_position(context);
             }
             Outcome::Elsewhere | Outcome::Repaint => self.show(context),
         }
@@ -2944,7 +3089,13 @@ impl Books {
         }
     }
 
-    fn on_document(&mut self, context: &mut Context, id: &str, bytes: &[u8]) {
+    fn on_document(
+        &mut self,
+        context: &mut Context,
+        id: &str,
+        bytes: &[u8],
+        progress: &mut dyn FnMut(Screen),
+    ) {
         if self.describing.as_deref() == Some(id) {
             self.describing = None;
             self.describe(context, id, bytes);
@@ -2952,7 +3103,7 @@ impl Books {
         if let View::Opening(index) = self.view {
             if let Some(document) = self.documents.get(index).cloned() {
                 if document.id == id {
-                    self.finish_open(context, index, &document, bytes);
+                    self.finish_open(context, index, &document, bytes, progress);
                     return;
                 }
             }
@@ -3409,6 +3560,16 @@ impl KoboApp for Books {
     }
 
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        if let Some(paint) = self
+            .pdf
+            .as_mut()
+            .and_then(|pdf| pdf.woke(context, task, &outcome))
+        {
+            if paint {
+                self.show(context);
+            }
+            return;
+        }
         if let Some((syncing, quiet)) = self.articles.syncing {
             if syncing == task {
                 self.articles.syncing = None;
@@ -3433,6 +3594,15 @@ impl KoboApp for Books {
         }
         match self.book.woke(context, task, &outcome) {
             Step::Repaint => self.show(context),
+            // A failed decode may finish quietly. Never strand the reader
+            // on the opening screen when no further work is scheduled.
+            Step::Quiet
+                if self.view == View::Reading
+                    && self.opening_header.is_some()
+                    && !self.book.preparing_cover() =>
+            {
+                self.show(context);
+            }
             Step::Quiet | Step::Elsewhere => {}
         }
     }
@@ -3442,6 +3612,16 @@ impl KoboApp for Books {
         context: &mut Context,
         request: DeviceRequest,
         result: DeviceResult,
+    ) {
+        self.on_device_result_with_progress(context, request, result, &mut |_| {});
+    }
+
+    fn on_device_result_with_progress(
+        &mut self,
+        context: &mut Context,
+        request: DeviceRequest,
+        result: DeviceResult,
+        progress: &mut dyn FnMut(Screen),
     ) {
         if request == DeviceRequest::ReadFrontlight {
             if let DeviceResult::Frontlight { percent } = result {
@@ -3481,13 +3661,13 @@ impl KoboApp for Books {
             return;
         }
         if let DeviceRequest::ReadLibraryRange { .. } = request {
-            self.on_range(context, &request, &result);
+            self.on_range(context, &request, &result, progress);
             return;
         }
         if let DeviceRequest::ReadLibrary { id: asked } = request {
             match result {
                 DeviceResult::LibraryDocument { id, bytes } => {
-                    self.on_document(context, &id, &bytes);
+                    self.on_document(context, &id, &bytes, progress);
                 }
                 DeviceResult::Denied(_) | DeviceResult::Failed(_) => {
                     self.on_document_refused(context, &asked);
@@ -4080,12 +4260,7 @@ mod tests {
         let text = words(&screen);
         assert!(text.contains("The Open Sea"), "{text}");
         assert!(text.contains("Notes on a Rainy Afternoon"), "{text}");
-        assert!(
-            !text.contains("Timetable"),
-            "a PDF is on the Kobo reader's shelf"
-        );
-        let elsewhere = words(&shown(runner.action(action_id("shelf-kobo-reader"))));
-        assert!(elsewhere.contains("Timetable"), "{elsewhere}");
+        assert!(text.contains("Timetable"), "{text}");
     }
 
     #[test]
@@ -4720,30 +4895,16 @@ mod tests {
     }
 
     #[test]
-    fn a_pdf_is_listed_and_will_not_open() {
+    fn pdf_opens_from_the_library_and_returns_to_its_shelf() {
         let mut runner = AppRunner::new(Books::seeded());
         runner.start();
-        runner.action(action_id("shelf-kobo-reader"));
-        let screen = open(&mut runner, Kind::Pdf);
-        let text = words(&screen);
-        assert!(
-            text.contains("PDFs open in the Kobo reader"),
-            "opening a PDF did not say where to read it: {text}"
-        );
-        assert!(
-            matches!(runner.app().view, View::Unreadable(_)),
-            "a PDF tap left the shelf as if nothing happened"
-        );
-        assert!(
-            !runner.app().book.is_open(),
-            "a PDF was opened in the reader"
-        );
+        runner.action(action_id("shelf-library"));
+        open(&mut runner, Kind::Pdf);
+        assert!(runner.app().pdf.is_some());
+        assert!(!runner.app().book.is_open());
         runner.action(ActionId::BACK);
-        assert_eq!(
-            runner.app().view,
-            View::Shelf(super::Shelf::KoboReader),
-            "the bar's back arrow did not return to the shelf it came from"
-        );
+        assert_eq!(runner.app().view, View::Shelf(super::Shelf::Library));
+        assert!(runner.app().pdf.is_none());
     }
 
     #[test]
@@ -4777,6 +4938,43 @@ mod tests {
             truncated: false,
         });
         assert!(requests(&asked).is_empty(), "{:?}", requests(&asked));
+    }
+
+    #[test]
+    fn an_image_only_opening_page_reuses_the_cover_until_full_pixels_arrive() {
+        let source = a_book_with_a_cover_and(300_000);
+        let archive = kobo_doc::zip::Archive::open(&source).expect("test EPUB");
+        let members: Vec<_> = archive
+            .names()
+            .map(|name| {
+                let bytes = if name == "oebps/one.xhtml" {
+                    br#"<p><img src="cover.png" alt="The sea"/></p>"#.to_vec()
+                } else {
+                    archive.read(name).expect("EPUB member")
+                };
+                (name.to_owned(), bytes)
+            })
+            .collect();
+        let book = kobo_doc::zip::stored(&members).expect("illustrated EPUB");
+        let (mut runner, _) = started_with_a_large_book();
+        let mut card = |request: &DeviceRequest| super::ranges::tests::answer(request, &book, 1);
+        let answered = runner_identity(&mut runner);
+        serve(&mut runner, answered, &mut card);
+        let opening = runner.action(action_id("book-0"));
+        let commands = serve(&mut runner, opening, &mut card);
+        assert!(runner.app().book.preparing_cover());
+        let preview = shown(commands.clone());
+        assert!(preview.nodes.iter().any(|node| matches!(node,
+            Node::Picture { handle, .. } if *handle == kobo_ui::PictureHandle(super::HERO_HANDLE)
+        )));
+        let waiting = words(&preview);
+        assert!(!waiting.contains("Loading cover"), "{waiting}");
+        assert!(waiting.contains("The Open Sea"), "{waiting}");
+        assert!(!waiting.contains("Cancel"), "{waiting}");
+        let cover = run_tasks(&mut runner, commands).expect("cover was painted");
+        assert!(!runner.app().book.preparing_cover());
+        assert!(!words(&cover).contains("Loading cover"));
+        assert_eq!(runner.app().view, View::Reading);
     }
 
     #[test]
@@ -5037,8 +5235,12 @@ mod tests {
         let text = words(&screen);
         assert!(text.contains("A Letter Home"), "{text}");
         assert!(text.contains("Opening"), "{text}");
-        // Its bytes come in one answer and Books is then busy setting them:
-        // there is no amount to count, and a Cancel would do nothing.
+        // No byte count or cancel button on a single-response read.
+        assert!(screen
+            .layout_with(&CLARA_BW_METRICS, &Chrome::with_back(true))
+            .nodes
+            .iter()
+            .any(|node| node.kind == LayoutKind::ActivityProgress));
         assert!(!text.contains("Cancel"), "{text}");
         assert!(!text.contains(" of "), "{text}");
         assert!(screen.validate(&CLARA_BW_METRICS).is_empty());
@@ -5056,6 +5258,63 @@ mod tests {
                 assert!(!text.contains("Opening"), "{text}");
             }
         }
+    }
+
+    #[test]
+    fn long_text_is_readable_while_the_rest_is_being_measured() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        runner.action(action_id("book-0"));
+        let answer = DeviceResult::LibraryDocument {
+            id: "0/letter.txt".to_owned(),
+            bytes: b"The hill behind the house is still green.\n\n".repeat(1000),
+        };
+        let commands = runner.device_result(answer);
+        assert!(words(&shown(commands.clone())).contains("The hill behind the house"));
+        let first = runner.app().book.reader().unwrap();
+        assert!(first.layout_pending());
+        assert!(first.page_count() < 10);
+        runner.action(action_id(kobo_read::action::FORWARD));
+        assert_eq!(runner.app().book.reader().unwrap().page_number(), 2);
+        run_tasks(&mut runner, commands);
+        let done = runner.app().book.reader().unwrap();
+        assert!(!done.layout_pending());
+        assert_eq!(done.page_number(), 2);
+        assert!(done.page_count() > 20);
+    }
+
+    #[test]
+    fn leaving_during_pagination_cancels_the_job_and_keeps_the_passage() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        runner.action(action_id("book-0"));
+        let commands = runner.device_result(DeviceResult::LibraryDocument {
+            id: "0/letter.txt".to_owned(),
+            bytes: b"The hill behind the house is still green.\n\n".repeat(1000),
+        });
+        let task = commands
+            .iter()
+            .find_map(|command| match command {
+                Command::Spawn { task, .. } => Some(*task),
+                _ => None,
+            })
+            .expect("layout continuation");
+        runner.action(action_id(kobo_read::action::FORWARD));
+        let at = runner.app().book.reader().unwrap().memory().at;
+        assert!(at > 0);
+        let closing = runner.action(ActionId::BACK);
+        assert!(closing
+            .iter()
+            .any(|command| matches!(command, Command::Cancel(id) if *id == task)));
+        assert!(runner.app().book.reader().is_none());
+        assert!(runner.app().recent[0].percent() < 100);
+        assert_eq!(
+            runner
+                .app()
+                .progress
+                .memory(&super::position_id("0/letter.txt"))
+                .at,
+            at
+        );
+        assert!(run_tasks(&mut runner, commands).is_none());
     }
 
     #[test]
@@ -5394,12 +5653,12 @@ mod tests {
             .iter()
             .map(|document| document.title.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(order, ["Notes", "Timetable", "Piranesi"]);
+        assert_eq!(order, ["Timetable", "Notes", "Piranesi"]);
     }
 
     /// A card of `count` documents filed the way a managed library files
     /// them, an author to a folder and a book to a folder inside it. Every
-    /// seventh is a PDF, which is listed and opens elsewhere.
+    /// seventh is a PDF, which now opens here too.
     fn a_card_of(count: u32) -> Vec<LibraryEntry> {
         (0..count)
             .map(|n| {
@@ -5452,9 +5711,7 @@ mod tests {
             truncated: false,
         }));
         let text = words(&home);
-        // 286 of the 2,000 are PDFs and stand on the Kobo reader's shelf.
-        assert!(text.contains("1714 books"), "{text}");
-        assert!(text.contains("286 books"), "{text}");
+        assert!(text.contains("2000 books"), "{text}");
         assert!(
             !text.contains("not shown"),
             "a whole listing was called partial: {text}"
@@ -5940,40 +6197,38 @@ mod tests {
             truncated: false,
         });
         let shelf = shown(runner.action(action_id("shelf-kobo-reader")));
-        assert!(words(&shelf).contains("3 books"));
-        assert_eq!(titles(&shelf), ["Atlas", "Cloud", "Sea"]);
+        assert!(words(&shelf).contains("2 books"));
+        assert_eq!(titles(&shelf), ["Cloud", "Sea"]);
         runner.action(action_id(super::SORT));
         let ordered = runner.action(action_id("order-size"));
         assert_eq!(
             saved(&ordered, super::KOBO_ORDER).as_deref(),
             Some(&b"order-size"[..])
         );
-        assert_eq!(titles(&shown(ordered)), ["Sea", "Atlas", "Cloud"]);
+        assert_eq!(titles(&shown(ordered)), ["Sea", "Cloud"]);
         runner.action(action_id(super::FILTER));
         let downloaded = shown(runner.action(action_id("filter-downloaded")));
-        assert_eq!(titles(&downloaded), ["Sea", "Atlas"]);
+        assert_eq!(titles(&downloaded), ["Sea"]);
         assert!(downloaded.validate(&CLARA_BW_METRICS).is_empty());
         runner.action(action_id(super::SEARCH));
         let empty = shown(runner.type_text("Cloud"));
         assert!(words(&empty).contains("No matching books"));
         assert_eq!(
             titles(&shown(runner.action(action_id("reset-shelf")))).len(),
-            3
+            2
         );
         assert_eq!(
             titles(&shown(runner.action(action_id("filter-cloud")))),
             ["Cloud"]
         );
+        runner.action(ActionId::BACK);
+        let local = shown(runner.action(action_id("shelf-library")));
+        assert_eq!(titles(&local).len(), 2);
+        assert!(words(&local).contains("Sort: Recent"));
         assert_eq!(
             titles(&shown(runner.action(action_id("filter-pdf")))),
             ["Atlas"]
         );
-        runner.action(action_id(super::SORT));
-        assert_eq!(titles(&shown(runner.action(ActionId::BACK))), ["Atlas"]);
-        runner.action(ActionId::BACK);
-        let local = shown(runner.action(action_id("shelf-library")));
-        assert_eq!(titles(&local), ["Notes"]);
-        assert!(words(&local).contains("Sort: Recent"));
     }
 
     #[test]

@@ -23,7 +23,7 @@ impl From<&Task> for Kind {
                 kobo_protocol::UpdateMethod::Put => Self::Put,
                 kobo_protocol::UpdateMethod::Patch => Self::Patch,
             },
-            Task::ReadFile { .. } => Self::File,
+            Task::ReadFile { .. } | Task::PdfPage { .. } => Self::File,
             Task::Sleep { .. } => Self::Sleep,
         }
     }

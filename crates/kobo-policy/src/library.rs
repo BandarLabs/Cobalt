@@ -143,20 +143,13 @@ pub enum Kind {
     Markdown,
     Html,
     Text,
-    /// Listed, and not openable on this device.
-    ///
-    /// Nothing here parses PDF, and the honest answer on a shelf is to show
-    /// the book with the reason rather than to hide it or to open something
-    /// that is not it.
+    /// Opened one page at a time by the runtime PDF worker.
     Pdf,
     /// A Kobo Store book, listed and not openable yet.
     ///
     /// Kepub is EPUB with the stock reader's own spans threaded through the
     /// markup. Opening one as plain EPUB shows the spans, so it is listed with
-    /// its real title from the database and refused on a tap, which is the
-    /// same answer PDF already gives. These are the books most readers own
-    /// most of, so hiding them would make the shelf look empty rather than
-    /// honest.
+    /// its real title from the database and opened in the Kobo reader.
     Kepub,
 }
 
@@ -177,7 +170,7 @@ impl Kind {
     /// Whether the built-in reader can page this.
     #[must_use]
     pub const fn is_readable(self) -> bool {
-        !matches!(self, Self::Pdf | Self::Kepub)
+        !matches!(self, Self::Kepub)
     }
 
     /// The kind a file name implies, if it implies one.
@@ -416,7 +409,7 @@ pub fn read_range_with_stock_in(
     range_of(&path, offset, length)
 }
 
-fn locate_with_stock_in(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
+pub(crate) fn locate_with_stock_in(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
     let Some(path) = id.strip_prefix("n/") else {
         return resolve_in(roots, id);
     };
@@ -1518,10 +1511,8 @@ mod tests {
     }
 
     #[test]
-    fn pdfs_are_listed_and_declared_unreadable() {
-        // Nothing on the device parses PDF. Hiding them would lose books the
-        // owner can see over USB; claiming they open would be a lie.
-        assert!(!Kind::Pdf.is_readable());
+    fn pdfs_are_opened_a_page_at_a_time() {
+        assert!(Kind::Pdf.is_readable());
         assert_eq!(Kind::Pdf.badge(), "PDF");
         for kind in [Kind::Epub, Kind::Markdown, Kind::Html, Kind::Text] {
             assert!(kind.is_readable(), "{kind:?} should page in the reader");

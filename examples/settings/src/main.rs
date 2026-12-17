@@ -1427,12 +1427,13 @@ impl Settings {
                 screen = screen.banner_action(RESCAN, "Read again");
             }
         }
+        let mut check = None;
         match &self.update {
             UpdateFlow::Idle => {
                 screen = screen
                     .heading_at_level(2, format!("Cobalt {VERSION}"))
-                    .secondary("Installed on this reader")
-                    .button(CHECK, "Check now");
+                    .secondary("Installed on this reader");
+                check = Some("Check now");
             }
             UpdateFlow::Checking { .. }
             | UpdateFlow::Manifest { .. }
@@ -1444,14 +1445,14 @@ impl Settings {
             UpdateFlow::UpToDate { latest } => {
                 screen = screen
                     .heading_at_level(2, format!("Cobalt {latest}"))
-                    .secondary("Up to date")
-                    .button(CHECK, "Check again");
+                    .secondary("Up to date");
+                check = Some("Check again");
             }
             UpdateFlow::Ahead { latest } => {
                 screen = screen
                     .heading_at_level(2, format!("Cobalt {VERSION}"))
-                    .secondary(format!("Newer than {latest} on this channel"))
-                    .button(CHECK, "Check again");
+                    .secondary(format!("Newer than {latest} on this channel"));
+                check = Some("Check again");
             }
             UpdateFlow::Ready { version, notes, .. } => {
                 screen = screen
@@ -1504,22 +1505,17 @@ impl Settings {
         // Absent until the runtime has answered, because a switch drawn from
         // a guess can be tapped into recording the opposite of what it
         // showed.
-        if matches!(
-            self.update,
-            UpdateFlow::Idle
-                | UpdateFlow::UpToDate { .. }
-                | UpdateFlow::Ahead { .. }
-                | UpdateFlow::Offline
-                | UpdateFlow::Failed(_)
-        ) {
+        let mut actions = Vec::new();
+        if let Some(label) = check {
+            actions.push((CHECK, label, String::new(), Glyph::Refresh));
+        }
+        if check.is_some() || matches!(self.update, UpdateFlow::Offline | UpdateFlow::Failed(_)) {
             if let Some(summary) = self.update_options_summary() {
-                screen = screen.spacer(kobo_sdk::Space::Small).rows([(
-                    UPDATE_OPTIONS,
-                    "Update options",
-                    summary,
-                    Glyph::Settings,
-                )]);
+                actions.push((UPDATE_OPTIONS, "Update options", summary, Glyph::Settings));
             }
+        }
+        if !actions.is_empty() {
+            screen = screen.spacer(kobo_sdk::Space::Small).rows(actions);
         }
         screen.build()
     }
@@ -6857,10 +6853,12 @@ mod tests {
             Node::Banner { level: BannerLevel::Error, action: Some(action), .. }
                 if action.action == action_id(super::CHECK) && action.label == "Try again"
         )));
-        assert!(!screen.nodes.iter().any(|node| matches!(
-            node,
-            Node::Button { action, .. } if *action == action_id(super::CHECK)
-        )));
+        let check = action_id(super::CHECK);
+        assert!(!screen.nodes.iter().any(|node| match node {
+            Node::Button { action, .. } => *action == check,
+            Node::Rows { rows, .. } => rows.iter().any(|row| row.action == check),
+            _ => false,
+        }));
     }
 
     #[test]

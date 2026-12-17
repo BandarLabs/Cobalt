@@ -64,7 +64,7 @@ queues up to eight more URLs. Each file needs its own confirmation. Choose
 | --- | ---: | --- |
 | EPUB or UTF-8 TXT | 4 MiB | Cobalt reader |
 | JPEG or PNG | 2 MiB | One-page EPUB in Books |
-| PDF | 32 MiB | Listed for the Kobo reader. Browse cannot display PDFs. |
+| PDF | 32 MiB | Choose Open PDF to read the saved copy in Browse, or Save only to read it later in Books. |
 
 The PDF check looks for the header and a final end marker. EPUB checks cover the
 mimetype and package entries. These checks cannot guarantee that a book is

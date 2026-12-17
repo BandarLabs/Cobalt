@@ -1369,7 +1369,7 @@ enum Scenarios {
             }),
             Scenario(name: "send-choice", place: .send, routes: with(sendBase, ["POST /api/send/file": ok(["upload": 7, "name": "Sonata in G.pdf", "bytes": 4096, "choices": [["name": "musicstand", "title": "Music Stand", "purpose": "scores to play from"], ["name": "vault", "title": "Vault", "purpose": "papers to keep"]]])]), act: { store, _ in
                 await store.loadSend()
-                await store.offer(file: file("Sonata in G.pdf", bytes: 4096))
+                await store.offer(file: file("Sonata in G.pdf", bytes: 4096), original: true)
                 store.choose(app: "musicstand")
             }),
             Scenario(name: "send-replace", place: .send, routes: with(sendBase, ["POST /api/send/file": ok(["upload": 7, "name": "Harbour at dusk.jpg", "bytes": 4096, "app": ["name": "frame", "title": "Frame", "purpose": "a photo on the sleep screen", "replaces": "photo"]])]), act: { store, _ in

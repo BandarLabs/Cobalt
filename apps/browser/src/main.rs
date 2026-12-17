@@ -1918,6 +1918,21 @@ impl Browser {
         true
     }
 
+    fn pdf_result(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> bool {
+        let Some(paint) = self
+            .downloads
+            .pdf
+            .as_mut()
+            .and_then(|pdf| pdf.woke(context, task, outcome))
+        else {
+            return false;
+        };
+        if paint {
+            self.show(context);
+        }
+        true
+    }
+
     fn live_result(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> bool {
         let Some(live) = self.live.as_mut().filter(|s| s.handles(task)) else {
             return false;
@@ -3097,6 +3112,9 @@ impl KoboApp for Browser {
             }
             if self.downloads.visible {
                 self.downloads.book.close(context);
+                if let Some(pdf) = self.downloads.pdf.take() {
+                    pdf.close(context);
+                }
                 self.downloads = downloads::Downloads::default();
             }
             self.address.close();
@@ -3398,6 +3416,9 @@ impl KoboApp for Browser {
     }
 
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        if self.pdf_result(context, task, &outcome) {
+            return;
+        }
         if self.live_result(context, task, &outcome) || self.downloads.task(context, task, &outcome)
         {
             self.show(context);

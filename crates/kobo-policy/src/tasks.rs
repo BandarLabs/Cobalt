@@ -362,6 +362,7 @@ pub const MAX_SECRET_BYTES: usize = 4096;
 
 /// Runs application tasks under policy.
 pub struct TaskRunner {
+    pdf_roots: Vec<PathBuf>,
     /// The directory a `ReadFile` task is confined to. Every path is resolved
     /// against this and anything that escapes it is refused.
     root: PathBuf,
@@ -408,6 +409,14 @@ impl std::fmt::Debug for TaskRunner {
     }
 }
 
+fn required_capability(work: &Task) -> Option<Capability> {
+    match work {
+        Task::Fetch { .. } | Task::Post { .. } | Task::Update { .. } => Some(Capability::Network),
+        Task::PdfPage { shelf: false, .. } => Some(Capability::Library),
+        Task::PdfPage { shelf: true, .. } | Task::ReadFile { .. } | Task::Sleep { .. } => None,
+    }
+}
+
 impl TaskRunner {
     /// A runner with no network at all.
     ///
@@ -419,6 +428,7 @@ impl TaskRunner {
         let (sender, receiver) = channel();
         Self {
             root: root.into(),
+            pdf_roots: Vec::new(),
             granted: Vec::new(),
             running: HashMap::new(),
             sender,
@@ -440,6 +450,13 @@ impl TaskRunner {
     #[must_use]
     pub fn with_manual_clock(mut self, clock: Arc<crate::clock::ManualClock>) -> Self {
         self.manual_clock = Some(clock);
+        self
+    }
+
+    /// Restrict PDF requests to the same roots used by the library listing.
+    #[must_use]
+    pub fn with_pdf_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.pdf_roots = roots;
         self
     }
 
@@ -577,17 +594,11 @@ impl TaskRunner {
             return Err(RejectReason::AtCapacity);
         }
 
-        let required = match &work {
-            Task::Fetch { .. } | Task::Post { .. } | Task::Update { .. } => {
-                Some(Capability::Network)
-            }
-            Task::ReadFile { .. } | Task::Sleep { .. } => None,
-        };
-        if let Some(capability) = required {
-            if !self.grants(capability) || fault == Some(TaskError::Denied) {
-                self.finish_without_worker(task, TaskOutcome::Failed(TaskError::Denied));
-                return Ok(());
-            }
+        if required_capability(&work)
+            .is_some_and(|cap| !self.grants(cap) || fault == Some(TaskError::Denied))
+        {
+            self.finish_without_worker(task, TaskOutcome::Failed(TaskError::Denied));
+            return Ok(());
         }
 
         if self.paused {
@@ -620,6 +631,11 @@ impl TaskRunner {
         let stream_owner = stream.as_ref().map(|stream| stream.owner.clone());
         let sender = self.sender.clone();
         let root = self.root.clone();
+        let pdf_roots = if matches!(work, Task::PdfPage { .. }) {
+            self.pdf_roots.clone()
+        } else {
+            Vec::new()
+        };
         let fetch = self.fetch.clone();
         let post = self.post.clone();
         let updates = self.updates.clone();
@@ -631,25 +647,30 @@ impl TaskRunner {
         let handle = thread::Builder::new()
             .name(format!("kobo-task-{}", task.0))
             .spawn(move || {
-                let outcome = run(
-                    &work,
-                    &root,
-                    Backends {
-                        fetch: fetch.as_deref(),
-                        post: post.as_deref(),
-                        updates: updates.as_deref(),
-                        line_streams: line_streams.as_deref(),
-                        secrets: if fault == Some(TaskError::NoCredential) {
-                            None
-                        } else {
-                            secrets.as_ref()
+                let outcome = if matches!(work, Task::PdfPage { .. }) {
+                    crate::pdf::render(&work, &root, &pdf_roots, &flag)
+                } else {
+                    run(
+                        &work,
+                        &root,
+                        Backends {
+                            fetch: fetch.as_deref(),
+                            post: post.as_deref(),
+                            updates: updates.as_deref(),
+                            line_streams: line_streams.as_deref(),
+                            secrets: if fault == Some(TaskError::NoCredential) {
+                                None
+                            } else {
+                                secrets.as_ref()
+                            },
+                            credentials: credentials.as_deref(),
+                            network_failure: fault
+                                .filter(|error| *error != TaskError::NoCredential),
                         },
-                        credentials: credentials.as_deref(),
-                        network_failure: fault.filter(|error| *error != TaskError::NoCredential),
-                    },
-                    &flag,
-                    stream_owner.as_ref(),
-                );
+                        &flag,
+                        stream_owner.as_ref(),
+                    )
+                };
                 let outcome = if flag.load(Ordering::SeqCst) {
                     TaskOutcome::Cancelled
                 } else {
@@ -990,6 +1011,7 @@ fn run(
             }
             TaskOutcome::Completed(Vec::new())
         }
+        Task::PdfPage { .. } => TaskOutcome::Failed(TaskError::Denied),
         Task::ReadFile { path } => match resolve(root, path) {
             None => TaskOutcome::Failed(TaskError::Denied),
             Some(path) => match std::fs::File::open(&path) {

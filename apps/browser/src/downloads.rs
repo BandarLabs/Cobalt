@@ -263,7 +263,7 @@ impl Transfer {
             .and_then(|s| s.rsplit_once('-'))
             .map_or(self.key.as_str(), |(title, _)| title)
     }
-    pub fn screen(&self) -> ScreenBuilder {
+    fn header(&self) -> ScreenBuilder {
         let mut s = ScreenBuilder::new("browser-download")
             .top_bar("Download")
             .owns_back(true)
@@ -287,7 +287,22 @@ impl Transfer {
         if self.url.host() != "downloads.invalid" {
             s = s.secondary(self.url.host());
         }
+        s
+    }
+
+    pub fn screen(&self) -> ScreenBuilder {
+        let mut s = self.header();
         match &self.phase {
+            Phase::Confirm if Format::of(&self.url) == Some(Format::Pdf) => {
+                s = s
+                    .heading("PDF")
+                    .secondary("Opening also saves a copy in Books. Up to 32 MiB.")
+                    .action_bar([
+                        ("download-read", "Open PDF"),
+                        ("download-start", "Save only"),
+                        ("download-cancel", "Cancel"),
+                    ]);
+            }
             Phase::Confirm => {
                 let detail = match Format::of(&self.url) {
                     Some(Format::Pdf) => "PDF up to 32 MiB. Books stores the original file.",
@@ -323,7 +338,7 @@ impl Transfer {
                 s = s
                     .heading("PDF saved")
                     .text("The original PDF is in Books.")
-                    .button("download-done", "Done");
+                    .action_bar([("download-open", "Open PDF"), ("download-done", "Done")]);
             }
             Phase::Complete => {
                 s = s
@@ -364,6 +379,56 @@ impl Transfer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_open_pdf_starts_the_viewer_and_only_after_the_final_write() {
+        use kobo_sdk::{action_id, Context, StoreResult, TaskOutcome};
+        for (choice, open) in [("download-read", true), ("download-start", false)] {
+            let mut downloads = Downloads::default();
+            let mut c = Context::default();
+            downloads.offer(Url::parse("https://example.org/guide.pdf").unwrap());
+            assert!(downloads.action(&mut c, action_id(choice)));
+            let task = downloads.task.unwrap();
+            let bytes = b"%PDF-1.4\n%%EOF".to_vec();
+            let size = u32::try_from(bytes.len()).unwrap();
+            assert!(downloads.task(&mut c, task, &TaskOutcome::Completed(bytes)));
+            assert!(downloads.pdf.is_none());
+            let key = downloads.transfer.as_ref().unwrap().key.clone();
+            assert!(downloads.shelf(
+                &mut c,
+                &key,
+                &StoreResult::ShelfWritten {
+                    name: key.clone(),
+                    size
+                }
+            ));
+            assert_eq!(downloads.pdf.is_some(), open);
+        }
+    }
+
+    #[test]
+    fn saved_pdf_opens_from_its_private_download_and_back_closes_it() {
+        use kobo_sdk::{action_id, ActionId, Command, Context, Task};
+        let mut downloads = Downloads::default();
+        let mut c = Context::default();
+        downloads.offer(Url::parse("https://example.org/Guide.pdf").unwrap());
+        downloads.transfer.as_mut().unwrap().phase = Phase::Complete;
+        assert!(downloads.action(&mut c, action_id("download-open")));
+        assert!(c.take_commands().iter().any(|cmd| matches!(
+            cmd,
+            Command::Spawn {
+                work: Task::PdfPage {
+                    shelf: true,
+                    page: 0,
+                    ..
+                },
+                ..
+            }
+        )));
+        assert!(downloads.action(&mut c, ActionId::BACK));
+        assert!(downloads.pdf.is_none());
+        assert!(downloads.visible);
+    }
 
     #[test]
     fn real_epubs_and_image_books_open_in_the_reader() {
@@ -494,6 +559,8 @@ pub struct Downloads {
     task: Option<kobo_sdk::TaskId>,
     local: Option<kobo_sdk::ShelfDownload>,
     pub book: kobo_bookview::BookView,
+    pub pdf: Option<kobo_bookview::pdf::Pdf>,
+    open_pdf: bool,
     pub visible: bool,
     pub previewing_pdf: bool,
     pub preview_failed: bool,
@@ -567,6 +634,7 @@ impl Downloads {
             return;
         }
         self.preview_failed = false;
+        self.open_pdf = false;
         self.transfer = Some(Transfer::new(url));
         self.visible = true;
         self.listing = false;
@@ -710,6 +778,14 @@ impl Downloads {
         if !self.visible {
             return false;
         }
+        if let Some(pdf) = &mut self.pdf {
+            if pdf.act(c, a) {
+                if let Some(done) = self.pdf.take() {
+                    done.close(c);
+                }
+            }
+            return true;
+        }
         if self.listing {
             if a == action_id("download-list-next") {
                 self.list_page = self
@@ -735,6 +811,15 @@ impl Downloads {
                 t.key = key;
                 t.done = size as usize;
                 t.phase = Phase::Complete;
+                if has_extension(&t.key, "pdf") {
+                    self.pdf = Some(kobo_bookview::pdf::Pdf::open(
+                        c,
+                        t.key.clone(),
+                        t.title().into(),
+                        true,
+                        0,
+                    ));
+                }
                 self.transfer = Some(t);
                 self.listing = false;
                 return true;
@@ -763,18 +848,23 @@ impl Downloads {
             }
             return true;
         }
-        if a == action_id("download-start") || a == action_id("download-retry") {
+        let read = a == action_id("download-read");
+        if read || a == action_id("download-start") || a == action_id("download-retry") {
             let Some(t) = &self.transfer else {
                 return true;
             };
             let allowed = match t.phase {
-                Phase::Confirm => a == action_id("download-start"),
+                Phase::Confirm => {
+                    a == action_id("download-start")
+                        || (read && Format::of(&t.url) == Some(Format::Pdf))
+                }
                 Phase::Failed(_) => a == action_id("download-retry"),
                 _ => false,
             };
             if !allowed || !supported(&t.url) {
                 return true;
             }
+            self.open_pdf = read;
             let mut next = Transfer::new(t.url.clone());
             self.clear_buffers();
             next.reserve();
@@ -788,6 +878,16 @@ impl Downloads {
         }
         if a == action_id("download-open") {
             if let Some(t) = &self.transfer {
+                if t.phase == Phase::Complete && has_extension(&t.key, "pdf") {
+                    self.pdf = Some(kobo_bookview::pdf::Pdf::open(
+                        c,
+                        t.key.clone(),
+                        t.title().into(),
+                        true,
+                        0,
+                    ));
+                    return true;
+                }
                 if matches!(t.phase, Phase::Complete | Phase::OpenFailed(_))
                     && (has_extension(&t.key, "epub") || has_extension(&t.key, "txt"))
                 {
@@ -919,6 +1019,17 @@ impl Downloads {
             kobo_sdk::StoreResult::ShelfWritten { size, .. } if t.phase == Phase::Saving => {
                 if !t.saved(*size as usize) {
                     c.shelf().remove(t.key.clone());
+                } else if t.phase == Phase::Complete
+                    && self.open_pdf
+                    && has_extension(&t.key, "pdf")
+                {
+                    self.pdf = Some(kobo_bookview::pdf::Pdf::open(
+                        c,
+                        t.key.clone(),
+                        t.title().into(),
+                        true,
+                        0,
+                    ));
                 } else if t.phase == Phase::Fetching {
                     self.fetch(c);
                 }
@@ -956,16 +1067,22 @@ impl Downloads {
             if self.files.is_empty() {
                 s = s.text("No downloads saved yet.");
             }
-            for (i, (name, size)) in self
-                .files
-                .iter()
-                .enumerate()
-                .skip(self.list_page * LIST_ROWS)
-                .take(LIST_ROWS)
-            {
-                s = s.button(
-                    format!("download-file-{i}"),
-                    format!("{} ({} KiB)", download_label(name), size.div_ceil(1024)),
+            if !self.files.is_empty() {
+                s = s.rows_with_trailing(
+                    self.files
+                        .iter()
+                        .enumerate()
+                        .skip(self.list_page * LIST_ROWS)
+                        .take(LIST_ROWS)
+                        .map(|(i, (name, size))| {
+                            (
+                                format!("download-file-{i}"),
+                                download_label(name),
+                                "",
+                                kobo_sdk::Glyph::Reader,
+                                format!("{} KiB", size.div_ceil(1024)),
+                            )
+                        }),
                 );
             }
             if self.list_page > 0 {
@@ -975,6 +1092,9 @@ impl Downloads {
                 s = s.button("download-list-next", "Next");
             }
             return Some(s.build());
+        }
+        if let Some(pdf) = &self.pdf {
+            return Some(pdf.screen());
         }
         if self.opening || self.book.preparing_cover() {
             return Some(
