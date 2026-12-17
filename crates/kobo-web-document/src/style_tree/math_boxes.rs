@@ -9,7 +9,8 @@ pub(super) struct Attributes {
     width: Option<i32>,
     ascent: Option<i32>,
     depth: Option<i32>,
-    left: i32,
+    left: Option<i32>,
+    right: Option<i32>,
     shift: i32,
 }
 impl Attributes {
@@ -17,22 +18,24 @@ impl Attributes {
         let dimension = |key: &str| {
             let raw = get(key)?.trim();
             let n = if let Some(units) = raw.strip_suffix("em") {
-                units
-                    .parse::<i32>()
-                    .ok()?
-                    .checked_mul(em.try_into().ok()?)?
+                units.parse::<f64>().ok()? * f64::from(em)
             } else if raw == "0" {
-                0
+                0.
             } else {
-                raw.strip_suffix("px")?.parse().ok()?
+                raw.strip_suffix("px")?.parse::<f64>().ok()?
             };
-            (-LIMIT..=LIMIT).contains(&n).then_some(n)
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "Finite offsets are bounded to the layout limit before rounding"
+            )]
+            (n.abs() <= f64::from(LIMIT)).then(|| n.round() as i32)
         };
         Self {
             width: dimension("width").filter(|&v| v >= 0),
             ascent: dimension("height").filter(|&v| v >= 0),
             depth: dimension("depth").filter(|&v| v >= 0),
-            left: dimension("lspace").unwrap_or(0),
+            left: dimension("lspace"),
+            right: dimension("rspace"),
             shift: dimension("voffset").unwrap_or(0),
         }
     }
@@ -300,10 +303,105 @@ fn tokens(nodes: &mut [StyledNode], i: usize) {
     }
 }
 
+// Operator spacing belongs outside the token background. A script or
+// fraction attachment does not introduce row space between its operands.
+fn operator(nodes: &mut [StyledNode], i: usize, attr: Attributes) {
+    let [id] = nodes[i].children.as_slice() else {
+        return;
+    };
+    let id = *id;
+    let Some(text) = nodes[id].text.as_deref() else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
+    let em = i32::try_from(nodes[i].style.font_size.clamp(1, 256)).unwrap_or(16);
+    let units = match text {
+        "*" | "∗" | "⋅" | "·" | "×" | "÷" => 3,
+        "+" | "-" | "−" | "±" | "∓" => 4,
+        "=" | "<" | ">" | "≥" | "≤" | "≠" | "≈" | "≡" => 5,
+        _ => 0,
+    };
+    let mut child = i;
+    let mut offset = 0;
+    let mut compact = false;
+    let mut gap = true;
+    let mut phantom = false;
+    // Walk only through the compact embellishment chain, with a fixed
+    // bound even for adversarial nested markup.
+    for _ in 0..24 {
+        let Some(parent) = nodes[child].parent else {
+            break;
+        };
+        let tag = nodes[parent].tag.as_str();
+        if tag == "math" {
+            break;
+        }
+        if tag == "mphantom" {
+            phantom = true;
+        }
+        if matches!(
+            tag,
+            "msub"
+                | "msup"
+                | "msubsup"
+                | "mmultiscripts"
+                | "mover"
+                | "munder"
+                | "munderover"
+                | "mfrac"
+                | "mroot"
+                | "msqrt"
+        ) {
+            let position = nodes[parent]
+                .children
+                .iter()
+                .take(64)
+                .filter(|&&k| nodes[k].text.as_ref().is_none_or(|t| !t.trim().is_empty()))
+                .position(|&k| k == child)
+                .unwrap_or(0);
+            if position > 0 || tag == "msqrt" {
+                gap = false;
+            }
+            if position > 0 && !matches!(tag, "mfrac" | "msqrt") {
+                compact = true;
+                offset += match (tag, position) {
+                    ("msub" | "munder", _) | ("msubsup" | "munderover", 1) => em / 4,
+                    ("mmultiscripts", n) if n % 2 == 1 => em / 4,
+                    _ => -em / 3,
+                };
+            }
+        }
+        child = parent;
+    }
+    // Only inline tokens need advances here. A fraction already positioned
+    // by the measurable box pass owns the width of its two operands.
+    let default = (em * units + 9) / 18;
+    let parent = nodes[i].style;
+    let style = &mut nodes[id].style;
+    style.page.operator_shift = Some(i16::try_from(offset).unwrap_or(0));
+    style.positioned.hidden |= phantom;
+    if compact {
+        style.font_size = (style.font_size * 71 / 100).max(8);
+    }
+    if gap && parent.display == Display::Inline {
+        style.margin_left = Margin::Px(attr.left.unwrap_or(default).max(0));
+        style.margin_right = Margin::Px(attr.right.unwrap_or(default).max(0));
+    }
+    style.background_color = parent.used_background_color();
+    nodes[i].style.background_color = None;
+    nodes[i].style.background_current_color = false;
+}
+
 pub(super) fn layout(nodes: &mut [StyledNode], attrs: &BTreeMap<usize, Attributes>) {
     for i in 0..nodes.len() {
         match nodes[i].tag.as_str() {
-            "mo" | "mi" => tokens(nodes, i),
+            "mo" => {
+                tokens(nodes, i);
+                operator(nodes, i, attrs.get(&i).copied().unwrap_or_default());
+            }
+            "mi" => tokens(nodes, i),
             "math" => fractions(nodes, i),
             _ => {}
         }
@@ -368,7 +466,7 @@ pub(super) fn layout(nodes: &mut [StyledNode], attrs: &BTreeMap<usize, Attribute
         if !size.fits() {
             continue;
         }
-        let mut left = a.left;
+        let mut left = a.left.unwrap_or(0);
         let mut top = 0;
         for &k in &kids {
             let child = sizes[k].unwrap();

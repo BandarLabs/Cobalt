@@ -1953,7 +1953,7 @@ impl StyleTree {
                 {
                     style.display = Display::Block;
                 }
-                if matches!(tag, "mpadded" | "mspace") {
+                if matches!(tag, "mpadded" | "mspace" | "mo") {
                     math_attributes.insert(
                         tree.nodes.len(),
                         math_boxes::Attributes::read(

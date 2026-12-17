@@ -17,6 +17,8 @@ def painted(test, image):
         return unequal.point([255] + [0] * 255).getbbox()
 
     red, blue, green = (255, 0, 0), (0, 0, 255), (0, 128, 0)
+    if name in {"clone-nowrap-intrinsic-size-bidi", "multicol-span-all-fieldset-002"}:
+        return omitted_detail(test, image) is None
     if name.startswith("list-style-position-applies-to-"):
         orange = box((255, 165, 0))
         return bool(orange and rgb.crop(orange).convert("L").getextrema()[0] < 40)
@@ -260,13 +262,13 @@ def omitted_detail(test, image):
         rgb = source.convert("RGB")
     counts = {c: n for n, c in rgb.getcolors(rgb.width * rgb.height)}
     if name == "clone-nowrap-intrinsic-size-bidi":
-        if counts.get((255, 255, 0), 0) == 0:
+        if counts.get((255, 255, 0), 0) < 1000 or counts.get((128, 128, 128), 0) < 1000:
             return "Missing yellow backgrounds on bordered bidi fragments"
     if name == "mo-lspace-rspace-2":
         # The star operators are small tokens. A red background covering
         # entire script boxes substantially exceeds the ink of all tokens.
-        if counts.get((255, 0, 0), 0) > 5000:
-            return "Operator backgrounds fill script boxes and spacing is incorrect"
+        if not 500 < counts.get((255, 0, 0), 0) <= 5000:
+            return "Operator backgrounds are missing or fill script boxes"
     if name == "multicol-span-all-fieldset-002":
         # A black column rule must appear between the first two blocks
         # above the blue outline, then resume in the row below it.

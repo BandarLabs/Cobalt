@@ -1,8 +1,8 @@
 //! Additional declarations for Page view. Keep the exact-layout parser conservative.
 use super::{opaque_color, parse_em_length, parse_width};
 use crate::computed_style::{
-    AlignItems as A, Flow, JustifyContent as J, Length, PageShadow, Property as P, Track, Tracks,
-    Value as V, Wrap,
+    AlignItems as A, Flow, GapRule, JustifyContent as J, Length, PageShadow, Property as P, Track,
+    Tracks, Value as V, Wrap,
 };
 
 #[allow(
@@ -169,12 +169,42 @@ fn paper_color(v: &str) -> Option<u32> {
     let channel = |v: u8| (255. - a * (255. - f32::from(v))).round() as u32;
     Some((channel(r) << 16) | (channel(g) << 8) | channel(b))
 }
+// Solid gap rules use the element foreground when the color is omitted.
+// Accept the shorthand components in any order and reject duplicate parts.
+fn gap_rule(value: &str) -> Option<GapRule> {
+    let (mut width, mut solid, mut color) = (None, false, None);
+    for token in value.split_ascii_whitespace() {
+        match token {
+            "solid" if !solid => solid = true,
+            "currentcolor" if color.is_none() => color = Some(None),
+            _ if token.ends_with("px") && width.is_none() => {
+                width = Some(token.strip_suffix("px")?.parse::<u16>().ok()?);
+            }
+            _ if color.is_none() => color = Some(Some(paper_color(token)?)),
+            _ => return None,
+        }
+    }
+    if !solid {
+        return None;
+    }
+    let width = width.unwrap_or(3);
+    Some(match color.flatten() {
+        Some(rgb) => GapRule::Opaque(width, rgb),
+        None => GapRule::CurrentColor(width),
+    })
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "Each match arm expands a CSS property into longhands"
 )]
 pub(super) fn declarations(name: &str, v: &str) -> Option<Vec<(P, V)>> {
     let item = match name {
+        "box-decoration-break" | "-webkit-box-decoration-break"
+            if matches!(v, "slice" | "clone") =>
+        {
+            (P::CloneDecoration, V::CloneDecoration(v == "clone"))
+        }
         "column-span" if matches!(v, "all" | "none") => (P::ColumnSpan, V::ColumnSpan(v == "all")),
         "height" | "max-height" if matches!(v, "max-content" | "min-content" | "fit-content") => (
             if name == "height" {
@@ -409,19 +439,11 @@ pub(super) fn declarations(name: &str, v: &str) -> Option<Vec<(P, V)>> {
             }),
         ),
         "column-rule" | "row-rule" => {
-            let mut parts = v.split_ascii_whitespace();
-            let width = parts.next()?.strip_suffix("px")?.parse::<u16>().ok()?;
-            if parts.next()? != "solid" {
-                return None;
-            }
-            let color = paper_color(parts.next()?)?;
-            if parts.next().is_some() {
-                return None;
-            }
+            let rule = gap_rule(v)?;
             if name == "column-rule" {
-                (P::ColumnRule, V::ColumnRule(Some((width, color))))
+                (P::ColumnRule, V::ColumnRule(Some(rule)))
             } else {
-                (P::RowRule, V::RowRule(Some((width, color))))
+                (P::RowRule, V::RowRule(Some(rule)))
             }
         }
         "column-fill" => (
@@ -485,7 +507,35 @@ pub(super) fn declarations(name: &str, v: &str) -> Option<Vec<(P, V)>> {
 
 #[cfg(test)]
 mod tests {
-    use super::tracks;
+    use super::{gap_rule, tracks};
+
+    #[test]
+    fn solid_rules_use_the_final_foreground_and_accept_permuted_parts() {
+        for value in [
+            "6px solid",
+            "solid currentcolor 6px",
+            "6px currentcolor solid",
+        ] {
+            let rule = gap_rule(value).unwrap();
+            assert_eq!(rule.resolve(0x12_34_56), (6, 0x12_34_56));
+            assert_eq!(rule.resolve(0), (6, 0));
+        }
+        assert_eq!(
+            gap_rule("red solid 4px").unwrap().resolve(0),
+            (4, 0xff_00_00)
+        );
+        assert_eq!(gap_rule("solid").unwrap().resolve(0), (3, 0));
+        for bad in [
+            "solid solid",
+            "solid 1px 2px",
+            "3px",
+            "solid red currentcolor",
+            "bogus solid",
+            "65536px solid",
+        ] {
+            assert!(gap_rule(bad).is_none(), "{bad}");
+        }
+    }
 
     #[test]
     fn authored_track_counts_stay_bounded() {

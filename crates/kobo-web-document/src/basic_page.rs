@@ -449,6 +449,11 @@ impl<F: FontProvider> Painter<'_, F> {
                     let mut scopes = Vec::new();
                     let mut chip_bg: Option<(u32, u32, u32)> = None;
                     let mut chip_refused = false;
+                    let mut cloned = node
+                        .style
+                        .page
+                        .operator_shift
+                        .map(|_| crate::basic_text_paint::cloned_run(&node.style));
                     let mut parent = node.parent;
                     while let Some(p) = parent {
                         let pnode = &self.tree.boxes[p];
@@ -462,13 +467,17 @@ impl<F: FontProvider> Painter<'_, F> {
                         }
                         underline |= style.text_decoration
                             == crate::computed_style::TextDecoration::Underline;
-                        // Nearest DOM-sourced inline with an opaque background
-                        // wins the chip; a painted border on it refuses the
-                        // chip (counted), a background on a further inline
-                        // ancestor is dropped (counted nested).
+                        // A cloned decoration owns its visual fragments. Keep
+                        // the fallback for sliced borders and nested backgrounds.
                         if pnode.kind == BoxKind::Inline && pnode.source.is_some() {
-                            if let Some(bg) = style.used_background_color() {
-                                if chip_bg.is_none() && !chip_refused {
+                            if style.page.clone_decoration
+                                && cloned.is_none()
+                                && chip_bg.is_none()
+                                && !chip_refused
+                            {
+                                cloned = Some(crate::basic_text_paint::cloned_run(&style));
+                            } else if let Some(bg) = style.used_background_color() {
+                                if chip_bg.is_none() && !chip_refused && cloned.is_none() {
                                     if style.decor.has_painted_border() {
                                         chip_refused = true;
                                         chip_bordered_seen.insert(p);
@@ -492,7 +501,9 @@ impl<F: FontProvider> Painter<'_, F> {
                         underline,
                         node.source,
                         scopes,
-                        chip_bg.map(crate::basic_text_paint::Decoration::Background),
+                        cloned.or_else(|| {
+                            chip_bg.map(crate::basic_text_paint::Decoration::Background)
+                        }),
                         node.style.font_family,
                     ));
                 }
@@ -2219,8 +2230,30 @@ impl<F: FontProvider> Painter<'_, F> {
                 };
                 let mb = self.margin_px(cstyle.margin_bottom, containing);
                 let [_, right, _, left] = cstyle.positioned.offsets;
-                let (ml, cw, _mr) = if cstyle.positioned.position
-                    == crate::computed_style::Position::Absolute
+                let decorated = if cstyle.page.intrinsic_width
+                    && self.deep_pure_inline(&self.tree.boxes[child].children)
+                {
+                    self.collect_runs_of(&self.tree.boxes[child].children, cstyle.color)
+                        .ok()
+                        .and_then(|(runs, _)| {
+                            crate::basic_text_paint::decorated_width(
+                                &runs,
+                                self.face_for(child),
+                                &cstyle,
+                            )
+                        })
+                } else {
+                    None
+                };
+                let (ml, cw, _mr) = if let Some(natural) = decorated {
+                    let edges = pad_or_zero(cstyle.padding_left)
+                        .saturating_add(pad_or_zero(cstyle.padding_right));
+                    (
+                        self.margin_px(cstyle.margin_left, width),
+                        natural.saturating_add(edges),
+                        self.margin_px(cstyle.margin_right, width),
+                    )
+                } else if cstyle.positioned.position == crate::computed_style::Position::Absolute
                     && cstyle.width == Length::Auto
                     && left != Margin::Auto
                     && right != Margin::Auto
@@ -2471,7 +2504,8 @@ impl<F: FontProvider> Painter<'_, F> {
                 i64::from(column_width) + i64::from(col_gap),
                 limit,
             ) {
-                if let Some((stroke, color)) = style.page.column_rule {
+                if let Some(rule) = style.page.column_rule {
+                    let (stroke, color) = rule.resolve(style.color);
                     let rule_height = match style.height {
                         Length::Px(h) => i64::from(h),
                         _ => limit,
