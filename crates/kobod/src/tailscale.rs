@@ -1580,6 +1580,12 @@ fn prepare_to_stay(layout: &Layout, runtime: &Path) -> Result<(), String> {
 /// supervisor keeps checking that the claim still names it, and leaves.
 fn claim(layout: &Layout, token: &str) -> Result<(), End> {
     prepare_home(layout).map_err(End::Later)?;
+    // Checking a stale claim and replacing it must be one operation. Lock
+    // the stable home directory since the pid file itself can be renamed.
+    // Keep the hard-link check for supervisors from older installations.
+    let home =
+        File::open(&layout.home).map_err(|e| End::Later(format!("open Tailscale home: {e}")))?;
+    kobo_abi::lock_exclusive(&home).map_err(|e| End::Later(format!("lock Tailscale home: {e}")))?;
     let pid_file = layout.home.join(SUPERVISOR_PID);
     // Names nobody else can be using, this claim's own word in each, so two
     // claimants never write through the same temporary name.
@@ -1596,6 +1602,7 @@ fn claim(layout: &Layout, token: &str) -> Result<(), End> {
     let settled = settle_claim(layout, &pid_file, &own, &aside);
     let _ignored = fs::remove_file(&own);
     settled?;
+    drop(home);
     sweep_in(layout);
     forget_stop_request_in(layout);
     Ok(())
