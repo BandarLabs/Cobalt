@@ -1856,11 +1856,17 @@ impl Gallery {
                     "Version 1.4",
                     Glyph::Book,
                 ),
-                ("store-moths", "Moths", "Installed", Glyph::Book),
+                (
+                    "store-moths",
+                    "Moths",
+                    "Installed · example.org",
+                    Glyph::Book,
+                ),
             ])
             .row_button("store-birds", "store-birds-update", "Update")
             .row_badge("store-birds", 3)
             .row_menu("store-moths", "store-moths-page")
+            .row_source("store-moths", "https://example.org/", "example.org")
     }
 
     /// A checklist, which is a row whose value is whether it is done.

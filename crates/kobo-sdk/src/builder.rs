@@ -369,7 +369,9 @@ impl ScreenBuilder {
     ///
     /// This deliberately searches backwards so it can follow `section_rows`:
     /// rows remain the content introduced by the section, not an obstacle to
-    /// giving that section a "View all" destination.
+    /// giving that section a "View all" destination. When a section has a
+    /// value and the label is its title, the title itself becomes the link
+    /// and the value stays visible beside it.
     #[must_use]
     pub fn section_link(mut self, name: impl AsRef<str>, label: impl Into<String>) -> Self {
         let action = self.register(name.as_ref());
@@ -2433,6 +2435,30 @@ impl ScreenBuilder {
             if let Some(row) = rows.iter_mut().find(|row| row.action == target) {
                 row.button = Some(BarAction::new(action, label));
             }
+        }
+        self
+    }
+
+    /// Makes the first occurrence of a domain in the row summary a link.
+    /// The summary keeps its normal width and the rest of the row keeps its action.
+    #[must_use]
+    pub fn row_source(mut self, row: impl AsRef<str>, url: &str, domain: &str) -> Self {
+        if domain.is_empty() || !kobo_protocol::is_web_url(url) {
+            return self;
+        }
+        let target = action_id(row.as_ref());
+        let Some(Node::Rows { rows, .. }) = self.nodes.last() else {
+            return self;
+        };
+        let Some(index) = rows.iter().position(|row| {
+            row.action == target && row.button.is_none() && row.summary.contains(domain)
+        }) else {
+            return self;
+        };
+        let action = self.register(url);
+        if let Some(Node::Rows { rows, .. }) = self.nodes.last_mut() {
+            rows[index].button =
+                Some(BarAction::new(action, domain).with_glyph(kobo_ui::Glyph::Globe));
         }
         self
     }
