@@ -63,8 +63,10 @@ Page painter. Reader deliberately reflows text to fit the panel.
 
 ## Optional JavaScript rendering
 
-Browse loads pages directly on the reader. Choose **More → Render with
-JavaScript** to send just the current public HTTPS page to a paired computer.
+Browse loads pages directly on the reader. Open **…** and choose **Render
+with JavaScript** to send the current public HTTPS address to a paired computer.
+The same menu is available when a site refuses a request. The choice applies
+to this page only. A normal reload uses the reader again.
 The menu explains setup if needed. Addresses with queries, explicit ports
 or private hosts stay local. Snapshot pairing returns a read-only page.
 [Interactive pairing](../../crates/kobo-browser/CHROMIUM.md) shares taps and

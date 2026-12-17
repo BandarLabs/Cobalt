@@ -11,6 +11,8 @@ pub struct Companion {
     active: Option<Attempt>,
     monochrome: bool,
     pub help: bool,
+    // Keep Try again on the failed URL when a snapshot request times out.
+    pub failed_page: Option<kobo_browser_core::fetch::Failure>,
 }
 
 struct Attempt {
