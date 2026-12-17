@@ -1111,7 +1111,7 @@ impl Books {
                 None => slot,
             };
             slot.spacer(Space::Medium)
-                .button(CONTINUE, "Continue reading")
+                .outlined_button(CONTINUE, "Continue reading")
         });
         let Some(picture) = picture else {
             return about(screen);

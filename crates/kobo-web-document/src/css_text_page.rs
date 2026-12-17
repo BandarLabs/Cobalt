@@ -760,8 +760,7 @@ fn paint_direct_text_blocks_core(
     if text_count == 0 {
         return Err(PageError::Unsupported);
     }
-    // The tree is proven above: its root and first child are the retained
-    // HTML root and body. Root color wins; otherwise the body's color paints
+    // Root color wins; otherwise the rendered body's color paints
     // the canvas and its local background is suppressed. Adjoining sibling
     // margins and parent-edge through-collapse both use the proven geometry.
     if tree
@@ -772,7 +771,7 @@ fn paint_direct_text_blocks_core(
         return Err(PageError::Unsupported);
     }
     let root = tree.roots[0];
-    let body = tree.boxes[root].children.first().copied();
+    let body = tree.canvas_body();
     let root_color = tree.boxes[root].style.used_background_color();
     let body_color = body.and_then(|index| tree.boxes[index].style.used_background_color());
     let canvas = root_color.or(body_color);

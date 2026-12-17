@@ -2314,10 +2314,11 @@ move hints and for accepting only acknowledged game state.
 
 ### Poems
 
-`kobo_sdk::verse` sets a poem the way a printed book of verse does: the lines
-keep their own ragged ends and stand together as a block centred on the page
-by its longest line, the title in italic with the poet beneath it, and the
-first letter set down into the opening lines. Measure the poem once with
+`kobo_sdk::verse` centres the poem as a block by its longest line, preserving
+the poet's line breaks and indentation. The title is bold and the poet's name
+appears beneath it in italic. Pass `opens` only for the first stanza. It gets
+a two-line drop cap when at least two lines are present on that page.
+Measure the poem once with
 `VerseSetting::measure(context, scale, stanzas)` and pass that setting to
 `verse_head`, each `stanza` and `verse_note`, so every page of the poem stands
 in the same place. Needs protocol 18.

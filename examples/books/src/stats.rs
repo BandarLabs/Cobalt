@@ -150,6 +150,16 @@ impl Books {
                     )
                     .tile_grid(TileShape::Portrait, app.tiles(context, indices));
             }
+            // With a single book, show the reader's actual place and marks
+            // instead of repeating its cover in a second shelf.
+            if indices.is_empty() && current.is_some() {
+                page = page.spacer(Space::Medium).rows([(
+                    "reading-summary",
+                    "Reading stats",
+                    app.marks_summary(),
+                    Glyph::Chart,
+                )]);
+            }
             if !compact && !more.is_empty() {
                 page = page
                     .fill()
@@ -235,9 +245,24 @@ impl Books {
         summary.summary(base).build()
     }
 
+    fn marks_summary(&self) -> String {
+        let stats = self.stats();
+        let count = |n, label| format!("{n} {label}{}", if n == 1 { "" } else { "s" });
+        [
+            count(stats.bookmarks, "bookmark"),
+            count(stats.highlights, "highlight"),
+            count(stats.notes, "note"),
+        ]
+        .join(" · ")
+    }
+
     pub(super) fn stats_action(&mut self, context: &mut Context, action: ActionId) -> bool {
         match self.view {
-            View::Home if action == action_id("stats") => self.view = View::Stats,
+            View::Home
+                if action == action_id("stats") || action == action_id("reading-summary") =>
+            {
+                self.view = View::Stats;
+            }
             View::Stats if action == action_id("share-stats") => {
                 self.stats_export = self.stats().image();
                 self.view = View::Share;

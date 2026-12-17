@@ -411,7 +411,7 @@ impl Stand {
                     )
                     .section("On your computer")
                     .command("kobo musicstand push score.pdf")
-                    .button(CHECK, "Check for scores")
+                    .primary_button(CHECK, "Check for scores")
                     .build(),
                 1,
             );

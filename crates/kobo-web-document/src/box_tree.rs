@@ -143,6 +143,8 @@ pub struct BoxTree {
     /// Image boxes created so far; assigns sentinel indexes in document
     /// (box creation) order.
     image_count: usize,
+    /// Only a rendered HTML body can supply the document canvas color.
+    body_source: Option<usize>,
     pub unsupported: bool,
     /// Image boxes that reserve space without any bytes (external source, never fetched).
     pub reserved_images: usize,
@@ -3601,6 +3603,28 @@ impl BoxTree {
             .collect()
     }
 
+    pub(crate) fn canvas_body(&self) -> Option<usize> {
+        let source = self.body_source?;
+        let root = self.boxes.get(*self.roots.first()?)?;
+        root.children
+            .iter()
+            .copied()
+            .find(|&i| self.boxes.get(i).is_some_and(|b| b.source == Some(source)))
+    }
+
+    /// The root supplies the canvas color, falling back to the rendered
+    /// body even when another element generated the first child box.
+    #[must_use]
+    pub fn canvas_background(&self) -> Option<u32> {
+        let root = self.boxes.get(*self.roots.first()?)?;
+        root.style.used_background_color().or_else(|| {
+            self.boxes
+                .get(self.canvas_body()?)?
+                .style
+                .used_background_color()
+        })
+    }
+
     #[must_use]
     pub fn from_style(styled: &StyleTree) -> Self {
         Self::from_style_inner(styled, false)
@@ -3821,6 +3845,9 @@ impl BoxTree {
                     })
                     .unwrap_or_else(|| "• ".to_owned());
                 tree.page_list_markers.insert(index, marker);
+            }
+            if node.tag == "body" && node.parent.is_some_and(|i| styled.nodes[i].tag == "html") {
+                tree.body_source.get_or_insert(source);
             }
             if let Some(color) = styled.page_first_line_colors.get(&source) {
                 tree.page_first_line_colors.insert(index, *color);

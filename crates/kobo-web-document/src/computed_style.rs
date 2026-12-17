@@ -494,6 +494,10 @@ pub enum Value {
     FontFamily(Option<GenericFamily>, Option<crate::font_family::FamilyKey>),
     FontSize(u32),
     FontSizePercent(u32),
+    /// Page resolves larger and smaller against the parent's computed size.
+    FontSizeRelative {
+        larger: bool,
+    },
     /// `rem` font size in ten-thousandths. Rewritten to `FontSize(px)` by the style
     /// tree against the root computed font size before cascade; if it ever reaches
     /// the cascade it computes to 0, which the style tree refuses.
@@ -1329,6 +1333,13 @@ impl Computed {
                         Property::TextIndent => computed.text_indent = Margin::Em(1),
                         _ => unreachable!("rem margin on a non-margin property"),
                     }
+                }
+                Value::FontSizeRelative { larger } if property == Property::FontSize => {
+                    // Round once to Page's integer pixels. Inheriting this value
+                    // must not apply the scale factor again.
+                    let px = u64::from(parent.unwrap_or(initial).font_size);
+                    let (num, den) = if larger { (6, 5) } else { (5, 6) };
+                    computed.font_size = u32::try_from((px * num + den / 2) / den).unwrap_or(0);
                 }
                 Value::FontSizePercent(percent) if property == Property::FontSize => {
                     let product = parent.unwrap_or(initial).font_size.checked_mul(percent);

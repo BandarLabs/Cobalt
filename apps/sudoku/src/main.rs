@@ -7,8 +7,8 @@ mod tests;
 use game::{Game, Level, Puzzle, CELLS};
 use kobo_sdk::game::{self as chrome, Menu, Tap};
 use kobo_sdk::{
-    action_id, ActionId, BandAlign, Context, DialogAction, KoboApp, PencilBoard, PencilMark,
-    PencilMarkKind, Screen, ScreenBuilder, SlotWidth, StoreResult,
+    action_id, ActionId, BandAlign, Context, KoboApp, PencilBoard, PencilMark, PencilMarkKind,
+    Screen, ScreenBuilder, SlotWidth, StoreResult,
 };
 use kobo_state::draft::{Draft, Status};
 use std::process::ExitCode;
@@ -317,20 +317,19 @@ impl Sudoku {
             }
             View::New => self.new_game_screen(context),
             View::Restart => away("Sudoku")
-                .confirmation(
-                    "Restart puzzle?",
-                    "Clear answers, notes and hints. You can undo.",
-                    DialogAction::new("confirm-restart", "Restart puzzle"),
-                    DialogAction::new("play", "Keep playing"),
+                .heading("Restart puzzle?")
+                .text("Clear answers, notes and hints. You can undo.")
+                .divider()
+                .action_pair(
+                    ("confirm-restart", "Restart puzzle"),
+                    ("play", "Keep playing"),
                 )
                 .build(),
             View::Hint => away("Sudoku")
-                .confirmation(
-                    "Reveal square?",
-                    "Fill this square with its answer and count one hint. You can undo.",
-                    DialogAction::new("confirm-hint", "Reveal square"),
-                    DialogAction::new("play", "Keep playing"),
-                )
+                .heading("Reveal square?")
+                .text("Fill this square with its answer and count one hint. You can undo.")
+                .divider()
+                .action_pair(("confirm-hint", "Reveal square"), ("play", "Keep playing"))
                 .build(),
             View::Help => {
                 let pages = self.help_pages(context);
@@ -370,11 +369,11 @@ impl Sudoku {
                     "Choose a difficulty."
                 });
             let screen = if side_by_side {
-                screen.buttons(LEVELS)
+                screen.choices(LEVELS)
             } else {
-                LEVELS
-                    .into_iter()
-                    .fold(screen, |screen, (name, label)| screen.button(name, label))
+                LEVELS.into_iter().fold(screen, |screen, (name, label)| {
+                    screen.outlined_button(name, label)
+                })
             };
             screen.bottom_action("play", "Keep playing").build()
         };

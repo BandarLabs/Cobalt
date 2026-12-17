@@ -101,7 +101,7 @@ fn paint_backgrounds_inner(
     if tree.roots.len() != 1 || root_box.source.is_none() {
         return Err(BridgeError::Unsupported);
     }
-    let body = root_box.children.first().copied();
+    let body = tree.canvas_body();
     let body_color = body.and_then(|index| tree.boxes.get(index)?.style.used_background_color());
     let canvas = root_box.style.used_background_color().or(body_color);
     let propagated_body = root_box.style.used_background_color().is_none() && body_color.is_some();

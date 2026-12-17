@@ -49,6 +49,8 @@ wait-for-id read
 expect-missing With images
 expect-missing No images
 expect English
+# Read is available while the cover is still loading.
+wait-idle 15000
 clean
 shot gutenbird-book
 # Search by typing on the reader's keyboard, and page the results.
@@ -83,6 +85,8 @@ clean
 shot gutenbird-formats
 tap no images
 wait-for-id read
+# Read is available while the cover is still loading.
+wait-idle 15000
 clean
 shot gutenbird-edition-chosen
 # The page should describe the edition that was chosen, not the catalog's

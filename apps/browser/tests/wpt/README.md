@@ -24,9 +24,20 @@ Browse matched 332 of 335 pairs and Chrome 159 matched 317. All 184 previously
 required Browse matches stayed exact. The expanded manifest now requires 148
 additional matches. Only one nonuniform test image matched across engines.
 
-Three Browse pairs remain open in both engines.
+Three pairs remain open in both engines. The original references and the
+blank-screen safeguard are unchanged. Run
+`cargo test --locked -p kobo-browser page_view::tests` for the companion
+paint tests with visible controls.
 
-- `first-line-inherit-001` produces two white canvases, which the runner rejects.
-- `root-box-003` hides the root. Both engines paint white and the reference is green.
-- `inherit-computed-001` uses an inherited border. Both engines resolve
-  `currentColor` on the child and paint it red. The reference paints it black.
+- `first-line-inherit-001` produces two white canvases. The companion test
+  checks that a zero-height box inheriting `overflow: scroll` through an
+  inline span clips red content and leaves a green marker visible.
+- `root-box-003` expects green. Both engines show white because
+  [CSS Backgrounds](https://drafts.csswg.org/css-backgrounds-3/#special-backgrounds)
+  makes the canvas transparent for a hidden root. The companion tests also
+  check that a visible head cannot supply the body's canvas color.
+- `inherit-computed-001` expects a black border. Both engines inherit the
+  [currentColor keyword](https://drafts.csswg.org/css-color-4/#currentcolor-color)
+  and resolve it to red on the child. The companion test checks that
+  `larger` and `smaller` scale the parent size and `inherit` preserves
+  the resulting size.
