@@ -1,3 +1,4 @@
+# sweep: offline
 # Favourites: a poem marked from its page is filed at the top of the shelf,
 # survives a restart, and comes off again. A long poem turns its pages.
 wait-for-id poem-menu
