@@ -48,6 +48,19 @@ The app and runtime use protocol 19 for the compact bar, address field and
 picture links. A picture can carry up to 128 visible link rectangles. Earlier
 plain picture frames keep their original encoding.
 
+### Diagrams and long images
+
+Reader draws bounded inline SVG diagrams, MathML and a subset of TeX
+without a JavaScript engine. It can include one same-origin HTTPS image in
+a diagram. Unsupported formulas may remain as text. Very tall static PNGs
+open in strips that follow the normal reading order. Reader decodes the
+image a row at a time, keeps the strips in 16 shades of grey and releases
+the displayed pixels on a page turn.
+
+For the repeatable desktop comparison with Chrome, see the
+[Web Platform Tests runner](tests/wpt/README.md). It checks the native
+Page painter. Reader deliberately reflows text to fit the panel.
+
 ## Optional JavaScript rendering
 
 Browse loads pages directly on the reader. Choose **More → Render with

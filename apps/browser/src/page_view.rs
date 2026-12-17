@@ -13,7 +13,7 @@
 
 use kobo_text::page_font_session::PageFontSession;
 use kobo_web_document::basic_page::{
-    normalize_for_basic_full, paint_basic_page_families, PartialStats,
+    normalize_for_basic_full, paint_basic_column_families, PartialStats,
 };
 use kobo_web_document::box_tree::BoxTree;
 use kobo_web_document::css_text_page::{FontProvider, NormalLineMetrics, PageCluster};
@@ -42,7 +42,7 @@ const FALLBACK_SKIP_PERCENT: usize = 25;
 /// The largest single content height accepted, in CSS px. Matches the
 /// harness clamp; a taller column is truncated paint, which the census
 /// already records.
-const MAX_CONTENT_HEIGHT_CSS: i64 = 100_000;
+const MAX_CONTENT_HEIGHT_CSS: u32 = 100_000;
 
 /// Lane B's page font session wrapped as the engine's `FontProvider`.
 /// Best-effort by contract: coverage is checked before drawing and a
@@ -491,31 +491,29 @@ impl PageView {
             return Err("pending stylesheet");
         }
         let mut boxes = BoxTree::from_style(&tree);
-        // Pass 1 measures the column; pass 2 paints with a canvas that
-        // covers it, the same two passes the research harness runs.
-        let (_, _, measured) = paint_basic_page_families(&boxes, css_width, 1, serif, sans, mono)?;
-        let mut content_height =
-            u32::try_from(measured.clamp(1, MAX_CONTENT_HEIGHT_CSS)).map_err(|_| "viewport")?;
-        let (mut commands, mut stats, _) =
-            paint_basic_page_families(&boxes, css_width, content_height, serif, sans, mono)?;
+        // Only a change to intrinsic image geometry needs another layout.
+        let paint = |tree: &BoxTree| {
+            paint_basic_column_families(tree, css_width, MAX_CONTENT_HEIGHT_CSS, serif, sans, mono)
+        };
+        let (mut commands, mut stats, mut measured) = paint(&boxes)?;
         let mut image_stats = PartialStats::default();
         let images = crate::page_images::prepare(&boxes, &mut image_stats, external, &icons);
         drop(icons);
         if crate::page_images::fit_geometry(&mut boxes, &commands, &images) {
-            let (_, _, measured) =
-                paint_basic_page_families(&boxes, css_width, 1, serif, sans, mono)?;
-            content_height =
-                u32::try_from(measured.clamp(1, MAX_CONTENT_HEIGHT_CSS)).map_err(|_| "viewport")?;
-            (commands, stats, _) =
-                paint_basic_page_families(&boxes, css_width, content_height, serif, sans, mono)?;
+            // Release the first column's glyph masks before laying it out again.
+            drop(commands);
+            (commands, stats, measured) = paint(&boxes)?;
         }
+        let measured = u32::try_from(measured)
+            .unwrap_or(MAX_CONTENT_HEIGHT_CSS)
+            .min(MAX_CONTENT_HEIGHT_CSS);
         for (key, count) in image_stats.skips {
             *stats.skips.entry(key).or_default() += count;
         }
         for (key, count) in image_stats.approximations {
             *stats.approximations.entry(key).or_default() += count;
         }
-        content_height = painted_height(&commands, content_height);
+        let content_height = painted_height(&commands, measured);
         let cuts = paginate(&commands, content_height, page_height_css);
         let bg_bitmaps = crate::page_images::bg_bitmaps(&tree, &commands, external, &mut stats);
         let (links, targets) = link_targets(&tree, &mut commands);
@@ -1074,7 +1072,8 @@ fn painted_height(commands: &[Command], measured: u32) -> u32 {
                 Command::PushClip(_) | Command::PopClip => return None,
             };
             u32::try_from(
-                (i64::from(rect.y) + i64::from(rect.height)).clamp(1, i64::from(measured)),
+                (i64::from(rect.y) + i64::from(rect.height))
+                    .clamp(1, i64::from(MAX_CONTENT_HEIGHT_CSS)),
             )
             .ok()
         })

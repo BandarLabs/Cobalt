@@ -6787,3 +6787,100 @@ fn a_lead_image_before_the_headline_does_not_strand_readers_in_a_long_menu() {
         .visible_text()
         .contains("Section"));
 }
+
+/// Pair evaluation lives in tests/wpt/render.py. This part uses the same
+/// native Page painter and fonts as Browse, including XHTML input bytes.
+#[test]
+#[ignore = "run tests/wpt/render.py with pinned Web Platform Tests"]
+fn paint_public_reftests() {
+    use crate::page_view::{PageFontAdapter, PageView};
+    let root = std::path::PathBuf::from(std::env::var_os("BROWSE_REFTEST_DIR").unwrap());
+    let face = PageFontAdapter::bundled().unwrap();
+    kobo_text::install(kobo_ui::CLARA_BW_METRICS).unwrap();
+    for name in std::fs::read_to_string(root.join("inputs.txt"))
+        .unwrap()
+        .lines()
+    {
+        let bytes = std::fs::read(root.join(format!("{name}.html"))).unwrap();
+        let view = PageView::paint(&bytes, 800, 600, 1, &face, &face, &face).unwrap();
+        let pixels = view.raster_page_rgb(0);
+        let png = kobo_image::encode_png_rgb(800, 600, &pixels).unwrap();
+        std::fs::write(root.join(format!("{name}.browse.png")), png).unwrap();
+    }
+}
+
+#[test]
+fn a_strip_page_turn_releases_pixels_and_does_not_fetch_again() {
+    let mut r = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut r,
+        r#"<p>Before.</p><img src="/tall.png" alt="A strip"><p>After.</p>"#,
+    );
+    let task = fetches(&commands)[0].0;
+    let first = r.task_outcome(task, TaskOutcome::Completed(a_png(369, 6051)));
+    assert!(!put_pictures(&first).is_empty());
+    assert!(fetches(&first).is_empty());
+    let loaded = r.app().loaded.as_ref().unwrap();
+    assert_eq!(loaded.document.images().len(), 12);
+    let next = r.page_turn(true);
+    assert!(next
+        .iter()
+        .any(|op| matches!(op, kobo_sdk::Command::DropPicture(_))));
+    assert!(!put_pictures(&next).is_empty());
+    assert!(fetches(&next).is_empty());
+    let back = r.page_turn(false);
+    assert_eq!(put_pictures(&first), put_pictures(&back));
+    assert!(fetches(&back).is_empty());
+}
+
+#[test]
+fn a_static_diagram_preserves_the_ancestor_state_without_executing_scripts() {
+    let mut r = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut r,
+        r#"<p>Here is a chart.</p><figure data-view="expanded">
+        <svg viewBox="0 0 160 100" class="chart" role="img" aria-label="Chart">
+        <style>.bar { opacity: 0 } [data-view="expanded"] .chart .bar { opacity: 1 }</style>
+        <rect class="bar" width="100" height="80"/></svg></figure>"#,
+    );
+    assert!(fetches(&commands).is_empty());
+    assert_eq!(put_pictures(&commands).len(), 1);
+}
+
+#[test]
+fn a_zero_height_box_keeps_its_overflowing_text_without_painting_the_background() {
+    use crate::page_view::{PageFontAdapter, PageView};
+    let face = PageFontAdapter::bundled().unwrap();
+    let render = |input: &[u8]| {
+        PageView::paint(input, 320, 160, 1, &face, &face, &face)
+            .unwrap()
+            .raster_page_rgb(0)
+    };
+    let reference = render(b"<div>Visible overflow</div>");
+    assert!(reference.iter().any(|v| *v < 150));
+    assert_eq!(
+        reference,
+        render(b"<div style='height:0;height:-1px;background:red'>Visible overflow</div>")
+    );
+}
+
+#[test]
+fn automatic_page_moves_a_tall_png_to_the_strip_decoder() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().pictures.set_colour(true);
+    let commands = open_web_page(
+        &mut r,
+        r#"<!doctype html><p>Before.</p><img src="/tall.png" alt="Strip"><p>After.</p>"#,
+    );
+    assert!(r.app().loaded.as_ref().unwrap().painted.is_some());
+    let task = fetches(&commands)[0].0;
+    let bytes = a_png(377, 7000);
+    let reload = r.task_outcome(task, TaskOutcome::Completed(bytes[..64].to_vec()));
+    assert!(r.app().loaded.as_ref().unwrap().painted.is_none());
+    let requests = fetches(&reload);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].1, "https://example.com/tall.png");
+    let shown = r.task_outcome(requests[0].0, TaskOutcome::Completed(bytes));
+    assert!(!put_pictures(&shown).is_empty());
+    assert!(fetches(&shown).is_empty());
+}

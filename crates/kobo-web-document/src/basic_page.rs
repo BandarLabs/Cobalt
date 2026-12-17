@@ -1402,12 +1402,14 @@ impl<F: FontProvider> Painter<'_, F> {
         // The painter receives a border-box width. Height declarations use
         // the authored sizing box, with folded padding+border edges once.
         if let (false, Length::Px(h)) = (content_only, style.height) {
-            let floor = if style.box_sizing == crate::computed_style::BoxSizing::BorderBox {
+            let specified = if style.box_sizing == crate::computed_style::BoxSizing::BorderBox {
                 (i64::from(h) - pad_top - pad_bot).max(0)
             } else {
                 i64::from(h)
             };
-            content_height = content_height.max(floor);
+            // Overflowing text may paint beyond its box. It must not
+            // expand the background or move following siblings.
+            content_height = specified;
         }
         // align-items:stretch grows an auto-height flex item's used
         // height to the line's cross size (CSS Flexbox 1 sec 9.4), so
@@ -2976,6 +2978,58 @@ pub fn paint_basic_page_families<F: FontProvider>(
     sans: &F,
     mono: &F,
 ) -> Result<(Vec<Command>, PartialStats, i64), &'static str> {
+    paint_families(
+        tree,
+        viewport_width,
+        Canvas::Fixed(viewport_height),
+        serif,
+        sans,
+        mono,
+    )
+}
+
+enum Canvas {
+    Fixed(u32),
+    Column(u32),
+}
+
+/// Paint an unpaginated column once and size the root background to the
+/// measured height, capped by the caller. The viewport width determines
+/// layout. The column height is only needed for the canvas fill.
+///
+/// # Errors
+/// Rejects a zero width or height limit and invalid roots.
+pub fn paint_basic_column_families<F: FontProvider>(
+    tree: &BoxTree,
+    viewport_width: u32,
+    height_limit: u32,
+    serif: &F,
+    sans: &F,
+    mono: &F,
+) -> Result<(Vec<Command>, PartialStats, i64), &'static str> {
+    paint_families(
+        tree,
+        viewport_width,
+        Canvas::Column(height_limit),
+        serif,
+        sans,
+        mono,
+    )
+}
+
+fn paint_families<F: FontProvider>(
+    tree: &BoxTree,
+    viewport_width: u32,
+    extent: Canvas,
+    serif: &F,
+    sans: &F,
+    mono: &F,
+) -> Result<(Vec<Command>, PartialStats, i64), &'static str> {
+    let viewport_height = match extent {
+        Canvas::Fixed(h) => h,
+        Canvas::Column(0) => return Err("viewport"),
+        Canvas::Column(_) => 1,
+    };
     if viewport_width == 0 || viewport_height == 0 {
         return Err("viewport");
     }
@@ -3051,6 +3105,11 @@ pub fn paint_basic_page_families<F: FontProvider>(
     } else {
         i64::from(viewport_height)
     };
+    if let (Canvas::Column(limit), Some(_)) = (extent, canvas) {
+        if let Some(Command::Fill { rect, .. }) = list.first_mut() {
+            rect.height = u32::try_from(h).unwrap_or(limit).min(limit);
+        }
+    }
     for _ in 0..painter.measure_depth_skips.len() {
         painter.stats.approx("flex-row-measure-depth-skipped");
     }

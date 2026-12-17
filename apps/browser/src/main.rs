@@ -37,6 +37,7 @@ mod hn_tests;
 mod image_supply;
 mod inline_field;
 mod live;
+mod local_art;
 mod native_font_adapter;
 mod page_images;
 mod page_mode;
@@ -1328,7 +1329,7 @@ impl Browser {
 
     /// Repaints once with the settled external images, keeping the reading place. Nothing changes when no image
     /// survived the refusals.
-    fn settle_painted_images(&mut self, context: &Context) {
+    fn settle_painted_images(&mut self, context: &mut Context) {
         let Some((url, width)) = self.sheet_owner.as_ref() else {
             return;
         };
@@ -1349,6 +1350,28 @@ impl Browser {
             || loaded.note.is_some()
             || loaded.full.is_some()
         {
+            return;
+        }
+        // A tall illustration cannot fit Page's whole-image budget.
+        // Choose the paginated decoder before publishing a broken layout.
+        // Only switch for an actual Reader image, never a CSS background.
+        if bodies.iter().any(|(src, bytes)| {
+            local_art::strip_size(bytes).is_some()
+                && loaded.url.join(src).is_ok_and(|url| {
+                    loaded
+                        .document
+                        .images()
+                        .iter()
+                        .any(|i| i.local.is_none() && i.src == url)
+                })
+        }) {
+            self.scroll_places.remove(url);
+            loaded.paint_requested = false;
+            loaded.painted = None;
+            loaded.linked_images.clear();
+            self.images.clear(context);
+            context.drop_picture(page_mode::HANDLE);
+            self.fetch_pictures(context);
             return;
         }
         loaded.resource_width = Some(*width);
@@ -1682,6 +1705,98 @@ impl Browser {
         self.turn_to(context, page);
     }
 
+    fn receive_local(
+        &mut self,
+        context: &mut Context,
+        image: usize,
+        room: (u32, u32),
+        outcome: &TaskOutcome,
+    ) -> bool {
+        if let Some(kobo_web_document::LocalPicture::Svg(xml, _)) =
+            self.loaded.as_ref().and_then(|l| {
+                l.document
+                    .images()
+                    .get(image)
+                    .and_then(|i| i.local.as_ref())
+            })
+        {
+            let asset = if let TaskOutcome::Completed(bytes) = outcome {
+                Some(bytes.as_slice())
+            } else {
+                None
+            };
+            let art = local_art::diagram(xml, room, asset);
+            self.pictures.publish_local(context, image, art);
+
+            return true;
+        }
+        if let TaskOutcome::Completed(bytes) = outcome {
+            if self.expand_tall_image(context, image, bytes) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn expand_tall_image(&mut self, context: &mut Context, index: usize, bytes: &[u8]) -> bool {
+        use kobo_web_document::{Block, LocalPicture};
+        if !bytes.starts_with(b"\x89PNG") {
+            return false;
+        }
+        let Some(loaded) = self.loaded.as_mut() else {
+            return false;
+        };
+        let doc = &mut loaded.document;
+        let images = doc.images();
+        let Some(image) = images.get(index) else {
+            return false;
+        };
+        if images
+            .iter()
+            .any(|i| matches!(i.local, Some(LocalPicture::Strip(_))))
+        {
+            return false;
+        }
+        let Some(at) = doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b,Block::Image(i) if std::ptr::eq(i,*image)))
+        else {
+            return false;
+        };
+        let Some(strips) = local_art::strips(bytes, image) else {
+            return false;
+        };
+        let added = strips.len() - 1;
+        doc.blocks
+            .splice(at..=at, strips.into_iter().map(Block::Image));
+        if let Ok(pos) = doc.reader.binary_search(&at) {
+            for i in &mut doc.reader[pos + 1..] {
+                *i += added;
+            }
+            doc.reader.splice(pos..=pos, at..=at + added);
+        } else {
+            for i in &mut doc.reader {
+                if *i > at {
+                    *i += added;
+                }
+            }
+        }
+        // Rebuild the normal page stream so the scrollbar, Back, and link
+        // hit testing include every strip and the article after it.
+        let note = loaded.note.as_deref().filter(|_| loaded.full.is_none());
+        let (paginator, lead) = paginator_for(doc, note);
+        let page = loaded.page;
+        loaded.paginator = paginator;
+        loaded.lead = lead;
+        for key in self.pictures.clear(context) {
+            self.saved.stop_reading(&key);
+        }
+        self.make_pages(context, page);
+        self.fetch_pictures(context);
+        true
+    }
+
     fn fetch_pictures(&mut self, context: &mut Context) {
         if self.panel.is_some() {
             return;
@@ -1711,13 +1826,26 @@ impl Browser {
             return;
         };
         let images = loaded.document.images();
+        self.pictures.draw_local(context, &images, &wanted, &rooms);
         let saved = &mut self.saved;
         let colour = self.pictures.colour();
         self.pictures.want(
             context,
             &wanted,
-            |image| images.get(image).map(|found| found.src.to_string()),
+            |image| {
+                let found = images.get(image)?;
+                match &found.local {
+                    Some(kobo_web_document::LocalPicture::Svg(_, Some(url))) => {
+                        Some(url.to_string())
+                    }
+                    Some(_) => None,
+                    None => Some(found.src.to_string()),
+                }
+            },
             |context, image, url| {
+                if images.get(image)?.local.is_some() {
+                    return None;
+                }
                 let (width, height) = rooms.get(&image)?;
                 let key = pictures::shelf_key(url, *width, *height, colour);
                 saved.read(context, &key).then_some(key)
@@ -3896,6 +4024,10 @@ impl KoboApp for Browser {
         if let Some(image) = self.pictures.fetching(task) {
             match self.picture_room(&context.metrics(), image) {
                 Some(room) => {
+                    if self.receive_local(context, image, room, &outcome) {
+                        self.show(context);
+                        return;
+                    }
                     if let Some(packed) = self.pictures.arrived(context, image, outcome, Some(room))
                     {
                         if let Some(url) = self.image_source(image) {

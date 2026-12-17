@@ -141,7 +141,7 @@ impl Panel {
                 return None;
             };
             let field = query_field(doc, f)?;
-            if let Some(image) = doc.images().first() {
+            if let Some(image) = doc.images().first().filter(|image| image.local.is_none()) {
                 sources.push(("logo".into(), image.src.clone()));
             } else if let Some(icon) = &doc.icon {
                 sources.push(("logo".into(), icon.clone()));

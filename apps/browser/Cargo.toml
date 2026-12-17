@@ -7,6 +7,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
+png = "0.18"
+resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
+kobo-html = { path = "../../crates/kobo-html", features = ["raster"] }
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 kobo-doc = { path = "../../crates/kobo-doc" }
 image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png", "webp"] }

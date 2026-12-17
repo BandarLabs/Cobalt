@@ -815,7 +815,9 @@ impl Flattener<'_> {
                             width,
                             height,
                         });
-                        if image.link.is_none() && image.alt.trim().is_empty() {
+                        if matches!(image.local, Some(kobo_web_document::LocalPicture::Strip(_)))
+                            || (image.link.is_none() && image.alt.trim().is_empty())
+                        {
                             return;
                         }
                     }

@@ -64,6 +64,8 @@ struct Converter<'a> {
     links: Vec<Link>,
     blocks_made: usize,
     images: usize,
+    local_bytes: usize,
+    svg_styles: Option<String>,
     active_removed: usize,
     unsupported_links: usize,
     warnings: Vec<Warning>,
@@ -189,6 +191,8 @@ fn convert_with_colours(
         links: Vec::new(),
         blocks_made: 0,
         images: 0,
+        local_bytes: 0,
+        svg_styles: None,
         active_removed: 0,
         unsupported_links: 0,
         warnings,
@@ -384,6 +388,8 @@ fn reader_blocks(marks: &[Mark], blocks: &[Block], skip_target: Option<&str>) ->
 
 impl Converter<'_> {
     fn push_source_text(&self, inlines: &mut Vec<Inline>, text: &str, handle: Handle) {
+        let formatted = inline_tex(text);
+        let text = formatted.as_deref().unwrap_or(text);
         let Some(Some((foreground, background))) = self
             .colours
             .as_ref()
@@ -660,6 +666,19 @@ impl Converter<'_> {
                 self.main = Main::Found(name.clone());
             }
         }
+        if let Block::Paragraph {
+            content,
+            anchor: None,
+        } = &block
+        {
+            if let [Inline::Text(text)] = content.as_slice() {
+                if let Some(formula) = displayed(text) {
+                    if let Some(image) = self.formula(formula, formula) {
+                        block = Block::Image(image);
+                    }
+                }
+            }
+        }
         self.blocks_made += 1;
         if self.nested == 0 {
             self.marks.push(Mark {
@@ -781,6 +800,12 @@ impl Converter<'_> {
         }
         let Some(tag) = self.tag(handle) else { return };
         let tag = tag.to_owned();
+        if matches!(tag.as_str(), "svg" | "math") {
+            if !self.hidden(handle) && self.attr(handle, "aria-hidden") != Some("true") {
+                self.foreign_image(handle, &tag, gather);
+            }
+            return;
+        }
         if DROPPED.contains(&tag.as_str()) {
             if matches!(
                 tag.as_str(),
@@ -907,6 +932,12 @@ impl Converter<'_> {
             }
             "img" => {
                 if let Some(image) = self.image(handle, None) {
+                    if let Some(crate::LocalPicture::Formula(tex)) = &image.local {
+                        if let Some(simple) = simple_math(tex) {
+                            push_text(&mut gather.inlines, &simple);
+                            return;
+                        }
+                    }
                     gather.images.push(image);
                 } else if let Some(alt) = self.attr(handle, "alt") {
                     push_text(&mut gather.inlines, alt);
@@ -968,6 +999,12 @@ impl Converter<'_> {
     fn inline(&mut self, handle: Handle, depth: usize, gather: &mut Gather) {
         let Some(tag) = self.tag(handle) else { return };
         let tag = tag.to_owned();
+        if matches!(tag.as_str(), "svg" | "math") {
+            if !self.hidden(handle) && self.attr(handle, "aria-hidden") != Some("true") {
+                self.foreign_image(handle, &tag, gather);
+            }
+            return;
+        }
         if DROPPED.contains(&tag.as_str()) {
             if matches!(
                 tag.as_str(),
@@ -1154,6 +1191,149 @@ impl Converter<'_> {
         }
     }
 
+    fn local_image(
+        &mut self,
+        local: crate::LocalPicture,
+        alt: &str,
+        size: (u32, u32),
+        bytes: usize,
+    ) -> Option<ImageRef> {
+        if self.images >= self.limits.max_images
+            || self.local_bytes.saturating_add(bytes) > 256 * 1024
+        {
+            return None;
+        }
+        self.local_bytes += bytes;
+        self.images += 1;
+        Some(ImageRef {
+            src: self.base.clone(),
+            local: Some(local),
+            alt: alt.chars().take(512).collect(),
+            width: Some(size.0),
+            height: Some(size.1),
+            link: None,
+        })
+    }
+
+    fn formula(&mut self, tex: &str, alt: &str) -> Option<ImageRef> {
+        let tex = tex.trim();
+        if tex.is_empty() || tex.len() > 512 {
+            return None;
+        }
+        let height = if tex.contains("frac") || tex.contains("sum") || tex.contains("int_") {
+            148
+        } else {
+            78
+        };
+        self.local_image(
+            crate::LocalPicture::Formula(tex.into()),
+            alt,
+            (880, height),
+            tex.len(),
+        )
+    }
+
+    fn foreign_image(&mut self, handle: Handle, tag: &str, gather: &mut Gather) {
+        if self.images >= self.limits.max_images || self.local_bytes >= 256 * 1024 {
+            return;
+        }
+        if tag == "svg" && (self.chrome > 0 || self.attr(handle, "role") == Some("presentation")) {
+            return;
+        }
+        let mut xml = String::new();
+        let mut left = 1024;
+        if serialize(&mut xml, self.nodes, handle, 0, &mut left).is_none() {
+            return;
+        }
+        if tag == "math" {
+            let (text, tex) = kobo_html::math::with_presentation(&xml);
+            if let Some(image) = tex.as_deref().and_then(|t| self.formula(t, &text)) {
+                gather.images.push(image);
+            } else {
+                push_text(&mut gather.inlines, &text);
+            }
+            return;
+        }
+        let dimension = |s: &str| s.trim_end_matches("px").parse::<u32>().ok();
+        let size = self
+            .attr(handle, "width")
+            .and_then(dimension)
+            .zip(self.attr(handle, "height").and_then(dimension))
+            .or_else(|| {
+                let mut v = self
+                    .attr(handle, "viewBox")
+                    .or_else(|| self.attr(handle, "viewbox"))?
+                    .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                    .filter(|s| !s.is_empty())
+                    .skip(2);
+                Some((dimension(v.next()?)?, dimension(v.next()?)?))
+            });
+        let Some((w, h)) = size else { return };
+        if w < 64 || h < 40 || w > 16384 || h > 16384 {
+            return;
+        }
+        let alt = self.attr(handle, "aria-label").unwrap_or("").to_owned();
+        // Inline SVG inherits selectors from styles in the containing page.
+        // Collect a bounded rule prefix once, only on pages with diagrams.
+        if self.svg_styles.is_none() {
+            let mut css = String::new();
+            for node in self.nodes {
+                if let Data::Element { name, .. } = &node.data {
+                    if name.local == local_name!("style") && name.ns == ns!(html) {
+                        for &c in &node.children {
+                            if let Data::Text(t) = &self.nodes[c].data {
+                                if css.len() + t.len() <= 96 * 1024 {
+                                    css.push_str(t);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.svg_styles = Some(css);
+        }
+        if let Some(css) = &self.svg_styles {
+            include_rules(&mut xml, css);
+        }
+        let asset = svg_asset(&mut xml, &self.base);
+        if let Some(parent) = self.nodes[handle].parent {
+            if let Data::Element { attrs, .. } = &self.nodes[parent].data {
+                // Keep the immediate HTML context for descendant selectors
+                // such as [data-mode="dark"] .chart .label. The standalone
+                // drawing otherwise loses the author's selected state.
+                let mut scope = String::new();
+                for (key, value) in attrs.iter().take(32) {
+                    let key = &**key;
+                    if (key == "class" || key.starts_with("data-"))
+                        && key.len() <= 64
+                        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                        && value.len() <= 256
+                        && !value.contains(['"', '<', '&'])
+                    {
+                        scope.push_str(&format!(r#" {key}="{value}""#));
+                    }
+                }
+                if !scope.is_empty() && xml.contains("<style") {
+                    xml = format!(
+                        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><g{scope}>{xml}</g></svg>"#
+                    );
+                }
+            }
+        }
+        let bytes = xml.len();
+        if bytes > 65536 {
+            return;
+        }
+        if let Some(image) = self.local_image(
+            crate::LocalPicture::Svg(xml.into(), asset),
+            &alt,
+            (w, h.max(48)),
+            bytes,
+        ) {
+            gather.images.push(image);
+        }
+    }
+
     fn image(&mut self, handle: Handle, link: Option<usize>) -> Option<ImageRef> {
         // A lazy-loading placeholder can precede the actual no-script image.
         if self.attr(handle, "class").is_some_and(|classes| {
@@ -1162,6 +1342,24 @@ impl Converter<'_> {
                 .any(|class| matches!(class, "hide-when-no-script" | "hide-no-js" | "requires-js"))
         }) {
             return None;
+        }
+        if self.attr(handle, "class").is_some_and(|s| {
+            s.split_ascii_whitespace().any(|c| {
+                matches!(
+                    c,
+                    "latex"
+                        | "tex"
+                        | "math"
+                        | "mwe-math-fallback-image-inline"
+                        | "mwe-math-fallback-image-display"
+                )
+            })
+        }) {
+            let alt = self.attr(handle, "alt").unwrap_or("").trim().to_owned();
+            if let Some(mut formula) = self.formula(&alt, &alt) {
+                formula.link = link;
+                return Some(formula);
+            }
         }
         let src = self
             .attr(handle, "src")
@@ -1212,6 +1410,7 @@ impl Converter<'_> {
         };
         self.images += 1;
         Some(ImageRef {
+            local: None,
             src,
             alt: collapse(self.attr(handle, "alt").unwrap_or("")),
             width,
@@ -1785,6 +1984,437 @@ fn inline_tail_space(inlines: &[Inline]) -> bool {
 }
 
 /// Appends text with HTML whitespace collapsed to single spaces.
+// Resolve a single same-origin raster asset. Only permit local use of that
+// image, never an expanding chain of group references.
+fn svg_asset(xml: &mut String, base: &Url) -> Option<Url> {
+    if !xml.contains("<image") && !xml.contains("<use") {
+        return None;
+    }
+    let mut first = None;
+    let mut id = None;
+    let mut clean = String::new();
+    let mut refs = 0;
+    for (n, part) in xml.split('<').enumerate() {
+        if n == 0 {
+            continue;
+        }
+        let tag = part.split_once('>').map_or(part, |(t, _)| t);
+        let attr = |key: &str| tag.split_once(key)?.1.split_once('"').map(|(v, _)| v);
+        if tag.starts_with("image ") {
+            if first.is_some() {
+                continue;
+            }
+            let url = attr(" href=\"").and_then(|v| base.join(&v.replace("&amp;", "&")).ok());
+            let Some(url) = url.filter(|url| {
+                url.origin() == base.origin() && url.to_string().starts_with("https://")
+            }) else {
+                continue;
+            };
+            id = attr(" id=\"").map(str::to_owned);
+            first = Some(url);
+        } else if tag.starts_with("use ") {
+            if refs >= 4
+                || id.is_none()
+                || attr(" href=\"").and_then(|s| s.strip_prefix('#')) != id.as_deref()
+            {
+                continue;
+            }
+            refs += 1;
+        } else if matches!(tag, "/image" | "/use") {
+            continue;
+        }
+        clean.push('<');
+        if tag.starts_with("image ") || tag.starts_with("use ") {
+            clean.push_str(tag);
+            clean.push_str("/>");
+        } else {
+            clean.push_str(part);
+        }
+    }
+    *xml = clean;
+    first
+}
+
+fn include_rules(xml: &mut String, css: &str) {
+    let Some((tag, _)) = xml.split_once('>') else {
+        return;
+    };
+    let classes = tag
+        .split_once(" class=\"")
+        .and_then(|(_, s)| s.split_once('"'))
+        .map_or("", |(s, _)| s);
+    let mut rules = String::new();
+    let mut tokens = classes
+        .split_ascii_whitespace()
+        .take(6)
+        .map(|c| format!(".{c}"))
+        .collect::<Vec<_>>();
+    tokens.push("svg".to_owned());
+    // Layout has already decided whether to include the root. Only
+    // transfer painting rules for the contents into the standalone SVG.
+    for part in xml.split(" class=\"").skip(1).take(128) {
+        if let Some((names, _)) = part.split_once('"') {
+            for name in names.split_ascii_whitespace().take(4) {
+                if tokens.len() < 96 {
+                    tokens.push(format!(".{name}"));
+                }
+            }
+        }
+    }
+    for block in css.split('}').take(1600) {
+        let Some((sel, body)) = block.rsplit_once('{') else {
+            continue;
+        };
+        if !tokens.iter().any(|s| sel.contains(s))
+            || sel.contains(['<', '>', '@'])
+            || body.contains(['<', '>', '@'])
+            || body.contains("url(")
+        {
+            continue;
+        }
+        if rules.len() + block.len() > 16 * 1024 {
+            break;
+        }
+        if sel.split_ascii_whitespace().count() == 1
+            && body.contains("display:none")
+            && (sel.trim() == "svg"
+                || classes
+                    .split_ascii_whitespace()
+                    .any(|c| sel.trim().strip_prefix('.') == Some(c)))
+        {
+            continue;
+        }
+        rules.push_str(sel);
+        rules.push('{');
+        for decl in body.split(';') {
+            if let Some((key, v)) = decl.split_once(':') {
+                if v.trim().starts_with("var(") {
+                    // A missing theme colour must not obscure labels with
+                    // an opaque black background on a monochrome panel.
+                    let name = v
+                        .trim()
+                        .trim_start_matches("var(")
+                        .trim_end_matches(')')
+                        .trim();
+                    let val = css
+                        .split_once(&format!("{name}:"))
+                        .and_then(|(_, v)| v.split([';', '}']).next())
+                        .map(str::trim)
+                        .filter(|s| {
+                            s.starts_with('#')
+                                && s.len() <= 9
+                                && s[1..].bytes().all(|c| c.is_ascii_hexdigit())
+                        });
+                    rules.push_str(key);
+                    rules.push(':');
+                    rules.push_str(val.unwrap_or(
+                        if key.trim() == "fill"
+                            && (name.contains("surface") || name.contains("background"))
+                        {
+                            "white"
+                        } else {
+                            "#303030"
+                        },
+                    ));
+                    rules.push(';');
+                    continue;
+                }
+            }
+            rules.push_str(decl);
+            rules.push(';');
+        }
+        rules.push('}');
+    }
+    if !rules.is_empty() {
+        xml.insert_str(
+            tag.len() + 1,
+            &format!("<style>{}</style>", rules.replace('&', "&amp;")),
+        );
+    }
+}
+
+fn math_symbol(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "pi" => "π",
+        "phi" => "φ",
+        "varphi" => "ϕ",
+        "theta" => "θ",
+        "alpha" => "α",
+        "beta" => "β",
+        "gamma" => "γ",
+        "delta" => "δ",
+        "epsilon" => "ε",
+        "lambda" => "λ",
+        "sigma" => "σ",
+        "infty" => "∞",
+        "cdot" => "·",
+        "pm" => "±",
+        "times" => "×",
+        "dots" | "ldots" => "…",
+        "approx" => "≈",
+        "le" | "leq" => "≤",
+        "ge" | "geq" => "≥",
+        "ne" | "neq" => "≠",
+        "equiv" => "≡",
+        "ln" => "ln",
+        "sin" => "sin",
+        "cos" => "cos",
+        "log" => "log",
+        "exp" => "exp",
+        "bmod" | "mod" => "mod",
+        "to" => "→",
+        _ => return None,
+    })
+}
+
+// Keep short symbols in the sentence they belong to. A display equation
+// takes the typesetting path instead, including fractions and limits.
+fn simple_math(tex: &str) -> Option<String> {
+    if tex.len() > 96 || tex.contains("displaystyle") {
+        return None;
+    }
+    let mut output = String::new();
+    let mut chars = tex.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let mut name = String::new();
+                while chars.peek().is_some_and(char::is_ascii_alphabetic) {
+                    name.push(chars.next()?);
+                }
+                output.push_str(math_symbol(&name)?);
+            }
+            '_' | '^' => {
+                // A nested power cannot use flat Unicode superscripts
+                // without changing the meaning. Keep its grouping visible.
+                if c == '^' && chars.peek() == Some(&'{') {
+                    let mut rest = chars.clone();
+                    rest.next();
+                    let mut level = 1;
+                    let mut inner = String::new();
+                    while level > 0 {
+                        let next = rest.next()?;
+                        match next {
+                            '{' => level += 1,
+                            '}' => level -= 1,
+                            _ => {}
+                        }
+                        if level != 0 {
+                            inner.push(next);
+                        }
+                    }
+                    if inner.contains('^') {
+                        output.push_str("^(");
+                        output.push_str(&simple_math(&inner)?);
+                        output.push(')');
+                        chars = rest;
+                        continue;
+                    }
+                }
+                let grouped = chars.peek() == Some(&'{');
+                if grouped {
+                    chars.next();
+                }
+                loop {
+                    let ch = chars.next()?;
+                    if grouped && ch == '}' {
+                        break;
+                    }
+                    let digits = if c == '_' {
+                        "₀₁₂₃₄₅₆₇₈₉"
+                    } else {
+                        "⁰¹²³⁴⁵⁶⁷⁸⁹"
+                    };
+                    output.push(match (c, ch) {
+                        ('_', 'i') => 'ᵢ',
+                        ('_', 'n') => 'ₙ',
+                        ('_', '+') => '₊',
+                        ('_', '-') => '₋',
+                        ('_', 'k') => 'ₖ',
+                        ('^', 'k') => 'ᵏ',
+                        ('^', '+') => '⁺',
+                        ('^', '-') => '⁻',
+                        ('^', 'x') => 'ˣ',
+                        ('^', 'e') => 'ᵉ',
+                        ('^', 'n') => 'ⁿ',
+                        ('^', 'i') => 'ⁱ',
+                        _ => digits
+                            .chars()
+                            .nth(usize::try_from(ch.to_digit(10)?).ok()?)?,
+                    });
+                    if !grouped {
+                        break;
+                    }
+                }
+            }
+            '{' | '}' | '$' => return None,
+            _ => output.push(c),
+        }
+    }
+    Some(output)
+}
+
+fn inline_tex(input: &str) -> Option<String> {
+    if input.contains("$$")
+        || input.len() > 16384
+        || !(input.contains('$') || input.contains(r"\("))
+    {
+        return None;
+    }
+    let mut rest = input;
+    let mut out = String::new();
+    while let Some(at) = rest.find(['$', '\\']) {
+        let prefix = &rest[..at];
+        let (start, end) = if rest[at..].starts_with(r"\(") {
+            (r"\(", r"\)")
+        } else if rest[at..].starts_with('$') && !prefix.ends_with('\\') {
+            ("$", "$")
+        } else {
+            out.push_str(&rest[..=at]);
+            rest = &rest[at + 1..];
+            continue;
+        };
+        out.push_str(prefix);
+        let after = &rest[at + start.len()..];
+        let Some((inner, tail)) = after.split_once(end) else {
+            out.push_str(&rest[at..]);
+            rest = "";
+            break;
+        };
+        if inner.is_empty()
+            || inner.trim() != inner
+            || (start == "$"
+                && (inner.starts_with(|c: char| c.is_ascii_digit()) && inner.contains(' ')
+                    || inner
+                        .split_whitespace()
+                        .any(|w| w.len() > 3 && w.chars().all(char::is_alphabetic))))
+        {
+            out.push_str(start);
+            rest = after;
+            continue;
+        }
+        if let Some(text) = simple_math(inner) {
+            out.push_str(&text);
+        } else {
+            out.push_str(start);
+            out.push_str(inner);
+            out.push_str(end);
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
+    (out != input).then_some(out)
+}
+
+fn displayed(s: &str) -> Option<&str> {
+    let s = s.trim();
+    s.strip_prefix("$$")
+        .and_then(|t| t.strip_suffix("$$"))
+        .or_else(|| s.strip_prefix(r"\[").and_then(|t| t.strip_suffix(r"\]")))
+}
+
+// Serialize the bounded HTML5 tree, never the original untrusted byte range.
+// Only static drawing nodes are admitted. No scripts, file references,
+// foreign HTML, animations, external stylesheets or recursive use elements.
+fn serialize(
+    out: &mut String,
+    nodes: &[Node],
+    handle: Handle,
+    depth: usize,
+    left: &mut usize,
+) -> Option<()> {
+    if depth > 32 || out.len() > 64 * 1024 || *left == 0 {
+        return None;
+    }
+    *left -= 1;
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;")
+    };
+    match &nodes[handle].data {
+        Data::Text(s) => {
+            if s.len() > 8192 {
+                return None;
+            }
+            out.push_str(&esc(s));
+        }
+        Data::Element { name, attrs, .. } => {
+            let tag = &*name.local;
+            if name.ns == ns!(svg) {
+                if !matches!(
+                    tag,
+                    "svg"
+                        | "g"
+                        | "rect"
+                        | "line"
+                        | "circle"
+                        | "path"
+                        | "ellipse"
+                        | "polygon"
+                        | "polyline"
+                        | "text"
+                        | "tspan"
+                        | "title"
+                        | "desc"
+                        | "defs"
+                        | "linearGradient"
+                        | "radialGradient"
+                        | "stop"
+                        | "clipPath"
+                        | "style"
+                        | "marker"
+                        | "image"
+                        | "use"
+                ) {
+                    return Some(());
+                }
+            } else if name.ns != ns!(mathml) {
+                return Some(());
+            }
+            out.push('<');
+            out.push_str(tag);
+            if depth == 0 && tag == "svg" {
+                out.push_str(r#" xmlns="http://www.w3.org/2000/svg""#);
+            }
+            for (key, value) in attrs {
+                let k = &**key;
+                if k == "href"
+                    && (tag == "image" || (tag == "use" && value.starts_with('#')))
+                    && value.len() <= 2048
+                {
+                    out.push_str(" href=\"");
+                    out.push_str(&esc(value));
+                    out.push('"');
+                }
+                if k.starts_with("on")
+                    || matches!(k, "xmlns" | "href" | "src" | "filter" | "mask")
+                    || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    continue;
+                }
+                if value.len() > 32768 {
+                    return None;
+                }
+                out.push(' ');
+                out.push_str(k);
+                out.push_str("=\"");
+                out.push_str(&esc(value));
+                out.push('"');
+            }
+            out.push('>');
+            for &child in &nodes[handle].children {
+                serialize(out, nodes, child, depth + 1, left)?;
+            }
+            out.push_str("</");
+            out.push_str(tag);
+            out.push('>');
+        }
+        _ => {}
+    }
+    (out.len() <= 64 * 1024).then_some(())
+}
+
 fn push_text(inlines: &mut Vec<Inline>, text: &str) {
     let collapsed = collapse_keep_edges(text);
     if collapsed.is_empty() {
@@ -1918,4 +2548,20 @@ fn is_skip_link(text: &str) -> bool {
     let text = text.to_lowercase();
     (text.contains("skip") || text.contains("jump"))
         && (text.contains("content") || text.contains("main"))
+}
+
+#[cfg(test)]
+mod local_math_tests {
+    use super::inline_tex;
+
+    #[test]
+    fn inline_symbols_keep_their_grouping_and_leave_prices_alone() {
+        assert_eq!(
+            inline_tex(r"Given $x_{i+1}$ and $2^k$, use $\phi$.").as_deref(),
+            Some("Given xᵢ₊₁ and 2ᵏ, use φ.")
+        );
+        assert_eq!(inline_tex(r"mod $2^{2^i}$").as_deref(), Some("mod 2^(2ⁱ)"));
+        assert!(inline_tex("Save $5 on each $20 purchase.").is_none());
+        assert!(inline_tex(r"$$\frac{x}{y}$$").is_none());
+    }
 }

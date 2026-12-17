@@ -46,6 +46,7 @@ pub struct Pictures {
     /// grey, which every panel can show.
     colour: bool,
     states: BTreeMap<usize, State>,
+    local: Vec<usize>,
     /// Shelf keys being read, and the image each is for.
     reading: BTreeMap<String, usize>,
 }
@@ -75,6 +76,7 @@ impl Pictures {
     /// the runtime is holding. For a new page.
     /// Returns the shelf keys that were being read, to stop.
     pub fn clear(&mut self, context: &mut Context) -> Vec<String> {
+        self.local.clear();
         for (image, state) in std::mem::take(&mut self.states) {
             match state {
                 State::Fetching(task) => context.cancel(task),
@@ -88,6 +90,50 @@ impl Pictures {
     #[must_use]
     pub fn state(&self, image: usize) -> Option<State> {
         self.states.get(&image).copied()
+    }
+
+    /// Keep decoded local pixels only while their page is visible.
+    pub fn draw_local(
+        &mut self,
+        context: &mut Context,
+        images: &[&kobo_web_document::ImageRef],
+        wanted: &[usize],
+        rooms: &BTreeMap<usize, (u32, u32)>,
+    ) {
+        self.local.retain(|image| {
+            if wanted.contains(image) {
+                return true;
+            }
+            if matches!(self.states.remove(image), Some(State::Shown(..))) {
+                context.drop_picture(picture_handle(*image));
+            }
+            false
+        });
+        for &i in wanted.iter().take(MAX_PER_SCREEN) {
+            let Some(image) = images.get(i).filter(|im| im.local.is_some()) else {
+                continue;
+            };
+            if self.states.contains_key(&i) {
+                continue;
+            }
+            let Some(&room) = rooms.get(&i) else { continue };
+            if matches!(
+                image.local,
+                Some(kobo_web_document::LocalPicture::Svg(_, Some(_)))
+            ) {
+                continue;
+            }
+            self.publish_local(context, i, crate::local_art::draw(image, room));
+        }
+    }
+
+    pub fn publish_local(&mut self, context: &mut Context, i: usize, art: Option<Prepared>) {
+        let tile = art.and_then(|p| put(context, i, p.width, p.height, p.colour, p.pixels));
+        self.states.insert(
+            i,
+            tile.map_or(State::Failed, |t| State::Shown(t.source.0, t.source.1)),
+        );
+        self.local.push(i);
     }
 
     /// Asks for the pictures `wanted` names that have not been asked for,

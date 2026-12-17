@@ -1083,6 +1083,7 @@ dependencies = [
  "kobo-bookview",
  "kobo-browser-core",
  "kobo-doc",
+ "kobo-html",
  "kobo-image",
  "kobo-json",
  "kobo-net",
@@ -1094,6 +1095,8 @@ dependencies = [
  "kobo-web-document",
  "kobo-web-layout",
  "miniz_oxide 0.9.1",
+ "png 0.18.1",
+ "resvg",
  "roxmltree",
  "rustls",
  "svgtypes",
@@ -2018,6 +2021,7 @@ name = "kobo-web-document"
 version = "0.1.0"
 dependencies = [
  "html5ever",
+ "kobo-html",
  "unicode-bidi",
  "unicode-bidi-mirroring",
 ]

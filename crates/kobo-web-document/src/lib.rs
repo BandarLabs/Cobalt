@@ -172,7 +172,17 @@ pub struct Table {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LocalPicture {
+    Svg(std::sync::Arc<str>, Option<Url>),
+    Formula(std::sync::Arc<str>),
+    /// Two grey samples per byte, decoded one strip at a time.
+    Strip(std::sync::Arc<[u8]>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImageRef {
+    /// Local artwork bypasses the picture cache. A diagram may request one raster asset.
+    pub local: Option<LocalPicture>,
     pub src: Url,
     pub alt: String,
     pub width: Option<u32>,
