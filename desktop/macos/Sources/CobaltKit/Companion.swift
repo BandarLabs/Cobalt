@@ -39,6 +39,9 @@ public struct ReaderDesk: Equatable, Sendable {
     /// How many looks nobody asked for have come back in a row with a saved
     /// reader still missing. Each one lengthens the wait before the next.
     public var quietLooks = 0
+    /// A failed request to the Mac helper does not prove the reader is offline.
+    /// Allow one retry before dropping a previously confirmed connection.
+    var missedRefresh = false
     /// A look nobody asked for is out and has not answered.
     public var lookingQuietly = false
     /// How many looks have set out, asked for or not. An answer is taken
@@ -285,15 +288,17 @@ public final class Companion: ObservableObject {
     }
 
     /// The saved reader the Apps place reaches over Wi-Fi when nothing is
-    /// plugged in: the one the panels are about if it answered there, or
-    /// else the first saved reader that did.
+    /// plugged in. Keep a named destination even during a reboot. A different
+    /// reader answering first must not become the target for an install.
     public var wifiAppsReader: String? {
         guard chosen == .none else { return nil }
         let answered = { (name: String) -> Bool in
             if case .at = self.reader.onWifi[name] { return true }
             return false
         }
-        if let name = panelReader, answered(name) { return name }
+        if !send.reader.isEmpty, saved.contains(where: { $0.name == send.reader }) {
+            return answered(send.reader) ? send.reader : nil
+        }
         return saved.first { answered($0.name) }?.name
     }
 
@@ -669,20 +674,21 @@ public final class Companion: ObservableObject {
 
     /// Looks for every saved reader on this Wi-Fi.
     ///
-    /// Asked by itself when the Reader place opens with nothing plugged in,
-    /// at most once a minute, and by Scan for Devices whenever the owner likes. A
-    /// reader that took a new address is found by its serial and saved at
-    /// it, so commands and sends reach it again too.
+    /// Initial discovery and Find Readers share the same serial check as
+    /// automatic refresh. A manual search takes priority over a pending one.
     public func lookForSavedReaders(again: Bool = false) async {
         guard let client, !saved.isEmpty else { return }
         if reader.onWifi.values.contains(.looking) { return }
-        if !again, let last = reader.lookedAt, now().timeIntervalSince(last) < 60,
+        if !again, let last = reader.lookedAt, now().timeIntervalSince(last) < Self.connectedRefreshInterval,
            saved.allSatisfy({ reader.onWifi[$0.name] != nil }) { return }
         reader.scanError = ""
         let previous = reader.onWifi
         reader.lookedAt = now()
         // The owner asking is a fresh start for the looks made unasked.
-        if again { reader.quietLooks = 0 }
+        if again {
+            reader.quietLooks = 0
+            reader.missedRefresh = false
+        }
         for link in saved where reader.onWifi[link.name] == nil || again {
             reader.onWifi[link.name] = .looking
         }
@@ -707,50 +713,54 @@ public final class Companion: ObservableObject {
         }
     }
 
-    /// Looks again, unasked, for saved readers that did not answer.
-    ///
-    /// A reader asleep when the place opened wakes later, and nothing told
-    /// the window: its row said it was not found until the owner pressed
-    /// Scan for Devices, with the reader awake beside them. The app calls
-    /// this every few seconds while it is in front, and with `atOnce` when
-    /// it comes to the front, which is when the owner has likely just woken
-    /// the reader.
-    ///
-    /// It asks only after the place has looked once, while nothing is
-    /// plugged in and a saved reader is not known to be on Wi-Fi. Each look
-    /// that leaves one missing lengthens the wait before the next, up to a
-    /// minute, so a reader left in a drawer costs little. Nobody asked for
-    /// this look, so no row turns to looking while it is out, and one that
-    /// fails leaves the rows as they were and puts nothing in the place's
-    /// error, which is for things the owner asked for.
-    public func lookForMissingReaders(atOnce: Bool = false) async {
-        guard link == .connected, let client, chosen == .none else { return }
-        guard let last = reader.lookedAt, !reader.lookingQuietly else { return }
-        guard !reader.onWifi.values.contains(.looking), savedReaderIsMissing else { return }
+    /// Discovery is the only source of live battery and connection data.
+    /// Refresh without replacing the visible reader with a scanning row.
+    /// The helper verifies the saved serial even if the IP address changed.
+    public func refreshSavedReadersIfNeeded(atOnce: Bool = false) async {
+        guard canDiscoverSavedReaders, let client, let last = reader.lookedAt,
+              !reader.lookingQuietly, !reader.onWifi.values.contains(.looking) else { return }
+        let wasMissing = savedReaderIsMissing
         if atOnce { reader.quietLooks = 0 }
-        let wait = atOnce ? Self.quietLookFloor : Self.quietLookWait(after: reader.quietLooks)
-        guard now().timeIntervalSince(last) >= wait else { return }
+        let interval = wasMissing || reader.missedRefresh
+            ? Self.quietLookWait(after: reader.quietLooks) : Self.connectedRefreshInterval
+        let elapsed = now().timeIntervalSince(last)
+        guard elapsed < 0 || elapsed >= (atOnce ? Self.quietLookFloor : interval) else { return }
+
+        let previous = saved
         reader.lookedAt = now()
         reader.lookingQuietly = true
         defer { reader.lookingQuietly = false }
         reader.looks += 1
         let look = reader.looks
         let answer = try? await client.findSavedReaders()
-        // The owner may have pressed Scan for Devices while this was out,
-        // and their look may already be back. It shows its own rows and
-        // brings its own answer, which is the newer one whichever of the
-        // two arrives last. So this look leaves the rows alone, and the
-        // waits between unasked looks too, which the owner's look reset.
-        guard look == reader.looks else { return }
-        // The look made on coming to the front stands where the place's own
-        // look stood: the first wait after it is the shortest one.
+        // A manual scan, rename, removal or USB mount supersedes this request.
+        guard look == reader.looks, !Task.isCancelled, canDiscoverSavedReaders, saved == previous else { return }
         guard let answer else {
-            reader.quietLooks = atOnce ? 0 : reader.quietLooks + 1
+            if reader.missedRefresh || elapsed >= 2 * Self.connectedRefreshInterval {
+                reader.onWifi = [:]
+                reader.scanError = "Couldn’t check the connection. Cobalt will try again automatically."
+                settle()
+            }
+            reader.missedRefresh = true
+            reader.quietLooks = wasMissing && !atOnce ? reader.quietLooks + 1 : 0
             return
         }
+        // A newly disconnected Kobo gets a prompt first retry, even if a
+        // different saved reader has been asleep for a long time.
+        let disconnected = answer.found.contains { found in
+            guard case .at = reader.onWifi[found.name] else { return false }
+            return found.address == nil
+        }
         place(answer)
-        reader.quietLooks = savedReaderIsMissing && !atOnce ? reader.quietLooks + 1 : 0
+        reader.quietLooks = savedReaderIsMissing && !disconnected && !atOnce ? reader.quietLooks + 1 : 0
     }
+
+    public var canDiscoverSavedReaders: Bool {
+        link == .connected && !saved.isEmpty && !awaitingReader && chosen == .none
+            && Advice.absence(state) == .none && versionTrouble?.blocks != true
+    }
+
+    static let connectedRefreshInterval: TimeInterval = 30
 
     /// The shortest time between two looks, however they were asked for
     /// short of Scan for Devices. Coming to the front twice in a moment is
@@ -774,6 +784,7 @@ public final class Companion: ObservableObject {
 
     /// Takes what a look for the saved readers came back with.
     private func place(_ answer: FoundAnswer) {
+        reader.missedRefresh = false
         state?.saved = answer.saved
         var places: [String: WifiPlace] = [:]
         for found in answer.found {
