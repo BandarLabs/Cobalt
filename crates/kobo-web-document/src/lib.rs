@@ -856,41 +856,48 @@ fn parse_style_tree_in(
     let input = &bytes[..bytes.len().min(limits.max_input_bytes)];
     let mut warnings = Vec::new();
     let text = decode(input, &mut warnings);
-    let sink = dom::Sink::new(limits.max_text_bytes);
-    if inline_sheets {
-        // Barrier-B: ext parse entries opt in to the resource-reference
-        // retention budget; the default entry stays (0, 0) byte-identical.
-        sink.set_resource_attr_caps(dom::RESOURCE_ATTR_PER_VALUE, dom::RESOURCE_ATTR_AGGREGATE);
-    }
-    let options = html5ever::ParseOpts {
-        tree_builder: html5ever::tree_builder::TreeBuilderOpts {
-            scripting_enabled: false,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut parser = html5ever::parse_document(sink, options);
-    let mut rest: &str = &text;
     let mut input_truncated = bytes.len() > limits.max_input_bytes;
     let mut diagnostics = style_diagnostics::StyleDiagnostics::default();
     diagnostics.input_bytes = bytes.len();
     if input_truncated {
         diagnostics.record(style_diagnostics::RefusalReason::InputBytes);
     }
-    while !rest.is_empty() {
-        let mut end = rest.len().min(16 * 1024);
-        while !rest.is_char_boundary(end) {
-            end += 1;
+    let xml = page_tables
+        .then(|| dom::xhtml(&text, limits, inline_sheets))
+        .flatten();
+    let sink = if let Some(sink) = xml {
+        sink
+    } else {
+        let sink = dom::Sink::new(limits.max_text_bytes);
+        if inline_sheets {
+            // Barrier-B: ext parse entries opt in to the resource-reference
+            // retention budget; the default entry stays (0, 0) byte-identical.
+            sink.set_resource_attr_caps(dom::RESOURCE_ATTR_PER_VALUE, dom::RESOURCE_ATTR_AGGREGATE);
         }
-        parser.process(rest[..end].into());
-        rest = &rest[end..];
-        if parser.tokenizer.sink.sink.len() > limits.max_nodes {
-            input_truncated = true;
-            diagnostics.record(style_diagnostics::RefusalReason::DomNodes);
-            break;
+        let options = html5ever::ParseOpts {
+            tree_builder: html5ever::tree_builder::TreeBuilderOpts {
+                scripting_enabled: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut parser = html5ever::parse_document(sink, options);
+        let mut rest: &str = &text;
+        while !rest.is_empty() {
+            let mut end = rest.len().min(16 * 1024);
+            while !rest.is_char_boundary(end) {
+                end += 1;
+            }
+            parser.process(rest[..end].into());
+            rest = &rest[end..];
+            if parser.tokenizer.sink.sink.len() > limits.max_nodes {
+                input_truncated = true;
+                diagnostics.record(style_diagnostics::RefusalReason::DomNodes);
+                break;
+            }
         }
-    }
-    let sink = parser.finish();
+        parser.finish()
+    };
     let inert_drops = sink.inert_drops.get();
     let inert_names: Vec<String> = sink.inert_names.borrow().clone();
     diagnostics.dropped_attributes = sink

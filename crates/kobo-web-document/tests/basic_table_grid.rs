@@ -548,15 +548,18 @@ fn row_group_background_spans_rows_and_internal_spacing_below_row_colors() {
 }
 
 #[test]
-fn row_group_borders_still_use_counted_readable_fallback() {
+fn separated_row_group_borders_do_not_force_a_stacked_table() {
     let style = kobo_web_document::parse_basic_style_tree(
         br"<!doctype html><style>tbody{border:2px solid #123456}</style><table><tbody><tr><td>A</td><td>B</td></tr></tbody></table>",
         &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL, None,
     );
-    let (_, stats, _) = paint_basic_page(&BoxTree::from_style(&style), 300, 500, &Face).unwrap();
+    let (commands, stats, _) =
+        paint_basic_page(&BoxTree::from_style(&style), 300, 500, &Face).unwrap();
     assert!(stats.skips.is_empty(), "{:?}", stats.skips);
-    assert_eq!(stats.approximations.get("table-group-decoration"), Some(&1));
-    assert_eq!(stats.approximations.get("table-stacked-fallback"), Some(&1));
+    assert!(!stats.approximations.contains_key("table-stacked-fallback"));
+    assert!(!commands
+        .iter()
+        .any(|cmd| matches!(cmd, Command::Fill {color, ..} if (color.0, color.1, color.2) == (0x12,0x34,0x56))));
     assert_eq!(stats.text_blocks_painted, 2);
 }
 

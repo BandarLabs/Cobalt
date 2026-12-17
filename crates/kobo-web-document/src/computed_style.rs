@@ -56,6 +56,8 @@ pub enum Property {
     GridRowStart,
     GridRowEnd,
     ColumnCount,
+    ColumnHeight,
+    ColumnNoWrap,
     ColumnWidth,
     ColumnFillAuto,
     VerticalFlow,
@@ -321,6 +323,8 @@ pub struct PageLayout {
     pub column_row: bool,
     pub justify_left: bool,
     pub marker: Option<ListMarker>,
+    pub column_height: u16,
+    pub column_no_wrap: bool,
     pub column_width: u16,
     pub column_fill_auto: bool,
     pub vertical_flow: bool,
@@ -374,6 +378,8 @@ impl PageLayout {
         column_row: false,
         justify_left: false,
         marker: None,
+        column_height: 0,
+        column_no_wrap: false,
         column_width: 0,
         column_fill_auto: false,
         vertical_flow: false,
@@ -737,6 +743,8 @@ pub enum Value {
     GridRowStart(i16),
     GridRowEnd(i16),
     ColumnCount(u8),
+    ColumnHeight(u16),
+    ColumnNoWrap(bool),
     ColumnWidth(u16),
     ColumnFillAuto(bool),
     VerticalFlow(bool),
@@ -880,6 +888,8 @@ pub const PADDING_UNREPRESENTABLE: u32 = u32::MAX;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Margin {
     Auto,
+    /// Page keeps calculated fractional margins in 1/64 CSS pixels.
+    Subpixel(i32),
     Px(i32),
     Percent(i32),
     /// Ten-thousandths of one em, resolved against the element's own computed
@@ -1230,7 +1240,7 @@ impl Computed {
     /// (or in [`Property::DECOR`], which is chained in below) is silently dropped - that is how
     /// mask-image was lost after it had already reached the property match. Keep it in sync: the
     /// test `every_property_is_cascaded_or_decor` pins the union against the variant count.
-    const CASCADED: [Property; 95] = [
+    const CASCADED: [Property; 97] = [
         Property::Display,
         Property::Position,
         Property::Float,
@@ -1277,6 +1287,8 @@ impl Computed {
         Property::GridRowStart,
         Property::GridRowEnd,
         Property::ColumnCount,
+        Property::ColumnHeight,
+        Property::ColumnNoWrap,
         Property::ColumnWidth,
         Property::ColumnFillAuto,
         Property::VerticalFlow,
@@ -1460,6 +1472,8 @@ impl Computed {
                 Property::GridRowStart => Value::GridRowStart(initial.page.grid_row_start),
                 Property::GridRowEnd => Value::GridRowEnd(initial.page.grid_row_end),
                 Property::ColumnCount => Value::ColumnCount(initial.page.column_count),
+                Property::ColumnHeight => Value::ColumnHeight(initial.page.column_height),
+                Property::ColumnNoWrap => Value::ColumnNoWrap(initial.page.column_no_wrap),
                 Property::ColumnWidth => Value::ColumnWidth(initial.page.column_width),
                 Property::ColumnFillAuto => Value::ColumnFillAuto(initial.page.column_fill_auto),
                 Property::VerticalFlow => Value::VerticalFlow(initial.page.vertical_flow),
@@ -1690,6 +1704,12 @@ impl Computed {
                 }
                 Value::ColumnCount(v) if property == Property::ColumnCount => {
                     computed.page.column_count = v;
+                }
+                Value::ColumnHeight(v) if property == Property::ColumnHeight => {
+                    computed.page.column_height = v;
+                }
+                Value::ColumnNoWrap(v) if property == Property::ColumnNoWrap => {
+                    computed.page.column_no_wrap = v;
                 }
                 Value::ColumnWidth(v) if property == Property::ColumnWidth => {
                     computed.page.column_width = v;
@@ -2084,6 +2104,8 @@ fn resolve(
         Property::GridRowStart => Value::GridRowStart(initial.page.grid_row_start),
         Property::GridRowEnd => Value::GridRowEnd(initial.page.grid_row_end),
         Property::ColumnCount => Value::ColumnCount(initial.page.column_count),
+        Property::ColumnHeight => Value::ColumnHeight(initial.page.column_height),
+        Property::ColumnNoWrap => Value::ColumnNoWrap(initial.page.column_no_wrap),
         Property::ColumnWidth => Value::ColumnWidth(initial.page.column_width),
         Property::ColumnFillAuto => Value::ColumnFillAuto(initial.page.column_fill_auto),
         Property::VerticalFlow => Value::VerticalFlow(initial.page.vertical_flow),
@@ -2208,6 +2230,10 @@ fn resolve(
         }
         Property::GridRowEnd => Value::GridRowEnd(parent.unwrap_or(initial).page.grid_row_end),
         Property::ColumnCount => Value::ColumnCount(parent.unwrap_or(initial).page.column_count),
+        Property::ColumnHeight => Value::ColumnHeight(parent.unwrap_or(initial).page.column_height),
+        Property::ColumnNoWrap => {
+            Value::ColumnNoWrap(parent.unwrap_or(initial).page.column_no_wrap)
+        }
         Property::ColumnWidth => Value::ColumnWidth(parent.unwrap_or(initial).page.column_width),
         Property::ColumnFillAuto => {
             Value::ColumnFillAuto(parent.unwrap_or(initial).page.column_fill_auto)
@@ -2649,7 +2675,7 @@ mod tests {
         // then silently dropped, with no refusal count to show for it. This pins the union against
         // the variant count so a new variant cannot be added unwired: if you add one, this fails
         // and tells you to wire it.
-        const VARIANTS: usize = 113;
+        const VARIANTS: usize = 115;
         let union = Computed::CASCADED.len() + Property::DECOR.len();
         assert_eq!(
             union,

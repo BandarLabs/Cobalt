@@ -1058,7 +1058,39 @@ fn link_targets(tree: &StyleTree, commands: &mut [Command]) -> (Vec<String>, Vec
     (links, targets)
 }
 
+fn clips_multiple_lines(commands: &[Command], width: u32, height: u32) -> bool {
+    // Page can scroll vertically, but it cannot pan a desktop layout.
+    // Count partial lines on distinct rows. Fully offscreen menus and a
+    // single overflowing URL are not evidence that the article is clipped.
+    let mut clipped = std::collections::BTreeSet::new();
+    for command in commands.iter().take(2048) {
+        let Command::GlyphRun { bounds, .. } = command else {
+            continue;
+        };
+        let x = i64::from(bounds.x);
+        let y = i64::from(bounds.y);
+        let end = x + i64::from(bounds.width);
+        let span = end.min(i64::from(width)) - x.max(0);
+        if bounds.height >= 6
+            && bounds.width >= 24
+            && y >= 0
+            && y < i64::from(height)
+            && span > 0
+            && span * 4 < i64::from(bounds.width) * 3
+        {
+            clipped.insert(y);
+            if clipped.len() >= 4 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn text_needs_reflow(commands: &[Command], width: u32, height: u32) -> bool {
+    if clips_multiple_lines(commands, width, height) {
+        return true;
+    }
     let visible = commands.iter().filter_map(|command| {
         let Command::GlyphRun {
             bounds,
@@ -1672,6 +1704,26 @@ mod tests {
     }
 
     #[test]
+    fn reflow_when_a_wide_layout_cuts_lines_at_the_viewport_edge() {
+        let lines = |x| {
+            (0..6)
+                .map(|n| {
+                    let mut line = glyph_line(n * 20, 14);
+                    if let Command::GlyphRun { bounds, .. } = &mut line {
+                        bounds.x = x;
+                    }
+                    line
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(text_needs_reflow(&lines(-60), 527, 600));
+        assert!(text_needs_reflow(&lines(500), 527, 600));
+        assert!(!text_needs_reflow(&lines(-60)[..1], 527, 600));
+        assert!(!text_needs_reflow(&lines(600), 527, 600));
+        assert!(!text_needs_reflow(&lines(40), 527, 600));
+    }
+
+    #[test]
     fn overlapping_menu_text_is_distinct_from_adjacent_lines() {
         let check = |y| text_needs_reflow(&[glyph_line(6, 15), glyph_line(y, 12)], 536, 524);
         assert!(check(10));
@@ -2064,6 +2116,52 @@ mod tests {
             assert!(draw(overflow) == hidden, "{overflow}");
         }
         assert!(draw("scroll;overflow:visible") == draw("visible"));
+    }
+
+    #[test]
+    fn headings_default_to_bold_and_allow_author_overrides() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let paint = |style: &str| {
+            let html = format!("<h2 style='{style}'>Heading</h2>");
+            PageView::paint(html.as_bytes(), 320, 120, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let default = paint("");
+        assert!(default == paint("font-weight:bold"));
+        assert!(default != paint("font-weight:normal"));
+    }
+
+    #[test]
+    fn fixed_parent_shrinks_to_the_wrapping_flex_box() {
+        // The upstream white-on-white reference cannot distinguish a correctly
+        // covered parent from an empty page. Make both regions observable.
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |width: &str| {
+            let html = format!(
+                "<!doctype html><style>body{{margin:0}}\
+                 #box{{position:fixed;top:10px;left:10px;background:red;width:{width}}}\
+                 div div{{background:green;width:300px;display:flex;flex-wrap:wrap}}\
+                 p{{margin:1em;width:200px;height:10px;color:white}}</style>\
+                 <div id=box><div>{}</div></div>",
+                "<p>item</p>".repeat(5)
+            );
+            PageView::paint(html.as_bytes(), 400, 260, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        for (width, outside) in [("auto", [255, 255, 255]), ("360px", [255, 0, 0])] {
+            let pixels = draw(width);
+            let pixel = |x: usize, y: usize| {
+                let offset = (400 * y + x) * 3;
+                &pixels[offset..offset + 3]
+            };
+            for y in [10, 110, 219] {
+                assert_eq!(pixel(309, y), [0, 128, 0]);
+                assert_eq!(pixel(310, y), outside);
+            }
+            assert_eq!(pixel(309, 220), [255, 255, 255]);
+        }
     }
 
     #[test]

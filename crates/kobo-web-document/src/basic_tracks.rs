@@ -29,6 +29,7 @@ fn margin(m: Margin, size: u32) -> LengthPercentageAuto {
         Margin::Px(n) => length(n as f32),
         Margin::Percent(n) => percent(n as f32 / 10000.),
         Margin::Auto => auto(),
+        Margin::Subpixel(n) => length(n as f32 / 64.),
         Margin::Em(n) => length(n as f32 * size as f32 / 10000.),
     }
 }
@@ -325,6 +326,21 @@ impl<F: FontProvider> Painter<'_, F> {
         for &child in kids {
             let b = &self.tree.boxes[child];
             let text = b.kind == BoxKind::Text;
+            if inline && node.kind != BoxKind::Flex && b.text.as_deref() == Some("\u{2028}") {
+                // A forced line break separates two rows of atomic inline
+                // boxes. It consumes no height or paint of its own.
+                let split = Style {
+                    size: Size {
+                        width: length(width as f32),
+                        height: length(0.),
+                    },
+                    flex_shrink: 0.,
+                    ..Style::default()
+                };
+                children.push(tree.new_leaf(split).ok()?);
+                indices.push(child);
+                continue;
+            }
             if text && b.text.as_deref().is_none_or(|x| x.trim().is_empty()) {
                 continue;
             }
@@ -366,7 +382,7 @@ impl<F: FontProvider> Painter<'_, F> {
             let mut w = 0.;
             let mut h = 0.;
             if text || self.deep_pure_inline(&b.children) {
-                w = if s.width == Length::Auto && !grid && !floats {
+                w = if s.width == Length::Auto && !grid {
                     self.intrinsic_text_width(child, style.font_size)
                 } else {
                     self.estimate_text_width(child, style.font_size)
@@ -585,6 +601,9 @@ impl<F: FontProvider> Painter<'_, F> {
             items: Vec::new(),
         };
         for (id, i) in children.into_iter().zip(indices) {
+            if inline && self.tree.boxes[i].text.as_deref() == Some("\u{2028}") {
+                continue;
+            }
             let rect = tree.layout(id).ok()?;
             plan.items.push((
                 i,

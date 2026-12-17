@@ -458,8 +458,23 @@ pub(super) fn declarations(name: &str, v: &str) -> Option<Vec<(P, V)>> {
                 (P::RowGap, V::RowGap(r)),
             ]);
         }
+        "column-height" => (
+            P::ColumnHeight,
+            V::ColumnHeight(if v == "auto" {
+                0
+            } else {
+                v.strip_suffix("px")?.parse::<u16>().ok()?.max(1)
+            }),
+        ),
+        "column-wrap" if matches!(v, "auto" | "wrap" | "nowrap") => {
+            (P::ColumnNoWrap, V::ColumnNoWrap(v == "nowrap"))
+        }
         "columns" | "column-count" | "column-width" => {
             let mut output = Vec::new();
+            if name == "columns" {
+                output.push((P::ColumnHeight, V::ColumnHeight(0)));
+                output.push((P::ColumnNoWrap, V::ColumnNoWrap(false)));
+            }
             for token in v.split_ascii_whitespace().take(2) {
                 if let Some(px) = token.strip_suffix("px") {
                     output.push((P::ColumnWidth, V::ColumnWidth(px.parse().ok()?)));

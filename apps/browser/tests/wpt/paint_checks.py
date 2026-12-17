@@ -18,6 +18,8 @@ def painted(test, image):
 
     red, blue, green = (255, 0, 0), (0, 0, 255), (0, 128, 0)
     if name in {
+        "column-balancing-with-span-and-oof-002",
+        "column-height-025",
         "abspos-after-spanner-static-pos",
         "nested-inline-abspos-child-with-siblings",
         "position-absolute-center-001",
@@ -27,6 +29,7 @@ def painted(test, image):
         "float-clearance-with-margin-collapse-and-fit-content-and-padding-percentage-004",
         "internal-containing-block-001",
         "multicol-nested-031",
+        "multicol-fill-balance-nested-000",
         "position-relative-003",
         "margin-collapse-with-indefinite-block-size-003",
         "grid-with-aspect-ratio-uses-content-box-height-for-track-sizing",
@@ -42,6 +45,61 @@ def painted(test, image):
             and colors[green] == 10000
             and square[2] - square[0] == square[3] - square[1] == 100
         )
+    if name == "multicol-breaking-002":
+        # Each of the three outer fragments contains a pair of text
+        # columns, with a full-height magenta rule between them.
+        return (colors.get(blue) == 800 and colors.get((255, 0, 255)) == 600
+                and all(rgb.crop((x, 8, x + 86, 108)).convert("L").getextrema()[0] < 60
+                        for x in (8, 110, 212, 314, 416, 518)))
+    if name == "multicol-fill-auto-block-children-002":
+        # The overflow column should put blue text outside the main box.
+        label = rgb.crop((498, 130, 610, 154))
+        return (rgb.getpixel((487, 207)) == blue
+                and sum(pixel == blue for pixel in label.getdata()) > 80)
+    if name == "box-shadow-inset-without-border-radius":
+        black = (0, 0, 0)
+        return box(black) == (16, 16, 344, 168) and colors.get(black) == 16480
+    if name == "display-contents-svg-elements":
+        # The sample has four separate letters beneath the instructions.
+        # Reject both the missing glyph and leaked definition text.
+        band = rgb.crop((0, 44, 180, 100)).convert("L")
+        ink = [band.crop((x, 0, x + 1, band.height)).getextrema()[0] < 170
+               for x in range(band.width)]
+        return sum(v and not prev for v, prev in zip(ink, [False] + ink)) == 4
+    if name == "flexbox-justify-content-wmvert-001":
+        return (colors.get((255, 192, 203)) == 18000
+                and colors.get((255, 165, 0)) == 18000
+                and colors.get((144, 238, 144)) == 5400)
+    if name == "flexbox-table-fixup-001":
+        return (colors.get((255, 255, 0), 0) > 2000
+                and colors.get((144, 238, 144), 0) > 1200)
+    if name == "row-group-margin-border-padding":
+        # A fallback that stacks cells can give the same wide black bars
+        # in both images. Require the compact grid and the heavy borders.
+        bounds = box((0, 0, 0))
+        return bool(bounds and bounds[2] - bounds[0] < 100
+                    and bounds[3] - bounds[1] > 200
+                    and 5000 < colors.get((0, 0, 0), 0) < 15000)
+    if name == "multicol-scroll-content":
+        # The two clipped scroll areas stand 100 pixels apart on both axes.
+        bounds = box(green)
+        return bool(bounds and bounds[2] - bounds[0] == 200
+                    and bounds[3] - bounds[1] == 250
+                    and colors[green] == 30000 and red not in colors)
+    if name == "flexbox-flex-flow-002":
+        return colors.get((128, 128, 128)) == 3840
+    if name == "multiline-shrink-to-fit":
+        # The final two flex columns overflow a 150px-wide grey float.
+        # Count the grey strip below them without including antialiased text.
+        yellow = (255, 255, 0)
+        bounds = box(yellow)
+        if not bounds:
+            return False
+        y = bounds[3]
+        strip = rgb.crop((0, y, rgb.width, y + 5))
+        return (colors.get((173, 216, 230)) == 8000
+                and colors.get(yellow) == 8000
+                and dict((c, n) for n, c in strip.getcolors(4000)).get((170, 170, 170)) == 750)
     if name == "collapsed-border-large-rowgroup-002":
         # Matching cell content alone misses a dropped outer table border.
         cyan = (0, 255, 255)

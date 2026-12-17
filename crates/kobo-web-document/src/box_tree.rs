@@ -320,7 +320,7 @@ pub fn resolve_margin(margin: Margin, containing: u32) -> Option<i64> {
     match margin {
         // Unresolved (subpixel or overflowing) em margins carry no proven
         // geometry: refuse them like an unprovable auto.
-        Margin::Auto | Margin::Em(_) => None,
+        Margin::Auto | Margin::Em(_) | Margin::Subpixel(_) => None,
         Margin::Px(px) => Some(i64::from(px)),
         Margin::Percent(hundredths) => Some(i64::from(containing) * i64::from(hundredths) / 10_000),
     }
@@ -3660,7 +3660,7 @@ impl BoxTree {
             .map(|(index, _)| (index, None))
             .rev()
             .collect();
-        let mut page_list_counts = std::collections::BTreeMap::<usize, usize>::new();
+        let mut page_list_counts = std::collections::BTreeMap::<usize, i32>::new();
         while let Some((source, parent)) = stack.pop() {
             if collapsed[source] {
                 continue;
@@ -3848,11 +3848,25 @@ impl BoxTree {
                     Some(p) if styled.nodes[p].tag == "ol" => M::Decimal,
                     _ => M::Disc,
                 });
+                // Counters advance in tree order even when layout moves
+                // the first legend ahead of its preceding siblings.
+                let list = node.parent.unwrap_or(source);
                 let number = page_list_counts
-                    .entry(node.parent.unwrap_or(source))
-                    .or_default();
-                *number += 1;
-                let marker = marker.label(*number);
+                    .entry(list)
+                    .or_insert_with(|| styled.page_list_values.get(&list).copied().unwrap_or(1));
+                if let Some(value) = styled.page_list_values.get(&source) {
+                    *number = *value;
+                }
+                let marker = if *number < 0
+                    && matches!(
+                        marker,
+                        M::Decimal | M::LowerAlpha | M::UpperAlpha | M::LowerRoman | M::UpperRoman
+                    ) {
+                    format!("{number}. ")
+                } else {
+                    marker.label(usize::try_from(*number).unwrap_or_default())
+                };
+                *number = number.saturating_add(1);
                 tree.page_list_markers.insert(index, marker);
             }
             if node.tag == "body" && node.parent.is_some_and(|i| styled.nodes[i].tag == "html") {

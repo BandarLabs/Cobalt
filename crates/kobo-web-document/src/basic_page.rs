@@ -99,6 +99,69 @@ pub(crate) fn rgb(color: u32) -> Rgb {
     )
 }
 
+#[derive(Default)]
+struct WrappedColumns {
+    height: u32,
+    row_gap: u32,
+    column_gap: u32,
+    used: u32,
+    current: u32,
+    completed: u32,
+}
+
+impl WrappedColumns {
+    fn new(style: &crate::computed_style::Computed) -> Option<Self> {
+        use crate::computed_style::{Flow, Wrap};
+        let Length::Px(height) = style.height else {
+            return None;
+        };
+        if !matches!(
+            style.page.flex_direction,
+            Flow::Column | Flow::ColumnReverse
+        ) || style.page.flex_wrap == Wrap::NoWrap
+        {
+            return None;
+        }
+        let gap = |v| if let Length::Px(n) = v { n } else { 0 };
+        Some(Self {
+            height,
+            row_gap: gap(style.page.row_gap),
+            column_gap: gap(style.column_gap),
+            ..Self::default()
+        })
+    }
+
+    fn push(mut self, item: &crate::computed_style::Computed, width: u32) -> Option<Self> {
+        let Length::Px(mut h) = item.height else {
+            return None;
+        };
+        if item.box_sizing == crate::computed_style::BoxSizing::ContentBox {
+            h = h
+                .saturating_add(pad_or_zero(item.padding_top))
+                .saturating_add(pad_or_zero(item.padding_bottom));
+        }
+        for margin in [item.margin_top, item.margin_bottom] {
+            if let Margin::Px(m) = margin {
+                h = h.saturating_add_signed(m);
+            }
+        }
+        if self.used > 0 {
+            self.used = self.used.saturating_add(self.row_gap);
+            if self.used.saturating_add(h) > self.height {
+                self.completed = self
+                    .completed
+                    .saturating_add(self.current)
+                    .saturating_add(self.column_gap);
+                self.used = 0;
+                self.current = 0;
+            }
+        }
+        self.used = self.used.saturating_add(h);
+        self.current = self.current.max(width);
+        Some(self)
+    }
+}
+
 struct Painter<'a, F: FontProvider> {
     tree: &'a BoxTree,
     font: &'a F,
@@ -107,6 +170,7 @@ struct Painter<'a, F: FontProvider> {
     widths: WidthPass,
     stats: PartialStats,
     visits: usize,
+    border_segments: usize,
     table_stack_depth: usize,
     /// Outer width of the table `layout_table` laid out last, read by nested-table measurement.
     table_outer_width: u32,
@@ -222,6 +286,12 @@ impl<F: FontProvider> Painter<'_, F> {
         // An empty auto-height child can also adjoin the next sibling.
         // Leave it to sibling layout instead of moving just its top edge.
         let child = &self.tree.boxes[first];
+        if node.style.page.column_count > 0
+            || node.style.page.column_width > 0
+            || child.style.page.column_span
+        {
+            return None;
+        }
         ((normal(child)
             || (child.kind == BoxKind::Flex
                 && child.outer == crate::computed_style::Outer::Block
@@ -250,6 +320,7 @@ impl<F: FontProvider> Painter<'_, F> {
     fn margin_px(&mut self, margin: Margin, containing: u32) -> i64 {
         match margin {
             Margin::Px(v) => i64::from(v),
+            Margin::Subpixel(v) => (i64::from(v) + 32).div_euclid(64),
             Margin::Percent(p) => {
                 self.stats.approx("margin-percent-floored");
                 (i64::from(containing) * i64::from(p)) / 10_000
@@ -357,6 +428,11 @@ impl<F: FontProvider> Painter<'_, F> {
         let mut min = 0u32;
         let mut max = 0u32;
         let mut row = 0u32;
+        // A wrapping column flexbox can have several tracks, each as
+        // wide as its widest item. Keep min-content at one track.
+        let mut columns = (node.kind == BoxKind::Flex)
+            .then(|| WrappedColumns::new(&node.style))
+            .flatten();
         for &child in &node.children {
             let b = &self.tree.boxes[child];
             let s = b.style;
@@ -415,12 +491,16 @@ impl<F: FontProvider> Painter<'_, F> {
                 hi = multi(hi);
             }
             min = min.max(lo);
+            columns = columns.and_then(|c| c.push(&s, hi));
             if atomic {
                 row = row.saturating_add(hi);
             } else {
                 max = max.max(row).max(hi);
                 row = 0;
             }
+        }
+        if let Some(c) = columns {
+            max = max.max(c.completed.saturating_add(c.current));
         }
         Some((min, max.max(row)))
     }
@@ -1112,6 +1192,7 @@ impl<F: FontProvider> Painter<'_, F> {
     ) -> i64 {
         let mut bg_insert_at = list.len();
         let entry_len = list.len();
+        let segments_before = self.border_segments;
         // The stretch hint this box's flex row parent left for it (if
         // any); consumed here so nested boxes never see it.
         let flex_stretch_bg = self
@@ -1747,10 +1828,33 @@ impl<F: FontProvider> Painter<'_, F> {
                 // resolve against the page top at scroll 0
                 // (fixed-as-absolute). A pair of auto insets keeps the
                 // hypothetical static position on that axis.
+                // Horizontal inset percentages use the containing block,
+                // never the positioned element's own width.
+                let mut basis = u32::try_from(self.viewport_w).unwrap_or(width);
+                let mut parent = node.parent;
+                while let Some(id) = parent {
+                    let ancestor = &self.tree.boxes[id];
+                    if ancestor.style.positioned.position != crate::computed_style::Position::Static
+                        || ancestor.style.page.contain_paint
+                    {
+                        basis = match ancestor.style.width {
+                            Length::Px(w) => w,
+                            _ => self
+                                .widths
+                                .widths
+                                .get(id)
+                                .copied()
+                                .flatten()
+                                .map_or(basis, |v| v.content),
+                        };
+                        break;
+                    }
+                    parent = ancestor.parent;
+                }
                 let t = self.margin_px_el(index, style.positioned.offsets[0], width);
-                let r = self.margin_px_el(index, style.positioned.offsets[1], width);
+                let r = self.margin_px_el(index, style.positioned.offsets[1], basis);
                 let b = self.margin_px_el(index, style.positioned.offsets[2], width);
-                let l = self.margin_px_el(index, style.positioned.offsets[3], width);
+                let l = self.margin_px_el(index, style.positioned.offsets[3], basis);
                 if matches!(
                     style.positioned.position,
                     crate::computed_style::Position::Fixed
@@ -1770,7 +1874,12 @@ impl<F: FontProvider> Painter<'_, F> {
                 } else {
                     let [upper, right, lower, left] = style.positioned.offsets;
                     if left != Margin::Auto || right != Margin::Auto {
-                        content_x = abs_origin.0 + if left == Margin::Auto { -r } else { l };
+                        content_x = abs_origin.0
+                            + if left == Margin::Auto {
+                                -r - self.margin_px_el(index, style.margin_right, basis)
+                            } else {
+                                l + self.margin_px_el(index, style.margin_left, basis)
+                            };
                     }
                     if upper != Margin::Auto || lower != Margin::Auto {
                         top = abs_origin.1 + if upper == Margin::Auto { -b } else { t };
@@ -2027,6 +2136,7 @@ impl<F: FontProvider> Painter<'_, F> {
             let layer_start = list.len();
             let mut layers: Vec<(i32, Vec<Command>)> = Vec::new();
             let mut prev_mb = 0i64;
+            let mut remainder = 0i64;
             let adjoining = self.adjoining_first(index);
             let child_width = column_width;
             let mut anon: Vec<usize> = Vec::new();
@@ -2048,7 +2158,20 @@ impl<F: FontProvider> Painter<'_, F> {
                     }
                 };
             }
-            let siblings = &self.tree.boxes[index].children;
+            let children = &self.tree.boxes[index].children;
+            // The rendered legend is laid out before all other fieldset
+            // children. Keep source order intact for numbering and selectors.
+            let mut reordered;
+            let siblings = if let Some(pos) = legend
+                .and_then(|id| children.iter().position(|&c| c == id))
+                .filter(|&pos| pos != 0)
+            {
+                reordered = children.clone();
+                reordered[..=pos].rotate_right(1);
+                &reordered
+            } else {
+                children
+            };
             let table_flow = siblings
                 .iter()
                 .any(|&k| self.tree.boxes[k].kind == BoxKind::Table);
@@ -2425,6 +2548,13 @@ impl<F: FontProvider> Painter<'_, F> {
                     top - cursor + (border - height).max(0) / 2
                 } else if adjoining == Some(child) {
                     0
+                } else if let Margin::Subpixel(units) = cstyle.margin_top {
+                    // Round the position after accumulating fractions. Each
+                    // row must not introduce another independent pixel error.
+                    let units = i64::from(units).max(prev_mb * 64) + remainder;
+                    let px = (units + 32).div_euclid(64);
+                    remainder = units - px * 64;
+                    px
                 } else {
                     self.leading_margin(child, containing, prev_mb)
                 };
@@ -2550,6 +2680,10 @@ impl<F: FontProvider> Painter<'_, F> {
                         - mr;
                     (ml, u32::try_from(space.max(0)).unwrap_or(u32::MAX), mr)
                 } else if multicol
+                    // A column or flex ancestor can narrow this block after
+                    // the width pass. Percentages use its actual content box.
+                    || self.widths.widths.get(index).copied().flatten()
+                        .is_some_and(|w| w.content != child_width)
                     || flex_stretch_bg.is_some()
                     || style.page.intrinsic_width
                     || style.page.fit_width
@@ -2724,7 +2858,15 @@ impl<F: FontProvider> Painter<'_, F> {
                                 | crate::computed_style::Position::Fixed
                         )
                     });
-                let h = if raised_legend
+                // A scroll container with a definite block size is an
+                // atomic fragment. Move its clip and contents together,
+                // even when it is taller than an entire column.
+                let atomic_column = multicol
+                    && !positioned
+                    && cstyle.overflow_hidden
+                    && matches!(cstyle.height, Length::Px(_));
+                let h = if atomic_column
+                    || raised_legend
                     || (positioned && (content_only || !table_flow))
                     || (level != 0
                         && cstyle.positioned.position != crate::computed_style::Position::Static)
@@ -2732,10 +2874,11 @@ impl<F: FontProvider> Painter<'_, F> {
                     let mut ink = Vec::new();
                     let h =
                         self.layout_block(child, child_x, cursor, cw, &mut ink, child_abs_origin);
-                    if positioned
-                        && multicol
-                        && level >= 0
-                        && cstyle.positioned.offsets == [Margin::Auto; 4]
+                    if atomic_column
+                        || (positioned
+                            && multicol
+                            && level >= 0
+                            && cstyle.positioned.offsets == [Margin::Auto; 4])
                     {
                         column_overlays.push((cursor - content_top, ink));
                     } else if !ink.is_empty() {
@@ -2782,7 +2925,20 @@ impl<F: FontProvider> Painter<'_, F> {
         if multicol && content_height > 0 {
             // A balanced column cannot cut through a protected block or
             // separate a run of neighbours connected by break-after:avoid.
-            let mut balance = (content_height + i64::from(columns) - 1) / i64::from(columns);
+            // Positioned descendants whose containing block fragments
+            // here may paint past the in-flow end. Balance the full extent
+            // so their ink stays in the available columns before a spanner.
+            let mut extent = content_height;
+            if style.page.column_row {
+                for cmd in &list[entry_len..] {
+                    let (Command::Fill { rect, .. } | Command::GlyphRun { bounds: rect, .. }) = cmd
+                    else {
+                        continue;
+                    };
+                    extent = extent.max(i64::from(rect.y) + i64::from(rect.height) - content_top);
+                }
+            }
+            let mut balance = (extent + i64::from(columns) - 1) / i64::from(columns);
             let mut group = 0_i64;
             for &child in &node.children {
                 let b = &self.tree.boxes[child];
@@ -2833,13 +2989,41 @@ impl<F: FontProvider> Painter<'_, F> {
                     })
                     .map_or(balance, |capacity| balance.min(capacity)),
             };
-            if effects::fragment(
-                list,
-                entry_len,
-                content_top,
-                i64::from(column_width) + i64::from(col_gap),
-                limit,
-            ) {
+            let fixed = i64::from(style.page.column_height);
+            let limit = if fixed > 0 { fixed } else { limit };
+            let outer = node.parent.and_then(|parent| {
+                let s = self.tree.boxes[parent].style;
+                let Length::Px(h) = s.height else { return None };
+                (h > 0 && s.page.column_count > 1)
+                    .then_some((i64::from(h), i64::from(h) * i64::from(s.page.column_count)))
+            });
+            let rows = if fixed > 0 && !style.page.column_no_wrap {
+                Some(effects::ColumnRows {
+                    columns: i64::from(columns),
+                    height: fixed,
+                    gap: match style.page.row_gap {
+                        Length::Px(gap) => i64::from(gap),
+                        _ => 0,
+                    },
+                    outer,
+                })
+            } else {
+                // Exhaust the inner columns in reading order before moving
+                // to the next fragment of the containing multicolumn box.
+                outer.and_then(|(height, _)| {
+                    (limit > height && fixed == 0).then_some(effects::ColumnRows {
+                        columns: i64::from(columns),
+                        height,
+                        gap: 0,
+                        outer: None,
+                    })
+                })
+            };
+            let pitch = effects::ColumnPitch {
+                span: i64::from(inner_width) + i64::from(col_gap),
+                count: i64::from(columns),
+            };
+            if effects::fragment(list, entry_len, content_top, pitch, limit, rows) {
                 if let Some(rule) = style.page.column_rule {
                     let (stroke, color) = rule.resolve(style.color);
                     let rule_height = match style.height {
@@ -2848,10 +3032,7 @@ impl<F: FontProvider> Painter<'_, F> {
                     };
                     let used = ((content_height + limit - 1) / limit).min(i64::from(columns));
                     for n in 1..used {
-                        let mid = content_x
-                            + pad_left
-                            + n * (i64::from(column_width) + i64::from(col_gap))
-                            - i64::from(col_gap) / 2;
+                        let mid = content_x + pad_left + pitch.offset(n) - i64::from(col_gap) / 2;
                         let x = mid - i64::from(stroke) / 2;
                         if let Some(rect) = effects::Edges(
                             x,
@@ -2878,14 +3059,26 @@ impl<F: FontProvider> Painter<'_, F> {
                 // itself belongs to its outer positioned containing block.
                 for (offset, mut ink) in column_overlays.drain(..) {
                     let col = (offset / limit).max(0);
-                    let shift = col.saturating_mul(i64::from(column_width) + i64::from(col_gap));
+                    let shift = pitch.offset(col);
                     if table::move_commands(&mut ink, shift, -col * limit).is_ok() {
                         list.extend(ink);
                     } else {
                         self.stats.output_truncated = true;
                     }
                 }
-                content_height = limit;
+                content_height = rows.map_or(limit, |r| {
+                    let row_size = r.columns * r.height;
+                    let start = (content_height - 1) / row_size * row_size;
+                    let (_, top, _) = r.slot(start);
+                    let height = r.outer.map_or(r.height, |(_, capacity)| {
+                        if capacity > top {
+                            limit.min(capacity - top)
+                        } else {
+                            limit
+                        }
+                    });
+                    top.saturating_add(height)
+                });
             } else {
                 self.stats.approx("fragmentation-limit");
             }
@@ -3074,7 +3267,10 @@ impl<F: FontProvider> Painter<'_, F> {
                         crate::computed_style::BorderColor::Opaque(v) => Some(v),
                     }
                 };
-                let can_segment = list.len() < crate::display_list::MAX_COMMANDS;
+                // Track the extra ink independently of text and background
+                // commands. Sibling order must not turn dots into solid edges.
+                let mut remaining =
+                    crate::display_list::MAX_COMMANDS.saturating_sub(self.border_segments);
                 let mut emit = |x: i64, y: i64, w: i64, h: i64, side: usize| {
                     if w <= 0 || h <= 0 {
                         return;
@@ -3132,8 +3328,7 @@ impl<F: FontProvider> Painter<'_, F> {
                         emit(right, y, x + w - right, h, side);
                         continue;
                     }
-                    if can_segment
-                        && matches!(border, BorderStyle::Dashed | BorderStyle::Dotted)
+                    if matches!(border, BorderStyle::Dashed | BorderStyle::Dotted)
                         && length > thickness
                     {
                         let segment = if border == BorderStyle::Dashed {
@@ -3143,6 +3338,13 @@ impl<F: FontProvider> Painter<'_, F> {
                         };
                         // Bound the display list even for giant offscreen boxes.
                         let count = (1 + length / (2 * segment)).min(256);
+                        let extra = usize::try_from(count - 1).unwrap_or(usize::MAX);
+                        if extra > remaining {
+                            emit(x, y, w, h, side);
+                            continue;
+                        }
+                        remaining -= extra;
+                        self.border_segments += extra;
                         for part in 0..count {
                             let start = part * (length - segment).max(0) / (count - 1).max(1);
                             if side % 2 == 0 {
@@ -3181,6 +3383,7 @@ impl<F: FontProvider> Painter<'_, F> {
             effects::fade(&mut list[entry_len..], style.page.opacity);
         }
         if hidden || style.page.opacity == 0 {
+            self.border_segments = segments_before;
             list.truncate(entry_len);
         } else if out_of_flow {
             // Fully off-canvas positioned boxes emit nothing (slide-out
@@ -4703,6 +4906,7 @@ fn paint_families<F: FontProvider>(
         widths,
         stats: PartialStats::default(),
         visits: 0,
+        border_segments: 0,
         table_stack_depth: 0,
         table_outer_width: 0,
         table_measure_depth: 0,
@@ -4802,6 +5006,7 @@ pub fn paint_basic_page(
         widths,
         stats: PartialStats::default(),
         visits: 0,
+        border_segments: 0,
         table_stack_depth: 0,
         table_outer_width: 0,
         table_measure_depth: 0,

@@ -643,12 +643,10 @@ impl<F: FontProvider> Painter<'_, F> {
         {
             style.height = style.flex_basis;
         }
-        if style.direction != Direction::Ltr
-            || !matches!(
-                style.positioned.position,
-                Position::Static | Position::Absolute | Position::Relative
-            )
-            || style.positioned.hidden
+        if !matches!(
+            style.positioned.position,
+            Position::Static | Position::Absolute | Position::Relative
+        ) || style.positioned.hidden
         {
             return Err("table-style");
         }
@@ -743,13 +741,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 if node.kind != BoxKind::TableCell {
                     return Err("table-row-child");
                 }
-                if node
-                    .style
-                    .decor
-                    .border_style
-                    .iter()
-                    .any(|style| !matches!(style, BorderStyle::None | BorderStyle::Solid))
-                {
+                if node.style.decor.border_style.contains(&BorderStyle::Double) {
                     return Err("table-cell-border-style");
                 }
                 if [
@@ -833,7 +825,24 @@ impl<F: FontProvider> Painter<'_, F> {
             self.table_outer_width = width;
             return Ok((height, None));
         };
-        let column_boxes = self.column_boxes(table, count)?;
+        let mut column_boxes = self.column_boxes(table, count)?;
+        if style.direction == Direction::Rtl {
+            // Tracks are painted left to right. Reverse physical cell order,
+            // preserving source nodes, text direction and spans.
+            for row in &mut grid {
+                let used = row
+                    .iter()
+                    .map(|&i| self.tree.boxes[i].table_span.0 as usize)
+                    .sum::<usize>();
+                if used != count {
+                    return Err("table-rtl-missing-slots");
+                }
+                row.reverse();
+            }
+            for (_, first, end) in &mut column_boxes {
+                (*first, *end) = (count - *end, count - *first);
+            }
+        }
         let mut fixed = vec![false; count];
         for &(id, start, end) in &column_boxes {
             let cs = self.tree.boxes[id].style;
@@ -859,6 +868,12 @@ impl<F: FontProvider> Painter<'_, F> {
                         let [top, right, bottom, left] =
                             self.tree.boxes[id].style.decor.used_border();
                         top == 0
+                            && self.tree.boxes[id]
+                                .style
+                                .decor
+                                .border_style
+                                .iter()
+                                .all(|s| matches!(s, BorderStyle::Solid | BorderStyle::None))
                             && bottom == 0
                             && (i != 0 || left == 0)
                             && (i + 1 != count || right == 0)
@@ -1600,8 +1615,41 @@ impl<F: FontProvider> Painter<'_, F> {
                 BorderColor::CurrentColor => node.style.color,
                 BorderColor::Opaque(color) => color,
             };
-            if bw > 0 && bh > 0 {
-                table_fill(commands, commands.len(), bx, by, bw, bh, color, node.source)?;
+            if bw == 0 || bh <= 0 {
+                continue;
+            }
+            let horizontal = side % 2 == 0;
+            let (length, thickness) = if horizontal {
+                (i64::from(bw), bh)
+            } else {
+                (bh, i64::from(bw))
+            };
+            let segment = match node.style.decor.border_style[side] {
+                BorderStyle::Dashed => (3 * thickness).min(length),
+                BorderStyle::Dotted => thickness.min(length),
+                _ => length,
+            };
+            let count = (1 + length / (2 * segment)).min(128);
+            if commands
+                .len()
+                .saturating_add(usize::try_from(count).unwrap_or(128))
+                > 65_536
+            {
+                return Err("table-border-segments");
+            }
+            for part in 0..count {
+                let start = part * (length - segment) / (count - 1).max(1);
+                let (px, py, w, h) = if horizontal {
+                    (
+                        bx + start,
+                        by,
+                        u32::try_from(segment).map_err(|_| "table-border-size")?,
+                        bh,
+                    )
+                } else {
+                    (bx, by + start, bw, segment)
+                };
+                table_fill(commands, commands.len(), px, py, w, h, color, node.source)?;
                 self.stats.fills += 1;
             }
         }

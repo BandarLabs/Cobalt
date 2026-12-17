@@ -67,10 +67,13 @@ def compare(a, b):
         x, y = left.convert("RGB"), right.convert("RGB")
     if x.size != (800, 600) or y.size != x.size:
         raise ValueError(f"Unexpected viewport for {a} or {b}")
-    if any(all(lo == hi for lo, hi in im.getextrema()) for im in (x, y)):
-        return None  # Two solid canvases are never evidence of a pass.
     r, g, b = ImageChops.difference(x, y).split()
-    return 800 * 600 - ImageChops.lighter(ImageChops.lighter(r, g), b).histogram()[0]
+    changed = 800 * 600 - ImageChops.lighter(ImageChops.lighter(r, g), b).histogram()[0]
+    # White against green is a real failure. Identical solid canvases
+    # alone cannot establish that either document was painted.
+    if changed == 0 and all(lo == hi for lo, hi in x.getextrema()):
+        return None
+    return changed
 
 
 def run():

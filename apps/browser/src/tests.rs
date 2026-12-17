@@ -2882,7 +2882,9 @@ fn native_coloured_heading_quote_table_apply_inline_font_styles() {
         } else {
             "Styled words"
         };
-        let html=format!("<!doctype html><h2 style='color:red'>{inner}</h2><blockquote><p style='color:blue'>{inner}</p></blockquote><table><tr><th>Title</th></tr><tr><td style='color:green'>{inner}</td></tr></table><form><input name=q></form>");
+        // Give all three containers normal weight so the ink difference
+        // measures the inline strong element, including inside a heading.
+        let html=format!("<!doctype html><h2 style='color:red;font-weight:normal'>{inner}</h2><blockquote><p style='color:blue'>{inner}</p></blockquote><table><tr><th>Title</th></tr><tr><td style='color:green'>{inner}</td></tr></table><form><input name=q></form>");
         open_web_page(&mut runner, &html);
         let metrics = kobo_ui::CLARA_BW_METRICS;
         let screen = runner.app().screen(&metrics).build();

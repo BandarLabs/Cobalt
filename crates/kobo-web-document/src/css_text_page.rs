@@ -793,7 +793,9 @@ fn paint_direct_text_blocks_core(
             }
             // The cascade resolves exact em margins to pixels; a surviving
             // `Em` is subpixel or overflowing geometry, which cannot paint.
-            crate::computed_style::Margin::Auto | crate::computed_style::Margin::Em(_) => false,
+            crate::computed_style::Margin::Auto
+            | crate::computed_style::Margin::Em(_)
+            | crate::computed_style::Margin::Subpixel(_) => false,
         };
         if !exact(node.style.margin_top) || !exact(node.style.margin_bottom) {
             return true;
