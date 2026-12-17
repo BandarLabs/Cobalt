@@ -44,7 +44,7 @@ func inspect(_ page: PDFPage, number: Int, directory: URL) throws -> Page {
     }
     let text = page.string ?? ""
     let scanned = text.trimmingCharacters(in: .whitespacesAndNewlines).count < 16
-    var lines = text.components(separatedBy: .newlines)
+    let lines = text.components(separatedBy: .newlines)
     // A page with embedded figures, maths or parallel columns gets an
     // original-layout illustration too. Never silently discard a plate.
     var figures = false
@@ -58,28 +58,16 @@ func inspect(_ page: PDFPage, number: Int, directory: URL) throws -> Page {
     }
     let complex = text.contains(where: { "∫∑√≈≤≥∂∇".contains($0) }) ||
         lines.filter { $0.contains("    ") }.count >= 3
-    var illustration = figures || complex || (page.pageRef.map(hasDrawing) ?? false)
-    if scanned || illustration {
+    let illustration = scanned || figures || complex || (page.pageRef.map(hasDrawing) ?? false)
+    if illustration {
         let factor = 2048 / max(bounds.width, bounds.height)
         let size = NSSize(width: bounds.width * factor, height: bounds.height * factor)
         let thumb = page.thumbnail(of: size, for: .cropBox)
         guard let image = thumb.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             throw Failure.unreadable
         }
-        if scanned {
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-            request.automaticallyDetectsLanguage = true
-            try VNImageRequestHandler(cgImage: image).perform([request])
-            let words = request.results?.compactMap { $0.topCandidates(1).first } ?? []
-            if !words.isEmpty { lines = words.map(\.string) }
-            illustration = true
-        }
-        if illustration {
-            guard let data = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.85]) else { throw Failure.unreadable }
-            try data.write(to: directory.appendingPathComponent("\(number).jpg"), options: .withoutOverwriting)
-        }
+        guard let data = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.85]) else { throw Failure.unreadable }
+        try data.write(to: directory.appendingPathComponent("\(number).jpg"), options: .withoutOverwriting)
     }
     return Page(lines: lines, scanned: scanned, illustration: illustration)
 }
@@ -109,6 +97,25 @@ do {
         }
         guard total < 31 * 1024 * 1024 else { throw Failure.tooLarge }
         book.pages.append(extracted)
+    }
+    // Illustration bytes dominate long scans. Finish the size check on the
+    // whole set before running Vision, keeping only one image in memory.
+    for i in book.pages.indices where book.pages[i].scanned {
+        let lines = try autoreleasepool {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = true
+            request.automaticallyDetectsLanguage = true
+            let image = directory.appendingPathComponent("\(i).jpg")
+            try VNImageRequestHandler(url: image, options: [:]).perform([request])
+            return request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
+        }
+        if !lines.isEmpty {
+            total -= book.pages[i].lines.reduce(0) { $0 + $1.utf8.count }
+            total += lines.reduce(0) { $0 + $1.utf8.count }
+            guard total < 31 * 1024 * 1024 else { throw Failure.tooLarge }
+            book.pages[i].lines = lines
+        }
     }
     try JSONEncoder().encode(book).write(to: directory.appendingPathComponent("book.json"), options: .withoutOverwriting)
 } catch {

@@ -6,7 +6,7 @@ private final class ConvertedBook: Sendable {
     let url: URL
     let preview: String
 
-    init(file: URL, command: URL) throws {
+    init(file: URL, command: URL, lifetime: CommandLifetime) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
                                                attributes: [.posixPermissions: 0o700])
@@ -18,11 +18,13 @@ private final class ConvertedBook: Sendable {
             process.arguments = ["convert", file.path, "--out", url.path]
             process.standardOutput = pipe
             process.standardError = pipe
-            try process.run()
+            process.environment = ProcessInfo.processInfo.environment.merging(["TMPDIR": folder.path]) { _, new in new }
+            try lifetime.start(process, temporaryFolder: folder)
             let message = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             process.waitUntilExit()
+            try lifetime.finish()
             guard process.terminationStatus == 0 else {
-                throw NSError(domain: "Cobalt", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+                throw NSError(domain: "Cobalt", code: 1, userInfo: [NSLocalizedDescriptionKey: message.replacingOccurrences(of: "^kobo: ", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)])
             }
             preview = message
         } catch {
@@ -57,7 +59,7 @@ struct PDFChoice: View {
             HStack {
                 Button("Cancel", role: .cancel) { store.cancelFile() }
                 Spacer()
-                Button("Send PDF") { Task { await store.offer(file: file, original: true) } }
+                Button("Send PDF") { store.pdfConversion?.cancel(); Task { await store.offer(file: file, original: true) } }
                 if let book {
                     Button("Send EPUB") {
                         Task {
@@ -72,20 +74,29 @@ struct PDFChoice: View {
         }
         .task(id: converting) {
             guard converting else { return }
+            let lifetime = CommandLifetime()
+            store.pdfConversion = lifetime
+            defer {
+                if store.pdfConversion === lifetime { store.pdfConversion = nil }
+                converting = false
+            }
             let env = ProcessInfo.processInfo.environment
             let command = env["COBALT_UI_KOBO"].map { URL(fileURLWithPath: $0) }
                 ?? InstalledCommand.locate(beside: Bundle.main.bundleURL, environment: env,
                                            home: FileManager.default.homeDirectoryForCurrentUser)
             do {
-                let result = try await Task.detached(priority: .userInitiated) { [file] in
-                    try ConvertedBook(file: file, command: command)
-                }.value
+                let result = try await withTaskCancellationHandler {
+                    try await Task.detached(priority: .userInitiated) { [file] in
+                        try ConvertedBook(file: file, command: command, lifetime: lifetime)
+                    }.value
+                } onCancel: {
+                    lifetime.cancel()
+                }
                 guard !Task.isCancelled else { return }
                 book = result
-            } catch {
+            } catch is CancellationError { return } catch {
                 problem = error.localizedDescription
             }
-            converting = false
         }
     }
 }

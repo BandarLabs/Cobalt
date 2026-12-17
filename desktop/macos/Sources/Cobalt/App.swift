@@ -432,6 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        store?.pdfConversion?.cancel()
         polling.forEach { $0.cancel() }
         desk.availability.stop()
         launch.stop()
