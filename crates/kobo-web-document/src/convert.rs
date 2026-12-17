@@ -566,6 +566,60 @@ impl Converter<'_> {
         out
     }
 
+    // A syntax highlighter can put its line numbers in a separate
+    // table cell. Reflowing that gutter as code produces pages of digits.
+    // Require consecutive numbers and the adjacent source block. A
+    // numeric listing on its own is content.
+    fn is_code_gutter(&self, handle: Handle, text: &str) -> bool {
+        let Some(cell) = self.nodes[handle]
+            .parent
+            .filter(|&p| self.tag(p) == Some("td"))
+        else {
+            return false;
+        };
+        let Some(row) = self.nodes[cell].parent else {
+            return false;
+        };
+        let mut cells = self.nodes[row]
+            .children
+            .iter()
+            .copied()
+            .filter(|&n| self.tag(n) == Some("td"));
+        if cells.next() != Some(cell) {
+            return false;
+        }
+        let Some(next) = cells.next() else {
+            return false;
+        };
+        if cells.next().is_some()
+            || !self.nodes[next]
+                .children
+                .iter()
+                .any(|&c| self.tag(c) == Some("pre"))
+        {
+            return false;
+        }
+        let mut lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
+        let Some(first) = lines.next().and_then(|n| n.parse::<usize>().ok()) else {
+            return false;
+        };
+        let mut count = 1;
+        for line in lines {
+            if first
+                .checked_add(count)
+                .is_none_or(|n| Some(n) != line.parse::<usize>().ok())
+            {
+                return false;
+            }
+            count += 1;
+        }
+        count >= 3
+            && self.nodes[handle]
+                .children
+                .iter()
+                .any(|&c| self.tag(c) == Some("code"))
+    }
+
     fn preformatted_runs(&self, handle: Handle) -> Vec<Inline> {
         // Raw whitespace is source text, never passed through HTML collapse.
         // Keep treatment metadata beside each source slice until edge trimming
@@ -915,7 +969,7 @@ impl Converter<'_> {
                     .unwrap_or(&text)
                     .trim_end()
                     .to_owned();
-                if !text.is_empty() {
+                if !text.is_empty() && !self.is_code_gutter(handle, &text) {
                     if self.colours.is_some() {
                         self.push_block(
                             blocks,

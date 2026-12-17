@@ -1206,3 +1206,25 @@ fn linked_thumbnail_can_point_at_a_differently_named_full_image() {
     ));
     assert_eq!(flat[1].links(), [0]);
 }
+
+#[test]
+fn a_fallback_description_stays_with_the_picture_at_a_page_break() {
+    let doc = html("<p>Above</p><img width=200 height=120 src=/img.png alt='A chart'><p>Below</p>");
+    let (list, anchors) = pieces(&doc);
+    let mut pager = Paginator::new(list, anchors);
+    while pager.next_page(&mut |page| page.len() <= 2) {}
+    assert!(
+        matches!(pager.pages()[1].as_slice(), [Piece::Picture { .. }, Piece::Note(text)] if text == "Image: A chart")
+    );
+}
+
+#[test]
+fn a_separate_code_gutter_does_not_turn_into_pages_of_numbers() {
+    let doc = html("<table><tr><td><pre><code><span>1\n</span><span>2\n</span><span>3\n</span></code></pre></td><td><pre><code>one\ntwo\nthree</code></pre></td></tr></table><pre><code>7\n8\n9</code></pre>");
+    let text = doc.visible_text();
+    assert!(!text.contains("1\n2\n3"), "{text}");
+    assert!(
+        text.contains("one\ntwo\nthree") && text.contains("7\n8\n9"),
+        "{text}"
+    );
+}

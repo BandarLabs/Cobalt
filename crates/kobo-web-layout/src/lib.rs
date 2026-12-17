@@ -1350,6 +1350,19 @@ impl Paginator {
             let Some((origin, piece)) = self.queue.pop_front() else {
                 break 'fill;
             };
+            // A picture's fallback text is hidden after a successful
+            // decode. Keep the pair on one page when possible so the
+            // description cannot reappear after the next page turn.
+            if page.len() > 1
+                && matches!(page.last(), Some(Piece::Picture { link: None, .. }))
+                && matches!(&piece, Piece::Note(text) if text.starts_with("Image: "))
+            {
+                if let (Some(picture), Some(from)) = (page.pop(), origins.pop()) {
+                    self.queue.push_front((origin, piece));
+                    self.queue.push_front((from, picture));
+                    break 'fill;
+                }
+            }
             // Does not fit whole. Take as much of it as fits here.
             if let Some((head, tail)) = cut(&page, &piece, fits) {
                 page.push(head);
