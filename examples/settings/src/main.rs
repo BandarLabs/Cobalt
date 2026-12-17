@@ -8078,10 +8078,8 @@ mod tests {
         }
     }
 
-    /// The one case with no room for both controls: the largest text, the
-    /// reader held sideways, and a banner over the page. The page turns
-    /// there, and it stays with the control the owner was using, so trying
-    /// again is a tap in the same place and not a page away.
+    /// A short viewport still needs two pages when the error banner
+    /// appears. Keep the control the reader was using in reach for retry.
     #[test]
     fn a_page_too_short_for_both_controls_turns_between_them_and_stays_on_the_one_tapped() {
         use kobo_sdk::KoboApp;
@@ -8089,11 +8087,15 @@ mod tests {
         while let Some(larger) = largest.larger() {
             largest = larger;
         }
-        let metrics = kobo_sdk::DisplayMetrics {
+        let clara = kobo_sdk::DisplayMetrics {
             width: 1448,
             height: 1072,
             text_scale: largest,
             ..CLARA_BW_METRICS
+        };
+        let metrics = kobo_sdk::DisplayMetrics {
+            height: 1000,
+            ..clara
         };
         let runner = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics);
         let mut context = runner.context();
@@ -8106,6 +8108,15 @@ mod tests {
             DeviceRequest::SetWarmth { percent: 50 },
             DeviceResult::Failed(kobo_sdk::DeviceError::Backend),
         );
+        // With compact section spacing the same banner fits above both
+        // controls on the full Clara panel, even at the largest size.
+        let full = kobo_sdk::AppRunner::with_metrics(Settings::default(), clara);
+        assert_eq!(settings.light_pages(&full.context()), 1);
+        let whole = settings.light_for(&full.context());
+        fits(&whole, clara, "both controls under the banner");
+        assert_eq!(brightness(&whole).unwrap().0, "40%");
+        assert_eq!(warmth_control(&whole).unwrap().0, "4 of 10");
+
         assert_eq!(settings.light_pages(&context), 2);
         let screen = settings.light_for(&context);
         fits(&screen, metrics, "the warmth page");
