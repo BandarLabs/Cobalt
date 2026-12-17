@@ -7322,6 +7322,7 @@ fn encode_node(
                 kobo_ui::Emphasis::Primary => 1,
                 kobo_ui::Emphasis::Inline => 2,
                 kobo_ui::Emphasis::CompactPrimary => 3,
+                kobo_ui::Emphasis::Outlined => 4,
             });
             push_string(output, label)?;
         }
@@ -8880,6 +8881,7 @@ fn decode_node(
                 1 => kobo_ui::Emphasis::Primary,
                 2 => kobo_ui::Emphasis::Inline,
                 3 => kobo_ui::Emphasis::CompactPrimary,
+                4 => kobo_ui::Emphasis::Outlined,
                 _ => kobo_ui::Emphasis::Normal,
             },
             label: reader.string()?,

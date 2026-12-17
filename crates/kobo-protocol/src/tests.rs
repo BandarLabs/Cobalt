@@ -2108,7 +2108,11 @@ fn a_notice_without_a_title_or_with_a_runaway_one_is_refused_at_both_ends() {
 
 #[test]
 fn compact_actions_keep_their_emphasis_on_the_wire() {
-    for emphasis in [kobo_ui::Emphasis::Inline, kobo_ui::Emphasis::CompactPrimary] {
+    for emphasis in [
+        kobo_ui::Emphasis::Inline,
+        kobo_ui::Emphasis::CompactPrimary,
+        kobo_ui::Emphasis::Outlined,
+    ] {
         let frame = Frame {
             version: VERSION,
             request_id: 42,

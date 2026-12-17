@@ -701,7 +701,7 @@ impl Vault {
             ])
         };
         if failures == 0 {
-            screen = screen.button("about", "About Vault");
+            screen = screen.rows([("about", "About Vault", "", Glyph::Book)]);
         }
         screen.build()
     }

@@ -256,7 +256,7 @@ impl Game {
             Route::Restart => ScreenBuilder::new("nonograms-restart")
                 .top_bar("Restart puzzle?")
                 .text("Clear every mark. You can undo this.")
-                .buttons([("confirm-reset", "Restart"), ("resume", "Resume")])
+                .action_pair(("confirm-reset", "Restart"), ("resume", "Resume"))
                 .build(),
         }
     }

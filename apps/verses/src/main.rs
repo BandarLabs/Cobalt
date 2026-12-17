@@ -682,7 +682,7 @@ impl Verses {
                 Some(notice) => panel.banner(BannerLevel::Attention, notice),
                 None => panel,
             };
-            panel.button("card", "Make a quote card")
+            panel.outlined_button("card", "Make a quote card")
         })
     }
 

@@ -4,8 +4,8 @@
   "short_label": "Verses",
   "summary": "Read a public-domain poem each day.",
   "page_description": "Discover a daily poem, browse its source, and keep favorites for later.",
-  "version": "0.1.21",
-  "release_notes": "Poems open with a two-line drop cap, a bold title and the poet’s name in italics. Stanzas share one margin through every page turn. Quote cards use the same type and spacing.",
+  "version": "0.1.22",
+  "release_notes": "Keep the poem and quote card actions distinct with the new button styles.",
   "glyph": "quote",
   "capabilities": [
     "network"
