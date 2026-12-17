@@ -77,6 +77,29 @@ fn serve(
     }
 }
 
+fn animated_gif() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut bytes, 2, 1, &[0, 0, 0, 255, 255, 255]).unwrap();
+        for pixels in [[0, 1], [1, 0]] {
+            encoder
+                .write_frame(&gif::Frame::from_indexed_pixels(2, 1, pixels, None))
+                .unwrap();
+        }
+    }
+    bytes
+}
+
+#[test]
+fn gif_rejects_animation_truncation_and_oversized_canvases() {
+    assert!(sniff(GIF));
+    assert!(!sniff(&animated_gif()));
+    assert!(!sniff(&GIF[..GIF.len() - 1]));
+    let mut huge = GIF.to_vec();
+    huge[6..10].fill(255);
+    assert!(!sniff(&huge));
+}
+
 #[test]
 fn sniff_accepts_raster_signatures_and_only_supported_bounded_svg() {
     assert!(sniff(PNG) && sniff(JPEG));
@@ -85,7 +108,7 @@ fn sniff_accepts_raster_signatures_and_only_supported_bounded_svg() {
         b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0"
     ));
     assert!(sniff(br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><path d="M0 0L10 0L10 10Z"/></svg>"#));
-    assert!(!sniff(GIF) && sniff(WEBP) && !sniff(HTML_ERROR));
+    assert!(sniff(GIF) && sniff(WEBP) && !sniff(HTML_ERROR));
     assert!(
         !sniff(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
             && !sniff(b"")
@@ -131,7 +154,7 @@ fn good_bodies_are_kept_by_authored_src_and_unsupported_formats_are_refused_per_
     serve(&runner, &mut supply, first, |i| match i {
         0 => TaskOutcome::Completed(PNG.to_vec()),
         1 => TaskOutcome::Completed(JPEG.to_vec()),
-        2 => TaskOutcome::Completed(GIF.to_vec()),
+        2 => TaskOutcome::Completed(animated_gif()),
         _ => TaskOutcome::Completed(WEBP.to_vec()),
     });
     let bodies = supply.outcome().expect("settled");
@@ -348,7 +371,12 @@ fn a_fetched_png_replaces_the_alt_text_and_a_refused_body_keeps_it() {
     let (shown, rgb_webp) = paint(PAGE, &webp);
     assert_eq!(marker(&shown), Some(1));
     assert!(rgb_webp != rgb_without);
-    for body in [GIF, HTML_ERROR] {
+    let mut gif = External::new();
+    gif.insert("https://cdn.example.test/logo.png".into(), GIF.to_vec());
+    let (shown, rgb_gif) = paint(PAGE, &gif);
+    assert_eq!(marker(&shown), Some(1));
+    assert!(rgb_gif != rgb_without);
+    for body in [animated_gif().as_slice(), HTML_ERROR] {
         let mut bad = External::new();
         bad.insert("https://cdn.example.test/logo.png".into(), body.to_vec());
         let (refused, rgb_bad) = paint(PAGE, &bad);

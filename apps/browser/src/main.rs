@@ -1472,18 +1472,38 @@ impl Browser {
         {
             return;
         }
-        // A tall illustration cannot fit Page's whole-image budget.
-        // Choose the paginated decoder before publishing a broken layout.
-        // Only switch for an actual Reader image, never a CSS background.
+        // Reader decodes pictures one screen at a time. Use it when
+        // article illustrations cannot coexist in Page's pixel budget.
+        // CSS backgrounds and other assets absent from Reader do not count.
+        let mut remaining = page_images::MAX_PIXELS;
         if bodies.iter().any(|(src, bytes)| {
-            local_art::strip_size(bytes).is_some()
-                && loaded.url.join(src).is_ok_and(|url| {
-                    loaded
-                        .document
-                        .images()
-                        .iter()
-                        .any(|i| i.local.is_none() && i.src == url)
-                })
+            if !loaded.url.join(src).is_ok_and(|url| {
+                loaded
+                    .document
+                    .images()
+                    .iter()
+                    .any(|i| i.local.is_none() && i.src == url)
+            }) {
+                return false;
+            }
+            if local_art::strip_size(bytes).is_some() {
+                return true;
+            }
+            if !image_supply::supported_raster(bytes) {
+                return false;
+            }
+            let Ok((w, h)) = kobo_image::size(bytes) else {
+                return false;
+            };
+            let pixels = u64::from(w) * u64::from(h);
+            if pixels > kobo_image::MAX_PIXELS {
+                return false;
+            }
+            let Some(left) = remaining.checked_sub(pixels) else {
+                return true;
+            };
+            remaining = left;
+            false
         }) {
             self.scroll_places.remove(url);
             loaded.paint_requested = false;
