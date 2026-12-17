@@ -2325,17 +2325,18 @@ impl Browser {
     fn render_target(&self) -> Option<&Url> {
         let url = match &self.view {
             View::Page => &self.loaded.as_ref()?.url,
-            View::Failed(url, _) if self.companion.can_interact(url) => url,
+            View::Failed(url, failure) if *failure != Failure::Denied => url,
             _ => return None,
         };
         kobo_browser_core::chromium::Renderer::eligible(url).then_some(url)
     }
 
     fn render_javascript(&mut self, context: &mut Context) {
+        self.menu_open = false;
         let Some(url) = self.render_target().map(Url::without_fragment) else {
+            self.companion.help = true;
             return;
         };
-        self.menu_open = false;
         self.companion.help = false;
         if self.companion.can_interact(&url) {
             if let Some(mut tab) = self.companion.interact(&url, &context.metrics()) {
@@ -2346,6 +2347,10 @@ impl Browser {
                 }
             }
         } else if let Some(task) = self.companion.start(context, &url, !self.pictures.colour()) {
+            self.companion.failed_page = match self.view {
+                View::Failed(_, failure) => Some(failure),
+                _ => None,
+            };
             self.pending = Some(Pending {
                 report_address: false,
                 post: false,
@@ -3201,7 +3206,15 @@ impl Browser {
             return screen;
         }
         screen.dialog("Render with JavaScript", "dismiss-js", |panel| {
-            if self.companion.paired() {
+            if self.render_target().is_none() {
+                let reason=match &self.view {
+                    View::Failed(_,Failure::Denied)=>"Network access for Browse is turned off in Settings.",
+                    View::Page if self.loaded.as_ref().is_some_and(|p|p.url.query().is_some())=>"This address contains a query. Browse keeps search terms and other URL parameters on the reader.",
+                    View::Failed(url,_) if url.query().is_some()=>"This address contains a query. Browse keeps search terms and other URL parameters on the reader.",
+                    _=>"Sidekick can only render public HTTPS pages without a query or a custom port.",
+                };
+                panel.text(reason).button("dismiss-js","Got it")
+            } else if self.companion.paired() {
                 panel.text("No page came back. Check Wi-Fi and Sidekick on your computer. Some sites block this view.")
                     .secondary("kobo sidekick run")
                     .buttons([("dismiss-js","Dismiss"),("retry-js","Try again")])
@@ -3354,7 +3367,22 @@ impl Browser {
                 })
             } else if self.menu_open {
                 builder.popover("browser-more", |menu| {
-                    let menu = menu.button("navigate", "Page tools");
+                    if matches!(
+                        self.view,
+                        View::Failed(..) | View::Unsupported(..) | View::Loading(_)
+                    ) {
+                        let menu = if matches!(self.view, View::Failed(..)) {
+                            menu.button("render-js", "Render with JavaScript")
+                        } else {
+                            menu
+                        };
+                        return menu
+                            .button("edit-address", "Edit address")
+                            .button("go-home", "Home");
+                    }
+                    let menu = menu
+                        .button("render-js", "Render with JavaScript")
+                        .button("navigate", "Page tools");
                     let menu = if self
                         .loaded
                         .as_ref()
@@ -3363,11 +3391,6 @@ impl Browser {
                         menu.button("forms", "Forms")
                     } else {
                         menu
-                    };
-                    let menu = if self.render_target().is_some() {
-                        menu.button("render-js", "Render with JavaScript")
-                    } else {
-                        menu.button("edit-address", "Edit address")
                     };
                     menu.button("add-favourite", "Bookmark page")
                         .button("bookmarks", "Bookmarks")
@@ -3542,8 +3565,10 @@ impl Browser {
                     .heading(heading)
                     .text(sentence)
                     .secondary(url.to_string());
-                if self.render_target().is_some() {
-                    builder = builder.button("render-js", "Render with JavaScript");
+                if self.render_target().is_some()
+                    && (*failure == Failure::Refused || self.companion.can_interact(url))
+                {
+                    builder = builder.button("retry-with-js", "Render with JavaScript");
                 }
                 if failure.worth_retrying() {
                     builder = builder.button("retry", "Try again");
@@ -3785,8 +3810,10 @@ impl KoboApp for Browser {
             self.show(context);
             return;
         }
-        if action == action_id("render-js")
-            && (self.menu_open || matches!(self.view, View::Failed(..)))
+        if ((action == action_id("render-js")
+            && self.menu_open
+            && matches!(self.view, View::Page | View::Failed(..)))
+            || (action == action_id("retry-with-js") && matches!(self.view, View::Failed(..))))
             && self.pending.is_none()
         {
             self.render_javascript(context);
@@ -4145,7 +4172,15 @@ impl KoboApp for Browser {
                     return;
                 }
                 renderer::Reply::Native => {
+                    let failed = self
+                        .companion
+                        .failed_page
+                        .take()
+                        .map(|why| View::Failed(pending.url.clone(), why));
                     self.stop(context);
+                    if let Some(view) = failed {
+                        self.view = view;
+                    }
                     self.companion.help = true;
                     self.show(context);
                     return;

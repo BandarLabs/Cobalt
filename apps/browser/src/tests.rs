@@ -5795,6 +5795,55 @@ fn back_preserves_a_short_last_screen_below_the_scroll_limit() {
 }
 
 #[test]
+fn javascript_menu_keeps_query_urls_local_and_retries_the_failed_page() {
+    let mut r = runner(TextScale::Default);
+    let m = r.context().metrics();
+    let button = |r: &AppRunner<Browser>, name: &str| {
+        let l = r
+            .app()
+            .screen(&m)
+            .build()
+            .layout_with(&m, &Chrome::measuring(true));
+        let id = action_id(name);
+        let rect = l
+            .rect_of_action(id)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(
+            l.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+            Some(id)
+        );
+    };
+    local_page(&mut r, "https://example.org/watch?v=private");
+    r.app_mut().companion.configure(Some(
+        format!("{}\n192.168.1.9:9331", "x".repeat(44)).as_bytes(),
+    ));
+    r.action(action_id("browser-more"));
+    button(&r, "render-js");
+    let commands = r.action(action_id("render-js"));
+    assert!(r.app().companion.help && r.app().pending.is_none());
+    assert!(!commands.iter().any(|c| matches!(
+        c,
+        kobo_sdk::Command::Spawn {
+            work: Task::Post { .. },
+            ..
+        }
+    )));
+    r.action(action_id("dismiss-js"));
+    let url = Url::parse("https://example.org/story").unwrap();
+    r.app_mut().view = View::Failed(url.clone(), Failure::Refused);
+    button(&r, "browser-more");
+    r.action(action_id("browser-more"));
+    button(&r, "render-js");
+    r.action(action_id("render-js"));
+    assert_eq!(r.app().pending.as_ref().unwrap().url, url);
+    r.task_outcome(pending_task(&r), TaskOutcome::Failed(TaskError::TimedOut));
+    assert!(r.app().companion.help);
+    assert_eq!(r.app().view, View::Failed(url.clone(), Failure::Refused));
+    r.action(action_id("retry-js"));
+    assert_eq!(r.app().pending.as_ref().unwrap().url, url);
+}
+
+#[test]
 fn javascript_setup_is_explicit_and_reload_stays_on_the_reader() {
     let mut r = runner(TextScale::Default);
     open_web_page(&mut r, "<html><title>Article</title><p>Hello</p></html>");

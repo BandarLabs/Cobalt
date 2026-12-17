@@ -17,3 +17,16 @@ Open `index.html` to inspect all four screenshots per case. The counts in `resul
 Run `python3 apps/browser/tests/wpt/render.py /tmp/browse-wpt --expanded`. The 335 pairs span backgrounds, borders, boxes, display, cascade, colors, fonts, lists, flow, selectors, syntax, tables and text. Each extra manifest row ends with expectations for Browse and Chrome. A `match` must stay exact. An `open` result is reported and counted as a mismatch whenever pixels differ or a canvas is blank. Use `--strict` to fail on every mismatch. A renderer refusal is recorded in a .refused file and counted as a mismatch. Missing output and invalid dimensions always fail.
 
 The sample takes static test files from the pinned CSS2 tree, shuffling within each directory with seed 1729 and alternating directories. It excludes dependencies such as Ahem, scripts and linked resources. The selection was fixed before comparing output. Some families, especially first-letter punctuation, appear frequently. Several tests share a reference. A score describes these pairs and this viewport only. It does not establish cross-browser parity.
+
+### December 17 comparison
+
+Browse matched 332 of 335 pairs and Chrome 159 matched 317. All 184 previously
+required Browse matches stayed exact. The expanded manifest now requires 148
+additional matches. Only one nonuniform test image matched across engines.
+
+Three Browse pairs remain open in both engines.
+
+- `first-line-inherit-001` produces two white canvases, which the runner rejects.
+- `root-box-003` hides the root. Both engines paint white and the reference is green.
+- `inherit-computed-001` uses an inherited border. Both engines resolve
+  `currentColor` on the child and paint it red. The reference paints it black.

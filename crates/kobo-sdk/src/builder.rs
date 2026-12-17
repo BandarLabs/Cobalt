@@ -1530,7 +1530,7 @@ impl ScreenBuilder {
             ("forward", "Forward", kobo_ui::Glyph::Next),
             ("reload", "Retry", kobo_ui::Glyph::Refresh),
             ("edit-address", "Address", kobo_ui::Glyph::Keyboard),
-            ("go-home", "Home", kobo_ui::Glyph::Reader),
+            ("browser-more", "More", kobo_ui::Glyph::More),
         ])
     }
 

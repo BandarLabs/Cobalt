@@ -1138,6 +1138,13 @@ impl Converter<'_> {
             push_text(&mut gather.inlines, &self.text_of(handle));
             return;
         }
+        // Reader removes the line boxes separating metadata from its
+        // value. Keep the boundary while preserving emphasis and links.
+        let block_label = matches!(tag.as_str(), "small" | "strong" | "b" | "span" | "time")
+            && self.styles.is_block(self.nodes, handle);
+        if block_label && !gather.inlines.is_empty() && !inline_tail_space(&gather.inlines) {
+            push_text(&mut gather.inlines, " ");
+        }
         match tag.as_str() {
             "em" | "i" | "cite" | "dfn" | "var" | "strong" | "b"
                 if self.font_treatments.is_some() =>
@@ -1200,13 +1207,11 @@ impl Converter<'_> {
                 self.inlines_in(handle, depth, gather);
                 push_text(&mut gather.inlines, " ");
             }
-            "span" | "time" if self.styles.is_block(self.nodes, handle) => {
-                push_text(&mut gather.inlines, " ");
-                self.inlines_in(handle, depth, gather);
-                push_text(&mut gather.inlines, " ");
-            }
             "span" | "time" => self.inline_label(handle, depth, gather),
             _ => self.inlines_in(handle, depth, gather),
+        }
+        if block_label && !inline_tail_space(&gather.inlines) {
+            push_text(&mut gather.inlines, " ");
         }
     }
 
@@ -1223,14 +1228,33 @@ impl Converter<'_> {
                 s.split_ascii_whitespace()
                     .any(|c| c.starts_with("gap-") && !c.ends_with("-0"))
             });
-        let chip = classes
+        let chip = classes.split_ascii_whitespace().any(|c| {
+            c == "chip" || c.ends_with("_chip") || c.ends_with("-chip") || c == "inline-flex"
+        });
+        // A standalone badge often relies on CSS padding to separate it
+        // from a heading or a link. Reader removes that visual boundary.
+        let badge = classes
             .split_ascii_whitespace()
-            .any(|c| c == "chip" || c.ends_with("_chip"));
-        if (gap || chip) && !gather.inlines.is_empty() && !inline_tail_space(&gather.inlines) {
+            .any(|c| c == "badge" || c.ends_with("_badge") || c.ends_with("-badge"));
+        // Two-part labels often use an external stylesheet to stack
+        // the name and description. Restrict this to a complete pair
+        // inside a div so ordinary inline word fragments stay together.
+        let description = self.nodes[handle].parent.is_some_and(|parent| {
+            let [name, detail] = self.nodes[parent].children.as_slice() else {
+                return false;
+            };
+            *detail == handle
+                && self.tag(parent) == Some("div")
+                && self.tag(*name) == Some("strong")
+        });
+        if (gap || chip || badge || description)
+            && !gather.inlines.is_empty()
+            && !inline_tail_space(&gather.inlines)
+        {
             push_text(&mut gather.inlines, " ");
         }
         self.inlines_in(handle, depth, gather);
-        if margin
+        if margin || (badge && !inline_tail_space(&gather.inlines))
             || gather.inlines.last().is_some_and(|i| {
                 matches!(i, Inline::Text(t) | Inline::ColouredText { text: t, .. } if t.ends_with(':'))
             })
@@ -2695,5 +2719,31 @@ mod local_math_tests {
         assert!(inline_tex("Between $5 and $20.").is_none());
         assert!(inline_tex("Save $5 on each $20 purchase.").is_none());
         assert!(inline_tex(r"$$\frac{x}{y}$$").is_none());
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+    #[test]
+    fn reader_separates_badges_without_splitting_inline_words() {
+        let url = Url::parse("https://example.org/").unwrap();
+        let doc = crate::parse_styled_document(
+            br#"<style>.metric small { display:block }</style>
+                <h2><span class="entry__badge">Security</span><a href="/news">Release</a></h2>
+                <p>pre<span>fix</span></p>
+                <div><strong>Service</strong><span>Healthy</span></div>
+                <div class="metric"><small>Count</small><strong>123</strong></div>
+                <div><span class="meta-chip">Red</span><span class="inline-flex">Blue</span></div>"#,
+            &url, &Limits::DEFAULT,
+        );
+        let mut text = String::new();
+        visible_text(&doc.blocks, &mut text);
+        assert!(text.contains("Security Release"), "{text:?}");
+        assert!(text.contains("prefix"));
+        for pair in ["Service Healthy", "Count 123", "Red Blue"] {
+            assert!(text.contains(pair), "{text:?}");
+        }
+        assert_eq!(doc.links.len(), 1);
     }
 }
