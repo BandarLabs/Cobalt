@@ -621,7 +621,28 @@ impl<F: FontProvider> Painter<'_, F> {
         commands: &mut Vec<Command>,
         origin: (i64, i64),
     ) -> Result<(i64, Option<i64>), &'static str> {
-        let style = self.tree.boxes[table].style;
+        let mut style = self.tree.boxes[table].style;
+        if let (Length::Percent(p), Some(h)) = (style.height, self.containing_height.take()) {
+            style.height =
+                Length::Px(u32::try_from(u64::from(h) * u64::from(p) / 10000).unwrap_or(u32::MAX));
+        }
+        if style.height == Length::Auto
+            && self.tree.boxes[table].parent.is_some_and(|parent| {
+                let s = self.tree.boxes[parent].style;
+                matches!(
+                    s.display,
+                    crate::computed_style::Display::Flex
+                        | crate::computed_style::Display::InlineFlex
+                ) && matches!(
+                    s.page.flex_direction,
+                    crate::computed_style::Flow::Column
+                        | crate::computed_style::Flow::ColumnReverse
+                )
+            })
+            && style.flex_grow == 0
+        {
+            style.height = style.flex_basis;
+        }
         if style.direction != Direction::Ltr
             || !matches!(
                 style.positioned.position,
@@ -698,6 +719,19 @@ impl<F: FontProvider> Painter<'_, F> {
                     return Err("table-row-border");
                 }
             }
+            // A rowspan cannot extend through the end of its row group.
+            let ends_group = row.is_some_and(|id| {
+                let parent = self.tree.boxes[id].parent;
+                parent.is_some_and(|k| {
+                    self.tree.boxes[k].kind == BoxKind::TableRowGroup
+                        && self.tree.boxes[k]
+                            .children
+                            .iter()
+                            .rev()
+                            .find(|&&i| self.tree.boxes[i].kind == BoxKind::TableRow)
+                            == Some(&id)
+                })
+            });
             let mut row_cells = Vec::new();
             for &cell in children {
                 let node = &self.tree.boxes[cell];
@@ -728,7 +762,8 @@ impl<F: FontProvider> Painter<'_, F> {
                 {
                     return Err("table-cell-padding");
                 }
-                if node.table_span.1 != 1 || !(1..=64).contains(&node.table_span.0) {
+                if (node.table_span.1 != 1 && !ends_group) || !(1..=64).contains(&node.table_span.0)
+                {
                     return Err("table-span-not-wired");
                 }
                 if !matches!(
@@ -773,7 +808,11 @@ impl<F: FontProvider> Painter<'_, F> {
                 Length::Px(v) => v.max(edges),
                 _ => edges,
             };
-            let width = used(style.width, horizontal_edges);
+            let width = if matches!(style.width, Length::Percent(_)) {
+                available.max(horizontal_edges)
+            } else {
+                used(style.width, horizontal_edges)
+            };
             let height = i64::from(used(
                 style.height,
                 style.padding_top.saturating_add(style.padding_bottom),

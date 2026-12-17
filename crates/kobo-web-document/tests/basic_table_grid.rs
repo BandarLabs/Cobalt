@@ -78,7 +78,7 @@ fn columns_align_across_rows() {
 
 #[test]
 fn unsupported_cell_span_uses_counted_content_preserving_fallback() {
-    let html=br"<!doctype html><style>table{display:table}tbody{display:table-row-group}tr{display:table-row}td{display:table-cell;background:#123456}</style><table><tr><td rowspan=2>A</td></tr></table>";
+    let html=br"<!doctype html><style>table{display:table}tbody{display:table-row-group}tr{display:table-row}td{display:table-cell;background:#123456}</style><table><tr><td rowspan=2>A</td></tr><tr></tr></table>";
     let mut style = kobo_web_document::parse_style_tree_with_inline_sheets_and_selectors(
         html,
         &[],
@@ -180,7 +180,7 @@ fn cell_backgrounds_fill_the_shared_row_height_and_padding_is_reserved() {
 fn page_intake_retains_native_tables_and_stacks_unsupported_spans() {
     use kobo_web_document::basic_page::normalize_for_basic_full;
     let ((bytes, _), _, _) = normalize_for_basic_full(
-        br"<!doctype html><table><tr><td rowspan=2>A</td></tr></table><p>After</p>",
+        br"<!doctype html><table><tr><td rowspan=2>A</td></tr><tr></tr></table><p>After</p>",
         800,
     );
     assert!(String::from_utf8_lossy(&bytes).contains("<table>"));

@@ -727,11 +727,23 @@ impl PageView {
         self.raster_at(top, bottom, self.screen_device_px())
     }
 
+    pub(crate) fn raster_at(&self, top: u32, bottom: u32, panel: (u32, u32)) -> Vec<u8> {
+        self.raster_content(top, bottom, panel, panel.0)
+    }
+
+    /// Keep the full picture stride while mapping the page into its usable
+    /// width. The unpainted edge leaves room for browser controls.
     #[expect(
         clippy::too_many_lines,
         reason = "all display commands share one clip stack"
     )]
-    pub(crate) fn raster_at(&self, top: u32, bottom: u32, panel: (u32, u32)) -> Vec<u8> {
+    pub(crate) fn raster_content(
+        &self,
+        top: u32,
+        bottom: u32,
+        panel: (u32, u32),
+        content_width: u32,
+    ) -> Vec<u8> {
         let (width, height) = panel;
         if let Some(packed) = &self.capture {
             let mut rgb = vec![255; width as usize * height as usize * 3];
@@ -748,7 +760,7 @@ impl PageView {
             return rgb;
         }
         let grid = Grid {
-            panel,
+            panel: (content_width.min(width), height),
             css: (self.css_width, self.page_height_css),
         };
         let mut buffer = vec![255u8; width as usize * height as usize * 3];
@@ -2327,9 +2339,23 @@ mod tests {
     }
 
     #[test]
+    fn final_row_span_stops_at_the_row_group_and_keeps_links() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let html = br#"<!doctype html><table><thead><tr><th rowspan=2><a href="/header">Header</a></th></tr></thead><tbody><tr><td><a href="/cell">Cell</a></td></tr></tbody></table>"#;
+        let view = PageView::paint(html, 536, 724, 2, &face, &face, &face).unwrap();
+        assert_eq!(view.links(), &["/header".to_string(), "/cell".to_string()]);
+        assert_eq!(view.screen_links(0), vec![0, 1]);
+        assert!(!view
+            .stats
+            .approximations
+            .contains_key("table-stacked-fallback"));
+        assert_eq!(view.stats.text_blocks_painted, 2);
+    }
+
+    #[test]
     fn native_table_links_survive_grid_and_spanning_fallback() {
         let face = PageFontAdapter::bundled().expect("bundled faces");
-        let html = br#"<!doctype html><table><tr><td><a href="/grid">Grid link</a></td><td>Second</td></tr></table><table><caption>Caption retained</caption><tr><td rowspan=2><a href="/stack">Stack link</a></td></tr></table><p>After</p>"#;
+        let html = br#"<!doctype html><table><tr><td><a href="/grid">Grid link</a></td><td>Second</td></tr></table><table><caption>Caption retained</caption><tr><td rowspan=2><a href="/stack">Stack link</a></td></tr><tr></tr></table><p>After</p>"#;
         let view = PageView::paint(html, 536, 724, 2, &face, &face, &face).expect("paint");
         assert_eq!(view.links(), &["/grid".to_string(), "/stack".to_string()]);
         assert!(view.stats.skips.is_empty(), "{:?}", view.stats.skips);

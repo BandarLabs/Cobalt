@@ -4522,11 +4522,18 @@ fn identity_picture_transfer_is_byte_exact_rgb_and_grey() {
                     }
                 })
                 .unwrap();
-            assert_eq!(w, sw);
+            assert_eq!(w, u32::try_from(p.metrics.width).unwrap());
+            assert!(w > sw && w - sw < 32);
             assert!(h <= sh);
-            let source = &rgb[..(w * h * 3) as usize];
+            // The body bytes must transfer exactly. Only the scroll gutter
+            // adds pixels to the right of the measured page.
+            let mut source = Vec::new();
+            for row in rgb.chunks_exact(sw as usize * 3).take(h as usize) {
+                source.extend_from_slice(row);
+                source.resize(source.len() + 3 * (w - sw) as usize, 255);
+            }
             let expected = if colour {
-                source.to_vec()
+                source
             } else {
                 source
                     .chunks_exact(3)

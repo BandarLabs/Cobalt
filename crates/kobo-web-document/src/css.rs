@@ -346,6 +346,8 @@ pub(crate) enum Pseudo {
     DetailsContent,
     DetailsBefore,
     DetailsAfter,
+    DetailsFirstLetter,
+    DetailsFirstLine,
     FirstLetter,
     FirstLine,
     Before,
@@ -613,12 +615,13 @@ pub(crate) fn referenced_attribute_names(css: &str) -> std::collections::BTreeSe
         }
     }
     // Value-level references: `content: attr(<name>)` reads the attribute too.
-    let lower = css.to_ascii_lowercase();
+    let lower = folded;
     let mut at = 0;
     while let Some(found) = lower[at..].find("attr(") {
         let start = at + found + 5;
         let end = lower[start..].find(')').map_or(lower.len(), |e| start + e);
         let name = lower[start..end]
+            .trim_start()
             .split(|c: char| c == ',' || c.is_ascii_whitespace())
             .next()
             .unwrap_or("")

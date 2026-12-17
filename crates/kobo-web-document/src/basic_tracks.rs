@@ -105,6 +105,10 @@ fn item_style(s: &css::Computed) -> Style {
             width: dimension(s.width),
             height: dimension(s.height),
         },
+        aspect_ratio: match s.page.aspect_ratio {
+            (0, _) | (_, 0) => None,
+            (x, y) => Some(f32::from(x) / f32::from(y)),
+        },
         min_size: Size {
             width: dimension(s.min_width),
             height: dimension(s.min_height),
@@ -296,6 +300,16 @@ impl<F: FontProvider> Painter<'_, F> {
             && !p.vertical_flow
             && p.align_content.is_none()
             && !matches!(style.height, Length::Px(_))
+            // Multi-word labels need shaped intrinsic widths to avoid
+            // wrapping their final word. Preserve the bounded overflow
+            // fallback for rows containing unbreakable tokens.
+            && !kids.iter().all(|&c| {
+                let item = &self.tree.boxes[c];
+                item.kind == BoxKind::Block
+                    && item.style.width == Length::Auto
+                    && item.children.len() == 1
+                    && self.tree.boxes[item.children[0]].text.as_deref().is_some_and(|s|s.split_whitespace().nth(1).is_some())
+            })
             && !kids
                 .iter()
                 .any(|&id| matches!(self.tree.boxes[id].style.margin_left,Margin::Px(n) if n!=0))
@@ -328,6 +342,17 @@ impl<F: FontProvider> Painter<'_, F> {
                 b.style
             };
             let mut item = item_style(&s);
+            if let (Some(ratio), Length::Px(height)) = (item.aspect_ratio, style.height) {
+                if !grid
+                    && p.flex_direction == Flow::Row
+                    && s.width == Length::Auto
+                    && s.height == Length::Auto
+                    && style.align_items == css::AlignItems::Stretch
+                    && s.page.align_self.is_none()
+                {
+                    item.size.width = length(height as f32 * ratio);
+                }
+            }
             if p.flex_wrap != Wrap::NoWrap
                 && s.page.self_baseline == Some(false)
                 && matches!(s.width,Length::Px(n) if n>=width)
@@ -341,7 +366,11 @@ impl<F: FontProvider> Painter<'_, F> {
             let mut w = 0.;
             let mut h = 0.;
             if text || self.deep_pure_inline(&b.children) {
-                w = self.estimate_text_width(child, style.font_size) as f32;
+                w = if s.width == Length::Auto && !grid && !floats {
+                    self.intrinsic_text_width(child, style.font_size)
+                } else {
+                    self.estimate_text_width(child, style.font_size)
+                } as f32;
                 if w > 0. {
                     let size = self.font_size(child);
                     let hard_breaks = b
@@ -480,7 +509,14 @@ impl<F: FontProvider> Painter<'_, F> {
         }
         root_style.box_sizing = BoxSizing::BorderBox;
         root_style.display = if grid { Display::Grid } else { Display::Flex };
-        root_style.grid_template_columns = tracks(p.grid_columns, width);
+        let track_width = match style.max_width {
+            Length::Px(px) => width.min(px),
+            Length::Percent(p) => {
+                width.min(u32::try_from(u64::from(width) * u64::from(p) / 10000).unwrap_or(width))
+            }
+            Length::Auto => width,
+        };
+        root_style.grid_template_columns = tracks(p.grid_columns, track_width);
         root_style.grid_template_rows = tracks(p.grid_rows, width);
         root_style.flex_direction = direction;
         root_style.flex_wrap = wrap;
@@ -489,22 +525,29 @@ impl<F: FontProvider> Painter<'_, F> {
             height: gap(p.row_gap, style.font_size),
         };
         root_style.align_items = Some(alignment(style.align_items));
-        root_style.justify_content = Some(
-            if grid && style.justify_content == css::JustifyContent::FlexStart {
-                AlignContent::Stretch
-            } else {
-                distribution(style.justify_content)
-            },
-        );
+        root_style.justify_content = Some(if p.justify_left {
+            AlignContent::Start
+        } else if grid && style.justify_content == css::JustifyContent::FlexStart {
+            AlignContent::Stretch
+        } else {
+            distribution(style.justify_content)
+        });
         root_style.align_content = p
             .align_content
             .map(distribution)
             .or_else(|| grid.then_some(AlignContent::Stretch));
         if node.kind != BoxKind::Flex {
-            let bottom = inline
-                && kids.iter().any(|&id| {
-                    self.tree.boxes[id].style.vertical_align == css::VerticalAlign::Bottom
+            let empty_baselines = inline
+                && kids.iter().all(|&id| {
+                    let item = &self.tree.boxes[id];
+                    item.children.is_empty()
+                        && item.style.vertical_align == css::VerticalAlign::Baseline
                 });
+            let bottom = empty_baselines
+                || inline
+                    && kids.iter().any(|&id| {
+                        self.tree.boxes[id].style.vertical_align == css::VerticalAlign::Bottom
+                    });
             root_style.align_items = Some(if bottom {
                 AlignItems::End
             } else {

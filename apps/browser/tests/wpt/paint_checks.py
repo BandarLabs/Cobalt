@@ -17,6 +17,51 @@ def painted(test, image):
         return unequal.point([255] + [0] * 255).getbbox()
 
     red, blue, green = (255, 0, 0), (0, 0, 255), (0, 128, 0)
+    if name in {
+        "abspos-after-spanner-static-pos",
+        "nested-inline-abspos-child-with-siblings",
+        "position-absolute-center-001",
+        "block-size-with-min-or-max-content-7",
+        "flex-item-percentage-in-nested-flex-bsize-001",
+        "position-absolute-center-006",
+        "float-clearance-with-margin-collapse-and-fit-content-and-padding-percentage-004",
+        "internal-containing-block-001",
+        "multicol-nested-031",
+        "position-relative-003",
+        "margin-collapse-with-indefinite-block-size-003",
+        "grid-with-aspect-ratio-uses-content-box-height-for-track-sizing",
+        "multicol-span-all-012",
+        "table-has-box-sizing-border-box-001",
+        "table-intrinsic-size-002",
+        "table-as-item-inflexible-in-column-1",
+    }:
+        square = box(green)
+        return bool(
+            square
+            and red not in colors
+            and colors[green] == 10000
+            and square[2] - square[0] == square[3] - square[1] == 100
+        )
+    if name == "collapsed-border-large-rowgroup-002":
+        # Matching cell content alone misses a dropped outer table border.
+        cyan = (0, 255, 255)
+        bounds = box(cyan)
+        if not bounds:
+            return False
+        x, y, right, bottom = bounds
+        return (
+            right - x > 16 and bottom - y > 16
+            and colors[cyan] == 16 * (right - x + bottom - y - 16)
+            and (0, 0, 0) in colors
+        )
+    if name == "select-4-option-optgroup-display-none":
+        # The visible group label must survive display:contents.
+        return colors.get(green, 0) > 20 and red not in colors
+    if name == "subpixel-collapsed-borders-002":
+        return colors.get(green, 0) >= 1000 and red not in colors
+    if name in {"absolute-fixed-in-legend", "legend-position-relative",
+                "fieldset-border-gap-position-relative"}:
+        return colors.get((0, 255, 0), 0) >= 5000 and red not in colors
     if name in {"clone-nowrap-intrinsic-size-bidi", "multicol-span-all-fieldset-002"}:
         return omitted_detail(test, image) is None
     if name.startswith("list-style-position-applies-to-"):

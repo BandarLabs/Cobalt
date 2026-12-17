@@ -72,18 +72,30 @@ omissions in each case's `issues` list. They are excluded from
 `browse_after_checks` and fail `--strict` even if both Browse images match.
 Unprobed pairs may still have shared rendering defects.
 
-### Browse 0.1.9 snapshot
+### Browse 0.1.11 snapshot
 
-At 800 × 600 with JavaScript off, Browse matched 483 of 552 references and
-Chrome 159 matched 518. Only 16 test images were identical across engines.
+On December 18, 2026, the desktop Page painter matched 528 of 552
+references at 800 × 600 with JavaScript off. Chrome 159.0.8154.108 matched
+518. Only 16 test images were identical between engines.
 
-Browse 0.1.8 matched 480 after drawing checks. The three shared omissions
-now have visible paint on both sides of their pairs. Check the backgrounds
-and borders on cloned bidirectional fragments, the column rules on either
-side of a fieldset spanner, and the size of MathML operator backgrounds.
-These checks do not establish full bidi or mathematical layout support.
+| Cases | Pairs | Browse | Chrome |
+| --- | ---: | ---: | ---: |
+| CSS | 470 | 449 | 440 |
+| HTML | 59 | 56 | 56 |
+| MathML | 23 | 23 | 22 |
 
-The 69 remaining Browse pairs include 66 pixel differences and three uniform
-images. These results use the Page painter. The offscreen ARM harness reuses
-the same inputs and viewport. Live panel captures use the reader’s own
-viewport and grayscale output and must be reported separately.
+Browse 0.1.9 matched 483 pairs. The same inputs now have 45 more required
+matches. All 76 visible paint checks passed, including checks for a cyan
+collapsed table border and a green option group label. Both details were
+missing from matching test and reference images during development.
+
+The 24 open pairs include 21 pixel differences and three uniform images.
+The latter cover first-line inheritance, root box painting and fixed
+positioning. The harness rejects uniform images even if they are identical.
+Four of the other open pairs also differ in Chrome. The remaining
+differences include nested columns, vertical and wrapping flex layouts,
+SVG display handling, table row groups, shadows and fieldset legends.
+
+These counts cover only this static sample. Screenshots from live sites
+on a reader use its own viewport, grayscale display and Page or Reader
+mode. Keep those results separate from the desktop comparisons.
