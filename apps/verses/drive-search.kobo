@@ -4,14 +4,14 @@
 # made from a searched poem. Assertions stay on what PoetryDB has held for
 # years: Keats's poems and their line counts.
 wait-for-id poem-menu
-wait-idle
+wait-idle 20000
 tap Browse
 wait-for Poems
 tap Search
 wait-for Poets to start with
 tap John Keats
-wait-for poems for
-wait-idle
+wait-idle 20000
+expect poems for
 expect John Keats
 expect A Thing of Beauty
 expect lines ·
@@ -23,8 +23,8 @@ wait-for 2 of
 clean
 shot results-page-two
 tap-paged In Drear-Nighted December
-wait-for In drear-nighted December
-wait-idle
+wait-idle 20000
+expect In drear-nighted December
 expect John Keats
 clean
 shot searched-poem
@@ -49,8 +49,8 @@ shot searched-card
 tap Back
 wait-idle
 tap More by this poet
-wait-for poems for
-wait-idle
+wait-idle 20000
+expect poems for
 expect A Thing of Beauty
 tap Back
 wait-for Favorites
@@ -81,7 +81,8 @@ tap-id search-field
 wait-for Type here
 type qzxv
 tap Search
-wait-for No poems found
+wait-idle 20000
+expect No poems found
 clean
 shot no-matches
 expect-missing couldn't open
