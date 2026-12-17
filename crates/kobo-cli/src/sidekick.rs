@@ -52,7 +52,7 @@ const DEVICE_STATE: &str = "/mnt/onboard/.adds/cobalt/state";
 
 const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --browser-live | --no-browser]\n\
                      \x20      kobo sidekick setup [AGENT] | run [--foreground] | status [--json] | stop | sample | test [--json]\n\
-                     \x20      kobo sidekick keep [--once]\n\
+                     \x20      kobo sidekick keep [--once] | revoke-browser\n\
                      \n\
                      The helper on this computer that the reader's Sidekick and Deck apps talk to: a\n\
                      coding agent's questions are answered from the reader, and Deck's pads run here.\n\
@@ -94,7 +94,9 @@ Each is given where to reach this computer:
                   computer over TLS. Requires Node.js and Chrome or Chromium.
   --browser-live  Also enable interactive tabs via Render with JavaScript.
                   Taps and text sent in these tabs go through this computer.
-  --no-browser    Remove this reader’s Browse pairing.
+  --no-browser    Revoke this reader’s Browse access and remove its pairing.
+
+Run kobo sidekick revoke-browser to revoke all Browse access without a reader.
   --tailnet       This computer's Tailscale name only.
   --host ADDRESS  The address or name you give, only. Repeat it to name more in
                   the certificates; the reader is given the first, or the
@@ -140,6 +142,11 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
                 Ok(())
             }
             ("stop", []) => stop(),
+            ("revoke-browser", []) => {
+                revoke_browser(&config()?, None)?;
+                println!("Revoked all Browse pairings on this computer.");
+                Ok(())
+            }
             ("keep", []) => {
                 keep::command(false);
                 Ok(())
@@ -153,6 +160,30 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             _ => Err(USAGE.to_owned()),
         },
         None => Err(USAGE.to_owned()),
+    }
+}
+
+fn print_browser_status(browser: Option<(bool, bool)>) {
+    if let Some((enable, live)) = browser {
+        println!(
+            "{}",
+            if live {
+                "Interactive browsing enabled. This computer receives taps and text in live tabs, including Google Maps."
+            } else if enable {
+                "In Browse, choose More → Render with JavaScript to request a snapshot."
+            } else {
+                "Removed the Browse pairing."
+            }
+        );
+    }
+}
+
+fn browser_reader(destination: Option<&Destination>) -> Result<String, String> {
+    match destination {
+        Some(Destination::Simulator) => Ok("simulator".to_owned()),
+        Some(Destination::Reader(_, Some(name))) => Ok(format!("reader:{name}")),
+        Some(Destination::Reader(host, None)) => Ok(format!("host:{host}")),
+        None => Err("Choose a saved reader, --device or --sim to pair Browse.".into()),
     }
 }
 
@@ -190,12 +221,15 @@ fn init(arguments: &[String]) -> Result<(), String> {
     } = mint(&helper, &hosts, prefer_tailnet, simulator)?;
     let mut pairing = Pairing::gather(&computers)?;
     if let Some((enable, live)) = browser {
-        if destination.is_none() {
-            return Err("Choose a saved reader, --device or --sim to pair Browse.".into());
-        }
-        pairing
-            .apps
-            .push(browser_pairing(enable, live, &computers, simulator)?);
+        let reader = browser_reader(destination.as_ref())?;
+        pairing.apps.push(browser_pairing(
+            &config()?,
+            &reader,
+            enable,
+            live,
+            &computers,
+            simulator,
+        )?);
     }
     let Some(destination) = destination else {
         println!(
@@ -242,18 +276,7 @@ fn init(arguments: &[String]) -> Result<(), String> {
             changed
         }
     };
-    if let Some((enable, live)) = browser {
-        println!(
-            "{}",
-            if live {
-                "Interactive browsing enabled. This computer receives taps and text in live tabs, including Google Maps."
-            } else if enable {
-                "In Browse, choose More → Render with JavaScript to request a snapshot."
-            } else {
-                "Removed the Browse pairing."
-            }
-        );
-    }
+    print_browser_status(browser);
     if restart {
         println!("{RESTART_ONCE}");
     }
@@ -463,8 +486,41 @@ pub(crate) struct AppPairing {
     value: Option<String>,
 }
 
-// A separate random credential keeps the browser out of Sidekick's other routes.
+// The old credential was shared, so it cannot be revoked for just one reader.
+fn revoke_browser(root: &Path, reader: Option<&str>) -> Result<(), String> {
+    let missing = |error: std::io::Error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Ok(())
+        } else {
+            Err(error.to_string())
+        }
+    };
+    fs::remove_file(root.join("browser-token")).or_else(missing)?;
+    let entries = match fs::read_dir(root.join("browser-pairings")) {
+        Ok(entries) => entries,
+        Err(error) => return missing(error),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        if let Some(reader) = reader {
+            let grant = fs::read_to_string(entry.path()).map_err(|e| e.to_string())?;
+            if grant.lines().nth(1) != Some(reader) {
+                continue;
+            }
+        }
+        fs::remove_file(entry.path()).or_else(missing)?;
+    }
+    Ok(())
+}
+
 fn browser_pairing(
+    root: &Path,
+    reader: &str,
     enable: bool,
     live: bool,
     computers: &[String],
@@ -475,33 +531,28 @@ fn browser_pairing(
         key: "chromium",
         value: None,
     };
+    let identity = crate::sha256::hex_digest(reader.as_bytes());
+    revoke_browser(root, Some(&identity))?;
     if !enable {
         return Ok(pairing);
     }
-    let file = config()?.join("browser-token");
-    let token = if file.exists() {
-        fs::read_to_string(&file).map_err(|e| e.to_string())?
-    } else {
-        use std::io::Write;
-        let mut bytes = [0_u8; 32];
-        kobo_abi::entropy::random_bytes(&mut bytes).map_err(|e| e.to_string())?;
-        let token = super::base64_encode(&bytes);
-        let mut options = fs::OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        options
-            .open(&file)
-            .and_then(|mut f| f.write_all(token.as_bytes()))
-            .map_err(|e| e.to_string())?;
-        token
-    };
-    if token.len() != 44 {
-        return Err("Invalid Browse pairing file".into());
+    let mut bytes = [0_u8; 32];
+    kobo_abi::entropy::random_bytes(&mut bytes).map_err(|e| e.to_string())?;
+    let token = super::base64_encode(&bytes);
+    let grants = root.join("browser-pairings");
+    fs::create_dir_all(&grants).map_err(|e| e.to_string())?;
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
+    let mode = if live { "live" } else { "snapshot" };
+    options
+        .open(grants.join(crate::sha256::hex_digest(token.as_bytes())))
+        .and_then(|mut f| write!(f, "{mode}\n{identity}"))
+        .map_err(|e| e.to_string())?;
     let mut lines = vec![token];
     if simulator {
         lines.push(host_port("127.0.0.1", READER_PORT));
@@ -1227,6 +1278,36 @@ fn clear_pid() {
 #[cfg(test)]
 mod tests {
     use super::{command, USAGE};
+
+    #[test]
+    fn browse_credentials_rotate_per_reader_and_can_be_revoked_offline() {
+        let dir = std::env::temp_dir().join(format!("browse-grants-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("browser-token"), "legacy").unwrap();
+        let grant = |reader, live| {
+            let value = super::browser_pairing(&dir, reader, true, live, &[], true)
+                .unwrap()
+                .value
+                .unwrap();
+            dir.join("browser-pairings").join(crate::sha256::hex_digest(
+                value.lines().next().unwrap().as_bytes(),
+            ))
+        };
+        let old = grant("one", true);
+        assert!(!dir.join("browser-token").exists());
+        let other = grant("two", true);
+        let next = grant("one", false);
+        assert!(!old.exists());
+        assert!(std::fs::read_to_string(&next)
+            .unwrap()
+            .starts_with("snapshot\n"));
+        super::browser_pairing(&dir, "one", false, false, &[], true).unwrap();
+        assert!(!next.exists());
+        assert!(other.exists());
+        super::revoke_browser(&dir, None).unwrap();
+        assert!(!other.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn words(input: &[&str]) -> Vec<String> {
         input.iter().map(|word| (*word).to_owned()).collect()

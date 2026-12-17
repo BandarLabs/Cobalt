@@ -36,10 +36,38 @@ fn destination(request: &Request, token: &str) -> Option<(String, Option<String>
     Some((url.to_owned(), viewport))
 }
 
+// Older readers all shared a token with no mode. Never infer a live grant
+// from that credential or from a claim in a request.
+fn paired_token(root: &std::path::Path, request: &Request, live: bool) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if request.method != "POST" || request.body.len() > 8192 {
+        return None;
+    }
+    let body = kobo_json::parse(std::str::from_utf8(&request.body).ok()?).ok()?;
+    let token = body.get("token")?.as_str()?;
+    if token.len() != 44 {
+        return None;
+    }
+    let key = format!("{:x}", Sha256::digest(token.as_bytes()));
+    let grant = std::fs::read_to_string(root.join("browser-pairings").join(key)).ok();
+    let granted = grant
+        .as_deref()
+        .and_then(|s| s.split_once('\n'))
+        .is_some_and(|(mode, id)| {
+            id.len() == 64
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && (mode == "live" || (!live && mode == "snapshot"))
+        });
+    let legacy = !live
+        && !granted
+        && std::fs::read_to_string(root.join("browser-token")).is_ok_and(|saved| saved == token);
+    (granted || legacy).then(|| token.to_owned())
+}
+
 pub fn route(request: &Request, stream: &mut impl Write) {
     let url = crate::state::state_directory()
         .ok()
-        .and_then(|dir| std::fs::read_to_string(dir.join("browser-token")).ok())
+        .and_then(|dir| paired_token(&dir, request, false))
         .and_then(|token| destination(request, &token));
     let Some((url, viewport)) = url else {
         respond_json(stream, 403, "Forbidden", "{}");
@@ -101,6 +129,33 @@ fn render(url: &str, viewport: Option<&str>) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_rendering_requires_a_current_live_grant() {
+        use sha2::{Digest, Sha256};
+        let dir = std::env::temp_dir().join(format!("sidekick-grants-{}", std::process::id()));
+        let grants = dir.join("browser-pairings");
+        std::fs::create_dir_all(&grants).unwrap();
+        let token = "x".repeat(44);
+        let request = super::Request {
+            method: "POST".into(),
+            target: "/browser/live".into(),
+            body: format!(r#"{{"token":"{token}","live":true}}"#).into_bytes(),
+        };
+        let allowed = |live| super::paired_token(&dir, &request, live).is_some();
+        std::fs::write(dir.join("browser-token"), &token).unwrap();
+        assert!(allowed(false) && !allowed(true));
+        std::fs::remove_file(dir.join("browser-token")).unwrap();
+        let grant = grants.join(format!("{:x}", Sha256::digest(token.as_bytes())));
+        let id = "a".repeat(64);
+        std::fs::write(&grant, format!("snapshot\n{id}")).unwrap();
+        assert!(allowed(false) && !allowed(true));
+        std::fs::write(&grant, format!("live\n{id}")).unwrap();
+        assert!(allowed(false) && allowed(true));
+        std::fs::remove_file(grant).unwrap();
+        assert!(!allowed(false) && !allowed(true));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn only_browser_pairing_can_request_an_https_page() {
         let token = "a".repeat(44);

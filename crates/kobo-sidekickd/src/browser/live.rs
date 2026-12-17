@@ -141,7 +141,7 @@ fn exchange(command: &Value) -> Option<Vec<u8>> {
 pub fn route(request: &Request, stream: &mut impl Write) {
     let Some(command) = crate::state::state_directory()
         .ok()
-        .and_then(|dir| std::fs::read_to_string(dir.join("browser-token")).ok())
+        .and_then(|dir| super::paired_token(&dir, request, true))
         .and_then(|token| authorized(request, &token))
     else {
         respond_json(stream, 403, "Forbidden", "{}");
