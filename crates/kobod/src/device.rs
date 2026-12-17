@@ -3322,6 +3322,9 @@ const MAX_HOSTED: usize = kobod::navigation::MAX_HOSTED;
 /// Every one of these owns a live process, its own socket, its own store and
 /// its own background work. Only one of them owns the panel.
 struct Hosted {
+    /// The live application that opened this browser visit. A hosted id
+    /// cannot be reused by another instance of the same app.
+    web_source: Option<u64>,
     /// Identity that survives the list being reordered. An index would not:
     /// applications are removed from the middle when they end.
     id: u64,
@@ -4422,6 +4425,7 @@ fn host_applications(
         // The rectangle a finger is resting on, with the metrics its mark was
         // drawn against. Both, because the mark is undone by drawing it again
         // and that is only exact if nothing about it is recomputed.
+        let mut scroll_drag = None;
         let mut pressed: Option<(kobo_ui::Rect, kobo_ui::DisplayMetrics, FeedbackKind)> = None;
         // A released control is restored with the application's answer when
         // that answer arrives promptly. If it does not, this deadline makes
@@ -5495,7 +5499,9 @@ fn host_applications(
                                 match escape_route(&apps[index], &home, &mut status, display) {
                                     Some(kobod::navigation::BackRoute::Leave) => {
                                         back_offered.clear();
-                                        if let Some(home_id) = id_of_path(&apps, &home) {
+                                        if let Some(home_id) =
+                                            return_target(&apps, &home, apps[index].web_source)
+                                        {
                                             lift_press(&mut pressed, &mut surface);
                                             release_due = None;
                                             swallow_gesture |= finger_down && home_id != front;
@@ -5690,7 +5696,10 @@ fn host_applications(
                         GpioEvent::Button { .. } | GpioEvent::Orientation(_) => {}
                     }
                 }
-                Ok(Event::Touch(event)) => {
+                Ok(Event::Touch(mut event)) => {
+                    if !matches!(event, TouchEvent::Move { .. } | TouchEvent::Up { .. }) {
+                        scroll_drag = None;
+                    }
                     last_activity = Instant::now();
                     finger_down = !matches!(
                         event,
@@ -5811,6 +5820,20 @@ fn host_applications(
                                     let metrics = metrics_for(current);
                                     let logical_metrics = metrics.oriented(orientation);
                                     let layout = current.layout_with(&logical_metrics, &chrome);
+                                    if let Some(rail) = layout.nodes.iter().find(|n| {
+                                        matches!(n.kind, kobo_ui::LayoutKind::BrowserScroll { .. })
+                                            && n.rect.contains(logical_x, logical_y)
+                                    }) {
+                                        scroll_drag = Some((
+                                            front,
+                                            physical_feedback_rect(
+                                                rail.rect,
+                                                orientation,
+                                                landscape_turn,
+                                                &metrics,
+                                            ),
+                                        ));
+                                    }
                                     if let Some(logical_rect) = layout
                                         .pressed_control(logical_x, logical_y)
                                         .map(|rect| drawn_control(&layout, rect, &logical_metrics))
@@ -5853,6 +5876,13 @@ fn host_applications(
                                 }
                             }
                             TouchEvent::Up { .. } => {
+                                // Once grabbed, the scrollbar owns the release. A finger
+                                // drifting onto a link or the Close button must not open it.
+                                if let Some((owner, rect)) = scroll_drag.take() {
+                                    if owner == front && current.overlay.is_none() {
+                                        event = clamp_scroll_release(event, rect);
+                                    }
+                                }
                                 // Restore the surface before the application
                                 // draws, but do not submit the release yet.
                                 // The action is delivered first and a prompt
@@ -6043,11 +6073,14 @@ fn host_applications(
                                 .unwrap_or(u64::MAX),
                         ),
                         Tap::Leave => {
-                            // Going back leaves the application running. It is
-                            // put behind the launcher rather than ended, so
-                            // coming back to it is a repaint, not a restart.
+                            // Leave the application running, and reveal the
+                            // web link's source if it is still resident.
                             back_offered.clear();
-                            let Some(home_id) = id_of_path(&apps, &home) else {
+                            let Some(home_id) = return_target(
+                                &apps,
+                                &home,
+                                index_of(&apps, front).and_then(|i| apps[i].web_source),
+                            ) else {
                                 return Ok(finish(&apps, &visited, "the launcher is gone"));
                             };
                             front = switch_to(
@@ -7159,7 +7192,8 @@ fn host_applications(
                                 return Ok(finish(&apps, &visited, "the launcher was closed"));
                             }
                             if was_front {
-                                let Some(home_id) = id_of_path(&apps, &home) else {
+                                let Some(home_id) = return_target(&apps, &home, gone.web_source)
+                                else {
                                     stop_hosted(gone);
                                     return Ok(finish(&apps, &visited, "the launcher is gone"));
                                 };
@@ -7235,6 +7269,7 @@ fn host_applications(
                                     )?;
                                     if web {
                                         if let Some(slot) = index_of(&apps, front) {
+                                            apps[slot].web_source = Some(id);
                                             apps[slot].send(Message::Launch { name: target })?;
                                         }
                                     }
@@ -8907,6 +8942,12 @@ fn finish(apps: &[Hosted], visited: &[String], why: &str) -> String {
     }
 }
 
+fn return_target(apps: &[Hosted], home: &Path, source: Option<u64>) -> Option<u64> {
+    source
+        .filter(|&id| index_of(apps, id).is_some())
+        .or_else(|| id_of_path(apps, home))
+}
+
 /// Brings `wanted` to the panel, telling both applications what happened.
 #[allow(clippy::too_many_arguments)]
 fn switch_to(
@@ -8937,6 +8978,8 @@ fn switch_to(
         }
         // A lifecycle notification starts the callback asynchronously. It is
         // not an acknowledgement that the application's saves have finished.
+        // A later launch from Home starts a separate visit.
+        apps[previous].web_source = None;
         apps[previous].send(Message::Lifecycle(Lifecycle::Background))?;
         // A field still waiting for its application to draw is done waiting:
         // coming back shows whatever the application drew since. One that is
@@ -9853,6 +9896,7 @@ fn start_application(
         app_data_root
     };
     apps.push(Hosted {
+        web_source: None,
         top_bar: kobo_ui::TopBarState::Hidden,
         id,
         protocol: version,
@@ -10102,6 +10146,21 @@ const KEYBOARD_RELEASE_GRACE: Duration = Duration::from_millis(30);
 enum FeedbackKind {
     Control,
     KeyboardKey,
+}
+
+fn clamp_scroll_release(event: TouchEvent, rect: kobo_ui::Rect) -> TouchEvent {
+    let bound = |p: u32, start: i32, len: i32| {
+        let min = u32::try_from(start).unwrap_or_default();
+        min.max(p)
+            .min(min.saturating_add(u32::try_from(len.saturating_sub(1)).unwrap_or_default()))
+    };
+    match event {
+        TouchEvent::Up { x, y } => TouchEvent::Up {
+            x: bound(x, rect.x, rect.width),
+            y: bound(y, rect.y, rect.height),
+        },
+        _ => event,
+    }
 }
 
 fn physical_feedback_rect(

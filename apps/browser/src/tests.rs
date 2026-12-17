@@ -6574,3 +6574,158 @@ fn a_submit_caption_never_becomes_the_value_of_an_empty_button() {
         matches!(&r.app().view, View::Loading(url) if url.to_string()=="https://example.com/find?q=tea&search=&form=home")
     );
 }
+
+fn seek_on_screen(r: &mut AppRunner<Browser>, percent: i32) {
+    let m = r.context().metrics();
+    let layout = r
+        .app()
+        .screen(&m)
+        .build()
+        .layout_with(&m, &Chrome::measuring(true));
+    let rect = layout
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, kobo_ui::LayoutKind::BrowserScroll { .. }))
+        .unwrap()
+        .rect;
+    let action = layout
+        .hit_test(
+            rect.x + rect.width / 2,
+            rect.y + (rect.height - 1) * percent / 100,
+        )
+        .unwrap();
+    assert!(action.browser_scroll().is_some());
+    r.action(action);
+}
+
+#[test]
+fn scrollbar_tracks_a_painted_window_and_returns_to_the_top() {
+    let mut r = runner(TextScale::Default);
+    r.action(link_to(&r, "Notes on reading"));
+    r.action(action_id("page-view"));
+    let position = |r: &AppRunner<Browser>| {
+        let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
+        (p.scroll_position(), p.view.max_scroll())
+    };
+    seek_on_screen(&mut r, 50);
+    let (at, last) = position(&r);
+    assert!(last > 0 && at.abs_diff(last / 2) < last / 100 + 2);
+    seek_on_screen(&mut r, 100);
+    assert_eq!(position(&r).0, last);
+    seek_on_screen(&mut r, 0);
+    assert_eq!(position(&r).0, 0);
+}
+
+#[test]
+fn scrollbar_seeks_beyond_native_lookahead_and_preserves_back() {
+    let mut r = runner(TextScale::Default);
+    let html = format!(
+        "<!doctype html><title>Long</title>{}<h2>Last paragraph</h2>",
+        "<p>A line on a very long page of text.</p>".repeat(580)
+    );
+    open_web_page(&mut r, &html);
+    seek_on_screen(&mut r, 100);
+    let l = r.app().loaded.as_ref().unwrap();
+    assert!(l.paginator.first_place() > 500);
+    assert!(l.page < PAGES_AHEAD);
+    assert_eq!(l.page + 1, l.paginator.pages().len());
+    let before = l.paginator.first_place();
+    for _ in 0..3 {
+        r.action(action_id("previous-page"));
+    }
+    assert!(r.app().loaded.as_ref().unwrap().paginator.first_place() < before);
+    seek_on_screen(&mut r, 0);
+    assert_eq!(r.app().loaded.as_ref().unwrap().page, 0);
+    r.action(action_id(kobo_ui::PageTurns::SCROLL_DOWN));
+    assert_eq!(r.app().loaded.as_ref().unwrap().page, 1);
+    r.action(kobo_ui::PageTurns::scroll_up(0));
+    assert_eq!(r.app().loaded.as_ref().unwrap().page, 0);
+}
+
+#[test]
+fn back_leaves_a_web_visit_only_at_its_entry() {
+    let mut r = runner(TextScale::Default);
+    let url = "https://example.org/story";
+    let _ = r.open_url(url);
+    let html = b"<html><body><a href='#two'>jump</a><h2 id='two'>Two</h2></body></html>";
+    r.task_outcome(pending_task(&r), TaskOutcome::Completed(html.to_vec()));
+    let jump = link_to(&r, "jump");
+    r.action(jump);
+    assert_eq!(
+        r.app().history.current().unwrap().url.fragment(),
+        Some("two")
+    );
+    let exit = |c: &kobo_sdk::Command| matches!(c, kobo_sdk::Command::Exit);
+    assert!(!r.action(action_id("back")).iter().any(exit));
+    assert_eq!(r.app().history.current().unwrap().url.to_string(), url);
+    assert!(r.action(action_id("back")).iter().any(exit));
+}
+
+#[test]
+fn back_can_leave_a_web_visit_while_the_first_request_is_pending() {
+    let mut r = runner(TextScale::Default);
+    r.open_url("https://example.org/story");
+    assert!(r
+        .action(action_id("back"))
+        .iter()
+        .any(|c| matches!(c, kobo_sdk::Command::Exit)));
+}
+
+#[test]
+fn grayscale_reader_honours_screen_visibility_for_print_duplicates() {
+    let mut r = runner(TextScale::Default);
+    r.open_url("https://example.org/photos");
+    let html = br"<html><head><style media='screen'>.paper{display:none!important}
+        @media print{.paper{display:block!important}}</style></head>
+        <body><article><h1>News</h1><img src='/screen.jpg' alt='Photo'>
+        <img class='paper' src='/print.jpg' alt='Photo'>
+        <p>By the photographer</p><p class='paper'>By the photographer</p></article></body></html>";
+    r.task_outcome(pending_task(&r), TaskOutcome::Completed(html.to_vec()));
+    let document = &r.app().loaded.as_ref().unwrap().document;
+    assert_eq!(document.images().len(), 1);
+    assert_eq!(
+        document
+            .visible_text()
+            .matches("By the photographer")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn reader_table_keeps_spanned_headers_over_their_data() {
+    let url = Url::parse("https://example.org/topics").unwrap();
+    let doc = kobo_web_document::parse_styled_document(
+        br"<style>.print{display:none}</style><table>
+        <tr><th colspan=2>Topic</th><th>Replies</th><th>Views</th><th>Activity</th></tr>
+        <tr class=print><td>Duplicate</td></tr>
+        <tr><td>First</td><td></td><td>5</td><td>333</td><td>June</td></tr></table>",
+        &url,
+        &Limits::DEFAULT,
+    );
+    let (pieces, _) = pieces(&doc);
+    let rows = pieces
+        .iter()
+        .find_map(|p| match p {
+            Piece::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].cells, ["Topic", "", "Replies", "Views", "Activity"]);
+    assert_eq!(rows[1].cells[2], "5");
+}
+
+#[test]
+fn a_skip_link_survives_nested_containers_with_their_own_ids() {
+    let url = Url::parse("https://example.org/article").unwrap();
+    let doc = kobo_web_document::parse_styled_document(
+        br##"<a href="#main-content">Skip to Main Content</a><nav>Menu</nav>
+        <main id="main-content"><div id="content"><h1>Story</h1></div></main>"##,
+        &url,
+        &kobo_web_document::Limits::DEFAULT,
+    );
+    let target = doc.links[0].target.fragment().unwrap();
+    assert_eq!(doc.main.as_deref(), Some(target));
+    assert!(paginator_for(&doc, None).0.has_fragment(target));
+}

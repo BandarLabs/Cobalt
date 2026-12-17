@@ -625,3 +625,53 @@ fn address_keeps_the_host_when_the_path_does_not_fit() {
     assert!(line.ends_with(".example.org"), "{line}");
     assert!(measure_text(&line, FontSize::Body).0 <= width);
 }
+
+#[test]
+fn browser_scrollbar_resolves_releases_without_competing_with_toolbar_or_links() {
+    let mut bar = NavBar::new(NodeId(90), destinations(5), None);
+    bar.style = BarStyle::BrowserCompact;
+    let mut screen = Screen::new(1, Vec::new())
+        .with_nav_bar(bar)
+        .with_page_turns(
+            PageTurns::scroll_up(0),
+            ActionId::from_name(PageTurns::SCROLL_DOWN),
+        );
+    for (name, m) in PANELS {
+        for total in [1, 2, 5, 2000] {
+            screen.page_turns = screen.page_turns.map(|t| t.with_position(1, total));
+            let layout = screen.layout_with(&m, &Chrome::measuring(true));
+            let rail = layout
+                .nodes
+                .iter()
+                .find(|node| matches!(node.kind, LayoutKind::BrowserScroll { .. }));
+            assert!(!layout.nodes.iter().any(|node| matches!(
+                node.kind,
+                LayoutKind::PageNext(_) | LayoutKind::PagePosition
+            )));
+            if total == 1 {
+                assert!(rail.is_none());
+                continue;
+            }
+            let r = rail.expect("multi-screen rail").rect;
+            assert!(r.y + r.height <= m.height - m.top_bar_height(), "{name}");
+            let x = r.x + r.width / 2;
+            let at = |y| {
+                layout
+                    .hit_test(x, y)
+                    .and_then(ActionId::browser_scroll)
+                    .unwrap()
+            };
+            assert_eq!(at(r.y), 0);
+            assert!(
+                at(r.y + r.height / 2).abs_diff(u16::MAX / 2) < 160,
+                "{name}"
+            );
+            assert_eq!(at(r.y + r.height - 1), u16::MAX);
+            assert_eq!(layout.hit_test(x, m.height - 1), Some(ActionId(5)));
+            assert_eq!(
+                layout.hit_test(r.x - 1, r.y),
+                Some(ActionId::from_name(PageTurns::SCROLL_DOWN))
+            );
+        }
+    }
+}

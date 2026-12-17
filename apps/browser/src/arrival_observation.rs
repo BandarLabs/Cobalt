@@ -125,7 +125,7 @@ pub(crate) fn observe_with_colour(
     let document = if coloured {
         kobo_web_document::parse_coloured_document(bytes, url, limits)
     } else {
-        kobo_web_document::parse_document(bytes, url, limits)
+        kobo_web_document::parse_styled_document(bytes, url, limits)
     };
     let semantic_parse = semantic_start.elapsed();
     let style_start = Instant::now();

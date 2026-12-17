@@ -5,7 +5,7 @@
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through articles. Switch between Reader and Page view, fill in simple forms, or save a book. A paired computer can render JavaScript pages and optionally handle interactive maps and forms.",
   "version": "0.1.4",
-  "release_notes": "Fill in search fields, review and send simple HTTPS forms, and see pictures next to image choices. Read more articles without wading through menus.",
+  "release_notes": "Jump through long articles with the right-edge scrollbar on an updated runtime. Search and submit simple HTTPS forms without JavaScript. Reader respects more page styles.",
   "glyph": "reader",
   "capabilities": [
     "network"

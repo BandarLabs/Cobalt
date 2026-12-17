@@ -23,9 +23,11 @@ Forward, Reload, Zoom and More. Reload becomes Stop while loading.
 
 Use **More → Page tools** for Reader, Page view, sections and links.
 Reader paginates text and uses native controls. Page view preserves supported
-styles and images. Tap a link on the page or choose it from Links. Use the
-page edges to turn pages and the Zoom panel to increase, decrease or reset
-the size. Browse uses the page’s own form actions, links and submit buttons.
+styles and images. Tap a link on the page or choose it from Links. Tap or
+drag the thin scrollbar at the right edge to jump within a document.
+The display refreshes when you lift your finger. On older runtimes, the page
+arrows still work. Use Zoom to increase, decrease or reset the size.
+Browse uses the page’s own form actions, links and submit buttons.
 URL-encoded POST forms show the destination before sending over HTTPS.
 Browse sends the form once and keeps the response out of the GET cache.
 Immediate HTML refreshes can follow a site’s no-script fallback. Pages that
@@ -35,8 +37,9 @@ Page view uses two panel pixels per CSS pixel at 100%. It draws text at panel
 resolution and sends only the visible page. Colour screens and link-heavy
 indexes can open directly in Page view for pages up to 128 KiB. Larger
 pages start in Reader so the first screen can appear while pagination continues.
-On long pages, Reader lays out up to 32 screens ahead and shows the total
-when it reaches the end. On a link index with a single search box, open
+On long pages, Reader lays out up to 32 screens ahead. The scrollbar uses
+your approximate position in the text until pagination finishes. On a link
+index with a single search box, open
 **More → Forms** to search. Other forms, saved copies, fragment links
 and truncated documents use Reader. Browse also switches to Reader
 when the first layout has no readable detail or text overlaps.

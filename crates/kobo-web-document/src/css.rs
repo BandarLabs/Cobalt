@@ -377,11 +377,22 @@ impl Styles {
         let mut styles = Self::default();
         let mut bytes = 0;
         let mut sheets = 0;
-        for node in nodes {
+        for (handle, node) in nodes.iter().enumerate() {
             let Data::Element { name, .. } = &node.data else {
                 continue;
             };
             if &*name.local != "style" || sheets >= MAX_SHEETS || bytes >= MAX_BYTES {
+                continue;
+            }
+            // Reader is a screen. Do not apply a separate print stylesheet
+            // or a conditional sheet whose query we cannot evaluate here.
+            if attribute(nodes, handle, "media").is_some_and(|media| {
+                !media.trim().is_empty()
+                    && !media.split(',').any(|query| {
+                        let query = query.trim();
+                        query.eq_ignore_ascii_case("screen") || query.eq_ignore_ascii_case("all")
+                    })
+            }) {
                 continue;
             }
             sheets += 1;
@@ -3968,6 +3979,18 @@ mod tests {
         assert!(!text.contains("TOC"));
         assert!(text.contains("Visible"));
     }
+    #[test]
+    fn reader_does_not_apply_a_print_sheet_to_the_screen() {
+        let text = visible(
+            "<style media='print'>.normal{display:none}</style>\
+            <style media='print, SCREEN'>.paper{display:none!important}\
+            @media print{.paper{display:block!important}}</style>\
+            <p class='normal'>Story</p><p class='paper'>Duplicate</p>",
+        );
+        assert!(text.contains("Story"));
+        assert!(!text.contains("Duplicate"));
+    }
+
     #[test]
     fn at_rule_blocks_do_not_leak_declarations_outside_their_condition() {
         let text = visible("<style>@media print { .article {display:none} } @supports (display:grid) { .article {display:none} } .other {display:none}</style><p class=article>Article</p><p class=other>Other</p>");

@@ -55,7 +55,8 @@ pub struct Pictures {
 #[must_use]
 pub fn shelf_key(url: &str, width: u32, height: u32, colour: bool) -> String {
     let kind = if colour { "rgb" } else { "grey" };
-    format!("picture:{kind}:{width}x{height}:{url}")
+    // Earlier fitted images baked white artwork onto white paper.
+    format!("picture:{kind}:v2:{width}x{height}:{url}")
 }
 
 impl Pictures {
@@ -312,10 +313,8 @@ pub(crate) fn prepare_for(bytes: &[u8], width: u32, height: u32, colour: bool) -
         crate::page_images::svg_picture(bytes)?
     } else if !crate::image_supply::supported_raster(bytes) {
         return None;
-    } else if colour {
-        kobo_image::decode_colour(bytes).ok()?
     } else {
-        kobo_image::decode(bytes).ok()?
+        kobo_image::decode_for_reader(bytes, colour).ok()?
     };
     let mut picture = decoded.fit_enlarging(width, height).ok()?;
     let (width, height) = (picture.width(), picture.height());

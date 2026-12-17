@@ -1347,6 +1347,19 @@ impl ScreenBuilder {
         self
     }
 
+    /// Replace the compact browser's page counter with a vertical
+    /// scrollbar. The thumb follows the given fraction of the document.
+    /// Handle the release via `ActionId::browser_scroll`, and keep accepting
+    /// the turn actions for hardware keys and older hosts.
+    #[must_use]
+    pub fn browser_scrollbar(mut self, fraction: u16) -> Self {
+        if let Some(turns) = &mut self.page_turns {
+            turns.previous = kobo_ui::PageTurns::scroll_up(fraction);
+            turns.next = action_id(kobo_ui::PageTurns::SCROLL_DOWN);
+        }
+        self
+    }
+
     /// Says which page of how many the turns are moving through.
     ///
     /// `page` is one-based. Drawn centred at the foot of the content, muted,

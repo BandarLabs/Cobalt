@@ -236,8 +236,17 @@ impl IndexSnapshot {
     }
 }
 
+/// A web launch owns one visit, even if the first request redirects or fails.
+#[derive(Clone, Copy)]
+enum WebEntry {
+    Opening,
+    At(usize),
+}
+
 struct Browser {
     history: History,
+    /// History depth at which Back returns to the app that opened this link.
+    web_entry: Option<WebEntry>,
     /// One small painted index, so Back returns to the links in their original order.
     previous_index: Option<IndexSnapshot>,
     downloads: downloads::Downloads,
@@ -305,6 +314,7 @@ impl Default for Browser {
     fn default() -> Self {
         Self {
             history: History::new(),
+            web_entry: None,
             previous_index: None,
             downloads: downloads::Downloads::default(),
             companion: renderer::Companion::default(),
@@ -368,6 +378,22 @@ impl Browser {
         }
     }
 
+    fn navigate(&mut self, url: Url) -> Go {
+        let before = self.history.position();
+        let go = self.history.navigate(url);
+        self.web_entry = match self.web_entry {
+            Some(WebEntry::Opening) => Some(WebEntry::At(self.history.position())),
+            // At capacity the oldest entry slides out of history.
+            Some(WebEntry::At(start))
+                if !matches!(go, Go::Stay) && before == self.history.position() =>
+            {
+                Some(WebEntry::At(start.saturating_sub(1)))
+            }
+            other => other,
+        };
+        go
+    }
+
     fn open(&mut self, context: &mut Context, url: &Url) {
         if self.downloads.busy() {
             return;
@@ -394,7 +420,7 @@ impl Browser {
             self.show(context);
             return;
         }
-        let go = self.history.navigate(url.clone());
+        let go = self.navigate(url.clone());
         self.carry_out(context, go);
     }
 
@@ -595,7 +621,7 @@ impl Browser {
         let pending = self.pending.take().expect("active companion request");
         self.clock.stop(context);
         if pending.stepped_from.is_none() {
-            let _ = self.history.navigate(pending.url.clone());
+            let _ = self.navigate(pending.url.clone());
         }
         self.view = View::Page;
         self.show_document_noted(
@@ -687,7 +713,7 @@ impl Browser {
             }
             kind => {
                 if stepped_from.is_none() {
-                    let _ = self.history.navigate(url.clone());
+                    let _ = self.navigate(url.clone());
                 }
                 // Before the page is laid out, so the pictures on its first
                 // screen are measured on the page and not the Loading screen.
@@ -1424,8 +1450,35 @@ impl Browser {
         }
     }
 
+    /// On a very long page, measure a few pieces before a distant jump
+    /// instead of laying out hundreds of intervening pages on the UI thread.
+    /// A hard break lets a backwards turn reach the preceding text exactly.
+    fn window_at(loaded: &mut Loaded, place: usize) {
+        let note = loaded
+            .full
+            .is_none()
+            .then_some(loaded.note.as_deref())
+            .flatten();
+        let (mut paginator, lead) = paginator_for(&loaded.document, note);
+        paginator.start_at(place.saturating_sub(6));
+        paginator.break_before_place(place);
+        loaded.paginator = paginator;
+        loaded.page = 0;
+        loaded.lead = lead;
+    }
+
     /// The page holding piece `place`, making pages until it exists.
     fn place_page(&mut self, context: &Context, place: usize) -> Option<usize> {
+        let loaded = self.loaded.as_mut()?;
+        let last = loaded.paginator.pages().len().saturating_sub(1);
+        let made = loaded.paginator.place_of(last).unwrap_or_default();
+        if place < loaded.paginator.first_place()
+            || (!loaded.paginator.done()
+                && place > made.saturating_add(48)
+                && loaded.paginator.page_of_place(place).is_none())
+        {
+            Self::window_at(loaded, place);
+        }
         loop {
             let loaded = self.loaded.as_ref()?;
             if let Some(page) = loaded.paginator.page_of_place(place) {
@@ -1463,21 +1516,8 @@ impl Browser {
     }
 
     fn fragment_page(&mut self, context: &Context, fragment: &str) -> Option<usize> {
-        let loaded = self.loaded.as_ref()?;
-        if !loaded.paginator.has_fragment(fragment) {
-            return None;
-        }
-        loop {
-            let loaded = self.loaded.as_ref()?;
-            if let Some(page) = loaded.paginator.page_of(fragment) {
-                return Some(page);
-            }
-            let made = loaded.paginator.pages().len();
-            self.make_pages(context, made);
-            if self.loaded.as_ref()?.paginator.pages().len() == made {
-                return None;
-            }
-        }
+        let place = self.loaded.as_ref()?.paginator.fragment_place(fragment)?;
+        self.place_page(context, place)
     }
 
     /// Swaps between the whole page and its reader view. The reader view
@@ -1584,7 +1624,7 @@ impl Browser {
         let mut document = if colour {
             kobo_web_document::parse_coloured_document(source, &loaded.url, &Limits::DEFAULT)
         } else {
-            kobo_web_document::parse_document(source, &loaded.url, &Limits::DEFAULT)
+            kobo_web_document::parse_styled_document(source, &loaded.url, &Limits::DEFAULT)
         };
         let original = loaded.full.as_ref().unwrap_or(&loaded.document);
         if document.visible_text() != original.visible_text()
@@ -2975,6 +3015,83 @@ impl Browser {
         })
     }
 
+    fn scroll_bar(&self, builder: ScreenBuilder) -> ScreenBuilder {
+        if self.panel.is_some() || self.form_entry.is_open() || self.view != View::Page {
+            return builder;
+        }
+        let Some(loaded) = &self.loaded else {
+            return builder;
+        };
+        let (position, last) = if let Some(painted) = &loaded.painted {
+            let max = painted.view.max_scroll();
+            (
+                u64::from(painted.scroll_position().min(max)),
+                u64::from(max),
+            )
+        } else if loaded.paginator.done() && loaded.paginator.first_place() == 0 {
+            (
+                loaded.page as u64,
+                loaded.paginator.pages().len().saturating_sub(1) as u64,
+            )
+        } else {
+            (
+                loaded.paginator.place_of(loaded.page).unwrap_or(0) as u64,
+                loaded.paginator.last_place() as u64,
+            )
+        };
+        let fraction = position * u64::from(u16::MAX) / last.max(1);
+        builder.browser_scrollbar(u16::try_from(fraction).unwrap_or(u16::MAX))
+    }
+
+    fn seek_document(&mut self, context: &mut Context, fraction: u16) {
+        if self.view != View::Page
+            || self.menu_open
+            || self.zoom_panel
+            || self.address.is_open()
+            || self.form_entry.is_open()
+            || self.panel.is_some()
+        {
+            return;
+        }
+        let Some(loaded) = self.loaded.as_mut() else {
+            return;
+        };
+        let scale = |last: usize| {
+            (last * usize::from(fraction) + usize::from(u16::MAX) / 2) / usize::from(u16::MAX)
+        };
+        if let Some(painted) = &mut loaded.painted {
+            let max = u64::from(painted.view.max_scroll());
+            let top = max * u64::from(fraction) / u64::from(u16::MAX);
+            painted.restore_scroll(u32::try_from(top).unwrap_or_default());
+            let key = loaded.url.to_string();
+            let place = (self.zoom, painted.scroll_position());
+            if self.scroll_places.len() >= 64 && !self.scroll_places.contains_key(&key) {
+                if let Some(first) = self.scroll_places.keys().next().cloned() {
+                    self.scroll_places.remove(&first);
+                }
+            }
+            self.scroll_places.insert(key, place);
+        } else {
+            let page = if loaded.paginator.done() && loaded.paginator.first_place() == 0 {
+                scale(loaded.paginator.pages().len().saturating_sub(1))
+            } else {
+                let target = scale(loaded.paginator.last_place());
+                let page = self.place_page(context, target).unwrap_or_default();
+                if fraction == u16::MAX {
+                    // Include any continuation of the last source paragraph.
+                    self.make_pages(context, kobo_web_layout::MAX_PAGES);
+                    self.loaded
+                        .as_ref()
+                        .map_or(page, |l| l.paginator.pages().len().saturating_sub(1))
+                } else {
+                    page
+                }
+            };
+            self.turn_to(context, page);
+        }
+        self.show(context);
+    }
+
     fn browser_screen(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
         let mut builder = self.browser_content(metrics);
         if self.address.is_open() {
@@ -3019,7 +3136,7 @@ impl Browser {
             } else if matches!(self.view, View::Failed(..) | View::Unsupported(..)) {
                 builder.recovery_browser_bar()
             } else {
-                browser_chrome::toolbar(builder, self.zoom, false)
+                browser_chrome::toolbar(self.scroll_bar(builder), self.zoom, false)
             };
             if self.zoom_panel {
                 builder.popover("browser-zoom", |panel| {
@@ -3101,9 +3218,7 @@ impl Browser {
                 &loaded.title,
                 candidate,
                 loaded.page,
-                loaded
-                    .paginator
-                    .done()
+                (loaded.paginator.done() && loaded.paginator.first_place() == 0)
                     .then(|| loaded.paginator.pages().len()),
                 if loaded.full.is_some() {
                     Some(true)
@@ -3319,9 +3434,7 @@ impl Browser {
                 &self.keyboard_pieces(metrics),
                 loaded.page,
                 // The count in the bar is only honest once every page exists.
-                loaded
-                    .paginator
-                    .done()
+                (loaded.paginator.done() && loaded.paginator.first_place() == 0)
                     .then(|| loaded.paginator.pages().len()),
                 if loaded.full.is_some() {
                     Some(true)
@@ -3397,6 +3510,7 @@ impl KoboApp for Browser {
             } else {
                 View::Start
             };
+            self.web_entry = Some(WebEntry::Opening);
             self.open(context, &url);
         }
     }
@@ -3497,6 +3611,17 @@ impl KoboApp for Browser {
             self.menu_open = false;
             self.zoom_panel = false;
         }
+        if let Some(fraction) = action.browser_scroll() {
+            self.seek_document(context, fraction);
+            return;
+        }
+        let action = if kobo_ui::PageTurns::scroll_fraction(action).is_some() {
+            action_id("previous-page")
+        } else if action == action_id(kobo_ui::PageTurns::SCROLL_DOWN) {
+            action_id("next-page")
+        } else {
+            action
+        };
         if let Some(value) = action
             .0
             .checked_sub(page_mode::SCROLL_BASE.0)
@@ -3591,11 +3716,31 @@ impl KoboApp for Browser {
             }) {
                 let to = if action == action_id("next-page") {
                     page.saturating_add(1)
+                } else if page == 0 {
+                    let before = self
+                        .loaded
+                        .as_ref()
+                        .filter(|l| l.painted.is_none())
+                        .map_or(0, |l| l.paginator.first_place());
+                    if before > 0 {
+                        Self::window_at(self.loaded.as_mut().unwrap(), before);
+                        self.place_page(context, before)
+                            .unwrap_or(0)
+                            .saturating_sub(1)
+                    } else {
+                        0
+                    }
                 } else {
-                    page.saturating_sub(1)
+                    page - 1
                 };
                 self.turn_to(context, to);
             }
+        } else if action == action_id("back")
+            && matches!(self.view, View::Loading(_))
+            && matches!(self.web_entry, Some(WebEntry::Opening))
+        {
+            context.exit();
+            return;
         } else if matches!(self.view, View::Loading(_))
             && (action == action_id("cancel-load")
                 || action == action_id("back")
@@ -3622,6 +3767,18 @@ impl KoboApp for Browser {
             } else {
                 View::Start
             };
+        } else if action == action_id("back")
+            && matches!(
+                self.view,
+                View::Page | View::Failed(..) | View::Unsupported(..)
+            )
+            && self.web_entry.is_some_and(|entry| match entry {
+                WebEntry::Opening => true,
+                WebEntry::At(start) => self.history.position() <= start,
+            })
+        {
+            context.exit();
+            return;
         } else if action == action_id("back") {
             self.stepped_from = Some(self.history.position());
             let go = self.history.back();
@@ -3846,6 +4003,7 @@ impl KoboApp for Browser {
     }
 
     fn on_background(&mut self, context: &mut Context) {
+        self.web_entry = None;
         if self.live.is_some() {
             self.end_live(context);
             self.show(context);

@@ -1222,6 +1222,40 @@ impl Paginator {
         &self.pages
     }
 
+    /// Begin a fresh layout near a distant target. Keep source indices so
+    /// history, headings and the scrollbar still refer to the whole document.
+    pub fn start_at(&mut self, place: usize) {
+        if self.pages.is_empty() {
+            let remove = place.min(self.queue.len().saturating_sub(1));
+            self.queue.drain(..remove);
+        }
+    }
+
+    #[must_use]
+    pub fn first_place(&self) -> usize {
+        self.starts
+            .first_key_value()
+            .map_or_else(|| self.queue.front().map_or(0, |(i, _)| *i), |(&i, _)| i)
+    }
+
+    #[must_use]
+    pub fn fragment_place(&self, fragment: &str) -> Option<usize> {
+        self.anchors
+            .iter()
+            .find(|(name, _)| name == fragment)
+            .map(|(_, place)| *place)
+    }
+
+    /// Last source piece, even before layout has reached the end. A
+    /// scrollbar can target the document without paginating it up front.
+    #[must_use]
+    pub fn last_place(&self) -> usize {
+        self.queue.back().map_or_else(
+            || self.starts.last_key_value().map_or(0, |(&i, _)| i),
+            |(i, _)| *i,
+        )
+    }
+
     /// Whether every page has been made.
     #[must_use]
     pub fn done(&self) -> bool {

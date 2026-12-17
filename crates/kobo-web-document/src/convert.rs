@@ -631,6 +631,17 @@ impl Converter<'_> {
             .collect()
     }
 
+    fn remember_anchor(&mut self, handle: Handle) {
+        // Nested wrappers can each have an id. Keep the destination of a
+        // skip link until there is visible content to attach it to.
+        if self.pending_anchor.is_some() && self.pending_anchor == self.skip_target {
+            return;
+        }
+        if let Some(anchor) = self.attr(handle, "id") {
+            self.pending_anchor = Some(anchor.to_owned());
+        }
+    }
+
     fn take_anchor(&mut self, handle: Handle) -> Option<String> {
         self.attr(handle, "id")
             .or_else(|| self.attr(handle, "name"))
@@ -817,9 +828,7 @@ impl Converter<'_> {
             }
             "p" => {
                 self.flush(blocks, gather);
-                if let Some(anchor) = self.attr(handle, "id") {
-                    self.pending_anchor = Some(anchor.to_owned());
-                }
+                self.remember_anchor(handle);
                 self.blocks_in(handle, depth, blocks, gather);
                 self.flush(blocks, gather);
             }
@@ -936,9 +945,7 @@ impl Converter<'_> {
             tag if tag.contains('-') => self.blocks_in(handle, depth, blocks, gather),
             tag if CONTAINERS.contains(&tag) => {
                 self.flush(blocks, gather);
-                if let Some(anchor) = self.attr(handle, "id") {
-                    self.pending_anchor = Some(anchor.to_owned());
-                }
+                self.remember_anchor(handle);
                 self.blocks_in(handle, depth, blocks, gather);
                 self.flush(blocks, gather);
             }
@@ -1219,8 +1226,10 @@ impl Converter<'_> {
         }
         for &child in &self.nodes[handle].children {
             match self.tag(child) {
-                Some("tr") => out.push(child),
-                Some("thead" | "tbody" | "tfoot") => self.rows(child, out, depth + 1),
+                Some("tr") if !self.hidden(child) => out.push(child),
+                Some("thead" | "tbody" | "tfoot") if !self.hidden(child) => {
+                    self.rows(child, out, depth + 1);
+                }
                 _ => {}
             }
         }
@@ -1231,7 +1240,7 @@ impl Converter<'_> {
             .children
             .iter()
             .copied()
-            .filter(|&c| matches!(self.tag(c), Some("td" | "th")))
+            .filter(|&c| matches!(self.tag(c), Some("td" | "th")) && !self.hidden(c))
             .collect()
     }
 
@@ -1278,10 +1287,28 @@ impl Converter<'_> {
                 clipped = true;
             }
             let mut out = Vec::new();
-            for cell in cells {
+            let mut cells = cells.into_iter().peekable();
+            while let Some(cell) = cells.next() {
+                if out.len() == self.limits.max_table_columns {
+                    clipped = true;
+                    break;
+                }
                 let mut gather = Gather::default();
                 self.inlines_in(cell, depth + 2, &mut gather);
                 out.push(trim_inlines(gather.inlines));
+                if cells.peek().is_none() {
+                    break;
+                }
+                // Keep following columns aligned when a label spans cells.
+                // Reserve the covered slots without duplicating text or links.
+                let extra = self
+                    .attr(cell, "colspan")
+                    .and_then(|n| n.trim().parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .saturating_sub(1);
+                let room = self.limits.max_table_columns - out.len();
+                clipped |= extra > room;
+                out.resize_with(out.len() + extra.min(room), Vec::new);
             }
             if out.iter().any(|cell| !cell.is_empty()) {
                 rows.push(out);
