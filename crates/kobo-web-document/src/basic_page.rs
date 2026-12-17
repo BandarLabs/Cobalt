@@ -8,7 +8,7 @@
 //! unchanged; this module shares only their measured primitives.
 //!
 //! Documented approximations (each counted in stats when used):
-//! - no margin collapsing (adjoining margins add),
+//! - bounded normal-flow margin collapsing,
 //! - diagnostic (floored) percentage widths from `WidthPass`,
 //! - `font_size == 0` (fractional-em refusals) falls back to the nearest
 //!   nonzero ancestor size, else 16px,
@@ -177,6 +177,63 @@ impl<F: FontProvider> Painter<'_, F> {
         16
     }
 
+    // Collapse the leading margin through ordinary in-flow blocks. Padding,
+    // borders, intervening inline content and formatting contexts stop the chain.
+    fn adjoining_first(&self, index: usize) -> Option<usize> {
+        use crate::computed_style::{Clear, Float, Position};
+        let node = &self.tree.boxes[index];
+        let normal = |n: &crate::box_tree::CssBox| {
+            n.kind == BoxKind::Block
+                && n.style.positioned.float == Float::None
+                && n.style.positioned.position == Position::Static
+                && n.style.positioned.clear == Clear::None
+        };
+        if !normal(node)
+            || node.style.padding_top != 0
+            || node.style.overflow_hidden
+            || !node
+                .parent
+                .is_some_and(|p| self.tree.boxes[p].kind == BoxKind::Block)
+        {
+            return None;
+        }
+        let &first = node.children.iter().find(|&&c| {
+            let b = &self.tree.boxes[c];
+            let blank = |node: &crate::box_tree::CssBox| {
+                node.kind == BoxKind::Text
+                    && node
+                        .text
+                        .as_deref()
+                        .is_some_and(|t| t.bytes().all(|x| x.is_ascii_whitespace()))
+            };
+            !(blank(b)
+                || (b.kind == BoxKind::AnonymousBlock
+                    && b.children.iter().all(|&id| blank(&self.tree.boxes[id]))))
+        })?;
+        // An empty auto-height child can also adjoin the next sibling.
+        // Leave it to sibling layout instead of moving just its top edge.
+        let child = &self.tree.boxes[first];
+        (normal(child)
+            && (!child.children.is_empty()
+                || child.style.padding_top != 0
+                || matches!(child.style.height, Length::Px(h) if h > 0)))
+        .then_some(first)
+    }
+
+    fn leading_margin(&mut self, mut index: usize, width: u32, previous: i64) -> i64 {
+        let (mut positive, mut negative) = (previous.max(0), previous.min(0));
+        loop {
+            let m = self.margin_px(self.tree.boxes[index].style.margin_top, width);
+            positive = positive.max(m);
+            negative = negative.min(m);
+            let Some(next) = self.adjoining_first(index) else {
+                break;
+            };
+            index = next;
+        }
+        positive + negative
+    }
+
     fn margin_px(&mut self, margin: Margin, containing: u32) -> i64 {
         match margin {
             Margin::Px(v) => i64::from(v),
@@ -227,6 +284,18 @@ impl<F: FontProvider> Painter<'_, F> {
         let ml = margin(self, cstyle.margin_left);
         let mr = margin(self, cstyle.margin_right);
         let as_content = |length: Length| match (cstyle.box_sizing, length) {
+            // Table widths include the separated border box. Resolve
+            // percentage sizes once, then account for the reserved edges
+            // just as for pixel lengths. Otherwise a full-width grid
+            // overflows its containing block by both borders.
+            (_, Length::Percent(value))
+                if self.tree.boxes[child].kind == BoxKind::Table
+                    || cstyle.box_sizing == crate::computed_style::BoxSizing::BorderBox =>
+            {
+                let outer = u32::try_from(u64::from(containing) * u64::from(value) / 10000)
+                    .unwrap_or(u32::MAX);
+                Length::Px(outer.saturating_sub(left_edge).saturating_sub(right_edge))
+            }
             (crate::computed_style::BoxSizing::BorderBox, Length::Px(px)) => {
                 Length::Px(px.saturating_sub(left_edge).saturating_sub(right_edge))
             }
@@ -1293,6 +1362,7 @@ impl<F: FontProvider> Painter<'_, F> {
         } else {
             let mut cursor = content_top;
             let mut prev_mb = 0i64;
+            let adjoining = self.adjoining_first(index);
             let child_width = u32::try_from(i64::from(width) - pad_left - pad_right).unwrap_or(0);
             let mut anon: Vec<usize> = Vec::new();
             macro_rules! flush_anon {
@@ -1328,7 +1398,11 @@ impl<F: FontProvider> Painter<'_, F> {
                 flush_anon!(cursor);
                 let cstyle = self.tree.boxes[child].style;
                 let containing = width;
-                let mt = self.margin_px(cstyle.margin_top, containing);
+                let mt = if adjoining == Some(child) {
+                    0
+                } else {
+                    self.leading_margin(child, containing, prev_mb)
+                };
                 let mb = self.margin_px(cstyle.margin_bottom, containing);
                 let (ml, cw, _mr) = if self.table_stack_depth > 0 {
                     // The fallback is an intentional block stack. Folded box
@@ -1377,7 +1451,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 if prev_mb != 0 && mt != 0 {
                     self.stats.approx("margin-collapse-adjacent");
                 }
-                cursor += if prev_mb == 0 { mt } else { prev_mb.max(mt) };
+                cursor += mt;
                 let child_x = content_x + pad_left + ml;
                 let h = self.layout_block(child, child_x, cursor, cw, list, child_abs_origin);
                 cursor += h;
@@ -1390,12 +1464,14 @@ impl<F: FontProvider> Painter<'_, F> {
         // The painter receives a border-box width. Height declarations use
         // the authored sizing box, with folded padding+border edges once.
         if let (false, Length::Px(h)) = (content_only, style.height) {
-            let floor = if style.box_sizing == crate::computed_style::BoxSizing::BorderBox {
+            let specified = if style.box_sizing == crate::computed_style::BoxSizing::BorderBox {
                 (i64::from(h) - pad_top - pad_bot).max(0)
             } else {
                 i64::from(h)
             };
-            content_height = content_height.max(floor);
+            // Overflowing text may paint beyond its box. It must not
+            // expand the background or move following siblings.
+            content_height = specified;
         }
         // align-items:stretch grows an auto-height flex item's used
         // height to the line's cross size (CSS Flexbox 1 sec 9.4), so
@@ -2964,6 +3040,58 @@ pub fn paint_basic_page_families<F: FontProvider>(
     sans: &F,
     mono: &F,
 ) -> Result<(Vec<Command>, PartialStats, i64), &'static str> {
+    paint_families(
+        tree,
+        viewport_width,
+        Canvas::Fixed(viewport_height),
+        serif,
+        sans,
+        mono,
+    )
+}
+
+enum Canvas {
+    Fixed(u32),
+    Column(u32),
+}
+
+/// Paint an unpaginated column once and size the root background to the
+/// measured height, capped by the caller. The viewport width determines
+/// layout. The column height is only needed for the canvas fill.
+///
+/// # Errors
+/// Rejects a zero width or height limit and invalid roots.
+pub fn paint_basic_column_families<F: FontProvider>(
+    tree: &BoxTree,
+    viewport_width: u32,
+    height_limit: u32,
+    serif: &F,
+    sans: &F,
+    mono: &F,
+) -> Result<(Vec<Command>, PartialStats, i64), &'static str> {
+    paint_families(
+        tree,
+        viewport_width,
+        Canvas::Column(height_limit),
+        serif,
+        sans,
+        mono,
+    )
+}
+
+fn paint_families<F: FontProvider>(
+    tree: &BoxTree,
+    viewport_width: u32,
+    extent: Canvas,
+    serif: &F,
+    sans: &F,
+    mono: &F,
+) -> Result<(Vec<Command>, PartialStats, i64), &'static str> {
+    let viewport_height = match extent {
+        Canvas::Fixed(h) => h,
+        Canvas::Column(0) => return Err("viewport"),
+        Canvas::Column(_) => 1,
+    };
     if viewport_width == 0 || viewport_height == 0 {
         return Err("viewport");
     }
@@ -3039,6 +3167,11 @@ pub fn paint_basic_page_families<F: FontProvider>(
     } else {
         i64::from(viewport_height)
     };
+    if let (Canvas::Column(limit), Some(_)) = (extent, canvas) {
+        if let Some(Command::Fill { rect, .. }) = list.first_mut() {
+            rect.height = u32::try_from(h).unwrap_or(limit).min(limit);
+        }
+    }
     for _ in 0..painter.measure_depth_skips.len() {
         painter.stats.approx("flex-row-measure-depth-skipped");
     }

@@ -348,6 +348,7 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         .unwrap();
     let child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
     let mut apps = vec![Hosted {
+        web_source: None,
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol: kobo_protocol::VERSION,
@@ -501,6 +502,7 @@ fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, 
         .spawn()
         .expect("a stand-in process");
     let hosted = Hosted {
+        web_source: None,
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol,
@@ -2249,6 +2251,25 @@ fn how_long_a_reader_slept_is_said_in_plurals_as_a_sentence_says_it() {
     assert_eq!(said(3272), "54 minutes 32 seconds");
     assert_eq!(said(7200), "2 hours");
     assert_eq!(said(7505), "2 hours 5 minutes");
+}
+
+#[test]
+fn a_grabbed_scrollbar_keeps_the_release_even_beyond_the_track() {
+    use super::{clamp_scroll_release, TouchEvent as Touch};
+    let r = kobo_ui::Rect {
+        x: 1025,
+        y: 120,
+        width: 47,
+        height: 1224,
+    };
+    assert!(matches!(
+        clamp_scroll_release(Touch::Up { x: 994, y: 44 }, r),
+        Touch::Up { x: 1025, y: 120 }
+    ));
+    assert!(matches!(
+        clamp_scroll_release(Touch::Up { x: 1060, y: 1400 }, r),
+        Touch::Up { x: 1060, y: 1343 }
+    ));
 }
 
 #[test]

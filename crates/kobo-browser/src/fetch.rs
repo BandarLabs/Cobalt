@@ -59,6 +59,7 @@ pub fn sniff(body: &[u8]) -> Kind {
         b"<html",
         b"<head",
         b"<body",
+        b"<form",
         b"<title",
         b"<meta",
         b"<p",
@@ -129,7 +130,7 @@ impl Failure {
             ),
             Self::Refused => (
                 "The site refused access",
-                "The site may require a sign-in or block requests from this browser.".into(),
+                "The site may require sign-in or a browser check.".into(),
             ),
             Self::Busy { retry_after_seconds } => (
                 "The site asked to wait",

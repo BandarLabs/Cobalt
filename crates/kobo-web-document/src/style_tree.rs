@@ -458,6 +458,7 @@ impl StyleTree {
             text_deco,
             family_bind,
             &mut fam,
+            page_tables,
             snapshot,
         );
         // Page-view-only sound negative filter. A mandatory compound key
@@ -570,6 +571,7 @@ impl StyleTree {
         // BEFORE the real children pops AFTER them (LAST child, ::after); one
         // pushed AFTER the real children pops FIRST (FIRST child, ::before).
         let mut pending: Vec<(bool, Computed)> = Vec::new();
+        let mut initials: Vec<(usize, Computed)> = Vec::new();
         // Per-DOM-parent visit counters: (children visited, ELEMENT children
         // visited). Children are pushed in reverse and popped in child order,
         // so when an element pops, its counters ARE its O(1) position: raw
@@ -635,7 +637,7 @@ impl StyleTree {
                     image: None,
                     table_span: (1, 1),
                     table_cell_spacing: 2,
-                    text: Some(text.clone()),
+                    text: Some(transformed_text(text, inherited.text_transform)),
                     style: inherited,
                 });
                 if let Some(parent) = parent {
@@ -808,6 +810,7 @@ impl StyleTree {
             // pseudo-elements: refuse.
             let mut pseudo_decls: Vec<Declaration> = Vec::new();
             let mut pseudo_decls_before: Vec<Declaration> = Vec::new();
+            let mut initial_decls = Vec::new();
             let mut pseudo_hit = false;
             let mut pseudo_hit_before = false;
             let mut pseudo_bad = false;
@@ -857,6 +860,31 @@ impl StyleTree {
                     }
                     Ok(None | Some(false)) => {}
                     Ok(Some(true)) => {
+                        if rule.selector.pseudo == css::Pseudo::FirstLetter {
+                            if rule.deferred.is_none()
+                                && matches!(
+                                    rule.property,
+                                    Property::Color
+                                        | Property::BackgroundColor
+                                        | Property::FontFamily
+                                        | Property::FontSize
+                                        | Property::FontWeight
+                                        | Property::FontStyle
+                                        | Property::LineHeight
+                                        | Property::TextTransform
+                                )
+                            {
+                                initial_decls.push(Declaration {
+                                    property: rule.property,
+                                    value: rule.value,
+                                    origin: Origin::Author,
+                                    important: rule.important,
+                                    specificity: rule.selector.specificity,
+                                    source_order: rule.source_order,
+                                });
+                            }
+                            continue;
+                        }
                         let is_before = rule.selector.pseudo == crate::css::Pseudo::Before;
                         if is_before {
                             pseudo_hit_before = true;
@@ -1722,6 +1750,19 @@ impl StyleTree {
             if let Some(parent) = parent {
                 tree.nodes[parent].children.push(index);
             }
+            if !initial_decls.is_empty()
+                && style.display == Display::Block
+                && !normalize_rem(&mut initial_decls, root_font_px)
+            {
+                if initials.len() < MAX_GENERATED {
+                    let initial = Computed::cascade(Some(style), &initial_decls);
+                    if initial.font_size != 0 && initial.line_height != Some(0) {
+                        initials.push((index, initial));
+                    }
+                } else {
+                    tree.generated_pseudo_skips += 1;
+                }
+            }
             let mut before_handle: Option<(usize, Computed)> = None;
             if pseudo_bad {
                 tree.diagnostics.record(RefusalReason::CssDeclaration);
@@ -1791,6 +1832,46 @@ impl StyleTree {
             if let Some((gen, pstyle)) = before_handle {
                 stack.push((gen, Some(index), pstyle, Rc::clone(&vars_now)));
             }
+        }
+        // Split only after selector matching, so these inline fragments never
+        // affect sibling indices or change the source document.
+        for (parent, initial) in initials {
+            let Some(&child) = tree.nodes[parent].children.first() else {
+                continue;
+            };
+            let Some(text) = tree.nodes[child].text.as_deref() else {
+                continue;
+            };
+            let Some(end) = initial_end(text) else {
+                continue;
+            };
+            let first = transformed_text(&text[..end], initial.text_transform);
+            let rest = text[end..].to_owned();
+            let mut span = tree.nodes[child].clone();
+            let index = tree.nodes.len();
+            span.tag = "::first-letter".into();
+            span.text = None;
+            span.style = initial;
+            span.inline_phrase = true;
+            span.inline_attributes = true;
+            span.children = vec![child];
+            tree.nodes.push(span);
+            if let Some(map) = sources.as_deref_mut() {
+                map.push(None);
+            }
+            if !rest.is_empty() {
+                let mut suffix = tree.nodes[child].clone();
+                suffix.text = Some(rest);
+                tree.nodes.push(suffix);
+                tree.nodes[parent].children.insert(1, index + 1);
+                if let Some(map) = sources.as_deref_mut() {
+                    map.push(map[child]);
+                }
+            }
+            tree.nodes[parent].children[0] = index;
+            tree.nodes[child].parent = Some(index);
+            tree.nodes[child].text = Some(first);
+            tree.nodes[child].style = initial;
         }
         if std::env::var_os("KOBO_DUMP_VAR").is_some() {
             println!(
@@ -2130,7 +2211,40 @@ fn pseudo_basic_entry_admitted(property: Property, value: &Value, deferred: bool
     }
 }
 
-#[expect(clippy::too_many_arguments, clippy::too_many_lines)]
+// CSS first-letter includes the first typographic character and
+// adjacent opening, closing, quotation and other punctuation.
+fn initial_end(text: &str) -> Option<usize> {
+    use unicode_properties::{GeneralCategory as C, UnicodeGeneralCategory};
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut seen = false;
+    for (at, cluster) in text.grapheme_indices(true) {
+        let first = cluster.chars().next()?;
+        if !seen && first.is_ascii_whitespace() {
+            continue;
+        }
+        if matches!(
+            first.general_category(),
+            C::OpenPunctuation
+                | C::ClosePunctuation
+                | C::InitialPunctuation
+                | C::FinalPunctuation
+                | C::OtherPunctuation
+        ) {
+            continue;
+        }
+        if seen {
+            return Some(at);
+        }
+        seen = true;
+    }
+    seen.then_some(text.len())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::fn_params_excessive_bools
+)]
 fn matched_rules(
     nodes: &[Node],
     sheets: &[Vec<u8>],
@@ -2141,6 +2255,7 @@ fn matched_rules(
     text_deco: bool,
     family_bind: bool,
     fam: &mut crate::font_family::FamilyTable,
+    page_tables: bool,
     snapshot: Option<&crate::css::SnapshotState>,
 ) -> (Vec<MatchedRule>, Vec<Deferred>, bool, usize, usize) {
     let mut pseudo_skips: usize = 0;
@@ -2302,14 +2417,25 @@ fn matched_rules(
                         continue;
                     }
                 }
-                nodes[handle]
+                let source: String = nodes[handle]
                     .children
                     .iter()
                     .filter_map(|&child| match &nodes[child].data {
                         Data::Text(text) => Some(text.as_str()),
                         _ => None,
                     })
-                    .collect()
+                    .collect();
+                // XHTML styles arrive through the HTML tokenizer, which
+                // leaves a CDATA wrapper in the raw text.
+                if let Some(contents) = source
+                    .trim()
+                    .strip_prefix("<![CDATA[")
+                    .and_then(|s| s.strip_suffix("]]>"))
+                {
+                    contents.to_owned()
+                } else {
+                    source
+                }
             }
             _ => continue,
         };
@@ -2379,12 +2505,26 @@ fn matched_rules(
             }
             unsupported |= refused;
             for selector in selectors.by_ref().take(16) {
-                let parsed_selector = if ext_selectors {
-                    css::selector_ext(selector)
-                } else {
-                    css::selector(selector.trim())
-                        .or_else(|| css::selector_basic_pseudo(selector.trim()))
-                };
+                let parsed_selector =
+                    if page_tables && selector.trim_end().ends_with(":first-letter") {
+                        let selector = selector.trim();
+                        let base = selector
+                            .strip_suffix("::first-letter")
+                            .or_else(|| selector.strip_suffix(":first-letter"))
+                            .unwrap_or("");
+                        css::selector_ext(base)
+                            .filter(|s| s.pseudo == css::Pseudo::None && base.trim_end() == base)
+                            .map(|mut s| {
+                                s.pseudo = css::Pseudo::FirstLetter;
+                                s.specificity.2 = s.specificity.2.saturating_add(1);
+                                s
+                            })
+                    } else if ext_selectors {
+                        css::selector_ext(selector)
+                    } else {
+                        css::selector(selector.trim())
+                            .or_else(|| css::selector_basic_pseudo(selector.trim()))
+                    };
                 let Some(selector) = parsed_selector else {
                     diagnostics.record(RefusalReason::CssSelector);
                     unsupported = true;
@@ -3026,15 +3166,10 @@ pub(crate) fn properties_with(
                 continue;
             }
         }
-        // Explicit non-admission for inline glyph/visibility changes, including
-        // empty ancestors. Never classify these as harmless bare phrases. CROSS-REF (FL21): under the ext entry ONLY, the
-        // exact INITIAL values `visibility:visible`, `letter-spacing:normal`, `word-spacing:normal` and (FL24) `text-transform:none` are skipped earlier by
-        // INITIAL_NOOPS and never reach this gate; every other value of these properties, and every value on the default
-        // entry, still lands here and refuses.
-        if matches!(
-            name.as_str(),
-            "text-transform" | "letter-spacing" | "word-spacing"
-        ) || (name == "visibility" && !em_font)
+        // Case mapping needs a real inherited value, including explicit
+        // none, which resets an ancestor's transform.
+        if matches!(name.as_str(), "letter-spacing" | "word-spacing")
+            || (!em_font && matches!(name.as_str(), "visibility" | "text-transform"))
         {
             unsupported = true;
             continue;
@@ -3574,6 +3709,39 @@ pub(crate) fn properties_with(
                     _ => None,
                 })
                 .map(|v| (Property::VerticalAlign, v)),
+            // Separate must override an inherited collapse, even though it is the initial value.
+            "border-collapse" if em_font => parse_keyword(value)
+                .or(match value {
+                    "collapse" => Some(Value::BorderCollapse(true)),
+                    "separate" => Some(Value::BorderCollapse(false)),
+                    _ => None,
+                })
+                .map(|v| (Property::BorderCollapse, v)),
+            // One non-negative pixel length applies on both axes.
+            "border-spacing" if em_font => parse_keyword(value)
+                .or_else(|| {
+                    let px = if value == "0" {
+                        0
+                    } else {
+                        value.strip_suffix("px")?.parse::<u32>().ok()?
+                    };
+                    (px <= 32).then_some(Value::BorderSpacing(px))
+                })
+                .map(|v| (Property::BorderSpacing, v)),
+            "text-transform" if em_font => {
+                use crate::computed_style::TextTransform;
+                parse_keyword(value)
+                    .or_else(|| {
+                        Some(Value::TextTransform(match value {
+                            "capitalize" => TextTransform::Capitalize,
+                            "uppercase" => TextTransform::Uppercase,
+                            "lowercase" => TextTransform::Lowercase,
+                            "none" => TextTransform::None,
+                            _ => return None,
+                        }))
+                    })
+                    .map(|v| (Property::TextTransform, v))
+            }
             "text-align" => parse_keyword(value)
                 .or(match value {
                     "left" => Some(Value::TextAlign(TextAlign::Left)),
@@ -7150,7 +7318,6 @@ mod custom_property_tests {
 /// FL20 candidate: initial-value declarations accepted as no-ops under the extended entry only.
 const INITIAL_NOOPS: &[(&str, &str)] = &[
     ("opacity", "1"),
-    ("text-transform", "none"),
     ("overflow-anchor", "auto"),
     ("text-shadow", "none"),
     ("transform-origin", "50% 50%"),
@@ -7182,7 +7349,6 @@ const INITIAL_NOOPS: &[(&str, &str)] = &[
     ("letter-spacing", "normal"),
     ("vertical-align", "baseline"),
     ("table-layout", "auto"),
-    ("border-collapse", "separate"),
     ("empty-cells", "show"),
     ("orphans", "2"),
     ("widows", "2"),
@@ -8042,5 +8208,33 @@ mod before_after_tests {
         let d = parse_style_tree(h.as_bytes(), &[], &Limits::DEFAULT);
         assert!(!d.unsupported);
         assert!(d.generated_pseudo_skips >= 1);
+    }
+}
+
+/// Keep source byte offsets stable for selection and zoom anchors. Only
+/// ASCII letters change case. Preserve already-capitalized acronyms and
+/// do not let leading punctuation consume the start of a word.
+fn transformed_text(text: &str, transform: crate::computed_style::TextTransform) -> String {
+    use crate::computed_style::TextTransform;
+    match transform {
+        TextTransform::None => text.to_owned(),
+        TextTransform::Uppercase => text.to_ascii_uppercase(),
+        TextTransform::Lowercase => text.to_ascii_lowercase(),
+        TextTransform::Capitalize => {
+            let mut first = true;
+            text.chars()
+                .map(|c| {
+                    if c.is_whitespace() || c == '-' {
+                        first = true;
+                    }
+                    if first && c.is_alphanumeric() {
+                        first = false;
+                        c.to_ascii_uppercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        }
     }
 }

@@ -172,7 +172,17 @@ pub struct Table {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LocalPicture {
+    Svg(std::sync::Arc<str>, Option<Url>),
+    Formula(std::sync::Arc<str>),
+    /// Two grey samples per byte, decoded one strip at a time.
+    Strip(std::sync::Arc<[u8]>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImageRef {
+    /// Local artwork bypasses the picture cache. A diagram may request one raster asset.
+    pub local: Option<LocalPicture>,
     pub src: Url,
     pub alt: String,
     pub width: Option<u32>,
@@ -234,6 +244,8 @@ pub enum Field {
         radio: bool,
     },
     Checkbox {
+        /// The image in an associated label, in control order, even without HTML dimensions.
+        image: Option<Box<ImageRef>>,
         name: String,
         value: String,
         label: String,
@@ -278,6 +290,8 @@ pub enum Warning {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Document {
+    /// Explicit page image or touch icon for search and link previews.
+    pub icon: Option<Url>,
     pub title: Option<String>,
     /// Where relative references were resolved from: `<base href>` if the
     /// page gave a usable one, otherwise the page's own address.
@@ -320,6 +334,7 @@ impl Document {
             return None;
         }
         Some(Document {
+            icon: self.icon.clone(),
             title: self.title.clone(),
             base: self.base.clone(),
             blocks: self
@@ -366,21 +381,80 @@ impl Document {
 /// Parses a page fetched from `url`.
 #[must_use]
 pub fn parse_document(bytes: &[u8], url: &Url, limits: &Limits) -> Document {
-    parse_with_styles(bytes, url, limits, false, false)
+    parse_with_styles(bytes, url, limits, false, false, None)
 }
 
 /// Parse inline author stylesheets for the bounded CSS visibility subset.
 /// The unstyled entry point remains stable for reader and corpus expectations.
 #[must_use]
 pub fn parse_styled_document(bytes: &[u8], url: &Url, limits: &Limits) -> Document {
-    parse_with_styles(bytes, url, limits, true, false)
+    parse_with_styles(bytes, url, limits, true, false, None)
 }
 
 /// Semantic native text with same-DOM authored RGB. Forms and anchors retain
 /// their existing semantic model. Linked stylesheets are not fetched here.
 #[must_use]
 pub fn parse_coloured_document(bytes: &[u8], url: &Url, limits: &Limits) -> Document {
-    parse_with_styles(bytes, url, limits, true, true)
+    parse_with_styles(bytes, url, limits, true, true, None)
+}
+
+/// Read an immediate HTML refresh with scripting disabled, including a
+/// noscript fallback in the body. Ignore script strings and comments.
+#[must_use]
+pub fn immediate_refresh(bytes: &[u8], current: &Url) -> Option<Url> {
+    let head = &bytes[..bytes.len().min(32 * 1024)];
+    if !head.windows(7).any(|s| s.eq_ignore_ascii_case(b"refresh")) {
+        return None;
+    }
+    let options = html5ever::ParseOpts {
+        tree_builder: html5ever::tree_builder::TreeBuilderOpts {
+            scripting_enabled: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let tree = html5ever::parse_document(dom::Sink::new(head.len()), options)
+        .one(String::from_utf8_lossy(head).as_ref())
+        .into_nodes();
+    let tag = |i: usize| match &tree[i].data {
+        dom::Data::Element { name, .. } => name.local.as_ref(),
+        _ => "",
+    };
+    for (i, node) in tree.iter().enumerate() {
+        if tag(i) != "meta"
+            || !css::attribute(&tree, i, "http-equiv")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh"))
+        {
+            continue;
+        }
+        let parent = node.parent?;
+        if tag(parent) != "head" && tag(parent) != "noscript" {
+            continue;
+        }
+        let (delay, target) = css::attribute(&tree, i, "content")?.split_once(';')?;
+        if delay.trim() != "0" {
+            return None;
+        }
+        let (name, value) = target.split_once('=')?;
+        if !name.trim().eq_ignore_ascii_case("url") {
+            return None;
+        }
+        let url = current.join(value.trim().trim_matches(['\'', '"'])).ok()?;
+        return (url.scheme() == Scheme::Https && !current.same_document(&url)).then_some(url);
+    }
+    None
+}
+
+/// Reader conversion with the screen width and colour profile used by Browse.
+#[must_use]
+pub fn parse_reader_document(
+    bytes: &[u8],
+    url: &Url,
+    limits: &Limits,
+    coloured: bool,
+    media: Option<MediaContext>,
+) -> Document {
+    parse_with_styles(bytes, url, limits, true, coloured, media)
 }
 
 fn parse_with_styles(
@@ -389,6 +463,7 @@ fn parse_with_styles(
     limits: &Limits,
     styled: bool,
     coloured: bool,
+    media: Option<MediaContext>,
 ) -> Document {
     let mut warnings = Vec::new();
     let input = if bytes.len() > limits.max_input_bytes {
@@ -441,7 +516,7 @@ fn parse_with_styles(
     let nodes = sink.into_nodes();
     facts.scan(&nodes);
     let author_styles = if styled {
-        css::Styles::from_dom(&nodes)
+        css::Styles::from_dom(&nodes, media)
     } else {
         css::Styles::default()
     };

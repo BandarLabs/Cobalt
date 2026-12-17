@@ -1179,6 +1179,15 @@ impl ActionId {
         }
     }
 
+    /// Fraction of the document chosen on the browser scrollbar, from
+    /// zero at the top to `u16::MAX` at the bottom.
+    #[must_use]
+    pub fn browser_scroll(self) -> Option<u16> {
+        u16::try_from(self.0.checked_sub(Self::BROWSER_SCROLL_BASE)?).ok()
+    }
+
+    const BROWSER_SCROLL_BASE: u32 = 0x7ffc_0000;
+
     /// A zoom gesture on a picture that opted into point events.
     #[must_use]
     pub const fn picture_pinch(self) -> Option<(u32, u32, bool)> {
@@ -2371,6 +2380,27 @@ pub struct PageTurns {
 }
 
 impl PageTurns {
+    /// A compact browser can opt in without changing the wire format.
+    /// Older hosts still deliver these as previous/next. Store the scroll
+    /// fraction separately from the page count: Reader builds it lazily.
+    pub const SCROLL_DOWN: &'static str = "browser-scroll-down";
+    const SCROLL_UP_BASE: u32 = 0x7ffb_0000;
+
+    #[must_use]
+    pub fn scroll_up(fraction: u16) -> ActionId {
+        ActionId(Self::SCROLL_UP_BASE + u32::from(fraction))
+    }
+
+    #[must_use]
+    pub fn scroll_fraction(previous: ActionId) -> Option<u16> {
+        u16::try_from(previous.0.checked_sub(Self::SCROLL_UP_BASE)?).ok()
+    }
+
+    fn scrollable(self) -> bool {
+        Self::scroll_fraction(self.previous).is_some()
+            && self.next == ActionId::from_name(Self::SCROLL_DOWN)
+    }
+
     #[must_use]
     pub const fn new(previous: ActionId, next: ActionId) -> Self {
         Self {
@@ -2714,7 +2744,9 @@ impl Screen {
             .nav_bar
             .as_ref()
             .filter(|bar| bar.style == BarStyle::BrowserCompact);
+        let scrollable = browser.is_some() && self.page_turns.is_some_and(PageTurns::scrollable);
         let inline_position = browser
+            .filter(|_| !scrollable)
             .filter(|bar| bar.visible(metrics).len() == 5)
             .and_then(|_| self.page_turns?.drawable_position())
             .and_then(|_| browser_controls::position(metrics));
@@ -2740,6 +2772,7 @@ impl Screen {
             .is_some_and(|turns| turns.drawable_position().is_some())
             && self.overlay.is_none()
             && inline_position.is_none()
+            && !scrollable
         {
             metrics.page_position_band()
         } else {
@@ -2912,6 +2945,20 @@ impl Screen {
         };
         layout.hold = self.hold;
         layout.pinch = self.pinch;
+        if let Some(turns) = self
+            .page_turns
+            .filter(|_| scrollable && self.overlay.is_none())
+        {
+            let fraction = PageTurns::scroll_fraction(turns.previous).unwrap_or(0);
+            browser_controls::scrollbar(
+                &mut layout,
+                metrics,
+                content_top,
+                content_bottom,
+                fraction,
+                turns.position,
+            );
+        }
         if let Some((turns, (page, of))) = self
             .page_turns
             .filter(|_| position_band > 0 || inline_position.is_some())
@@ -6869,6 +6916,11 @@ pub enum LayoutKind {
     /// "4 of 12", centred under the content. Muted: it answers a question the
     /// reader only asks occasionally and must not compete with the page.
     PagePosition,
+    /// A narrow mark with a wider release target in the browser margin.
+    BrowserScroll {
+        fraction: u16,
+        of: u16,
+    },
     /// The rail's track and ink segment. It is deliberately not a control.
     PageRail {
         page: u16,
@@ -7651,6 +7703,9 @@ impl Layout {
                 continue;
             }
             let action = match node.kind {
+                LayoutKind::BrowserScroll { of, .. } => {
+                    return Some(browser_controls::seek(node.rect, y, of));
+                }
                 LayoutKind::QuietLink(ActionId::PICTURE_POINT) => {
                     let dx = u32::try_from(x.checked_sub(node.rect.x)?).ok()?;
                     let dy = u32::try_from(y.checked_sub(node.rect.y)?).ok()?;
@@ -10194,6 +10249,31 @@ fn layout_node(
                     *want = i32::from(*weight);
                 }
             }
+            // Prefer intact short headings over an extra word in a wide
+            // prose column. Keep the normal floor if the labels do not fit.
+            // A reader that supplied weights already paginated the table
+            // with those widths, including pages with no heading row.
+            let heading_min = rows
+                .first()
+                .filter(|r| weights.is_empty() && r.header)
+                .into_iter()
+                .flat_map(|r| r.cells.iter().take(columns))
+                .flat_map(|label| label.split_whitespace())
+                .map(|word| measure_text_in(word, size, prose).0)
+                .max()
+                .unwrap_or(0)
+                .min(minimum.saturating_mul(2));
+            let preferred = minimum.max(heading_min);
+            let minimum = if wants
+                .iter()
+                .map(|&w| w.min(preferred))
+                .fold(0_i32, i32::saturating_add)
+                <= usable
+            {
+                preferred
+            } else {
+                minimum
+            };
             let (widths, stacked) = table_column_widths(&wants, usable, minimum);
 
             // Squeezing has a floor, and past it a table is not a table any
@@ -19167,6 +19247,9 @@ fn paint_layout(
                 tone::MUTED,
                 clip,
             ),
+            LayoutKind::BrowserScroll { fraction, of } => {
+                browser_controls::draw_scrollbar(surface, node.rect, fraction, of, clip);
+            }
             LayoutKind::PageRail { page, of } => {
                 fill_clipped(surface, node.rect, tone::RULE_LIGHT, clip);
                 let height = node.rect.height.saturating_div(i32::from(of)).max(1);

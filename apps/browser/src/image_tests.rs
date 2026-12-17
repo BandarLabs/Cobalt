@@ -16,7 +16,8 @@ fn image(name: &str) -> Vec<u8> {
 }
 
 /// Pictures that must show, and the size they decode to.
-const GOOD: [(&str, u32, u32); 12] = [
+const GOOD: [(&str, u32, u32); 13] = [
+    ("not-supported.webp", 64, 48),
     ("baseline.jpg", 320, 240),
     ("grey.jpg", 320, 240),
     ("cmyk.jpg", 160, 120),
@@ -37,11 +38,10 @@ const GOOD: [(&str, u32, u32); 12] = [
 // the same header check bounds it as bounds a baseline file (source bytes and
 // claimed pixels, both refused before anything is allocated), so a progressive
 // file that expands enormously is refused for the same reason any other is.
-const BAD: [&str; 5] = [
+const BAD: [&str; 4] = [
     "truncated.png",
     "error-page.jpg",
     "not-supported.gif",
-    "not-supported.webp",
     "pixel-bomb.png",
 ];
 
@@ -250,7 +250,7 @@ fn a_colour_panel_gets_colour_for_colour_pictures_and_grey_for_grey_ones() {
 
 #[test]
 fn unsupported_response_formats_are_refused_on_grey_and_colour_paths() {
-    for name in ["not-supported.gif", "not-supported.webp"] {
+    for name in ["not-supported.gif", "error-page.jpg"] {
         let bytes = image(name);
         for colour in [false, true] {
             assert!(
@@ -260,7 +260,7 @@ fn unsupported_response_formats_are_refused_on_grey_and_colour_paths() {
         }
     }
     // Supported formats still reach the decoder on both paths.
-    for name in ["baseline.jpg", "palette.png"] {
+    for name in ["baseline.jpg", "palette.png", "not-supported.webp"] {
         let bytes = image(name);
         for colour in [false, true] {
             assert!(
