@@ -79,6 +79,9 @@ pub(super) struct Clock {
     due: Option<i64>,
     fetch: Option<Fetch>,
     desk: bool,
+    // Only back off radio wakes. The local clock and cached scenes still turn.
+    retry_after: i64,
+    misses: u8,
 }
 
 struct Fetch {
@@ -172,13 +175,24 @@ impl Clock {
             .filter(|f| started < f.deadline && f.request.covers(&req))
             .or_else(|| Fetch::start(req, started));
     }
+    pub fn scheduled(&self) -> bool {
+        self.due.is_some()
+    }
     pub fn due(&self) -> bool {
         self.due.is_some_and(|t| now() >= t)
     }
-    pub fn network_due() -> bool {
-        chosen_sleeping_scene()
-            .and_then(|(choice, at)| request(choice, at))
-            .is_some_and(|req| req.cached().is_none())
+    fn no_network(&mut self, at: i64) {
+        self.misses = self.misses.saturating_add(1).min(3);
+        // Weather normally polls every three hours on battery. Skip one,
+        // then three, then cap retries at once per day until the next wake.
+        self.retry_after = at.saturating_add((3 * 3600_i64) << self.misses);
+    }
+    pub fn network_due(&self) -> bool {
+        now() >= self.retry_after
+            && !low()
+            && chosen_sleeping_scene()
+                .and_then(|(choice, at)| request(choice, at))
+                .is_some_and(|req| req.cached().is_none())
     }
     pub fn draw(
         &mut self,
@@ -202,6 +216,18 @@ impl Clock {
         let req = chosen
             .filter(|_| enabled)
             .and_then(|(choice, at)| request(choice, at));
+        if replacing
+            && !self.desk
+            && wifi.is_some()
+            && req.as_ref().is_some_and(|r| r.cached().is_none())
+        {
+            if wifi.is_some_and(|w| w.associated().unwrap_or(false)) {
+                self.misses = 0;
+                self.retry_after = 0;
+            } else {
+                self.no_network(now());
+            }
+        }
         self.prepare(req, wifi, started);
         if let Some(fetch) = &mut self.fetch {
             // A first sleep can show a complete local picture immediately.
@@ -288,6 +314,19 @@ fn initial_result(result: &mpsc::Receiver<bool>, elapsed: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_radio_retries_back_off_but_do_not_cancel_local_deadlines() {
+        let mut clock = Clock {
+            due: Some(100),
+            ..Clock::default()
+        };
+        for hours in [6, 12, 24, 24] {
+            clock.no_network(100);
+            assert_eq!(clock.retry_after, 100 + hours * 3600);
+            assert_eq!(clock.due, Some(100));
+        }
+    }
 
     #[test]
     fn a_route_without_a_dns_server_is_not_ready_for_a_feed() {
