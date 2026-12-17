@@ -108,6 +108,10 @@ impl Mounted {
         kobo_profile::provisional::trial_model(self.model_code(), self.product_id)
     }
 
+    fn unknown_aura_revision(&self) -> bool {
+        matches!(self.model_code(), "N236" | "N867") && self.product_id.is_none()
+    }
+
     /// A one-line description of what was found.
     #[must_use]
     pub fn summary(&self) -> String {
@@ -152,7 +156,13 @@ impl Identified {
             ),
             None => reader.trial_model().map_or_else(
                 || format!("Kobo model {} (no Cobalt profile)", reader.model_code()),
-                |name| format!("{name} (provisional)"),
+                |name| {
+                    if reader.unknown_aura_revision() {
+                        name.to_owned()
+                    } else {
+                        format!("{name} (provisional)")
+                    }
+                },
             ),
         }
     }
@@ -192,16 +202,18 @@ impl Identified {
             .trial_model()
             .filter(|_| self.standing != kobo_profile::Standing::Measured)
         {
-            let start = match (reader.model_code(), reader.product_id) {
-                ("N782", Some(377)) => "Start in portrait with the page buttons on the right.",
-                ("N236" | "N867", None) => {
-                    "Only the v2 revision can run Cobalt. Check your model before installing."
-                }
-                _ => "Tap both dots to calibrate touch.",
+            let warning = if reader.unknown_aura_revision() {
+                "Could not verify the Aura revision. Only v2 can run Cobalt. Check your reader’s revision before installing.".to_owned()
+            } else {
+                let start = if reader.product_id == Some(377) {
+                    "Start in portrait with the page buttons on the right. Tap both dots if asked."
+                } else {
+                    "Tap both dots to calibrate touch."
+                };
+                format!("Experimental support for {model}. The screen or touch controls may stop responding. {start}")
             };
             return Some(format!(
-                "Experimental support for {model}. The screen or touch controls may stop responding. {start} \
-                 If Cobalt freezes, hold the power button for at least 10 seconds to turn your Kobo off. \
+                "{warning} If Cobalt freezes, hold the power button for at least 10 seconds to turn your Kobo off. \
                  Release it, then turn your Kobo back on to return to the Kobo menu."
             ));
         }
@@ -2296,7 +2308,8 @@ mod tests {
             );
             let warning = ready.untested(&reader).unwrap();
             assert!(warning.contains(model) && warning.contains("10 seconds"));
-            assert_eq!(warning.contains("both dots"), code != 377);
+            assert_eq!(warning.contains("buttons on the right"), code == 377);
+            assert!(warning.contains("both dots"));
             assert!(!warning.contains(&reader.serial));
             assert!(ready.found(&reader).contains(model));
             assert!(install_profile(&Mounted {
@@ -2314,7 +2327,12 @@ mod tests {
             assert!(found.profile.is_none());
             let warning = found.untested(&reader).unwrap();
             assert!(warning.contains("10 seconds"));
-            assert_eq!(warning.contains("revision unknown"), prefix != "N782");
+            if prefix != "N782" {
+                assert!(found.describe(&reader).ends_with("(revision unknown)"));
+                assert!(!found.found(&reader).contains("provisional"));
+                assert!(!warning.contains("Experimental support"));
+                assert!(warning.contains("Only v2 can run Cobalt"));
+            }
         }
         for reader in [mounted("N236", 375), mounted("N867", 374)] {
             assert!(install_profile(&reader).is_err());

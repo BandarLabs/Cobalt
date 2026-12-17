@@ -178,6 +178,23 @@ fn usb_state_and_install_plan_warn_about_trial_readers_but_removal_stays_availab
 }
 
 #[test]
+fn the_mac_installer_does_not_promise_support_for_an_unknown_aura_revision() {
+    let (running, desk) = running("aura-without-product");
+    let page = running.open();
+    let volume = desk.plug("aura", "N236123456789,4.1.15,4.38.23852", None);
+    let state = page.get("/api/state").json();
+    let reader = &state["readers"][0];
+    assert_eq!(reader["model"], "Kobo Aura Edition 2 (revision unknown)");
+    let asked = query_value(&volume.to_string_lossy());
+    let plan = page.get(&format!("/api/plan?volume={asked}")).json();
+    assert_eq!(plan["untested"], reader["untested"]);
+    let warning = plan["untested"].as_str().unwrap();
+    assert!(warning.contains("Only v2 can run Cobalt"));
+    assert!(warning.contains("10 seconds"));
+    assert!(!warning.contains("Experimental support"));
+}
+
+#[test]
 fn the_plan_is_the_dry_run_one_change_to_an_entry_for_installing_and_for_removing() {
     let (running, desk) = running("plan");
     let page = running.open();

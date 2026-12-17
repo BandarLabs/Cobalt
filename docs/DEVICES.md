@@ -57,6 +57,11 @@ records taps at three corners and two snapshot restore timeouts followed by
 three passes after a reboot. The cause is still unknown. The 32 GB model
 (product 380) has no measured profile.
 
+If the only hardware check that fails on the 377 is a different kernel
+release, Cobalt uses a fresh probe and asks for touch calibration when needed.
+It does not apply the recorded touch mapping to that kernel. The strict
+kernel check still applies to approved profiles and attended display tests.
+
 Keep the candidate under review until a tester repeats the display stages
 after a cold boot and after extended use, records the wait times and kernel
 log, and checks guardian recovery. Check all four corners, an app tap, both
@@ -68,6 +73,7 @@ cycles. Stop on another timeout or unexpected restart.
 
 Check the product ID at the end of `.kobo/version`. The model number alone
 cannot distinguish the two revisions. Only the second revisions qualify.
+If setup cannot read the product ID, verify that you have a v2 before installing.
 
 | Reader | Model | v2 product ID | Density | Unsupported v1 ID |
 |---|---|---|---|---|
@@ -81,6 +87,9 @@ Tap both dots when prompted, then check all four corners and the exit and
 recovery steps below. Stop if a tap is mirrored or the screen stops updating.
 
 ### Returning to the Kobo menu during a trial
+
+Readers that previously accepted the general untested-device notice will
+show the new trial warning once per product and firmware branch.
 
 On a Forma or either Aura v2, press the power button once to leave calibration
 or the experimental support screen. Exiting Cobalt reboots into Kobo's reader.

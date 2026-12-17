@@ -1181,7 +1181,7 @@ enum Scenarios {
             Scenario(name: "reader-plan-forma", routes: [
                 "GET /api/state": state([reader(
                     model: "Kobo Forma", modelCode: "N782", firmware: "4.38.23828",
-                    untested: "Experimental support for Kobo Forma. The screen or touch controls may stop responding. Start in portrait with the page buttons on the right. If Cobalt freezes, hold the power button for at least 10 seconds to turn your Kobo off. Release it, then turn your Kobo back on to return to the Kobo menu."
+                    untested: "Experimental support for Kobo Forma. The screen or touch controls may stop responding. Start in portrait with the page buttons on the right. Tap both dots if asked. If Cobalt freezes, hold the power button for at least 10 seconds to turn your Kobo off. Release it, then turn your Kobo back on to return to the Kobo menu."
                 )]),
                 "GET /api/plan": installPlan,
             ], act: { store, _ in await store.prepareFirstInstall() }),
