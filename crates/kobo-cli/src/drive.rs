@@ -121,6 +121,22 @@ impl Control {
         normalize(&joined).contains(&normalize(needle))
     }
 
+    // A drop cap and the rest of its first line are separate painted
+    // runs. Match their visible text together without changing hit boxes.
+    fn says_with_initial(&self, initial: &Self, needle: &str) -> bool {
+        if !initial.kind.starts_with("Initial {")
+            || !(self.kind.starts_with("RichText(") || self.kind.starts_with("JustifiedText("))
+        {
+            return false;
+        }
+        let ([letter], [line]) = (initial.lines.as_slice(), self.lines.as_slice()) else {
+            return false;
+        };
+        let mut joined = self.clone();
+        joined.lines[0] = format!("{letter}{line}");
+        joined.says(needle)
+    }
+
     /// Whether one of this node's lines is exactly `needle`.
     fn says_exactly(&self, needle: &str) -> bool {
         (self.kind == "Back" && needle.trim().eq_ignore_ascii_case("back"))
@@ -758,10 +774,19 @@ impl Driver {
 
     /// The first control saying `label`, if any.
     fn find(&self, label: &str) -> Result<Option<Control>, String> {
-        Ok(self
-            .layout()?
-            .into_iter()
-            .find(|control| control.says(label)))
+        let layout = self.layout()?;
+        let mut initial = None;
+        for control in &layout {
+            if control.says(label)
+                || initial.is_some_and(|letter| control.says_with_initial(letter, label))
+            {
+                return Ok(Some(control.clone()));
+            }
+            if !control.lines.is_empty() {
+                initial = control.kind.starts_with("Initial {").then_some(control);
+            }
+        }
+        Ok(None)
     }
 
     /// Everything the renderer put on the panel.
@@ -1898,6 +1923,25 @@ mod tests {
         assert!(text.says("CHECK\nfree  space"));
         assert!(!text.says("try again"));
         assert!(!text.says("finish Check"));
+    }
+
+    #[test]
+    fn a_drop_cap_is_part_of_the_visible_first_word() {
+        let initial = super::Control {
+            kind: "Initial { cap: 90, baseline: 92 }".into(),
+            rect: (0, 0, 80, 100),
+            centre: (40, 50),
+            action: None,
+            lines: vec!["T".into()],
+        };
+        let line = super::Control {
+            kind: "RichText(TextPresentation)".into(),
+            lines: vec!["iger, tiger, burning bright".into()],
+            ..initial.clone()
+        };
+        assert!(line.says_with_initial(&initial, "Tiger, tiger"));
+        assert!(!line.says_with_initial(&initial, "Tiger, tiger, burning brightly"));
+        assert!(!line.says_with_initial(&line, "brightiger"));
     }
 
     #[test]
