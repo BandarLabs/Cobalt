@@ -172,7 +172,8 @@ struct Fanshelf {
     upload_work: Option<usize>,
     open_after_upload: bool,
     loading: Option<ShelfDownload>,
-    loading_work: Option<usize>,
+    loading_work: Option<String>,
+    reading_id: Option<String>,
     book: BookView,
     place: Option<Memory>,
     message: Option<String>,
@@ -242,6 +243,7 @@ impl Default for Fanshelf {
             open_after_upload: false,
             loading: None,
             loading_work: None,
+            reading_id: None,
             book: BookView::new(),
             place: None,
             message: None,
@@ -1592,8 +1594,23 @@ impl Fanshelf {
         let mut loading = ShelfDownload::new(shelf_name(&item.id)).at_most(MAX_EPUB);
         loading.start(context);
         self.loading = Some(loading);
-        self.loading_work = Some(work);
+        self.loading_work = Some(item.id.clone());
         self.message = Some("Opening EPUB…".into());
+    }
+
+    fn finish_loading(&mut self, context: &mut Context) {
+        let bytes = self
+            .loading
+            .take()
+            .map(ShelfDownload::take)
+            .unwrap_or_default();
+        if let Some(work) = self
+            .loading_work
+            .take()
+            .and_then(|id| self.works.iter().position(|w| w.id == id))
+        {
+            self.open_bytes(context, work, &bytes);
+        }
     }
 
     fn open_bytes(&mut self, context: &mut Context, work: usize, bytes: &[u8]) {
@@ -1607,6 +1624,7 @@ impl Fanshelf {
             self.place.take().unwrap_or_default(),
         ) {
             Ok(()) => {
+                self.reading_id = Some(item.id.clone());
                 if self.fresh.remove(&item.id) {
                     context.store().save(FRESH_KEY, encode_reading(&self.fresh));
                 }
@@ -1619,11 +1637,13 @@ impl Fanshelf {
     }
 
     fn save_place(&mut self, context: &mut Context) {
-        let Some(item) = self.current() else { return };
+        // A shelf selection can change while the previous view is still open.
+        let Some(id) = self.reading_id.clone() else {
+            return;
+        };
         let Some(memory) = self.book.memory() else {
             return;
         };
-        let id = item.id.clone();
         context.store().save(place_key(&id), memory.encode());
         if let Some(reader) = self.book.reader() {
             let page = reader.page_number();
@@ -1642,6 +1662,7 @@ impl Fanshelf {
     fn close_book(&mut self, context: &mut Context) {
         self.save_place(context);
         self.book.close(context);
+        self.reading_id = None;
         self.view = View::Work;
     }
 
@@ -1791,14 +1812,18 @@ impl KoboApp for Fanshelf {
                 self.tags = value.as_deref().map(decode_tags).unwrap_or_default();
                 self.tags_loaded = true;
             } else if self
-                .current()
-                .is_some_and(|work| place_key(&work.id) == *key)
+                .loading_work
+                .as_ref()
+                .or(self.reading_id.as_ref())
+                .is_some_and(|id| place_key(id) == *key)
             {
                 let memory = value
                     .as_deref()
                     .map_or_else(Memory::default, Memory::decode);
-                if !self.book.restore(context, memory.clone()) {
+                if self.loading_work.is_some() {
                     self.place = Some(memory);
+                } else {
+                    self.book.restore(context, memory);
                 }
             }
         }
@@ -1830,14 +1855,7 @@ impl KoboApp for Fanshelf {
         {
             match progress {
                 ShelfProgress::Done => {
-                    let bytes = self
-                        .loading
-                        .take()
-                        .map(ShelfDownload::take)
-                        .unwrap_or_default();
-                    if let Some(work) = self.loading_work.take() {
-                        self.open_bytes(context, work, &bytes);
-                    }
+                    self.finish_loading(context);
                 }
                 ShelfProgress::Failed(_) => {
                     self.loading = None;
