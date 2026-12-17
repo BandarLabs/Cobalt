@@ -2956,7 +2956,7 @@ impl Screen {
                 content_top,
                 content_bottom,
                 fraction,
-                turns.position.map_or(u16::MAX, |(_, total)| total),
+                turns.position,
             );
         }
         if let Some((turns, (page, of))) = self

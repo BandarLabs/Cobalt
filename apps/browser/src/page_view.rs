@@ -515,6 +515,7 @@ impl PageView {
         for (key, count) in image_stats.approximations {
             *stats.approximations.entry(key).or_default() += count;
         }
+        content_height = painted_height(&commands, content_height);
         let cuts = paginate(&commands, content_height, page_height_css);
         let bg_bitmaps = crate::page_images::bg_bitmaps(&tree, &commands, external, &mut stats);
         let (links, targets) = link_targets(&tree, &mut commands);
@@ -1055,6 +1056,32 @@ pub(crate) fn falls_back(stats: &PartialStats) -> bool {
     attempted > 0 && skipped * 100 >= FALLBACK_SKIP_PERCENT * attempted
 }
 
+// Bottom margins and empty table rows can spill onto a screen of their
+// own. Preserve the position of every painted line, image and link.
+fn painted_height(commands: &[Command], measured: u32) -> u32 {
+    commands
+        .iter()
+        .filter_map(|command| {
+            let rect = match command {
+                Command::GlyphRun { bounds, .. } => bounds,
+                Command::BgImage { area, .. } => area,
+                Command::Fill {
+                    color: Rgb(255, 255, 255),
+                    source,
+                    ..
+                } if source.action.is_none() => return None,
+                Command::Fill { rect, .. } => rect,
+                Command::PushClip(_) | Command::PopClip => return None,
+            };
+            u32::try_from(
+                (i64::from(rect.y) + i64::from(rect.height)).clamp(1, i64::from(measured)),
+            )
+            .ok()
+        })
+        .max()
+        .unwrap_or(measured)
+}
+
 /// Page start offsets: cut at the nominal screen foot, or just above it
 /// where no painted rect crosses. When every candidate in the backtrack
 /// window is crossed, the cut lands on the nominal foot and whatever
@@ -1537,6 +1564,25 @@ mod tests {
         assert!(!text_needs_reflow(&lines(true), 536, 80));
         assert!(text_needs_reflow(&lines(true), 536, 100));
         assert!(!text_needs_reflow(&lines(true), 299, 524));
+    }
+
+    #[test]
+    fn trailing_whitespace_does_not_make_an_empty_last_screen() {
+        let mut commands = vec![glyph_line(182, 16)];
+        let mut background = fill(0, 0, 100, 214, None);
+        if let Command::Fill { color, .. } = &mut background {
+            *color = Rgb(255, 255, 255);
+        }
+        commands.push(background);
+        assert_eq!(
+            paginate(&commands, painted_height(&commands, 214), 200),
+            vec![0]
+        );
+        commands.push(fill(10, 201, 90, 12, Some(1)));
+        assert_eq!(
+            paginate(&commands, painted_height(&commands, 214), 200),
+            vec![0, 200]
+        );
     }
 
     #[test]

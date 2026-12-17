@@ -311,6 +311,7 @@ fn decode_background_uri(uri: &str, budget: usize) -> Option<Vec<u8>> {
     if ![
         "data:image/png;base64",
         "data:image/jpeg;base64",
+        "data:image/webp;base64",
         "data:image/svg+xml;base64",
     ]
     .contains(&h.as_str())
@@ -322,9 +323,13 @@ fn decode_background_uri(uri: &str, budget: usize) -> Option<Vec<u8>> {
 
 fn decode_uri(uri: &str, budget: usize) -> Option<Vec<u8>> {
     let (header, payload) = uri.split_once(',')?;
-    if !["data:image/png;base64", "data:image/jpeg;base64"]
-        .iter()
-        .any(|h| header.eq_ignore_ascii_case(h))
+    if ![
+        "data:image/png;base64",
+        "data:image/jpeg;base64",
+        "data:image/webp;base64",
+    ]
+    .iter()
+    .any(|h| header.eq_ignore_ascii_case(h))
     {
         return None;
     }

@@ -796,6 +796,10 @@ fn a_sized_picture_on_the_screen_is_fetched_fitted_and_shown() {
     let commands = runner.task_outcome(*task, TaskOutcome::Completed(a_png(200, 150)));
     let put = put_pictures(&commands);
     assert_eq!(put.len(), 1, "one picture sent");
+    let shown = runner.app().keyboard_pieces(&runner.context().metrics());
+    assert!(!shown
+        .iter()
+        .any(|piece| matches!(piece, Piece::Note(text) if text == "Image: A plate")));
     let (handle, width, height) = put[0];
     assert_eq!(handle, 1);
     // Fitted to its room, which keeps the declared 4:3 shape.
@@ -6728,4 +6732,58 @@ fn a_skip_link_survives_nested_containers_with_their_own_ids() {
     let target = doc.links[0].target.fragment().unwrap();
     assert_eq!(doc.main.as_deref(), Some(target));
     assert!(paginator_for(&doc, None).0.has_fragment(target));
+}
+
+#[test]
+fn reader_picture_taps_follow_the_link_instead_of_turning_the_page() {
+    let mut runner = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut runner,
+        r#"<p>Article</p><a href="/more"><img src="/plate.png" width="400" height="300" alt="Gallery"></a>"#,
+    );
+    let (task, ..) = fetches(&commands)[0].clone();
+    runner.task_outcome(task, TaskOutcome::Completed(a_png(200, 150)));
+    let metrics = runner.context().metrics();
+    let layout = runner
+        .app()
+        .screen(&metrics)
+        .build()
+        .layout_with(&metrics, &Chrome::measuring(true));
+    let photo = layout
+        .nodes
+        .iter()
+        .find(|node| matches!(node.kind, kobo_ui::LayoutKind::FramedPicture(_)))
+        .expect("visible picture")
+        .rect;
+    let action = layout
+        .hit_test(photo.x + photo.width / 2, photo.y + photo.height / 2)
+        .expect("touch target");
+    assert_eq!(runner.app().link_named(action), Some(0));
+    assert_eq!(runner.app().page_links(), [0]);
+    let requests = runner.action(action);
+    assert_eq!(fetches(&requests)[0].1, "https://example.com/more");
+}
+
+#[test]
+fn a_lead_image_before_the_headline_does_not_strand_readers_in_a_long_menu() {
+    let mut r = runner(TextScale::Default);
+    let items = "<li><a href='/menu'>Section</a></li>".repeat(125);
+    let html = format!(
+        "<!doctype html><title>Reading on the train</title><nav><ul>{items}</ul></nav><main id='story'><article><img src='/rail.jpg' width='700' height='300'><h1>Reading on the train</h1><p>{}</p></article></main>", "Long article about reading while commuting. ".repeat(10));
+    open_web_page(&mut r, &html);
+    let loaded = r.app().loaded.as_ref().unwrap();
+    assert!(matches!(
+        loaded.document.blocks.first(),
+        Some(kobo_web_document::Block::Image(_))
+    ));
+    assert!(loaded
+        .document
+        .visible_text()
+        .contains("Reading on the train"));
+    assert!(loaded
+        .full
+        .as_ref()
+        .unwrap()
+        .visible_text()
+        .contains("Section"));
 }

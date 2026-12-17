@@ -8,7 +8,7 @@ tap-id browser-more
 tap-id navigate
 tap-id page-view
 wait-for-id browser-close
-tap-id next-page
+page next
 wait-for 2 of
 shot-colour bw-place-before
 tap-id browser-zoom

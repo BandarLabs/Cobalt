@@ -343,6 +343,7 @@ fn an_image_with_a_declared_size_gets_room_and_keeps_its_description() {
                 image,
                 width,
                 height,
+                ..
             } => Some((*image, *width, *height)),
             _ => None,
         })
@@ -376,6 +377,7 @@ fn a_picture_is_never_squeezed_into_the_foot_of_a_page() {
                 "Plates",
                 &[Piece::Picture {
                     image: 0,
+                    link: None,
                     width: 800,
                     height: 600,
                 }],
@@ -1179,4 +1181,28 @@ fn a_large_panel_can_fit_more_than_the_initial_probe() {
         [6000, 6000, 3000]
     );
     assert_eq!(pages.concat(), text);
+}
+
+#[test]
+fn repeated_titles_share_a_line_but_keep_their_anchors_and_links() {
+    let doc = html(
+        r#"<h1 id="accessible">The story</h1><h1 id="visible">The story</h1>
+        <h1><a href="/more">The story</a></h1><h2>The story</h2>"#,
+    );
+    let (flat, anchors) = pieces(&doc);
+    assert_eq!(flat.len(), 3);
+    assert_eq!(anchors, [("accessible".into(), 0), ("visible".into(), 0)]);
+    assert_eq!(flat[1].all_links(), [0]);
+}
+
+#[test]
+fn linked_thumbnail_can_point_at_a_differently_named_full_image() {
+    let doc =
+        html(r#"<a href="/original/12.JPG"><img src="/thumb/landscape.webp" alt="Hills"></a>"#);
+    let (flat, _) = pieces(&doc);
+    assert!(matches!(
+        flat.first(),
+        Some(Piece::Picture { image: 0, .. })
+    ));
+    assert_eq!(flat[1].links(), [0]);
 }

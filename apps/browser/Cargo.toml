@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 kobo-doc = { path = "../../crates/kobo-doc" }
-image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png"] }
+image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png", "webp"] }
 roxmltree = "0.20"
 svgtypes = "0.15"
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }

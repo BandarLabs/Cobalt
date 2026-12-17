@@ -1,4 +1,4 @@
-//! Host supply of external `img` bodies for Page view (PNG, JPEG and bounded path-only SVG).
+//! Host supply of external `img` bodies for Page view (PNG, JPEG, still WebP and bounded path-only SVG).
 //!
 //! The page paints first with alt text; this module then fetches the document's external images through the same
 //! net layer as stylesheets, and hands the bodies back keyed by the `src` as authored. Everything here is a refusal
@@ -8,8 +8,8 @@
 //! - at most [`MAX_IMAGES`] distinct sources per page (the rest are never requested);
 //! - at most [`MAX_IMAGE_BYTES`] per body (passed to the fetch, which fails an oversize body) and
 //!   [`MAX_TOTAL_BYTES`] across the page (a body that would pass the total is dropped);
-//! - a body is kept only for PNG or JPEG signatures or a supported path-only SVG: the `Content-Type` header is not trusted and
-//!   is not even visible here, so unsupported SVG, GIF, WebP, HTML error pages and renamed files are refused by sniffing;
+//! - a body is kept only for PNG, JPEG or still WebP signatures or a supported path-only SVG: the `Content-Type` header is not trusted and
+//!   is not even visible here, so unsupported SVG, GIF, animated WebP, HTML error pages and renamed files are refused by sniffing;
 //! - `https` only, no credentials in the URL, no `Authorization`: the request carries `credential: None` and an
 //!   `Accept` header only. The net layer owns redirects (at most five, never a downgrade to http, same-origin header
 //!   forwarding) and its connect, header and body timeouts; it keeps no cookie jar, so no cookie is sent to any
@@ -26,7 +26,7 @@ use crate::page_images::External;
 pub const MAX_IMAGES: usize = 16;
 pub const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 pub const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
-pub const ACCEPT: &str = "image/png,image/jpeg;q=0.9,image/svg+xml;q=0.8";
+pub const ACCEPT: &str = "image/png,image/jpeg;q=0.9,image/webp;q=0.9,image/svg+xml;q=0.8";
 
 /// Why one image was left out. Counted, never shown as an error.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -75,7 +75,21 @@ pub struct ImageSupply {
 /// Workspace builds can enable additional decoders through other apps.
 /// Keep Reader and Page view on the same raster formats in every build.
 pub(crate) fn supported_raster(body: &[u8]) -> bool {
-    body.starts_with(b"\x89PNG\r\n\x1a\n") || body.starts_with(b"\xff\xd8\xff")
+    body.starts_with(b"\x89PNG\r\n\x1a\n") || body.starts_with(b"\xff\xd8\xff") || still_webp(body)
+}
+
+// Simple lossy and lossless files start with VP8 and VP8L. In the extended
+// container the VP8X feature byte identifies animation. The decoder still
+// validates the chunks and applies the normal byte and pixel limits.
+fn still_webp(body: &[u8]) -> bool {
+    if !body.starts_with(b"RIFF") || body.get(8..12) != Some(b"WEBP") {
+        return false;
+    }
+    match body.get(12..16) {
+        Some(b"VP8 " | b"VP8L") => body.len() > 20,
+        Some(b"VP8X") => body.len() >= 30 && body[20] & 0x02 == 0,
+        _ => false,
+    }
 }
 
 /// SVG images also have a separate bounded renderer.

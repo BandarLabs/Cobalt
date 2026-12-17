@@ -115,6 +115,7 @@ pub enum Piece {
     /// follows as its own piece.
     Picture {
         image: usize,
+        link: Option<usize>,
         width: u32,
         height: u32,
     },
@@ -134,6 +135,12 @@ impl Piece {
     /// Links this piece makes tappable in the text, in reading order.
     #[must_use]
     pub fn links(&self) -> Vec<usize> {
+        if let Self::Picture {
+            link: Some(index), ..
+        } = self
+        {
+            return vec![*index];
+        }
         let mut out: Vec<usize> = Vec::new();
         if let Self::Prose(runs) = self {
             for link in runs.iter().filter_map(|run| run.link) {
@@ -441,12 +448,26 @@ fn append_at_reading_scale(
             Piece::Rule => builder.divider(),
             Piece::Picture {
                 image,
+                link,
                 width,
                 height,
-            } => builder.picture(
-                TilePicture::new(picture_handle(*image), *width, *height),
-                PICTURE_MAX_MM,
-            ),
+            } => {
+                let photo = builder.picture(
+                    TilePicture::new(picture_handle(*image), *width, *height),
+                    PICTURE_MAX_MM,
+                );
+                if let Some(index) = link {
+                    photo.picture_links(vec![kobo_sdk::PictureLink {
+                        action: kobo_sdk::action_id(&link_action(*index)),
+                        x: 0,
+                        y: 0,
+                        width: *width,
+                        height: *height,
+                    }])
+                } else {
+                    photo
+                }
+            }
         };
     }
     builder
@@ -676,8 +697,21 @@ impl Flattener<'_> {
                 content,
                 anchor,
             } => {
-                self.anchor(anchor.as_ref());
                 let text = plain(content);
+                // Responsive and accessibility copies of the page title
+                // can become adjacent in Reader. Retain both destinations
+                // and never discard a heading with its own link.
+                if *level == 1
+                    && links_in(content).is_empty()
+                    && matches!(self.out.last(), Some(Piece::Heading { level: 1, text: prior, links, .. })
+                        if links.is_empty() && prior == text.trim())
+                {
+                    if let Some(id) = anchor {
+                        self.anchors.push((id.clone(), self.out.len() - 1));
+                    }
+                    return;
+                }
+                self.anchor(anchor.as_ref());
                 if !text.trim().is_empty() {
                     self.out.push(Piece::Heading {
                         level: (*level).clamp(1, 6),
@@ -748,18 +782,19 @@ impl Flattener<'_> {
                 // of the automatic picture fetch path.
                 let size = image.width.zip(image.height).or_else(|| {
                     let path = image.src.path().to_ascii_lowercase();
-                    let photo = [".jpeg", ".jpg", ".png"]
-                        .iter()
-                        .any(|ext| path.ends_with(ext));
+                    let photo = |path: &str| {
+                        [".jpeg", ".jpg", ".png", ".webp"]
+                            .iter()
+                            .any(|ext| path.ends_with(ext))
+                    };
                     // An image linking to a larger copy is still content.
                     // Do not enlarge unsized buttons leading to other pages.
                     let button = image.link.is_some_and(|id| {
-                        self.links.get(id).is_none_or(|link| {
-                            link.target.path().rsplit('/').next()
-                                != image.src.path().rsplit('/').next()
-                        })
+                        self.links
+                            .get(id)
+                            .is_none_or(|link| !photo(&link.target.path().to_ascii_lowercase()))
                     });
-                    if !photo
+                    if !photo(&path)
                         || button
                         || image.width.is_some_and(|x| x < 240)
                         || image.height.is_some_and(|y| y < 135)
@@ -776,6 +811,7 @@ impl Flattener<'_> {
                     if width >= PICTURE_MIN_SIDE && height >= PICTURE_MIN_SIDE {
                         self.out.push(Piece::Picture {
                             image: index,
+                            link: image.link,
                             width,
                             height,
                         });

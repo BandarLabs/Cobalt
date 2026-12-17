@@ -80,8 +80,12 @@ fn serve(
 #[test]
 fn sniff_accepts_raster_signatures_and_only_supported_bounded_svg() {
     assert!(sniff(PNG) && sniff(JPEG));
+    assert!(!sniff(&WEBP[..16]));
+    assert!(!sniff(
+        b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0"
+    ));
     assert!(sniff(br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><path d="M0 0L10 0L10 10Z"/></svg>"#));
-    assert!(!sniff(GIF) && !sniff(WEBP) && !sniff(HTML_ERROR));
+    assert!(!sniff(GIF) && sniff(WEBP) && !sniff(HTML_ERROR));
     assert!(
         !sniff(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
             && !sniff(b"")
@@ -133,10 +137,10 @@ fn good_bodies_are_kept_by_authored_src_and_unsupported_formats_are_refused_per_
     let bodies = supply.outcome().expect("settled");
     assert_eq!(
         bodies.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["/img/0.png", "/img/1.png"]
+        ["/img/0.png", "/img/1.png", "/img/3.png"]
     );
     let c = supply.counts();
-    assert_eq!((c.kept, c.wrong_type, c.failed), (2, 2, 0));
+    assert_eq!((c.kept, c.wrong_type, c.failed), (3, 1, 0));
     assert_eq!(supply.in_flight(), 0);
 }
 
@@ -339,7 +343,12 @@ fn a_fetched_png_replaces_the_alt_text_and_a_refused_body_keeps_it() {
     };
     assert_eq!(marker(&with), Some(1));
     assert_eq!(marker(&without), None);
-    for body in [GIF, WEBP] {
+    let mut webp = External::new();
+    webp.insert("https://cdn.example.test/logo.png".into(), WEBP.to_vec());
+    let (shown, rgb_webp) = paint(PAGE, &webp);
+    assert_eq!(marker(&shown), Some(1));
+    assert!(rgb_webp != rgb_without);
+    for body in [GIF, HTML_ERROR] {
         let mut bad = External::new();
         bad.insert("https://cdn.example.test/logo.png".into(), body.to_vec());
         let (refused, rgb_bad) = paint(PAGE, &bad);

@@ -3191,12 +3191,28 @@ impl Browser {
             // rectangle, which would stretch an unsized portrait to 16:9.
             return pieces
                 .iter()
-                .filter_map(|piece| {
-                    if let Piece::Picture { image, .. } = piece {
+                .enumerate()
+                .filter_map(|(index, piece)| {
+                    // Alt text replaces an unavailable image. Keep it on
+                    // failure and keep linked labels as real tap targets.
+                    if let Piece::Note(label) = piece {
+                        if label.starts_with("Image: ") && index > 0 {
+                            if let Piece::Picture { image, .. } = &pieces[index - 1] {
+                                if matches!(
+                                    self.pictures.state(*image),
+                                    Some(pictures::State::Shown(..))
+                                ) {
+                                    return None;
+                                }
+                            }
+                        }
+                    }
+                    if let Piece::Picture { image, link, .. } = piece {
                         match self.pictures.state(*image) {
                             Some(pictures::State::Shown(width, height)) => {
                                 return Some(Piece::Picture {
                                     image: *image,
+                                    link: *link,
                                     width,
                                     height,
                                 })
@@ -4315,7 +4331,13 @@ fn long_article_menu(document: &Document) -> bool {
     let Some(&first) = document.reader.first() else {
         return false;
     };
-    if !matches!(document.blocks[first], Block::Heading { level: 1 | 2, .. }) {
+    // A story can open with a lead image before its headline.
+    let opening = document
+        .reader
+        .iter()
+        .map(|&i| &document.blocks[i])
+        .find(|block| !matches!(block, Block::Image(_)));
+    if !matches!(opening, Some(Block::Heading { level: 1 | 2, .. })) {
         return false;
     }
     // A long article can have many citations after the headline. Only

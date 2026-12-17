@@ -41,8 +41,9 @@ pub(super) fn scrollbar(
     top: i32,
     bottom: i32,
     fraction: u16,
-    of: u16,
+    position: Option<(u16, u16)>,
 ) {
+    let of = position.map_or(u16::MAX, |(_, total)| total);
     // The whole outside margin accepts a tap, but only its edge carries ink.
     let width = metrics.screen_margin().max(1);
     let inset = width / 3;
@@ -59,7 +60,10 @@ pub(super) fn scrollbar(
             height,
         },
         kind: LayoutKind::BrowserScroll { fraction, of },
-        text_lines: Vec::new(),
+        // Keep the progress label in the layout for inspection even though
+        // the narrow track draws the progress graphically.
+        text_lines: position
+            .map_or_else(Vec::new, |(page, total)| vec![format!("{page} of {total}")]),
     });
 }
 
