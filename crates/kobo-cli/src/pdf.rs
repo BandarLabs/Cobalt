@@ -9,6 +9,42 @@ use std::{
 };
 
 struct Scratch(PathBuf);
+impl Scratch {
+    fn create() -> Result<Self, String> {
+        let folder = std::env::temp_dir().join(format!(
+            "cobalt-pdf-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        #[cfg(unix)]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&folder)
+        };
+        #[cfg(not(unix))]
+        let created = fs::create_dir(&folder);
+        created.map_err(|e| e.to_string())?;
+        Ok(Self(folder))
+    }
+}
+
+/// The sender copies the book before returning, including when queued.
+pub fn send_copy(
+    input: &Path,
+    send: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let scratch = Scratch::create()?;
+    let output = scratch
+        .0
+        .join(input.file_name().ok_or("Missing PDF filename")?)
+        .with_extension("epub");
+    convert(input, &output)?;
+    send(&output)
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -212,26 +248,11 @@ pub fn convert(input: &Path, output: &Path) -> Result<String, String> {
     .into_iter()
     .find(|p| p.is_file())
     .ok_or("Local PDF conversion needs Cobalt for Mac. You can still send the original PDF.")?;
-    let folder = std::env::temp_dir().join(format!(
-        "cobalt-pdf-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
-    #[cfg(unix)]
-    let created = {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(&folder)
-    };
-    #[cfg(not(unix))]
-    let created = fs::create_dir(&folder);
-    created.map_err(|e| e.to_string())?;
-    let _scratch = Scratch(folder.clone());
+    let scratch = Scratch::create()?;
+    let folder = &scratch.0;
     let result = Command::new(helper)
         .arg(input)
-        .arg(&folder)
+        .arg(folder)
         .output()
         .map_err(|e| e.to_string())?;
     if !result.status.success() {
@@ -242,7 +263,7 @@ pub fn convert(input: &Path, output: &Path) -> Result<String, String> {
     }
     let data = fs::read(folder.join("book.json")).map_err(|e| e.to_string())?;
     let source = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
-    let (book, summary) = publication(&source, &folder, input)?;
+    let (book, summary) = publication(&source, folder, input)?;
     let bytes = epub::write_publication(&book)
         .map_err(|_| "This book is too large. Send the original PDF instead.")?;
     if bytes.len() > 32 * 1024 * 1024 || epub::parse(&bytes).is_err() {
@@ -258,6 +279,9 @@ pub fn convert(input: &Path, output: &Path) -> Result<String, String> {
 }
 
 pub fn command(args: &[String]) -> Result<(), String> {
+    if super::wants_help(args) {
+        return super::print_command_help("usage: kobo convert FILE.pdf --out BOOK.epub");
+    }
     match args {
         [file, flag, out] if flag == "--out" => {
             println!("{}", convert(Path::new(file), Path::new(out))?);

@@ -769,7 +769,7 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     // A book waits as a file in a folder. Every other app's file waits
     // with the app's own command, which is run once the reader is back.
     if chosen == detect::Companion::Books {
-        return send_to_books(&file, &target, options.later, &target_words);
+        return send_to_books(&file, &target, options.later, &target_words, None);
     }
     let Some((reader_label, device_flags, target_label)) =
         app_destination(chosen, &file, &target.resolve()?, options.later)?
@@ -923,8 +923,10 @@ fn send_to_books(
     target: &targets::TargetArgs,
     later: bool,
     target_words: &str,
+    original_pdf: Option<&str>,
 ) -> Result<(), String> {
     let path = Path::new(file);
+    let file = original_pdf.unwrap_or(file);
     let (destination, reader_label, target_label) = books_destination(&target.resolve()?, later)?;
     console::Console::progress(&format!("preparing {file} for Books"));
     let sha = if path.is_dir() {
@@ -946,6 +948,7 @@ fn send_to_books(
     }
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending {
+        as_epub: original_pdf.is_some(),
         file: file.to_owned(),
         app: Some("books".to_owned()),
         target: target_words.to_owned(),
@@ -1190,6 +1193,7 @@ fn send_dispatch(
 ) -> Result<(), String> {
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending {
+        as_epub: false,
         file: file.to_owned(),
         app: Some(chosen.name().to_owned()),
         target: target_words.to_owned(),
@@ -1294,7 +1298,15 @@ fn send_arguments(arguments: &[String]) -> Result<(Vec<String>, String), String>
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending::load(&pending_path)?
         .ok_or_else(|| console::target("nothing is waiting to be retried"))?;
-    let mut rebuilt = vec![pending.file.clone(), "--replace".to_owned()];
+    let mut rebuilt = vec![
+        pending.file.clone(),
+        if pending.as_epub {
+            "--as-epub"
+        } else {
+            "--replace"
+        }
+        .to_owned(),
+    ];
     // The kept file is sent as it was named, folder or not.
     if let Some(app) = pending.app.clone() {
         rebuilt.push("--to".to_owned());
@@ -1394,15 +1406,16 @@ fn send_converted(
     later: bool,
     target_words: &str,
 ) -> Result<(), String> {
-    let output = path.with_extension("epub");
-    pdf::convert(path, &output)?;
-    println!("Created {}", output.display());
-    send_to_books(
-        output.to_str().ok_or("Invalid filename")?,
-        target,
-        later,
-        target_words,
-    )
+    let original = path.to_str().ok_or("Invalid filename")?;
+    pdf::send_copy(path, |output| {
+        send_to_books(
+            output.to_str().ok_or("Invalid filename")?,
+            target,
+            later,
+            target_words,
+            Some(original),
+        )
+    })
 }
 
 impl SendOptions {
@@ -10304,6 +10317,7 @@ Send things to your apps. These go to the reader kobo setup saved; add
 --reader NAME, --device IP or --sim to send somewhere else:
   send FILE [--to APP] [--replace] [--later]  Send a file to the app that opens it;
                          Books wait for a sleeping reader. For Print to Kobo, see send --help.
+  convert FILE.pdf --out BOOK.epub  Save a local EPUB on Mac
   frame init | push PHOTOS [--fit crop|pad] | plan | restore | ls | rm ID   Photos for Frame
   musicstand init | push SCORE.pdf | plan | ls | rm ID | score RECORDING | models  Scores for Music Stand
   wallpaper ls | add PICTURE... | choose NAME | border on|off | logo top|bottom | rm NAME
@@ -10414,6 +10428,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "birds",
     "clip",
     "connect",
+    "convert",
     "deck",
     "dict",
     "export",
