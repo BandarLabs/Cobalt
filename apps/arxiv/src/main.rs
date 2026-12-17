@@ -132,6 +132,14 @@ const MAX_KEPT: usize = 96;
 /// and keep the existing incomplete-article warning for longer responses.
 const FULL_TEXT_BYTES: u32 = 4 * 1024 * 1024;
 
+// Bound both the download and the number of markup tokens the reader must
+// allocate. A dense table or MathML document can fit millions of tiny tags.
+fn within_render_budget(bytes: &[u8]) -> bool {
+    const MAX_TAGS: usize = 100_000;
+    bytes.len() <= FULL_TEXT_BYTES as usize
+        && bytes.iter().filter(|&&b| b == b'<').nth(MAX_TAGS).is_none()
+}
+
 /// The headings arXiv's subjects are offered under, in arXiv's own order.
 ///
 /// arXiv files its hundred and fifty-odd categories under eight subjects, and
@@ -2065,6 +2073,12 @@ impl Arxiv {
     }
 
     fn took_full_text(&mut self, context: &mut Context, bytes: &[u8]) {
+        if !within_render_budget(bytes) {
+            self.from_legacy = false;
+            self.trouble =
+                Some("This paper is too complex to display. Try the PDF instead.".into());
+            return;
+        }
         let Ok(html) = std::str::from_utf8(bytes) else {
             self.trouble = Some("That rendering was not text.".to_owned());
             return;
@@ -4143,6 +4157,15 @@ mod tests {
 
     /// A paper cut off at the byte ceiling has no closing tag, and what did
     /// arrive is still the paper.
+    #[test]
+    fn dense_markup_is_rejected_before_parsing_a_download_or_cached_paper() {
+        assert!(!super::within_render_budget(&b"<i>".repeat(100_001)));
+        let mut plain = vec![b'a'; super::FULL_TEXT_BYTES as usize];
+        assert!(super::within_render_budget(&plain));
+        plain.push(b'a');
+        assert!(!super::within_render_budget(&plain));
+    }
+
     #[test]
     fn a_rendering_cut_off_before_its_closing_tag_is_still_the_paper() {
         let cut = &RENDERED[..RENDERED.find("The first sentence.").unwrap() + 10];

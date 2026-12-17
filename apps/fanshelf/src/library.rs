@@ -9,7 +9,8 @@ pub const MAX_FEED_WORKS: usize = 24;
 
 const TITLE_MAX: usize = 180;
 const AUTHOR_MAX: usize = 140;
-const FANDOM_MAX: usize = 180;
+const FANDOM_MAX: usize = 8 * 1024;
+const FANDOM_PREVIEW: usize = 180;
 const RATING_MAX: usize = 80;
 const WARNINGS_MAX: usize = 360;
 // Keep the shared catalogue small enough for all 96 works. Longer prose
@@ -61,8 +62,18 @@ impl Work {
     }
 
     pub fn detail_bytes(&self) -> Option<Vec<u8>> {
-        (self.summary.len() > PREVIEW_MAX || !self.details.is_empty())
-            .then(|| format!("{}\t{}", escape(&self.summary), escape(&self.details)).into_bytes())
+        (self.summary.len() > PREVIEW_MAX
+            || !self.details.is_empty()
+            || self.fandom.len() > FANDOM_PREVIEW)
+            .then(|| {
+                format!(
+                    "{}\t{}\t{}",
+                    escape(&self.summary),
+                    escape(&self.details),
+                    escape(&self.fandom)
+                )
+                .into_bytes()
+            })
     }
 
     pub fn restore_details(&mut self, bytes: &[u8]) {
@@ -71,7 +82,12 @@ impl Work {
             .and_then(|s| s.split_once('\t'))
         {
             self.summary = unescape(summary);
-            self.details = unescape(details);
+            if let Some((details, fandom)) = details.split_once('\t') {
+                self.details = unescape(details);
+                self.fandom = unescape(fandom);
+            } else {
+                self.details = unescape(details);
+            }
         }
     }
 
@@ -642,13 +658,22 @@ pub fn work_id(text: &str) -> Option<String> {
 }
 
 pub fn encode_works(works: &[Work]) -> Vec<u8> {
+    let full = catalogue(works, FANDOM_MAX);
+    if full.len() <= kobo_sdk::MAX_STORE_VALUE {
+        return full;
+    }
+    // Very large crossover shelves keep the full lists in each work's details.
+    catalogue(works, FANDOM_PREVIEW)
+}
+
+fn catalogue(works: &[Work], fandom_limit: usize) -> Vec<u8> {
     let mut lines = vec!["v3".to_owned()];
     lines.extend(works.iter().take(MAX_WORKS).map(|work| {
         [
             work.id.clone(),
             escape(&work.title),
             escape(&work.author),
-            escape(&work.fandom),
+            escape(&excerpt(&work.fandom, fandom_limit)),
             escape(&work.rating),
             escape(&work.warnings),
             escape(&excerpt(&work.summary, PREVIEW_MAX)),
@@ -848,6 +873,26 @@ mod tests {
       <a href="/downloads/4242/The_Lantern_Library.epub?updated_at=1">EPUB</a>
       </body></html>
     "#;
+
+    #[test]
+    fn long_crossovers_survive_reopening_without_overflowing_the_catalogue() {
+        let mut names = String::new();
+        for i in 0..120 {
+            write!(names, "<li><a>世界 {i} crossover</a></li>").unwrap();
+        }
+        let body = WORK.replace("<li><a>Public Domain Fairy Tales</a></li>", &names);
+        let ParsedWork::Work(work) = parse_work_page("42", &body) else {
+            panic!()
+        };
+        assert_eq!(work.fandoms().count(), 121);
+        let bytes = encode_works(std::slice::from_ref(&work));
+        assert_eq!(decode_works(&bytes)[0].fandom, work.fandom);
+        let bytes = encode_works(&vec![(*work).clone(); MAX_WORKS]);
+        assert!(bytes.len() <= kobo_sdk::MAX_STORE_VALUE);
+        let mut restored = decode_works(&bytes).remove(0);
+        restored.restore_details(&work.detail_bytes().unwrap());
+        assert_eq!(restored.fandom, work.fandom);
+    }
 
     #[test]
     fn long_summaries_and_tags_survive_reopening_with_a_bounded_catalogue() {

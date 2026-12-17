@@ -80,5 +80,13 @@ runs:
         # defines. The device build is not a sanitiser run.
         exec "$zig" cc -target arm-linux-musleabihf -fno-sanitize=undefined "$@"
         CC
-        sudo chmod +x /usr/local/bin/armv7-musl-cc
+        # Give the app packager an ARM archiver without pulling in the
+        # glibc toolchain. Stockfish supplies its own alongside its C++ compiler.
+        sudo tee /usr/local/bin/armv7-musl-ar >/dev/null <<'AR'
+        #!/bin/sh
+        exec /opt/zig-x86_64-linux-0.16.0/zig ar "$@"
+        AR
+        sudo chmod +x /usr/local/bin/armv7-musl-cc /usr/local/bin/armv7-musl-ar
         armv7-musl-cc --version
+        armv7-musl-ar --version
+        echo "AR_armv7_unknown_linux_musleabihf=armv7-musl-ar" >> "$GITHUB_ENV"

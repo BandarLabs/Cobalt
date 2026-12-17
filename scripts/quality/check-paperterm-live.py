@@ -182,7 +182,7 @@ print("DONE", flush=True)
                         drive('scenario storage-full')
                     drive('tap-id kb.enter')
                 if args.connection_demo:
-                    drive('wait-for-id toggle-keyboard', 'wait-for Paperterm connection check')
+                    drive('wait-for Paperterm connection check')
                     capture('demo-01-connected')
                     drive('tap-id toggle-keyboard', 'type reader', 'tap enter',
                           'wait-for Received: reader')
@@ -210,11 +210,13 @@ print("DONE", flush=True)
                                           'laptop terminal settings restored'])
                     (args.output/'result.json').write_text(json.dumps(result, indent=2)+'\n')
                     return
-                drive('wait-for-id toggle-keyboard', 'wait-for READY>')
+                # A connected terminal hides its bar. Wait for the actual
+                # prompt, then let tap-id reveal the keyboard button.
+                drive('wait-for READY>')
                 if args.save_failure or args.temporary_pairing:
                     drive('wait-for Not saved')
                     assert not (store/'pairing').is_file()
-                    drive('tap-id pairing-menu')
+                    drive('tap-id more', 'tap-id pairing-menu')
                     capture('00-pairing-not-saved')
                     drive('tap-id return-session')
                 else:
@@ -233,16 +235,26 @@ print("DONE", flush=True)
                 capture('02c-reconnecting-keys-closed')
                 drive('tap-id toggle-keyboard', 'expect Reconnecting')
                 capture('02d-reconnecting-keys-open')
-                drive('scenario normal', 'wait-for Connected')
+                # A healthy terminal drops the status line. The prompt is
+                # cached, so require the reconnect notice to clear as well.
+                drive('scenario normal')
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    lines = ' '.join(line for node in get('layout')['nodes'] for line in node['lines'])
+                    if 'READY>' in lines and 'Reconnecting' not in lines:
+                        break
+                    time.sleep(.1)
+                else:
+                    raise AssertionError('Session did not recover: ' + lines)
                 capture('02e-reconnected')
                 drive('type reader', 'tap enter', 'wait-for FROM READER: reader')
                 capture('03-reader-to-host')
                 if args.save_failure:
                     assert not (store/'pairing').exists(), 'Pairing retried without an explicit request'
-                    drive('tap-id pairing-menu', 'tap-id retry-pairing', 'wait-for Pairing is saved')
+                    drive('tap-id more', 'tap-id pairing-menu', 'tap-id retry-pairing', 'wait-for Pairing is saved')
                     capture('03a-pairing-saved')
                     assert (store/'pairing').read_text() == f'127.0.0.1:{port}\n{code}'
-                    drive('tap-id return-session', 'wait-for Connected')
+                    drive('tap-id return-session', 'wait-for FROM READER: reader')
                 if args.temporary_pairing:
                     assert (store/'pairing').is_dir(), 'Temporary connection changed saved storage'
                 assert 'FROM READER: reader' in drain_host(), 'Reader input did not reach the host PTY'
