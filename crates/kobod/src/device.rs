@@ -6068,11 +6068,13 @@ fn host_applications(
                             // the application has drawn, which is all the
                             // runtime asked of it.
                             back_offered.answer(id);
-                            // A newly drawn screen starts with its bar hidden
-                            // if it asked to hide it: carrying the shown state
-                            // over would leave the bar up over art the reader
-                            // had already dismissed it from.
-                            apps[index].top_bar = kobo_ui::TopBarState::Hidden;
+                            // A repeated paint of the current page must not
+                            // dismiss Back between revealing it and tapping it.
+                            if apps[index].top_bar == kobo_ui::TopBarState::Shown
+                                && apps[index].screen.as_ref() != Some(&screen)
+                            {
+                                apps[index].top_bar = kobo_ui::TopBarState::Hidden;
+                            }
                             // Somewhere new, or the next page of a book: the
                             // panel is about to be redrawn whole, which is
                             // the moment an automatic screen may turn.

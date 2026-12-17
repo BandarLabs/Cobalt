@@ -201,6 +201,7 @@ fn ensure_authority(directory: &std::path::Path) -> Result<(), String> {
         .args(["-subj", "/CN=kobo-sidekickd authority"])
         .args(["-addext", "basicConstraints=critical,CA:TRUE"])
         .args(["-addext", "keyUsage=critical,keyCertSign"])
+        .args(["-addext", "subjectKeyIdentifier=hash"])
         .output()
         .map_err(|error| format!("run openssl: {error}; is it installed?"))?;
     if !output.status.success() {
@@ -257,6 +258,7 @@ fn mint_leaf(directory: &std::path::Path, hosts: &[String]) -> Result<(), String
         &extensions,
         format!(
             "subjectAltName={names}\n\
+             authorityKeyIdentifier=keyid,issuer\n\
              basicConstraints=CA:FALSE\n\
              keyUsage=digitalSignature,keyEncipherment\n\
              extendedKeyUsage=serverAuth\n"
