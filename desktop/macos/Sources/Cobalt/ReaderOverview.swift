@@ -30,6 +30,8 @@ struct ReaderOverview: View {
                         Text("Looking for your Kobo…")
                     } else if !store.reader.scanError.isEmpty {
                         Label("Couldn’t find readers", systemImage: "wifi.exclamationmark")
+                    } else if single == nil, let name = store.panelReader, store.reader.onWifi[name] == .missing {
+                        Label("\(name) is offline", systemImage: "wifi.slash")
                     } else {
                         Label("Offline", systemImage: "wifi.slash")
                     }
@@ -41,8 +43,8 @@ struct ReaderOverview: View {
                     Label("Battery low. Plug in your Kobo to keep it awake during transfers.", systemImage: "bolt.fill")
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if nearby == nil {
-                    Text("Wake your Kobo and open Cobalt. Use the same Wi-Fi network as this Mac or connect a USB data cable.")
+                if nearby == nil && !scanning && store.reader.scanError.isEmpty {
+                    Text("Cobalt reconnects automatically when your Kobo is awake and on the same Wi-Fi network. You can also use a USB data cable.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
