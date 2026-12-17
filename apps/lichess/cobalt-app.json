@@ -3,8 +3,8 @@
   "display_name": "Lichess",
   "short_label": "Lichess",
   "summary": "Play Lichess games, challenge players, solve puzzles, or play offline.",
-  "version": "1.0.32",
-  "release_notes": "The final board now says “Checkmate” after you dismiss the result.",
+  "version": "1.0.33",
+  "release_notes": "Choose Easy, Club or Strong for offline play. A failed search no longer stalls the board, and online events resume after leaving it.",
   "glyph": "chess-white-knight",
   "capabilities": [
     "network",
