@@ -55,8 +55,11 @@ close the window during setup, reopen it to pick up where you left off.
 
 ### Manage your reader
 
-Open **Reader** to check the connection and battery. Choose **Add Reader**
-to set up another Kobo. **Find Readers** checks for saved devices on Wi-Fi.
+Open **Reader** to check the connection and battery. Cobalt refreshes both
+while the Mac window is visible and when you return to it. After a restart,
+Cobalt reconnects to the same Kobo once it’s back on Wi-Fi, even if its
+address changes. Choose **Find Readers** to check right away or **Add Reader**
+to set up another Kobo.
 
 ![Clara BW connected over Wi-Fi, with an 82% battery and shortcuts to reader settings](media/desktop/mac-reader.webp)
 

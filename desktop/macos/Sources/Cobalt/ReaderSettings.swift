@@ -81,6 +81,10 @@ struct ReaderSettingsSheet: View {
             .onChange(of: store.panels.reader) { reader in
                 if reader != name { desk.readerSettings = nil }
             }
+            .onChange(of: store.wifiAppsReader) { connected in
+                guard connected == name, store.panels.reader == name, store.panels.changing == nil else { return }
+                Task { await ReaderSettings.load(store) }
+            }
             .onChange(of: desk.settingsTab) { _ in
                 Task { await refreshVisible() }
             }
