@@ -554,6 +554,7 @@ mod tests {
                     nickname: (*nickname).to_owned(),
                     serial: (*serial).to_owned(),
                     addresses: Vec::new(),
+                    tailscale: None,
                     paired: true,
                 })
                 .collect(),

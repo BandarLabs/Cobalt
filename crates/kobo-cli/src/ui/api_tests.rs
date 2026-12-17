@@ -714,6 +714,7 @@ fn saved_readers_are_looked_for_on_wifi_by_name() {
         vec![
             crate::readers::Located {
                 nickname: "kobo".into(),
+                via_tailscale: false,
                 address: Some("192.168.1.23".into()),
                 moved_from: Some("192.168.1.11".into()),
                 battery: Some(crate::connect::Battery {
@@ -723,12 +724,14 @@ fn saved_readers_are_looked_for_on_wifi_by_name() {
             },
             crate::readers::Located {
                 nickname: "kitchen".into(),
+                via_tailscale: false,
                 address: None,
                 moved_from: None,
                 battery: None,
             },
             crate::readers::Located {
                 nickname: "desk".into(),
+                via_tailscale: false,
                 address: Some("usb-desk".into()),
                 moved_from: None,
                 battery: None,

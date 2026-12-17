@@ -131,8 +131,8 @@ pub fn not_answering(name: Option<&str>, waited: bool) -> String {
         (None, false) => "No reader is answering.".to_owned(),
     };
     crate::console::target(format!(
-        "{silence} Wake your Kobo. In Cobalt Settings, check that it’s on the same Wi-Fi network as this computer, \
-         or connect a USB data cable and try again."
+        "{silence} Wake your Kobo. Check that both devices are on the same Wi-Fi network or connected to Tailscale. \
+         You can also use a USB data cable."
     ))
 }
 
@@ -254,11 +254,12 @@ pub fn resolve_nickname(name: &str) -> Result<String, String> {
     // that has changed hands. The cable is tried again once that is known
     // and before anybody is asked to wake a reader that is plugged in.
     let on_cable = std::cell::RefCell::new(None);
+    let saved = store.find(name).cloned();
     let resolved = crate::readers::resolve_saved(
         &mut store,
         name,
         probe_if_answering,
-        sweep_serials,
+        || sweep_serials(saved.as_ref()),
         cable_before_waking(
             &on_cable,
             || on_the_cable(name, Network::Tried),
@@ -345,7 +346,7 @@ pub fn look_now(name: &str) -> Result<Answer, String> {
     }
     // Whatever answered at its addresses was not the reader. The cable is
     // still a way to it.
-    look_on_the_network(name).or_else(|error| on_the_cable(name, Network::Tried).ok_or(error))
+    look_on_the_network(name, true).or_else(|error| on_the_cable(name, Network::Tried).ok_or(error))
 }
 
 /// Whether the network still has to be asked before the cable is used.
@@ -391,14 +392,19 @@ fn on_the_cable(name: &str, network: Network) -> Option<Answer> {
 }
 
 /// [`look_now`] over the networks the reader has been on.
-fn look_on_the_network(name: &str) -> Result<Answer, String> {
+pub(crate) fn look_on_the_network(name: &str, allow_tunnel: bool) -> Result<Answer, String> {
     use crate::connect::{knock_all, local_subnet, sweep_once, PROBE_TIMEOUT};
     let path = crate::readers::store_path();
     let mut store = crate::readers::Store::load(&path)?;
     let saved = store.find(name).cloned();
-    let answering = saved.as_ref().map_or_else(Vec::new, |reader| {
-        knock_all(&reader.addresses, PROBE_TIMEOUT)
-    });
+    let lan = std::cell::OnceCell::new();
+    let answering = || {
+        lan.get_or_init(|| {
+            saved.as_ref().map_or_else(Vec::new, |reader| {
+                knock_all(&reader.addresses, PROBE_TIMEOUT)
+            })
+        })
+    };
     // Every Kobo that answered during this look, by address. The serial
     // decides which is the reader; its battery comes from the same answer.
     let seen = std::cell::RefCell::new(Vec::new());
@@ -408,11 +414,17 @@ fn look_on_the_network(name: &str) -> Result<Answer, String> {
         seen.borrow_mut().push((address.to_owned(), identity));
         Some(serial)
     };
-    let address = crate::readers::resolve_saved(
+    let address = crate::readers::resolve_with_tunnel(
         &mut store,
         name,
+        |reader| if allow_tunnel { reader.tunnel() } else { None },
         |address| {
-            answering
+            if saved.as_ref().is_some_and(|r| r.tunnel_at(address)) {
+                return crate::connect::knock(address, PROBE_TIMEOUT)
+                    .then(|| identify(address))
+                    .flatten();
+            }
+            answering()
                 .iter()
                 .any(|awake| awake == address)
                 .then(|| identify(address))
@@ -431,7 +443,7 @@ fn look_on_the_network(name: &str) -> Result<Answer, String> {
             sweep_once(&subnet, PROBE_TIMEOUT)
                 .iter()
                 .map(ToString::to_string)
-                .filter(|host| !answering.contains(host))
+                .filter(|host| !answering().contains(host))
                 .filter_map(|host| identify(&host).map(|serial| (host, serial)))
                 .collect()
         },
@@ -482,11 +494,16 @@ pub(crate) fn probe_serial(address: &str) -> Option<String> {
         .map(|identity| identity.serial)
 }
 
-/// Every Kobo answering on this computer's network, beside its address.
-fn sweep_serials() -> Vec<(String, String)> {
+/// Match local readers without searching unfamiliar networks for a
+/// reader we already know how to reach over Tailscale.
+fn sweep_serials(saved: Option<&crate::readers::SavedReader>) -> Vec<(String, String)> {
     let Some(subnet) = crate::connect::local_subnet() else {
         return Vec::new();
     };
+    // Travelling with a known tunnel is no reason to search a new public LAN.
+    if saved.is_some_and(|reader| reader.tailscale.is_some() && !reader.seen_on(&subnet)) {
+        return Vec::new();
+    }
     crate::connect::sweep(&subnet, crate::connect::PROBE_TIMEOUT)
         .iter()
         .filter_map(|address| {
@@ -914,6 +931,7 @@ mod tests {
                 nickname: "clara".to_owned(),
                 serial: "N418000000001".to_owned(),
                 addresses: vec!["192.168.1.23".to_owned()],
+                tailscale: None,
                 paired: true,
             }],
         }

@@ -2009,7 +2009,7 @@ fn wifi_trace_command(arguments: &[String]) -> Result<(), String> {
 ///
 /// A computer on a tailnet is reachable there too, so its tailnet name and
 /// address go into the certificate without being asked for, and the reader is
-/// given the tailnet name after the local address: see [`tailnet::plan`].
+/// given the tailnet name before the local address: see [`tailnet::plan`].
 fn stream_init(arguments: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: kobo stream init [--sim | --device IP | --reader NAME] \
                          [--host ADDRESS ...] [--tailnet]";
@@ -2162,6 +2162,7 @@ fn stream_pair_reader(
         store.record_pairing(&identity.serial, reader, nickname);
         store.save(&path)?;
         reader_keys::pin(&identity.serial, identity.host_key.as_deref())?;
+        readers::learn_tunnel(&clip_delivery::config_root(), &identity);
     }
     // Said once the reader actually holds the pairing, which the mint used to
     // claim before anyone knew whether this point would be reached.
@@ -2354,6 +2355,7 @@ fn pair_command(arguments: &[String]) -> Result<(), String> {
     store.name(&identity.serial, &address, &name)?;
     store.save(&path)?;
     let replaced = reader_keys::pin(&identity.serial, identity.host_key.as_deref())?;
+    readers::learn_tunnel(&clip_delivery::config_root(), &identity);
     println!(
         "{}",
         saved_reader_line(&identity.summary(), &name, &address)
@@ -2678,11 +2680,10 @@ const STREAM_USAGE: &str = "usage: kobo stream init [--device IP] [--reader NAME
                          running on the port; anything else listening there is left alone.\n\
                          \n\
                          init gives the reader where to reach this computer:\n\
-                         \x20 (neither)       This computer's address on the network it is on, which works while\n\
-                         \x20                 the reader is on the same network. When this computer is on a\n\
-                         \x20                 tailnet, its Tailscale name as well, which works from any network\n\
-                         \x20                 while Tailscale is on here and on the reader. Paperterm tries the\n\
-                         \x20                 one that last answered first, then the other.\n\
+                         \x20 (neither)       With Tailscale on, Paperterm tries this computer’s tailnet name\n\
+                         \x20                 first, then its local address. It remembers which worked last.\n\
+                         \x20                 For use away from home, turn on Tailscale on both devices\n\
+                         \x20                 before pairing.\n\
                          \x20 --tailnet       This computer's Tailscale name only.\n\
                          \x20 --host ADDRESS  The address or name you give, only. Repeat it to name more in the\n\
                          \x20                 certificate; the reader is given the first, or the Tailscale\n\
@@ -4440,7 +4441,11 @@ fn parse_app_link(arguments: &[String]) -> Result<(&str, &str), String> {
 /// address, and the reason is kept for the search to give. A saved reader
 /// seen for the first time since keys were kept has its key kept now.
 fn identify_device(host: &str) -> Option<connect::Identity> {
-    identify_any(host).filter(|identity| reader_keys::admit(host, identity))
+    let identity = identify_any(host)?;
+    // Only a previously pinned key can teach a route during discovery.
+    // admit may establish a first pin for readers saved by older versions.
+    readers::learn_tunnel(&clip_delivery::config_root(), &identity);
+    reader_keys::admit(host, &identity).then_some(identity)
 }
 
 /// What answers at `host`, with the key it showed and nothing judged.
