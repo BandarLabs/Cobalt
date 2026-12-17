@@ -471,6 +471,12 @@ impl PageMode {
                 height
             };
             let visible = &source[..rows as usize * width as usize * 3];
+            // A skip link or menu glyph at the top is not article content.
+            // Retain Reader if the rest of the opening viewport is empty.
+            let body_start = (rows / 3) as usize * width as usize * 3;
+            if self.view.pages() > 2 && !has_page_detail(&visible[body_start..], width) {
+                return false;
+            }
             if !(has_page_detail(visible, width)
                 || (self.view.pages() == 1
                     && self.view.stats().text_blocks_painted == 0

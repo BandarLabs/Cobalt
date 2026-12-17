@@ -106,6 +106,7 @@ struct Loaded {
     linked_images: page_images::External,
     styling_limited: bool,
     paint_requested: bool,
+    article_before_paint: Option<usize>,
     reader_return_place: Option<(u16, u32, Option<ReadingAnchor>)>,
     style_anchor: Option<ReadingAnchor>,
     style_scroll: Option<u32>,
@@ -121,6 +122,39 @@ struct Loaded {
     note: Option<String>,
     /// The whole page, set aside while `document` is its reader view.
     full: Option<Document>,
+}
+
+impl Loaded {
+    fn paint_source(&self) -> Option<&[u8]> {
+        let bytes = self.page_source.as_deref()?;
+        // A script-driven canvas with no fallback can leave a single
+        // compass glyph on screen. Keep the no-content notice available.
+        if self.document.blocks.is_empty()
+            && bytes.windows(7).any(|w| w.eq_ignore_ascii_case(b"<canvas"))
+        {
+            return None;
+        }
+        (!has_typeset_tex(bytes, &self.document)).then_some(bytes)
+    }
+}
+
+// The CSS painter would display literal TeX where Reader already has a
+// typeset expression. Use the parser's result so code and currency are safe.
+// Retain the original source for export and navigation.
+fn has_typeset_tex(bytes: &[u8], document: &Document) -> bool {
+    use kobo_web_document::{Block, Inline, LocalPicture};
+    let delimiters = bytes.contains(&b'$')
+        || (bytes.contains(&b'\\') && bytes.windows(2).any(|w| matches!(w, b"\\[" | b"\\(")));
+    if !delimiters {
+        return false;
+    }
+    document.blocks.iter().any(|block| match block {
+        Block::Image(image) => matches!(image.local, Some(LocalPicture::Formula(_))),
+        Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+            content.iter().any(|i| matches!(i, Inline::Formula { .. }))
+        }
+        _ => false,
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1047,6 +1081,7 @@ impl Browser {
             linked_images: page_images::External::new(),
             styling_limited: false,
             paint_requested: false,
+            article_before_paint: None,
             reader_return_place: None,
             style_anchor: None,
             style_scroll: None,
@@ -1159,7 +1194,7 @@ impl Browser {
                 if let Some(loaded) = self.loaded.as_mut() {
                     if can_start_painted(&loaded.document) {
                         loaded.paint_requested = true;
-                        loaded.painted = loaded.page_source.as_deref().and_then(|source| {
+                        loaded.painted = loaded.paint_source().and_then(|source| {
                             page_mode::PageMode::build(source, &loaded.title, &metrics)
                         });
                         loaded.paint_refused = loaded.painted.is_none();
@@ -1173,7 +1208,7 @@ impl Browser {
                             loaded.paint_requested = true;
                             loaded.style_scroll = Some(top);
                             self.zoom = zoom;
-                            loaded.painted = loaded.page_source.as_deref().and_then(|bytes| {
+                            loaded.painted = loaded.paint_source().and_then(|bytes| {
                                 page_mode::PageMode::build_zoom(
                                     bytes,
                                     &loaded.title,
@@ -1212,7 +1247,7 @@ impl Browser {
         if page_mode::PageMode::css_width(metrics, zoom) != Some(assets.width) {
             return false;
         }
-        let Some(mut painted) = loaded.page_source.as_deref().and_then(|source| {
+        let Some(mut painted) = loaded.paint_source().and_then(|source| {
             page_mode::PageMode::build_zoom_with_resources(
                 source,
                 &assets.sheets,
@@ -1257,7 +1292,7 @@ impl Browser {
         {
             return;
         }
-        let Some(bytes) = loaded.page_source.as_deref() else {
+        let Some(bytes) = loaded.paint_source() else {
             return;
         };
         let Some(width) = page_mode::PageMode::css_width(&context.metrics(), self.zoom) else {
@@ -1375,7 +1410,7 @@ impl Browser {
                             })
                             .flatten()
                     });
-                    if let Some(mut styled) = loaded.page_source.as_deref().and_then(|bytes| {
+                    if let Some(mut styled) = loaded.paint_source().and_then(|bytes| {
                         page_mode::PageMode::build_zoom_with_sheets(
                             bytes,
                             bodies,
@@ -1469,7 +1504,7 @@ impl Browser {
             .painted
             .as_ref()
             .map(page_mode::PageMode::scroll_position);
-        if let Some(mut styled) = loaded.page_source.as_deref().and_then(|bytes| {
+        if let Some(mut styled) = loaded.paint_source().and_then(|bytes| {
             page_mode::PageMode::build_zoom_with_resources(
                 bytes,
                 &loaded.linked_sheets,
@@ -2230,11 +2265,10 @@ impl Browser {
                 self.refresh_painted_sheets(context);
                 return true;
             }
-            if self
-                .loaded
-                .as_ref()
-                .is_some_and(|loaded| loaded.full.is_some())
-            {
+            if let Some(loaded) = self.loaded.as_mut().filter(|l| l.full.is_some()) {
+                // A failed Page request must leave the reader at the same
+                // article, even if it takes a stylesheet response to decide.
+                loaded.article_before_paint = Some(loaded.page);
                 self.toggle_reader(context);
             }
             if let Some(loaded) = self.loaded.as_mut() {
@@ -2245,7 +2279,7 @@ impl Browser {
                     .or(loaded.reader_return_place.take());
                 loaded.paint_requested = true;
                 // Controls stay editable in Navigate > Forms; painted controls are previews.
-                loaded.painted = loaded.page_source.as_deref().and_then(|bytes| {
+                loaded.painted = loaded.paint_source().and_then(|bytes| {
                     page_mode::PageMode::build_zoom_with_resources(
                         bytes,
                         &loaded.linked_sheets,
@@ -2283,6 +2317,7 @@ impl Browser {
                 }
                 loaded.paint_requested = false;
                 loaded.painted = None;
+                self.restore_article(context);
             }
             context.drop_picture(page_mode::HANDLE);
             self.fetch_pictures(context);
@@ -2480,6 +2515,41 @@ impl Browser {
         true
     }
 
+    fn restore_article(&mut self, context: &mut Context) {
+        let Some(loaded) = self.loaded.as_mut() else {
+            return;
+        };
+        let Some(page) = loaded.article_before_paint.take() else {
+            return;
+        };
+        loaded.paint_requested = false;
+        if loaded.full.is_none() {
+            self.toggle_reader(context);
+            if page > 0 {
+                self.turn_to(context, page);
+            }
+        }
+    }
+
+    fn restore_declined_article(&mut self, context: &mut Context) {
+        let Some(loaded) = &self.loaded else { return };
+        if loaded.article_before_paint.is_none()
+            || loaded.painted.is_some()
+            || !loaded.paint_refused
+        {
+            return;
+        }
+        if self
+            .sheet_owner
+            .as_ref()
+            .is_some_and(|(url, _)| *url == loaded.url.to_string())
+            && self.sheets.outcome().is_none()
+        {
+            return;
+        }
+        self.restore_article(context);
+    }
+
     fn show(&mut self, context: &mut Context) {
         if !self.downloads.previewing_pdf {
             if let Some(screen) = self.downloads.screen(self.pdf_source().is_some()) {
@@ -2492,6 +2562,7 @@ impl Browser {
             return;
         }
         if matches!(self.view, View::Page) {
+            self.restore_declined_article(context);
             if let (Some(panel), Some(loaded)) = (&mut self.panel, &self.loaded) {
                 if panel.publish(context, loaded).is_none() {
                     self.clear_panel(context);
@@ -2511,6 +2582,7 @@ impl Browser {
                             page.paint_refused = true;
                         }
                         context.drop_picture(page_mode::HANDLE);
+                        self.restore_declined_article(context);
                         self.fetch_pictures(context);
                         context.set_screen(self.screen(&context.metrics()).build());
                         return;
@@ -2545,7 +2617,7 @@ impl Browser {
                     loaded.linked_sheets.clear();
                     loaded.linked_images.clear();
                 }
-                loaded.painted = loaded.page_source.as_deref().and_then(|bytes| {
+                loaded.painted = loaded.paint_source().and_then(|bytes| {
                     page_mode::PageMode::build_zoom_with_resources(
                         bytes,
                         &loaded.linked_sheets,
@@ -2901,7 +2973,7 @@ impl Browser {
                     loaded.linked_sheets.clear();
                     loaded.linked_images.clear();
                 }
-                loaded.painted = loaded.page_source.as_deref().and_then(|bytes| {
+                loaded.painted = loaded.paint_source().and_then(|bytes| {
                     page_mode::PageMode::build_zoom_with_resources(
                         bytes,
                         &loaded.linked_sheets,

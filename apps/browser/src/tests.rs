@@ -7247,3 +7247,41 @@ fn export_reader_never_refetches_missing_or_empty_content() {
         assert!(!r.app().downloads.visible);
     }
 }
+
+#[test]
+fn failed_page_request_keeps_the_article_instead_of_the_menu() {
+    let mut r = runner(TextScale::Default);
+    let nav = "<li><a href='/topic'>Topic</a></li>".repeat(125);
+    let body = format!("<title>The evening train</title><nav><ul>{nav}</ul></nav><main><h1>The evening train</h1><p>{}</p></main>", "Reading on a long journey. ".repeat(50));
+    open_web_page(&mut r, &body);
+    assert!(r.app().loaded.as_ref().unwrap().full.is_some());
+    r.action(action_id("next-page"));
+    let page = r.app().loaded.as_ref().unwrap().page;
+    assert!(page > 0);
+    r.app_mut().loaded.as_mut().unwrap().page_source = None;
+    r.action(action_id("page-view"));
+    let loaded = r.app().loaded.as_ref().unwrap();
+    assert!(loaded.full.is_some());
+    assert_eq!(loaded.page, page);
+    assert!(!loaded.document.visible_text().contains("Topic"));
+    assert!(loaded.paint_refused);
+}
+
+#[test]
+fn raw_tex_uses_the_existing_typesetter_without_losing_the_export_source() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(
+        &mut r,
+        r"<title>Proof</title><p>Consider the equation \[x^{2^i} + y^{2^i} = z\] and its iterative form.</p>",
+    );
+    r.action(action_id("page-view"));
+    let loaded = r.app().loaded.as_ref().unwrap();
+    assert!(loaded.page_source.is_some());
+    assert!(loaded.paint_source().is_none());
+    assert!(loaded.painted.is_none());
+    open_web_page(
+        &mut r,
+        r"<title>Examples</title><p>Costs $5 to $10</p><pre>\[x+y\]</pre>",
+    );
+    assert!(r.app().loaded.as_ref().unwrap().paint_source().is_some());
+}

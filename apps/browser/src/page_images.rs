@@ -144,6 +144,33 @@ pub(super) fn prepare(
     images
 }
 
+/// Pending network pictures use the HTML dimensions until decoding.
+/// A large placeholder must not cover several screens with a blank link.
+pub(super) fn fit_placeholders(tree: &mut BoxTree, width: u32, height: u32) {
+    use kobo_web_document::{box_tree::BoxKind, computed_style::Length};
+    for node in &mut tree.boxes {
+        if node.kind != BoxKind::Image
+            || !node
+                .image
+                .as_ref()
+                .is_some_and(|facts| facts.src_external.is_some() && facts.external_dims.is_none())
+        {
+            continue;
+        }
+        let Length::Px(w) = node.style.width else {
+            continue;
+        };
+        let h = node.style.padding_top;
+        if w <= width && h <= height {
+            continue;
+        }
+        // Leave room for the marker border and for a page-turn gesture.
+        let (w, h) = kobo_image::fitted_size((w, h), width.saturating_sub(2), height - height / 4);
+        node.style.width = Length::Px(w);
+        node.style.padding_top = h;
+    }
+}
+
 /// Page-view-only fit. Keep the engine's offline marker contract unchanged.
 /// Width comes from the actual first layout, so a narrow parent is respected.
 /// One re-layout is enough for ordinary blocks; this remains counted basic
@@ -168,7 +195,28 @@ pub(super) fn fit_geometry(
         let Some(source) = node.source else {
             continue;
         };
-        let Some((marker, Some(image))) = images.get(&source) else {
+        let Some((marker, picture)) = images.get(&source) else {
+            continue;
+        };
+        let Some(image) = picture else {
+            // A valid header gives us dimensions even if the image cannot
+            // be decoded within the page budget. Keep the alt text or a
+            // small visible link target instead of a screen of white.
+            if node
+                .image
+                .as_ref()
+                .is_some_and(|f| f.external_dims.is_some())
+            {
+                let node = &mut tree.boxes[index];
+                node.style.height = kobo_web_document::computed_style::Length::Auto;
+                if node.children.is_empty() {
+                    node.style.padding_top = node.style.padding_top.min(32);
+                    node.style.background_color = Some(0x00d0_d0d0);
+                } else {
+                    node.style.padding_top = 0;
+                }
+                changed = true;
+            }
             continue;
         };
         let width = commands.iter().find_map(|command| match command {
