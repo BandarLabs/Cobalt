@@ -8060,10 +8060,12 @@ fn sleep_here(
             return Slept::Cannot(why);
         }
     }
-    let user_input = || input_waiting(events, sender) || cover.opened();
+    let mut user_input = || input_waiting(events, sender) || cover.opened();
     if !picture_up || clock.due() {
-        if picture_up && !radios_settled(watchdog, RADIOS_RETURN_WAIT) {
-            return Slept::Failed("the Wi-Fi radio did not return for a desk refresh".into());
+        if picture_up {
+            if let Err(ended) = wait_for_radios(watchdog, RADIOS_RETURN_WAIT, &mut user_input) {
+                return ended;
+            }
         }
         clock.draw(display, whole_screen, wifi);
     }
@@ -8170,13 +8172,18 @@ fn suspend_until_input(
         // The reader may have crossed midnight while the radios went down.
         // Keep an alarm from being consumed during a kernel settle/retry.
         if clock.due() {
-            if wifi_enabled && desk::Clock::network_due() {
+            if wifi_enabled && clock.network_due() {
                 break Slept::Refresh;
             }
             clock.draw(display, whole_screen, None);
             watchdog.beat();
         }
         let alarm = clock.alarm();
+        // A foreign alarm must never be replaced. If we cannot arrange the
+        // next wake, avoid leaving a dated edition on screen indefinitely.
+        if alarm.is_none() && clock.scheduled() && !clock.due() {
+            paint_sleeping(display, whole_screen, false);
+        }
         let mut interrupted = false;
         let slept = kernel.enter(
             |pause| {
@@ -8215,15 +8222,30 @@ fn suspend_until_input(
 /// the session is ended over it, beating the watchdog meanwhile. Only asked
 /// on the way out: the radio has to be whole before it is handed back.
 fn radios_settled(watchdog: &Watchdog, within: Duration) -> bool {
-    let waited = Instant::now();
-    while RADIOS_RETURNING.load(AtomicOrdering::Acquire) > 0 {
-        if waited.elapsed() >= within {
-            return false;
+    wait_for_radios(watchdog, within, || false).is_ok()
+}
+
+fn wait_for_radios(
+    watchdog: &Watchdog,
+    within: Duration,
+    mut wanted: impl FnMut() -> bool,
+) -> Result<(), Slept> {
+    let started = Instant::now();
+    loop {
+        if wanted() {
+            return Err(Slept::Wanted);
+        }
+        if RADIOS_RETURNING.load(AtomicOrdering::Acquire) == 0 {
+            return Ok(());
+        }
+        if started.elapsed() >= within {
+            return Err(Slept::Failed(
+                "the Wi-Fi radio did not return for a desk refresh".into(),
+            ));
         }
         watchdog.beat();
         thread::sleep(Duration::from_millis(100));
     }
-    true
 }
 
 /// How long Wi-Fi is given to take the reconnect and associate after a sleep.
@@ -8467,10 +8489,15 @@ fn rest_here(
 /// rather than diffed against the session's last frame. A paint that fails
 /// is only logged: the reader still sleeps, showing what it showed before.
 fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
+    paint_sleeping(display, whole_screen, true);
+}
+
+fn paint_sleeping(display: &DisplaySession, whole_screen: Rect, scheduled: bool) {
     let surface = sleeping_picture(
         whole_screen,
         display.colour().is_some(),
         kobo_hal::battery::read(),
+        scheduled,
     );
     if let Err(why) =
         Painter::new(surface.width, surface.height).paint(display, whole_screen, &surface)
@@ -8496,6 +8523,7 @@ fn sleeping_picture(
     whole_screen: Rect,
     colour: bool,
     battery: Option<kobo_hal::battery::Battery>,
+    scheduled: bool,
 ) -> Surface {
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
@@ -8503,7 +8531,7 @@ fn sleeping_picture(
     );
     let note =
         battery.and_then(|battery| kobod::battery::sleep_note(battery.percent, battery.charging));
-    let choice = chosen_sleeping_scene();
+    let choice = scheduled.then(chosen_sleeping_scene).flatten();
     if let Some((scene, moment)) = choice.filter(|(scene, _)| scene.dynamic()) {
         let (scene, data) = desk::snapshot(scene, moment);
         scene.draw_with(&mut surface, colour, moment, note.as_deref(), &data);
