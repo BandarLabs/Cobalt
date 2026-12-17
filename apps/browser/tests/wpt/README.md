@@ -72,19 +72,18 @@ omissions in each case's `issues` list. They are excluded from
 `browse_after_checks` and fail `--strict` even if both Browse images match.
 Unprobed pairs may still have shared rendering defects.
 
-### Browse 0.1.8 snapshot
+### Browse 0.1.9 snapshot
 
 At 800 × 600 with JavaScript off, Browse matched 483 of 552 references and
 Chrome 159 matched 518. Only 16 test images were identical across engines.
-All 52 required drawing checks passed. Three further probes found shared
-omissions, leaving 480 matches after checks.
 
-- Bordered bidirectional inline fragments lack yellow backgrounds.
-- Column rules are missing around a fieldset spanner.
-- MathML operator backgrounds cover too much of the script boxes.
+Browse 0.1.8 matched 480 after drawing checks. The three shared omissions
+now have visible paint on both sides of their pairs. Check the backgrounds
+and borders on cloned bidirectional fragments, the column rules on either
+side of a fieldset spanner, and the size of MathML operator backgrounds.
+These checks do not establish full bidi or mathematical layout support.
 
-The 69 other Browse pairs include 66 pixel differences and three uniform
-images. These results use the Page painter, not Reader or a paired computer.
-The offscreen ARM harness reuses the same inputs and viewport. Live panel
-captures use the reader's own viewport and grayscale output and must be
-reported separately.
+The 69 remaining Browse pairs include 66 pixel differences and three uniform
+images. These results use the Page painter. The offscreen ARM harness reuses
+the same inputs and viewport. Live panel captures use the reader’s own
+viewport and grayscale output and must be reported separately.

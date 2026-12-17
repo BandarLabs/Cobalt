@@ -73,6 +73,19 @@ or private hosts stay local. Snapshot pairing returns a read-only page.
 committed text with Chrome, including for Google Maps. Choose **Read on Kobo**
 to return to the local page.
 
+## Export to Reader
+
+Open an article, tap **…** at the bottom and choose **Export to Reader**.
+Browse uses the same article extraction and EPUB writer as Send to Kobo.
+Choose **Open in Reader** to start reading or **Done** to keep browsing.
+The copy is available offline in Books and in Browse’s Downloads.
+
+Export runs on the Kobo with the page already open. It includes available
+cached pictures and never resubmits a form or needs a paired computer.
+If Browse could not keep the complete source or could not find an article,
+it explains why the page was not saved. For large pages, use Send to Kobo
+from your computer.
+
 ## Downloads
 
 Open a direct file link and choose **Save**. Books lists the completed files

@@ -7158,3 +7158,92 @@ fn clearing_history_requires_confirmation_and_preserves_bookmarks() {
     assert_eq!(r.app().library.bookmarks.len(), 1);
     assert!(r.app().saved.index().unwrap().entries().is_empty());
 }
+
+fn article_for_export() -> String {
+    let mut body = String::new();
+    for n in 1..=10 {
+        write!(body,"<p>Observation {n}. The tide pools on the rocky shore sheltered a changing cast of small animals. We counted the crabs at low tide each morning and compared the results with the tide chart.</p>").unwrap();
+    }
+    format!("<!doctype html><html><head><title>A season at the shore</title></head><body><nav><a href='/top'>Unrelated navigation</a></nav><article><h1>A season at the shore</h1>{body}</article></body></html>")
+}
+
+#[test]
+fn export_reader_reuses_the_open_page_and_saves_an_offline_article() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    let commands = open_web_page(&mut r, &article_for_export());
+    store.pump(&mut r, commands);
+    let before = title(&r);
+    r.action(action_id("export-reader"));
+    assert!(r.app().downloads.transfer.is_none());
+    r.action(action_id("browser-more"));
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    assert!(r
+        .app()
+        .screen(&metrics)
+        .build()
+        .layout_with(&metrics, &Chrome::measuring(true))
+        .rect_of_action(action_id("export-reader"))
+        .is_some());
+    let commands = r.action(action_id("export-reader"));
+    assert!(fetches(&commands).is_empty());
+    let transfer = r.app().downloads.transfer.as_ref().unwrap();
+    assert_eq!(transfer.phase, downloads::Phase::Saving);
+    let key = transfer.key.clone();
+    assert!(kobo_sdk::is_valid_key(&key), "{key}");
+    assert_eq!(std::path::Path::new(&key).extension().unwrap(), "epub");
+    store.pump(&mut r, commands);
+    assert_eq!(
+        r.app().downloads.transfer.as_ref().unwrap().phase,
+        downloads::Phase::Complete
+    );
+    let book = &store.shelf[&key];
+    assert!(kobo_doc::epub::parse(book).is_ok());
+    let text = String::from_utf8_lossy(book);
+    assert!(text.contains("Observation 10."));
+    assert!(!text.contains("Unrelated navigation"));
+    let commands = r.action(action_id("download-open"));
+    assert!(fetches(&commands).is_empty());
+    store.pump(&mut r, commands);
+    assert!(r.app().downloads.book.is_open());
+    r.action(ActionId::BACK);
+    r.action(action_id("download-done"));
+    assert_eq!(title(&r), before);
+    let previous = store.shelf[&key].clone();
+    store.full = true;
+    r.action(action_id("browser-more"));
+    let commands = r.action(action_id("export-reader"));
+    store.pump(&mut r, commands);
+    let t = r.app().downloads.transfer.as_ref().unwrap();
+    assert_eq!(t.key, key);
+    assert!(matches!(t.phase, downloads::Phase::Failed(_)));
+    assert_eq!(&store.shelf[&key], &previous);
+    assert!(fetches(&r.action(action_id("download-retry"))).is_empty());
+}
+
+#[test]
+fn export_reader_never_refetches_missing_or_empty_content() {
+    for missing in [false, true] {
+        let mut r = runner(TextScale::Default);
+        open_web_page(
+            &mut r,
+            "<html><title>Welcome</title><body><nav>Sign in</nav></body></html>",
+        );
+        if missing {
+            r.app_mut().loaded.as_mut().unwrap().page_source = None;
+        }
+        r.action(action_id("browser-more"));
+        let commands = r.action(action_id("export-reader"));
+        assert!(fetches(&commands).is_empty());
+        assert!(!commands.iter().any(|cmd| matches!(
+            cmd,
+            kobo_sdk::Command::Store(kobo_sdk::StoreRequest::ShelfWrite { .. })
+        )));
+        assert!(matches!(
+            r.app().downloads.transfer.as_ref().unwrap().phase,
+            downloads::Phase::Failed(_)
+        ));
+        r.action(action_id("download-done"));
+        assert!(!r.app().downloads.visible);
+    }
+}

@@ -3337,6 +3337,47 @@ impl Browser {
         self.show(context);
     }
 
+    fn more_menu(&self, menu: ScreenBuilder) -> ScreenBuilder {
+        if matches!(
+            self.view,
+            View::Failed(..) | View::Unsupported(..) | View::Loading(_)
+        ) {
+            let menu = if matches!(self.view, View::Failed(..)) {
+                menu.button("render-js", "Render with JavaScript")
+            } else {
+                menu
+            };
+            return menu
+                .button("edit-address", "Edit address")
+                .button("go-home", "Home");
+        }
+        let menu = menu.button("render-js", "Render with JavaScript");
+        let menu = if matches!(self.view, View::Page)
+            && self.loaded.is_some()
+            && self.pending.is_none()
+            && !self.downloads.busy()
+        {
+            menu.button("export-reader", "Export to Reader")
+        } else {
+            menu
+        };
+        let menu = menu.button("navigate", "Page tools");
+        let menu = if self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| !forms::forms(&loaded.document.blocks).is_empty())
+        {
+            menu.button("forms", "Forms")
+        } else {
+            menu
+        };
+        menu.button("add-favourite", "Bookmark page")
+            .button("bookmarks", "Bookmarks")
+            .button("recent", "History")
+            .button("go-home", "Home")
+            .button("set-home", "Set as home")
+    }
+
     fn browser_screen(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
         let mut builder = self.browser_content(metrics);
         if self.address.is_open() {
@@ -3398,38 +3439,7 @@ impl Browser {
                         .buttons([("zoom-reset", "Reset"), ("zoom-done", "Done")])
                 })
             } else if self.menu_open {
-                builder.popover("browser-more", |menu| {
-                    if matches!(
-                        self.view,
-                        View::Failed(..) | View::Unsupported(..) | View::Loading(_)
-                    ) {
-                        let menu = if matches!(self.view, View::Failed(..)) {
-                            menu.button("render-js", "Render with JavaScript")
-                        } else {
-                            menu
-                        };
-                        return menu
-                            .button("edit-address", "Edit address")
-                            .button("go-home", "Home");
-                    }
-                    let menu = menu
-                        .button("render-js", "Render with JavaScript")
-                        .button("navigate", "Page tools");
-                    let menu = if self
-                        .loaded
-                        .as_ref()
-                        .is_some_and(|loaded| !forms::forms(&loaded.document.blocks).is_empty())
-                    {
-                        menu.button("forms", "Forms")
-                    } else {
-                        menu
-                    };
-                    menu.button("add-favourite", "Bookmark page")
-                        .button("bookmarks", "Bookmarks")
-                        .button("recent", "History")
-                        .button("go-home", "Home")
-                        .button("set-home", "Set as home")
-                })
+                builder.popover("browser-more", |menu| self.more_menu(menu))
             } else {
                 builder
             }
@@ -3862,6 +3872,17 @@ impl KoboApp for Browser {
                 self.end_live(context);
             }
             self.show(context);
+            return;
+        }
+        if action == action_id("export-reader") {
+            if self.menu_open && matches!(self.view, View::Page) && self.pending.is_none() {
+                self.menu_open = false;
+                if let Some(page) = &self.loaded {
+                    self.downloads
+                        .export_article(context, page, self.pictures.colour());
+                }
+                self.show(context);
+            }
             return;
         }
         if ((action == action_id("render-js")
