@@ -45,6 +45,7 @@ pub struct Pictures {
     /// Whether the panel shows colour. Until the reader says, pictures are
     /// grey, which every panel can show.
     colour: bool,
+    waiting_for_slot: bool,
     states: BTreeMap<usize, State>,
     local: Vec<usize>,
     formulae: BTreeMap<kobo_ui::PictureHandle, std::sync::Arc<[u8]>>,
@@ -78,6 +79,7 @@ impl Pictures {
     /// Returns the shelf keys that were being read, to stop.
     pub fn clear(&mut self, context: &mut Context) -> Vec<String> {
         self.draw_formulae(context, &[]);
+        self.waiting_for_slot = false;
         self.local.clear();
         for (image, state) in std::mem::take(&mut self.states) {
             match state {
@@ -123,6 +125,10 @@ impl Pictures {
                 }
             }
         }
+    }
+
+    pub const fn waiting_for_slot(&self) -> bool {
+        self.waiting_for_slot
     }
 
     /// Keep decoded local pixels only while their page is visible.
@@ -180,6 +186,7 @@ impl Pictures {
         source: impl Fn(usize) -> Option<String>,
         mut kept: impl FnMut(&mut Context, usize, &str) -> Option<String>,
     ) {
+        self.waiting_for_slot = false;
         for &image in wanted.iter().take(MAX_PER_SCREEN) {
             if self.states.len() >= MAX_PER_PAGE {
                 return;
@@ -203,6 +210,12 @@ impl Pictures {
                 self.reading.insert(key, image);
                 self.states.insert(image, State::Reading);
                 continue;
+            }
+            // A full task pool is temporary. Recompute the visible images
+            // when a slot opens, so a page turn also drops stale requests.
+            if context.tasks_in_flight() >= kobo_sdk::MAX_TASKS_IN_FLIGHT {
+                self.waiting_for_slot = true;
+                return;
             }
             let task = context.spawn(Task::Fetch {
                 url,

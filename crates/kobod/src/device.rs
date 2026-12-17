@@ -7223,7 +7223,11 @@ fn host_applications(
                         Message::Launch { name: target } => {
                             let web = kobo_protocol::is_web_url(&target);
                             if web
-                                && (id != front || apps[index].name == kobo_protocol::WEB_BROWSER)
+                                && !may_open_web_link(
+                                    id == front,
+                                    &apps[index].name,
+                                    &apps[index].declared,
+                                )
                             {
                                 continue;
                             }
@@ -8063,6 +8067,8 @@ fn sleep_here(
         }
         clock.draw(display, whole_screen, wifi);
     }
+    // A slow feed can keep the sleeping picture up for several seconds.
+    light.off();
     if !clock.wait(display, whole_screen, watchdog, user_input) {
         return Slept::Wanted;
     }
@@ -8135,7 +8141,6 @@ fn sleep_here(
         switched.comes_back(wifi.cloned(), bluetooth.cloned());
         return Slept::Failed(why);
     }
-    light.off();
     trace("radios off; asking the kernel to sleep");
     let outcome = suspend_until_input(
         kernel,
@@ -10111,6 +10116,12 @@ where
             Err(format!("no application named {name} is installed"))
         }
     })
+}
+
+// Launch is application-controlled, even when no tap preceded it.
+// A link must not let an offline Store app perform a GET through Browse.
+fn may_open_web_link(front: bool, name: &str, declared: &Declared) -> bool {
+    front && name != kobo_protocol::WEB_BROWSER && declared.holds(Capability::Network)
 }
 
 fn valid_application_name(name: &str) -> bool {

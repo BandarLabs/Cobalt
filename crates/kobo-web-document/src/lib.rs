@@ -1034,10 +1034,70 @@ fn parse_style_tree_in(
     tree
 }
 
-/// Bytes to text. UTF-8 (with or without a byte-order mark) is read as is.
-/// Anything else is read as Windows-1252, which is what browsers fall back to
-/// for Western pages and which cannot fail.
+// Only inspect the beginning of the document, before decoding any text.
+// Limit legacy decoders to Reader mode. Page view requires verified UTF-8.
+fn declared_encoding(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]).to_ascii_lowercase();
+    let mut rest = head.as_str();
+    while let Some((_, after)) = rest.split_once('<') {
+        if let Some(comment) = after.strip_prefix("!--") {
+            rest = comment.split_once("-->")?.1;
+            continue;
+        }
+        let (tag, tail) = after.split_once('>')?;
+        rest = tail;
+        match kobo_html::element_name(tag).as_str() {
+            "body" => break,
+            "script" | "style" => {
+                rest = kobo_html::skip_element(rest, &kobo_html::element_name(tag));
+                continue;
+            }
+            "meta" => {}
+            _ => continue,
+        }
+        let label = kobo_html::attribute(tag, "charset").or_else(|| {
+            if kobo_html::attribute(tag, "http-equiv")? != "content-type" {
+                return None;
+            }
+            let content = kobo_html::attribute(tag, "content")?;
+            let (_, label) = content.split_once("charset=")?;
+            label.split(';').next()
+        });
+        if let Some(enc) =
+            label.and_then(|l| encoding_rs::Encoding::for_label_no_replacement(l.trim().as_bytes()))
+        {
+            return Some(enc);
+        }
+    }
+    None
+}
+
+#[test]
+fn declared_legacy_text_decodes_before_the_western_fallback() {
+    for (label, word) in [
+        ("windows-1251", "Привет"),
+        ("shift_jis", "日本語"),
+        ("gbk", "你好"),
+    ] {
+        let mut input =
+            format!("<!-- <meta charset=wrong> --><META charset='{label}'><p>").into_bytes();
+        input.extend_from_slice(
+            &encoding_rs::Encoding::for_label(label.as_bytes())
+                .unwrap()
+                .encode(word)
+                .0,
+        );
+        assert!(decode(&input, &mut vec![]).ends_with(word));
+    }
+}
+
 fn decode(bytes: &[u8], warnings: &mut Vec<Warning>) -> String {
+    if !bytes.starts_with(b"\xef\xbb\xbf") && std::str::from_utf8(bytes).is_err() {
+        if let Some(encoding) = declared_encoding(bytes) {
+            warnings.push(Warning::NotUtf8);
+            return encoding.decode_without_bom_handling(bytes).0.into_owned();
+        }
+    }
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),

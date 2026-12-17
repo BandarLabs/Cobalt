@@ -618,6 +618,7 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
             "rm",
             "mode",
             "location",
+            "edition",
             "agenda",
             "highlight",
         ],
@@ -1160,6 +1161,15 @@ mod tests {
         assert_eq!(
             restore.unwrap(),
             words("frame restore --device addr-of-clara")
+        );
+    }
+
+    #[test]
+    fn newspaper_edition_uses_the_saved_reader() {
+        let (command, _) = filled("wallpaper edition IN:top,science");
+        assert_eq!(
+            command.unwrap(),
+            words("wallpaper edition IN:top,science --device addr-of-clara")
         );
     }
 

@@ -156,6 +156,16 @@ impl Saved {
         self.downloads.retain(|(_, reading, _)| reading != url);
     }
 
+    pub fn clear(&mut self, context: &mut Context) {
+        self.uploads.clear();
+        self.downloads.clear();
+        self.index = Some(Index::default());
+        self.save_index(context);
+        // The normal orphan sweep is confined to page blobs, including any
+        // interrupted writes. It leaves downloaded books and fonts alone.
+        context.shelf().list();
+    }
+
     fn save_index(&self, context: &mut Context) {
         if let Some(index) = &self.index {
             context.store().save(INDEX_KEY, index.encode());

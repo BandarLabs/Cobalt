@@ -48,7 +48,7 @@ app="$out/Cobalt.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$built" "$app/Contents/MacOS/Cobalt"
-swiftc -O "$package/../../tools/pdf/Extract.swift" -o "$app/Contents/MacOS/cobalt-extract"
+swiftc -O -target "$(uname -m)-apple-macosx13.0" "$package/../../tools/pdf/Extract.swift" -o "$app/Contents/MacOS/cobalt-extract"
 codesign --force --sign - "$app/Contents/MacOS/cobalt-extract"
 sed "s/@VERSION@/$version/g" "$package/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" > /dev/null
