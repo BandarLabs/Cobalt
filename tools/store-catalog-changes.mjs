@@ -64,6 +64,14 @@ export function isDocumentation(path, packageDirectory) {
   return !beside.includes("/") && beside.endsWith(".md");
 }
 
+// Browse reads the per-screen page counts only in its cfg(test) corpus
+// runner. A new device profile changes these counts without changing Browse.
+export function isHostOnlyInput(path, directory) {
+  return isFilmingScript(path, directory) || isDocumentation(path, directory) ||
+    (directory === "apps/browser" &&
+      /^apps\/browser\/tests\/corpus\/expected\/[^/]+\.pages$/.test(path));
+}
+
 export function affectsStoreCatalog(path, directories) {
   if (typeof path !== "string" || !Array.isArray(directories)) return false;
   const normalized = path.trim().split("\\").join("/");
@@ -72,7 +80,7 @@ export function affectsStoreCatalog(path, directories) {
   // there would hide an actual app named drive or a new registry-level file.
   const packageDirectories = directories.filter(directory => directory !== "apps");
   if (packageDirectories.some(directory =>
-    isFilmingScript(normalized, directory) || isDocumentation(normalized, directory)
+    isHostOnlyInput(normalized, directory)
   )) return false;
   return directories.some(
     directory => normalized === directory || normalized.startsWith(`${directory}/`)
