@@ -64,7 +64,7 @@ public struct FoundReader: Decodable, Equatable, Sendable {
     public var name: String
     /// The address it answers from now; none when it was not found.
     public var address: String?
-    /// How it answered: "wifi" or "cable". None when it was not found, and
+    /// How it answered: "wifi", "tailscale" or "cable". None when it was not found, and
     /// from a kobo command too old to say, which only ever looked on Wi-Fi.
     public var via: String?
     /// The address it was saved at before, when it has moved.

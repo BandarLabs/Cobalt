@@ -178,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func startWindow() {
+        desk.availability.restore()
         let launch = launch
         // A build run outside its bundle has no version of its own, and
         // then nothing is compared.
@@ -432,6 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationWillTerminate(_ notification: Notification) {
         polling.forEach { $0.cancel() }
+        desk.availability.stop()
         launch.stop()
         Previews.clear()
     }
