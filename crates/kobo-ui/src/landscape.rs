@@ -75,6 +75,26 @@ fn split<'a>(
     metrics: &DisplayMetrics,
 ) -> Option<(Vec<&'a Node>, Vec<&'a Node>, i32)> {
     match nodes {
+        // An already drawn puzzle keeps its portrait cell size until the
+        // app paints again. Reserve its full width, including the clue gutter.
+        [status @ Node::Secondary { .. }, board @ Node::Board { surface, .. }, tools @ ..]
+            if surface.is_valid()
+                && !tools.is_empty()
+                && tools.iter().all(|n| matches!(n, Node::Band { .. })) =>
+        {
+            let (left, _) = super::BoardSurface::gutters(
+                metrics,
+                !surface.row_clues.is_empty(),
+                !surface.column_clues.is_empty(),
+            );
+            let columns = i32::from(surface.columns);
+            let width = left
+                + columns * metrics.tenth_mm(i32::from(surface.cell_tenth_mm))
+                + (columns - 1) * metrics.rule_thickness().max(1);
+            let mut right = vec![status];
+            right.extend(tools);
+            Some((vec![board], right, width))
+        }
         [status @ Node::Secondary { .. }, board @ Node::PencilBoard { .. }, keys @ Node::Band { .. }] => {
             Some((vec![board], vec![status, keys], height))
         }
@@ -102,6 +122,17 @@ fn split<'a>(
             let keys =
                 columns * metrics.touch_target_minimum() + (columns - 1) * metrics.rule_thickness();
             Some((vec![board], right, available - keys))
+        }
+        // Keep the first action with its heading, and leave the wider
+        // column for instructions containing long commands.
+        [Node::Heading { .. }, Node::Button { .. }, Node::Section { .. }, Node::Quote { .. }, ..] =>
+        {
+            let (intro, commands) = nodes.split_at(2);
+            Some((
+                intro.iter().collect(),
+                commands.iter().collect(),
+                available * 2 / 5,
+            ))
         }
         [banner @ Node::Banner { .. }, splash @ Node::Splash { .. }, controls @ ..]
             if !controls.is_empty() =>
@@ -162,7 +193,11 @@ pub(super) fn summary_inset(
         return 0;
     }
     let next = wrap_text(&row.summary, width - inset, FontSize::Caption);
-    if next.len() <= lines.len() || (lines.len() > 1 && next.len() == lines.len() + 1) {
+    // A two-line caption can be shorter than one body line followed by
+    // one caption. Compare heights rather than counting strings.
+    let caption = FontSize::Caption.line_height();
+    let stacked = FontSize::Body.line_height_in(face) + lines.len() as i32 * caption;
+    if next.len() as i32 * caption < stacked {
         *lines = next;
         return inset;
     }
@@ -172,6 +207,177 @@ pub(super) fn summary_inset(
 #[cfg(test)]
 mod tests {
     use crate::*;
+
+    #[test]
+    fn inline_actions_share_spare_width_before_breaking_a_word() {
+        let metrics = DisplayMetrics {
+            text_scale: TextScale::Huge,
+            ..CLARA_BW_METRICS
+        }
+        .oriented(Orientation::Landscape);
+        let labels = ["Tags", "Updates", "Manage"];
+        let band = Node::Band {
+            id: NodeId(1),
+            align: BandAlign::Middle,
+            slots: labels
+                .iter()
+                .zip(2..)
+                .map(|(label, n)| {
+                    BandSlot::fill(vec![Node::Button {
+                        id: NodeId(n),
+                        action: ActionId(n),
+                        label: (*label).into(),
+                        state: ControlState::Enabled,
+                        emphasis: Emphasis::Inline,
+                    }])
+                })
+                .collect(),
+        };
+        with_text_scale(metrics.text_scale, || {
+            with_bar_room_given_up(|| {
+                let widest = measure_text("Updates", FontSize::Body).0;
+                let width = 3 * (widest - 1) + 2 * metrics.space(Space::Small);
+                let mut layout = Layout::default();
+                layout_flow_node(
+                    &band,
+                    0,
+                    0,
+                    width,
+                    metrics.height,
+                    0,
+                    &metrics,
+                    Face::Text,
+                    &mut layout,
+                );
+                for (label, n) in labels.iter().zip(2..) {
+                    let node = layout
+                        .nodes
+                        .iter()
+                        .find(|node| node.kind.acts_on() == Some(ActionId(n)))
+                        .unwrap();
+                    assert_eq!(node.text_lines, [*label]);
+                    assert_eq!(node.rect.y, layout.nodes[1].rect.y);
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn setup_instructions_leave_the_last_action_visible_in_both_orientations() {
+        let screen = Screen::new(1, vec![
+            Node::Splash {
+                id: NodeId(1), glyph: Some(Glyph::App), title: "No birds yet".into(),
+                summary: "Birds shows what BirdNET-Go hears on a computer, drawn by Fugleramme. Start both there, then send the birds here.".into(),
+            },
+            Node::Section { id: NodeId(2), title: "On your computer".into(), value: None, link: None },
+            Node::Quote { id: NodeId(3), depth: 0, role: QuoteRole::Command, text: "kobo birds listen --source http://localhost:8080".into(), fold: None },
+            Node::Button { id: NodeId(4), action: ActionId(1), label: "Refresh".into(), state: ControlState::Enabled, emphasis: Emphasis::Normal },
+        ]).with_top_bar(TopBar::new(NodeId(5), "Birds"));
+        for orientation in [Orientation::Portrait, Orientation::Landscape] {
+            let metrics = DisplayMetrics {
+                text_scale: TextScale::Largest,
+                ..CLARA_BW_METRICS
+            }
+            .oriented(orientation);
+            let report = screen.diagnostics(&metrics, &Chrome::measuring(true));
+            assert!(!report.has_errors(), "{:?}", report.issues);
+            let r = report.layout.rect_of_action(ActionId(1)).unwrap();
+            assert_eq!(
+                report
+                    .layout
+                    .hit_test(r.x + r.width / 2, r.y + r.height / 2),
+                Some(ActionId(1))
+            );
+        }
+    }
+
+    #[test]
+    fn a_rotated_clue_board_keeps_the_two_control_rows_beside_it() {
+        let surface = BoardSurface {
+            columns: 5,
+            row_start: 0,
+            column_start: 0,
+            cell_tenth_mm: 105,
+            cells: (1..=25)
+                .map(|n| BoardCell {
+                    action: ActionId(n),
+                    mark: BoardMark::Empty,
+                    given: false,
+                    selected: false,
+                })
+                .collect(),
+            row_clues: (26..=30)
+                .map(|n| BoardClue {
+                    action: ActionId(n),
+                    values: vec![2],
+                })
+                .collect(),
+            column_clues: (31..=35)
+                .map(|n| BoardClue {
+                    action: ActionId(n),
+                    values: vec![2],
+                })
+                .collect(),
+        };
+        let row = |first: u32, labels: [&str; 2]| Node::Band {
+            id: NodeId(first + 10),
+            align: BandAlign::Middle,
+            slots: labels
+                .into_iter()
+                .zip(first..)
+                .map(|(label, n)| {
+                    BandSlot::new(
+                        SlotWidth::Fill,
+                        vec![Node::Button {
+                            id: NodeId(n),
+                            action: ActionId(n),
+                            label: label.into(),
+                            state: ControlState::Enabled,
+                            emphasis: Emphasis::Primary,
+                        }],
+                    )
+                })
+                .collect(),
+        };
+        let screen = Screen::new(
+            1,
+            vec![
+                Node::Secondary {
+                    id: NodeId(1),
+                    text: "0/25".into(),
+                },
+                Node::Board {
+                    id: NodeId(2),
+                    surface,
+                },
+                row(36, ["−", "+"]),
+                row(38, ["Undo", "More"]),
+            ],
+        )
+        .with_top_bar(TopBar::new(NodeId(3), "Harbor dawn"));
+        for text_scale in TextScale::STEPS {
+            let metrics = DisplayMetrics {
+                text_scale,
+                ..CLARA_BW_METRICS
+            }
+            .oriented(Orientation::Landscape);
+            let check = screen.diagnostics(&metrics, &Chrome::measuring(true));
+            assert!(!check.has_errors(), "{:?}", check.issues);
+            for n in 1..=39 {
+                let id = ActionId(n);
+                let rect = check
+                    .layout
+                    .rect_of_action(id)
+                    .expect("board, clues and controls visible");
+                assert_eq!(
+                    check
+                        .layout
+                        .hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+                    Some(id)
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_crowded_list_keeps_every_summary_and_touch_target_after_rotation() {

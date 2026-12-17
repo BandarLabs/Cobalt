@@ -9388,7 +9388,7 @@ fn layout_node(
             value,
             link,
         } => {
-            let lead = metrics.space(Space::Small);
+            let lead = section_lead(metrics);
             let trail = metrics.space(Space::Tight);
             let line = FontSize::Caption.line_height();
             let gap = metrics.space(Space::Tight);
@@ -10071,6 +10071,30 @@ fn layout_node(
             // prose ends up, and prose below twelve millimetres is a ladder of
             // fragments.
             let minimum = metrics.tenth_mm(MIN_BAND_SLOT_TENTH_MM);
+            // Inline actions only occupy their label and touch target. In a
+            // narrow column let a longer label borrow unused space from its
+            // neighbours before wrapping a single word.
+            if landscape::compact(metrics) && fills.len() == slots.len() && slots.len() > 1 {
+                let needed: Option<Vec<_>> = slots
+                    .iter()
+                    .map(|slot| match slot.nodes.as_slice() {
+                        [Node::Button {
+                            label,
+                            emphasis: Emphasis::Inline,
+                            ..
+                        }] => Some(
+                            measure_text(label, FontSize::Body)
+                                .0
+                                .max(minimum)
+                                .max(metrics.touch_target_default()),
+                        ),
+                        _ => None,
+                    })
+                    .collect();
+                if let Some(needed) = needed {
+                    widths = shared_slot_widths(&needed, available);
+                }
+            }
             let stacked =
                 taken > available || fills.iter().any(|&slot_index| widths[slot_index] < minimum);
             let mut cursor = y;
@@ -12108,27 +12132,12 @@ fn layout_node(
             title,
             summary,
         } => {
-            let gap = metrics.space(if landscape::compact(metrics) {
-                Space::Tight
-            } else {
-                Space::Medium
-            });
-            let mark = if glyph.is_some() {
-                metrics.tenth_mm(if legacy_typography() { 140 } else { 80 })
-            } else {
-                0
-            };
-            // Narrower than the page. A sentence set to the full width of a
-            // panel and centred gives ragged ends on both sides and reads as
-            // damage; three quarters keeps it to two or three short lines.
-            let text_width = max(
-                1,
-                if landscape::compact(metrics) {
-                    width
-                } else {
-                    width * 3 / 4
-                },
-            );
+            // Give the instructions the full column before a following
+            // command or field loses its space, even on a tall panel.
+            let compact = typography() >= Typography::Fine && bar_room_given_up();
+            let gap = metrics.space(if compact { Space::Tight } else { Space::Medium });
+            let mark = metrics.tenth_mm(if legacy_typography() { 140 } else { 80 });
+            let text_width = max(1, if compact { width } else { width * 3 / 4 });
             let title_lines = wrap_text(title, text_width, FontSize::Title);
             let title_height = title_lines.len() as i32 * FontSize::Title.line_height();
             let summary_lines = if summary.is_empty() {
@@ -12138,11 +12147,15 @@ fn layout_node(
             };
             let summary_height = summary_lines.len() as i32 * FontSize::Body.line_height();
             let mut stack = title_height;
-            if mark > 0 {
-                stack = stack.saturating_add(mark).saturating_add(gap);
-            }
             if summary_height > 0 {
                 stack = stack.saturating_add(summary_height).saturating_add(gap);
+            }
+            // A decorative mark can give way. Keep the title, instructions
+            // and every control at the requested size.
+            let glyph =
+                glyph.filter(|_| !compact || stack + mark + gap <= bottom.saturating_sub(y));
+            if glyph.is_some() {
+                stack = stack.saturating_add(mark).saturating_add(gap);
             }
             // The band it was handed, or its own height if that band turned
             // out to be smaller -- a splash that centred itself inside a
@@ -12160,7 +12173,7 @@ fn layout_node(
                         width: mark,
                         height: mark,
                     },
-                    kind: LayoutKind::SplashGlyph(*glyph),
+                    kind: LayoutKind::SplashGlyph(glyph),
                     text_lines: Vec::new(),
                 });
                 cursor = cursor.saturating_add(mark).saturating_add(gap);
@@ -14951,14 +14964,21 @@ fn label_drop(value_ascent: Option<i32>, label_ascent: Option<i32>, boxes: i32) 
     .max(0)
 }
 
+fn section_lead(metrics: &DisplayMetrics) -> i32 {
+    metrics.space(if landscape::compact(metrics) {
+        Space::Tight
+    } else {
+        Space::Small
+    })
+}
+
 /// The height a [`Node::Section`] header occupies, lead and trail included.
 ///
 /// Public because pagination happens in the application, one layer above the
 /// engine that knows this number.
 #[must_use]
 pub fn section_height(metrics: &DisplayMetrics) -> i32 {
-    metrics
-        .space(Space::Small)
+    section_lead(metrics)
         .saturating_add(FontSize::Caption.line_height())
         .saturating_add(metrics.space(Space::Tight))
 }
