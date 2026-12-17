@@ -11,14 +11,16 @@ from urllib.request import urlopen
 from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
+from paint_checks import omitted_detail, painted
+
 HERE = Path(__file__).resolve().parent
 PIN = "7efa3ab5de117cfd01ac23b65a7ab58d43397238"
 BASE = f"https://raw.githubusercontent.com/web-platform-tests/wpt/{PIN}/"
 
 
-def source(path, digest, dest):
+def source(path, digest, dest, base):
     if not dest.exists():
-        with urlopen(BASE + path, timeout=30) as response:
+        with urlopen(base + path, timeout=30) as response:
             data = response.read()
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError(path)
@@ -36,8 +38,8 @@ def chrome(inputs, out, channel):
                                       viewport={"width": 800, "height": 600}, device_scale_factor=1)
         page = context.new_page()
         for name, path in inputs.items():
-            url = "https://wpt.test/" + path
-            mime = "application/xhtml+xml" if path.endswith(".xht") else "text/html"
+            url = "https://wpt.live/" + path
+            mime = "application/xhtml+xml" if path.endswith((".xht", ".xhtml")) else "text/html"
             body = (out / (name + ".html")).read_bytes()
 
             def serve(route):
@@ -76,6 +78,7 @@ def run():
     parser.add_argument("output", type=Path)
     parser.add_argument("--channel", default="chrome")
     parser.add_argument("--expanded", action="store_true", help="compare the broader static CSS2 corpus")
+    parser.add_argument("--additional", action="store_true", help="include the expanded sample and 217 additional static wpt.live pairs")
     parser.add_argument("--strict", action="store_true", help="fail on any mismatched pair, including open cases")
     args = parser.parse_args()
     out = args.output.resolve()
@@ -84,8 +87,11 @@ def run():
     pairs = {}
     required = {}
     rows = (HERE / "visual.tsv").read_text().splitlines()
-    if args.expanded:
+    if args.expanded or args.additional:
         rows.extend((HERE / "expanded.tsv").read_text().splitlines())
+    if args.additional:
+        rows.extend((HERE / "additional.tsv").read_text().splitlines())
+    base = "https://wpt.live/" if args.additional else BASE
     for row in rows:
         test, ref, a, b, *expect = row.split("\t")
         if expect and (len(expect) != 2 or not set(expect) <= {"match", "open"}):
@@ -96,7 +102,7 @@ def run():
             raise ValueError(name)
         pairs[name] = test, ref
         for key, path, digest in [(name, test, a), (name + "-ref", ref, b)]:
-            source(path, digest, out / (key + ".html"))
+            source(path, digest, out / (key + ".html"), base)
             inputs[key] = path
     (out / "inputs.txt").write_text("\n".join(inputs))
     # A filter matching zero Rust tests also exits successfully. Never
@@ -121,10 +127,30 @@ def run():
         browse, reference, chromium, target = [out / f for f in shots]
         results = dict(browse=compare(browse, reference), chrome=compare(chromium, target),
                        cross=compare(browse, chromium))
-        rows.append(dict(test=test, reference=ref, **results))
+        # A shared omission can make test and reference match pixel for pixel.
+        # Enforce a separate visible outcome on both sides when one is known.
+        checks = [painted(test, image) for image in (browse, reference) if image.exists()]
+        visible = None
+        if any(check is not None for check in checks):
+            visible = len(checks) == 2 and all(checks)
+        control = None
+        if visible is not None:
+            control = all(painted(test, image) for image in (chromium, target))
+        issues = sorted({issue for path in (browse, reference) if path.exists()
+                         if (issue := omitted_detail(test, path))})
+        if any(omitted_detail(test, path) for path in (chromium, target)):
+            control = False
+        rows.append(dict(test=test, reference=ref, visible=visible, chrome_visible=control,
+                         issues=issues, **results))
         label = " · ".join(f"{engine} {diff if diff is not None else 'blank'}"
                            for engine, diff in results.items())
-        cards.append(f'<h2><a href="{BASE}{test}">{html.escape(name)}</a></h2><p>{label}</p>')
+        if issues:
+            label += " · " + html.escape(" · ".join(issues))
+        if visible is False:
+            label += " · required Browse paint missing"
+        if control is False:
+            label += " · Chrome paint control failed"
+        cards.append(f'<h2><a href="{base}{test}">{html.escape(name)}</a></h2><p>{label}</p>')
         for f in shots:
             if (out / f).exists():
                 cards.append(f'<a href="{f}"><img loading="lazy" alt="{f}" src="{f}"></a>')
@@ -132,9 +158,12 @@ def run():
                 reason = (out / (f.removesuffix(".browse.png") + ".refused")).read_text()
                 cards.append(f'<span>Browse declined this page ({html.escape(reason)})</span>')
     scores = {k: sum(row[k] == 0 for row in rows) for k in ("browse", "chrome", "cross")}
-    print(version, len(rows), scores)
-    data = dict(pin=PIN, chrome_version=version, viewport=[800, 600], javascript=False,
-                exact_matches=scores, cases=rows)
+    guarded = [row for row in rows if row["visible"] is not None]
+    verified = sum(row["browse"] == 0 and row["visible"] is not False and not row["issues"] for row in rows)
+    paint = {"checked": len(guarded), "passed": sum(row["visible"] for row in guarded)}
+    print(version, len(rows), scores, "visible", paint, "matches after checks", verified)
+    data = dict(source=base, pin=None if args.additional else PIN, chrome_version=version, viewport=[800, 600], javascript=False,
+                exact_matches=scores, visible_checks=paint, browse_after_checks=verified, cases=rows)
     (out / "results.json").write_text(json.dumps(data, indent=2) + "\n")
     (out / "index.html").write_text(
         '<!doctype html><meta charset="utf-8"><title>Browse and Chrome · WPT</title>'
@@ -143,12 +172,21 @@ def run():
         f'<h1>{len(rows)} static Web Platform Tests</h1><p>Exact reference matches for Browse Page '
         f'{scores["browse"]}, Chrome {version} {scores["chrome"]}. '
         f'The two engines rendered {scores["cross"]} identical test screenshots.</p>'
+        f'<p>Required details present in {paint["passed"]} of {paint["checked"]} checked pairs. '
+        f'{verified} Browse pairs match after excluding failed drawing checks. Other pairs '
+        'may still match despite shared omissions.</p>'
         '<p>JavaScript off · 800 × 600 · desktop. Each row shows Browse test, Browse reference, '
         'Chrome test and Chrome reference. Counts are differing pixels. Cross compares test images '
         'between engines. Blank or refused images cannot pass. Click a screenshot for full size.</p>'
         + "".join(cards))
     failures = []
     for row in rows:
+        if args.strict and row["issues"]:
+            failures.append(f"shared omission {row['test']}")
+        if row["chrome_visible"] is False:
+            failures.append(f"Chrome paint control failed {row['test']}")
+        if row["visible"] is False:
+            failures.append(f"missing required paint {row['test']}")
         for engine, expect in zip(("browse", "chrome"), required[row["test"]]):
             if row[engine] != 0 and (args.strict or expect == "match"):
                 failures.append(f"{engine} {row['test']}")

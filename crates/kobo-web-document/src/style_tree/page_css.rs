@@ -117,7 +117,10 @@ fn physical(t: &str) -> Option<String> {
     Some(format!("{}px", if n.starts_with('-') { -px } else { px }))
 }
 
-pub(super) fn declarations(input: &str) -> Cow<'_, str> {
+pub(super) fn declarations(
+    input: &str,
+    media: Option<crate::media_query::MediaContext>,
+) -> Cow<'_, str> {
     if input.len() > crate::style_syntax::MAX_BYTES {
         return Cow::Borrowed(input);
     }
@@ -195,7 +198,10 @@ pub(super) fn declarations(input: &str) -> Cow<'_, str> {
                 } else if t.eq_ignore_ascii_case("orange") {
                     result.push_str("#ffa500");
                     changed = true;
-                } else if let Some(px) = dimensions.then(|| physical(t)).flatten() {
+                } else if let Some(px) = dimensions
+                    .then(|| viewport(t, media).or_else(|| physical(t)))
+                    .flatten()
+                {
                     result.push_str(&px);
                     changed = true;
                 } else {
@@ -312,6 +318,25 @@ pub(super) fn escaped_class(input: &str) -> Option<super::css::Selector> {
     super::css::self_class_selector(out)
 }
 
+fn viewport(token: &str, media: Option<crate::media_query::MediaContext>) -> Option<String> {
+    let context = media?;
+    let width = context.viewport_width_px();
+    let height = context.viewport_height_px;
+    let (unit, basis) = if token.ends_with("vw") {
+        ("vw", width)
+    } else if token.ends_with("vh") {
+        ("vh", height?)
+    } else if token.ends_with("vmin") {
+        ("vmin", width.min(height?))
+    } else if token.ends_with("vmax") {
+        ("vmax", width.max(height?))
+    } else {
+        return None;
+    };
+    let value = token.strip_suffix(unit)?.parse::<f64>().ok()?;
+    let pixels = value * f64::from(basis) / 100.0;
+    (pixels.abs() <= 1_000_000.0).then(|| format!("{pixels:.0}px"))
+}
 fn ordinary(s: &str) -> bool {
     !s.contains("font:")
         && !s.contains("pc")
@@ -321,7 +346,7 @@ fn ordinary(s: &str) -> bool {
         && !s.as_bytes().windows(2).any(|pair| {
             matches!(
                 pair,
-                [b'0'..=b'9', b'i' | b'm' | b'c' | b'q'] | [b'+' | b'-', b'0'..=b'9']
+                [b'0'..=b'9', b'i' | b'm' | b'c' | b'q' | b'v'] | [b'+' | b'-', b'0'..=b'9']
             )
         })
 }

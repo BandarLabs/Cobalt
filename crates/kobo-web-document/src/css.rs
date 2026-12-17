@@ -343,6 +343,9 @@ pub(crate) struct Selector {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Pseudo {
     None,
+    DetailsContent,
+    DetailsBefore,
+    DetailsAfter,
     FirstLetter,
     FirstLine,
     Before,

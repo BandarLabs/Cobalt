@@ -3675,13 +3675,14 @@ impl BoxTree {
             // keep a block-level image inside the inline chain, so the
             // picture element vanishes and its children attach to the
             // picture's parent (the old marker-div hoist's shape).
-            if node.tag == "picture"
-                && node.children.iter().any(|&c| {
-                    styled.nodes[c]
-                        .image
-                        .as_ref()
-                        .is_some_and(|f| image_intrinsic(f).is_some())
-                })
+            if (node.text.is_none() && node.style.display == Display::Contents)
+                || node.tag == "picture"
+                    && node.children.iter().any(|&c| {
+                        styled.nodes[c]
+                            .image
+                            .as_ref()
+                            .is_some_and(|f| image_intrinsic(f).is_some())
+                    })
             {
                 for &child in node.children.iter().rev() {
                     stack.push((child, parent));
@@ -3717,7 +3718,7 @@ impl BoxTree {
                 }
             } else {
                 match node.style.display {
-                    Display::None => None,
+                    Display::None | Display::Contents => None,
                     // Blockified: inline and inline-block become block. list-item keeps
                     // its marker, so it stays a list item; table roles keep their role.
                     Display::Inline | Display::InlineBlock if blockify => Some(BoxKind::Block),
@@ -3733,7 +3734,9 @@ impl BoxTree {
                     // (unmodelled) marker and stays refused.
                     Display::ListItem if node.style.list_style_none => Some(BoxKind::Block),
                     Display::ListItem => Some(BoxKind::ListItem),
-                    Display::Flex | Display::InlineFlex => Some(BoxKind::Flex),
+                    Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
+                        Some(BoxKind::Flex)
+                    }
                     Display::InlineTable | Display::Table => Some(BoxKind::Table),
                     Display::TableRowGroup
                     | Display::TableHeaderGroup
@@ -3833,17 +3836,23 @@ impl BoxTree {
                 tree.unsupported = true;
             }
             if kind == BoxKind::ListItem {
-                let marker = node
-                    .parent
-                    .and_then(|p| {
-                        if styled.nodes[p].tag != "ol" {
-                            return None;
+                use crate::computed_style::ListMarker as M;
+                let marker = style.page.marker.unwrap_or_else(|| match node.parent {
+                    Some(p) if node.tag == "summary" && styled.nodes[p].tag == "details" => {
+                        if styled.open_details.contains(&p) {
+                            M::Open
+                        } else {
+                            M::Closed
                         }
-                        let number = page_list_counts.entry(p).or_default();
-                        *number += 1;
-                        Some(format!("{number}. "))
-                    })
-                    .unwrap_or_else(|| "• ".to_owned());
+                    }
+                    Some(p) if styled.nodes[p].tag == "ol" => M::Decimal,
+                    _ => M::Disc,
+                });
+                let number = page_list_counts
+                    .entry(node.parent.unwrap_or(source))
+                    .or_default();
+                *number += 1;
+                let marker = marker.label(*number);
                 tree.page_list_markers.insert(index, marker);
             }
             if node.tag == "body" && node.parent.is_some_and(|i| styled.nodes[i].tag == "html") {
@@ -3964,6 +3973,17 @@ impl BoxTree {
                 }
             }
             for &child in node.children.iter().rev() {
+                if node.tag == "details"
+                    && styled.nodes[child].tag != "summary"
+                    && !(if styled.nodes[child].tag == "::details-content" {
+                        styled.nodes[child].style.page.content_visible
+                    } else {
+                        None
+                    })
+                    .unwrap_or_else(|| styled.open_details.contains(&source))
+                {
+                    continue;
+                }
                 stack.push((child, Some(index)));
             }
         }

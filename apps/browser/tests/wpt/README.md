@@ -41,3 +41,50 @@ paint tests with visible controls.
   and resolve it to red on the child. The companion test checks that
   `larger` and `smaller` scale the parent size and `inherit` preserves
   the resulting size.
+
+## Static HTML, CSS and MathML on wpt.live
+
+Run the complete sample from the repository root.
+
+```sh
+python3 apps/browser/tests/wpt/render.py /tmp/browse-wpt-live --additional
+```
+
+This includes the 335 CSS2 pairs above and 217 more pairs from
+[additional.tsv](additional.tsv). The combined sample has 470 CSS, 59 HTML
+and 23 MathML tests. Use a separate output directory for the live sample.
+The runner fetches from [wpt.live](https://wpt.live/), verifies the SHA-256
+of every test and reference, then supplies the same bytes to each engine.
+A changed upstream file stops the run. Check upstream changes before updating
+a digest. Delete the output directory or use a fresh directory to refetch.
+The sample excludes tests that need scripts, external resources or a test
+harness. It cannot measure overall standards support.
+
+The gallery shows the test and its reference in Browse, followed by the
+same pair in Chrome. A raw match means zero differing pixels between the
+two images **within one engine**. A missing detail can produce a raw match
+when the reference relies on the same unsupported feature.
+
+[paint_checks.py](paint_checks.py) checks for specific drawing details on
+both sides of selected pairs and runs the same checks on Chrome as a control.
+Missing required details fail the run. Additional probes record known shared
+omissions in each case's `issues` list. They are excluded from
+`browse_after_checks` and fail `--strict` even if both Browse images match.
+Unprobed pairs may still have shared rendering defects.
+
+### Browse 0.1.8 snapshot
+
+At 800 × 600 with JavaScript off, Browse matched 483 of 552 references and
+Chrome 159 matched 518. Only 16 test images were identical across engines.
+All 52 required drawing checks passed. Three further probes found shared
+omissions, leaving 480 matches after checks.
+
+- Bordered bidirectional inline fragments lack yellow backgrounds.
+- Column rules are missing around a fieldset spanner.
+- MathML operator backgrounds cover too much of the script boxes.
+
+The 69 other Browse pairs include 66 pixel differences and three uniform
+images. These results use the Page painter, not Reader or a paired computer.
+The offscreen ARM harness reuses the same inputs and viewport. Live panel
+captures use the reader's own viewport and grayscale output and must be
+reported separately.
