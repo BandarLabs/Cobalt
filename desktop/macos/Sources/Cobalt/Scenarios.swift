@@ -1097,11 +1097,15 @@ enum Scenarios {
         )
     }
 
-    private static func savedClara(_ name: String, online: Bool?, cable: Bool = false) -> Scenario {
+    private static func savedClara(_ name: String, online: Bool?, route: ReaderRoute = .wifi) -> Scenario {
         let saved: [[String: Any]] = [["name": "Clara BW", "volume": NSNull()]]
         var found = onWifi("Clara BW", at: online == true ? "192.168.1.23" : nil,
-                           battery: online == true ? ["percent": 82, "charging": cable] : nil)
-        if cable { found["via"] = "cable"; found["address"] = "cable" }
+                           battery: online == true ? ["percent": 82, "charging": route == .cable] : nil)
+        if online == true {
+            found["via"] = route.rawValue
+            if route == .cable { found["address"] = "cable" }
+            if route == .tailscale { found["address"] = "100.88.1.4" }
+        }
         return Scenario(name: name, routes: [
             "GET /api/state": state(saved: saved),
             "POST /api/readers/find": online == nil ? .silence : ok(["found": [found], "saved": saved]),
@@ -1128,7 +1132,8 @@ enum Scenarios {
             Scenario(name: "path-link", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: [])]),
             Scenario(name: "path-link-plan", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: []), "GET /api/plan": installPlan], act: { store, _ in await store.openPlan(undo: false) }),
             savedClara("reader-clara-online", online: true),
-            savedClara("reader-clara-usb", online: true, cable: true),
+            savedClara("reader-clara-usb", online: true, route: .cable),
+            savedClara("reader-clara-tailscale", online: true, route: .tailscale),
             savedClara("reader-clara-offline", online: false),
             savedClara("reader-clara-scanning", online: nil),
             Scenario(name: "reader-none-with-saved", routes: ["GET /api/state": state(saved: twoSaved), "POST /api/readers/find": ok(["found": [onWifi("kobo"), onWifi("study")], "saved": twoSaved])], act: { store, _ in await store.lookForSavedReaders() }),

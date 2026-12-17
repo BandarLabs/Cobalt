@@ -2000,10 +2000,26 @@ struct FirstRunTests {
         let store = companion(stage)
         await store.start()
         await store.lookForSavedReaders()
-        #expect(store.reader.onWifi["clara"]?.usesCable == true)
-        #expect(store.reader.onWifi["study"]?.usesCable == false)
-        #expect(store.reader.onWifi["clara"] == .at("cable", battery: Battery(percent: 71, charging: true), cable: true))
+        #expect(store.reader.onWifi["clara"]?.route == .cable)
+        #expect(store.reader.onWifi["study"]?.route == .wifi)
+        #expect(store.reader.onWifi["clara"] == .at("cable", battery: Battery(percent: 71, charging: true), route: .cable))
         #expect(store.reader.onWifi["study"] == .at("192.168.1.40"))
+    }
+
+    @Test("A Tailscale reader shows its route and battery and can open Apps")
+    func foundOverTailscale() async throws {
+        let saved = #""saved": [{"name": "clara", "volume": null}]"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": .json(200, #"{"found": [{"name": "clara", "address": "100.65.4.3", "via": "tailscale", "battery": {"percent": 78, "charging": false}}], \#(saved)}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.lookForSavedReaders()
+        #expect(store.reader.onWifi["clara"] == .at("100.65.4.3", battery: Battery(percent: 78, charging: false), route: .tailscale))
+        #expect(store.wifiAppsReader == "clara")
     }
 
     @Test("A battery is told in the plain words and the system symbol for its level")

@@ -163,6 +163,72 @@ private struct PaneHeight: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
+/// The system limits -s to AC power and releases it when the app exits,
+/// even after a crash. The display and screen lock keep their own timers.
+@MainActor
+final class MacAvailability: ObservableObject {
+    private static let preference = "stayAwakeOnPower"
+    private var assertion: Process?
+    @Published private(set) var enabled = false
+    @Published private(set) var failed = false
+
+    func restore() {
+        if UserDefaults.standard.bool(forKey: Self.preference) { set(true) }
+    }
+
+    func set(_ on: Bool) {
+        failed = false
+        if on && assertion == nil {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+            process.arguments = ["-s", "-w", String(ProcessInfo.processInfo.processIdentifier)]
+            process.terminationHandler = { [weak self] ended in
+                Task { @MainActor in
+                    guard let self, self.assertion === ended else { return }
+                    self.assertion = nil
+                    self.enabled = false
+                    self.failed = true
+                }
+            }
+            do {
+                try process.run()
+                assertion = process
+            } catch {
+                failed = true
+                return
+            }
+        } else if !on {
+            stop()
+        }
+        enabled = on
+        UserDefaults.standard.set(on, forKey: Self.preference)
+    }
+
+    func stop() {
+        let process = assertion
+        assertion = nil
+        if process?.isRunning == true { process?.terminate() }
+    }
+}
+
+private struct AvailabilitySettings: View {
+    @ObservedObject var availability: MacAvailability
+
+    var body: some View {
+        Section {
+            Toggle("Keep this Mac awake while plugged in", isOn: Binding(
+                get: { availability.enabled }, set: { availability.set($0) }
+            ))
+            if availability.failed {
+                Notice("Couldn’t keep this Mac awake. Try turning the setting on again.", kind: .caution)
+            }
+        } footer: {
+            Text("Leave Cobalt open to use your Kobo away from home over Tailscale. Your display can sleep. Keep the lid open on a MacBook.")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 /// What is chosen for the app as a whole: whether it goes on sending with
 /// its window closed, and which release of itself this computer has.
 struct GeneralSettings: View {
@@ -179,6 +245,7 @@ struct GeneralSettings: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            AvailabilitySettings(availability: desk.availability)
             Section("Software on This Mac") {
                 LabeledContent("Cobalt on this Mac", value: version)
                 if let release = store.computer?.release {

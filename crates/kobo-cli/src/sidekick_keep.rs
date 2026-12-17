@@ -91,10 +91,9 @@ pub(crate) fn remember_paired_reader(host: &str, name: Option<&str>) {
     let store = crate::readers::Store::load(&crate::readers::store_path()).unwrap_or_default();
     let reader = match name {
         Some(name) => store.find(name),
-        None => store
-            .readers
-            .iter()
-            .find(|reader| reader.addresses.iter().any(|address| address == host)),
+        None => store.readers.iter().find(|reader| {
+            reader.tunnel_at(host) || reader.addresses.iter().any(|address| address == host)
+        }),
     };
     if let (Some(reader), Ok(directory)) = (reader, super::config()) {
         let _ = fs::write(directory.join(READER_RECORD), reader.serial.as_bytes());
@@ -297,16 +296,15 @@ fn moved_to(paired: &[String], local: Option<&str>) -> Option<String> {
     (given_a_lease && !still_here).then(|| local.to_owned())
 }
 
-/// The hosts the reader is given when it is paired again at `at`: that
-/// first, then whatever it was given that does not change with the network,
-/// such as this computer's Tailscale name.
+/// Refresh the home lease without putting it ahead of Tailscale.
 fn repaired_hosts(paired: &[String], at: &str) -> Vec<String> {
-    let mut hosts = vec![at.to_owned()];
+    let mut hosts = Vec::new();
     for host in paired {
         if !crate::readers::is_home_lease(host) && !hosts.iter().any(|kept| kept == host) {
             hosts.push(host.clone());
         }
     }
+    hosts.push(at.to_owned());
     hosts
 }
 
@@ -532,7 +530,7 @@ fn repair(at: &str, facts: &Facts) -> Result<bool, String> {
     };
     // Found by its serial and held to its key, so the pairing goes to that
     // reader and to no other Kobo on the network.
-    let Ok(answer) = crate::targets::look_now(&reader.nickname) else {
+    let Ok(answer) = crate::targets::look_on_the_network(&reader.nickname, false) else {
         return Ok(false);
     };
     let on_this_network = crate::connect::local_subnet()
@@ -888,13 +886,13 @@ mod tests {
     }
 
     #[test]
-    fn pairing_again_gives_the_new_address_first_and_keeps_the_tailscale_name() {
+    fn pairing_again_keeps_the_tailscale_name_ahead_of_the_new_lease() {
         assert_eq!(
             repaired_hosts(
                 &words(&["192.168.1.12", "studio.example.ts.net"]),
                 "192.168.1.40"
             ),
-            words(&["192.168.1.40", "studio.example.ts.net"])
+            words(&["studio.example.ts.net", "192.168.1.40"])
         );
         assert_eq!(
             repaired_hosts(&words(&["192.168.1.12"]), "192.168.1.40"),

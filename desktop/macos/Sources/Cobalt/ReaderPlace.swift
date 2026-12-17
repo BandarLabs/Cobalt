@@ -470,10 +470,10 @@ struct SavedReaders: View {
     private func status(of link: SavedLink) -> String? {
         if link.volume != nil { return "Connected via USB" }
         switch store.reader.onWifi[link.name] {
-        case .looking: return "Scanning Wi-Fi…"
-        case .at(_, _, true): return "Connected via USB"
-        case .at(let address, _, false): return "On Wi-Fi at \(address)"
-        case .missing: return "Not found on this Wi-Fi"
+        case .looking: return "Looking for your Kobo…"
+        case .at(_, _, .cable): return "Connected via USB"
+        case .at(let address, _, let route): return "On \(route.name) at \(address)"
+        case .missing: return "Offline"
         case nil: return nil
         }
     }
