@@ -293,8 +293,8 @@ pub struct Plan {
 /// both ends. So a computer on a tailnet writes both, and each app tries the
 /// one that last answered first and the other when that one is not there:
 ///
-/// * By default the reader is given the local address, then the tailnet
-///   name when this computer is on a tailnet. Without a tailnet it is the
+/// * By default try the tailnet first so a hotel LAN can't hold up the
+///   first request to a home computer. Without a tailnet it is the
 ///   local address alone, as it always was.
 /// * With `--tailnet` it is the tailnet name alone, for an owner who wants
 ///   the reader to reach this computer only that way.
@@ -364,12 +364,12 @@ pub fn plan(
     // the address it finds for itself is already a tailnet one, which a
     // second tailnet host would add nothing to.
     let written = match usual {
-        Some(usual) if !prefer_tailnet && !tailnet_hosts.contains(&usual) => vec![usual, away],
+        Some(usual) if !prefer_tailnet && !tailnet_hosts.contains(&usual) => vec![away, usual],
         Some(usual) if !prefer_tailnet => vec![usual],
         _ => vec![away],
     };
     let reach = match written.as_slice() {
-        [home, away] => format!(
+        [away, home] => format!(
             "The reader reaches this computer at home on the same Wi-Fi ({home}), and \
              anywhere while Tailscale is on here and on the reader ({away})."
         ),
@@ -544,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn on_a_tailnet_the_reader_is_given_the_local_address_and_then_the_tailnet_name() {
+    fn on_a_tailnet_the_reader_tries_the_tailnet_before_the_local_address() {
         let found = plan(&[], Some("192.168.1.20"), false, &says(CONNECTED)).expect("plans");
         assert_eq!(
             found.certificate,
@@ -555,7 +555,7 @@ mod tests {
                 "100.101.102.103"
             ]
         );
-        assert_eq!(found.written, ["192.168.1.20", "studio.example.ts.net"]);
+        assert_eq!(found.written, ["studio.example.ts.net", "192.168.1.20"]);
         assert_eq!(
             found.named.as_deref(),
             Some(
@@ -672,9 +672,9 @@ mod tests {
     }
 
     #[test]
-    fn a_tailnet_without_a_name_is_written_second_by_its_address() {
+    fn a_tailnet_without_a_name_is_written_first_by_its_address() {
         let status = CONNECTED.replace("studio.example.ts.net.", "");
         let found = plan(&[], Some("192.168.1.20"), false, &says(&status)).expect("plans");
-        assert_eq!(found.written, ["192.168.1.20", "100.101.102.103"]);
+        assert_eq!(found.written, ["100.101.102.103", "192.168.1.20"]);
     }
 }

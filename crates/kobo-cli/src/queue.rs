@@ -674,8 +674,12 @@ pub(crate) fn find(
 
 /// The real network.
 fn find_here(reader: &SavedReader, memory: &mut Memory) -> Option<String> {
+    let mut routes = reader.clone();
+    if let Some(address) = reader.tunnel() {
+        routes.addresses.insert(0, address);
+    }
     find(
-        reader,
+        &routes,
         memory,
         &Net {
             knock: &|host| super::connect::knock(host, super::connect::PROBE_TIMEOUT),
@@ -1436,6 +1440,7 @@ mod tests {
                 .iter()
                 .map(|&address| address.to_owned())
                 .collect(),
+            tailscale: None,
             paired: true,
         }
     }
