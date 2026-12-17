@@ -703,7 +703,7 @@ impl Worker<'_> {
                 }
                 self.sink = Some(opened);
                 self.waiting = None;
-                record_sink(self.state, true);
+                record_sink(self.state, Ok(()));
                 // The silence written above is the cushion. Writing the
                 // first real chunk right behind it keeps the cushion full;
                 // waiting it out would start playback with an empty buffer
@@ -718,8 +718,7 @@ impl Worker<'_> {
             }
             Err(error) => {
                 self.waiting = None;
-                record_sink(self.state, false);
-                pause_with(self.state, error);
+                record_sink(self.state, Err(error));
             }
         }
     }
@@ -840,15 +839,19 @@ fn fetch_stream(url: &str, fetcher: Option<&StreamFetcher>) -> Result<Vec<u8>, D
     }
 }
 
-/// Records one new observation of the sink.
-fn record_sink(state: &Mutex<State>, connected: bool) {
+/// Publish the sink result and playback state under one lock. A reader
+/// seeing a disconnected sink must already see the paused book.
+fn record_sink(state: &Mutex<State>, result: Result<(), DeviceError>) {
     let mut observed = locked(state);
+    if let Err(error) = result {
+        pause_state(&mut observed, error);
+    }
     let observation = observed
         .sink
         .map_or(1, |previous| previous.observation.wrapping_add(1));
     observed.sink = Some(SinkEvidence {
         observation,
-        connected,
+        connected: result.is_ok(),
     });
 }
 
@@ -861,7 +864,7 @@ fn record_sink(state: &Mutex<State>, connected: bool) {
 /// change in the hardware.
 fn sink_write(state: &Mutex<State>, written: Result<(), DeviceError>) -> Result<(), DeviceError> {
     if written.is_err() {
-        record_sink(state, false);
+        record_sink(state, written);
     }
     written
 }
@@ -876,7 +879,10 @@ fn fail(state: &Mutex<State>, error: DeviceError) {
 
 /// The book is still loaded and its place is kept; only the sound stopped.
 fn pause_with(state: &Mutex<State>, error: DeviceError) {
-    let mut observed = locked(state);
+    pause_state(&mut locked(state), error);
+}
+
+fn pause_state(observed: &mut State, error: DeviceError) {
     observed.error = Some(error);
     if matches!(
         observed.playback,
@@ -1452,7 +1458,7 @@ mod tests {
     fn a_media_fault_is_not_evidence_the_headphones_left() {
         // A fault before anything is written says nothing about the sink.
         let state = std::sync::Mutex::new(super::State::default());
-        super::record_sink(&state, true);
+        super::record_sink(&state, Ok(()));
         let before = super::locked(&state).sink;
         super::pause_with(&state, DeviceError::Backend);
         assert_eq!(super::locked(&state).sink, before);
@@ -1461,23 +1467,25 @@ mod tests {
     #[test]
     fn a_failed_sink_write_is_evidence_the_headphones_left() {
         let state = std::sync::Mutex::new(super::State::default());
-        super::record_sink(&state, true);
+        super::record_sink(&state, Ok(()));
+        super::locked(&state).playback = AudioPlaybackState::Playing;
         let written = super::sink_write(&state, Err(DeviceError::Unreachable));
         assert!(written.is_err());
+        let observed = super::locked(&state);
         assert_eq!(
-            super::locked(&state)
-                .sink
-                .map(|evidence| evidence.connected),
+            observed.sink.map(|evidence| evidence.connected),
             Some(false)
         );
+        assert_eq!(observed.error, Some(DeviceError::Unreachable));
+        assert_eq!(observed.playback, AudioPlaybackState::Paused);
     }
 
     #[test]
     fn a_repeated_answer_is_still_a_new_observation() {
         let state = std::sync::Mutex::new(super::State::default());
-        super::record_sink(&state, false);
+        super::record_sink(&state, Err(DeviceError::Unreachable));
         let first = super::locked(&state).sink.expect("evidence");
-        super::record_sink(&state, false);
+        super::record_sink(&state, Err(DeviceError::Unreachable));
         let second = super::locked(&state).sink.expect("evidence");
         assert_eq!(first.connected, second.connected);
         assert_ne!(first.observation, second.observation);

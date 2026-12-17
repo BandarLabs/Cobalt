@@ -118,7 +118,7 @@ struct PairSidekick: View {
                     Text("This updates the connection for Sidekick, Deck, Books and Paperterm. It replaces any previous Mac pairing for these apps.")
                         .fixedSize(horizontal: false, vertical: true)
                     Toggle("Use Tailscale only", isOn: $tailnet)
-                    Text(tailnet ? "Connect both devices to your tailnet first." : "Keep your Kobo awake on the same Wi-Fi as this Mac.")
+                    Text(tailnet ? "Your Kobo will use only Tailscale to reach this Mac. Both devices need to be on your tailnet." : "To use your Kobo away from home, turn on Tailscale on both devices before pairing. Wi-Fi at home still works.")
                         .foregroundStyle(.secondary)
                     HStack {
                         Spacer()

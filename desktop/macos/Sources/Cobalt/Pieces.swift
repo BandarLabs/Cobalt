@@ -23,6 +23,7 @@ enum Metrics {
 @MainActor
 final class Desk: ObservableObject {
     let tools = ToolSession()
+    let availability = MacAvailability()
     /// The owner has asked to add another reader and is being shown how.
     @Published var arrival: ReaderArrival?
     var addingReader: Bool { arrival != nil }

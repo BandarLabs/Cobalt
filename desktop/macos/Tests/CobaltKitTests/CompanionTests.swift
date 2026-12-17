@@ -1761,7 +1761,7 @@ struct FirstRunTests {
         // Nothing is looked for unasked before the place has looked once.
         clock.pass(120)
         var asked = stage.asked.count
-        await store.lookForMissingReaders()
+        await store.refreshSavedReadersIfNeeded()
         #expect(stage.asked.count == asked)
 
         await store.lookForSavedReaders()
@@ -1771,21 +1771,88 @@ struct FirstRunTests {
         board["POST /api/readers/find"] = .json(200, awake)
         asked = stage.asked.count
         clock.pass(4)
-        await store.lookForMissingReaders()
+        await store.refreshSavedReadersIfNeeded()
         #expect(stage.asked.count == asked)
         #expect(store.reader.onWifi["clara"] == .missing)
 
         clock.pass(6)
-        await store.lookForMissingReaders()
+        await store.refreshSavedReadersIfNeeded()
         #expect(stage.asked.count == asked + 1)
         #expect(store.reader.onWifi["clara"] == .at("192.168.1.23"))
         #expect(store.reader.error.isEmpty)
 
-        // Every saved reader is on Wi-Fi now, so nothing more is asked.
+        // Keep checking an online reader, coalescing an activation at the same time.
         clock.pass(600)
-        await store.lookForMissingReaders()
-        await store.lookForMissingReaders(atOnce: true)
-        #expect(stage.asked.count == asked + 1)
+        await store.refreshSavedReadersIfNeeded()
+        await store.refreshSavedReadersIfNeeded(atOnce: true)
+        #expect(stage.asked.count == asked + 2)
+    }
+
+    @Test("A connected reader reports charging, drops offline and returns at a new address")
+    func recheckConnectedReader() async {
+        let saved = #""saved": [{"name": "clara"}]"#
+        func found(_ address: String, percent: Int, charging: Bool) -> StandIn.Reply {
+            .json(200, #"{\#(saved), "found":[{"name":"clara","address":"\#(address)","battery":{"percent":\#(percent),"charging":\#(charging)}}]}"#)
+        }
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": found("192.168.1.23", percent: 10, charging: false),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let clock = Clock()
+        let store = companion(stage, clock: clock)
+        await store.start()
+        await store.lookForSavedReaders()
+        let first = stage.asked.count
+        board["POST /api/readers/find"] = found("192.168.1.23", percent: 79, charging: true)
+        clock.pass(29)
+        await store.refreshSavedReadersIfNeeded()
+        #expect(stage.asked.count == first)
+        clock.pass(1)
+        await store.refreshSavedReadersIfNeeded()
+        #expect(store.reader.onWifi["clara"] == .at("192.168.1.23", battery: Battery(percent: 79, charging: true)))
+        #expect(store.appsTarget == .wifi("clara"))
+
+        board["POST /api/readers/find"] = .json(200, #"{\#(saved), "found":[{"name":"clara","address":null}]}"#)
+        clock.pass(5)
+        await store.refreshSavedReadersIfNeeded(atOnce: true)
+        #expect(store.reader.onWifi["clara"] == .missing)
+        #expect(store.appsTarget == nil)
+
+        board["POST /api/readers/find"] = found("192.168.1.51", percent: 83, charging: true)
+        clock.pass(10)
+        await store.refreshSavedReadersIfNeeded()
+        #expect(store.reader.onWifi["clara"] == .at("192.168.1.51", battery: Battery(percent: 83, charging: true)))
+        #expect(store.appsTarget == .wifi("clara"))
+        #expect(store.reader.quietLooks == 0)
+    }
+
+    @Test("A reboot never redirects app changes to another saved Kobo")
+    func preserveNamedReader() async {
+        let saved = #""saved":[{"name":"study"},{"name":"clara"}]"#
+        let both = #"{\#(saved),"found":[{"name":"study","address":"192.168.1.7"},{"name":"clara","address":"192.168.1.23"}]}"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": .json(200, both),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let clock = Clock()
+        let store = companion(stage, clock: clock)
+        await store.start()
+        store.sendTo(reader: "clara")
+        await store.lookForSavedReaders()
+        #expect(store.appsTarget == .wifi("clara"))
+        board["POST /api/readers/find"] = .json(200, #"{\#(saved),"found":[{"name":"study","address":"192.168.1.7"},{"name":"clara","address":null}]}"#)
+        clock.pass(30)
+        await store.refreshSavedReadersIfNeeded()
+        #expect(store.appsTarget == nil)
+        #expect(store.panelReader == "clara")
+        board["POST /api/readers/find"] = .json(200, both)
+        clock.pass(10)
+        await store.refreshSavedReadersIfNeeded()
+        #expect(store.appsTarget == .wifi("clara"))
     }
 
     @Test("A look nobody asked for that answers late does not undo what Scan for Devices found after it set out")
@@ -1806,7 +1873,7 @@ struct FirstRunTests {
         // answer is slow. The owner wakes the reader and scans meanwhile.
         board.inTurn("POST /api/readers/find", [.later(0.6, .json(200, asleep)), .json(200, awake)])
         clock.pass(30)
-        async let unasked: Void = store.lookForMissingReaders()
+        async let unasked: Void = store.refreshSavedReadersIfNeeded()
         try await Task.sleep(nanoseconds: 100_000_000)
         await store.lookForSavedReaders(again: true)
         #expect(store.reader.onWifi["clara"] == .at("192.168.1.23"))
@@ -1832,7 +1899,7 @@ struct FirstRunTests {
         func looks(after seconds: TimeInterval, atOnce: Bool = false) async -> Bool {
             let before = stage.asked.count
             clock.pass(seconds)
-            await store.lookForMissingReaders(atOnce: atOnce)
+            await store.refreshSavedReadersIfNeeded(atOnce: atOnce)
             return stage.asked.count == before + 1
         }
         #expect(await looks(after: 9) == false)
@@ -1861,7 +1928,7 @@ struct FirstRunTests {
         #expect(await looks(after: 10))
     }
 
-    @Test("A look nobody asked for that fails leaves every row as it was and says nothing in the place")
+    @Test("One helper failure keeps the reading, repeated failures expire it and a retry recovers")
     func unaskedLookFailsQuietly() async throws {
         let saved = #""saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]"#
         let board = Board([
@@ -1878,12 +1945,22 @@ struct FirstRunTests {
         board["POST /api/readers/find"] = .json(500, refusal("failed", "The search could not be run."))
         let asked = stage.asked.count
         clock.pass(10)
-        await store.lookForMissingReaders()
+        await store.refreshSavedReadersIfNeeded()
         #expect(stage.asked.count == asked + 1)
         #expect(store.reader.onWifi["clara"] == .at("192.168.1.23"))
         #expect(store.reader.onWifi["study"] == .missing)
         #expect(store.reader.error.isEmpty)
         #expect(store.reader.lookingQuietly == false)
+        clock.pass(20)
+        await store.refreshSavedReadersIfNeeded()
+        #expect(store.reader.onWifi.isEmpty)
+        #expect(store.appsTarget == nil)
+        #expect(!store.reader.scanError.isEmpty)
+        board["POST /api/readers/find"] = .json(200, #"{\#(saved),"found":[{"name":"clara","address":"192.168.1.23"},{"name":"study","address":null}]}"#)
+        clock.pass(5)
+        await store.refreshSavedReadersIfNeeded(atOnce: true)
+        #expect(store.reader.scanError.isEmpty)
+        #expect(store.appsTarget == .wifi("clara"))
     }
 
     @Test("No look is made unasked while a reader is on the cable")
@@ -1905,8 +1982,8 @@ struct FirstRunTests {
         #expect(store.chosen != .none)
         let asked = stage.asked.count
         clock.pass(120)
-        await store.lookForMissingReaders()
-        await store.lookForMissingReaders(atOnce: true)
+        await store.refreshSavedReadersIfNeeded()
+        await store.refreshSavedReadersIfNeeded(atOnce: true)
         #expect(stage.asked.count == asked)
 
     }
@@ -1923,10 +2000,26 @@ struct FirstRunTests {
         let store = companion(stage)
         await store.start()
         await store.lookForSavedReaders()
-        #expect(store.reader.onWifi["clara"]?.usesCable == true)
-        #expect(store.reader.onWifi["study"]?.usesCable == false)
-        #expect(store.reader.onWifi["clara"] == .at("cable", battery: Battery(percent: 71, charging: true), cable: true))
+        #expect(store.reader.onWifi["clara"]?.route == .cable)
+        #expect(store.reader.onWifi["study"]?.route == .wifi)
+        #expect(store.reader.onWifi["clara"] == .at("cable", battery: Battery(percent: 71, charging: true), route: .cable))
         #expect(store.reader.onWifi["study"] == .at("192.168.1.40"))
+    }
+
+    @Test("A Tailscale reader shows its route and battery and can open Apps")
+    func foundOverTailscale() async throws {
+        let saved = #""saved": [{"name": "clara", "volume": null}]"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": .json(200, #"{"found": [{"name": "clara", "address": "100.65.4.3", "via": "tailscale", "battery": {"percent": 78, "charging": false}}], \#(saved)}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.lookForSavedReaders()
+        #expect(store.reader.onWifi["clara"] == .at("100.65.4.3", battery: Battery(percent: 78, charging: false), route: .tailscale))
+        #expect(store.wifiAppsReader == "clara")
     }
 
     @Test("A battery is told in the plain words and the system symbol for its level")
