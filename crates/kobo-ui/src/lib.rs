@@ -13,6 +13,7 @@
 
 mod board;
 mod browser_controls;
+mod landscape;
 mod loading;
 mod notice;
 mod restart;
@@ -2697,7 +2698,11 @@ impl Screen {
 
     fn layout_once(&self, metrics: &DisplayMetrics, chrome: &Chrome) -> Layout {
         let margin = metrics.screen_margin();
-        let gap = metrics.space(Space::Tight);
+        let gap = if landscape::compact(metrics) && !self.reading {
+            metrics.tenth_mm(5)
+        } else {
+            metrics.space(Space::Tight)
+        };
         let prose = if self.reading {
             Face::Reading
         } else {
@@ -2819,7 +2824,18 @@ impl Screen {
         let shared_facts = SharedFactLabel::enter(shared_fact_label(&self.nodes));
         let mut placed: Vec<PlacedFlowNode> = Vec::new();
         let first = usize::from(layout.address_bar.is_some());
-        for (position, node) in self.nodes.iter().enumerate().skip(first) {
+        let area = Rect {
+            x: margin,
+            y: cursor,
+            width: flow_width,
+            height: content_bottom - cursor,
+        };
+        let flow = if first == 0 && landscape::columns(&self.nodes, area, metrics, &mut layout) {
+            &[][..]
+        } else {
+            &self.nodes[..]
+        };
+        for (position, node) in flow.iter().enumerate().skip(first) {
             if layout.nodes.len() >= MAX_LAYOUT_NODES || cursor >= content_bottom {
                 if self.nodes[position..]
                     .iter()
@@ -8946,7 +8962,16 @@ fn layout_node(
     let width = max(0, width);
     match node {
         Node::Heading { id, text, level } => {
-            let size = FontSize::for_heading_level(*level);
+            // Short panels can use the title size for an interface heading.
+            let level = if landscape::compact(metrics)
+                && prose == Face::Text
+                && measure_text(text, FontSize::Heading).0 > width
+            {
+                (*level).max(2)
+            } else {
+                *level
+            };
+            let size = FontSize::for_heading_level(level);
             let lines = wrap_text(text, width, size);
             let height = max(36, lines.len() as i32 * size.line_height());
             let runs = layout.runs.get(id).cloned().unwrap_or_default();
@@ -8958,7 +8983,7 @@ fn layout_node(
                     width,
                     height,
                 },
-                kind: LayoutKind::Heading(*level),
+                kind: LayoutKind::Heading(level),
                 // A heading with runs keeps its node for the space it takes
                 // and its level, and hands its words to the runs.
                 text_lines: if runs.is_empty() { lines } else { Vec::new() },
@@ -8974,7 +8999,7 @@ fn layout_node(
                     width,
                     size,
                     Face::Text,
-                    |style| LayoutKind::ColouredHeading(*level, style),
+                    |style| LayoutKind::ColouredHeading(level, style),
                 );
             }
             y.saturating_add(height)
@@ -9529,7 +9554,7 @@ fn layout_node(
             value,
             link,
         } => {
-            let lead = metrics.space(Space::Small);
+            let lead = section_lead(metrics);
             let trail = metrics.space(Space::Tight);
             let line = FontSize::Caption.line_height();
             let gap = metrics.space(Space::Tight);
@@ -10212,6 +10237,30 @@ fn layout_node(
             // prose ends up, and prose below twelve millimetres is a ladder of
             // fragments.
             let minimum = metrics.tenth_mm(MIN_BAND_SLOT_TENTH_MM);
+            // Inline actions only occupy their label and touch target. In a
+            // narrow column let a longer label borrow unused space from its
+            // neighbours before wrapping a single word.
+            if landscape::compact(metrics) && fills.len() == slots.len() && slots.len() > 1 {
+                let needed: Option<Vec<_>> = slots
+                    .iter()
+                    .map(|slot| match slot.nodes.as_slice() {
+                        [Node::Button {
+                            label,
+                            emphasis: Emphasis::Inline,
+                            ..
+                        }] => Some(
+                            measure_text(label, FontSize::Body)
+                                .0
+                                .max(minimum)
+                                .max(metrics.touch_target_default()),
+                        ),
+                        _ => None,
+                    })
+                    .collect();
+                if let Some(needed) = needed {
+                    widths = shared_slot_widths(&needed, available);
+                }
+            }
             let stacked =
                 taken > available || fills.iter().any(|&slot_index| widths[slot_index] < minimum);
             let mut cursor = y;
@@ -10703,8 +10752,14 @@ fn layout_node(
             square,
             cells,
         } => {
-            let tight = metrics.space(Space::Tight);
             let requested = i32::from((*columns).clamp(1, MAX_COLUMNS));
+            let mut tight = metrics.space(Space::Tight);
+            if !square && landscape::compact(metrics) && requested > 1 {
+                let slack = width - requested * metrics.touch_target_minimum();
+                if slack >= 0 {
+                    tight = tight.min(slack / (requested - 1));
+                }
+            }
             let backgammon_board = *square
                 && requested == 12
                 && cells.len() == 24
@@ -10716,7 +10771,18 @@ fn layout_node(
                 && !legacy_typography()
                 && cells.iter().any(|cell| cell.corner.is_some())
             {
-                return layout_numbered_backgammon(*id, cells, x, y, width, metrics, layout);
+                return layout_numbered_backgammon(
+                    *id,
+                    cells,
+                    Rect {
+                        x,
+                        y,
+                        width,
+                        height: bottom.saturating_sub(y),
+                    },
+                    metrics,
+                    layout,
+                );
             }
             // Two rows of six pits between two stores, as a sowing game's
             // board is carved: eight squares a row, with a store at each end
@@ -10791,7 +10857,17 @@ fn layout_node(
                     .checked_div(metrics.touch_target_minimum().saturating_add(tight).max(1))
                     .unwrap_or(1)
                     .max(1);
-                requested.min(fits)
+                // A single line of digit keys can become a square pad in a
+                // narrow column. Avoid a short last row when it does.
+                if landscape::compact(metrics)
+                    && cells.len() == 9
+                    && requested == 9
+                    && (3..9).contains(&fits)
+                {
+                    3
+                } else {
+                    requested.min(fits)
+                }
             };
             let (mut x, mut width, gutter) = if backgammon_board {
                 (0, metrics.width, 0)
@@ -11292,7 +11368,12 @@ fn layout_node(
         }
         Node::Rows { id, rows } => {
             let padding = metrics.space(Space::Small);
-            let gap = metrics.space(Space::Tight);
+            let compact = landscape::compact(metrics);
+            let gap = if compact {
+                metrics.tenth_mm(5)
+            } else {
+                metrics.space(Space::Tight)
+            };
             let icon = row_lead_column(metrics, rows);
             let text_x = x.saturating_add(icon).saturating_add(padding);
             let text_width = max(1, width - icon - padding * 2);
@@ -11393,19 +11474,44 @@ fn layout_node(
                 // Use the same line breaks to draw the summary and locate its link.
                 let summary_ranges =
                     wrap_ranges(&row.summary, text_width, FontSize::Caption, Face::Text);
-                let summary_lines: Vec<_> = summary_ranges
+                let mut summary_lines: Vec<_> = summary_ranges
                     .iter()
                     .map(|&(from, to)| row.summary[from..to].to_owned())
                     .collect();
                 let title_height =
                     title_lines.len() as i32 * FontSize::Body.line_height_in(layout.prose_face);
+                let inset = if compact
+                    && source.is_none()
+                    && title_lines.len() == 1
+                    && !summary_lines.is_empty()
+                {
+                    landscape::summary_inset(
+                        row,
+                        text_width,
+                        padding,
+                        layout.prose_face,
+                        &mut summary_lines,
+                    )
+                } else {
+                    0
+                };
                 let summary_height = summary_lines.len() as i32 * FontSize::Caption.line_height();
-                let content = title_height.saturating_add(summary_height);
-                // Never shorter than a finger, however terse the entry is.
-                let height = max(
-                    metrics.touch_target_default(),
-                    content.saturating_add(padding * 2),
-                );
+                let content = if inset > 0 {
+                    title_height.max(summary_height)
+                } else {
+                    title_height.saturating_add(summary_height)
+                };
+                let height = if compact {
+                    max(
+                        metrics.touch_target_minimum(),
+                        content.saturating_add(gap * 2),
+                    )
+                } else {
+                    max(
+                        metrics.touch_target_default(),
+                        content.saturating_add(padding * 2),
+                    )
+                };
                 layout.nodes.push(LayoutNode {
                     id: *id,
                     rect: Rect {
@@ -11428,7 +11534,8 @@ fn layout_node(
                         menu,
                     ));
                 }
-                let text_y = cursor.saturating_add((height - content) / 2);
+                let text_y = cursor
+                    .saturating_add((height - if inset > 0 { title_height } else { content }) / 2);
                 if row.state.is_check() {
                     // The box stands where an icon would, and at an icon's
                     // size, so it marks the title rather than the row.
@@ -11459,7 +11566,11 @@ fn layout_node(
                     rect: Rect {
                         x: text_x,
                         y: text_y,
-                        width: text_width,
+                        width: if inset > 0 {
+                            inset - padding
+                        } else {
+                            text_width
+                        },
                         height: title_height,
                     },
                     kind: match row.state {
@@ -11475,9 +11586,13 @@ fn layout_node(
                     layout.nodes.push(LayoutNode {
                         id: *id,
                         rect: Rect {
-                            x: text_x,
-                            y: text_y.saturating_add(title_height),
-                            width: text_width,
+                            x: text_x + inset,
+                            y: if inset > 0 {
+                                cursor + (height - summary_height) / 2
+                            } else {
+                                text_y.saturating_add(title_height)
+                            },
+                            width: text_width - inset,
                             height: summary_height,
                         },
                         kind: LayoutKind::RowSummary,
@@ -12230,16 +12345,12 @@ fn layout_node(
             title,
             summary,
         } => {
-            let gap = metrics.space(Space::Medium);
-            let mark = if glyph.is_some() {
-                metrics.tenth_mm(if legacy_typography() { 140 } else { 80 })
-            } else {
-                0
-            };
-            // Narrower than the page. A sentence set to the full width of a
-            // panel and centred gives ragged ends on both sides and reads as
-            // damage; three quarters keeps it to two or three short lines.
-            let text_width = max(1, width * 3 / 4);
+            // Give the instructions the full column before a following
+            // command or field loses its space, even on a tall panel.
+            let compact = typography() >= Typography::Fine && bar_room_given_up();
+            let gap = metrics.space(if compact { Space::Tight } else { Space::Medium });
+            let mark = metrics.tenth_mm(if legacy_typography() { 140 } else { 80 });
+            let text_width = max(1, if compact { width } else { width * 3 / 4 });
             let title_lines = wrap_text(title, text_width, FontSize::Title);
             let title_height = title_lines.len() as i32 * FontSize::Title.line_height();
             let summary_lines = if summary.is_empty() {
@@ -12249,11 +12360,15 @@ fn layout_node(
             };
             let summary_height = summary_lines.len() as i32 * FontSize::Body.line_height();
             let mut stack = title_height;
-            if mark > 0 {
-                stack = stack.saturating_add(mark).saturating_add(gap);
-            }
             if summary_height > 0 {
                 stack = stack.saturating_add(summary_height).saturating_add(gap);
+            }
+            // A decorative mark can give way. Keep the title, instructions
+            // and every control at the requested size.
+            let glyph =
+                glyph.filter(|_| !compact || stack + mark + gap <= bottom.saturating_sub(y));
+            if glyph.is_some() {
+                stack = stack.saturating_add(mark).saturating_add(gap);
             }
             // The band it was handed, or its own height if that band turned
             // out to be smaller -- a splash that centred itself inside a
@@ -12271,7 +12386,7 @@ fn layout_node(
                         width: mark,
                         height: mark,
                     },
-                    kind: LayoutKind::SplashGlyph(*glyph),
+                    kind: LayoutKind::SplashGlyph(glyph),
                     text_lines: Vec::new(),
                 });
                 cursor = cursor.saturating_add(mark).saturating_add(gap);
@@ -12306,8 +12421,13 @@ fn layout_node(
             max(cursor, y.saturating_add(band))
         }
         Node::Skeleton { id, lines } => {
-            let count = i32::from((*lines).clamp(1, 12));
             let band = skeleton_band(metrics);
+            let mut count = i32::from((*lines).clamp(1, 12));
+            if landscape::compact(metrics) {
+                // These are placeholders for pending rows. Draw only whole placeholders.
+                let gap = skeleton_gap(metrics);
+                count = count.min(((bottom - y + gap) / (band + gap).max(1)).max(1));
+            }
             let height = count * band + (count - 1) * skeleton_gap(metrics);
             layout.nodes.push(LayoutNode {
                 id: *id,
@@ -15057,14 +15177,21 @@ fn label_drop(value_ascent: Option<i32>, label_ascent: Option<i32>, boxes: i32) 
     .max(0)
 }
 
+fn section_lead(metrics: &DisplayMetrics) -> i32 {
+    metrics.space(if landscape::compact(metrics) {
+        Space::Tight
+    } else {
+        Space::Small
+    })
+}
+
 /// The height a [`Node::Section`] header occupies, lead and trail included.
 ///
 /// Public because pagination happens in the application, one layer above the
 /// engine that knows this number.
 #[must_use]
 pub fn section_height(metrics: &DisplayMetrics) -> i32 {
-    metrics
-        .space(Space::Small)
+    section_lead(metrics)
         .saturating_add(FontSize::Caption.line_height())
         .saturating_add(metrics.space(Space::Tight))
 }
@@ -15572,7 +15699,19 @@ fn flow_node_bottom(
             | Node::Picture { .. }
     );
     let protects_interaction = following.iter().any(node_has_enabled_interaction);
-    if matches!(node, Node::Splash { .. }) || (flexible && protects_interaction) {
+    let board_with_details = landscape::compact(metrics)
+        && matches!(
+            node,
+            Node::Grid {
+                square: true,
+                columns: 12,
+                ..
+            }
+        );
+    if matches!(node, Node::Splash { .. })
+        || (flexible && protects_interaction)
+        || board_with_details
+    {
         bottom.saturating_sub(trailing_height(
             following,
             margin,
@@ -23316,12 +23455,16 @@ fn layout_mancala(
 fn layout_numbered_backgammon(
     id: NodeId,
     cells: &[Cell],
-    x: i32,
-    y: i32,
-    width: i32,
+    area: Rect,
     metrics: &DisplayMetrics,
     layout: &mut Layout,
 ) -> i32 {
+    let Rect {
+        x,
+        y,
+        width,
+        height,
+    } = area;
     let frame = metrics.rule_thickness() * 2;
     let numbers = FontSize::Caption.line_height() + metrics.space(Space::Tight) * 2;
     let inner = (width - frame * 2).max(12);
@@ -23333,7 +23476,11 @@ fn layout_numbered_backgammon(
     let point = ((inner - wanted_bar) / 12).max(metrics.touch_target_minimum());
     let room = metrics.width - frame * 2 - point * 12 - metrics.space(Space::Tight) * 2;
     let bar = wanted_bar.min(room).max(metrics.rule_thickness() * 4);
-    let point_height = point * 10 / 3;
+    let mut point_height = point * 10 / 3;
+    if landscape::compact(metrics) {
+        let available = height / 2 - frame - numbers;
+        point_height = point_height.min(available.max(metrics.touch_target_minimum()));
+    }
     let board_width = point * 12 + bar + frame * 2;
     let left = if board_width <= width {
         x + (width - board_width) / 2
@@ -23434,9 +23581,10 @@ fn draw_backgammon_stack(
     rect: Rect,
     clip: Rect,
 ) {
-    let side = (rect.width * 7 / 10).max(1);
-    let step = (side * 2 / 3).max(1);
     let drawn = count.min(5);
+    // Keep five discs within their point even when the panel is short.
+    let side = (rect.width * 7 / 10).min((rect.height - 4) * 3 / 11).max(1);
+    let step = (side * 2 / 3).max(1);
     for index in 0..i32::from(drawn) {
         let y = if from_top {
             rect.y + 4 + index * step

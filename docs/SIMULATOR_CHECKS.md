@@ -151,6 +151,17 @@ is what a reader with no sensor looks like for a whole session.
 This is not `device orientation`, which turns the simulator's panel under an
 app that never asked.
 
+To check a screen that stays open across a panel turn, start with fresh
+state at 140% text. This route saves portrait, landscape and restored
+screenshots and checks the layout after each turn.
+
+```sh
+KOBO_TEXT_SCALE=extra-large python3 scripts/check-apps-sim.py --bare \
+  --route scripts/quality/drive-landscape.kobo --out target/landscape \
+  arxiv backgammon crossword fanshelf hn homepanel inkling lichess needles \
+  nonograms post pubquiz rss-miniflux settings store sudoku
+```
+
 ## A connected keyboard
 
 The inspector's **Type with this computer's keyboard** sends each key you

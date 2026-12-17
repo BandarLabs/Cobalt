@@ -501,15 +501,16 @@ impl Driver {
     }
 
     /// Touches the top of the panel, where a hidden bar is called back.
-    fn reveal_bar(&mut self) -> Result<(), String> {
+    fn reveal_bar(&self) -> Result<(), String> {
         let (content_x, _, content_width, _) = self.paging()?.content;
         let x = if content_width > 0 {
             content_x + content_width / 2
         } else {
             536
         };
-        self.touch(x, 12)?;
-        self.wait_idle("")
+        // The shell paints the bar as part of the touch. Waiting for
+        // unrelated tasks would block controls on live streams.
+        self.touch(x, 12)
     }
 
     /// Types through visible touch targets. Standard key identities, which
@@ -1840,7 +1841,9 @@ mod tests {
             }
         });
         let driver = Driver::new(&address, Path::new("."));
-        driver.touch(10, 20).unwrap();
+        // Revealing a control on a streaming app must also stop waiting
+        // when the callback returns, even while a network task is active.
+        driver.reveal_bar().unwrap();
         assert_eq!(worker.join().unwrap(), 3);
     }
 

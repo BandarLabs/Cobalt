@@ -2178,10 +2178,11 @@ impl AppState {
             .reading_font
             .and_then(|local| self.fonts.resolve(local));
         self.back_offer.answer(1);
-        // A screen that has just been drawn starts with its bar hidden, if it
-        // asked to hide it. Carrying the shown state across would leave the
-        // bar up over art the reader had already dismissed it from.
-        self.top_bar = kobo_ui::TopBarState::Hidden;
+        // Background callbacks can repaint the same page while a reader
+        // reaches for Back. Only a different screen dismisses its bar.
+        if self.top_bar == kobo_ui::TopBarState::Shown && self.drawn_screen != screen {
+            self.top_bar = kobo_ui::TopBarState::Hidden;
+        }
         self.drawn_screen = screen.clone();
         self.screen = screen;
         self.redrawn =
@@ -5453,6 +5454,20 @@ mod tests {
     /// Held by every test that changes the process-wide simulated radio, so
     /// one cannot switch it while another is reading it back.
     static RADIO_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn an_identical_repaint_keeps_the_bar_until_the_page_changes() {
+        let mut state = super::AppState::default();
+        let page = kobo_ui::Screen::new(1, vec![]).with_auto_hidden_top_bar(true);
+        state.set_screen(page.clone());
+        state.top_bar = kobo_ui::TopBarState::Shown;
+        state.set_screen(page.clone());
+        assert_eq!(state.top_bar, kobo_ui::TopBarState::Shown);
+        let mut next = page;
+        next.id = 2;
+        state.set_screen(next);
+        assert_eq!(state.top_bar, kobo_ui::TopBarState::Hidden);
+    }
 
     #[test]
     fn switching_wifi_off_redraws_the_band_without_waiting_for_another_frame() {

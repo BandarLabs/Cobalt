@@ -720,14 +720,21 @@ impl Verses {
     }
 
     fn page_fits(context: &Context, screen: &Screen) -> bool {
-        // Measured with the chrome it is drawn with: a reading screen has no
-        // status band, and its bar, when called back, lies over the page.
+        let metrics = context.metrics();
+        // Keep short poems together at the normal size. At larger sizes
+        // a turn can strand the last lines under the page number.
+        Self::fits_panel(
+            metrics,
+            screen,
+            screen.auto_hide_top_bar && metrics.text_scale.percent() > 100,
+        )
+    }
+
+    fn fits_panel(metrics: kobo_ui::DisplayMetrics, screen: &Screen, check_turn: bool) -> bool {
         let chrome =
             kobo_sdk::Chrome::for_screen(screen, false, kobo_sdk::Chrome::measuring(true).status);
-        screen
-            .diagnostics(&context.metrics(), &chrome)
-            .issues
-            .is_empty()
+        let fits = |panel| screen.diagnostics(&panel, &chrome).issues.is_empty();
+        fits(metrics) && (!check_turn || fits(metrics.oriented(kobo_ui::Orientation::Landscape)))
     }
 
     fn measure_poem_pages(&self, context: &Context) -> Measured {
@@ -965,11 +972,8 @@ impl Verses {
         // where the page has one per stanza. Every line came out taller than
         // it is drawn, and a poem of five short stanzas was set two to a
         // page over three pages, each half empty.
-        let fits = |lines: &[OnlineLine], first: bool| {
-            Self::page_fits(
-                context,
-                &self.online_page_screen(context, poem, lines, usize::from(!first), 2, setting),
-            )
+        let candidate = |lines: &[OnlineLine], first: bool| {
+            self.online_page_screen(context, poem, lines, usize::from(!first), 2, setting)
         };
         let mut pages: Vec<Vec<OnlineLine>> = Vec::new();
         let mut page: Vec<OnlineLine> = Vec::new();
@@ -988,7 +992,7 @@ impl Verses {
                 }
                 let mut whole = page.clone();
                 whole.extend(rest.iter().cloned());
-                if fits(&whole, pages.is_empty()) {
+                if Self::page_fits(context, &candidate(&whole, pages.is_empty())) {
                     page = whole;
                     break true;
                 }
@@ -1004,7 +1008,9 @@ impl Verses {
                     line.stanza_start = line.stanza_start && !page.is_empty();
                     let mut more = page.clone();
                     more.push(line.clone());
-                    if fits(&more, pages.is_empty()) {
+                    // A stanza that already spans pages can break at any
+                    // line. Reserve room in both directions, even at 100%.
+                    if Self::fits_panel(metrics, &candidate(&more, pages.is_empty()), true) {
                         page = more;
                     } else if !page.is_empty() {
                         pages.push(std::mem::take(&mut page));
@@ -2746,6 +2752,38 @@ mod tests {
                     !line.contains('\u{2014}') && !line.contains('\u{2013}'),
                     "{}: a dash the panel sets badly",
                     poem.title
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_stanza_keeps_its_lines_and_page_numbers_after_rotation() {
+        let poem = OnlinePoem {
+            title: "Along the river".into(),
+            author: "A Poet".into(),
+            lines: (1..=24)
+                .map(|n| format!("Line {n} of the long stanza follows the river to the sea"))
+                .collect(),
+            linecount: "24".into(),
+        };
+        for scale in [
+            kobo_ui::TextScale::Default,
+            kobo_ui::TextScale::Huge,
+            kobo_ui::TextScale::Largest,
+        ] {
+            let metrics = metrics_at(scale);
+            let context = AppRunner::with_metrics(Verses::default(), metrics).context();
+            let app = Verses::default();
+            let (pages, setting) = app.online_layout(&context, &poem);
+            let lines: Vec<_> = pages.iter().flatten().map(|line| &line.text).collect();
+            assert!(lines.iter().copied().eq(&poem.lines));
+            for (n, lines) in pages.iter().enumerate() {
+                let screen =
+                    app.online_page_screen(&context, &poem, lines, n, pages.len(), setting);
+                assert!(
+                    Verses::fits_panel(metrics, &screen, true),
+                    "{scale:?}, page {n}"
                 );
             }
         }
