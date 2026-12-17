@@ -342,7 +342,7 @@ impl Habits {
                             "Nothing due",
                             "Add a habit, or return when one is due.",
                         )
-                        .button("add", "Add a habit");
+                        .primary_button("add", "Add a habit");
                 } else {
                     let (start, end, page, pages) = Self::page_bounds(self.today_page, due.len());
                     let visible = &due[start..end];
@@ -680,8 +680,8 @@ impl Habits {
                 ))
                 .text("Replace removes the habits on this reader. Merge keeps them and adds days from the backup when the name matches.")
                 .rows([
-                    ("import-replace", "Replace habits on this reader", "", Glyph::Refresh),
-                    ("import-merge", "Merge with habits on this reader", "", Glyph::Plus),
+                    ("import-merge", "Merge with habits on this reader", "Keep current habits and add missing days", Glyph::Plus),
+                    ("import-replace", "Replace habits on this reader", "Remove current habits first", Glyph::Refresh),
                 ])
                 .build(),
         }

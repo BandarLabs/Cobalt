@@ -307,6 +307,8 @@ pub enum Emphasis {
     Inline,
     /// A filled primary action sized to its words.
     CompactPrimary,
+    /// A thin boundary for a peer choice or an explicit alternative.
+    Outlined,
 }
 
 /// The deepest a [`Node::Quote`] is drawn.
@@ -3329,13 +3331,33 @@ fn layout_overlay(
         },
         text_lines: Vec::new(),
     });
+    // Keep tool hit targets fixed. Extend the paper up to the start of a
+    // partially covered line without reflowing the book when the menu opens.
+    let paper_top = if docked {
+        layout
+            .nodes
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.kind,
+                    LayoutKind::RichText(_) | LayoutKind::JustifiedText(..)
+                )
+            })
+            .map(|n| n.rect)
+            .filter(|r| r.y < y && r.y + r.height > y)
+            .map(|r| r.y)
+            .min()
+            .unwrap_or(y)
+    } else {
+        y
+    };
     layout.nodes.push(LayoutNode {
         id: overlay.id,
         rect: Rect {
             x,
-            y,
+            y: paper_top,
             width,
-            height,
+            height: height + (y - paper_top),
         },
         kind: LayoutKind::Overlay,
         text_lines: Vec::new(),
@@ -6014,6 +6036,21 @@ pub struct Row {
 }
 
 impl Row {
+    // A globe action names a source already printed in the summary. Keep the
+    // existing wire representation, with the label as a fallback for old readers.
+    fn source_link(&self) -> Option<TextLink> {
+        let button = self.button.as_ref()?;
+        if button.glyph != Some(Glyph::Globe) || button.label.is_empty() {
+            return None;
+        }
+        let start = self.summary.find(&button.label)?;
+        Some(TextLink {
+            action: button.action,
+            start,
+            end: start + button.label.len(),
+        })
+    }
+
     #[must_use]
     pub fn new(
         action: ActionId,
@@ -7922,7 +7959,7 @@ fn intrinsic_width(node: &Node, available: i32, metrics: &DisplayMetrics, prose:
                 if row.menu.is_some() {
                     text = text.saturating_add(metrics.touch_target_default());
                 }
-                if let Some(button) = &row.button {
+                if let Some(button) = row.button.as_ref().filter(|_| row.source_link().is_none()) {
                     text = text
                         .saturating_add(measure_text(&button.label, FontSize::Body).0)
                         .saturating_add(3 * metrics.space(Space::Small));
@@ -8816,6 +8853,39 @@ fn layout_flow_node(
     layout_node(node, x, y, maximum, bottom, depth, metrics, prose, layout)
 }
 
+// The domain is already part of the metadata. Add only its tap target, using
+// the same character ranges and font as the line underneath it.
+fn place_source_link(
+    layout: &mut Layout,
+    id: NodeId,
+    text: &str,
+    ranges: &[(usize, usize)],
+    link: TextLink,
+    (x, y): (i32, i32),
+    size: FontSize,
+) {
+    for (line, &(from, to)) in ranges.iter().enumerate() {
+        let start = max(from, link.start);
+        let end = min(to, link.end);
+        if start >= end {
+            continue;
+        }
+        let left = measure_text(&text[from..start], size).0;
+        let right = measure_text(&text[from..end], size).0;
+        layout.nodes.push(LayoutNode {
+            id,
+            rect: Rect {
+                x: x.saturating_add(left),
+                y: y.saturating_add(line as i32 * size.line_height()),
+                width: right.saturating_sub(left),
+                height: size.line_height(),
+            },
+            kind: LayoutKind::QuietLink(link.action),
+            text_lines: Vec::new(),
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_node(
     node: &Node,
@@ -9380,6 +9450,47 @@ fn layout_node(
                 kind: LayoutKind::Secondary,
                 text_lines: lines,
             });
+            y.saturating_add(height)
+        }
+        // When the title itself is the destination, keep its value alongside
+        // it. A trailing action would repeat the title and hide the value.
+        Node::Section {
+            id,
+            title,
+            value: Some(value),
+            link: Some(link),
+        } if !title.is_empty() && link.label == *title => {
+            let text = format!("{title} · {value}");
+            let size = FontSize::Note;
+            let ranges = wrap_ranges(&text, width, size, Face::Text);
+            let height = ranges.len() as i32 * size.line_height();
+            layout.nodes.push(LayoutNode {
+                id: *id,
+                rect: Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+                kind: LayoutKind::Secondary,
+                text_lines: ranges
+                    .iter()
+                    .map(|&(from, to)| text[from..to].to_owned())
+                    .collect(),
+            });
+            place_source_link(
+                layout,
+                *id,
+                &text,
+                &ranges,
+                TextLink {
+                    action: link.action,
+                    start: 0,
+                    end: title.len(),
+                },
+                (x, y),
+                size,
+            );
             y.saturating_add(height)
         }
         Node::Section {
@@ -11228,14 +11339,19 @@ fn layout_node(
                 let text_width = max(1, text_width - menu_column);
                 // The button and the badge are measured next, for the same
                 // reason: each has a width the title must not run under.
-                let button = row.button.as_ref().map(|button| {
-                    let label = one_line(&button.label, max(1, width / 3), FontSize::Body);
-                    let wide = measure_text(&label, FontSize::Body)
-                        .0
-                        .saturating_add(2 * padding)
-                        .max(metrics.touch_target_minimum());
-                    (button.action, label, wide)
-                });
+                let source = row.source_link();
+                let button = row
+                    .button
+                    .as_ref()
+                    .filter(|_| source.is_none())
+                    .map(|button| {
+                        let label = one_line(&button.label, max(1, width / 3), FontSize::Body);
+                        let wide = measure_text(&label, FontSize::Body)
+                            .0
+                            .saturating_add(2 * padding)
+                            .max(metrics.touch_target_minimum());
+                        (button.action, label, wide)
+                    });
                 let button_column = button
                     .as_ref()
                     .map_or(0, |(_, _, wide)| wide.saturating_add(padding));
@@ -11275,14 +11391,20 @@ fn layout_node(
                 let text_width = text_width - inset;
                 let title_lines =
                     wrap_text_in(title, text_width, FontSize::Body, layout.prose_face);
-                let mut summary_lines = if row.summary.is_empty() {
-                    Vec::new()
-                } else {
-                    wrap_text(&row.summary, text_width, FontSize::Caption)
-                };
+                // Use the same line breaks to draw the summary and locate its link.
+                let summary_ranges =
+                    wrap_ranges(&row.summary, text_width, FontSize::Caption, Face::Text);
+                let mut summary_lines: Vec<_> = summary_ranges
+                    .iter()
+                    .map(|&(from, to)| row.summary[from..to].to_owned())
+                    .collect();
                 let title_height =
                     title_lines.len() as i32 * FontSize::Body.line_height_in(layout.prose_face);
-                let inset = if compact && title_lines.len() == 1 && !summary_lines.is_empty() {
+                let inset = if compact
+                    && source.is_none()
+                    && title_lines.len() == 1
+                    && !summary_lines.is_empty()
+                {
                     landscape::summary_inset(
                         row,
                         text_width,
@@ -11396,6 +11518,17 @@ fn layout_node(
                         kind: LayoutKind::RowSummary,
                         text_lines: summary_lines,
                     });
+                    if let Some(link) = source {
+                        place_source_link(
+                            layout,
+                            *id,
+                            &row.summary,
+                            &summary_ranges,
+                            link,
+                            (text_x, text_y.saturating_add(title_height)),
+                            FontSize::Caption,
+                        );
+                    }
                 }
                 if let Some((value, measured)) = trailing {
                     layout.nodes.push(LayoutNode {
@@ -19537,6 +19670,25 @@ fn paint_layout(
                     node.rect,
                     FontSize::Body,
                     tone::PAPER,
+                    clip,
+                );
+            }
+            LayoutKind::Button(_, state, Emphasis::Outlined) => {
+                let enabled = state == ControlState::Enabled;
+                stroke_rounded_clipped(
+                    surface,
+                    node.rect,
+                    metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM),
+                    if enabled { tone::INK } else { tone::RULE },
+                    metrics.rule_thickness(),
+                    clip,
+                );
+                draw_centered(
+                    surface,
+                    &node.text_lines,
+                    node.rect,
+                    FontSize::Body,
+                    if enabled { tone::INK } else { tone::MUTED },
                     clip,
                 );
             }

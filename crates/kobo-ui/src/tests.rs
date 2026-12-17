@@ -1053,6 +1053,30 @@ fn button_hit_testing_respects_touch_target() {
 }
 
 #[test]
+fn outlining_preserves_the_target_and_disabled_state() {
+    let button = |state, emphasis| {
+        Screen::new(
+            7,
+            vec![Node::Button {
+                id: NodeId(1),
+                action: ActionId(2),
+                label: "Keep".into(),
+                state,
+                emphasis,
+            }],
+        )
+    };
+    let plain = button(ControlState::Enabled, Emphasis::Normal);
+    let outlined = button(ControlState::Enabled, Emphasis::Outlined);
+    let disabled = button(ControlState::Disabled, Emphasis::Outlined);
+    let rect = plain.layout().nodes[0].rect;
+    assert_eq!(outlined.layout().nodes[0].rect, rect);
+    assert_eq!(disabled.layout().nodes[0].rect, rect);
+    assert_eq!(outlined.hit_test(rect.x + 1, rect.y + 1), Some(ActionId(2)));
+    assert_eq!(disabled.hit_test(rect.x + 1, rect.y + 1), None);
+}
+
+#[test]
 fn a_disabled_button_is_visible_but_not_tappable() {
     let screen = Screen::new(
         7,

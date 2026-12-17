@@ -4,8 +4,8 @@
   "short_label": "Verses",
   "summary": "Read a public-domain poem each day.",
   "page_description": "Discover a daily poem, browse its source, and keep favorites for later.",
-  "version": "0.1.21",
-  "release_notes": "Keep long stanzas and large type clear of the page number when the reader turns sideways.",
+  "version": "0.1.23",
+  "release_notes": "Keep the drop cap and long stanzas clear of page numbers at large text sizes in either orientation.",
   "glyph": "quote",
   "capabilities": [
     "network"
