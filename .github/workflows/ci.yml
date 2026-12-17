@@ -438,6 +438,8 @@ jobs:
         with:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
       - uses: ./.github/actions/stockfish-cxx
+        with:
+          allow-ci-fallback: 'true'
         if: needs.plan.outputs.device_check == 'true' && (contains(needs.plan.outputs.test_args, 'kobo-lichess') || contains(needs.plan.outputs.test_args, 'kobo-stockfish') || contains(needs.plan.outputs.test_args, '--workspace'))
       - name: Check the workspace for the device
         if: needs.plan.outputs.device_check == 'true'
@@ -591,6 +593,8 @@ jobs:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
       - run: node tools/collect-app-registry.mjs --out generated-app-registry.json
       - uses: ./.github/actions/stockfish-cxx
+        with:
+          allow-ci-fallback: 'true'
         if: contains(matrix.packages, 'kobo-lichess')
       - name: Build each app as it is published
         env:
