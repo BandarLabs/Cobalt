@@ -851,11 +851,15 @@ impl Converter<'_> {
         gather: &mut Gather,
     ) {
         let mut rest = text;
-        if text.len() <= 16384 && !text.contains("$$") {
+        if text.len() <= 16384 {
             let mut scan = 0;
             while let Some(at) = rest[scan..].find(['$', '\\']) {
                 let start = scan + at;
-                let (open, close) = if rest[start..].starts_with(r"\(") {
+                let (open, close) = if rest[start..].starts_with(r"\[") {
+                    (r"\[", r"\]")
+                } else if rest[start..].starts_with("$$") && !rest[..start].ends_with('\\') {
+                    ("$$", "$$")
+                } else if rest[start..].starts_with(r"\(") {
                     (r"\(", r"\)")
                 } else if rest[start..].starts_with('$') && !rest[..start].ends_with('\\') {
                     ("$", "$")
@@ -868,9 +872,13 @@ impl Converter<'_> {
                     break;
                 };
                 scan = rest.len() - tail.len();
+                let display = matches!(open, "$$" | r"\[");
+                let inner = inner.trim();
                 if inner.len() > 380
-                    || inner.trim() != inner
-                    || !(inner.contains(r"\frac{")
+                    || inner.is_empty()
+                    || inner.contains('$')
+                    || !(display
+                        || inner.contains(r"\frac{")
                         || inner.contains(r"\sqrt{")
                         || (inner.contains("^{") && inner.matches('^').count() > 1))
                 {
@@ -2397,10 +2405,13 @@ fn inline_tex(input: &str) -> Option<String> {
             rest = "";
             break;
         };
-        if inner.is_empty()
-            || inner.trim() != inner
+        // Accept padded markup like $ \phi$ or $b = 0.18 $, but do not
+        // consume the gap between two currency amounts.
+        let term = inner.trim();
+        if term.is_empty()
+            || (term != inner && start == "$" && !term.contains(['\\', '=', '^', '_']))
             || (start == "$"
-                && (inner.starts_with(|c: char| c.is_ascii_digit()) && inner.contains(' ')
+                && (term.starts_with(|c: char| c.is_ascii_digit()) && inner.contains(' ')
                     || inner
                         .split_whitespace()
                         .any(|w| w.len() > 3 && w.chars().all(char::is_alphabetic))))
@@ -2409,7 +2420,7 @@ fn inline_tex(input: &str) -> Option<String> {
             rest = after;
             continue;
         }
-        if let Some(text) = simple_math(inner) {
+        if let Some(text) = simple_math(term) {
             out.push_str(&text);
         } else {
             out.push_str(start);
@@ -2677,6 +2688,11 @@ mod local_math_tests {
             Some("Given xᵢ₊₁ and 2ᵏ, use φ.")
         );
         assert_eq!(inline_tex(r"mod $2^{2^i}$").as_deref(), Some("mod 2^(2ⁱ)"));
+        assert_eq!(
+            inline_tex(r"where $ \phi$ and $b = 0.18 $.").as_deref(),
+            Some("where φ and b = 0.18.")
+        );
+        assert!(inline_tex("Between $5 and $20.").is_none());
         assert!(inline_tex("Save $5 on each $20 purchase.").is_none());
         assert!(inline_tex(r"$$\frac{x}{y}$$").is_none());
     }

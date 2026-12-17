@@ -423,6 +423,9 @@ mod tests {
     fn display_math_and_mathml_produce_ink_with_no_script_engine() {
         for input in [
             r"<p>Given $x_i a \equiv 1 \mod 2^{2^{i+1}}$, continue.</p>",
+            r"<p>A <em>spiral</em> $$r =a e^{b\theta},$$ where $e$ is the base.</p>",
+            r"<p>$$b=\frac{\ln{\phi}}{(\pi/2)}=0.3063489...$$ where $ \phi$ is a ratio.</p>",
+            r"<p>Before \[ x^2 + y^2 \] after.</p>",
             r"<p>$$N=1+\lceil 1/\varepsilon\rceil$$</p>",
             r"<p>$$\mathrm{rad}(m)=\prod_{p\mid m}p$$</p>",
             r"<p>$$1 - ax_{i+1} = 1 - a(x_i(2 - ax_i)) = 1 - 2ax_i + a^2x_i^2 = (1 - ax_i)^2$$</p>",
