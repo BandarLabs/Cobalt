@@ -545,6 +545,7 @@ struct Lichess {
     selected_rated: bool,
     computer_side: ChallengeSide,
     computer_clock: ComputerClock,
+    computer_skill: u8,
     local_game: bool,
     tasks: BTreeMap<TaskId, Pending>,
     retired_tasks: BTreeMap<TaskId, Pending>,
@@ -623,6 +624,7 @@ impl Default for Lichess {
             selected_rated: true,
             computer_side: ChallengeSide::White,
             computer_clock: ComputerClock::Untimed,
+            computer_skill: 20,
             local_game: false,
             tasks: BTreeMap::new(),
             retired_tasks: BTreeMap::new(),
@@ -1358,6 +1360,15 @@ impl Lichess {
                 ComputerClock::ALL
                     .into_iter()
                     .map(|clock| (clock.action(), clock.label())),
+            )
+            .section("Strength")
+            .segmented(
+                position(&[0, 10, 20], &self.computer_skill),
+                [
+                    ("skill-easy", "Easy"),
+                    ("skill-club", "Club"),
+                    ("skill-strong", "Strong"),
+                ],
             )
             .primary_button("start-computer", "Start game")
             .button("engine-source", "Licences and source")
@@ -2690,7 +2701,7 @@ impl Lichess {
             game.timed = clock_ms.is_some();
             // Playing Black means the computer opens, before the board is
             // first drawn, so the owner never sees a board waiting on nobody.
-            if !game.my_turn() && !Self::play_computer_reply(game) {
+            if !game.my_turn() && !Self::play_computer_reply(game, self.computer_skill) {
                 self.notice = Some(Notice::error("Computer move failed"));
             }
         }
@@ -2789,9 +2800,10 @@ impl Lichess {
 
     /// Plays the computer's move, charging its thinking time to its clock.
     /// Returns false only when the move it chose could not be applied.
-    fn play_computer_reply(game: &mut Game) -> bool {
+    fn play_computer_reply(game: &mut Game, skill: u8) -> bool {
         let started = Instant::now();
-        let Some(reply) = chess::computer_move(&game.initial_fen, &game.state.moves, &game.fen)
+        let Some(reply) =
+            chess::computer_move(&game.initial_fen, &game.state.moves, &game.fen, skill)
         else {
             Self::finish_local_position(game);
             return !game.active();
@@ -2837,7 +2849,7 @@ impl Lichess {
                     return;
                 }
                 Self::finish_local_position(game);
-                if game.active() && !Self::play_computer_reply(game) {
+                if game.active() && !Self::play_computer_reply(game, self.computer_skill) {
                     self.notice = Some(Notice::error("Computer move failed"));
                     return;
                 }
@@ -3239,6 +3251,7 @@ impl Lichess {
             .set("seek_rated", self.seek_rated)
             .set("computer_side", self.computer_side.api_value())
             .set("computer_clock", self.computer_clock.stored())
+            .set("computer_skill", u32::from(self.computer_skill))
             .build()
             .to_json()
             .into_bytes()
@@ -3275,6 +3288,11 @@ impl Lichess {
         self.seek_rated = rated;
         self.computer_side = side;
         self.computer_clock = clock;
+        self.computer_skill = match value.get("computer_skill").and_then(Value::as_i64) {
+            Some(0) => 0,
+            Some(10) => 10,
+            _ => 20,
+        };
         true
     }
 
@@ -4887,7 +4905,12 @@ impl KoboApp for Lichess {
                 self.route = match self.route {
                     Route::Solve | Route::PuzzleResult => Route::Puzzles,
                     Route::EngineSource => Route::ComputerSetup,
-                    Route::Game if self.local_game => Route::Home,
+                    Route::Game if self.local_game => {
+                        if matches!(self.account, AccountState::Ready(_)) {
+                            self.open_event_stream(context);
+                        }
+                        Route::Home
+                    }
                     Route::Pairing => Route::Online,
                     Route::Game
                     | Route::ChallengePlayer
@@ -4967,6 +4990,13 @@ impl KoboApp for Lichess {
             self.start_computer_game(context);
         } else if let Some(side) = computer_side_action(action) {
             self.computer_side = side;
+            self.save_preferences(context);
+        } else if let Some((_, skill)) =
+            [("skill-easy", 0), ("skill-club", 10), ("skill-strong", 20)]
+                .into_iter()
+                .find(|(name, _)| action_id(name) == action)
+        {
+            self.computer_skill = skill;
             self.save_preferences(context);
         } else if let Some(clock) = computer_clock_action(action) {
             self.computer_clock = clock;
@@ -6109,6 +6139,7 @@ mod tests {
             seek_rated: false,
             computer_side: ChallengeSide::Black,
             computer_clock: ComputerClock::Thirty,
+            computer_skill: 10,
             ..Lichess::default()
         };
         let saved = app.encode_preferences();
@@ -6117,6 +6148,7 @@ mod tests {
         assert!(!restarted.seek_rated);
         assert_eq!(restarted.computer_side, ChallengeSide::Black);
         assert_eq!(restarted.computer_clock, ComputerClock::Thirty);
+        assert_eq!(restarted.computer_skill, 10);
 
         assert!(!app.decode_preferences(
             br#"{"version":1,"seek_rated":true,"computer_side":"purple","computer_clock":"none"}"#
@@ -6437,6 +6469,12 @@ mod tests {
         assert_eq!(moves.len(), 2);
         runner.action(ActionId::BACK);
         assert_eq!(runner.app().route, Route::Home);
+        assert!(
+            runner.app().deferred_event_open
+                || runner
+                    .app()
+                    .has_pending(|p| matches!(p, Pending::EventOpen))
+        );
         let commands = runner.action(action_id("play-computer"));
         assert_eq!(runner.app().route, Route::Game);
         assert_eq!(
