@@ -930,7 +930,7 @@ impl Store {
             .find(|entry| entry.id == id)
             .map_or(id, |entry| entry.title.as_str());
         self.detail_builder(context, id)
-            .confirm(
+            .confirm_loss(
                 format!("Uninstall {title}?"),
                 "Its saved data stays on this reader, so installing it again picks up where you left off.",
                 (CONFIRM_REMOVE, "Uninstall"),

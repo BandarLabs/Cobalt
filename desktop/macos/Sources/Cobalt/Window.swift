@@ -74,14 +74,13 @@ struct RootView: View {
     }
 
     private var canDiscover: Bool {
-        store.link == .connected && !store.saved.isEmpty && !store.awaitingReader
-            && Advice.absence(store.state) == .none && store.versionTrouble?.blocks != true
+        store.canDiscoverSavedReaders
     }
 
     private var subtitle: String {
         Chrome.subtitle(for: store.place, connected: store.link == .connected, state: store.state, chosen: store.chosen, send: store.send.info, now: store.clock,
                         wifiReader: store.wifiAppsReader,
-                        viaCable: store.wifiAppsReader.flatMap { store.reader.onWifi[$0] }?.usesCable == true,
+                        route: store.wifiAppsReader.flatMap { store.reader.onWifi[$0]?.route } ?? .wifi,
                         scanning: store.reader.onWifi.values.contains(.looking))
     }
 
@@ -286,6 +285,10 @@ struct Sidebar: View {
             await store.loadSend()
             await store.loadPanelApps()
         }
+        .onChange(of: store.wifiAppsReader) { connected in
+            guard let connected, connected == store.panelReader, !store.panels.installed.problem.isEmpty else { return }
+            Task { await store.loadPanelApps() }
+        }
         // A reader asleep when the window opened could not say which apps
         // it has. Coming back to the window is when the owner has likely
         // woken it, so the question is asked again while the answer is
@@ -301,11 +304,11 @@ struct Sidebar: View {
         if store.chosen.reader != nil { return "Connected via USB" }
         guard store.chosen == .none, Advice.absence(store.state) == .none else { return nil }
         if let name = store.wifiAppsReader {
-            return store.reader.onWifi[name]?.usesCable == true ? "\(name) · USB" : "\(name) · Wi-Fi"
+            return "\(name) · \((store.reader.onWifi[name]?.route ?? .wifi).name)"
         }
         if store.reader.onWifi.values.contains(.looking) { return "Searching…" }
-        if let only = store.saved.first, store.saved.count == 1, store.reader.onWifi[only.name] == .missing {
-            return "\(only.name) · Offline"
+        if let name = store.panelReader, store.reader.onWifi[name] == .missing {
+            return "\(name) · Offline"
         }
         return nil
     }

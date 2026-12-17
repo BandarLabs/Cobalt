@@ -1081,11 +1081,7 @@ fn extend_canvas(boxes: &BoxTree, commands: &mut [Command], css_width: u32, page
         (boxes.roots.first(), commands.first_mut())
     {
         let node = &boxes.boxes[root];
-        let canvas = node.style.used_background_color().or_else(|| {
-            node.children
-                .first()
-                .and_then(|&b| boxes.boxes[b].style.used_background_color())
-        });
+        let canvas = boxes.canvas_background();
         if canvas.is_some()
             && source.node == node.source
             && rect.x == 0
@@ -1886,6 +1882,65 @@ mod tests {
         let left = *x.iter().min().unwrap();
         assert!(left > 20 && left < 150);
         assert_eq!(*x.iter().max().unwrap() - left + 1, 6);
+    }
+
+    #[test]
+    fn relative_font_sizes_resolve_once_before_inheritance() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |size: &str, child: &str| {
+            let html = format!("<!doctype html><style>body{{font-size:16px}}p{{font-size:{size};border:medium solid}}span{{font-size:{child}}}em{{border:inherit;color:red}}</style><p>A <span>word</span> <em></em> here</p>");
+            PageView::paint(html.as_bytes(), 320, 120, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let larger = draw("larger", "inherit");
+        assert!(larger == draw("19px", "19px"));
+        assert!(larger != draw("16px", "16px"));
+        assert!(larger.chunks_exact(3).any(|rgb| rgb == [255, 0, 0]));
+        assert!(draw("larger", "smaller") == draw("19px", "16px"));
+        assert!(draw("larger", "smaller") != larger);
+    }
+
+    #[test]
+    fn scroll_inherits_through_inline_ancestors_with_an_empty_first_line_rule() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |overflow: &str| {
+            let html = format!("<!doctype html><style>.a:first-line{{}}.a{{overflow:{overflow}}}.b,.c{{overflow:inherit}}.c{{height:0}}</style><div class=a><span class=b><div class=c><div style='height:16px;background:red'></div></div></span></div><div style='width:20px;height:4px;background:green'></div>");
+            PageView::paint(html.as_bytes(), 160, 120, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let hidden = draw("hidden");
+        assert_eq!(
+            hidden.chunks_exact(3).filter(|p| *p == [0, 128, 0]).count(),
+            80
+        );
+        assert!(!hidden.chunks_exact(3).any(|p| p == [255, 0, 0]));
+        assert!(hidden != draw("visible"));
+        for overflow in [
+            "scroll",
+            "scroll auto",
+            "hidden scroll",
+            "visible;overflow-x:scroll",
+            "visible;overflow-y:scroll",
+        ] {
+            assert!(draw(overflow) == hidden, "{overflow}");
+        }
+        assert!(draw("scroll;overflow:visible") == draw("visible"));
+    }
+
+    #[test]
+    fn the_first_visible_child_cannot_replace_the_body_as_canvas_background() {
+        let face = PageFontAdapter::bundled().unwrap();
+        for (body, canvas) in [("block", [0, 128, 0]), ("none", [255, 255, 255])] {
+            let html = format!("<!doctype html><style>head{{display:block;height:20px;background:red}}body{{display:{body};margin:0;background:green}}</style><body></body>");
+            let pixels = PageView::paint(html.as_bytes(), 160, 120, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0);
+            let (head, rest) = pixels.split_at(160 * 20 * 3);
+            assert!(head.chunks_exact(3).all(|p| p == [255, 0, 0]));
+            assert!(rest.chunks_exact(3).all(|p| p == canvas));
+        }
     }
 
     #[test]

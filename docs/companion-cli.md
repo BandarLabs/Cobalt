@@ -55,8 +55,11 @@ close the window during setup, reopen it to pick up where you left off.
 
 ### Manage your reader
 
-Open **Reader** to check the connection and battery. Choose **Add Reader**
-to set up another Kobo. **Find Readers** checks for saved devices on Wi-Fi.
+Open **Reader** to check the connection and battery. Cobalt refreshes both
+while the Mac window is visible and when you return to it. After a restart,
+Cobalt reconnects to the same Kobo once it’s back on Wi-Fi, even if its
+address changes. Choose **Find Readers** to check right away or **Add Reader**
+to set up another Kobo.
 
 ![Clara BW connected over Wi-Fi, with an 82% battery and shortcuts to reader settings](media/desktop/mac-reader.webp)
 
@@ -174,7 +177,7 @@ run the selected command. Control-C cancels the prompt.
 | Install, update or remove Cobalt on a plugged-in reader | `kobo setup`, `kobo setup --undo` |
 | Find the reader on Wi-Fi after installing | `kobo pair` |
 | List, rename or forget a saved reader | `kobo readers`, `kobo readers rename NAME NEW_NAME`, `kobo readers forget NAME` |
-| Find saved readers on this Wi-Fi or on the cable, with each one's battery level | `kobo readers find` |
+| Find saved readers over Tailscale, Wi-Fi or USB and show their battery level | `kobo readers find` |
 | Eject the reader | `kobo readers eject` |
 | See, install, update and remove apps, over the cable or on Wi-Fi | `kobo apps installed`, `available`, `install APP...`, `update-all`, `remove APP`, each with `--reader NAME` on Wi-Fi |
 | Read an app's page and setup steps | `kobo apps search WORD`, `kobo apps setup APP` |
@@ -315,6 +318,29 @@ reader going to sleep or off the network, and a command that finds it gone
 signs in afresh. It is not used on Windows, where every command signs in for
 itself.
 
+## Leave a Mac at home and take your Kobo with you
+
+1. Turn on Tailscale on both devices. While they’re still on the same Wi-Fi,
+   open Cobalt on your paired Kobo and run `kobo readers find`. The Mac
+   app does this automatically. The Mac learns the reader’s Tailscale IPv4
+   address from the same SSH login that verifies its saved key and serial.
+   Check again for **Tailscale** on the Reader screen or in the command output.
+2. To use Sidekick, Deck, Books or Paperterm, pair them once with **Sidekick →
+   Pair** or `kobo sidekick init` while Tailscale is on. Repeat this step if
+   you originally paired those apps with only a home address. Choose **Use
+   Tailscale only** or `--tailnet` to omit the home address for those apps.
+3. Leave Cobalt open on the plugged-in Mac. In **Settings → General**, turn on
+   **Keep this Mac awake while plugged in**. From a terminal you can instead
+   leave `kobo sidekick keep --stay-awake` running. Both allow the display to
+   sleep. Keep a MacBook’s lid open. Paperterm also needs a running stream.
+
+Away from home, join Wi-Fi and finish any sign-in page before opening Cobalt.
+Both devices need internet access and permission to reach each other on the
+tailnet. You don’t need to forward ports or share either Wi-Fi network.
+The Mac retries when the reader wakes. A sleeping Mac, a suspended reader
+or a blocked network can interrupt a session. Reopen the session after the
+devices reconnect.
+
 ## Which address the reader has for this computer
 
 Paperterm, Sidekick, Deck and the Articles shelf in Books call this computer
@@ -322,12 +348,9 @@ from the reader. `kobo stream init` pairs Paperterm and `kobo sidekick init`
 pairs all four, and each writes where to reach this computer onto the
 reader. Which hosts it writes decides where those apps work:
 
-- With neither flag, it is this computer's address on the network it is on,
-  which works while the reader is on the same network with nothing else
-  switched on. When this computer is on a tailnet, its Tailscale name goes
-  second, which works from any network while Tailscale is running on this
-  computer and switched on in the reader's Tailscale app. The command says
-  where the reader will reach it in one line.
+- With neither flag, new pairings try this computer’s Tailscale name first
+  when available, then its local address. Without Tailscale they use the
+  local address alone.
 - With `--tailnet`, it is this computer's Tailscale name alone, for an owner
   who wants the apps to reach it only that way. On a computer that is not on
   a tailnet the command stops and says so.
@@ -355,8 +378,8 @@ where that is missing or does not answer within two seconds, the computer is
 treated as not being on one, and the reader is given the one address it
 always was.
 
-To pair while the reader is away from home, save the reader's tailnet address
-first so the computer can find it there, then pair:
+If the reader is already away and this computer never learned its tailnet
+address, verify the address on the Kobo before saving it by hand. For example,
 
 ```sh
 kobo pair kobo --device 100.64.0.7

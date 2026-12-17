@@ -12,8 +12,9 @@ Read Hacker News stories, discussions and articles on your Kobo.
 ## Features
 
 - Top, New, Ask and Show, plus **Saved** for stories you set aside.
-- Tap a story to open its discussion. Its linked article opens in the shared
-  reader from the story's screen.
+- Tap a headline to open the discussion. Tap the domain in the
+  feed or discussion to visit the original site in Browse. The book icon
+  in the discussion opens the article in Cobalt.
 - Stories you have opened and saved are marked in the list.
 - **Save** downloads the story's article with its pictures and keeps it on the
   reader, so it opens without Wi-Fi. The Saved tab marks each story Offline

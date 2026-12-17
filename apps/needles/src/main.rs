@@ -417,6 +417,7 @@ impl Needles {
                 self.menu_open,
                 [
                     ("library", "Ravelry library"),
+                    ("restart-section", "Start section again"),
                     (
                         "turn",
                         if self.landscape {
@@ -512,29 +513,11 @@ impl Needles {
     /// the same small box as six things done once a project.
     fn controls(screen: ScreenBuilder) -> ScreenBuilder {
         screen
-            .buttons([
+            .choices([
                 ("section", "Change section"),
                 ("repeat-total", "Repeat length"),
             ])
-            // The second sleeve is the same rows again: a fresh count for
-            // the section, and Undo beside +1 brings the old one back.
-            .inline_action("restart-section", "Start section again")
-            // Undo still sits beside the increment it reverses: a miscount is
-            // fixed with a tap next to the tap that made it.
-            .band(
-                BandAlign::Middle,
-                [
-                    (
-                        SlotWidth::Fill,
-                        Box::new(|slot: ScreenBuilder| slot.button("undo", "Undo"))
-                            as Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>,
-                    ),
-                    (
-                        SlotWidth::Fill,
-                        Box::new(|slot: ScreenBuilder| slot.primary_button("plus", "+1 row")),
-                    ),
-                ],
-            )
+            .action_pair(("undo", "Undo"), ("plus", "+1 row"))
     }
 
     /// The project's sections as one answer from a list, the one being
@@ -2341,7 +2324,7 @@ mod tests {
                     let issues = screen.diagnostics(&metrics, &chrome).issues;
                     assert!(issues.is_empty(), "{at}: {issues:?}");
                     let layout = screen.layout_with(&metrics, &chrome);
-                    for action in ["undo", "plus", "section", "repeat-total", "restart-section"] {
+                    for action in ["undo", "plus", "section", "repeat-total", "more"] {
                         assert!(
                             layout.rect_of_action(action_id(action)).is_some(),
                             "{at}: {action}"
@@ -2671,7 +2654,10 @@ mod tests {
         let mut runner = AppRunner::new(Needles::default());
         assert_eq!(turned(&runner.start()), Some(Orientation::Portrait));
         runner.action(action_id("more"));
-        assert_eq!(menu(&runner), ["Ravelry library", "Use landscape"]);
+        assert_eq!(
+            menu(&runner),
+            ["Ravelry library", "Start section again", "Use landscape"]
+        );
         let commands = runner.action(action_id("turn"));
         assert_eq!(turned(&commands), Some(Orientation::Landscape));
         assert!(commands.iter().any(|command| matches!(
@@ -2681,7 +2667,10 @@ mod tests {
         )));
         assert!(!runner.app().menu_open, "a choice from More closes it");
         runner.action(action_id("more"));
-        assert_eq!(menu(&runner), ["Ravelry library", "Use portrait"]);
+        assert_eq!(
+            menu(&runner),
+            ["Ravelry library", "Start section again", "Use portrait"]
+        );
         let commands = runner.action(ActionId::BACK);
         assert!(!runner.app().menu_open, "a tap beside More closes it");
         assert_eq!(runner.app().route, Route::Project, "and nothing else");

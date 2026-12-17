@@ -1731,6 +1731,25 @@ impl Arxiv {
         )
     }
 
+    // A date filter cannot recover a missing listing. Offer a way to
+    // reconnect alongside Retry when the reader is offline.
+    fn listing_failure(&self, screen: ScreenBuilder) -> Screen {
+        if self.listing_offline {
+            let failure = kobo_sdk::Failure::of(TaskError::Offline);
+            screen
+                .standard_state(failure.state, failure.advice)
+                .action_pair(
+                    (RETRY_LISTING, "Try again"),
+                    (kobo_sdk::JOIN_WIFI, "Join Wi-Fi"),
+                )
+        } else {
+            screen
+                .error_state(self.trouble.clone().unwrap_or_default())
+                .primary_button(RETRY_LISTING, "Try again")
+        }
+        .build()
+    }
+
     fn listing(&self, context: &Context) -> Screen {
         let title = self
             .query
@@ -1739,21 +1758,7 @@ impl Arxiv {
         let mut screen = ScreenBuilder::new("arxiv-listing").top_bar(title);
         let failed = self.papers.is_empty() && self.trouble.is_some();
         if failed && !self.waiting_for(Awaiting::Listing) {
-            // A listing that never arrived is not a listing with nothing in
-            // it, so it is drawn as the failure it is, with the way out of
-            // it. Off the network that is Join Wi-Fi beside Try again: the
-            // banner here used to say "Join Wi-Fi and try again" and offer
-            // only Try again, which fails the same way on a reader with no
-            // network. The date window is not offered either, since no date
-            // range brings a listing back that the network never sent.
-            return if self.listing_offline {
-                screen.failure_state(kobo_sdk::Failure::of(TaskError::Offline), RETRY_LISTING)
-            } else {
-                screen
-                    .error_state(self.trouble.clone().unwrap_or_default())
-                    .primary_button(RETRY_LISTING, "Try again")
-            }
-            .build();
+            return self.listing_failure(screen);
         }
         if let Some(trouble) = &self.trouble {
             screen = screen.banner(BannerLevel::Attention, trouble.clone());

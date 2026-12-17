@@ -4,8 +4,8 @@
   "short_label": "Music",
   "summary": "Read music scores with setlists and half-page turns. Needs your computer.",
   "page_description": "A Kobo score reader with stable stand mode, setlists, and two-stage half-page turns.",
-  "version": "0.1.17",
-  "release_notes": "Import errors show the filename or a count so you can still open the scores that arrived.",
+  "version": "0.1.18",
+  "release_notes": "Check for scores directly from setup.",
   "glyph": "music",
   "capabilities": [
     "keep-awake"

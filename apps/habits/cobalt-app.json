@@ -4,8 +4,8 @@
   "short_label": "Habits",
   "summary": "Track daily and weekday habits with local streaks.",
   "page_description": "An offline habit tracker for daily and weekday habits, with streaks, weekly statistics and a backup you can copy to your computer.",
-  "version": "0.1.18",
-  "release_notes": "Find import and export under Backups in Settings. Tap a row to merge a backup or replace your habits.",
+  "version": "0.1.19",
+  "release_notes": "Get started with a clearer Add a habit action.",
   "glyph": "calendar-check",
   "capabilities": []
 }

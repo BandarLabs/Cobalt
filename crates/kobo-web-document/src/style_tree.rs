@@ -3635,6 +3635,12 @@ fn properties_for(
                     return_family.or(produced)
                 }
             }
+            "font-size" if page_tables && matches!(value, "larger" | "smaller") => Some((
+                Property::FontSize,
+                Value::FontSizeRelative {
+                    larger: value == "larger",
+                },
+            )),
             "font-size" => parse_keyword(value)
                 .or_else(|| match parse_width(value) {
                     Some(Length::Px(px)) if px > 0 => Some(Value::FontSize(px)),
@@ -3764,11 +3770,12 @@ fn properties_for(
                     },
                 })
                 .map(|value| (Property::ColumnGap, value)),
-            // CANDIDATE (ext only, FL22): the SINGLE-value `overflow` shorthand, `visible` or `hidden`, as an explicit typed
-            // value (visible RESETS an earlier hidden through the normal cascade). `overflow-x`/`overflow-y`, two-value forms
-            // and every other keyword refuse (FL19's overflow-x/-y:visible skip is removed: it could combine with a hidden
-            // shorthand into a non-uniform pair). The box tree admits `hidden` only for a text-free, float-free block whose
-            // descendants provably stay inside its padding box; see BoxTree::stray_overflow_hidden.
+            // Page has no nested scrollbar UI, but scroll establishes the same
+            // formatting context and clipping state as auto, including through
+            // explicit inheritance. Exact painters still refuse scroll.
+            "overflow" | "overflow-x" | "overflow-y" if page_tables && value == "scroll" => {
+                Some((Property::OverflowHidden, Value::OverflowHidden(true)))
+            }
             "overflow" if em_font => parse_keyword(value)
                 .or(match value {
                     "visible" => Some(Value::OverflowHidden(false)),
@@ -3780,8 +3787,10 @@ fn properties_for(
                         let mut it = two.split_whitespace();
                         match (it.next(), it.next()) {
                             (Some(a), Some(b))
-                                if matches!(a, "hidden" | "auto")
-                                    && matches!(b, "hidden" | "auto") =>
+                                if [a, b].iter().all(|&axis| {
+                                    matches!(axis, "hidden" | "auto")
+                                        || (page_tables && axis == "scroll")
+                                }) =>
                             {
                                 Some(Value::OverflowHidden(true))
                             }

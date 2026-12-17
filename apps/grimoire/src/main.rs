@@ -1180,8 +1180,10 @@ impl Grimoire {
                 edit.values.first().map_or("", String::as_str),
                 edit.values.get(1).map_or("", String::as_str)
             ))
-            .button("edit-blank", "Leave hit points blank")
-            .button("edit-type", "Type hit points")
+            .rows([
+                ("edit-type", "Type hit points", "", Glyph::Keyboard),
+                ("edit-blank", "Leave hit points blank", "", Glyph::Minus),
+            ])
             .build()
     }
 

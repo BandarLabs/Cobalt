@@ -37,7 +37,7 @@ impl Hello {
                         .clone()
                         .unwrap_or_else(|| "Battery: asking...".to_owned()),
                 )
-                .buttons([("refresh", "Refresh"), ("close", "Close")])
+                .action_pair(("close", "Close"), ("refresh", "Refresh"))
                 .build(),
         );
     }

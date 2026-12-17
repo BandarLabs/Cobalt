@@ -3,9 +3,9 @@
   "display_name": "Linkwarden",
   "short_label": "Linkwarden",
   "summary": "Read and search the links you saved in Linkwarden. Needs an account.",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "minimum_cobalt_version": "0.3.56",
-  "release_notes": "Open the original web page from Links when reading a saved bookmark.",
+  "release_notes": "The connection screen makes it easier to check again.",
   "glyph": "folder",
   "capabilities": [
     "network",
