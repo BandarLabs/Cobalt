@@ -4,8 +4,8 @@
   "short_label": "Flashcards",
   "summary": "Review flashcards anywhere, even without Wi-Fi.",
   "page_description": "Study Anki decks with large reveal and answer controls. Cards you grade come back on their own schedule, and missed cards return before the session ends.",
-  "version": "0.2.21",
-  "release_notes": "On updated readers, the main rating stays filled and the other ratings use underlined labels.",
+  "version": "0.2.22",
+  "release_notes": "See the grading choices side by side with clearer outlines.",
   "glyph": "cards",
   "capabilities": [],
   "setup": {

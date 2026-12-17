@@ -336,7 +336,7 @@ impl Sidekick {
             .section(section)
             .text(address)
             .spacer(Space::Small)
-            .button(REPAIR, "Change pairing")
+            .outlined_button(REPAIR, "Change pairing")
             .build()
     }
 

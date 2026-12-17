@@ -901,7 +901,7 @@ impl Draft {
             .map(|writing| self.called(id, writing.words.title()))
             .or_else(|| self.shelf.get(id).map(|entry| entry.shown().to_owned()))
             .unwrap_or_default();
-        screen.confirm(
+        screen.confirm_loss(
             "Delete this draft?",
             title,
             (DELETE_YES, "Delete"),

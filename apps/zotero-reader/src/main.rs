@@ -984,7 +984,7 @@ impl ReadingList {
             }
             screen = screen.command("kobo connect zotero-reader");
             if !checked {
-                screen = screen.primary_button("check-again", "Check again");
+                screen = screen.outlined_button("check-again", "Check again");
             }
             screen = screen
                 .field("zotero-user-id", &self.user_draft, "Numeric Zotero user ID")
@@ -999,7 +999,7 @@ impl ReadingList {
                 screen = screen.field_error(error);
             }
             if shape != SetupShape::Tight {
-                screen = screen.button("zotero-phone", "Use phone");
+                screen = screen.outlined_button("zotero-phone", "Use phone");
             }
             screen.build()
         };
@@ -2424,7 +2424,7 @@ mod tests {
                 kobo_sdk::Node::Quote { .. } => Some("command"),
                 kobo_sdk::Node::Button {
                     action,
-                    emphasis: kobo_sdk::Emphasis::Primary,
+                    emphasis: kobo_sdk::Emphasis::Outlined,
                     ..
                 } if *action == action_id("check-again") => Some("check again"),
                 kobo_sdk::Node::Field { .. } => Some("field"),

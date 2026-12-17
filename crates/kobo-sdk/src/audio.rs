@@ -680,6 +680,8 @@ impl AudioPlayer {
                     || self.playback == AudioPlaybackState::Finished
                 {
                     26
+                } else if !self.chapters().is_empty() && !shape.side_by_side {
+                    28
                 } else {
                     33
                 },
@@ -839,7 +841,7 @@ impl AudioPlayer {
         // Three words rather than three rows: the chapter is a fact in the
         // hero, the speed is on its own button, and the sleep timer says
         // when it is set. What these open is where the details live.
-        screen.buttons([
+        screen.choices([
             (CHAPTERS, "Chapters".to_owned()),
             (SPEED, speed_label(self.speed_percent)),
             (SLEEP, "Sleep".to_owned()),

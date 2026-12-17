@@ -721,8 +721,7 @@ impl Kitchen {
     /// set as a section over the full width; the words and both controls
     /// stay at every size.
     fn connect_screen(&self, context: &Context) -> Screen {
-        const TEXT: &str =
-            "Run this on your computer. It asks for your Mealie address and API token.";
+        const TEXT: &str = "Use your Mealie address and API token here or on a computer.";
         let checked = self
             .note
             .as_ref()
@@ -740,11 +739,12 @@ impl Kitchen {
                 Shape::Plain => screen.splash(None, "Connect Mealie", TEXT),
                 Shape::Compact => screen.section("Connect Mealie").secondary(TEXT),
             }
+            .primary_button("settings", "Type the address here")
             .command("kobo connect kitchencard");
             if !checked {
-                screen = screen.primary_button("check-again", "Check again");
+                screen = screen.outlined_button("check-again", "Check again");
             }
-            screen.button("settings", "Type the address here").build()
+            screen.build()
         };
         let metrics = context.metrics();
         [Shape::Marked, Shape::Plain]

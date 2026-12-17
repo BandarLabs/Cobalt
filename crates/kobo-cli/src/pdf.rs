@@ -220,13 +220,14 @@ pub fn convert(input: &Path, output: &Path) -> Result<String, String> {
             .unwrap_or_default()
             .as_nanos()
     ));
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let created = {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&folder).map_err(|e| e.to_string())?;
+        fs::DirBuilder::new().mode(0o700).create(&folder)
+    };
+    #[cfg(not(unix))]
+    let created = fs::create_dir(&folder);
+    created.map_err(|e| e.to_string())?;
     let _scratch = Scratch(folder.clone());
     let result = Command::new(helper)
         .arg(input)

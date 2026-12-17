@@ -1691,7 +1691,9 @@ impl Settings {
                         ),
                         (
                             SlotWidth::Fill,
-                            Box::new(|slot: ScreenBuilder| slot.button(CANCEL_CHANNEL, "Cancel")),
+                            Box::new(|slot: ScreenBuilder| {
+                                slot.outlined_button(CANCEL_CHANNEL, "Cancel")
+                            }),
                         ),
                     ],
                 )
@@ -1699,7 +1701,7 @@ impl Settings {
         }
         screen
             .primary_button(CONFIRM_CHANNEL, confirm)
-            .button(CANCEL_CHANNEL, "Cancel")
+            .outlined_button(CANCEL_CHANNEL, "Cancel")
             .build()
     }
 

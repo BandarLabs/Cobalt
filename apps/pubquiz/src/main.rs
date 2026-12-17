@@ -1224,13 +1224,13 @@ fn home_shaped(quiz: &Quiz, shape: GiveWay) -> Screen {
             ),
             (
                 kobo_sdk::SlotWidth::Fill,
-                Box::new(|slot| slot.button("solo", "Play solo")),
+                Box::new(|slot| slot.outlined_button("solo", "Play solo")),
             ),
         ];
         b.band(kobo_sdk::BandAlign::Middle, slots)
     } else {
         b.primary_button("party", "Play with friends")
-            .button("solo", "Play solo")
+            .outlined_button("solo", "Play solo")
     };
     let lean = shape >= GiveWay::Rows;
     let b = if lean { b } else { b.section("More") };
@@ -1274,13 +1274,13 @@ fn home_shaped(quiz: &Quiz, shape: GiveWay) -> Screen {
 /// New game from the menu asks the same way.
 fn leave_prompt(quiz: &Quiz, builder: ScreenBuilder) -> ScreenBuilder {
     match quiz.confirm {
-        Some(Confirm::Leave) => builder.confirm(
+        Some(Confirm::Leave) => builder.confirm_loss(
             "Leave this round?",
             "The scores so far will be lost.",
             ("leave-round", "Leave round"),
             ("keep-playing", "Keep playing"),
         ),
-        Some(Confirm::NewGame) => builder.confirm(
+        Some(Confirm::NewGame) => builder.confirm_loss(
             "Start a new game?",
             "This round ends and its scores are lost.",
             (NEW_GAME_CONFIRMED, game::NEW_GAME_LABEL),

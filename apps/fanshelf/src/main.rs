@@ -453,12 +453,16 @@ impl Fanshelf {
             .map(|(_, title, summary, _)| (title.as_str(), summary.as_str()))
             .collect::<Vec<_>>();
         let prefix = screen.clone().build();
-        let single =
-            context.paginate_rows_under(&borrowed, false, kobo_sdk::Position::Elsewhere, &prefix);
+        let single = context.paginate_rows_under(
+            &borrowed,
+            prefix.nav_bar.is_some(),
+            kobo_sdk::Position::Elsewhere,
+            &prefix,
+        );
         if single.len() > 1 {
             let pages = context.paginate_rows_under(
                 &borrowed,
-                false,
+                prefix.nav_bar.is_some(),
                 kobo_sdk::Position::AtTheFoot,
                 &prefix,
             );
