@@ -8,7 +8,7 @@
 //! unchanged; this module shares only their measured primitives.
 //!
 //! Documented approximations (each counted in stats when used):
-//! - no margin collapsing (adjoining margins add),
+//! - bounded normal-flow margin collapsing,
 //! - diagnostic (floored) percentage widths from `WidthPass`,
 //! - `font_size == 0` (fractional-em refusals) falls back to the nearest
 //!   nonzero ancestor size, else 16px,
@@ -175,6 +175,63 @@ impl<F: FontProvider> Painter<'_, F> {
             i = self.tree.boxes[current].parent;
         }
         16
+    }
+
+    // Collapse the leading margin through ordinary in-flow blocks. Padding,
+    // borders, intervening inline content and formatting contexts stop the chain.
+    fn adjoining_first(&self, index: usize) -> Option<usize> {
+        use crate::computed_style::{Clear, Float, Position};
+        let node = &self.tree.boxes[index];
+        let normal = |n: &crate::box_tree::CssBox| {
+            n.kind == BoxKind::Block
+                && n.style.positioned.float == Float::None
+                && n.style.positioned.position == Position::Static
+                && n.style.positioned.clear == Clear::None
+        };
+        if !normal(node)
+            || node.style.padding_top != 0
+            || node.style.overflow_hidden
+            || !node
+                .parent
+                .is_some_and(|p| self.tree.boxes[p].kind == BoxKind::Block)
+        {
+            return None;
+        }
+        let &first = node.children.iter().find(|&&c| {
+            let b = &self.tree.boxes[c];
+            let blank = |node: &crate::box_tree::CssBox| {
+                node.kind == BoxKind::Text
+                    && node
+                        .text
+                        .as_deref()
+                        .is_some_and(|t| t.bytes().all(|x| x.is_ascii_whitespace()))
+            };
+            !(blank(b)
+                || (b.kind == BoxKind::AnonymousBlock
+                    && b.children.iter().all(|&id| blank(&self.tree.boxes[id]))))
+        })?;
+        // An empty auto-height child can also adjoin the next sibling.
+        // Leave it to sibling layout instead of moving just its top edge.
+        let child = &self.tree.boxes[first];
+        (normal(child)
+            && (!child.children.is_empty()
+                || child.style.padding_top != 0
+                || matches!(child.style.height, Length::Px(h) if h > 0)))
+        .then_some(first)
+    }
+
+    fn leading_margin(&mut self, mut index: usize, width: u32, previous: i64) -> i64 {
+        let (mut positive, mut negative) = (previous.max(0), previous.min(0));
+        loop {
+            let m = self.margin_px(self.tree.boxes[index].style.margin_top, width);
+            positive = positive.max(m);
+            negative = negative.min(m);
+            let Some(next) = self.adjoining_first(index) else {
+                break;
+            };
+            index = next;
+        }
+        positive + negative
     }
 
     fn margin_px(&mut self, margin: Margin, containing: u32) -> i64 {
@@ -1305,6 +1362,7 @@ impl<F: FontProvider> Painter<'_, F> {
         } else {
             let mut cursor = content_top;
             let mut prev_mb = 0i64;
+            let adjoining = self.adjoining_first(index);
             let child_width = u32::try_from(i64::from(width) - pad_left - pad_right).unwrap_or(0);
             let mut anon: Vec<usize> = Vec::new();
             macro_rules! flush_anon {
@@ -1340,7 +1398,11 @@ impl<F: FontProvider> Painter<'_, F> {
                 flush_anon!(cursor);
                 let cstyle = self.tree.boxes[child].style;
                 let containing = width;
-                let mt = self.margin_px(cstyle.margin_top, containing);
+                let mt = if adjoining == Some(child) {
+                    0
+                } else {
+                    self.leading_margin(child, containing, prev_mb)
+                };
                 let mb = self.margin_px(cstyle.margin_bottom, containing);
                 let (ml, cw, _mr) = if self.table_stack_depth > 0 {
                     // The fallback is an intentional block stack. Folded box
@@ -1389,7 +1451,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 if prev_mb != 0 && mt != 0 {
                     self.stats.approx("margin-collapse-adjacent");
                 }
-                cursor += if prev_mb == 0 { mt } else { prev_mb.max(mt) };
+                cursor += mt;
                 let child_x = content_x + pad_left + ml;
                 let h = self.layout_block(child, child_x, cursor, cw, list, child_abs_origin);
                 cursor += h;

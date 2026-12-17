@@ -16,5 +16,8 @@ html5ever = "0.40"
 unicode-bidi = "=0.3.18"
 unicode-bidi-mirroring = "=0.4.0"
 
+unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
+unicode-segmentation = "=1.13.3"
+
 [lints]
 workspace = true

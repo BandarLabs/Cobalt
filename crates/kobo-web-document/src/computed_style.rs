@@ -45,6 +45,7 @@ pub enum Property {
     MarginBottom,
     Direction,
     UnicodeBidi,
+    BorderCollapse,
     BorderSpacing,
     TextTransform,
     TextAlign,
@@ -442,6 +443,7 @@ pub enum Value {
     MinHeightRem(u32),
     Direction(Direction),
     UnicodeBidi(UnicodeBidi),
+    BorderCollapse(bool),
     BorderSpacing(u32),
     TextTransform(TextTransform),
     TextAlign(TextAlign),
@@ -700,6 +702,7 @@ pub struct Computed {
     pub margin_bottom: Margin,
     pub direction: Direction,
     pub unicode_bidi: UnicodeBidi,
+    pub border_collapse: bool,
     pub border_spacing: u32,
     pub text_transform: TextTransform,
     pub text_align: TextAlign,
@@ -780,6 +783,7 @@ impl Computed {
         margin_bottom: Margin::Px(0),
         direction: Direction::Ltr,
         unicode_bidi: UnicodeBidi::Normal,
+        border_collapse: false,
         border_spacing: 2,
         text_transform: TextTransform::None,
         text_align: TextAlign::Initial,
@@ -871,7 +875,7 @@ impl Computed {
     /// (or in [`Property::DECOR`], which is chained in below) is silently dropped - that is how
     /// mask-image was lost after it had already reached the property match. Keep it in sync: the
     /// test `every_property_is_cascaded_or_decor` pins the union against the variant count.
-    const CASCADED: [Property; 54] = [
+    const CASCADED: [Property; 55] = [
         Property::Display,
         Property::Position,
         Property::Float,
@@ -907,6 +911,7 @@ impl Computed {
         Property::MarginBottom,
         Property::Direction,
         Property::UnicodeBidi,
+        Property::BorderCollapse,
         Property::BorderSpacing,
         Property::TextTransform,
         Property::TextAlign,
@@ -967,6 +972,7 @@ impl Computed {
             margin_bottom: initial.margin_bottom,
             direction: parent.unwrap_or(initial).direction,
             unicode_bidi: UnicodeBidi::Normal,
+            border_collapse: parent.unwrap_or(initial).border_collapse,
             border_spacing: parent.unwrap_or(initial).border_spacing,
             text_transform: parent.unwrap_or(initial).text_transform,
             text_align: parent.unwrap_or(initial).text_align,
@@ -1039,6 +1045,9 @@ impl Computed {
                 Property::MarginBottom => Value::Margin(initial.margin_bottom),
                 Property::UnicodeBidi => Value::UnicodeBidi(parent.unwrap_or(initial).unicode_bidi),
                 Property::Direction => Value::Direction(parent.unwrap_or(initial).direction),
+                Property::BorderCollapse => {
+                    Value::BorderCollapse(parent.unwrap_or(initial).border_collapse)
+                }
                 Property::BorderSpacing => {
                     Value::BorderSpacing(parent.unwrap_or(initial).border_spacing)
                 }
@@ -1175,6 +1184,9 @@ impl Computed {
                 }
                 Value::VerticalAlign(align) if property == Property::VerticalAlign => {
                     computed.vertical_align = align;
+                }
+                Value::BorderCollapse(collapse) if property == Property::BorderCollapse => {
+                    computed.border_collapse = collapse;
                 }
                 Value::BorderSpacing(spacing) if property == Property::BorderSpacing => {
                     computed.border_spacing = spacing;
@@ -1443,6 +1455,7 @@ fn resolve(
         Property::MarginBottom => Value::Margin(initial.margin_bottom),
         Property::UnicodeBidi => Value::UnicodeBidi(initial.unicode_bidi),
         Property::Direction => Value::Direction(initial.direction),
+        Property::BorderCollapse => Value::BorderCollapse(initial.border_collapse),
         Property::BorderSpacing => Value::BorderSpacing(initial.border_spacing),
         Property::TextTransform => Value::TextTransform(initial.text_transform),
         Property::TextAlign => Value::TextAlign(initial.text_align),
@@ -1509,6 +1522,9 @@ fn resolve(
         Property::MarginBottom => Value::Margin(parent.unwrap_or(initial).margin_bottom),
         Property::UnicodeBidi => Value::UnicodeBidi(parent.unwrap_or(initial).unicode_bidi),
         Property::Direction => Value::Direction(parent.unwrap_or(initial).direction),
+        Property::BorderCollapse => {
+            Value::BorderCollapse(parent.unwrap_or(initial).border_collapse)
+        }
         Property::BorderSpacing => Value::BorderSpacing(parent.unwrap_or(initial).border_spacing),
         Property::TextTransform => Value::TextTransform(parent.unwrap_or(initial).text_transform),
         Property::TextAlign => Value::TextAlign(parent.unwrap_or(initial).text_align),
@@ -1552,6 +1568,7 @@ fn resolve(
         Value::Unset => match property {
             Property::Color
             | Property::Direction
+            | Property::BorderCollapse
             | Property::BorderSpacing
             | Property::TextTransform
             | Property::TextAlign
@@ -1588,6 +1605,7 @@ fn resolve(
                         property,
                         Property::Color
                             | Property::Direction
+                            | Property::BorderCollapse
                             | Property::BorderSpacing
                             | Property::TextTransform
                             | Property::TextAlign
@@ -1682,6 +1700,7 @@ mod tests {
             margin_bottom: Margin::Px(0),
             direction: Direction::Ltr,
             unicode_bidi: UnicodeBidi::Normal,
+            border_collapse: false,
             border_spacing: 2,
             text_transform: TextTransform::None,
             text_align: TextAlign::Initial,
@@ -1738,6 +1757,7 @@ mod tests {
                 margin_bottom: Margin::Px(0),
                 direction: Direction::Ltr,
                 unicode_bidi: UnicodeBidi::Normal,
+                border_collapse: false,
                 border_spacing: 2,
                 text_transform: TextTransform::None,
                 text_align: TextAlign::Initial,
@@ -1876,7 +1896,7 @@ mod tests {
         // then silently dropped, with no refusal count to show for it. This pins the union against
         // the variant count so a new variant cannot be added unwired: if you add one, this fails
         // and tells you to wire it.
-        const VARIANTS: usize = 72;
+        const VARIANTS: usize = 73;
         let union = Computed::CASCADED.len() + Property::DECOR.len();
         assert_eq!(
             union,
@@ -1955,6 +1975,7 @@ mod tests {
             margin_bottom: Margin::Px(0),
             direction: Direction::Ltr,
             unicode_bidi: UnicodeBidi::Normal,
+            border_collapse: false,
             border_spacing: 2,
             text_transform: TextTransform::None,
             text_align: TextAlign::Initial,
@@ -2020,6 +2041,7 @@ mod tests {
                     margin_bottom: Margin::Px(0),
                     direction: Direction::Ltr,
                     unicode_bidi: UnicodeBidi::Normal,
+                    border_collapse: false,
                     border_spacing: 2,
                     text_transform: TextTransform::None,
                     text_align: TextAlign::Initial,

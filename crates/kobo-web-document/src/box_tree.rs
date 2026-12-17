@@ -3939,6 +3939,25 @@ impl BoxTree {
                 b.style.positioned.clear = Clear::None;
             }
         }
+        // CSS tables display the header before body groups and the footer
+        // after them, independently of their order in the HTML source.
+        for index in 0..tree.boxes.len() {
+            if tree.boxes[index].kind != BoxKind::Table {
+                continue;
+            }
+            let mut children = std::mem::take(&mut tree.boxes[index].children);
+            children.sort_by_key(|&child| {
+                match tree.boxes[child]
+                    .source
+                    .map(|i| styled.nodes[i].tag.as_str())
+                {
+                    Some("thead") => 0,
+                    Some("tfoot") => 2,
+                    _ => 1,
+                }
+            });
+            tree.boxes[index].children = children;
+        }
         // CANDIDATE (FL39, ext only): a positive px `min-height` on a box with a px `height` is folded into the height
         // (used = max(height, min-height); no max-height exists in this build) and min-height is reset to auto, so every later
         // pass sees one explicit height. Run AFTER the tree is built so it can use the SAME exclusions as `stray_min_height`

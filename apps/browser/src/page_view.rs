@@ -491,6 +491,7 @@ impl PageView {
             return Err("pending stylesheet");
         }
         let mut boxes = BoxTree::from_style(&tree);
+
         // Only a change to intrinsic image geometry needs another layout.
         let paint = |tree: &BoxTree| {
             paint_basic_column_families(tree, css_width, MAX_CONTENT_HEIGHT_CSS, serif, sans, mono)
@@ -1809,6 +1810,43 @@ mod tests {
         assert!(view.commands.iter().any(|command| matches!(command,
             Command::GlyphRun { source, .. } if source.action == Some(1))));
         assert!((1..view.pages()).any(|page| view.screen_links(page).contains(&1)));
+    }
+
+    #[test]
+    fn adjoining_margins_match_collapsed_group_edges() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let raster = |html: &[u8]| {
+            PageView::paint(html, 480, 600, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let flow = raster(
+            br"<style>div{background:black}div div{margin-top:2px;background:white}</style>
+            <p>Heading</p><div><div>One</div><div>Two</div><div>Three</div></div>",
+        );
+        let grid = raster(br"<style>table{width:100%;border-collapse:collapse}td{padding:0}
+            thead{border-bottom:1px solid black}tbody{border-top:2px solid black;border-bottom:2px solid black}
+            tfoot{border-top:1px solid black}</style>
+            <p>Heading</p><table><thead><tr><td>One</td></tr></thead>
+            <tfoot><tr><td>Three</td></tr></tfoot><tbody><tr><td>Two</td></tr></tbody></table>");
+        assert!(flow == grid);
+    }
+
+    #[test]
+    fn first_letter_wraps_punctuation_and_combining_marks_only_once() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let raster = |html: &str| {
+            PageView::paint(html.as_bytes(), 480, 600, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let expected = raster("<style>span{font-size:36px;color:green;line-height:2}</style><div><span>“A\u{301}”</span>bc</div>");
+        let plain = raster("<div>“A\u{301}”bc</div>");
+        assert!(plain != expected);
+        for pseudo in [":first-letter", "::first-letter"] {
+            let result = raster(&format!("<style>div{pseudo}{{font-size:36px;color:green;line-height:2}}</style><div>“A\u{301}”bc</div>"));
+            assert!(expected == result);
+        }
     }
 
     #[test]

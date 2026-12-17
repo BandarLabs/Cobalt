@@ -873,6 +873,9 @@ impl Browser {
         self.sheets.clear(context);
         self.images.clear(context);
         self.image_owner = None;
+        let media = page_mode::PageMode::css_width(&context.metrics(), self.zoom)
+            .and_then(kobo_web_document::MediaContext::new)
+            .map(kobo_web_document::MediaContext::with_light_scheme);
         // The arrival's parse. Enabled stage only: it owns a copy (<= the input ceiling) that the parse and
         // preparation both read. Disabled keeps the exact existing call and allocates nothing.
         #[cfg(not(test))]
@@ -881,6 +884,7 @@ impl Browser {
             url,
             self.css.is_enabled(),
             self.pictures.colour(),
+            media,
         );
         #[cfg(test)]
         let mut parsed = {
@@ -895,6 +899,7 @@ impl Browser {
                 input,
                 self.loaded.is_some(),
                 self.pictures.colour(),
+                media,
             )
         };
         #[cfg(test)]
@@ -1644,11 +1649,16 @@ impl Browser {
             return;
         };
         let colour = self.pictures.colour();
-        let mut document = if colour {
-            kobo_web_document::parse_coloured_document(source, &loaded.url, &Limits::DEFAULT)
-        } else {
-            kobo_web_document::parse_styled_document(source, &loaded.url, &Limits::DEFAULT)
-        };
+        let media = page_mode::PageMode::css_width(&context.metrics(), self.zoom)
+            .and_then(kobo_web_document::MediaContext::new)
+            .map(kobo_web_document::MediaContext::with_light_scheme);
+        let mut document = kobo_web_document::parse_reader_document(
+            source,
+            &loaded.url,
+            &Limits::DEFAULT,
+            colour,
+            media,
+        );
         let original = loaded.full.as_ref().unwrap_or(&loaded.document);
         if document.visible_text() != original.visible_text()
             || document.links != original.links

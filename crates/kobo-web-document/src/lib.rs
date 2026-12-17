@@ -381,21 +381,21 @@ impl Document {
 /// Parses a page fetched from `url`.
 #[must_use]
 pub fn parse_document(bytes: &[u8], url: &Url, limits: &Limits) -> Document {
-    parse_with_styles(bytes, url, limits, false, false)
+    parse_with_styles(bytes, url, limits, false, false, None)
 }
 
 /// Parse inline author stylesheets for the bounded CSS visibility subset.
 /// The unstyled entry point remains stable for reader and corpus expectations.
 #[must_use]
 pub fn parse_styled_document(bytes: &[u8], url: &Url, limits: &Limits) -> Document {
-    parse_with_styles(bytes, url, limits, true, false)
+    parse_with_styles(bytes, url, limits, true, false, None)
 }
 
 /// Semantic native text with same-DOM authored RGB. Forms and anchors retain
 /// their existing semantic model. Linked stylesheets are not fetched here.
 #[must_use]
 pub fn parse_coloured_document(bytes: &[u8], url: &Url, limits: &Limits) -> Document {
-    parse_with_styles(bytes, url, limits, true, true)
+    parse_with_styles(bytes, url, limits, true, true, None)
 }
 
 /// Read an immediate HTML refresh with scripting disabled, including a
@@ -445,12 +445,25 @@ pub fn immediate_refresh(bytes: &[u8], current: &Url) -> Option<Url> {
     None
 }
 
+/// Reader conversion with the screen width and colour profile used by Browse.
+#[must_use]
+pub fn parse_reader_document(
+    bytes: &[u8],
+    url: &Url,
+    limits: &Limits,
+    coloured: bool,
+    media: Option<MediaContext>,
+) -> Document {
+    parse_with_styles(bytes, url, limits, true, coloured, media)
+}
+
 fn parse_with_styles(
     bytes: &[u8],
     url: &Url,
     limits: &Limits,
     styled: bool,
     coloured: bool,
+    media: Option<MediaContext>,
 ) -> Document {
     let mut warnings = Vec::new();
     let input = if bytes.len() > limits.max_input_bytes {
@@ -503,7 +516,7 @@ fn parse_with_styles(
     let nodes = sink.into_nodes();
     facts.scan(&nodes);
     let author_styles = if styled {
-        css::Styles::from_dom(&nodes)
+        css::Styles::from_dom(&nodes, media)
     } else {
         css::Styles::default()
     };

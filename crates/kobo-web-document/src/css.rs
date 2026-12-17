@@ -343,6 +343,7 @@ pub(crate) struct Selector {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Pseudo {
     None,
+    FirstLetter,
     Before,
     After,
 }
@@ -355,6 +356,7 @@ enum Relation {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Visibility {
+    Block,
     Hidden,
     Visible,
 }
@@ -373,7 +375,7 @@ pub(super) struct Styles {
     rules: Vec<Rule>,
 }
 impl Styles {
-    pub fn from_dom(nodes: &[Node]) -> Self {
+    pub fn from_dom(nodes: &[Node], media: Option<crate::MediaContext>) -> Self {
         let mut styles = Self::default();
         let mut bytes = 0;
         let mut sheets = 0;
@@ -408,11 +410,11 @@ impl Styles {
                 .find(|&n| text.is_char_boundary(n))
                 .unwrap_or(0);
             bytes += kept;
-            styles.add_sheet(&text[..kept]);
+            styles.add_sheet(&text[..kept], media, 0);
         }
         styles
     }
-    fn add_sheet(&mut self, text: &str) {
+    fn add_sheet(&mut self, text: &str, media: Option<crate::MediaContext>, nesting: u8) {
         let clean = strip_comments(text);
         let input = clean.as_bytes();
         let mut cursor = 0;
@@ -439,8 +441,20 @@ impl Styles {
             if depth != 0 {
                 break;
             }
-            // Skip whole @media/@supports/@font-face blocks. Their inner rules
-            // cannot leak into the unconditional cascade.
+            // Unknown screen conditions and unrelated at-rules stay out
+            // of the cascade. Bound recursion even for deeply nested CSS.
+            if let Some(query) = header.strip_prefix("@media") {
+                if media.is_some()
+                    && nesting < 4
+                    && matches!(
+                        crate::media_query::evaluate(query.trim(), media),
+                        crate::style_syntax::MediaFit::Screen
+                    )
+                {
+                    self.add_sheet(&clean[body_begin..cursor - 1], media, nesting + 1);
+                }
+                continue;
+            }
             if header.starts_with('@') || clean[body_begin..cursor - 1].contains(['{', '}']) {
                 continue;
             }
@@ -464,6 +478,14 @@ impl Styles {
         }
     }
     pub fn hidden(&self, nodes: &[Node], handle: Handle) -> bool {
+        self.visibility(nodes, handle) == Some(Visibility::Hidden)
+    }
+
+    pub fn is_block(&self, nodes: &[Node], handle: Handle) -> bool {
+        self.visibility(nodes, handle) == Some(Visibility::Block)
+    }
+
+    fn visibility(&self, nodes: &[Node], handle: Handle) -> Option<Visibility> {
         let inline = attribute(nodes, handle, "style").and_then(display);
         let mut chosen: Option<RankedVisibility> = None;
         for rule in &self.rules {
@@ -483,7 +505,7 @@ impl Styles {
                 chosen = Some((rank.0, rank.1, rank.2, value));
             }
         }
-        matches!(chosen, Some((_, _, _, Visibility::Hidden)))
+        chosen.map(|(_, _, _, v)| v)
     }
 }
 pub(crate) fn strip_comments(input: &str) -> String {
@@ -513,9 +535,8 @@ fn display(input: &str) -> Option<(Visibility, bool)> {
         let body = lower.strip_suffix("!important").unwrap_or(&lower).trim();
         let parsed = match body {
             "none" => Some(Visibility::Hidden),
-            "block" | "inline" | "inline-block" | "list-item" | "flex" | "grid" | "table" => {
-                Some(Visibility::Visible)
-            }
+            "block" | "list-item" | "flex" | "grid" | "table" => Some(Visibility::Block),
+            "inline" | "inline-block" => Some(Visibility::Visible),
             _ => None,
         };
         if let Some(parsed) = parsed {

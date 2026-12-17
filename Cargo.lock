@@ -2024,6 +2024,8 @@ dependencies = [
  "kobo-html",
  "unicode-bidi",
  "unicode-bidi-mirroring",
+ "unicode-properties",
+ "unicode-segmentation",
 ]
 
 [[package]]

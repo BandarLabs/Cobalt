@@ -199,86 +199,100 @@ fn supported_math(tex: &str) -> bool {
                 .split(|c: char| !c.is_ascii_alphabetic())
                 .next()
                 .unwrap_or("");
-            matches!(
-                name,
-                "" | "displaystyle"
-                    | "textstyle"
-                    | "frac"
-                    | "dfrac"
-                    | "tfrac"
-                    | "sqrt"
-                    | "sum"
-                    | "int"
-                    | "prod"
-                    | "left"
-                    | "right"
-                    | "sin"
-                    | "cos"
-                    | "log"
-                    | "ln"
-                    | "exp"
-                    | "tan"
-                    | "lim"
-                    | "infty"
-                    | "pi"
-                    | "phi"
-                    | "varphi"
-                    | "alpha"
-                    | "beta"
-                    | "gamma"
-                    | "delta"
-                    | "epsilon"
-                    | "theta"
-                    | "lambda"
-                    | "mu"
-                    | "sigma"
-                    | "tau"
-                    | "omega"
-                    | "Delta"
-                    | "Sigma"
-                    | "Theta"
-                    | "Omega"
-                    | "cdot"
-                    | "times"
-                    | "div"
-                    | "pm"
-                    | "mp"
-                    | "approx"
-                    | "neq"
-                    | "equiv"
-                    | "le"
-                    | "ge"
-                    | "leq"
-                    | "geq"
-                    | "in"
-                    | "notin"
-                    | "to"
-                    | "rightarrow"
-                    | "ldots"
-                    | "dots"
-                    | "cdots"
-                    | "ldotp"
-                    | "quad"
-                    | "qquad"
-                    | "mathbf"
-                    | "mathbb"
-                    | "mathcal"
-                    | "mathrm"
-                    | "text"
-                    | "overline"
-                    | "hat"
-                    | "vec"
-                    | "partial"
-                    | "nabla"
-                    | "forall"
-                    | "exists"
-                    | "subset"
-                    | "cup"
-                    | "cap"
-                    | "bmod"
-                    | "pmod"
-            )
+            supported_command(name)
         })
+}
+
+fn supported_command(name: &str) -> bool {
+    matches!(
+        name,
+        "" | "displaystyle"
+            | "textstyle"
+            | "frac"
+            | "dfrac"
+            | "tfrac"
+            | "sqrt"
+            | "sum"
+            | "int"
+            | "prod"
+            | "left"
+            | "right"
+            | "sin"
+            | "cos"
+            | "log"
+            | "ln"
+            | "exp"
+            | "tan"
+            | "lim"
+            | "infty"
+            | "pi"
+            | "phi"
+            | "varphi"
+            | "alpha"
+            | "beta"
+            | "gamma"
+            | "delta"
+            | "epsilon"
+            | "theta"
+            | "lambda"
+            | "mu"
+            | "sigma"
+            | "tau"
+            | "omega"
+            | "Delta"
+            | "Sigma"
+            | "Theta"
+            | "Omega"
+            | "cdot"
+            | "times"
+            | "div"
+            | "pm"
+            | "mp"
+            | "approx"
+            | "neq"
+            | "equiv"
+            | "le"
+            | "ge"
+            | "leq"
+            | "geq"
+            | "in"
+            | "notin"
+            | "to"
+            | "rightarrow"
+            | "ldots"
+            | "dots"
+            | "cdots"
+            | "ldotp"
+            | "quad"
+            | "qquad"
+            | "mathbf"
+            | "mathbb"
+            | "mathcal"
+            | "mathrm"
+            | "text"
+            | "overline"
+            | "hat"
+            | "vec"
+            | "partial"
+            | "nabla"
+            | "forall"
+            | "exists"
+            | "subset"
+            | "cup"
+            | "cap"
+            | "mod"
+            | "varepsilon"
+            | "lceil"
+            | "rceil"
+            | "lfloor"
+            | "rfloor"
+            | "mid"
+            | "big"
+            | "max"
+            | "min"
+            | "bmod"
+            | "pmod"
+    )
 }
 
 pub(super) fn draw(image: &ImageRef, room: (u32, u32)) -> Option<Prepared> {
@@ -381,8 +395,36 @@ mod tests {
     }
 
     #[test]
+    fn reader_selects_responsive_vectors_and_separates_block_labels() {
+        let base = Url::parse("https://example.org/article").unwrap();
+        let html = br"<style>.narrow{display:none}.note span{display:block}
+            @media(max-width:600px){.narrow{display:block}.wide{display:none}}</style>
+            <svg class='narrow' viewBox='0 0 120 80'><rect width='120' height='80' fill='black'/></svg>
+            <div class='wide'>Wide alternative</div><div class='note'>Alpha<span>Beta</span></div>";
+        let parse = |width| {
+            kobo_web_document::parse_reader_document(
+                html,
+                &base,
+                &Limits::DEFAULT,
+                false,
+                kobo_web_document::MediaContext::new(width),
+            )
+        };
+        let small = parse(536);
+        assert!(small.visible_text().contains("Alpha Beta"));
+        assert!(!small.visible_text().contains("Wide alternative"));
+        assert!(draw(small.images()[0], (120, 80)).is_some());
+        let large = parse(800);
+        assert!(large.images().is_empty());
+        assert!(large.visible_text().contains("Wide alternative"));
+    }
+
+    #[test]
     fn display_math_and_mathml_produce_ink_with_no_script_engine() {
         for input in [
+            r"<p>Given $x_i a \equiv 1 \mod 2^{2^{i+1}}$, continue.</p>",
+            r"<p>$$N=1+\lceil 1/\varepsilon\rceil$$</p>",
+            r"<p>$$\mathrm{rad}(m)=\prod_{p\mid m}p$$</p>",
             r"<p>$$1 - ax_{i+1} = 1 - a(x_i(2 - ax_i)) = 1 - 2ax_i + a^2x_i^2 = (1 - ax_i)^2$$</p>",
             r"<p>$$\phi = \frac{1+\sqrt{5}}{2}$$</p>",
             "<math display='block'><mfrac><mi>x</mi><mn>2</mn></mfrac></math>",

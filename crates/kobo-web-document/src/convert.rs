@@ -840,6 +840,60 @@ impl Converter<'_> {
         }
     }
 
+    // The native text widget can position only one level of Unicode
+    // superscripts. Keep multi-level scripts and fractions in source order
+    // as display runs, so they use the same typesetter as display math.
+    fn paragraph_text(
+        &mut self,
+        handle: Handle,
+        text: &str,
+        blocks: &mut Vec<Block>,
+        gather: &mut Gather,
+    ) {
+        let mut rest = text;
+        if text.len() <= 16384 && !text.contains("$$") {
+            let mut scan = 0;
+            while let Some(at) = rest[scan..].find(['$', '\\']) {
+                let start = scan + at;
+                let (open, close) = if rest[start..].starts_with(r"\(") {
+                    (r"\(", r"\)")
+                } else if rest[start..].starts_with('$') && !rest[..start].ends_with('\\') {
+                    ("$", "$")
+                } else {
+                    scan = start + 1;
+                    continue;
+                };
+                let after = &rest[start + open.len()..];
+                let Some((inner, tail)) = after.split_once(close) else {
+                    break;
+                };
+                scan = rest.len() - tail.len();
+                if inner.len() > 380
+                    || inner.trim() != inner
+                    || !(inner.contains(r"\frac{")
+                        || inner.contains(r"\sqrt{")
+                        || (inner.contains("^{") && inner.matches('^').count() > 1))
+                {
+                    continue;
+                }
+                let punct = tail
+                    .chars()
+                    .next()
+                    .filter(|c| matches!(c, '.' | ',' | ';' | ':'));
+                let source = punct.map_or_else(|| inner.to_owned(), |c| format!("{inner}{c}"));
+                let Some(image) = self.formula(&source, &source) else {
+                    break;
+                };
+                self.push_source_text(&mut gather.inlines, &rest[..start], handle);
+                self.flush(blocks, gather);
+                self.push_block(blocks, Block::Image(image));
+                rest = &tail[usize::from(punct.is_some())..];
+                scan = 0;
+            }
+        }
+        self.push_source_text(&mut gather.inlines, rest, handle);
+    }
+
     #[allow(clippy::too_many_lines)]
     fn block_content(
         &mut self,
@@ -849,7 +903,7 @@ impl Converter<'_> {
         gather: &mut Gather,
     ) {
         if let Data::Text(text) = &self.nodes[handle].data {
-            self.push_source_text(&mut gather.inlines, text, handle);
+            self.paragraph_text(handle, text, blocks, gather);
             return;
         }
         let Some(tag) = self.tag(handle) else { return };
@@ -1135,6 +1189,11 @@ impl Converter<'_> {
                 push_text(&mut gather.inlines, " ");
             }
             "td" | "th" => {
+                self.inlines_in(handle, depth, gather);
+                push_text(&mut gather.inlines, " ");
+            }
+            "span" | "time" if self.styles.is_block(self.nodes, handle) => {
+                push_text(&mut gather.inlines, " ");
                 self.inlines_in(handle, depth, gather);
                 push_text(&mut gather.inlines, " ");
             }
@@ -2163,7 +2222,10 @@ fn include_rules(xml: &mut String, css: &str) {
                     rules.push(':');
                     rules.push_str(val.unwrap_or(
                         if key.trim() == "fill"
-                            && (name.contains("surface") || name.contains("background"))
+                            && (name.contains("surface")
+                                || name.contains("background")
+                                || name == "--bg"
+                                || name.ends_with("-bg"))
                         {
                             "white"
                         } else {
