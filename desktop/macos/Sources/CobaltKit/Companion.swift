@@ -192,6 +192,8 @@ public final class Companion: ObservableObject {
     @Published public var place: Place {
         didSet { panel = nil }
     }
+    private var dismissedInstalls: Set<String> = []
+    public var pdfConversion: CommandLifetime?
     @Published public private(set) var chosenVolume: String?
     @Published public private(set) var reader = ReaderDesk()
     @Published public private(set) var apps = AppsDesk()
@@ -382,6 +384,9 @@ public final class Companion: ObservableObject {
     /// up is the one thing that really is lost, because the app is what is
     /// sending it.
     public var quitQuestion: QuitQuestion? {
+        if pdfConversion != nil {
+            return QuitQuestion(title: "A PDF is still converting.", detail: "Quitting cancels the conversion and removes its temporary files.", stay: "Keep Open", leave: "Quit")
+        }
         if case .uploading(let name, _, _) = send.file {
             return QuitQuestion(
                 title: "\(name) is still uploading.",
@@ -487,7 +492,7 @@ public final class Companion: ObservableObject {
 
     /// Asks what an install or a removal would change, and shows it.
     public func prepareFirstInstall() async {
-        guard let device = chosen.reader, device.supported, device.cobalt == nil,
+        guard let device = chosen.reader, !dismissedInstalls.contains(device.volume), device.supported, device.cobalt == nil,
               device.standing == .absent, device.cobaltProblem == nil,
               device.writable != false, computer?.release != nil, state?.blocked.isEmpty == true,
               reader.plan == nil, reader.repair == nil, reader.job == nil, !reader.ejecting,
@@ -511,6 +516,7 @@ public final class Companion: ObservableObject {
     }
 
     public func closePlan() {
+        if let open = reader.plan, !open.plan.undo { dismissedInstalls.insert(open.volume) }
         reader.plan = nil
         reader.error = ""
     }
@@ -1376,6 +1382,7 @@ public final class Companion: ObservableObject {
     }
 
     public func cancelFile() {
+        pdfConversion?.cancel()
         send.file = .idle(problem: "")
         if send.jobFor == .file, send.job?.running != true {
             send.job = nil
@@ -1635,6 +1642,7 @@ public final class Companion: ObservableObject {
     /// plugged in now.
     private func settle() {
         let readers = state?.readers ?? []
+        if state != nil { dismissedInstalls.formIntersection(readers.map(\.volume)) }
         if let volume = chosenVolume, !readers.contains(where: { $0.volume == volume }) { chosenVolume = nil }
         if let plan = reader.plan, chosen.reader?.volume != plan.volume { reader.plan = nil }
         if let repair = reader.repair, chosen.reader?.volume != repair.volume { reader.repair = nil }

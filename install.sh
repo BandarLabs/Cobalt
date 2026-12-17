@@ -777,7 +777,9 @@ if [ -n "$APP_ASSET" ]; then
     fi
     app_copy=$applications/Cobalt.app
     app_record=$ROOT/app-copy
-    if { [ -e "$app_copy" ] || [ -L "$app_copy" ]; } &&
+    if ps -ax -o comm= | grep -Fqx "$app_copy/Contents/MacOS/Cobalt"; then
+        say "Cobalt is running. Quit it and run the installer again to update $app_copy."
+    elif { [ -e "$app_copy" ] || [ -L "$app_copy" ]; } &&
         [ "$(cat "$app_record" 2>/dev/null)" != "$app_copy" ]; then
         say "Left $app_copy as it was: this installer did not put it there. Open Cobalt with 'kobo ui'."
     else

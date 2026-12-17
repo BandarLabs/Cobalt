@@ -270,6 +270,12 @@ struct ReaderPlaceTests {
         await store.refresh()
         await store.prepareFirstInstall()
         #expect(store.reader.plan?.plan.untested == "untested model")
+        store.closePlan()
+        await store.refresh()
+        await store.prepareFirstInstall()
+        #expect(store.reader.plan == nil)
+        await store.openPlan(undo: false)
+        #expect(store.reader.plan != nil)
         #expect(!stage.asked.contains { $0.method == "POST" })
     }
 
