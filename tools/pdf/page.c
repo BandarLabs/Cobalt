@@ -47,8 +47,14 @@ int main(int argc, char **argv) {
         // Four overlapping windows in column order, with no seam between them.
         float scale = fminf(w/dx,h/dy) * (pane ? 1.90f : 1.0f);
         int width = fminf(w,ceilf(dx*scale)), height = fminf(h,ceilf(dy*scale));
-        float left = pane > 2 ? dx*scale-width : 0;
-        float top = pane == 2 || pane == 4 ? dy*scale-height : 0;
+        float across = fmaxf(0, dx*scale-width), down = fmaxf(0, dy*scale-height);
+        float left = pane > 2 ? across : 0;
+        float top = pane == 2 || pane == 4 ? down : 0;
+        // If one axis fits, advance along the other on every turn.
+        if (pane && (down < 1 || across < 1)) {
+            left = across * (pane-1) / 3;
+            top = down * (pane-1) / 3;
+        }
         fz_matrix m = {scale,0,0,scale,-box.x0*scale-left,-box.y0*scale-top};
         fz_pixmap *pix = fz_new_pixmap(ctx, rgb ? fz_device_rgb(ctx) : fz_device_gray(ctx),width,height,NULL,0);
         fz_clear_pixmap_with_value(ctx,pix,255);
