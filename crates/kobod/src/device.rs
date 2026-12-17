@@ -1496,6 +1496,10 @@ struct StoreWrites {
 /// press of the power button is not held off at all.
 const UPDATE_HOLDS_SLEEP: Duration = Duration::from_secs(10 * 60);
 
+/// A pass across the Hall sensor can be over before the next panel poll.
+/// Only a sustained close asks for sleep. Apps still see both edges.
+const COVER_SETTLE: Duration = Duration::from_millis(500);
+
 /// How long a closed cover goes on asking for a sleep that was refused.
 const COVER_ASKS_FOR: Duration = Duration::from_secs(30);
 
@@ -4445,9 +4449,7 @@ fn host_applications(
         // since when there has been at least one.
         let mut answering: usize = 0;
         let mut answering_since: Option<Instant> = None;
-        // Set when a cover was closed and the reader could not sleep just
-        // then, so it is asked again until it can or the cover is opened.
-        let mut cover_asks_sleep: Option<Instant> = None;
+        let mut cover_sleep = CoverSleep::default();
         let mut power = kobod::power::Power::default();
         let mut power_button = kobod::power::Button::default();
         // Set to drop the rest of a gesture, through the finger lifting:
@@ -4788,75 +4790,44 @@ fn host_applications(
                     }
                 }
             }
-            // Only the foreground application hears this. A magnet arriving
-            // is a thing that happened in front of the reader, and a
-            // background application has no standing to react to it.
-            if let Some(sensor) = cover.as_mut() {
-                if let Some(magnet) = sensor.poll() {
-                    if magnet == kobo_hal::cover::Magnet::Present {
-                        // A cover closing is the owner putting the reader
-                        // away, and is the same request the power button
-                        // makes. It used to be read as the owner arriving:
-                        // it started nothing, cancelled a sleep that was
-                        // being prepared, and kept a reader that had woken
-                        // by itself in a closed cover awake for the whole of
-                        // the idle limit. Only where the reader sleeps or
-                        // rests where it is, though. Anywhere else a sleep
-                        // is a restart into the stock software, which is
-                        // more than closing a cover asks for.
-                        if kernel_sleep.is_some() && !in_place_spent {
-                            cover_asks_sleep = Some(now);
-                        }
-                    } else {
-                        cover_asks_sleep = None;
-                        wake_watch.owner();
-                        if let Some(effect) = power.wake(kobod::power::WakeReason::Cover) {
-                            apply_power_effect(&mut apps, effect)?;
-                        }
-                        last_activity = now;
-                        ceiling = now + limits.ceiling;
-                    }
-                    if let Some(index) = index_of(&apps, front) {
-                        apps[index].send(kobo_protocol::Message::CoverChanged {
-                            magnet_present: magnet == kobo_hal::cover::Magnet::Present,
-                        })?;
-                    }
+            // The sensor can have queued a close and an open while the
+            // panel was busy. Deliver both before deciding whether to sleep.
+            if cover_sleep.read(cover.as_mut(), &mut apps, front)? {
+                wake_watch.owner();
+                if let Some(effect) = power.wake(kobod::power::WakeReason::Cover) {
+                    apply_power_effect(&mut apps, effect)?;
                 }
+                last_activity = now;
+                ceiling = now + limits.ceiling;
             }
-            // The cover is the one request that is asked again when it is
-            // refused. The sensor speaks once, when the cover moves, and a
-            // finger still on the glass as it closed would otherwise leave
-            // the reader awake inside it until the idle limit.
-            if let Some(since) = cover_asks_sleep {
-                if power.state() == kobod::power::State::Awake {
-                    match begin_power(
-                        &mut power,
-                        &apps,
-                        navigation_millis,
-                        kobod::power::SleepReason::Cover,
-                        power_conditions(
-                            &apps,
-                            touch,
-                            kobo_hal::power_source::read(),
-                            Asker::Owner,
-                        ),
-                    ) {
-                        Ok(effect) => {
-                            cover_asks_sleep = None;
-                            say("the cover was closed; going to sleep");
-                            apply_power_effect(&mut apps, effect)?;
-                        }
-                        Err(reason) if since.elapsed() >= COVER_ASKS_FOR => {
-                            cover_asks_sleep = None;
-                            say(&format!(
-                                "the cover was closed, and the reader could not sleep: {reason:?}"
-                            ));
-                        }
-                        Err(_) => {}
+            // Closing a cover can ask for sleep in place, never a restart.
+            // Retry a refusal because a finger still on the glass when the
+            // cover closed would otherwise leave the reader awake inside it.
+            if kernel_sleep.is_none()
+                || in_place_spent
+                || power.state() != kobod::power::State::Awake
+            {
+                cover_sleep.clear();
+            } else if let Some(since) = cover_sleep.ready(Instant::now()) {
+                match begin_power(
+                    &mut power,
+                    &apps,
+                    navigation_millis,
+                    kobod::power::SleepReason::Cover,
+                    power_conditions(&apps, touch, kobo_hal::power_source::read(), Asker::Owner),
+                ) {
+                    Ok(effect) => {
+                        cover_sleep.clear();
+                        say("the cover was closed; going to sleep");
+                        apply_power_effect(&mut apps, effect)?;
                     }
-                } else {
-                    // A sleep is already on its way.
-                    cover_asks_sleep = None;
+                    Err(reason) if since.elapsed() >= COVER_ASKS_FOR => {
+                        cover_sleep.clear();
+                        say(&format!(
+                            "the cover was closed, and the reader could not sleep: {reason:?}"
+                        ));
+                    }
+                    Err(_) => {}
                 }
             }
             // A book playing is somebody listening. It restarts the idle
@@ -5116,6 +5087,7 @@ fn host_applications(
                 // So a charger pulled out while nobody is touching the panel
                 // is noticed in seconds rather than at the next heartbeat.
                 .min(STATUS_POLL)
+                .min(cover_sleep.wait(Instant::now()))
                 .min(
                     back_offered
                         .remaining(navigation_millis)
@@ -5640,6 +5612,7 @@ fn host_applications(
                                         ),
                                     ) {
                                         Ok(effect) => {
+                                            cover_sleep.clear();
                                             apply_power_effect(&mut apps, effect)?;
                                         }
                                         Err(reason) => {
@@ -7382,6 +7355,20 @@ fn host_applications(
                             | kobod::power::InPlace::KeptAwake
                             | kobod::power::InPlace::Terminal)
                 );
+                // The last save acknowledgement or display fence can take
+                // longer than reopening a cover. Cancel before any wallpaper
+                // reaches the panel, even on a cable where we only rest.
+                if power.reason() == Some(kobod::power::SleepReason::Cover)
+                    && cover_sleep.read(cover.as_mut(), &mut apps, front)?
+                {
+                    wake_watch.owner();
+                    if let Some(effect) = power.wake(kobod::power::WakeReason::Cover) {
+                        apply_power_effect(&mut apps, effect)?;
+                    }
+                    last_activity = Instant::now();
+                    ceiling = last_activity + limits.ceiling;
+                    continue;
+                }
                 if let Some(effect) = power.poll(navigation_millis, conditions, stays) {
                     if let (kobod::power::Effect::Enter { generation }, Some(kernel)) =
                         (effect, kernel_sleep.as_ref())
@@ -8278,6 +8265,68 @@ fn await_association(wifi: &kobo_hal::wifi::Wifi, deadline: Instant) {
             return;
         }
         thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// A cover must stay closed before the runtime asks apps to save. Keep
+/// this delay out of the input driver so a short pulse still reaches Magnet.
+#[derive(Default)]
+struct CoverSleep {
+    closed_at: Option<Instant>,
+}
+
+impl CoverSleep {
+    fn clear(&mut self) {
+        self.closed_at = None;
+    }
+
+    fn ready(&self, now: Instant) -> Option<Instant> {
+        self.closed_at
+            .filter(|at| now.saturating_duration_since(*at) >= COVER_SETTLE)
+    }
+
+    /// Wake the event loop at the end of the settle interval. Once due, a
+    /// refused request retries at the usual cadence without spinning.
+    fn wait(&self, now: Instant) -> Duration {
+        self.closed_at
+            .and_then(|at| COVER_SETTLE.checked_sub(now.saturating_duration_since(at)))
+            .filter(|left| !left.is_zero())
+            .unwrap_or(STATUS_POLL)
+    }
+
+    fn read(
+        &mut self,
+        cover: Option<&mut kobo_hal::cover::CoverSensor>,
+        apps: &mut [Hosted],
+        front: u64,
+    ) -> Result<bool, String> {
+        let Some(sensor) = cover else {
+            return Ok(false);
+        };
+        let changes = std::iter::from_fn(|| sensor.poll());
+        self.observe(changes, Instant::now(), |message| {
+            if let Some(index) = index_of(apps, front) {
+                apps[index].send(message)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Report any opening, even if a new close follows in the same batch.
+    fn observe(
+        &mut self,
+        changes: impl Iterator<Item = kobo_hal::cover::Magnet>,
+        now: Instant,
+        mut deliver: impl FnMut(Message) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let mut opened = false;
+        for magnet in changes {
+            let magnet_present = magnet.is_present();
+            self.closed_at = magnet_present.then_some(now);
+            opened |= !magnet_present;
+            deliver(Message::CoverChanged { magnet_present })?;
+        }
+        Ok(opened)
     }
 }
 
