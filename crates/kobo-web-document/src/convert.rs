@@ -1243,9 +1243,16 @@ impl Converter<'_> {
             let [name, detail] = self.nodes[parent].children.as_slice() else {
                 return false;
             };
-            *detail == handle
-                && self.tag(parent) == Some("div")
-                && self.tag(*name) == Some("strong")
+            if *detail != handle || self.tag(parent) != Some("div") {
+                return false;
+            }
+            self.tag(*name) == Some("strong")
+                || self.attr(*name, "role") == Some("status")
+                || self.attr(*name, "class").is_some_and(|classes| {
+                    classes
+                        .split_ascii_whitespace()
+                        .any(|c| matches!(c.rsplit(['-', '_']).next(), Some("status")))
+                })
         });
         if (gap || chip || badge || description)
             && !gather.inlines.is_empty()
@@ -2733,6 +2740,9 @@ mod label_tests {
                 <h2><span class="entry__badge">Security</span><a href="/news">Release</a></h2>
                 <p>pre<span>fix</span></p>
                 <div><strong>Service</strong><span>Healthy</span></div>
+                <div><span class="job-status">Ready</span><span>12 ms</span></div>
+                <div><span role="status">Waiting</span><span>3 s</span></div>
+                <div><span>fire</span><span>fly</span></div>
                 <div class="metric"><small>Count</small><strong>123</strong></div>
                 <div><span class="meta-chip">Red</span><span class="inline-flex">Blue</span></div>"#,
             &url, &Limits::DEFAULT,
@@ -2741,7 +2751,14 @@ mod label_tests {
         visible_text(&doc.blocks, &mut text);
         assert!(text.contains("Security Release"), "{text:?}");
         assert!(text.contains("prefix"));
-        for pair in ["Service Healthy", "Count 123", "Red Blue"] {
+        for pair in [
+            "Service Healthy",
+            "Ready 12 ms",
+            "Waiting 3 s",
+            "firefly",
+            "Count 123",
+            "Red Blue",
+        ] {
             assert!(text.contains(pair), "{text:?}");
         }
         assert_eq!(doc.links.len(), 1);
