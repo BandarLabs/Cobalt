@@ -3709,8 +3709,7 @@ pub(crate) fn properties_with(
                     _ => None,
                 })
                 .map(|v| (Property::VerticalAlign, v)),
-            // One non-negative pixel length applies on both axes. The
-            // bounded automatic table layout uses separated borders.
+            // Separate must override an inherited collapse, even though it is the initial value.
             "border-collapse" if em_font => parse_keyword(value)
                 .or(match value {
                     "collapse" => Some(Value::BorderCollapse(true)),
@@ -3718,6 +3717,7 @@ pub(crate) fn properties_with(
                     _ => None,
                 })
                 .map(|v| (Property::BorderCollapse, v)),
+            // One non-negative pixel length applies on both axes.
             "border-spacing" if em_font => parse_keyword(value)
                 .or_else(|| {
                     let px = if value == "0" {
@@ -7349,7 +7349,6 @@ const INITIAL_NOOPS: &[(&str, &str)] = &[
     ("letter-spacing", "normal"),
     ("vertical-align", "baseline"),
     ("table-layout", "auto"),
-    ("border-collapse", "separate"),
     ("empty-cells", "show"),
     ("orphans", "2"),
     ("widows", "2"),

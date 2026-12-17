@@ -1813,6 +1813,23 @@ mod tests {
     }
 
     #[test]
+    fn separate_restores_cell_spacing_under_a_collapsed_parent() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let raster = |rules: &str| {
+            let html = format!("<!doctype html><style>table{{border-spacing:10px}}td{{background:black}}{rules}</style><table><tr><td>A</td><td>B</td></tr></table>");
+            PageView::paint(html.as_bytes(), 320, 200, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let separate = raster("");
+        assert_ne!(separate, raster("body{border-collapse:collapse}"));
+        assert_eq!(
+            separate,
+            raster("body{border-collapse:collapse}table{border-collapse:separate}")
+        );
+    }
+
+    #[test]
     fn adjoining_margins_match_collapsed_group_edges() {
         let face = PageFontAdapter::bundled().unwrap();
         let raster = |html: &[u8]| {

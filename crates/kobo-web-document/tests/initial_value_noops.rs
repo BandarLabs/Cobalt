@@ -118,6 +118,29 @@ fn every_initial_pair_is_byte_equal_to_bare_under_ext_and_refused_by_default() {
     }
 }
 #[test]
+fn border_collapse_inherits_and_separate_resets_it() {
+    let doc = br"<!doctype html><style>body{border-collapse:collapse} .reset{border-collapse:separate}</style><div>a</div><div class=reset>b</div>";
+    let tree = kobo_web_document::parse_basic_style_tree(
+        doc,
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+        None,
+    );
+    assert!(!tree.unsupported);
+    let values: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|node| node.tag == "div")
+        .map(|node| node.style.border_collapse)
+        .collect();
+    assert_eq!(values, [true, false]);
+    assert_eq!(pixels("border-collapse:collapse", true), pixels("", true));
+    assert!(pixels("border-collapse:collapse", false).is_none());
+}
+
+#[test]
 fn non_initial_values_of_the_same_properties_still_refuse() {
     for d in [
         "visibility:hidden",
@@ -147,7 +170,7 @@ fn non_initial_values_of_the_same_properties_still_refuse() {
         "aspect-ratio:1/1",
         "resize:both",
         "text-overflow:ellipsis",
-        "border-collapse:collapse",
+        "border-collapse:unknown",
         "table-layout:fixed",
         "align-self:center",
         "align-content:center",
