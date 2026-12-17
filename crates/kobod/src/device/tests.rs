@@ -2250,3 +2250,20 @@ fn how_long_a_reader_slept_is_said_in_plurals_as_a_sentence_says_it() {
     assert_eq!(said(7200), "2 hours");
     assert_eq!(said(7505), "2 hours 5 minutes");
 }
+
+#[test]
+fn only_a_foreground_network_app_can_forward_a_web_address() {
+    let network = kobo_policy::Declared::parse(["network"]).unwrap();
+    assert!(super::may_open_web_link(true, "news", &network));
+    assert!(!super::may_open_web_link(false, "news", &network));
+    assert!(!super::may_open_web_link(
+        true,
+        kobo_protocol::WEB_BROWSER,
+        &network
+    ));
+    assert!(!super::may_open_web_link(
+        true,
+        "notes",
+        &kobo_policy::Declared::default()
+    ));
+}

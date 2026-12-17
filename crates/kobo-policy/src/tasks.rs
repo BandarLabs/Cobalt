@@ -274,6 +274,7 @@ fn credential_is_authorized(
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct Controls {
+    report_address: bool,
     stream: Option<LineStreamAction>,
     wait_until_cancelled: bool,
     report_rate_limit: bool,
@@ -313,6 +314,12 @@ fn own_headers(headers: &[kobo_protocol::Header]) -> Result<PreparedHeaders<'_>,
                     return Err(TaskError::Denied);
                 }
                 controls.wait_until_cancelled = true;
+            }
+            "x-cobalt-final-url" => {
+                if controls.report_address || header.value != "1" {
+                    return Err(TaskError::Denied);
+                }
+                controls.report_address = true;
             }
             RATE_LIMIT_HEADER => {
                 if controls.report_rate_limit || header.value != "1" {
@@ -1112,7 +1119,13 @@ fn run_fetch(
         Err(error) => return TaskOutcome::Failed(error),
     };
     let (extra, controls) = (prepared.forwarded, prepared.controls);
-    if controls.wait_until_cancelled {
+    if controls.wait_until_cancelled
+        || (controls.report_address
+            && (offset != 0
+                || wanted.is_some()
+                || controls.stream.is_some()
+                || controls.report_rate_limit))
+    {
         return TaskOutcome::Failed(TaskError::Denied);
     }
     if let Some(action) = controls.stream {
@@ -1139,6 +1152,7 @@ fn run_fetch(
                     None,
                     &extra,
                     RequestOptions {
+                        report_address: controls.report_address,
                         report_rate_limit: controls.report_rate_limit,
                         wait_until_cancelled: false,
                     },
@@ -1187,6 +1201,7 @@ fn run_fetch(
                 .map(|(name, value)| (name.as_str(), value.as_str())),
             &extra,
             RequestOptions {
+                report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
                 wait_until_cancelled: false,
             },
@@ -1223,6 +1238,7 @@ fn run_fetch(
             .map(|(name, value)| (name.as_str(), value.as_str())),
         &extra,
         RequestOptions {
+            report_address: controls.report_address,
             report_rate_limit: controls.report_rate_limit,
             wait_until_cancelled: false,
         },
@@ -1258,7 +1274,8 @@ fn run_body(
         Err(error) => return TaskOutcome::Failed(error),
     };
     let (extra, controls) = (prepared.forwarded, prepared.controls);
-    if controls.stream.is_some()
+    if controls.report_address
+        || controls.stream.is_some()
         || (controls.wait_until_cancelled && (wanted.is_none() || method != WriteMethod::Post))
     {
         return TaskOutcome::Failed(TaskError::Denied);
@@ -1293,6 +1310,7 @@ fn run_body(
             &extra,
             max_bytes.min(MAX_TASK_BYTES_U32),
             RequestOptions {
+                report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
                 wait_until_cancelled: controls.wait_until_cancelled,
             },
@@ -1310,6 +1328,7 @@ fn run_body(
             &extra,
             max_bytes.min(MAX_TASK_BYTES_U32),
             RequestOptions {
+                report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
                 wait_until_cancelled: controls.wait_until_cancelled,
             },
@@ -1396,6 +1415,17 @@ mod tests {
             }
         }
         finished
+    }
+
+    #[test]
+    fn the_final_address_option_never_reaches_the_site() {
+        let header = Header::new("X-Cobalt-Final-URL", "1");
+        let fields = [header.clone(), Header::new("Accept", "text/html")];
+        let prepared = own_headers(&fields).unwrap();
+        assert!(prepared.controls.report_address);
+        assert_eq!(prepared.forwarded, [("Accept", "text/html")]);
+        assert!(own_headers(&[header.clone(), header]).is_err());
+        assert!(own_headers(&[Header::new("X-Cobalt-Final-URL", "0")]).is_err());
     }
 
     fn fault_fetch() -> Task {
@@ -2070,6 +2100,15 @@ mod tests {
         assert_eq!(runner.in_flight(), 0);
         release.send(()).expect("release server");
         server.join().expect("blocking server");
+    }
+
+    #[test]
+    fn final_address_control_never_reaches_a_web_server() {
+        let control = kobo_protocol::Header::new("X-Cobalt-Final-URL", "1");
+        let headers = super::own_headers(std::slice::from_ref(&control)).unwrap();
+        assert!(headers.controls.report_address);
+        assert!(headers.forwarded.is_empty());
+        assert!(super::own_headers(&[control.clone(), control]).is_err());
     }
 
     #[test]

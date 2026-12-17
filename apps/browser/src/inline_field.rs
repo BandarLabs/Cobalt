@@ -111,10 +111,11 @@ impl InlineField {
         match self.keys.press(action)? {
             Pressed::Shifted => Some(Typing::Changed),
             Pressed::Edited => {
-                // The keyboard keeps its own copy of what was typed; this field
-                // keeps the one the caret belongs to, so the character is taken
-                // from the key and written here instead.
-                if let Some(character) = self.keys.text().chars().last() {
+                // The field owns the text. Drain each key before the keyboard's
+                // separate buffer fills up and starts repeating its last key.
+                let typed = self.keys.text().chars().last();
+                self.keys.clear();
+                if let Some(character) = typed {
                     let at = self.byte_offset();
                     self.text.insert(at, character);
                     self.caret += 1;
@@ -195,3 +196,19 @@ const HOME: &str = "kb.home";
 const END: &str = "kb.end";
 const BACKSPACE: &str = "kb.backspace";
 const CANCEL: &str = "kb.cancel";
+
+#[test]
+fn editing_past_the_keyboard_buffer_keeps_the_next_key() {
+    let mut field = InlineField::default();
+    field.open_with("");
+    for _ in 0..kobo_ui::keyboard::MAX_TEXT {
+        field.press(kobo_sdk::action_id("kb.r0c0"));
+        field.press(kobo_sdk::action_id(BACKSPACE));
+    }
+    field.press(kobo_sdk::action_id("kb.r0c1"));
+    let mut fresh = InlineField::default();
+    fresh.open_with("");
+    fresh.press(kobo_sdk::action_id("kb.r0c1"));
+    assert!(!fresh.text().is_empty());
+    assert_eq!(field.text(), fresh.text());
+}

@@ -72,8 +72,9 @@ well formed. The runtime can report insufficient storage during a write.
 
 ## Limits and verification
 
-Pages are read up to 2 MiB. Relative links after a redirect use the requested
-address unless the page supplies a base. Page view accepts a bounded set of
+Pages are read up to 2 MiB. Relative links and forms use the final address
+after redirects unless the page supplies a base. Older runtimes can only
+report the requested address. Page view accepts a bounded set of
 CSS rules and images. External images use HTTPS, with up to 16 sources, 1 MiB
 per body and 4 MiB of retained compressed bytes. Unsupported images may
 appear as text. Interactive sites, logins and complex layouts can fail.
