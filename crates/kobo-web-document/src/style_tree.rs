@@ -4,6 +4,9 @@
 //! arena keeps DOM ancestry and computed values for a separate box renderer.
 //! It is not painted yet. Unsupported CSS does not become a guessed layout.
 
+mod fragments;
+mod generated;
+pub(crate) mod page_css;
 use crate::computed_style::{
     AlignItems, BorderColor, BoxSizing, Clear, Clip, Computed, Declaration, Direction, Display,
     Float, FontStyle, JustifyContent, Length, Margin, Origin, Position, Property, Shadow,
@@ -148,6 +151,7 @@ pub struct StyledNode {
 pub struct StyleTree {
     pub diagnostics: StyleDiagnostics,
     pub nodes: Vec<StyledNode>,
+    pub page_first_line_colors: BTreeMap<usize, u32>,
     pub truncated: bool,
     /// True when the render cannot be trusted. Written only through [`StyleTree::refuse`], which
     /// can raise it and never clear it: an assignment that overwrote an earlier refusal was how a
@@ -177,6 +181,7 @@ pub struct StyleTree {
 }
 
 struct MatchedRule {
+    op: Option<Rc<generated::Op>>,
     selector: css::Selector,
     property: Property,
     value: Value,
@@ -205,7 +210,12 @@ enum Entry {
 /// Parse one declaration block. Blocks with neither a custom property nor a
 /// `var()` take the unchanged legacy path. Other blocks are parsed
 /// declaration by declaration, preserving order.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "Independent Page, decoration, family and relative font options."
+)]
 fn block_entries(
+    page_tables: bool,
     body: &str,
     deferred: &mut Vec<Deferred>,
     text_deco: bool,
@@ -215,7 +225,8 @@ fn block_entries(
 ) -> (Vec<Entry>, bool) {
     let stripped = css::strip_comments(body);
     if !stripped.contains("--") && !custom_props::has_var(&stripped) {
-        let (typed, unknown) = properties_with(body, text_deco, family_bind, em_font, 16, fam);
+        let (typed, unknown) =
+            properties_for(page_tables, body, text_deco, family_bind, em_font, 16, fam);
         return (
             typed
                 .into_iter()
@@ -278,7 +289,8 @@ fn block_entries(
             ));
         } else {
             let one = format!("{name}:{raw}");
-            let (typed, bad) = properties_with(&one, text_deco, family_bind, em_font, 16, fam);
+            let (typed, bad) =
+                properties_for(page_tables, &one, text_deco, family_bind, em_font, 16, fam);
             unknown |= bad;
             entries.extend(typed.into_iter().map(|(p, v, i)| Entry::Typed(p, v, i)));
         }
@@ -570,7 +582,8 @@ impl StyleTree {
         // Stack placement (LIFO) decides child position: a pending entry pushed
         // BEFORE the real children pops AFTER them (LAST child, ::after); one
         // pushed AFTER the real children pops FIRST (FIRST child, ::before).
-        let mut pending: Vec<(bool, Computed)> = Vec::new();
+        let mut pending: Vec<(bool, Computed, generated::Winners)> = Vec::new();
+        let mut counters = generated::Counters::default();
         let mut initials: Vec<(usize, Computed)> = Vec::new();
         // Per-DOM-parent visit counters: (children visited, ELEMENT children
         // visited). Children are pushed in reverse and popped in child order,
@@ -585,7 +598,7 @@ impl StyleTree {
             std::collections::HashMap::new();
         while let Some((handle, parent, inherited, inherited_vars)) = stack.pop() {
             if handle >= GENERATED {
-                let (is_before, style) = pending[handle - GENERATED];
+                let (is_before, style, effects) = pending[handle - GENERATED].clone();
                 // Generated boxes are bounded separately (MAX_GENERATED over BOTH
                 // families) and never spend the DOM node cap that real nodes are
                 // checked against.
@@ -597,6 +610,7 @@ impl StyleTree {
                 if let Some(sources) = sources.as_deref_mut() {
                     sources.push(None);
                 }
+                let text = counters.apply(effects, parent, index, &tree.nodes);
                 tree.nodes.push(StyledNode {
                     inline_phrase: false,
                     inline_attributes: false,
@@ -607,7 +621,7 @@ impl StyleTree {
                     image: None,
                     table_span: (1, 1),
                     table_cell_spacing: 2,
-                    text: None,
+                    text,
                     style,
                 });
                 if let Some(parent) = parent {
@@ -673,6 +687,11 @@ impl StyleTree {
                 entry.1 += 1;
                 position
             });
+            let mut generated = [
+                generated::Winners::default(),
+                generated::Winners::default(),
+                generated::Winners::default(),
+            ];
             let mut declarations = Vec::new();
             let mut local_deferred: Vec<Deferred> = Vec::new();
             let mut inline_hits: Vec<Hit<u32>> = Vec::new();
@@ -775,6 +794,13 @@ impl StyleTree {
                     Ok(None) => false,
                 };
                 if selected {
+                    if let Some(op) = &rule.op {
+                        generated[0].add(
+                            op,
+                            (rule.important, rule.selector.specificity, rule.source_order),
+                        );
+                        continue;
+                    }
                     if let Some(index) = rule.deferred {
                         hits.push((
                             index,
@@ -811,6 +837,7 @@ impl StyleTree {
             let mut pseudo_decls: Vec<Declaration> = Vec::new();
             let mut pseudo_decls_before: Vec<Declaration> = Vec::new();
             let mut initial_decls = Vec::new();
+            let mut line_decls = Vec::new();
             let mut pseudo_hit = false;
             let mut pseudo_hit_before = false;
             let mut pseudo_bad = false;
@@ -860,6 +887,22 @@ impl StyleTree {
                     }
                     Ok(None | Some(false)) => {}
                     Ok(Some(true)) => {
+                        if rule.selector.pseudo == css::Pseudo::FirstLine {
+                            if rule.property == Property::Color
+                                && rule.deferred.is_none()
+                                && line_decls.len() < MAX_DECLARATIONS_PER_ELEMENT
+                            {
+                                line_decls.push(Declaration {
+                                    property: Property::Color,
+                                    value: rule.value,
+                                    origin: Origin::Author,
+                                    important: rule.important,
+                                    specificity: rule.selector.specificity,
+                                    source_order: rule.source_order,
+                                });
+                            }
+                            continue;
+                        }
                         if rule.selector.pseudo == css::Pseudo::FirstLetter {
                             if rule.deferred.is_none()
                                 && matches!(
@@ -890,6 +933,13 @@ impl StyleTree {
                             pseudo_hit_before = true;
                         } else {
                             pseudo_hit = true;
+                        }
+                        if let Some(op) = &rule.op {
+                            generated[if is_before { 1 } else { 2 }].add(
+                                op,
+                                (rule.important, rule.selector.specificity, rule.source_order),
+                            );
+                            continue;
                         }
                         // CONSERVATIVE LIMIT (not a Chrome claim): only
                         // block-container originating elements generate boxes
@@ -922,7 +972,13 @@ impl StyleTree {
                                         | "nav" | "aside" | "blockquote" | "figure"
                                 )
                         );
-                        let via_span = allowed && !block_allowed;
+                        let allowed = allowed
+                            || (page_tables
+                                && matches!(
+                                    name.local.as_ref(),
+                                    "p" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                                ));
+                        let via_span = allowed && !block_allowed && !page_tables;
                         // Span-admitted rules enroll ONLY the tight
                         // generated-decoration allowlist; anything else
                         // (deferred var() included) is skipped and counted at
@@ -966,8 +1022,23 @@ impl StyleTree {
                 break;
             }
             if let Some(inline) = css::attribute(nodes, handle, "style") {
+                let normalized;
+
+                let stripped;
+                let inline = if page_tables {
+                    normalized = page_css::declarations(inline);
+                    let (body, ops) = generated::extract(&normalized);
+                    stripped = body;
+                    for (op, important) in ops {
+                        generated[0].add(&op, (important, INLINE_SPECIFICITY, u32::MAX));
+                    }
+                    stripped.as_ref()
+                } else {
+                    inline
+                };
                 let mut inline_table = Vec::new();
                 let (entries, unknown) = block_entries(
+                    page_tables,
                     inline,
                     &mut inline_table,
                     text_deco,
@@ -975,8 +1046,9 @@ impl StyleTree {
                     ext_selectors,
                     &mut fam,
                 );
+                let entries = entries.into_iter();
                 let mut parsed: Vec<(Property, Value, bool, u32)> = Vec::new();
-                for (offset, entry) in entries.iter().enumerate() {
+                for (offset, ref entry) in entries.enumerate() {
                     // ONE authored offset per entry, shared by typed and deferred
                     // inline declarations, so same-specificity ties follow source order.
                     match *entry {
@@ -1050,6 +1122,47 @@ impl StyleTree {
                 specificity: (0, 0, 0),
                 source_order: 0,
             });
+            // HTML direction hints precede author rules and inherit into runs.
+            if page_tables {
+                if let Some(dir) = css::attribute(nodes, handle, "dir").and_then(|value| {
+                    if value.eq_ignore_ascii_case("rtl") {
+                        Some(Direction::Rtl)
+                    } else if value.eq_ignore_ascii_case("ltr") {
+                        Some(Direction::Ltr)
+                    } else {
+                        None
+                    }
+                }) {
+                    declarations.push(Declaration {
+                        property: Property::Direction,
+                        value: Value::Direction(dir),
+                        origin: Origin::UserAgent,
+                        important: false,
+                        specificity: (0, 0, 0),
+                        source_order: 0,
+                    });
+                }
+            }
+            // CSS tables inherit zero spacing by default. Only the HTML table
+            // UA rule introduces a two-pixel gap (or a cellspacing hint).
+            if page_tables && (parent.is_none() || table_display == Some(Display::Table)) {
+                let gap = if table_display == Some(Display::Table) {
+                    css::attribute(nodes, handle, "cellspacing")
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                        .unwrap_or(2)
+                        .min(32)
+                } else {
+                    0
+                };
+                declarations.push(Declaration {
+                    property: Property::BorderSpacing,
+                    value: Value::BorderSpacing(gap),
+                    origin: Origin::UserAgent,
+                    important: false,
+                    specificity: (0, 0, 0),
+                    source_order: 0,
+                });
+            }
             // Page-only legacy table width hint. A hint must lose to every author
             // declaration, including responsive rules and unrelated inline padding.
             if page_tables && AsRef::<str>::as_ref(&name.local) == "table" {
@@ -1219,8 +1332,10 @@ impl StyleTree {
                     source_order: 0,
                 });
             }
-            if AsRef::<str>::as_ref(&name.local) == "p" {
-                // The HTML user-agent sheet gives paragraphs 1em vertical
+            if AsRef::<str>::as_ref(&name.local) == "p"
+                || (page_tables && AsRef::<str>::as_ref(&name.local) == "pre")
+            {
+                // The HTML user-agent sheet gives p and pre 1em vertical
                 // margins; the cascade resolves the em against each
                 // paragraph's own computed font size.
                 for property in [Property::MarginTop, Property::MarginBottom] {
@@ -1428,7 +1543,8 @@ impl StyleTree {
                                 sub,
                                 if imp { " !important" } else { "" }
                             );
-                            let (typed, bad) = properties_with(
+                            let (typed, bad) = properties_for(
+                                page_tables,
                                 &text,
                                 text_deco,
                                 family_bind,
@@ -1454,7 +1570,8 @@ impl StyleTree {
                             // still wins the cascade, so a lower-priority declaration does NOT
                             // get to apply. That is why this pushes `unset` with the same
                             // specificity and order rather than dropping the declaration.
-                            let (typed, bad) = properties_with(
+                            let (typed, bad) = properties_for(
+                                page_tables,
                                 &format!("{}:unset", d.name),
                                 text_deco,
                                 family_bind,
@@ -1600,7 +1717,13 @@ impl StyleTree {
                     }
                 }
             }
-            let style = Computed::cascade(Some(inherited), &declarations);
+            let mut style = Computed::cascade(Some(inherited), &declarations);
+            if page_tables
+                && style.positioned.float != Float::None
+                && matches!(style.display, Display::Inline | Display::InlineBlock)
+            {
+                style.display = Display::Block;
+            }
             if dump_match {
                 println!(
                     "  -> computed display={:?} width={:?} mask_image={} font_size={:?}",
@@ -1649,7 +1772,10 @@ impl StyleTree {
                     .iter()
                     .any(|(attr, value)| match AsRef::<str>::as_ref(&attr) {
                         "hidden" => !value.trim().eq_ignore_ascii_case("until-found"),
-                        "dir" => !value.trim().eq_ignore_ascii_case("ltr"),
+                        "dir" => {
+                            !(value.trim().eq_ignore_ascii_case("ltr")
+                                || page_tables && value.eq_ignore_ascii_case("rtl"))
+                        }
                         // CANDIDATE (FL47, soundness): presentational hints. `align` maps to text-align (-webkit-center/right on a div centres or
                         // right-aligns BLOCK children too: ul1/bg66 b1,b2,b3,c5,c7 differed by 200 px); refused on every element (a few tags ignore
                         // it, e.g. section d1, but this build does not model which). On `body` the legacy colour/margin attributes set the canvas or
@@ -1744,14 +1870,32 @@ impl StyleTree {
                         .and_then(|(_, value)| value.trim().parse::<u32>().ok());
                     declared.map_or(2, |value| value.min(32))
                 },
-                text: None,
+                text: (page_tables
+                    && AsRef::<str>::as_ref(&name.local) == "br"
+                    && style.display != Display::None)
+                    .then(|| "\u{2028}".to_owned()),
                 style,
             });
             if let Some(parent) = parent {
                 tree.nodes[parent].children.push(index);
             }
+            let block_container = matches!(
+                style.display,
+                Display::Block
+                    | Display::InlineBlock
+                    | Display::TableCell
+                    | Display::TableCaption
+                    | Display::ListItem
+            );
+            if block_container
+                && !line_decls.is_empty()
+                && tree.page_first_line_colors.len() < MAX_GENERATED
+            {
+                tree.page_first_line_colors
+                    .insert(index, Computed::cascade(Some(style), &line_decls).color);
+            }
             if !initial_decls.is_empty()
-                && style.display == Display::Block
+                && block_container
                 && !normalize_rem(&mut initial_decls, root_font_px)
             {
                 if initials.len() < MAX_GENERATED {
@@ -1762,6 +1906,14 @@ impl StyleTree {
                 } else {
                     tree.generated_pseudo_skips += 1;
                 }
+            }
+            if style.display != Display::None {
+                counters.apply(
+                    std::mem::take(&mut generated[0]),
+                    parent,
+                    index,
+                    &tree.nodes,
+                );
             }
             let mut before_handle: Option<(usize, Computed)> = None;
             if pseudo_bad {
@@ -1774,7 +1926,7 @@ impl StyleTree {
                     (true, pseudo_hit_before, &mut pseudo_decls_before),
                     (false, pseudo_hit, &mut pseudo_decls),
                 ] {
-                    if !hit {
+                    if !hit || style.display == Display::None {
                         continue;
                     }
                     // Same normalisation and validation as an element's own cascade.
@@ -1797,14 +1949,15 @@ impl StyleTree {
                         tree.refuse();
                     }
                     // content normal/none: no box. content "": a box unless display:none.
-                    if pstyle.positioned.content == crate::computed_style::Content::Empty
+                    let effects = std::mem::take(&mut generated[if is_before { 1 } else { 2 }]);
+                    if effects.generates(pstyle.positioned.content)
                         && pstyle.display != Display::None
                     {
                         if pending.len() >= MAX_GENERATED {
                             tree.diagnostics.record(RefusalReason::RetainedNodes);
                             break;
                         }
-                        pending.push((is_before, pstyle));
+                        pending.push((is_before, pstyle, effects));
                         // LIFO placement: the ::after entry goes on the stack NOW
                         // (below the real children pushed afterwards) so it pops
                         // LAST; the ::before entry is pushed after the children
@@ -1833,10 +1986,44 @@ impl StyleTree {
                 stack.push((gen, Some(index), pstyle, Rc::clone(&vars_now)));
             }
         }
+        if page_tables {
+            fragments::generated_blocks(&mut tree.nodes, sources.as_deref_mut());
+            fragments::tables(&mut tree.nodes, sources.as_deref_mut());
+            fragments::split(&mut tree.nodes, sources.as_deref_mut());
+        }
         // Split only after selector matching, so these inline fragments never
         // affect sibling indices or change the source document.
         for (parent, initial) in initials {
-            let Some(&child) = tree.nodes[parent].children.first() else {
+            let mut parent = parent;
+            while let Some(&first) = tree.nodes[parent].children.first() {
+                if tree.nodes[first].text.is_some()
+                    || tree.nodes[first].style.display != Display::Inline
+                {
+                    break;
+                }
+                parent = first;
+            }
+            // An opening quote generated by ::before belongs to the
+            // first letter even when its glyph is in another text run.
+            let mut leading = 0;
+            if let [before, following, ..] = tree.nodes[parent].children.as_slice() {
+                if tree.nodes[*before].tag == "::before"
+                    && tree.nodes[*before]
+                        .text
+                        .as_deref()
+                        .is_some_and(|s| !s.is_empty() && initial_end(s).is_none())
+                    && tree.nodes[*following]
+                        .text
+                        .as_deref()
+                        .and_then(initial_end)
+                        .is_some()
+                {
+                    let before = *before;
+                    tree.nodes[before].style = initial;
+                    leading = 1;
+                }
+            }
+            let Some(&child) = tree.nodes[parent].children.get(leading) else {
                 continue;
             };
             let Some(text) = tree.nodes[child].text.as_deref() else {
@@ -1863,12 +2050,12 @@ impl StyleTree {
                 let mut suffix = tree.nodes[child].clone();
                 suffix.text = Some(rest);
                 tree.nodes.push(suffix);
-                tree.nodes[parent].children.insert(1, index + 1);
+                tree.nodes[parent].children.insert(leading + 1, index + 1);
                 if let Some(map) = sources.as_deref_mut() {
                     map.push(map[child]);
                 }
             }
-            tree.nodes[parent].children[0] = index;
+            tree.nodes[parent].children[leading] = index;
             tree.nodes[child].parent = Some(index);
             tree.nodes[child].text = Some(first);
             tree.nodes[child].style = initial;
@@ -2433,6 +2620,15 @@ fn matched_rules(
                     .and_then(|s| s.strip_suffix("]]>"))
                 {
                     contents.to_owned()
+                } else if page_tables
+                    && source.contains("&gt;")
+                    && nodes.iter().take(32).enumerate().any(|(i, _)| {
+                        css::attribute(nodes, i, "xmlns") == Some("http://www.w3.org/1999/xhtml")
+                    })
+                {
+                    // XHTML escapes child combinators in character data. Raw
+                    // HTML style elements and CDATA retain literal ampersands.
+                    source.replace("&gt;", ">")
                 } else {
                     source
                 }
@@ -2465,6 +2661,25 @@ fn matched_rules(
                 style_syntax::MediaFit::Screen => {}
                 style_syntax::MediaFit::Skip | style_syntax::MediaFit::Unknown => continue,
             }
+            let prelude;
+            let body_decls;
+            let mut rule = rule;
+            if page_tables {
+                prelude = page_css::tokens(rule.prelude);
+                body_decls = page_css::declarations(rule.declarations);
+                rule.prelude = &prelude;
+                rule.declarations = &body_decls;
+            }
+            // A pseudo-element cannot be the ancestor of another subject.
+            // An invalid member invalidates the entire ordinary selector list.
+            if page_tables
+                && rule.prelude.contains(':')
+                && css::ExtSelectorMembers::new(rule.prelude).any(generated::nonterminal_pseudo)
+            {
+                diagnostics.record(RefusalReason::CssSelector);
+                unsupported = true;
+                continue;
+            }
             let mut selectors: Box<dyn Iterator<Item = &str> + '_> = if ext_selectors {
                 Box::new(css::ExtSelectorMembers::new(rule.prelude))
             } else {
@@ -2475,14 +2690,22 @@ fn matched_rules(
             // `content: ''` can enroll. The enrollment allowlist below keeps
             // this tight.
             let mentions_pseudo = !ext_selectors && rule.prelude.contains("::");
+
+            let (ordinary, ops) = if page_tables {
+                generated::extract(rule.declarations)
+            } else {
+                (std::borrow::Cow::Borrowed(rule.declarations), Vec::new())
+            };
             let (properties, unknown) = block_entries(
-                rule.declarations,
+                page_tables,
+                &ordinary,
                 &mut deferred_table,
                 text_deco,
                 family_bind,
                 ext_selectors || mentions_pseudo,
                 fam,
             );
+
             let decls_incomplete = !style_syntax::declarations_complete(rule.declarations);
             // A rule whose WHOLE selector group only parses through the
             // basic ::before/::after hook: declarations outside the
@@ -2505,26 +2728,14 @@ fn matched_rules(
             }
             unsupported |= refused;
             for selector in selectors.by_ref().take(16) {
-                let parsed_selector =
-                    if page_tables && selector.trim_end().ends_with(":first-letter") {
-                        let selector = selector.trim();
-                        let base = selector
-                            .strip_suffix("::first-letter")
-                            .or_else(|| selector.strip_suffix(":first-letter"))
-                            .unwrap_or("");
-                        css::selector_ext(base)
-                            .filter(|s| s.pseudo == css::Pseudo::None && base.trim_end() == base)
-                            .map(|mut s| {
-                                s.pseudo = css::Pseudo::FirstLetter;
-                                s.specificity.2 = s.specificity.2.saturating_add(1);
-                                s
-                            })
-                    } else if ext_selectors {
-                        css::selector_ext(selector)
-                    } else {
-                        css::selector(selector.trim())
-                            .or_else(|| css::selector_basic_pseudo(selector.trim()))
-                    };
+                let parsed_selector = if page_tables {
+                    generated::selector(selector)
+                } else if ext_selectors {
+                    css::selector_ext(selector)
+                } else {
+                    css::selector(selector.trim())
+                        .or_else(|| css::selector_basic_pseudo(selector.trim()))
+                };
                 let Some(selector) = parsed_selector else {
                     diagnostics.record(RefusalReason::CssSelector);
                     unsupported = true;
@@ -2544,6 +2755,21 @@ fn matched_rules(
                     continue;
                 }
                 let pseudo_basic = !ext_selectors && selector.pseudo != crate::css::Pseudo::None;
+                for (op, important) in &ops {
+                    if rules.len() >= MAX_RULES {
+                        diagnostics.record(RefusalReason::ExpandedRules);
+                        return (rules, deferred_table, true, supplied, pseudo_skips);
+                    }
+                    rules.push(MatchedRule {
+                        op: Some(Rc::clone(op)),
+                        selector: selector.clone(),
+                        property: Property::Content,
+                        value: Value::Content(crate::computed_style::Content::Normal),
+                        important: *important,
+                        source_order: u32::try_from(rules.len()).unwrap_or(u32::MAX),
+                        deferred: None,
+                    });
+                }
                 for entry in &properties {
                     let (property, value, important, deferred) = match *entry {
                         Entry::Typed(p, v, i) => (p, v, i, None),
@@ -2563,6 +2789,7 @@ fn matched_rules(
                         continue;
                     }
                     rules.push(MatchedRule {
+                        op: None,
                         selector: selector.clone(),
                         property,
                         value,
@@ -2669,8 +2896,31 @@ pub(crate) fn properties(body: &str) -> (Vec<(Property, Value, bool)>, bool) {
 /// `em_font` (CANDIDATE, only the extended-CSS opt-in entry passes true) accepts `<number>em` for
 /// `font-size` as the exact parent-relative multiplier already used for percentages; every other
 /// entry, including the default, keeps `em` unrecognized there.
-#[expect(clippy::too_many_lines)]
 pub(crate) fn properties_with(
+    body: &str,
+    text_deco: bool,
+    family_bind: bool,
+    em_font: bool,
+    root_font_px: u32,
+    fam: &mut crate::font_family::FamilyTable,
+) -> (Vec<(Property, Value, bool)>, bool) {
+    properties_for(
+        false,
+        body,
+        text_deco,
+        family_bind,
+        em_font,
+        root_font_px,
+        fam,
+    )
+}
+#[expect(
+    clippy::too_many_lines,
+    clippy::fn_params_excessive_bools,
+    reason = "One declaration parser shared by independently gated CSS consumers."
+)]
+fn properties_for(
+    page_tables: bool,
     body: &str,
     text_deco: bool,
     family_bind: bool,
@@ -3035,7 +3285,7 @@ pub(crate) fn properties_with(
             }
             continue;
         }
-        match border_declarations(&name, value, em_font) {
+        match border_declarations(&name, value, em_font, page_tables) {
             BorderParse::NotBorder => {}
             BorderParse::Unsupported => {
                 unsupported = true;
@@ -3175,6 +3425,15 @@ pub(crate) fn properties_with(
             continue;
         }
         let parsed = match name.as_str() {
+            "z-index" if page_tables => parse_keyword(value)
+                .or_else(|| {
+                    if value == "auto" {
+                        Some(Value::ZIndex(0))
+                    } else {
+                        value.parse().ok().map(Value::ZIndex)
+                    }
+                })
+                .map(|v| (Property::ZIndex, v)),
             "position" => parse_keyword(value)
                 .or(match value {
                     "static" => Some(Value::Position(Position::Static)),
@@ -3215,7 +3474,10 @@ pub(crate) fn properties_with(
             "top" | "right" | "bottom" | "left" => parse_keyword(value)
                 .or_else(|| {
                     parse_margin(value)
-                        .filter(|v| matches!(v, Margin::Auto | Margin::Px(_)))
+                        .filter(|v| {
+                            matches!(v, Margin::Auto | Margin::Px(_))
+                                || (page_tables && matches!(v, Margin::Em(_)))
+                        })
                         .map(Value::Offset)
                 })
                 .map(|v| {
@@ -3238,8 +3500,19 @@ pub(crate) fn properties_with(
                     "list-item" => Some(Value::Display(Display::ListItem)),
                     "flex" => Some(Value::Display(Display::Flex)),
                     "inline-flex" => Some(Value::Display(Display::InlineFlex)),
-                    // Table roles are retained in the model, but author display
-                    // activation waits for anonymous-table fixup and grid paint.
+                    _ if page_tables => match value {
+                        "table" => Some(Display::Table),
+                        "inline-table" => Some(Display::InlineTable),
+                        "table-caption" => Some(Display::TableCaption),
+                        "table-header-group" => Some(Display::TableHeaderGroup),
+                        "table-footer-group" => Some(Display::TableFooterGroup),
+                        "table-row-group" => Some(Display::TableRowGroup),
+                        "table-row" => Some(Display::TableRow),
+                        "table-cell" => Some(Display::TableCell),
+                        "table-column" | "table-column-group" => Some(Display::TableColumn),
+                        _ => None,
+                    }
+                    .map(Value::Display),
                     _ => None,
                 })
                 .map(|value| (Property::Display, value)),
@@ -3709,6 +3982,20 @@ pub(crate) fn properties_with(
                     _ => None,
                 })
                 .map(|v| (Property::VerticalAlign, v)),
+            "caption-side" if page_tables => parse_keyword(value)
+                .or(match value {
+                    "bottom" => Some(Value::CaptionBottom(true)),
+                    "top" => Some(Value::CaptionBottom(false)),
+                    _ => None,
+                })
+                .map(|v| (Property::CaptionSide, v)),
+            "table-layout" if page_tables => parse_keyword(value)
+                .or(match value {
+                    "fixed" => Some(Value::FixedTable(true)),
+                    "auto" => Some(Value::FixedTable(false)),
+                    _ => None,
+                })
+                .map(|v| (Property::TableLayout, v)),
             // Separate must override an inherited collapse, even though it is the initial value.
             "border-collapse" if em_font => parse_keyword(value)
                 .or(match value {
@@ -3742,6 +4029,25 @@ pub(crate) fn properties_with(
                     })
                     .map(|v| (Property::TextTransform, v))
             }
+            "text-indent" if page_tables && value != "auto" => parse_keyword(value)
+                .or_else(|| parse_margin_value(value))
+                .map(|v| (Property::TextIndent, v)),
+            "font-variant-numeric" if page_tables => parse_keyword(value)
+                .or(match value {
+                    "tabular-nums" => Some(Value::TabularNumbers(Some(true))),
+                    "normal" | "proportional-nums" => Some(Value::TabularNumbers(Some(false))),
+                    _ => None,
+                })
+                .map(|v| (Property::FontVariantNumeric, v)),
+            "text-align-last" if page_tables => parse_keyword(value)
+                .or(match value {
+                    "auto" => Some(Value::TextAlign(TextAlign::Initial)),
+                    "left" => Some(Value::TextAlign(TextAlign::Left)),
+                    "right" => Some(Value::TextAlign(TextAlign::Right)),
+                    "center" => Some(Value::TextAlign(TextAlign::Center)),
+                    _ => None,
+                })
+                .map(|v| (Property::TextAlignLast, v)),
             "text-align" => parse_keyword(value)
                 .or(match value {
                     "left" => Some(Value::TextAlign(TextAlign::Left)),
@@ -5877,7 +6183,14 @@ fn split_top_level(value: &str) -> Option<Vec<&str>> {
     Some(tokens)
 }
 
-fn border_declarations(name: &str, value: &str, ext: bool) -> BorderParse {
+fn border_declarations(name: &str, value: &str, ext: bool, page_tables: bool) -> BorderParse {
+    let border_width = |token: &str| {
+        border_width(token).or_else(|| {
+            let em = parse_em(token)?;
+            (page_tables && em < crate::computed_style::PADDING_EM_FLAG)
+                .then_some(crate::computed_style::PADDING_EM_FLAG | em)
+        })
+    };
     let Some(rest) = name.strip_prefix("border") else {
         return BorderParse::NotBorder;
     };

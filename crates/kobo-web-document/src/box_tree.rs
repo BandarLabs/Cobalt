@@ -150,7 +150,8 @@ pub struct BoxTree {
     pub quirks: bool,
     /// CANDIDATE-local API growth (disclosed): copied from `StyleTree::ext`; stretch and centring of absolute leaves require it.
     pub ext: bool,
-    /// Page-view list markers keyed by box index; exact painters ignore these.
+    /// Sparse Page styles keyed by box index. Exact painters ignore these.
+    pub page_first_line_colors: std::collections::BTreeMap<usize, u32>,
     pub page_list_markers: std::collections::BTreeMap<usize, String>,
     /// BASIC-LANE generated content: declarations/rules skipped by the tight
     /// `::before/::after` enrollment allowlist, copied from the style tree so
@@ -3221,6 +3222,14 @@ impl BoxTree {
                 node
             })
             .collect();
+        self.page_first_line_colors = std::mem::take(&mut self.page_first_line_colors)
+            .into_iter()
+            .filter_map(|(i, v)| mapping.get(i).map(|&key| (key, v)))
+            .collect();
+        self.page_list_markers = std::mem::take(&mut self.page_list_markers)
+            .into_iter()
+            .filter_map(|(i, v)| mapping.get(i).map(|&key| (key, v)))
+            .collect();
         self.roots[0] = mapping[self.roots[0]];
         true
     }
@@ -3701,8 +3710,10 @@ impl BoxTree {
                     Display::ListItem if node.style.list_style_none => Some(BoxKind::Block),
                     Display::ListItem => Some(BoxKind::ListItem),
                     Display::Flex | Display::InlineFlex => Some(BoxKind::Flex),
-                    Display::Table => Some(BoxKind::Table),
-                    Display::TableRowGroup => Some(BoxKind::TableRowGroup),
+                    Display::InlineTable | Display::Table => Some(BoxKind::Table),
+                    Display::TableRowGroup
+                    | Display::TableHeaderGroup
+                    | Display::TableFooterGroup => Some(BoxKind::TableRowGroup),
                     Display::TableRow => Some(BoxKind::TableRow),
                     Display::TableCell => Some(BoxKind::TableCell),
                     Display::TableCaption => Some(BoxKind::TableCaption),
@@ -3810,6 +3821,9 @@ impl BoxTree {
                     })
                     .unwrap_or_else(|| "• ".to_owned());
                 tree.page_list_markers.insert(index, marker);
+            }
+            if let Some(color) = styled.page_first_line_colors.get(&source) {
+                tree.page_first_line_colors.insert(index, *color);
             }
             tree.boxes.push(CssBox {
                 inline_phrase: node.inline_phrase,
@@ -3947,6 +3961,11 @@ impl BoxTree {
             }
             let mut children = std::mem::take(&mut tree.boxes[index].children);
             children.sort_by_key(|&child| {
+                match tree.boxes[child].style.display {
+                    Display::TableHeaderGroup => return 0,
+                    Display::TableFooterGroup => return 2,
+                    _ => {}
+                }
                 match tree.boxes[child]
                     .source
                     .map(|i| styled.nodes[i].tag.as_str())

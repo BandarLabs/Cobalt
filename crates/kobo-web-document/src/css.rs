@@ -344,6 +344,7 @@ pub(crate) struct Selector {
 pub(crate) enum Pseudo {
     None,
     FirstLetter,
+    FirstLine,
     Before,
     After,
 }
@@ -554,7 +555,9 @@ pub(crate) fn referenced_attribute_names(css: &str) -> std::collections::BTreeSe
     // Selector-level references: every attribute selector the parser accepts. The text is folded
     // first because attribute names and selectors are ASCII case-insensitive in an HTML document,
     // and only names are read here.
-    let folded = css.to_ascii_lowercase();
+    // Use the same identifier decoding as Page. A dropped attribute
+    // referenced through a CSS escape cannot be treated as inert.
+    let folded = crate::style_tree::page_css::tokens(css).to_ascii_lowercase();
     // Preludes only: text at brace depth 0, from the last closing brace (or the start) to the next
     // opening brace. Anything inside a block is a declaration, not a selector.
     let bytes = folded.as_bytes();
@@ -1004,7 +1007,7 @@ fn single_class_only(s: &Simple) -> bool {
     plain.classes.clone_from(&s.classes);
     *s == plain
 }
-fn self_class_selector(class: String) -> Option<Selector> {
+pub(crate) fn self_class_selector(class: String) -> Option<Selector> {
     let mut arg = simple(".x")?;
     arg.ext = true;
     arg.classes = vec![class];

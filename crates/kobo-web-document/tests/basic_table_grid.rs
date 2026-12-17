@@ -720,8 +720,22 @@ fn padded_solid_caption_keeps_grid_and_its_own_border_box_above_table() {
 }
 
 #[test]
+fn fixed_caption_edges_paint_above_the_grid() {
+    let style=kobo_web_document::parse_basic_style_tree(
+        br"<!doctype html><style>caption{width:100px;height:60px;border:2px solid;background:#abcdef}</style><table><caption>Caption</caption><tr><td>A</td><td>B</td></tr></table>",
+        &[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
+    let (commands, stats, _) =
+        paint_basic_page(&BoxTree::from_style(&style), 300, 500, &Face).unwrap();
+    assert!(!stats.approximations.contains_key("table-stacked-fallback"));
+    assert_eq!(stats.text_blocks_painted, 3);
+    assert!(commands.iter().any(
+        |command| matches!(command,Command::Fill{rect,..} if rect.width==104 && rect.height==64)
+    ));
+}
+
+#[test]
 fn unsupported_caption_edges_keep_counted_fallback() {
-    for declaration in ["border:2px dashed black", "width:100px", "height:100px"] {
+    for declaration in ["border:2px dashed black", "width:50%", "height:50%"] {
         let html = format!("<!doctype html><table><caption style='{declaration}'>Caption</caption><tr><td>A</td><td>B</td></tr></table>");
         let style = kobo_web_document::parse_basic_style_tree(
             html.as_bytes(),
