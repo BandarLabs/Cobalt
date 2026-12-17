@@ -299,6 +299,9 @@ impl Parser {
         // sixteen grey keys in capitals louder than the story itself.
         builder = if self.keyboard_open {
             builder.keyboard(&self.keyboard, "Run")
+        } else if !self.listening() {
+            // A finished story has no verbs. Leave room for the final score.
+            builder.action_bar([("save", "Save"), ("restore", "Restore")])
         } else if let Some(verb) = self.asking {
             let mut choices: Vec<(String, String, bool)> = self
                 .objects()

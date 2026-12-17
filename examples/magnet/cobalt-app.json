@@ -3,10 +3,10 @@
   "display_name": "Magnet",
   "short_label": "Magnet",
   "summary": "Find the hall sensor behind the bezel and watch it respond to a magnet.",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "glyph": "magnet",
   "capabilities": [
     "cover-sensor"
   ],
-  "release_notes": "The line under Magnet found says which edge and how many changes, matching the facts below it."
+  "release_notes": "Reset the count from the bottom of the screen."
 }

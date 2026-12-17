@@ -4,8 +4,8 @@
   "short_label": "Fieldbook",
   "summary": "Log bird sightings anywhere and build your life list.",
   "page_description": "A field-ready eBird companion for quick sightings, species lookup, life lists, and checklist sharing.",
-  "version": "0.3.12",
-  "release_notes": "The outing you are still counting is marked as open on Today.",
+  "version": "0.3.13",
+  "release_notes": "Choose between finishing an outing and resuming it from one prompt.",
   "glyph": "binoculars",
   "capabilities": [],
   "setup": {
