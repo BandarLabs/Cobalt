@@ -83,6 +83,8 @@ pub enum Opens {
     /// Nothing: the card is the runtime's own warning that the battery is
     /// low, and a tap only takes it away. See [`crate::battery`].
     Battery,
+    /// Transient feedback for the foreground app. Tapping only dismisses it.
+    LinkUnavailable,
 }
 
 /// The card to draw, and what tapping it opens.
@@ -525,7 +527,7 @@ pub fn room_on(screen: Option<&kobo_ui::Screen>, typing: bool) -> Room {
 #[must_use]
 pub fn room_for(opens: &Opens, room: Room) -> Room {
     match (opens, room) {
-        (Opens::Battery, Room::Quiet) => Room::Show,
+        (Opens::Battery | Opens::LinkUnavailable, Room::Quiet) => Room::Show,
         _ => room,
     }
 }

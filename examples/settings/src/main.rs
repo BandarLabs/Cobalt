@@ -6522,6 +6522,25 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_storage_keeps_capacity_without_guessing_the_remainder() {
+        use kobo_sdk::{AppRunner, StoreResult};
+        for metrics in every_size_and_pose() {
+            let context = AppRunner::with_metrics(Settings::default(), metrics).context();
+            for (rows, message) in [("", "scan limit"), ("30 20 0 Books", "Some apps omitted")] {
+                let mut storage = super::storage::Storage::default();
+                storage.receive(StoreResult::Loaded {
+                    key: kobo_policy::storage::KEY.into(),
+                    value: Some(format!("13394984960 12553781248 partial\n{rows}").into_bytes()),
+                });
+                let screen = storage.screen(&context);
+                fits(&screen, metrics, "partial storage");
+                let text = drawn_words(&screen);
+                assert!(text.contains(message) && !text.contains("Other files"));
+            }
+        }
+    }
+
+    #[test]
     fn storage_pages_and_details_fit_and_return_to_the_same_rank() {
         use kobo_sdk::{AppRunner, StoreResult};
         for metrics in every_size_and_pose() {
