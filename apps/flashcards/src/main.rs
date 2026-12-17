@@ -1750,7 +1750,7 @@ fn rating_button(screen: ScreenBuilder, grade: Grade, saving: Option<Grade>) -> 
     if grade == Grade::Good {
         screen.primary_button_with_state(grade.action(), grade.label(), state)
     } else {
-        screen.button_with_state(grade.action(), grade.label(), state)
+        screen.outlined_button_with_state(grade.action(), grade.label(), state)
     }
 }
 

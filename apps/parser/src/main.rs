@@ -319,7 +319,11 @@ impl Parser {
                     .map(|&(name, label)| (name.to_owned(), label.to_owned(), false))
                     .collect::<Vec<_>>()
             };
-            let builder = builder.chips(run(verbs));
+            // Story verbs change with the game. Keep file actions in stable
+            // positions outside the verb palette.
+            let builder = builder
+                .chips(run(verbs))
+                .action_bar([("save", "Save"), ("restore", "Restore")]);
             // The ways out are one row of keys, a compass's worth, rather
             // than labels as narrow as "Up", which no finger could be sure
             // of at the smallest text.
@@ -1505,19 +1509,16 @@ fn sentence_case(text: &str) -> String {
     })
 }
 
-/// Commands the story actually understands, in a stable order, plus the
-/// app-owned save/restore screens. A story that never mentions a verb or a
+/// Commands the story actually understands, in a stable order.
+/// A story that never mentions a verb or a
 /// direction never offers it, so a tap can never answer "The story does not
 /// know that word."
 fn palette(machine: Option<&Machine>) -> Vec<(&'static str, &'static str)> {
-    let mut commands: Vec<(&'static str, &'static str)> = CHIPS
+    CHIPS
         .iter()
         .filter(|(probe, _, _, _)| machine.is_some_and(|machine| machine.knows_word(probe)))
         .map(|(_, name, label, _)| (*name, *label))
-        .collect();
-    commands.push(("save", "Save"));
-    commands.push(("restore", "Restore"));
-    commands
+        .collect()
 }
 
 /// Words that turn up on every page and are never the thing an owner wants
@@ -1813,8 +1814,6 @@ mod tests {
                 "Drop",
                 "Read",
                 "Light",
-                "Save",
-                "Restore"
             ]
         );
     }
@@ -1835,12 +1834,10 @@ mod tests {
             "south",
             "east",
             "west",
-            "save",
-            "restore",
         ] {
             assert!(names.contains(&expected), "missing {expected}");
         }
-        assert_eq!(names.last(), Some(&"restore"));
+        assert!(!names.contains(&"restore") && !names.contains(&"save"));
     }
 
     #[test]

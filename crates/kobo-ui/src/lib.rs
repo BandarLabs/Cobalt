@@ -306,6 +306,8 @@ pub enum Emphasis {
     Inline,
     /// A filled primary action sized to its words.
     CompactPrimary,
+    /// A thin boundary for a peer choice or an explicit alternative.
+    Outlined,
 }
 
 /// The deepest a [`Node::Quote`] is drawn.
@@ -3313,13 +3315,33 @@ fn layout_overlay(
         },
         text_lines: Vec::new(),
     });
+    // Keep tool hit targets fixed. Extend the paper up to the start of a
+    // partially covered line without reflowing the book when the menu opens.
+    let paper_top = if docked {
+        layout
+            .nodes
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.kind,
+                    LayoutKind::RichText(_) | LayoutKind::JustifiedText(..)
+                )
+            })
+            .map(|n| n.rect)
+            .filter(|r| r.y < y && r.y + r.height > y)
+            .map(|r| r.y)
+            .min()
+            .unwrap_or(y)
+    } else {
+        y
+    };
     layout.nodes.push(LayoutNode {
         id: overlay.id,
         rect: Rect {
             x,
-            y,
+            y: paper_top,
             width,
-            height,
+            height: height + (y - paper_top),
         },
         kind: LayoutKind::Overlay,
         text_lines: Vec::new(),
@@ -19402,6 +19424,25 @@ fn paint_layout(
                     node.rect,
                     FontSize::Body,
                     tone::PAPER,
+                    clip,
+                );
+            }
+            LayoutKind::Button(_, state, Emphasis::Outlined) => {
+                let enabled = state == ControlState::Enabled;
+                stroke_rounded_clipped(
+                    surface,
+                    node.rect,
+                    metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM),
+                    if enabled { tone::INK } else { tone::RULE },
+                    metrics.rule_thickness(),
+                    clip,
+                );
+                draw_centered(
+                    surface,
+                    &node.text_lines,
+                    node.rect,
+                    FontSize::Body,
+                    if enabled { tone::INK } else { tone::MUTED },
                     clip,
                 );
             }

@@ -821,6 +821,97 @@ impl ScreenBuilder {
         self.button_with_state(name, label, ControlState::Enabled)
     }
 
+    /// An explicit alternative beside a primary action or another choice.
+    /// Older readers safely fall back to their ordinary button.
+    #[must_use]
+    pub fn outlined_button(self, name: impl AsRef<str>, label: impl Into<String>) -> Self {
+        self.outlined_button_with_state(name, label, ControlState::Enabled)
+    }
+
+    /// Keeps the same boundary and tap geometry across state changes.
+    #[must_use]
+    pub fn outlined_button_with_state(
+        self,
+        name: impl AsRef<str>,
+        label: impl Into<String>,
+        state: ControlState,
+    ) -> Self {
+        let mut screen = self.button_with_state(name, label, state);
+        if let Some(Node::Button { emphasis, .. }) = screen.nodes.last_mut() {
+            *emphasis = Emphasis::Outlined;
+        }
+        screen
+    }
+
+    /// Equal alternatives that should remain recognisable as a group.
+    #[must_use]
+    pub fn choices<I, N, L>(self, actions: I) -> Self
+    where
+        I: IntoIterator<Item = (N, L)>,
+        N: AsRef<str>,
+        L: Into<String>,
+    {
+        self.band(
+            BandAlign::Middle,
+            actions.into_iter().map(|(name, label)| {
+                (SlotWidth::Fill, move |slot: Self| {
+                    slot.outlined_button(name, label)
+                })
+            }),
+        )
+    }
+
+    /// An outlined alternative followed by a filled main action.
+    #[must_use]
+    pub fn action_pair(
+        self,
+        secondary: (impl AsRef<str>, impl Into<String>),
+        primary: (impl AsRef<str>, impl Into<String>),
+    ) -> Self {
+        self.band(
+            BandAlign::Middle,
+            [
+                (
+                    SlotWidth::Fill,
+                    Box::new(move |slot: Self| slot.outlined_button(secondary.0, secondary.1))
+                        as Box<dyn FnOnce(Self) -> Self + '_>,
+                ),
+                (
+                    SlotWidth::Fill,
+                    Box::new(move |slot: Self| slot.primary_button(primary.0, primary.1)),
+                ),
+            ],
+        )
+    }
+
+    /// Keep the safe action in its usual leading position and emphasise it
+    /// when the other choice discards work or signs the reader out.
+    #[must_use]
+    pub fn confirm_loss(
+        self,
+        title: impl Into<String>,
+        question: impl Into<String>,
+        destructive: (impl AsRef<str>, impl Into<String>),
+        keep: (impl AsRef<str>, impl Into<String>),
+    ) -> Self {
+        self.dialog(title, keep.0.as_ref(), |s| {
+            s.text(question).band(
+                BandAlign::Middle,
+                [
+                    (
+                        SlotWidth::Fill,
+                        Box::new(|slot: Self| slot.primary_button(keep.0.as_ref(), keep.1))
+                            as Box<dyn FnOnce(Self) -> Self + '_>,
+                    ),
+                    (
+                        SlotWidth::Fill,
+                        Box::new(|slot: Self| slot.outlined_button(destructive.0, destructive.1)),
+                    ),
+                ],
+            )
+        })
+    }
+
     /// Adds a short underlined action beside the content it affects.
     /// Older runtimes draw the same action as an outlined button.
     #[must_use]
