@@ -52,7 +52,7 @@ const DEVICE_STATE: &str = "/mnt/onboard/.adds/cobalt/state";
 
 const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --browser-live | --no-browser]\n\
                      \x20      kobo sidekick setup [AGENT] | run [--foreground] | status [--json] | stop | sample | test [--json]\n\
-                     \x20      kobo sidekick keep [--once]\n\
+                     \x20      kobo sidekick keep [--once | --stay-awake]\n\
                      \n\
                      The helper on this computer that the reader's Sidekick and Deck apps talk to: a\n\
                      coding agent's questions are answered from the reader, and Deck's pads run here.\n\
@@ -74,6 +74,8 @@ const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader
                      \x20          its Tailscale name, once that reader is found on the same network\n\
                      \x20          and proves it is the saved one. The Cobalt window does this while\n\
                      \x20          it is open. --once looks once and stops.\n\
+                     \x20          On macOS, --stay-awake prevents system sleep on AC power\n\
+                     \x20          while this command runs. The display can still sleep.\n\
                      \x20 sample   Run the helper with made-up questions, to see the reader's side\n\
                      \x20          with no agent set up.\n\
                      \x20 test     Send the running helper one harmless question and print the answer\n\
@@ -85,11 +87,10 @@ const INIT_HELP: &str = "usage: kobo sidekick init [--sim | --device HOST | --re
 
 Pairs Sidekick, Deck, Books and Paperterm on the reader with this computer.
 Each is given where to reach this computer:
-  (neither)       This computer's address on the network it is on, which works
-                  while the reader is on the same network. When this computer is
-                  on a tailnet, its Tailscale name as well, which works from any
-                  network while Tailscale is on here and on the reader. Each app
-                  tries the one that last answered first, then the other.
+  (neither)       If Tailscale is on, try this computer’s tailnet name first,
+                  then its local address. Each app remembers which worked last.
+                  For use away from home, turn on Tailscale on both devices
+                  before pairing.
   --browser       Pair Browse for on-demand rendering. Selected page URLs go to this
                   computer over TLS. Requires Node.js and Chrome or Chromium.
   --browser-live  Also enable interactive tabs via Render with JavaScript.
@@ -143,6 +144,20 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             ("keep", []) => {
                 keep::command(false);
                 Ok(())
+            }
+            ("keep", [flag]) if flag == "--stay-awake" => {
+                #[cfg(target_os = "macos")]
+                {
+                    // Bound to this PID even if the terminal closes abruptly.
+                    let _assertion = Command::new("/usr/bin/caffeinate")
+                        .args(["-s", "-w", &std::process::id().to_string()])
+                        .spawn()
+                        .map_err(|error| format!("Couldn’t keep this Mac awake: {error}"))?;
+                    keep::command(false);
+                    Ok(())
+                }
+                #[cfg(not(target_os = "macos"))]
+                Err("--stay-awake is available only on macOS.".to_owned())
             }
             ("keep", [once]) if once == "--once" => {
                 keep::command(true);

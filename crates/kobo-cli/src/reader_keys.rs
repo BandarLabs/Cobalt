@@ -368,6 +368,9 @@ fn expected_at(config: &Path, host: &str, keys: &Keys) -> Option<String> {
         .iter()
         .filter(|reader| keys.of(&reader.serial).is_some())
         .filter_map(|reader| {
+            if reader.tunnel_at(host) {
+                return Some((0, reader.serial.clone()));
+            }
             reader
                 .addresses
                 .iter()
