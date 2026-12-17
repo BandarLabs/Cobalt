@@ -1458,7 +1458,9 @@ impl Lichess {
         {
             menu.push(("reconnect-board".to_owned(), "Reconnect".to_owned()));
         }
-        let turn = if !game.active() {
+        let turn = if game.state.status == "mate" {
+            "Checkmate"
+        } else if !game.active() {
             "Finished"
         } else if !live {
             "Reconnecting"
@@ -1472,7 +1474,11 @@ impl Lichess {
         let your_active = live && game.active() && game.my_turn();
         let opponent_active = live && game.active() && !game.my_turn();
         let game_kind = if game.rated { "Rated" } else { "Casual" };
-        let check = if game.check { " · Check" } else { "" };
+        let check = if game.active() && game.check {
+            " · Check"
+        } else {
+            ""
+        };
         // A game without a clock shows none, rather than a chip that never
         // moves, and nothing on the screen changes between moves. The owner's
         // clock gives way to Undo instead of to nothing: the board is sized to
@@ -7077,6 +7083,46 @@ mod tests {
     }
 
     #[test]
+    fn dismissing_checkmate_keeps_the_result_on_the_board() {
+        let mut app = ready_app();
+        let mut context = Context::default();
+        app.start_computer_game(&mut context);
+        let game = app.game.as_mut().unwrap();
+        let mut state = game.state.clone();
+        state.moves = ["f2f3", "e7e5", "g2g4", "d8h4"].map(str::to_owned).into();
+        game.apply(state).unwrap();
+        Lichess::finish_local_position(game);
+        assert_eq!(
+            app.game_screen(&context).overlay.unwrap().title,
+            "Black won by checkmate"
+        );
+
+        app.on_action(&mut context, action_id("dismiss-result"));
+        let screen = app.game_screen(&context);
+        assert!(screen.overlay.is_none());
+        for text_scale in TextScale::STEPS {
+            let metrics = DisplayMetrics {
+                text_scale,
+                ..CLARA_BW_METRICS
+            };
+            let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+            let lines: Vec<_> = layout.nodes.iter().flat_map(|n| &n.text_lines).collect();
+            assert!(
+                lines.iter().any(|line| line.contains("Checkmate")),
+                "{text_scale:?} {lines:?}"
+            );
+            assert!(!lines.iter().any(|line| line.ends_with(" · Check")));
+        }
+    }
+
+    #[test]
+    fn check_in_a_live_game_still_shows_whose_move_it_is() {
+        let app = app_with_game(&["e2e4", "d7d5", "f1b5"], Color::Black);
+        let board = format!("{:?}", app.game_screen(&Context::default()));
+        assert!(board.contains("Black · Your move · Rated · Bb5 · Check"));
+    }
+
+    #[test]
     fn closing_a_result_keeps_the_final_board_open() {
         let mut app = ready_app();
         let mut context = Context::default();
@@ -7086,7 +7132,9 @@ mod tests {
         app.on_action(&mut context, action_id("dismiss-result"));
         assert_eq!(app.route, Route::Game);
         assert!(app.game.is_some());
-        assert!(app.game_screen(&Context::default()).overlay.is_none());
+        let screen = app.game_screen(&context);
+        assert!(screen.overlay.is_none());
+        assert!(format!("{screen:?}").contains("White · Finished · Casual"));
     }
 
     #[test]
