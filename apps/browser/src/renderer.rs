@@ -1,7 +1,7 @@
 //! Each explicit request applies only to the current page. A failed
 //! request leaves its local copy and reading position intact.
 use kobo_browser_core::chromium::{self, Renderer};
-use kobo_sdk::{Context, Task, TaskId, TaskOutcome};
+use kobo_sdk::{Context, Task, TaskError, TaskId, TaskOutcome};
 use kobo_web_document::Url;
 
 #[derive(Default)]
@@ -11,6 +11,7 @@ pub struct Companion {
     active: Option<Attempt>,
     monochrome: bool,
     pub help: bool,
+    pub failure: Option<&'static str>,
     // Keep Try again on the failed URL when a snapshot request times out.
     pub failed_page: Option<kobo_browser_core::fetch::Failure>,
 }
@@ -127,8 +128,10 @@ impl Companion {
         let Some(attempt) = self.active.take_if(|a| id == a.timer || id == a.task) else {
             return Reply::Ignore;
         };
+        self.failure = Some("Rendering timed out. Try again or keep reading the local page.");
         if id == attempt.task {
             if let TaskOutcome::Completed(bytes) = outcome {
+                self.failure = Some("The computer replied without a usable page. Try a different page or continue in Reader.");
                 context.cancel(attempt.timer);
                 // A paired computer can answer without a usable snapshot.
                 // Trying the same page over its other address wastes another
@@ -153,6 +156,21 @@ impl Companion {
             if let Some(next) = self.post(context, url, attempt.index + 1, Some(attempt.timer)) {
                 return Reply::Retry(next);
             }
+            self.failure = Some(match outcome {
+                TaskOutcome::Failed(TaskError::TimedOut) => {
+                    "Rendering timed out. Try again or keep reading the local page."
+                }
+                TaskOutcome::Failed(TaskError::TooLarge) => {
+                    "The rendered page is too large. Continue in Reader."
+                }
+                TaskOutcome::Failed(TaskError::Unauthorized) => {
+                    "Pair Browse again in Sidekick on your computer."
+                }
+                TaskOutcome::Failed(TaskError::Denied) => {
+                    "Allow network access for Browse in Settings."
+                }
+                _ => "Check Wi-Fi and start Sidekick on your computer.",
+            });
             context.cancel(attempt.timer);
         } else {
             context.cancel(attempt.task);
