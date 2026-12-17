@@ -2271,3 +2271,20 @@ fn a_grabbed_scrollbar_keeps_the_release_even_beyond_the_track() {
         Touch::Up { x: 1060, y: 1343 }
     ));
 }
+
+#[test]
+fn only_a_foreground_network_app_can_forward_a_web_address() {
+    let network = kobo_policy::Declared::parse(["network"]).unwrap();
+    assert!(super::may_open_web_link(true, "news", &network));
+    assert!(!super::may_open_web_link(false, "news", &network));
+    assert!(!super::may_open_web_link(
+        true,
+        kobo_protocol::WEB_BROWSER,
+        &network
+    ));
+    assert!(!super::may_open_web_link(
+        true,
+        "notes",
+        &kobo_policy::Declared::default()
+    ));
+}

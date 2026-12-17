@@ -93,6 +93,20 @@ impl History {
         }
     }
 
+    /// A back or forward entry followed a redirect. Preserve both stacks,
+    /// but never carry a reading position across documents.
+    pub fn redirected(&mut self, url: &Url) {
+        if let Some(entry) = self.entries.get_mut(self.current) {
+            if entry.url != *url {
+                *entry = Entry {
+                    url: url.clone(),
+                    page: 0,
+                    place: None,
+                };
+            }
+        }
+    }
+
     /// Records the page the reader is on now.
     pub fn set_page(&mut self, page: usize) {
         self.set_position(page, None);

@@ -1609,7 +1609,9 @@ impl Context {
     }
 
     /// Open a web address in the system browser. Builders also accept an
-    /// HTTP(S) URL as the action name of a link, row or button.
+    /// HTTP(S) URL as the action name of a link, row or button. Installed
+    /// apps need the network capability and must be in the foreground.
+    /// A true return value means the URL was queued, not that it was opened.
     pub fn open_url(&mut self, url: &str) -> bool {
         if !kobo_protocol::is_web_url(url) {
             return false;

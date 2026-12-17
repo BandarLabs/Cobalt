@@ -5584,7 +5584,7 @@ fn both_routes_to_the_computer_share_one_render_deadline() {
         .find_map(|cmd| match cmd {
             kobo_sdk::Command::Spawn {
                 task,
-                work: Task::Sleep { seconds: 6 },
+                work: Task::Sleep { seconds: 13 },
             } => Some(*task),
             _ => None,
         })
@@ -6938,4 +6938,115 @@ fn automatic_page_moves_a_tall_png_to_the_strip_decoder() {
     let shown = r.task_outcome(requests[0].0, TaskOutcome::Completed(bytes));
     assert!(!put_pictures(&shown).is_empty());
     assert!(fetches(&shown).is_empty());
+}
+
+#[test]
+fn visible_pictures_wait_for_a_free_task_instead_of_failing() {
+    let runner = runner(TextScale::Default);
+    let mut context = runner.context();
+    let mut pictures = pictures::Pictures::default();
+    let wanted = [0, 1, 2, 3, 4, 5];
+    let source = |i| Some(format!("https://example.org/{i}.png"));
+    pictures.want(&mut context, &wanted, source, |_, _, _| None);
+    assert!(pictures.waiting_for_slot());
+    assert!(pictures.state(4).is_none());
+    // The next callback has two free slots. The first four are already pending.
+    let mut next = runner.context();
+    pictures.want(&mut next, &wanted, source, |_, _, _| None);
+    assert!(!pictures.waiting_for_slot());
+    assert_eq!(next.tasks_in_flight(), 2);
+    assert!(matches!(
+        pictures.state(5),
+        Some(pictures::State::Fetching(_))
+    ));
+}
+
+#[test]
+fn ordinary_http_links_upgrade_before_fetch_and_history() {
+    let mut app = Browser::default();
+    let mut c = Context::default();
+    app.open(&mut c, &Url::parse("http://example.com:80/page").unwrap());
+    assert_eq!(
+        app.pending.unwrap().url.to_string(),
+        "https://example.com/page"
+    );
+}
+
+#[test]
+fn redirected_pages_use_the_final_address_for_history_and_links() {
+    let mut r = runner(TextScale::Default);
+    r.open_url("https://example.com/go");
+    let id = pending_task(&r);
+    r.task_outcome(id, TaskOutcome::Completed(b"\0Cobalt-URL https://example.org/books/\n<title>Books</title><p><a href='first'>First</a></p>".to_vec()));
+    let dest = "https://example.org/books/";
+    assert_eq!(r.app().history.current().unwrap().url.to_string(), dest);
+    assert_eq!(r.app().loaded.as_ref().unwrap().url.to_string(), dest);
+    assert!(r
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .document
+        .links
+        .iter()
+        .any(|link| link.target.to_string() == "https://example.org/books/first"));
+}
+
+#[test]
+fn a_legacy_runtime_retry_does_not_trust_an_address_in_the_body() {
+    let mut r = runner(TextScale::Default);
+    r.open_url("https://example.com/go");
+    let id = pending_task(&r);
+    let retry = r.task_outcome(id, TaskOutcome::Failed(TaskError::Denied));
+    let requests = fetches(&retry);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].2.len(), 1);
+    let id = pending_task(&r);
+    r.task_outcome(
+        id,
+        TaskOutcome::Completed(
+            b"\0Cobalt-URL https://example.org/books/\n<title>Books</title>".to_vec(),
+        ),
+    );
+    assert!(!r
+        .app()
+        .history
+        .entries()
+        .iter()
+        .any(|e| e.url.to_string().contains("example.org/books/")));
+}
+
+#[test]
+fn a_relative_refresh_uses_the_final_https_directory() {
+    let mut r = runner(TextScale::Default);
+    r.open_url("https://example.com/go");
+    let id = pending_task(&r);
+    let commands = r.task_outcome(
+        id,
+        TaskOutcome::Completed(
+            b"\0Cobalt-URL https://example.org/books/\n<head><meta http-equiv='refresh' content='0;url=first'></head>".to_vec(),
+        ),
+    );
+    let requests = fetches(&commands);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].1, "https://example.org/books/first");
+    assert_eq!(r.app().pending.as_ref().unwrap().refreshes, 1);
+}
+
+#[test]
+fn a_denied_post_never_retries_as_a_legacy_page_request() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(
+        &mut r,
+        "<form action='/find' method=POST><input name=q><input type=submit></form>",
+    );
+    r.action(action_id("edit-search"));
+    r.app_mut().form_entry.open_with("tea");
+    r.action(action_id("kb.enter"));
+    r.action(action_id("send-post"));
+    let id = pending_task(&r);
+    let commands = r.task_outcome(id, TaskOutcome::Failed(TaskError::Denied));
+    assert!(fetches(&commands).is_empty());
+    assert!(r.app().pending.is_none());
+    assert!(matches!(r.app().view, View::PostFailed(_)));
 }

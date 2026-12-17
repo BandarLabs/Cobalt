@@ -155,6 +155,7 @@ enum View {
 
 /// A fetch in flight, and what to do with history when it lands.
 struct Pending {
+    report_address: bool,
     post: bool,
     refreshes: u8,
     task: TaskId,
@@ -366,6 +367,22 @@ fn lower_first(words: &str) -> String {
     })
 }
 
+fn page_response<'a>(url: &mut Url, body: &'a [u8]) -> Option<&'a [u8]> {
+    let Some(framed) = body.strip_prefix(b"\0Cobalt-URL ") else {
+        return Some(body);
+    };
+    let end = framed.iter().position(|&b| b == b'\n')?;
+    let target = std::str::from_utf8(&framed[..end]).ok()?;
+    if !target.starts_with("https://") || target.len() > 4096 {
+        return None;
+    }
+    let final_url = Url::parse(target).ok()?;
+    if !url.same_document(&final_url) {
+        *url = final_url;
+    }
+    Some(&framed[end + 1..])
+}
+
 /// The address a page is kept under: fragments name places in one page.
 fn cache_key(url: &Url) -> String {
     url.without_fragment().to_string()
@@ -396,6 +413,7 @@ impl Browser {
     }
 
     fn open(&mut self, context: &mut Context, url: &Url) {
+        let url = &url.upgraded();
         if self.downloads.busy() {
             return;
         }
@@ -498,9 +516,73 @@ impl Browser {
         }
     }
 
+    fn page_outcome(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        let Some(mut pending) = self.pending.take_if(|pending| pending.task == task) else {
+            // An answer to a request that was cancelled or replaced.
+            return;
+        };
+        self.clock.stop(context);
+        match outcome {
+            TaskOutcome::Completed(body) => {
+                let page = if pending.report_address {
+                    page_response(&mut pending.url, &body)
+                } else {
+                    Some(body.as_slice())
+                };
+                if let Some(page) = page {
+                    if self.follow_refresh(context, &pending, page) {
+                        self.show(context);
+                        return;
+                    }
+                    if pending.post {
+                        self.display(context, pending.url, None, page, None);
+                    } else {
+                        self.arrived(context, &pending, page);
+                    }
+                } else {
+                    self.failed(
+                        context,
+                        &pending.url,
+                        Failure::Unreachable,
+                        pending.stepped_from,
+                    );
+                }
+            }
+            // Older runtimes reject unknown control headers before any GET.
+            // Never interpret page bytes from the unframed retry as metadata.
+            TaskOutcome::Failed(TaskError::Denied) if pending.report_address => {
+                pending.report_address = false;
+                if let Some(task) = Self::direct(context, &pending.url, false) {
+                    pending.task = task;
+                    self.pending = Some(pending);
+                    self.clock.start(context);
+                } else {
+                    self.failed(context, &pending.url, Failure::Denied, pending.stepped_from);
+                }
+            }
+            TaskOutcome::Failed(error) if pending.post => {
+                self.view = View::PostFailed(failure(error));
+            }
+            TaskOutcome::Failed(error) => {
+                self.failed(context, &pending.url, failure(error), pending.stepped_from);
+            }
+            TaskOutcome::Cancelled => {
+                if let Some(position) = pending.stepped_from {
+                    self.history.return_to(position);
+                }
+                self.view = View::Page;
+            }
+        }
+        self.show(context);
+    }
+
     /// Asks the runtime for a page. One at a time: a new request replaces
     /// the one in flight.
-    fn direct(context: &mut Context, url: &Url) -> Option<TaskId> {
+    fn direct(context: &mut Context, url: &Url, report_address: bool) -> Option<TaskId> {
+        let mut headers = vec![Header::new("Accept", fetch::ACCEPT)];
+        if report_address {
+            headers.push(Header::new("X-Cobalt-Final-URL", "1"));
+        }
         context.spawn(Task::Fetch {
             url: archive::Page::for_url(url).map_or_else(
                 || url.without_fragment().to_string(),
@@ -509,7 +591,7 @@ impl Browser {
             offset: 0,
             max_bytes: fetch::MAX_PAGE_BYTES,
             credential: None,
-            headers: vec![Header::new("Accept", fetch::ACCEPT)],
+            headers,
         })
     }
 
@@ -547,6 +629,7 @@ impl Browser {
                 });
                 if let Some(task) = task {
                     self.pending = Some(Pending {
+                        report_address: false,
                         post: true,
                         refreshes: 0,
                         task,
@@ -569,10 +652,12 @@ impl Browser {
     fn fetch(&mut self, context: &mut Context, url: &Url, stepped_from: Option<usize>) {
         self.begin_navigation(context);
         // Pairing is permission to offer JavaScript, never to share navigation.
-        let task = Self::direct(context, url);
+        let report_address = archive::Page::for_url(url).is_none();
+        let task = Self::direct(context, url, report_address);
         match task {
             Some(task) => {
                 self.pending = Some(Pending {
+                    report_address,
                     post: false,
                     refreshes: 0,
                     task,
@@ -651,32 +736,6 @@ impl Browser {
         true
     }
 
-    fn finish_request(&mut self, context: &mut Context, pending: Pending, outcome: TaskOutcome) {
-        self.clock.stop(context);
-        match outcome {
-            TaskOutcome::Completed(ref body) if self.follow_refresh(context, &pending, body) => {}
-            // A POST response is not a GET representation of its action.
-            // Neither cache it under that address nor replay a failed write.
-            TaskOutcome::Completed(body) if pending.post => {
-                self.display(context, pending.url, None, &body, None);
-            }
-            TaskOutcome::Failed(error) if pending.post => {
-                self.view = View::PostFailed(failure(error));
-            }
-            TaskOutcome::Completed(body) => self.arrived(context, &pending, &body),
-            TaskOutcome::Failed(error) => {
-                self.failed(context, &pending.url, failure(error), pending.stepped_from);
-            }
-            TaskOutcome::Cancelled => {
-                if let Some(position) = pending.stepped_from {
-                    self.history.return_to(position);
-                }
-                self.view = View::Page;
-            }
-        }
-        self.show(context);
-    }
-
     fn arrived(&mut self, context: &mut Context, pending: &Pending, body: &[u8]) {
         let adapted = archive::Page::for_url(&pending.url).and_then(|page| page.render(body));
         let article = wikipedia::article(&pending.url, body);
@@ -715,6 +774,8 @@ impl Browser {
             kind => {
                 if stepped_from.is_none() {
                     let _ = self.navigate(url.clone());
+                } else {
+                    self.history.redirected(&url);
                 }
                 // Before the page is laid out, so the pictures on its first
                 // screen are measured on the page and not the Loading screen.
@@ -2291,6 +2352,7 @@ impl Browser {
                 _ => None,
             };
             self.pending = Some(Pending {
+                report_address: false,
                 post: false,
                 refreshes: 0,
                 task,
@@ -3153,7 +3215,7 @@ impl Browser {
                 };
                 panel.text(reason).button("dismiss-js","Got it")
             } else if self.companion.paired() {
-                panel.text("JavaScript is unavailable. Check Wi-Fi and start Sidekick on your paired computer.")
+                panel.text("No page came back. Check Wi-Fi and Sidekick on your computer. Some sites block this view.")
                     .secondary("kobo sidekick run")
                     .buttons([("dismiss-js","Dismiss"),("retry-js","Try again")])
             } else {
@@ -4028,6 +4090,12 @@ impl KoboApp for Browser {
     }
 
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        if self.pictures.waiting_for_slot()
+            && self.pending.is_none()
+            && matches!(self.view, View::Page)
+        {
+            self.fetch_pictures(context);
+        }
         if self.pdf_result(context, task, &outcome) {
             return;
         }
@@ -4119,11 +4187,7 @@ impl KoboApp for Browser {
                 }
             }
         }
-        let Some(pending) = self.pending.take_if(|pending| pending.task == task) else {
-            // An answer to a request that was cancelled or replaced.
-            return;
-        };
-        self.finish_request(context, pending, outcome);
+        self.page_outcome(context, task, outcome);
     }
 
     fn on_device_result(

@@ -115,6 +115,8 @@ const MAX_RETRY_AFTER_SECONDS: u32 = 60 * 60;
 /// Runtime-only behavior layered on the existing protocol-11 request shape.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RequestOptions {
+    /// Prefix an uncredentialed page with the transport's final HTTPS address.
+    pub report_address: bool,
     /// Return a small status envelope for HTTP 429 instead of flattening it
     /// into `NotFound`, so an opted-in application can honor `Retry-After`.
     pub report_rate_limit: bool,
@@ -641,10 +643,32 @@ pub fn fetch_from_controlled(
     options: RequestOptions,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, TaskError> {
-    fetch_checked(
+    let fetched = fetch_checked(
         url, offset, max_bytes, credential, headers, options, false, cancel,
-    )
-    .map(|fetched| fetched.body)
+    )?;
+    if options.report_address {
+        addressed_page(fetched, max_bytes)
+    } else {
+        Ok(fetched.body)
+    }
+}
+
+// Always frame opted-in responses, including unchanged destinations. A
+// server-supplied body must never be able to claim another site's address.
+fn addressed_page(fetched: Fetched, limit: u32) -> Result<Vec<u8>, TaskError> {
+    let Fetched { address, mut body } = fetched;
+    if address.len() > 4096 || address.contains(['\n', '\r']) {
+        return Err(TaskError::TooLarge);
+    }
+    let prefix = format!("\0Cobalt-URL {address}\n");
+    let size = prefix.len().saturating_add(body.len());
+    if size > limit as usize {
+        return Err(TaskError::TooLarge);
+    }
+    body.resize(size, 0);
+    body.copy_within(..size - prefix.len(), prefix.len());
+    body[..prefix.len()].copy_from_slice(prefix.as_bytes());
+    Ok(body)
 }
 
 /// A body, and the address it was served from once redirects were followed.
@@ -3292,5 +3316,21 @@ mod tests {
             );
             assert_eq!(refused, Err(TaskError::Denied));
         }
+    }
+}
+
+#[cfg(test)]
+mod addressed_page_tests {
+    use super::{addressed_page, Fetched, TaskError};
+
+    #[test]
+    fn a_response_cannot_supply_its_own_origin_or_exceed_the_cap() {
+        let page = Fetched {
+            address: "https://example.org/".into(),
+            body: b"\0Cobalt-URL https://other.example/\ntext".to_vec(),
+        };
+        let framed = addressed_page(page.clone(), 100).unwrap();
+        assert!(framed.starts_with(b"\0Cobalt-URL https://example.org/\n\0Cobalt-URL"));
+        assert_eq!(addressed_page(page, 48), Err(TaskError::TooLarge));
     }
 }

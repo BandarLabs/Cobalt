@@ -24,7 +24,14 @@ helper.
    unavailable, start it and choose **Try again** or dismiss the dialog.
    Reloading an ordinary page or opening another link stays local.
 4. To remove the pairing, run `kobo sidekick init --no-browser` for that
-   reader and reopen Browse.
+   reader using the same saved name or device address. Reopen Browse.
+   If the reader is lost, run `kobo sidekick revoke-browser` on the computer.
+   This revokes every Browse credential on that computer without contacting a reader.
+
+Restart Sidekick after updating it. Old shared pairings allow snapshots only.
+The first explicit Browse pairing change retires the shared credential for
+all readers. Pair each reader again to give it a separate credential.
+Pairing again with the same reader name or address replaces its previous grant.
 
 The reader sends the HTTPS page URL over paired TLS. Paths can include
 private information. Pages with queries, local names, IP literals or

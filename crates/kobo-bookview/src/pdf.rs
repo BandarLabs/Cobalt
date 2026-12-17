@@ -13,7 +13,7 @@ pub struct Pdf {
     place: Place,
     pages: u32,
     picture: Option<TilePicture>,
-    displayed: Option<u32>,
+    displayed: Option<Place>,
     controls: bool,
     error: Option<&'static str>,
     pending: Option<(TaskId, Place)>,
@@ -22,11 +22,22 @@ pub struct Pdf {
 
 impl Pdf {
     pub fn open(c: &mut Context, id: String, title: String, shelf: bool, page: u32) -> Self {
+        Self::resume(c, id, title, shelf, (page, 0))
+    }
+
+    /// Resume at the last displayed page and column, both in worker coordinates.
+    pub fn resume(
+        c: &mut Context,
+        id: String,
+        title: String,
+        shelf: bool,
+        place: (u32, u8),
+    ) -> Self {
         let mut pdf = Self {
             id,
             title,
             shelf,
-            place: (page, 0),
+            place,
             pages: 0,
             picture: None,
             displayed: None,
@@ -40,7 +51,12 @@ impl Pdf {
     }
     #[must_use]
     pub fn position(&self) -> Option<(u32, u32)> {
-        self.displayed.map(|page| (page + 1, self.pages))
+        self.displayed.map(|(page, _)| (page + 1, self.pages))
+    }
+
+    #[must_use]
+    pub fn displayed_place(&self) -> Option<(u32, u8)> {
+        self.displayed
     }
 
     fn request(&mut self, c: &mut Context, place: Place) {
@@ -106,7 +122,7 @@ impl Pdf {
             self.error = Some("This page could not be displayed.");
             return;
         }
-        self.displayed = Some(self.place.0);
+        self.displayed = Some(self.place);
         if let Some(next) = self.neighbour(true) {
             self.request(c, next);
         }
@@ -128,10 +144,6 @@ impl Pdf {
             }
             TaskOutcome::Failed(TaskError::NotFound) => {
                 self.error = Some("The file or PDF reader is unavailable.");
-            }
-            _ if self.place.0 > 0 && self.pages == 0 => {
-                self.place = (0, 0);
-                self.request(c, self.place);
             }
             _ => self.error = Some("This page could not be read."),
         }
@@ -185,6 +197,8 @@ impl Pdf {
             if page < self.pages {
                 self.go(c, (page, 0));
             }
+        } else if a == action_id("pdf-start") {
+            self.go(c, (0, 0));
         } else if a == action_id("pdf-retry") {
             self.go(c, self.place);
         } else {
@@ -203,11 +217,15 @@ impl Pdf {
             .top_bar(&self.title)
             .owns_back(true);
         if let Some(problem) = self.error {
-            return b
+            let b = b
                 .heading("PDF")
                 .text(problem)
-                .inline_action("pdf-retry", "Try again")
-                .build();
+                .inline_action("pdf-retry", "Try again");
+            return if self.place == (0, 0) {
+                b.build()
+            } else {
+                b.inline_action("pdf-start", "Open first page").build()
+            };
         }
         let Some(pic) = self.picture else {
             return b.activity("Opening PDF", None).build();
@@ -259,6 +277,18 @@ mod tests {
         }
         data.push(255);
         TaskOutcome::Completed(data)
+    }
+
+    #[test]
+    fn a_failed_resume_retries_the_saved_page() {
+        let mut c = Context::default();
+        let mut pdf = Pdf::open(&mut c, "doc.pdf".into(), "Book".into(), false, 17);
+        let task = pdf.pending.unwrap().0;
+        pdf.woke(&mut c, task, &TaskOutcome::Failed(TaskError::Unreachable));
+        assert!(pdf.error.is_some());
+        assert_eq!(pdf.position(), None);
+        pdf.act(&mut c, action_id("pdf-retry"));
+        assert_eq!(pdf.pending.unwrap().1, (17, 0));
     }
 
     #[test]

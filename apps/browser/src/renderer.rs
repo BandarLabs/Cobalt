@@ -95,9 +95,10 @@ impl Companion {
         let body = request.build().to_json();
         // Wi-Fi and Tailscale are two routes to one computer. Give the
         // entire navigation one deadline, even when the first route fails.
+        // Sidekick allows 12 seconds including browser startup and cleanup.
         let timer = match deadline {
             Some(timer) => timer,
-            None => context.spawn(Task::Sleep { seconds: 6 })?,
+            None => context.spawn(Task::Sleep { seconds: 13 })?,
         };
         let Some(task) = context.spawn(Task::Post {
             url: endpoint.into(),
