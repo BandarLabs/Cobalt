@@ -470,7 +470,7 @@ impl Filter {
     const fn option(self) -> (&'static str, &'static str) {
         match self {
             Self::All => ("filter-all", "All"),
-            Self::Reading => ("filter-reading", "Reading"),
+            Self::Reading => ("filter-reading", "Recent reads"),
             Self::Epub => ("filter-epub", "EPUB"),
             Self::Documents => ("filter-documents", "Documents"),
             Self::Downloaded => ("filter-downloaded", "Downloaded"),
@@ -1271,7 +1271,7 @@ impl Books {
                 Filter::All => true,
                 Filter::Reading => self.percent_read(&doc.id).is_some_and(|p| p < 100),
                 Filter::Epub => doc.kind == Kind::Epub,
-                Filter::Documents => doc.kind != Kind::Epub,
+                Filter::Documents => matches!(doc.kind, Kind::Markdown | Kind::Text | Kind::Html),
                 Filter::Downloaded => doc.on_card,
                 Filter::Cloud => !doc.on_card,
                 Filter::Pdf => doc.kind == Kind::Pdf,
@@ -2455,13 +2455,13 @@ impl Books {
         }
         let (page, pages) = self.book.reader_mut().map_or((1, 1), |reader| {
             if reader.layout_pending() {
-                // Preserve the last exact count. Zero of one is an
-                // opened book whose pagination has never completed.
-                return self
-                    .recent
-                    .iter()
-                    .find(|place| place.id == id && place.opened())
-                    .map_or((0, 1), |place| (place.page, place.pages));
+                // The block position follows page turns even before page
+                // numbers exist. Never report a provisional place as finished.
+                let blocks = u32::try_from(reader.document().blocks.len())
+                    .unwrap_or(u32::MAX)
+                    .max(1);
+                let at = reader.memory().at.min(blocks - 1);
+                return (at, blocks);
             }
             (
                 u32::try_from(reader.page_number()).unwrap_or(u32::MAX),
@@ -5429,6 +5429,7 @@ mod tests {
             .any(|command| matches!(command, Command::Cancel(id) if *id == task)));
         assert!(runner.app().book.reader().is_none());
         assert!(runner.app().recent[0].percent() < 100);
+        assert_eq!(runner.app().recent[0].page, at);
         assert_eq!(
             runner
                 .app()
