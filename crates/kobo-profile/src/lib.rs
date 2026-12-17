@@ -1199,6 +1199,78 @@ pub enum HandBack {
     Reboot,
 }
 
+/// Kobo Forma N782, product 377. The owner reported the geometry, identity
+/// and physical taps in BandarLabs/Cobalt#305 on firmware 4.38.23828.
+/// With the buttons on the right (rotation 3), raw X increases down the
+/// left edge and raw Y decreases along the bottom edge toward the right.
+/// The other portrait pose and the 32 GB model (380) remain unverified.
+///
+/// Two snapshot restores timed out before a reboot. Keep the normal update
+/// wait and provisional i.MX light controls pending recovery and exit tests.
+pub const FORMA_377: DeviceProfile = DeviceProfile {
+    id: "forma-377",
+    model: "Kobo Forma",
+    device_code: 377,
+    device_tree_model: "Freescale i.MX6SLL NTX Board",
+    compatible_fragments: &["fsl,imx6sll"],
+    framebuffer_id: "mxc_epdc_fb",
+    framebuffer_controller: FramebufferController::MxcfbV2,
+    completion_wait: CompletionWait::ReliableIoctl,
+    width: 1440,
+    height: 1920,
+    pixels_per_inch: 300,
+    virtual_width: 1440,
+    virtual_height: 1920,
+    x_offset: 0,
+    y_offset: 0,
+    bits_per_pixel: 32,
+    grayscale: 0,
+    stride: 5760,
+    memory_length: 11_796_480,
+    framebuffer_kind: 0,
+    framebuffer_visual: 2,
+    rotation: 3,
+    red: Bitfield {
+        offset: 16,
+        length: 8,
+        msb_right: 0,
+    },
+    green: Bitfield {
+        offset: 8,
+        length: 8,
+        msb_right: 0,
+    },
+    blue: Bitfield {
+        offset: 0,
+        length: 8,
+        msb_right: 0,
+    },
+    alpha: Bitfield {
+        offset: 24,
+        length: 8,
+        msb_right: 0,
+    },
+    touch_transform: TouchTransform::TransposeMirrorX,
+    reference_rotation: 3,
+    verified_rotations: &[3],
+    geometry_rule: GeometryRule::Fixed,
+    touch_name: "cyttsp5_mt",
+    touch_x_min: 0,
+    touch_x_max: 1919,
+    touch_y_min: 0,
+    touch_y_max: 1439,
+    serial_prefix: "N782",
+    firmware_versions: &["4.38.23828"],
+    kernel_release: "4.1.15-00287-gc98fdced63d6",
+    write_ready: false,
+    leftover_radio_daemons: &[],
+    hand_back: HandBack::Reboot,
+    reap_nickel_supplicant: false,
+    colour_panel: false,
+    front_light: LightLayout::Imx,
+    warmth: Warmth::Unmapped,
+};
+
 pub const SUPPORTED_PROFILES: &[&DeviceProfile] = &[
     &CLARA_BW_391,
     &TOLINO_SHINE_5_T302,
@@ -1212,6 +1284,7 @@ pub const SUPPORTED_PROFILES: &[&DeviceProfile] = &[
     &LIBRA_COLOUR_390_446,
     &LIBRA_H2O_384,
     &NIA_382,
+    &FORMA_377,
 ];
 
 pub const WRITE_EVIDENCE_PENDING: &str =
@@ -2833,6 +2906,7 @@ mod tests {
                 ("libra-colour-390-4.46.23836", &["/bin/wpa_supplicant"][..]),
                 ("libra-h2o-384", &[][..]),
                 ("nia-382", &[][..]),
+                ("forma-377", &[][..]),
             ]
         );
     }
@@ -2858,6 +2932,7 @@ mod tests {
                 ("libra-colour-390-4.46.23836", true),
                 ("libra-h2o-384", false),
                 ("nia-382", false),
+                ("forma-377", false),
             ]
         );
     }
@@ -3109,18 +3184,17 @@ mod tests {
         }
     }
 
-    /// Every measured profile drives its light exactly as it did before the
-    /// layout became a field. Changing one is a hardware claim, made by
-    /// editing that profile after watching it work, never by a default.
+    /// The Forma keeps the provisional i.MX controls while it awaits review.
+    /// Existing profiles retain their tested light layout.
     #[test]
-    fn every_measured_profile_keeps_the_light_layout_it_was_tested_with() {
+    fn each_profile_keeps_its_light_layout() {
         for profile in SUPPORTED_PROFILES {
-            assert_eq!(
-                profile.front_light,
-                LightLayout::Aggregate,
-                "{}",
-                profile.id
-            );
+            let expected = if profile.id == super::FORMA_377.id {
+                LightLayout::Imx
+            } else {
+                LightLayout::Aggregate
+            };
+            assert_eq!(profile.front_light, expected, "{}", profile.id);
         }
     }
 
@@ -3493,6 +3567,23 @@ mod tests {
         }
         assert_eq!(ELIPSA_2E_POSE.display_to_touch(1404, 0), None);
         assert_eq!(ELIPSA_2E_POSE.display_to_touch(0, 1872), None);
+    }
+
+    /// All seven recorded taps from the buttons-right pose in #305.
+    #[test]
+    fn forma_touch_transform_matches_physically_measured_corners() {
+        let forma = PanelPose::reference(&super::FORMA_377);
+        for (raw, expected) in [
+            ((108, 1322), (117, 108)),
+            ((45, 1367), (72, 45)),
+            ((70, 1336), (103, 70)),
+            ((1856, 1330), (109, 1856)),
+            ((1862, 1331), (108, 1862)),
+            ((1915, 130), (1309, 1915)),
+            ((1878, 160), (1279, 1878)),
+        ] {
+            assert_eq!(forma.touch_to_display(raw.0, raw.1), Some(expected));
+        }
     }
 
     /// Captured from a physical touch on the real Clara BW with

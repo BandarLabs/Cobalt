@@ -671,18 +671,23 @@ mod tests {
         control(root, "mxc_msp430.0", "42", "100");
     }
 
-    /// Every measured profile opens the same control, with the same balance
-    /// behaviour, as the layout-free discovery did before profiles named a
-    /// layout. The fixture holds every control an i.MX reader publishes, so a
-    /// measured i.MX profile that silently moved to `mxc_msp430.0` would fail
-    /// here.
+    /// Preserve the established controls. The Forma candidate must leave the
+    /// balance alone even when the owner turns brightness all the way up.
     #[test]
-    fn every_measured_profile_picks_the_control_it_picked_before() {
+    fn profiles_pick_the_expected_brightness_and_balance_controls() {
         let root = scratch("measured-unchanged");
         imx_lights(&root);
         let before = find_control(&root, super::LightLayout::Aggregate).expect("a control");
         assert_eq!(before.file_name().expect("name"), "lm3630a_led");
         for profile in kobo_profile::SUPPORTED_PROFILES {
+            if profile.id == kobo_profile::FORMA_377.id {
+                let light = Frontlight::open_in_layout(&root, profile.front_light).expect("Forma");
+                light.set(100).expect("set");
+                assert_eq!(colour(&root, "lm3630a_led"), "8");
+                light.restore().expect("restore");
+                assert_eq!(light.original(), 42);
+                continue;
+            }
             assert_eq!(
                 find_control(&root, profile.front_light).as_ref(),
                 Some(&before),

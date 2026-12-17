@@ -43,10 +43,65 @@ Firmware branches not listed here have not been reviewed on that model, and
 neither have devices missing from the table. Both still start, after the owner
 has been told what is untested and has agreed. `kobo setup` installs on them
 too, and says what is untested before asking to continue. Apart from the
-display families listed under *Which families* below, only firmware 5.x is
-refused, because NickelMenu cannot start Cobalt there. What that notice cannot
+display families listed under *Which families* below, setup requires 4.x
+firmware so the Kobo menu can start Cobalt. What that notice cannot
 do is turn either into tested hardware: adding a row still takes a read-only
 probe and the applicable attended evidence.
+
+### Forma candidate for testing
+
+The Kobo Forma N782 (product 377) has a candidate profile for firmware
+4.38.23828, kernel `4.1.15-00287-gc98fdced63d6`. Start in portrait with the
+page buttons on the right (rotation 3). The [owner's report](https://github.com/BandarLabs/Cobalt/issues/305)
+records taps at three corners and two snapshot restore timeouts followed by
+three passes after a reboot. The cause is still unknown. The 32 GB model
+(product 380) has no measured profile.
+
+If the only hardware check that fails on the 377 is a different kernel
+release, Cobalt uses a fresh probe and asks for touch calibration when needed.
+It does not apply the recorded touch mapping to that kernel. The strict
+kernel check still applies to approved profiles and attended display tests.
+
+Keep the candidate under review until a tester repeats the display stages
+after a cold boot and after extended use, records the wait times and kernel
+log, and checks guardian recovery. Check all four corners, an app tap, both
+page buttons, the light and Wi-Fi. On exit Cobalt deliberately reboots.
+Verify the stock reader returns and stays up through three launch and exit
+cycles. Stop on another timeout or unexpected restart.
+
+### Aura Edition 2 and Aura H2O Edition 2 trials
+
+Check the product ID at the end of `.kobo/version`. The model number alone
+cannot distinguish the two revisions. Only the second revisions qualify.
+If setup cannot read the product ID, verify that you have a v2 before installing.
+
+| Reader | Model | v2 product ID | Density | Unsupported v1 ID |
+|---|---|---|---|---|
+| Kobo Aura Edition 2 | N236 | 379 | 212 ppi | 375 |
+| Kobo Aura H2O Edition 2 | N867 | 378 | 265 ppi | 374 |
+
+Kobo's 4.38.23852 firmware identifies both v2 boards as i.MX6SLL. Neither
+has an owner-tested Cobalt profile. The reader must report the expected
+32-bit display driver. Cobalt reads its geometry and input ranges at launch.
+Tap both dots when prompted, then check all four corners and the exit and
+recovery steps below. Stop if a tap is mirrored or the screen stops updating.
+
+### Returning to the Kobo menu during a trial
+
+Readers that previously accepted the general untested-device notice will
+show the new trial warning once per product and firmware branch.
+
+On a Forma or either Aura v2, press the power button once to leave calibration
+or the experimental support screen. Exiting Cobalt reboots into Kobo's reader.
+If Cobalt freezes after installation, [hold the power button for at least
+10 seconds](https://help.kobo.com/hc/en-us/articles/360017605134-Fix-common-Kobo-eReader-problems)
+to turn the reader off. Release it, then turn the reader back on normally.
+Leave the reader connected to power and let any firmware update finish before
+trying this. No factory reset is needed.
+
+To remove Cobalt, connect the reader over USB and choose **Remove Cobalt**
+in the Mac app or run `kobo setup --undo`. If touch calibration was wrong,
+see the instructions below for clearing it before another trial.
 
 ### Elipsa 2E portrait orientations
 
@@ -76,8 +131,8 @@ check to move a model into the table.
 | Family | Display driver | Examples | Status |
 |---|---|---|---|
 | MediaTek MT8110 / MT8113 | HWTCON | Clara BW, Clara Colour, Libra Colour, Elipsa 2E | Measured profiles above; other models in the family run provisionally |
-| i.MX6SLL | EPDC v2, 32-bit pixels | Clara HD, Libra H2O, Libra 2, Forma, Clara 2E | Clara HD, Clara 2E, Libra H2O and Libra 2 are measured; the rest run provisionally |
-| i.MX6ULL | EPDC v2, 32-bit pixels | Nia | Runs provisionally |
+| i.MX6SLL | EPDC v2, 32-bit pixels | Clara HD, Libra H2O, Libra 2, Forma, Clara 2E, both Aura Edition 2 v2 models | Forma 377 is a candidate. Forma 380 and both Aura v2 models run provisionally. The others have measured profiles |
+| i.MX6ULL | EPDC v2, 32-bit pixels | Nia | Measured on one board revision |
 | Allwinner | sunxi display engine | Elipsa, Sage | Not supported yet |
 | i.MX50 and i.MX6SL | EPDC v1, 16-bit pixels | Most readers released before the Clara HD | Not supported yet |
 
@@ -94,8 +149,8 @@ attempted.
 
 A reader with no profile gets one derived from its own probe: framebuffer
 geometry and pixel layout, the touch controller and its ranges, the firmware
-and kernel. The density is borrowed from a measured profile with the same
-resolution, or taken as 300 ppi. Two things cannot be derived and are handled
+and kernel. The two Aura v2 models use the densities above. Other readers
+borrow the density of a profile with the same resolution or use 300 ppi. Two things cannot be derived and are handled
 on the device:
 
 - **How the digitiser is mounted.** Before the first real screen the reader
@@ -159,10 +214,10 @@ Every family:
    before.
 7. With Wi-Fi on before launch, exit and check Wi-Fi is still connected in the
    Kobo reader.
-8. Launch and exit three times in a row. The reader should come back each
-   time without a restart.
+8. Launch and exit three times in a row. After each planned reboot, check
+   that the Kobo menu returns and the reader stays up.
 
-i.MX readers (Clara HD, Forma, Libra H2O, Libra 2, Clara 2E, Nia):
+i.MX readers (Clara HD, Forma, Libra H2O, Libra 2, Clara 2E, Nia, both Aura v2 models):
 
 - Watch for screens that take about five seconds to settle, and note whether
   the stall line above appears in the captured standard error.

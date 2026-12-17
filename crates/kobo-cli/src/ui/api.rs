@@ -742,7 +742,12 @@ fn reader_json(machine: &Machine, saved: &readers::Store, reader: &setup::Mounte
         |found| found.profile,
     );
     let model = profile.map_or_else(
-        || format!("Kobo, model code {}", reader.model_code()),
+        || {
+            reader.trial_model().map_or_else(
+                || format!("Kobo, model code {}", reader.model_code()),
+                str::to_owned,
+            )
+        },
         |profile| profile.model.to_owned(),
     );
     let installed = reader
