@@ -10251,9 +10251,11 @@ fn layout_node(
             }
             // Prefer intact short headings over an extra word in a wide
             // prose column. Keep the normal floor if the labels do not fit.
+            // A reader that supplied weights already paginated the table
+            // with those widths, including pages with no heading row.
             let heading_min = rows
                 .first()
-                .filter(|r| r.header)
+                .filter(|r| weights.is_empty() && r.header)
                 .into_iter()
                 .flat_map(|r| r.cells.iter().take(columns))
                 .flat_map(|label| label.split_whitespace())
