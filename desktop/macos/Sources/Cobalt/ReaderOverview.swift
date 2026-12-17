@@ -18,10 +18,10 @@ struct ReaderOverview: View {
                     .accessibilityAddTraits(.isHeader)
                 HStack(spacing: 10) {
                     if let nearby {
-                        let cable = store.reader.onWifi[nearby]?.usesCable == true
-                        let connection = cable ? "USB" : "Wi-Fi"
+                        let route = store.reader.onWifi[nearby]?.route ?? .wifi
+                        let connection = route.name
                         Label(single == nil ? "\(nearby) via \(connection)" : "Connected via \(connection)",
-                              systemImage: cable ? "cable.connector" : "wifi")
+                              systemImage: route.symbol)
                         if case .at(_, let battery?, _) = store.reader.onWifi[nearby] {
                             BatteryLevel(battery: battery)
                         }
@@ -44,7 +44,7 @@ struct ReaderOverview: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if nearby == nil && !scanning && store.reader.scanError.isEmpty {
-                    Text("Cobalt reconnects automatically when your Kobo is awake and on the same Wi-Fi network. You can also use a USB data cable.")
+                    Text("Wake your Kobo to reconnect over the same Wi-Fi or Tailscale. You can also use a USB data cable.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -94,8 +94,8 @@ struct ReaderOverview: View {
                         }
                     }
                     Section("Connection") {
-                        if case .at(let address, _, false) = store.reader.onWifi[single.name] {
-                            LabeledContent("Wi-Fi address") { Text(address).textSelection(.enabled) }
+                        if case .at(let address, _, let route) = store.reader.onWifi[single.name], route != .cable {
+                            LabeledContent("\(route.name) address") { Text(address).textSelection(.enabled) }
                         }
                         HStack {
                             Menu("More Actions") {
