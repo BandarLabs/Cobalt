@@ -283,6 +283,7 @@ jobs:
             const id = one("id", '"([^"]*)"'); if (id !== undefined) value.id = id;
             const model = one("model", '"([^"]*)"'); if (model !== undefined) value.model = model;
             const prefix = one("serial_prefix", '"([^"]*)"'); if (prefix !== undefined) value.serial_prefix = prefix;
+            const product = one("device_code", "([0-9]+)"); if (product !== undefined) value.productId = Number(product);
             const ready = one("write_ready", "(true|false)"); if (ready !== undefined) value.write_ready = ready === "true";
             const fw = body.match(/\bfirmware_versions:\s*&\[([\s\S]*?)\]/);
             if (fw) value.firmware = (fw[1].match(/"[^"]*"/g) || []).map(s => s.slice(1, -1));
@@ -297,13 +298,13 @@ jobs:
           // somebody their working reader is untested. Anything unreadable stops the build.
           const faults = [];
           for (const [i, p] of profiles.entries()) {
-            for (const field of ["id", "model", "serial_prefix", "write_ready"]) {
+            for (const field of ["id", "model", "serial_prefix", "productId", "write_ready"]) {
               if (p[field] === undefined || p[field] === null) faults.push(`${listed[i]}: no ${field}`);
             }
             if (!p.firmware || p.firmware.length === 0) faults.push(`${listed[i]}: no firmware versions`);
           }
           if (faults.length > 0) { console.error("could not read the device profiles:\n  " + faults.join("\n  ")); process.exit(1); }
-          console.log(JSON.stringify(profiles.map(p => ({ model: p.model, code: p.serial_prefix, firmware: p.firmware, ready: p.write_ready }))));
+          console.log(JSON.stringify(profiles.map(p => ({ model: p.model, code: p.serial_prefix, productId: p.productId, firmware: p.firmware, ready: p.write_ready }))));
           PROFILES
           node device-profiles.mjs > _site/install/devices.json
           rm -f device-profiles.mjs
