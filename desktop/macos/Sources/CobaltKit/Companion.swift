@@ -56,21 +56,35 @@ public struct ReaderDesk: Equatable, Sendable {
     public var wifiChanging = false
 }
 
-/// Where a saved reader stands, on Wi-Fi or on its cable.
+public enum ReaderRoute: String, Equatable, Sendable {
+    case wifi, tailscale, cable
+
+    public var name: String {
+        switch self {
+        case .wifi: "Wi-Fi"
+        case .tailscale: "Tailscale"
+        case .cable: "USB"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .wifi: "wifi"
+        case .tailscale: "network"
+        case .cable: "cable.connector"
+        }
+    }
+}
+
+/// The route and battery come from the same successful check.
 public enum WifiPlace: Equatable, Sendable {
     case looking
-    /// It answered at this address, with its battery as it was then. The
-    /// battery is kept here and nowhere else, so looking again clears it
-    /// with the address and a reading is never shown after the look it
-    /// came from. `cable` says it answered down the cable it is plugged in
-    /// by and not over Wi-Fi. Everything that needs a reader to be there
-    /// works the same either way, so only what is said about it differs.
-    case at(String, battery: Battery? = nil, cable: Bool = false)
+    case at(String, battery: Battery? = nil, route: ReaderRoute = .wifi)
     case missing
 
-    public var usesCable: Bool {
-        if case .at(_, _, true) = self { return true }
-        return false
+    public var route: ReaderRoute? {
+        if case .at(_, _, let route) = self { return route }
+        return nil
     }
 }
 
@@ -788,7 +802,7 @@ public final class Companion: ObservableObject {
         state?.saved = answer.saved
         var places: [String: WifiPlace] = [:]
         for found in answer.found {
-            places[found.name] = found.address.map { WifiPlace.at($0, battery: found.battery, cable: found.via == "cable") } ?? .missing
+            places[found.name] = found.address.map { WifiPlace.at($0, battery: found.battery, route: found.via.flatMap(ReaderRoute.init(rawValue:)) ?? .wifi) } ?? .missing
         }
         reader.scanError = ""
         reader.onWifi = places
