@@ -8,12 +8,16 @@ publish = false
 description = "Untrusted HTML into a small, bounded document model for an e-ink reader browser."
 
 [dependencies]
+kobo-html = { path = "../kobo-html" }
 # The HTML5 tree builder Servo uses. Malformed markup is the normal case on
 # the web, and recovering from it the way browsers do is the hard part of a
 # parser. Measured on armv7 in the browser measurement spike before adoption.
 html5ever = "0.40"
 unicode-bidi = "=0.3.18"
 unicode-bidi-mirroring = "=0.4.0"
+
+unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
+unicode-segmentation = "=1.13.3"
 
 [lints]
 workspace = true

@@ -45,12 +45,21 @@ pub enum Property {
     MarginBottom,
     Direction,
     UnicodeBidi,
+    CaptionSide,
+    TableLayout,
+    BorderCollapse,
+    BorderSpacing,
+    TextTransform,
     TextAlign,
+    TextAlignLast,
+    FontVariantNumeric,
+    TextIndent,
     VerticalAlign,
     /// CANDIDATE (ext entry only): `list-style-type: none`; inherited. Every other value is refused by the parser.
     ListStyleType,
     /// CANDIDATE FL38 (ext entry only): `visibility: hidden|visible`; inherited (stored in `Positioned::hidden`).
     Visibility,
+    ZIndex,
     /// CANDIDATE (ext entry only): `white-space: nowrap|normal`; inherited. See `BoxTree::from_style` for the admission check.
     WhiteSpace,
     /// EXPERIMENTAL: `text-decoration` underline|none only; not inherited.
@@ -315,6 +324,7 @@ pub struct Positioned {
     pub content: Content,
     /// CANDIDATE FL38 (ext only): computed `visibility:hidden`. INHERITED (the cascade copies the parent's value).
     pub hidden: bool,
+    pub z_index: i32,
     /// CANDIDATE FL40 (ext only): `max-height` as a px length, `Auto` = none. NOT inherited. Folded into `height` by the box tree.
     pub max_height: Length,
 }
@@ -326,6 +336,7 @@ impl Positioned {
         clear: Clear::None,
         content: Content::Normal,
         hidden: false,
+        z_index: 0,
         max_height: Length::Auto,
     };
 }
@@ -343,8 +354,11 @@ pub enum Display {
     /// modelled; the container itself is a flex container exactly as `Flex`
     /// is, which is what flex-item blockification keys off.
     InlineFlex,
+    InlineTable,
     Table,
     TableRowGroup,
+    TableHeaderGroup,
+    TableFooterGroup,
     TableRow,
     TableCell,
     TableCaption,
@@ -369,13 +383,17 @@ impl Display {
     /// the axes live, instead of inheriting a wildcard answer nobody looked at.
     pub const fn outer(self) -> Outer {
         match self {
-            Self::Inline | Self::InlineBlock | Self::InlineFlex => Outer::Inline,
+            Self::Inline | Self::InlineBlock | Self::InlineFlex | Self::InlineTable => {
+                Outer::Inline
+            }
             Self::None
             | Self::Block
             | Self::ListItem
             | Self::Flex
             | Self::Table
             | Self::TableRowGroup
+            | Self::TableHeaderGroup
+            | Self::TableFooterGroup
             | Self::TableRow
             | Self::TableCell
             | Self::TableCaption
@@ -440,12 +458,19 @@ pub enum Value {
     MinHeightRem(u32),
     Direction(Direction),
     UnicodeBidi(UnicodeBidi),
+    CaptionBottom(bool),
+    FixedTable(bool),
+    BorderCollapse(bool),
+    BorderSpacing(u32),
+    TextTransform(TextTransform),
     TextAlign(TextAlign),
+    TabularNumbers(Option<bool>),
     VerticalAlign(VerticalAlign),
     /// `true` only for an explicit `list-style-type: none`; `false` is the unmodelled default marker.
     ListStyleNone(bool),
     /// CANDIDATE FL38 (ext only): `visibility`; true means hidden.
     Visibility(bool),
+    ZIndex(i32),
     /// CANDIDATE (ext entry only): `white-space: nowrap` (true) or `normal` (false).
     WhiteSpaceNowrap(bool),
     WhiteSpacePre,
@@ -469,6 +494,10 @@ pub enum Value {
     FontFamily(Option<GenericFamily>, Option<crate::font_family::FamilyKey>),
     FontSize(u32),
     FontSizePercent(u32),
+    /// Page resolves larger and smaller against the parent's computed size.
+    FontSizeRelative {
+        larger: bool,
+    },
     /// `rem` font size in ten-thousandths. Rewritten to `FontSize(px)` by the style
     /// tree against the root computed font size before cascade; if it ever reaches
     /// the cascade it computes to 0, which the style tree refuses.
@@ -533,7 +562,7 @@ pub enum Margin {
     Auto,
     Px(i32),
     Percent(i32),
-    /// Hundredths of one em, resolved against the element's own computed
+    /// Ten-thousandths of one em, resolved against the element's own computed
     /// font size at the end of the cascade. Only exact integer pixels
     /// resolve; a subpixel or overflowing product stays `Em` so geometry
     /// passes refuse it instead of rounding.
@@ -603,6 +632,15 @@ pub enum TextDecoration {
     None,
     Underline,
     Unpainted,
+}
+
+/// Case mapping is applied before text measurement and wrapping.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextTransform {
+    None,
+    Capitalize,
+    Uppercase,
+    Lowercase,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -687,7 +725,15 @@ pub struct Computed {
     pub margin_bottom: Margin,
     pub direction: Direction,
     pub unicode_bidi: UnicodeBidi,
+    pub caption_bottom: bool,
+    pub fixed_table: bool,
+    pub border_collapse: bool,
+    pub border_spacing: u32,
+    pub text_transform: TextTransform,
+    pub text_align_last: TextAlign,
+    pub tabular_numbers: Option<bool>,
     pub text_align: TextAlign,
+    pub text_indent: Margin,
     pub vertical_align: VerticalAlign,
     /// Inherited. `true` only for an explicit `list-style-type: none` (no marker); `false` keeps the
     /// default marker, which no painter models, so a list-item box stays a refused `ListItem`.
@@ -765,7 +811,15 @@ impl Computed {
         margin_bottom: Margin::Px(0),
         direction: Direction::Ltr,
         unicode_bidi: UnicodeBidi::Normal,
+        caption_bottom: false,
+        fixed_table: false,
+        border_collapse: false,
+        border_spacing: 2,
+        text_transform: TextTransform::None,
+        text_align_last: TextAlign::Initial,
+        tabular_numbers: None,
         text_align: TextAlign::Initial,
+        text_indent: Margin::Px(0),
         vertical_align: VerticalAlign::Baseline,
         list_style_none: false,
         white_space_nowrap: false,
@@ -854,7 +908,7 @@ impl Computed {
     /// (or in [`Property::DECOR`], which is chained in below) is silently dropped - that is how
     /// mask-image was lost after it had already reached the property match. Keep it in sync: the
     /// test `every_property_is_cascaded_or_decor` pins the union against the variant count.
-    const CASCADED: [Property; 52] = [
+    const CASCADED: [Property; 61] = [
         Property::Display,
         Property::Position,
         Property::Float,
@@ -890,10 +944,19 @@ impl Computed {
         Property::MarginBottom,
         Property::Direction,
         Property::UnicodeBidi,
+        Property::CaptionSide,
+        Property::TableLayout,
+        Property::BorderCollapse,
+        Property::BorderSpacing,
+        Property::TextTransform,
+        Property::TextAlignLast,
+        Property::FontVariantNumeric,
         Property::TextAlign,
+        Property::TextIndent,
         Property::VerticalAlign,
         Property::ListStyleType,
         Property::Visibility,
+        Property::ZIndex,
         Property::WhiteSpace,
         Property::TextDecoration,
         Property::FontFamily,
@@ -948,7 +1011,15 @@ impl Computed {
             margin_bottom: initial.margin_bottom,
             direction: parent.unwrap_or(initial).direction,
             unicode_bidi: UnicodeBidi::Normal,
+            caption_bottom: parent.unwrap_or(initial).caption_bottom,
+            fixed_table: false,
+            border_collapse: parent.unwrap_or(initial).border_collapse,
+            border_spacing: parent.unwrap_or(initial).border_spacing,
+            text_transform: parent.unwrap_or(initial).text_transform,
+            text_align_last: parent.unwrap_or(initial).text_align_last,
+            tabular_numbers: parent.unwrap_or(initial).tabular_numbers,
             text_align: parent.unwrap_or(initial).text_align,
+            text_indent: parent.unwrap_or(initial).text_indent,
             vertical_align: VerticalAlign::Baseline,
             list_style_none: parent.unwrap_or(initial).list_style_none,
             white_space_nowrap: parent.unwrap_or(initial).white_space_nowrap,
@@ -1018,11 +1089,32 @@ impl Computed {
                 Property::MarginBottom => Value::Margin(initial.margin_bottom),
                 Property::UnicodeBidi => Value::UnicodeBidi(parent.unwrap_or(initial).unicode_bidi),
                 Property::Direction => Value::Direction(parent.unwrap_or(initial).direction),
+                Property::CaptionSide => {
+                    Value::CaptionBottom(parent.unwrap_or(initial).caption_bottom)
+                }
+                Property::TableLayout => Value::FixedTable(false),
+                Property::BorderCollapse => {
+                    Value::BorderCollapse(parent.unwrap_or(initial).border_collapse)
+                }
+                Property::BorderSpacing => {
+                    Value::BorderSpacing(parent.unwrap_or(initial).border_spacing)
+                }
+                Property::TextTransform => {
+                    Value::TextTransform(parent.unwrap_or(initial).text_transform)
+                }
+                Property::FontVariantNumeric => {
+                    Value::TabularNumbers(parent.unwrap_or(initial).tabular_numbers)
+                }
+                Property::TextAlignLast => {
+                    Value::TextAlign(parent.unwrap_or(initial).text_align_last)
+                }
                 Property::TextAlign => Value::TextAlign(parent.unwrap_or(initial).text_align),
+                Property::TextIndent => Value::Margin(parent.unwrap_or(initial).text_indent),
                 Property::VerticalAlign => Value::VerticalAlign(initial.vertical_align),
                 Property::ListStyleType => {
                     Value::ListStyleNone(parent.unwrap_or(initial).list_style_none)
                 }
+                Property::ZIndex => Value::ZIndex(0),
                 Property::Visibility => {
                     Value::Visibility(parent.unwrap_or(initial).positioned.hidden)
                 }
@@ -1149,9 +1241,32 @@ impl Computed {
                 Value::VerticalAlign(align) if property == Property::VerticalAlign => {
                     computed.vertical_align = align;
                 }
+                Value::CaptionBottom(bottom) if property == Property::CaptionSide => {
+                    computed.caption_bottom = bottom;
+                }
+                Value::FixedTable(fixed) if property == Property::TableLayout => {
+                    computed.fixed_table = fixed;
+                }
+                Value::BorderCollapse(collapse) if property == Property::BorderCollapse => {
+                    computed.border_collapse = collapse;
+                }
+                Value::BorderSpacing(spacing) if property == Property::BorderSpacing => {
+                    computed.border_spacing = spacing;
+                }
+                Value::TextTransform(transform) if property == Property::TextTransform => {
+                    computed.text_transform = transform;
+                }
+                Value::Margin(m) if property == Property::TextIndent => computed.text_indent = m,
+                Value::TabularNumbers(on) if property == Property::FontVariantNumeric => {
+                    computed.tabular_numbers = on;
+                }
+                Value::TextAlign(align) if property == Property::TextAlignLast => {
+                    computed.text_align_last = align;
+                }
                 Value::TextAlign(align) if property == Property::TextAlign => {
                     computed.text_align = align;
                 }
+                Value::ZIndex(z) if property == Property::ZIndex => computed.positioned.z_index = z,
                 Value::Visibility(hidden) if property == Property::Visibility => {
                     computed.positioned.hidden = hidden;
                 }
@@ -1215,8 +1330,16 @@ impl Computed {
                         Property::MarginRight => computed.margin_right = Margin::Em(1),
                         Property::MarginBottom => computed.margin_bottom = Margin::Em(1),
                         Property::MarginLeft => computed.margin_left = Margin::Em(1),
+                        Property::TextIndent => computed.text_indent = Margin::Em(1),
                         _ => unreachable!("rem margin on a non-margin property"),
                     }
+                }
+                Value::FontSizeRelative { larger } if property == Property::FontSize => {
+                    // Round once to Page's integer pixels. Inheriting this value
+                    // must not apply the scale factor again.
+                    let px = u64::from(parent.unwrap_or(initial).font_size);
+                    let (num, den) = if larger { (6, 5) } else { (5, 6) };
+                    computed.font_size = u32::try_from((px * num + den / 2) / den).unwrap_or(0);
                 }
                 Value::FontSizePercent(percent) if property == Property::FontSize => {
                     let product = parent.unwrap_or(initial).font_size.checked_mul(percent);
@@ -1295,13 +1418,14 @@ impl Computed {
         // product keeps the `Em` marker so downstream passes refuse the
         // geometry instead of painting a rounded margin.
         for margin in [
+            &mut computed.text_indent,
             &mut computed.margin_top,
             &mut computed.margin_right,
             &mut computed.margin_bottom,
             &mut computed.margin_left,
         ] {
-            if let Margin::Em(hundredths) = *margin {
-                let product = i64::from(computed.font_size) * i64::from(hundredths);
+            if let Margin::Em(units) = *margin {
+                let product = i64::from(computed.font_size) * i64::from(units);
                 if product % 10_000 == 0 {
                     if let Ok(px) = i32::try_from(product / 10_000) {
                         *margin = Margin::Px(px);
@@ -1319,6 +1443,16 @@ impl Computed {
                         }
                     }
                 }
+            }
+        }
+        // Positive em borders snap down at one CSS pixel per device pixel.
+        for width in &mut computed.decor.border_width {
+            if *width & PADDING_EM_FLAG != 0 {
+                let product = u64::from(computed.font_size) * u64::from(*width & !PADDING_EM_FLAG);
+                *width = u32::try_from(product / 10000)
+                    .unwrap_or(0)
+                    .max(u32::from(product > 0))
+                    .min(1_000_000);
             }
         }
         for padding in [
@@ -1410,9 +1544,18 @@ fn resolve(
         Property::MarginBottom => Value::Margin(initial.margin_bottom),
         Property::UnicodeBidi => Value::UnicodeBidi(initial.unicode_bidi),
         Property::Direction => Value::Direction(initial.direction),
+        Property::CaptionSide => Value::CaptionBottom(initial.caption_bottom),
+        Property::TableLayout => Value::FixedTable(initial.fixed_table),
+        Property::BorderCollapse => Value::BorderCollapse(initial.border_collapse),
+        Property::BorderSpacing => Value::BorderSpacing(initial.border_spacing),
+        Property::TextTransform => Value::TextTransform(initial.text_transform),
+        Property::FontVariantNumeric => Value::TabularNumbers(initial.tabular_numbers),
+        Property::TextAlignLast => Value::TextAlign(initial.text_align_last),
         Property::TextAlign => Value::TextAlign(initial.text_align),
+        Property::TextIndent => Value::Margin(initial.text_indent),
         Property::VerticalAlign => Value::VerticalAlign(initial.vertical_align),
         Property::ListStyleType => Value::ListStyleNone(initial.list_style_none),
+        Property::ZIndex => Value::ZIndex(0),
         Property::Visibility => Value::Visibility(initial.positioned.hidden),
         Property::WhiteSpace => {
             if initial.white_space_pre {
@@ -1474,9 +1617,22 @@ fn resolve(
         Property::MarginBottom => Value::Margin(parent.unwrap_or(initial).margin_bottom),
         Property::UnicodeBidi => Value::UnicodeBidi(parent.unwrap_or(initial).unicode_bidi),
         Property::Direction => Value::Direction(parent.unwrap_or(initial).direction),
+        Property::CaptionSide => Value::CaptionBottom(parent.unwrap_or(initial).caption_bottom),
+        Property::TableLayout => Value::FixedTable(parent.unwrap_or(initial).fixed_table),
+        Property::BorderCollapse => {
+            Value::BorderCollapse(parent.unwrap_or(initial).border_collapse)
+        }
+        Property::BorderSpacing => Value::BorderSpacing(parent.unwrap_or(initial).border_spacing),
+        Property::TextTransform => Value::TextTransform(parent.unwrap_or(initial).text_transform),
+        Property::FontVariantNumeric => {
+            Value::TabularNumbers(parent.unwrap_or(initial).tabular_numbers)
+        }
+        Property::TextAlignLast => Value::TextAlign(parent.unwrap_or(initial).text_align_last),
         Property::TextAlign => Value::TextAlign(parent.unwrap_or(initial).text_align),
+        Property::TextIndent => Value::Margin(parent.unwrap_or(initial).text_indent),
         Property::VerticalAlign => Value::VerticalAlign(parent.unwrap_or(initial).vertical_align),
         Property::ListStyleType => Value::ListStyleNone(parent.unwrap_or(initial).list_style_none),
+        Property::ZIndex => Value::ZIndex(parent.unwrap_or(initial).positioned.z_index),
         Property::Visibility => Value::Visibility(parent.unwrap_or(initial).positioned.hidden),
         Property::WhiteSpace => {
             if parent.unwrap_or(initial).white_space_pre {
@@ -1515,7 +1671,14 @@ fn resolve(
         Value::Unset => match property {
             Property::Color
             | Property::Direction
+            | Property::BorderCollapse
+            | Property::CaptionSide
+            | Property::BorderSpacing
+            | Property::TextTransform
+            | Property::TextAlignLast
+            | Property::FontVariantNumeric
             | Property::TextAlign
+            | Property::TextIndent
             | Property::ListStyleType
             | Property::Visibility
             | Property::WhiteSpace
@@ -1549,7 +1712,14 @@ fn resolve(
                         property,
                         Property::Color
                             | Property::Direction
+                            | Property::BorderCollapse
+                            | Property::CaptionSide
+                            | Property::BorderSpacing
+                            | Property::TextTransform
+                            | Property::TextAlignLast
+                            | Property::FontVariantNumeric
                             | Property::TextAlign
+                            | Property::TextIndent
                             | Property::ListStyleType
                             | Property::Visibility
                             | Property::WhiteSpace
@@ -1641,7 +1811,15 @@ mod tests {
             margin_bottom: Margin::Px(0),
             direction: Direction::Ltr,
             unicode_bidi: UnicodeBidi::Normal,
+            caption_bottom: false,
+            fixed_table: false,
+            border_collapse: false,
+            border_spacing: 2,
+            text_transform: TextTransform::None,
+            text_align_last: TextAlign::Initial,
+            tabular_numbers: None,
             text_align: TextAlign::Initial,
+            text_indent: Margin::Px(0),
             vertical_align: VerticalAlign::Baseline,
             list_style_none: false,
             white_space_nowrap: false,
@@ -1695,7 +1873,15 @@ mod tests {
                 margin_bottom: Margin::Px(0),
                 direction: Direction::Ltr,
                 unicode_bidi: UnicodeBidi::Normal,
+                caption_bottom: false,
+                fixed_table: false,
+                border_collapse: false,
+                border_spacing: 2,
+                text_transform: TextTransform::None,
+                text_align_last: TextAlign::Initial,
+                tabular_numbers: None,
                 text_align: TextAlign::Initial,
+                text_indent: Margin::Px(0),
                 vertical_align: VerticalAlign::Baseline,
                 list_style_none: false,
                 white_space_nowrap: false,
@@ -1831,7 +2017,7 @@ mod tests {
         // then silently dropped, with no refusal count to show for it. This pins the union against
         // the variant count so a new variant cannot be added unwired: if you add one, this fails
         // and tells you to wire it.
-        const VARIANTS: usize = 70;
+        const VARIANTS: usize = 79;
         let union = Computed::CASCADED.len() + Property::DECOR.len();
         assert_eq!(
             union,
@@ -1910,7 +2096,15 @@ mod tests {
             margin_bottom: Margin::Px(0),
             direction: Direction::Ltr,
             unicode_bidi: UnicodeBidi::Normal,
+            caption_bottom: false,
+            fixed_table: false,
+            border_collapse: false,
+            border_spacing: 2,
+            text_transform: TextTransform::None,
+            text_align_last: TextAlign::Initial,
+            tabular_numbers: None,
             text_align: TextAlign::Initial,
+            text_indent: Margin::Px(0),
             vertical_align: VerticalAlign::Baseline,
             list_style_none: false,
             white_space_nowrap: false,
@@ -1973,7 +2167,15 @@ mod tests {
                     margin_bottom: Margin::Px(0),
                     direction: Direction::Ltr,
                     unicode_bidi: UnicodeBidi::Normal,
+                    caption_bottom: false,
+                    fixed_table: false,
+                    border_collapse: false,
+                    border_spacing: 2,
+                    text_transform: TextTransform::None,
+                    text_align_last: TextAlign::Initial,
+                    tabular_numbers: None,
                     text_align: TextAlign::Initial,
+                    text_indent: Margin::Px(0),
                     vertical_align: VerticalAlign::Baseline,
                     list_style_none: false,
                     white_space_nowrap: false,

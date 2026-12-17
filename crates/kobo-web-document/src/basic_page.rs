@@ -8,7 +8,7 @@
 //! unchanged; this module shares only their measured primitives.
 //!
 //! Documented approximations (each counted in stats when used):
-//! - no margin collapsing (adjoining margins add),
+//! - bounded normal-flow margin collapsing,
 //! - diagnostic (floored) percentage widths from `WidthPass`,
 //! - `font_size == 0` (fractional-em refusals) falls back to the nearest
 //!   nonzero ancestor size, else 16px,
@@ -87,7 +87,7 @@ impl PartialStats {
     }
 }
 
-fn rgb(color: u32) -> Rgb {
+pub(crate) fn rgb(color: u32) -> Rgb {
     Rgb(
         ((color >> 16) & 255) as u8,
         ((color >> 8) & 255) as u8,
@@ -177,6 +177,63 @@ impl<F: FontProvider> Painter<'_, F> {
         16
     }
 
+    // Collapse the leading margin through ordinary in-flow blocks. Padding,
+    // borders, intervening inline content and formatting contexts stop the chain.
+    fn adjoining_first(&self, index: usize) -> Option<usize> {
+        use crate::computed_style::{Clear, Float, Position};
+        let node = &self.tree.boxes[index];
+        let normal = |n: &crate::box_tree::CssBox| {
+            n.kind == BoxKind::Block
+                && n.style.positioned.float == Float::None
+                && n.style.positioned.position == Position::Static
+                && n.style.positioned.clear == Clear::None
+        };
+        if !normal(node)
+            || node.style.padding_top != 0
+            || node.style.overflow_hidden
+            || !node
+                .parent
+                .is_some_and(|p| self.tree.boxes[p].kind == BoxKind::Block)
+        {
+            return None;
+        }
+        let &first = node.children.iter().find(|&&c| {
+            let b = &self.tree.boxes[c];
+            let blank = |node: &crate::box_tree::CssBox| {
+                node.kind == BoxKind::Text
+                    && node
+                        .text
+                        .as_deref()
+                        .is_some_and(|t| t.bytes().all(|x| x.is_ascii_whitespace()))
+            };
+            !(blank(b)
+                || (b.kind == BoxKind::AnonymousBlock
+                    && b.children.iter().all(|&id| blank(&self.tree.boxes[id]))))
+        })?;
+        // An empty auto-height child can also adjoin the next sibling.
+        // Leave it to sibling layout instead of moving just its top edge.
+        let child = &self.tree.boxes[first];
+        (normal(child)
+            && (!child.children.is_empty()
+                || child.style.padding_top != 0
+                || matches!(child.style.height, Length::Px(h) if h > 0)))
+        .then_some(first)
+    }
+
+    fn leading_margin(&mut self, mut index: usize, width: u32, previous: i64) -> i64 {
+        let (mut positive, mut negative) = (previous.max(0), previous.min(0));
+        loop {
+            let m = self.margin_px(self.tree.boxes[index].style.margin_top, width);
+            positive = positive.max(m);
+            negative = negative.min(m);
+            let Some(next) = self.adjoining_first(index) else {
+                break;
+            };
+            index = next;
+        }
+        positive + negative
+    }
+
     fn margin_px(&mut self, margin: Margin, containing: u32) -> i64 {
         match margin {
             Margin::Px(v) => i64::from(v),
@@ -197,11 +254,11 @@ impl<F: FontProvider> Painter<'_, F> {
     /// stays zeroed and counted. Auto margins are the caller's problem
     /// (they need the used width), so they stay zeroed here.
     fn margin_px_el(&mut self, el: usize, margin: Margin, containing: u32) -> i64 {
-        if let Margin::Em(hundredths) = margin {
+        if let Margin::Em(units) = margin {
             let fs = i64::from(self.font_size(el));
-            let product = i64::from(hundredths) * fs;
-            if product % 100 == 0 {
-                return product / 100;
+            let product = i64::from(units) * fs;
+            if product % 10_000 == 0 {
+                return product / 10_000;
             }
         }
         self.margin_px(margin, containing)
@@ -227,6 +284,18 @@ impl<F: FontProvider> Painter<'_, F> {
         let ml = margin(self, cstyle.margin_left);
         let mr = margin(self, cstyle.margin_right);
         let as_content = |length: Length| match (cstyle.box_sizing, length) {
+            // Table widths include the separated border box. Resolve
+            // percentage sizes once, then account for the reserved edges
+            // just as for pixel lengths. Otherwise a full-width grid
+            // overflows its containing block by both borders.
+            (_, Length::Percent(value))
+                if self.tree.boxes[child].kind == BoxKind::Table
+                    || cstyle.box_sizing == crate::computed_style::BoxSizing::BorderBox =>
+            {
+                let outer = u32::try_from(u64::from(containing) * u64::from(value) / 10000)
+                    .unwrap_or(u32::MAX);
+                Length::Px(outer.saturating_sub(left_edge).saturating_sub(right_edge))
+            }
             (crate::computed_style::BoxSizing::BorderBox, Length::Px(px)) => {
                 Length::Px(px.saturating_sub(left_edge).saturating_sub(right_edge))
             }
@@ -257,6 +326,48 @@ impl<F: FontProvider> Painter<'_, F> {
         )
     }
 
+    fn prepend_marker(
+        &self,
+        index: usize,
+        size: u32,
+        runs: &mut Vec<crate::basic_text_paint::Run>,
+    ) {
+        let node = &self.tree.boxes[index];
+        if self.tree.boxes[index].kind == BoxKind::ListItem
+            && !self.tree.boxes[index].style.list_style_none
+        {
+            if runs
+                .first()
+                .is_some_and(|r| crate::basic_text_paint::empty_inline(r).is_some())
+            {
+                runs.insert(
+                    0,
+                    (
+                        String::new(),
+                        false,
+                        node.style.color,
+                        size,
+                        false,
+                        false,
+                        node.source,
+                        Vec::new(),
+                        None,
+                        node.style.font_family,
+                    ),
+                );
+            }
+            if let Some(first) = runs.first_mut() {
+                first.0.insert_str(
+                    0,
+                    self.tree
+                        .page_list_markers
+                        .get(&index)
+                        .map_or("• ", String::as_str),
+                );
+            }
+        }
+    }
+
     /// Collect (text, bold) runs for a pure-inline block, tolerating the
     /// tree-level flags the exact collector refuses on. Second return is
     /// true when any leaf colour differs from the block's (v1 flattens them).
@@ -283,8 +394,6 @@ impl<F: FontProvider> Painter<'_, F> {
             std::collections::HashSet::new();
         let mut chip_nested_seen: std::collections::HashSet<usize> =
             std::collections::HashSet::new();
-        let mut chip_bordered = 0u32;
-        let mut chip_nested = 0u32;
         while let Some(index) = stack.pop() {
             visited += 1;
             if visited > 4096 || runs.len() >= 4096 {
@@ -328,14 +437,12 @@ impl<F: FontProvider> Painter<'_, F> {
                                 if chip_bg.is_none() && !chip_refused {
                                     if style.decor.has_painted_border() {
                                         chip_refused = true;
-                                        if chip_bordered_seen.insert(p) {
-                                            chip_bordered += 1;
-                                        }
+                                        chip_bordered_seen.insert(p);
                                     } else {
                                         chip_bg = Some(inline_background(bg, &style));
                                     }
-                                } else if chip_bg.is_some() && chip_nested_seen.insert(p) {
-                                    chip_nested += 1;
+                                } else if chip_bg.is_some() {
+                                    chip_nested_seen.insert(p);
                                 }
                             }
                         }
@@ -351,11 +458,17 @@ impl<F: FontProvider> Painter<'_, F> {
                         underline,
                         node.source,
                         scopes,
-                        chip_bg,
+                        chip_bg.map(crate::basic_text_paint::Decoration::Background),
                         node.style.font_family,
                     ));
                 }
                 BoxKind::Inline => {
+                    if node.children.is_empty() && node.style.decor.has_painted_border() {
+                        runs.push(crate::basic_text_paint::border_run(
+                            node,
+                            self.font_size(index),
+                        ));
+                    }
                     for &c in node.children.iter().rev() {
                         stack.push(c);
                     }
@@ -363,10 +476,10 @@ impl<F: FontProvider> Painter<'_, F> {
                 _ => return Err("other-kind"),
             }
         }
-        for _ in 0..chip_bordered {
+        for _ in chip_bordered_seen {
             self.stats.skip("inline-background-bordered");
         }
-        for _ in 0..chip_nested {
+        for _ in chip_nested_seen {
             self.stats.skip("inline-background-nested");
         }
         if runs.is_empty() {
@@ -462,7 +575,10 @@ impl<F: FontProvider> Painter<'_, F> {
                 let node = &self.tree.boxes[c];
                 match node.kind {
                     BoxKind::Text => true,
-                    BoxKind::Inline => self.deep_pure_inline(&node.children),
+                    BoxKind::Inline => {
+                        (node.children.is_empty() && node.style.decor.has_painted_border())
+                            || self.deep_pure_inline(&node.children)
+                    }
                     _ => false,
                 }
             })
@@ -485,6 +601,19 @@ impl<F: FontProvider> Painter<'_, F> {
             .map(|v| v.0)
     }
 
+    fn text_background(&self, index: usize) -> u32 {
+        let mut ancestor = Some(index);
+        let mut background = 0x00ff_ffff;
+        while let Some(i) = ancestor {
+            if let Some(color) = self.tree.boxes[i].style.used_background_color() {
+                background = color;
+                break;
+            }
+            ancestor = self.tree.boxes[i].parent;
+        }
+        background
+    }
+
     fn paint_text_block_metrics(
         &mut self,
         index: usize,
@@ -497,17 +626,26 @@ impl<F: FontProvider> Painter<'_, F> {
         let face = self.face_for(index);
         let node = &self.tree.boxes[index];
         let size = self.font_size(index).clamp(1, 256);
-        let mut ancestor = Some(index);
-        let mut background = 0x00ff_ffff;
-        while let Some(i) = ancestor {
-            if let Some(color) = self.tree.boxes[i].style.used_background_color() {
-                background = color;
-                break;
-            }
-            ancestor = self.tree.boxes[i].parent;
-        }
+        let background = self.text_background(index);
         let style = crate::basic_text_paint::Style {
             size,
+            indent: self
+                .margin_px_el(index, node.style.text_indent, width)
+                .clamp(-1_000_000, 1_000_000),
+            first_line_color: self
+                .tree
+                .page_first_line_colors
+                .get(&index)
+                .filter(|_| {
+                    !children.iter().any(|&i| {
+                        self.tree.boxes[i].style.positioned.float
+                            != crate::computed_style::Float::None
+                    })
+                })
+                .map(|color| (node.style.color, *color)),
+            explicit_height: node.style.line_height.is_some()
+                || node.style.line_height_number.is_some()
+                || node.style.line_height_precise.is_some(),
             line_height: match node.style.used_line_height(size + 4) {
                 // A percent or em length whose product is not a whole pixel
                 // (1.45em x 15px = 21.75px) computes to `Some(0)`, which also
@@ -532,24 +670,16 @@ impl<F: FontProvider> Painter<'_, F> {
                 },
             },
             align: node.style.text_align,
+            align_last: node.style.text_align_last,
+            tabular_numbers: self.tabular_numbers(index),
             direction: node.style.direction,
             pre: node.style.white_space_pre,
             background,
         };
         let (mut runs, _) = self.collect_runs_of(children, node.style.color)?;
-        if self.tree.boxes[index].kind == BoxKind::ListItem
-            && !self.tree.boxes[index].style.list_style_none
-        {
-            if let Some(first) = runs.first_mut() {
-                first.0.insert_str(
-                    0,
-                    self.tree
-                        .page_list_markers
-                        .get(&index)
-                        .map_or("• ", String::as_str),
-                );
-            }
-        }
+        // A zero-width block still has visible overflow and a line box.
+        let width = width.max(1);
+        self.prepend_marker(index, size, &mut runs);
         let font_sans = self.font_sans;
         let font_mono = self.font_mono;
         let (commands, height, missing, chips, chips_padded, inline_family, first_baseline) =
@@ -588,6 +718,70 @@ impl<F: FontProvider> Painter<'_, F> {
             }
         }
         Ok((height, first_baseline))
+    }
+
+    // Keep digits aligned by default in HTML and CSS table cells,
+    // including anonymous cells created after the cascade.
+    fn tabular_numbers(&self, index: usize) -> bool {
+        if let Some(requested) = self.tree.boxes[index].style.tabular_numbers {
+            return requested;
+        }
+        let mut at = Some(index);
+        while let Some(i) = at {
+            let b = &self.tree.boxes[i];
+            if b.kind == BoxKind::TableCell {
+                return true;
+            }
+            at = b.parent;
+        }
+        false
+    }
+
+    fn float_pair(&self, a: usize, b: usize, width: u32) -> Option<(usize, usize, u32, bool)> {
+        use crate::computed_style::{Float, Position};
+        let (float, run) = if self.tree.boxes[a].kind == BoxKind::AnonymousBlock {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        let node = &self.tree.boxes[float];
+        let cs = node.style;
+        if node.kind != BoxKind::Block
+            || self.tree.boxes[run].kind != BoxKind::AnonymousBlock
+            || cs.positioned.float == Float::None
+            || cs.positioned.position != Position::Static
+            || [
+                cs.margin_left,
+                cs.margin_right,
+                cs.margin_top,
+                cs.margin_bottom,
+            ]
+            .iter()
+            .any(|v| *v != Margin::Px(0))
+        {
+            return None;
+        }
+        let Length::Px(w) = cs.width else {
+            return None;
+        };
+        let w = if cs.box_sizing == crate::computed_style::BoxSizing::BorderBox {
+            w
+        } else {
+            w.checked_add(cs.padding_left)?
+                .checked_add(cs.padding_right)?
+        };
+        if w == 0
+            || w >= width
+            || self.tree.boxes[run].children.iter().all(|&i| {
+                self.tree.boxes[i]
+                    .text
+                    .as_ref()
+                    .is_some_and(|t| t.trim().is_empty())
+            })
+        {
+            return None;
+        }
+        Some((float, run, w, cs.positioned.float == Float::Left))
     }
 
     /// Normal-flow stacking walk. Returns the subtree's vertical extent in px
@@ -670,7 +864,40 @@ impl<F: FontProvider> Painter<'_, F> {
         // any); consumed here so nested boxes never see it.
         let flex_stretch_bg = self.flex_stretch_bg.take();
         let node_kind = self.tree.boxes[index].kind;
-        let style = self.tree.boxes[index].style;
+        let node = &self.tree.boxes[index];
+        let mut style = node.style;
+        // Preserve computed dimensions for inheritance. Non-replaced inline
+        // boxes ignore them only when establishing their own used size.
+        if node_kind == BoxKind::Inline
+            && style.positioned.float == crate::computed_style::Float::None
+            && matches!(
+                style.positioned.position,
+                crate::computed_style::Position::Static | crate::computed_style::Position::Relative
+            )
+        {
+            style.height = Length::Auto;
+            style.min_height = Length::Auto;
+            style.positioned.max_height = Length::Auto;
+        }
+        if let Length::Percent(percent) = style.height {
+            if !crate::computed_style::length_em_unresolved(style.height) {
+                if let Some(parent) = node.parent.map(|p| self.tree.boxes[p].style) {
+                    if let Length::Px(h) = parent.height {
+                        let basis =
+                            if parent.box_sizing == crate::computed_style::BoxSizing::BorderBox {
+                                h.saturating_sub(parent.padding_top)
+                                    .saturating_sub(parent.padding_bottom)
+                            } else {
+                                h
+                            };
+                        style.height = Length::Px(
+                            u32::try_from(u64::from(basis) * u64::from(percent) / 10000)
+                                .unwrap_or(u32::MAX),
+                        );
+                    }
+                }
+            }
+        }
         // visibility:hidden (FL38 ext, inherited): layout runs and flow
         // space is kept, but the subtree emits no paint commands.
         // A box clipped to nothing paints nothing: `overflow:hidden` with a zero used height or
@@ -1100,10 +1327,10 @@ impl<F: FontProvider> Painter<'_, F> {
             crate::computed_style::Position::Relative | crate::computed_style::Position::Sticky => {
                 // Relative (and sticky at scroll offset 0) occupies its static
                 // flow space and paints shifted by the resolved offsets.
-                let t = self.margin_px(style.positioned.offsets[0], width);
-                let r = self.margin_px(style.positioned.offsets[1], width);
-                let b = self.margin_px(style.positioned.offsets[2], width);
-                let l = self.margin_px(style.positioned.offsets[3], width);
+                let t = self.margin_px_el(index, style.positioned.offsets[0], width);
+                let r = self.margin_px_el(index, style.positioned.offsets[1], width);
+                let b = self.margin_px_el(index, style.positioned.offsets[2], width);
+                let l = self.margin_px_el(index, style.positioned.offsets[3], width);
                 let dx = l - r;
                 let dy = t - b;
                 if dx != 0 || dy != 0 {
@@ -1121,14 +1348,12 @@ impl<F: FontProvider> Painter<'_, F> {
                 // resolve offsets against the nearest positioned
                 // ancestor's origin (threaded as abs_origin); fixed boxes
                 // resolve against the page top at scroll 0
-                // (fixed-as-absolute). Offsets that resolve to all zero
-                // land on the containing origin, not the true static
-                // position (abs-auto-to-origin). Width is the containing
-                // width, not shrink-to-fit (abs-width-containing).
-                let t = self.margin_px(style.positioned.offsets[0], width);
-                let r = self.margin_px(style.positioned.offsets[1], width);
-                let b = self.margin_px(style.positioned.offsets[2], width);
-                let l = self.margin_px(style.positioned.offsets[3], width);
+                // (fixed-as-absolute). A pair of auto insets keeps the
+                // hypothetical static position on that axis.
+                let t = self.margin_px_el(index, style.positioned.offsets[0], width);
+                let r = self.margin_px_el(index, style.positioned.offsets[1], width);
+                let b = self.margin_px_el(index, style.positioned.offsets[2], width);
+                let l = self.margin_px_el(index, style.positioned.offsets[3], width);
                 if matches!(
                     style.positioned.position,
                     crate::computed_style::Position::Fixed
@@ -1137,11 +1362,13 @@ impl<F: FontProvider> Painter<'_, F> {
                     content_x = l - r;
                     top = t - b;
                 } else {
-                    content_x = abs_origin.0 + l - r;
-                    top = abs_origin.1 + t - b;
-                }
-                if t == 0 && r == 0 && b == 0 && l == 0 {
-                    self.stats.approx("abs-auto-to-origin");
+                    let [upper, right, lower, left] = style.positioned.offsets;
+                    if left != Margin::Auto || right != Margin::Auto {
+                        content_x = abs_origin.0 + if left == Margin::Auto { -r } else { l };
+                    }
+                    if upper != Margin::Auto || lower != Margin::Auto {
+                        top = abs_origin.1 + if upper == Margin::Auto { -b } else { t };
+                    }
                 }
                 self.stats.approx("positioned-basic");
                 out_of_flow = true;
@@ -1292,7 +1519,12 @@ impl<F: FontProvider> Painter<'_, F> {
             content_height = row_h;
         } else {
             let mut cursor = content_top;
+            // Keep layout in source order. Only positioned siblings that
+            // request a nonzero stack level need separate paint storage.
+            let layer_start = list.len();
+            let mut layers: Vec<(i32, Vec<Command>)> = Vec::new();
             let mut prev_mb = 0i64;
+            let adjoining = self.adjoining_first(index);
             let child_width = u32::try_from(i64::from(width) - pad_left - pad_right).unwrap_or(0);
             let mut anon: Vec<usize> = Vec::new();
             macro_rules! flush_anon {
@@ -1313,8 +1545,86 @@ impl<F: FontProvider> Painter<'_, F> {
                     }
                 };
             }
-            for &child in &self.tree.boxes[index].children {
+            let siblings = &self.tree.boxes[index].children;
+            let mut skip = None;
+            let (mut inline_width, mut line_height, mut spaced) = (0_u32, 0_i64, false);
+            for (n, &child) in siblings.iter().enumerate() {
+                if skip == Some(n) {
+                    continue;
+                }
                 let ckind = self.tree.boxes[child].kind;
+                if ckind == BoxKind::AnonymousBlock
+                    && self.tree.boxes[child].children.iter().all(|&id| {
+                        let b = &self.tree.boxes[id];
+                        b.kind == BoxKind::Text
+                            && b.text
+                                .as_deref()
+                                .is_some_and(|s| s.bytes().all(|c| c.is_ascii_whitespace()))
+                    })
+                {
+                    spaced = inline_width > 0;
+                    continue;
+                }
+                let cs = self.tree.boxes[child].style;
+                if ckind == BoxKind::Table
+                    && cs.display == crate::computed_style::Display::InlineTable
+                    && cs.positioned.position == crate::computed_style::Position::Static
+                    && cs.positioned.float == crate::computed_style::Float::None
+                    && [
+                        cs.margin_top,
+                        cs.margin_bottom,
+                        cs.margin_left,
+                        cs.margin_right,
+                    ]
+                    .iter()
+                    .all(|v| *v == Margin::Px(0))
+                {
+                    flush_anon!(cursor);
+                    cursor += prev_mb;
+                    prev_mb = 0;
+                    let gap = if spaced {
+                        self.face_for(index)
+                            .page_advance(' ', style.font_size, false, false)
+                            .unwrap_or(4)
+                    } else {
+                        0
+                    };
+                    let dx = inline_width.saturating_add(gap);
+                    let start = list.len();
+                    self.table_outer_width = 0;
+                    let h = self.layout_block(
+                        child,
+                        content_x + pad_left + i64::from(dx),
+                        cursor,
+                        child_width,
+                        list,
+                        child_abs_origin,
+                    );
+                    let w = self.table_outer_width;
+                    // Wrap an atomic table as a unit, reusing its paint
+                    // commands instead of measuring a second grid.
+                    if dx > 0 && dx.saturating_add(w) > child_width {
+                        if table::move_commands(&mut list[start..], -i64::from(dx), line_height)
+                            .is_err()
+                        {
+                            self.stats.output_truncated = true;
+                            list.truncate(start);
+                            break;
+                        }
+                        cursor += line_height;
+                        inline_width = w;
+                        line_height = h;
+                    } else {
+                        inline_width = dx.saturating_add(w);
+                        line_height = line_height.max(h);
+                    }
+                    spaced = false;
+                    continue;
+                }
+                cursor += line_height;
+                inline_width = 0;
+                line_height = 0;
+                spaced = false;
                 // Inline runs between block children form an anonymous
                 // block (CSS 2.2 9.2.1.1); inline boxes with only inline
                 // content join the run, text is always run content.
@@ -1326,11 +1636,60 @@ impl<F: FontProvider> Painter<'_, F> {
                     continue;
                 }
                 flush_anon!(cursor);
+                if let Some(&next) = siblings.get(n + 1) {
+                    if let Some((float, run, w, left)) = self.float_pair(child, next, child_width) {
+                        // A float after inline content may still fit alongside
+                        // the current line. Measure the two lanes separately
+                        // and return to the full width for the next block.
+                        cursor += prev_mb;
+                        prev_mb = 0;
+                        let origin = content_x + pad_left;
+                        let fx = if left {
+                            origin
+                        } else {
+                            origin + i64::from(child_width - w)
+                        };
+                        let tx = if left { origin + i64::from(w) } else { origin };
+                        let fh = self.layout_block(float, fx, cursor, w, list, child_abs_origin);
+                        let th = self.layout_block(
+                            run,
+                            tx,
+                            cursor,
+                            child_width - w,
+                            list,
+                            child_abs_origin,
+                        );
+                        cursor += fh.max(th);
+                        skip = Some(n + 1);
+                        self.stats.approx("float-inline-pair");
+                        continue;
+                    }
+                }
                 let cstyle = self.tree.boxes[child].style;
                 let containing = width;
-                let mt = self.margin_px(cstyle.margin_top, containing);
+                let mt = if adjoining == Some(child) {
+                    0
+                } else {
+                    self.leading_margin(child, containing, prev_mb)
+                };
                 let mb = self.margin_px(cstyle.margin_bottom, containing);
-                let (ml, cw, _mr) = if self.table_stack_depth > 0 {
+                let [_, right, _, left] = cstyle.positioned.offsets;
+                let (ml, cw, _mr) = if cstyle.positioned.position
+                    == crate::computed_style::Position::Absolute
+                    && cstyle.width == Length::Auto
+                    && left != Margin::Auto
+                    && right != Margin::Auto
+                    && style.positioned.position != crate::computed_style::Position::Static
+                {
+                    let ml = self.margin_px(cstyle.margin_left, width);
+                    let mr = self.margin_px(cstyle.margin_right, width);
+                    let space = i64::from(width)
+                        - self.margin_px(left, width)
+                        - self.margin_px(right, width)
+                        - ml
+                        - mr;
+                    (ml, u32::try_from(space.max(0)).unwrap_or(u32::MAX), mr)
+                } else if self.table_stack_depth > 0 {
                     // The fallback is an intentional block stack. Folded box
                     // edges are already included, and descendants use its
                     // actual inner width rather than the pre-grid width pass.
@@ -1341,6 +1700,13 @@ impl<F: FontProvider> Painter<'_, F> {
                         _ => u32::try_from((i64::from(child_width) - ml - mr).max(0)).unwrap_or(0),
                     };
                     (ml, cw, mr)
+                } else if matches!(
+                    style.positioned.position,
+                    crate::computed_style::Position::Absolute
+                        | crate::computed_style::Position::Fixed
+                ) {
+                    // The prepass cannot see the width resolved from opposing insets.
+                    self.block_child_hgeom(child, child_width)
                 } else if ckind == BoxKind::Table {
                     match cstyle.width {
                         Length::Px(value) => {
@@ -1377,25 +1743,92 @@ impl<F: FontProvider> Painter<'_, F> {
                 if prev_mb != 0 && mt != 0 {
                     self.stats.approx("margin-collapse-adjacent");
                 }
-                cursor += if prev_mb == 0 { mt } else { prev_mb.max(mt) };
+                // Empty in-flow boxes with no vertical edges collapse their
+                // margins through to the next sibling.
+                let empty = ckind == BoxKind::Block
+                    && self.tree.boxes[child].children.is_empty()
+                    && cstyle.padding_top == 0
+                    && cstyle.padding_bottom == 0
+                    && matches!(cstyle.height, Length::Px(0) | Length::Auto)
+                    && matches!(cstyle.min_height, Length::Auto | Length::Px(0))
+                    && cstyle.positioned.position == crate::computed_style::Position::Static
+                    && cstyle.positioned.float == crate::computed_style::Float::None
+                    && cstyle.positioned.clear == crate::computed_style::Clear::None
+                    && !cstyle.overflow_hidden;
+                if empty && mb >= 0 && mt >= 0 {
+                    prev_mb = mt.max(mb);
+                    continue;
+                }
+                let positioned = matches!(
+                    cstyle.positioned.position,
+                    crate::computed_style::Position::Absolute
+                        | crate::computed_style::Position::Fixed
+                );
+                let flow_before = cursor;
+                cursor += mt;
                 let child_x = content_x + pad_left + ml;
-                let h = self.layout_block(child, child_x, cursor, cw, list, child_abs_origin);
+                let mut child_abs_origin = child_abs_origin;
+                if positioned
+                    && style.positioned.position != crate::computed_style::Position::Static
+                {
+                    let [upper, right, lower, left] = cstyle.positioned.offsets;
+                    if left == Margin::Auto && right != Margin::Auto {
+                        child_abs_origin.0 += i64::from(child_width) - i64::from(cw);
+                    }
+                    if upper == Margin::Auto && lower != Margin::Auto {
+                        if let (Length::Px(outer), Length::Px(inner)) =
+                            (style.height, cstyle.height)
+                        {
+                            child_abs_origin.1 += i64::from(outer) - i64::from(inner);
+                        }
+                    }
+                }
+                let level = cstyle.positioned.z_index;
+                let h = if level != 0
+                    && cstyle.positioned.position != crate::computed_style::Position::Static
+                {
+                    let mut ink = Vec::new();
+                    let h =
+                        self.layout_block(child, child_x, cursor, cw, &mut ink, child_abs_origin);
+                    if !ink.is_empty() {
+                        layers.push((level, ink));
+                    }
+                    h
+                } else {
+                    self.layout_block(child, child_x, cursor, cw, list, child_abs_origin)
+                };
+                if positioned {
+                    cursor = flow_before;
+                    continue;
+                }
                 cursor += h;
                 prev_mb = mb;
             }
+            cursor += line_height;
             flush_anon!(cursor);
+            if !layers.is_empty() {
+                if layers.iter().any(|(level, _)| *level < 0) {
+                    layers.push((0, list.split_off(layer_start)));
+                }
+                layers.sort_by_key(|(level, _)| *level);
+                for (_, ink) in layers {
+                    list.extend(ink);
+                }
+            }
             cursor += prev_mb;
             content_height = cursor - content_top;
         }
         // The painter receives a border-box width. Height declarations use
         // the authored sizing box, with folded padding+border edges once.
         if let (false, Length::Px(h)) = (content_only, style.height) {
-            let floor = if style.box_sizing == crate::computed_style::BoxSizing::BorderBox {
+            let specified = if style.box_sizing == crate::computed_style::BoxSizing::BorderBox {
                 (i64::from(h) - pad_top - pad_bot).max(0)
             } else {
                 i64::from(h)
             };
-            content_height = content_height.max(floor);
+            // Overflowing text may paint beyond its box. It must not
+            // expand the background or move following siblings.
+            content_height = specified;
         }
         // align-items:stretch grows an auto-height flex item's used
         // height to the line's cross size (CSS Flexbox 1 sec 9.4), so
@@ -1408,6 +1841,19 @@ impl<F: FontProvider> Painter<'_, F> {
                     self.stats.approx("flex-row-stretch-height");
                     content_height = floor;
                 }
+            }
+        }
+        if !content_only {
+            let edges = if style.box_sizing == crate::computed_style::BoxSizing::BorderBox {
+                pad_top + pad_bot
+            } else {
+                0
+            };
+            if let Length::Px(limit) = style.positioned.max_height {
+                content_height = content_height.min((i64::from(limit) - edges).max(0));
+            }
+            if let Length::Px(limit) = style.min_height {
+                content_height = content_height.max((i64::from(limit) - edges).max(0));
             }
         }
         // Background: padding box, inserted behind everything this subtree
@@ -2964,6 +3410,58 @@ pub fn paint_basic_page_families<F: FontProvider>(
     sans: &F,
     mono: &F,
 ) -> Result<(Vec<Command>, PartialStats, i64), &'static str> {
+    paint_families(
+        tree,
+        viewport_width,
+        Canvas::Fixed(viewport_height),
+        serif,
+        sans,
+        mono,
+    )
+}
+
+enum Canvas {
+    Fixed(u32),
+    Column(u32),
+}
+
+/// Paint an unpaginated column once and size the root background to the
+/// measured height, capped by the caller. The viewport width determines
+/// layout. The column height is only needed for the canvas fill.
+///
+/// # Errors
+/// Rejects a zero width or height limit and invalid roots.
+pub fn paint_basic_column_families<F: FontProvider>(
+    tree: &BoxTree,
+    viewport_width: u32,
+    height_limit: u32,
+    serif: &F,
+    sans: &F,
+    mono: &F,
+) -> Result<(Vec<Command>, PartialStats, i64), &'static str> {
+    paint_families(
+        tree,
+        viewport_width,
+        Canvas::Column(height_limit),
+        serif,
+        sans,
+        mono,
+    )
+}
+
+fn paint_families<F: FontProvider>(
+    tree: &BoxTree,
+    viewport_width: u32,
+    extent: Canvas,
+    serif: &F,
+    sans: &F,
+    mono: &F,
+) -> Result<(Vec<Command>, PartialStats, i64), &'static str> {
+    let viewport_height = match extent {
+        Canvas::Fixed(h) => h,
+        Canvas::Column(0) => return Err("viewport"),
+        Canvas::Column(_) => 1,
+    };
     if viewport_width == 0 || viewport_height == 0 {
         return Err("viewport");
     }
@@ -3012,11 +3510,7 @@ pub fn paint_basic_page_families<F: FontProvider>(
     }
     let mut list: Vec<Command> = Vec::new();
     let root = tree.roots[0];
-    let body = tree.boxes[root].children.first().copied();
-    let canvas = tree.boxes[root]
-        .style
-        .used_background_color()
-        .or_else(|| body.and_then(|b| tree.boxes[b].style.used_background_color()));
+    let canvas = tree.canvas_background();
     if let Some(color) = canvas {
         list.push(Command::Fill {
             rect: Rect {
@@ -3033,12 +3527,26 @@ pub fn paint_basic_page_families<F: FontProvider>(
             },
         });
     }
-    let content_h = painter.layout_block(root, 0, 0, viewport_width, &mut list, (0, 0));
+    // The canvas background reaches the viewport edges. The root box itself
+    // still participates in normal width and margin resolution.
+    let style = tree.boxes[root].style;
+    let (left, width, _) = painter.block_child_hgeom(root, viewport_width);
+    let top = painter.margin_px_el(root, style.margin_top, viewport_width);
+    let bottom = painter.margin_px_el(root, style.margin_bottom, viewport_width);
+    let content_h = painter
+        .layout_block(root, left, top, width, &mut list, (0, 0))
+        .saturating_add(top)
+        .saturating_add(bottom);
     let h = if content_h > 0 {
         content_h
     } else {
         i64::from(viewport_height)
     };
+    if let (Canvas::Column(limit), Some(_)) = (extent, canvas) {
+        if let Some(Command::Fill { rect, .. }) = list.first_mut() {
+            rect.height = u32::try_from(h).unwrap_or(limit).min(limit);
+        }
+    }
     for _ in 0..painter.measure_depth_skips.len() {
         painter.stats.approx("flex-row-measure-depth-skipped");
     }
@@ -3096,11 +3604,7 @@ pub fn paint_basic_page(
     let mut list: Vec<Command> = Vec::new();
     let root = tree.roots[0];
     // Canvas background from root (or body) as in the exact painter.
-    let body = tree.boxes[root].children.first().copied();
-    let canvas = tree.boxes[root]
-        .style
-        .used_background_color()
-        .or_else(|| body.and_then(|b| tree.boxes[b].style.used_background_color()));
+    let canvas = tree.canvas_background();
     if let Some(color) = canvas {
         list.push(Command::Fill {
             rect: Rect {

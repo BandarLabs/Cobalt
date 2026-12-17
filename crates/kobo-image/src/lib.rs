@@ -663,6 +663,47 @@ pub fn decode_for_panel(bytes: &[u8], colour: bool) -> Result<Picture, ImageErro
 /// claiming more than [`MAX_PIXELS`] before allocating for it, and reports
 /// whatever the decoder said otherwise.
 pub fn decode(bytes: &[u8]) -> Result<Picture, ImageError> {
+    decode_grey(bytes, false)
+}
+
+/// A reader may discard a page's dark background. Give near-white artwork
+/// a contrasting backing only if its silhouette would disappear on paper.
+///
+/// # Errors
+/// Applies the same input and pixel limits as [`decode_for_panel`].
+pub fn decode_for_reader(bytes: &[u8], colour: bool) -> Result<Picture, ImageError> {
+    if colour {
+        decode_rgb(bytes, true)
+    } else {
+        decode_grey(bytes, true)
+    }
+}
+
+fn backing(luma: &image::GrayAlphaImage, reader: bool) -> u32 {
+    if !reader {
+        return 255;
+    }
+    let mut transparent = false;
+    let mut ink = false;
+    for p in luma.pixels() {
+        if p[1] < 16 {
+            transparent = true;
+        }
+        if p[1] >= 64 {
+            if p[0] < 232 {
+                return 255;
+            }
+            ink = true;
+        }
+    }
+    if transparent && ink {
+        32
+    } else {
+        255
+    }
+}
+
+fn decode_grey(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(ImageError::TooManyBytes { bytes: bytes.len() });
     }
@@ -705,10 +746,11 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, ImageError> {
     // at `MAX_PIXELS` is twenty-five megabytes as RGBA and twelve as grey with
     // alpha, on a device with no swap.
     let luma = image.to_luma_alpha8();
+    let paper = backing(&luma, contrast);
     let mut grey = Vec::with_capacity(luma.width() as usize * luma.height() as usize);
     for pixel in luma.pixels() {
         let alpha = u32::from(pixel[1]);
-        let on_paper = (u32::from(pixel[0]) * alpha + 255 * (255 - alpha) + 127) / 255;
+        let on_paper = (u32::from(pixel[0]) * alpha + paper * (255 - alpha) + 127) / 255;
         grey.push(u8::try_from(on_paper).unwrap_or(255));
     }
     Picture::from_grey(luma.width(), luma.height(), grey)
@@ -730,6 +772,10 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, ImageError> {
 ///
 /// As for [`decode`].
 pub fn decode_colour(bytes: &[u8]) -> Result<Picture, ImageError> {
+    decode_rgb(bytes, false)
+}
+
+fn decode_rgb(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(ImageError::TooManyBytes { bytes: bytes.len() });
     }
@@ -766,10 +812,11 @@ pub fn decode_colour(bytes: &[u8]) -> Result<Picture, ImageError> {
     // composited onto white, so the grey plane matches `decode` and the
     // colour plane matches what the grey was taken from.
     let luma = image.to_luma_alpha8();
+    let paper = backing(&luma, contrast);
     for (pixel, luma) in rgba.pixels().zip(luma.pixels()) {
         let alpha = u32::from(pixel[3]);
         let on_paper = |value: u8| {
-            u8::try_from((u32::from(value) * alpha + 255 * (255 - alpha) + 127) / 255)
+            u8::try_from((u32::from(value) * alpha + paper * (255 - alpha) + 127) / 255)
                 .unwrap_or(255)
         };
         rgb.extend_from_slice(&[on_paper(pixel[0]), on_paper(pixel[1]), on_paper(pixel[2])]);
@@ -860,6 +907,21 @@ mod tests {
         assert_eq!(picture.width(), 4);
         assert_eq!(picture.height(), 4);
         assert_eq!(picture.grey().len(), 16);
+    }
+
+    #[test]
+    fn reader_preserves_white_marks_on_a_transparent_background() {
+        let mark = png(2, 1, vec![0, 0, 0, 0, 255, 255, 255, 255]);
+        assert_eq!(decode(&mark).unwrap().grey(), &[255, 255]);
+        for colour in [false, true] {
+            let picture = super::decode_for_reader(&mark, colour).unwrap();
+            assert_eq!(picture.grey(), &[32, 255]);
+            let plain = png(2, 1, vec![0, 0, 0, 0, 80, 80, 80, 255]);
+            assert_eq!(
+                super::decode_for_reader(&plain, colour).unwrap().grey(),
+                decode(&plain).unwrap().grey()
+            );
+        }
     }
 
     #[test]

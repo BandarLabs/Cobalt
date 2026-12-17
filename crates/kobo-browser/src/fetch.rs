@@ -59,6 +59,7 @@ pub fn sniff(body: &[u8]) -> Kind {
         b"<html",
         b"<head",
         b"<body",
+        b"<form",
         b"<title",
         b"<meta",
         b"<p",
@@ -128,8 +129,8 @@ impl Failure {
                 "Network access for Browse is turned off in Settings.".into(),
             ),
             Self::Refused => (
-                "The site wants you to sign in",
-                "This page is only shown to signed-in visitors, and Browse cannot sign in yet.".into(),
+                "The site refused access",
+                "The site may require sign-in or a browser check.".into(),
             ),
             Self::Busy { retry_after_seconds } => (
                 "The site asked to wait",

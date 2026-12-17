@@ -13,7 +13,7 @@
 
 use kobo_text::page_font_session::PageFontSession;
 use kobo_web_document::basic_page::{
-    normalize_for_basic_full, paint_basic_page_families, PartialStats,
+    normalize_for_basic_full, paint_basic_column_families, PartialStats,
 };
 use kobo_web_document::box_tree::BoxTree;
 use kobo_web_document::css_text_page::{FontProvider, NormalLineMetrics, PageCluster};
@@ -42,7 +42,7 @@ const FALLBACK_SKIP_PERCENT: usize = 25;
 /// The largest single content height accepted, in CSS px. Matches the
 /// harness clamp; a taller column is truncated paint, which the census
 /// already records.
-const MAX_CONTENT_HEIGHT_CSS: i64 = 100_000;
+const MAX_CONTENT_HEIGHT_CSS: u32 = 100_000;
 
 /// Lane B's page font session wrapped as the engine's `FontProvider`.
 /// Best-effort by contract: coverage is checked before drawing and a
@@ -491,30 +491,49 @@ impl PageView {
             return Err("pending stylesheet");
         }
         let mut boxes = BoxTree::from_style(&tree);
-        // Pass 1 measures the column; pass 2 paints with a canvas that
-        // covers it, the same two passes the research harness runs.
-        let (_, _, measured) = paint_basic_page_families(&boxes, css_width, 1, serif, sans, mono)?;
-        let mut content_height =
-            u32::try_from(measured.clamp(1, MAX_CONTENT_HEIGHT_CSS)).map_err(|_| "viewport")?;
-        let (mut commands, mut stats, _) =
-            paint_basic_page_families(&boxes, css_width, content_height, serif, sans, mono)?;
+
+        // Only a change to intrinsic image geometry needs another layout.
+        let paint = |tree: &BoxTree| {
+            paint_basic_column_families(tree, css_width, MAX_CONTENT_HEIGHT_CSS, serif, sans, mono)
+        };
+        // A hidden document element suppresses the entire box tree,
+        // including its background. Keep the Reader fallback for empty
+        // screens, but do not report a malformed tree or expose its text.
+        let hidden_root = !tree.truncated
+            && boxes.roots.is_empty()
+            && tree.nodes.first().is_some_and(|root| {
+                root.parent.is_none()
+                    && root.tag == "html"
+                    && root.style.display == kobo_web_document::computed_style::Display::None
+            });
+        let (mut commands, mut stats, mut measured) = if hidden_root {
+            (
+                Vec::new(),
+                PartialStats::default(),
+                i64::from(page_height_css),
+            )
+        } else {
+            paint(&boxes)?
+        };
         let mut image_stats = PartialStats::default();
         let images = crate::page_images::prepare(&boxes, &mut image_stats, external, &icons);
         drop(icons);
         if crate::page_images::fit_geometry(&mut boxes, &commands, &images) {
-            let (_, _, measured) =
-                paint_basic_page_families(&boxes, css_width, 1, serif, sans, mono)?;
-            content_height =
-                u32::try_from(measured.clamp(1, MAX_CONTENT_HEIGHT_CSS)).map_err(|_| "viewport")?;
-            (commands, stats, _) =
-                paint_basic_page_families(&boxes, css_width, content_height, serif, sans, mono)?;
+            // Release the first column's glyph masks before laying it out again.
+            drop(commands);
+            (commands, stats, measured) = paint(&boxes)?;
         }
+        extend_canvas(&boxes, &mut commands, css_width, page_height_css);
+        let measured = u32::try_from(measured)
+            .unwrap_or(MAX_CONTENT_HEIGHT_CSS)
+            .min(MAX_CONTENT_HEIGHT_CSS);
         for (key, count) in image_stats.skips {
             *stats.skips.entry(key).or_default() += count;
         }
         for (key, count) in image_stats.approximations {
             *stats.approximations.entry(key).or_default() += count;
         }
+        let content_height = painted_height(&commands, measured);
         let cuts = paginate(&commands, content_height, page_height_css);
         let bg_bitmaps = crate::page_images::bg_bitmaps(&tree, &commands, external, &mut stats);
         let (links, targets) = link_targets(&tree, &mut commands);
@@ -1055,6 +1074,52 @@ pub(crate) fn falls_back(stats: &PartialStats) -> bool {
     attempted > 0 && skipped * 100 >= FALLBACK_SKIP_PERCENT * attempted
 }
 
+fn extend_canvas(boxes: &BoxTree, commands: &mut [Command], css_width: u32, page_height_css: u32) {
+    // The column painter only knows the document height. A propagated
+    // canvas background also covers the rest of a short first screen.
+    if let (Some(&root), Some(Command::Fill { rect, source, .. })) =
+        (boxes.roots.first(), commands.first_mut())
+    {
+        let node = &boxes.boxes[root];
+        let canvas = boxes.canvas_background();
+        if canvas.is_some()
+            && source.node == node.source
+            && rect.x == 0
+            && rect.y == 0
+            && rect.width == css_width
+        {
+            rect.height = rect.height.max(page_height_css);
+        }
+    }
+}
+
+// Bottom margins and empty table rows can spill onto a screen of their
+// own. Preserve the position of every painted line, image and link.
+fn painted_height(commands: &[Command], measured: u32) -> u32 {
+    commands
+        .iter()
+        .filter_map(|command| {
+            let rect = match command {
+                Command::GlyphRun { bounds, .. } => bounds,
+                Command::BgImage { area, .. } => area,
+                Command::Fill {
+                    color: Rgb(255, 255, 255),
+                    source,
+                    ..
+                } if source.action.is_none() => return None,
+                Command::Fill { rect, .. } => rect,
+                Command::PushClip(_) | Command::PopClip => return None,
+            };
+            u32::try_from(
+                (i64::from(rect.y) + i64::from(rect.height))
+                    .clamp(1, i64::from(MAX_CONTENT_HEIGHT_CSS)),
+            )
+            .ok()
+        })
+        .max()
+        .unwrap_or(measured)
+}
+
 /// Page start offsets: cut at the nominal screen foot, or just above it
 /// where no painted rect crosses. When every candidate in the backtrack
 /// window is crossed, the cut lands on the nominal foot and whatever
@@ -1540,6 +1605,25 @@ mod tests {
     }
 
     #[test]
+    fn trailing_whitespace_does_not_make_an_empty_last_screen() {
+        let mut commands = vec![glyph_line(182, 16)];
+        let mut background = fill(0, 0, 100, 214, None);
+        if let Command::Fill { color, .. } = &mut background {
+            *color = Rgb(255, 255, 255);
+        }
+        commands.push(background);
+        assert_eq!(
+            paginate(&commands, painted_height(&commands, 214), 200),
+            vec![0]
+        );
+        commands.push(fill(10, 201, 90, 12, Some(1)));
+        assert_eq!(
+            paginate(&commands, painted_height(&commands, 214), 200),
+            vec![0, 200]
+        );
+    }
+
+    #[test]
     fn pagination_cuts_between_lines() {
         // Ten 25px lines with 5px gaps, screen 200px: the foot lands inside
         // the line at 180..205, so the cut must move up to its top (y=180).
@@ -1764,6 +1848,238 @@ mod tests {
         assert!(view.commands.iter().any(|command| matches!(command,
             Command::GlyphRun { source, .. } if source.action == Some(1))));
         assert!((1..view.pages()).any(|page| view.screen_links(page).contains(&1)));
+    }
+
+    #[test]
+    fn separate_restores_cell_spacing_under_a_collapsed_parent() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let raster = |rules: &str| {
+            let html = format!("<!doctype html><style>table{{border-spacing:10px}}td{{background:black}}{rules}</style><table><tr><td>A</td><td>B</td></tr></table>");
+            PageView::paint(html.as_bytes(), 320, 200, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let separate = raster("");
+        assert_ne!(separate, raster("body{border-collapse:collapse}"));
+        assert_eq!(
+            separate,
+            raster("body{border-collapse:collapse}table{border-collapse:separate}")
+        );
+    }
+
+    #[test]
+    fn empty_bordered_inline_stays_between_words() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let html = b"<style>p{border:3px solid}em{border:inherit;color:red}</style><p>left <em></em> right</p>";
+        let rgb = PageView::paint(html, 320, 160, 1, &face, &face, &face)
+            .unwrap()
+            .raster_page_rgb(0);
+        let x: Vec<_> = rgb
+            .chunks_exact(3)
+            .enumerate()
+            .filter_map(|(i, p)| (p == [255, 0, 0]).then_some(i % 320))
+            .collect();
+        let left = *x.iter().min().unwrap();
+        assert!(left > 20 && left < 150);
+        assert_eq!(*x.iter().max().unwrap() - left + 1, 6);
+    }
+
+    #[test]
+    fn relative_font_sizes_resolve_once_before_inheritance() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |size: &str, child: &str| {
+            let html = format!("<!doctype html><style>body{{font-size:16px}}p{{font-size:{size};border:medium solid}}span{{font-size:{child}}}em{{border:inherit;color:red}}</style><p>A <span>word</span> <em></em> here</p>");
+            PageView::paint(html.as_bytes(), 320, 120, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let larger = draw("larger", "inherit");
+        assert!(larger == draw("19px", "19px"));
+        assert!(larger != draw("16px", "16px"));
+        assert!(larger.chunks_exact(3).any(|rgb| rgb == [255, 0, 0]));
+        assert!(draw("larger", "smaller") == draw("19px", "16px"));
+        assert!(draw("larger", "smaller") != larger);
+    }
+
+    #[test]
+    fn scroll_inherits_through_inline_ancestors_with_an_empty_first_line_rule() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |overflow: &str| {
+            let html = format!("<!doctype html><style>.a:first-line{{}}.a{{overflow:{overflow}}}.b,.c{{overflow:inherit}}.c{{height:0}}</style><div class=a><span class=b><div class=c><div style='height:16px;background:red'></div></div></span></div><div style='width:20px;height:4px;background:green'></div>");
+            PageView::paint(html.as_bytes(), 160, 120, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let hidden = draw("hidden");
+        assert_eq!(
+            hidden.chunks_exact(3).filter(|p| *p == [0, 128, 0]).count(),
+            80
+        );
+        assert!(!hidden.chunks_exact(3).any(|p| p == [255, 0, 0]));
+        assert!(hidden != draw("visible"));
+        for overflow in [
+            "scroll",
+            "scroll auto",
+            "hidden scroll",
+            "visible;overflow-x:scroll",
+            "visible;overflow-y:scroll",
+        ] {
+            assert!(draw(overflow) == hidden, "{overflow}");
+        }
+        assert!(draw("scroll;overflow:visible") == draw("visible"));
+    }
+
+    #[test]
+    fn the_first_visible_child_cannot_replace_the_body_as_canvas_background() {
+        let face = PageFontAdapter::bundled().unwrap();
+        for (body, canvas) in [("block", [0, 128, 0]), ("none", [255, 255, 255])] {
+            let html = format!("<!doctype html><style>head{{display:block;height:20px;background:red}}body{{display:{body};margin:0;background:green}}</style><body></body>");
+            let pixels = PageView::paint(html.as_bytes(), 160, 120, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0);
+            let (head, rest) = pixels.split_at(160 * 20 * 3);
+            assert!(head.chunks_exact(3).all(|p| p == [255, 0, 0]));
+            assert!(rest.chunks_exact(3).all(|p| p == canvas));
+        }
+    }
+
+    #[test]
+    fn canvas_reaches_the_viewport_and_hidden_roots_emit_no_ink() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |html: &[u8]| {
+            PageView::paint(html, 160, 120, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let hidden = draw(b"<style>html{display:none;background:red}</style><p>Hidden</p>");
+        assert_eq!(hidden.len(), 160 * 120 * 3);
+        assert!(hidden.iter().all(|&c| c == 255));
+        let bg = draw(b"<style>body{background:green}</style><div></div>");
+        assert!(bg.chunks_exact(3).all(|p| p == [0, 128, 0]));
+    }
+
+    #[test]
+    fn table_digits_align_unless_the_author_selects_proportional_figures() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |css: &str| {
+            PageView::paint(format!("<style>table{{{css}}}</style><table><tr><td>1111</td><td>Next</td></tr><tr><td>2222</td></tr></table>").as_bytes(),320,180,1,&face,&face,&face).unwrap().raster_page_rgb(0)
+        };
+        let normal = draw("");
+        assert!(normal == draw("font-variant-numeric:tabular-nums"));
+        assert!(normal != draw("font-variant-numeric:proportional-nums"));
+    }
+
+    #[test]
+    fn generated_counters_respect_hidden_subtrees_and_content_priority() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |html: &str| {
+            PageView::paint(html.as_bytes(), 480, 600, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let styled = draw(
+            r#"<style>article{counter-reset:item 25}div{counter-increment:item}div:before{content:counter(item,lower-alpha) ". "}div:last-child:before{content:none}</style><article><div>One</div><section style="display:none"><div>Skip</div></section><div>Two</div><div>End</div></article>"#,
+        );
+        let reference =
+            draw("<article><div>z. One</div><div>aa. Two</div><div>End</div></article>");
+        assert!(styled == reference);
+        assert!(styled != draw("<article><div>One</div><div>Two</div><div>End</div></article>"));
+    }
+
+    #[test]
+    fn first_line_ink_and_indent_stop_at_a_forced_break() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |html: &str| {
+            PageView::paint(html.as_bytes(), 480, 600, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let styled=draw("<style>div:first-line{color:green}div{text-indent:1pc}</style><div>First<br>Second</div>");
+        assert!(
+            styled
+                == draw("<div style='margin-left:16px;color:green'>First</div><div>Second</div>")
+        );
+        assert!(styled != draw("<div style='color:green'>First Second</div>"));
+    }
+
+    #[test]
+    fn percentage_height_and_physical_units_resolve_before_paint() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |html: &str| {
+            PageView::paint(html.as_bytes(), 480, 600, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let styled=draw("<style>section{width:2.54cm;height:1in}div{height:50%;background:green}</style><section><div></div></section>");
+        assert!(styled == draw("<div style='width:96px;height:48px;background:green'></div>"));
+        assert!(styled.iter().any(|&v| v != 255));
+    }
+
+    #[test]
+    fn css_table_headers_and_footers_keep_their_visual_order() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |html: &str| {
+            PageView::paint(html.as_bytes(), 480, 600, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let styled=draw("<style>section{display:table}span{display:table-row}b{display:table-cell;font-weight:normal}footer{display:table-footer-group}header{display:table-header-group}</style><section><footer><span><b>End</b></span></footer><span><b>Middle</b></span><header><span><b>Start</b></span></header></section>");
+        assert!(styled == draw("<div>Start</div><div>Middle</div><div>End</div>"));
+        assert!(styled != draw("<div>End</div><div>Middle</div><div>Start</div>"));
+    }
+
+    #[test]
+    fn adjoining_margins_match_collapsed_group_edges() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let raster = |html: &[u8]| {
+            PageView::paint(html, 480, 600, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let flow = raster(
+            br"<style>div{background:black}div div{margin-top:2px;background:white}</style>
+            <p>Heading</p><div><div>One</div><div>Two</div><div>Three</div></div>",
+        );
+        let grid = raster(br"<style>table{width:100%;border-collapse:collapse}td{padding:0}
+            thead{border-bottom:1px solid black}tbody{border-top:2px solid black;border-bottom:2px solid black}
+            tfoot{border-top:1px solid black}</style>
+            <p>Heading</p><table><thead><tr><td>One</td></tr></thead>
+            <tfoot><tr><td>Three</td></tr></tfoot><tbody><tr><td>Two</td></tr></tbody></table>");
+        assert!(flow == grid);
+    }
+
+    #[test]
+    fn first_letter_wraps_punctuation_and_combining_marks_only_once() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let raster = |html: &str| {
+            PageView::paint(html.as_bytes(), 480, 600, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let expected = raster("<style>span{font-size:36px;color:green;line-height:2}</style><div><span>“A\u{301}”</span>bc</div>");
+        let plain = raster("<div>“A\u{301}”bc</div>");
+        assert!(plain != expected);
+        for pseudo in [":first-letter", "::first-letter"] {
+            let result = raster(&format!("<style>div{pseudo}{{font-size:36px;color:green;line-height:2}}</style><div>“A\u{301}”bc</div>"));
+            assert!(expected == result);
+        }
+    }
+
+    #[test]
+    fn full_width_table_with_no_spacing_matches_stacked_blocks() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let raster = |html: &[u8]| {
+            PageView::paint(html, 536, 600, 2, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let reference = raster(br"<!doctype html><div style='border:1px solid black'><div>First</div><div>Second</div></div>");
+        let table = raster(br"<!doctype html><style><![CDATA[table { border:1px solid black; width:100%; border-spacing:0px } td { padding:0 }]]></style><table><tr><td>First</td></tr><tr><td>Second</td></tr></table>");
+        assert!(reference.iter().any(|&channel| channel != 255));
+        assert!(
+            reference == table,
+            "cell positions and the outer border must coincide"
+        );
     }
 
     #[test]

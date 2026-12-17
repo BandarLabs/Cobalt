@@ -115,6 +115,7 @@ pub enum Piece {
     /// follows as its own piece.
     Picture {
         image: usize,
+        link: Option<usize>,
         width: u32,
         height: u32,
     },
@@ -134,6 +135,12 @@ impl Piece {
     /// Links this piece makes tappable in the text, in reading order.
     #[must_use]
     pub fn links(&self) -> Vec<usize> {
+        if let Self::Picture {
+            link: Some(index), ..
+        } = self
+        {
+            return vec![*index];
+        }
         let mut out: Vec<usize> = Vec::new();
         if let Self::Prose(runs) = self {
             for link in runs.iter().filter_map(|run| run.link) {
@@ -441,12 +448,26 @@ fn append_at_reading_scale(
             Piece::Rule => builder.divider(),
             Piece::Picture {
                 image,
+                link,
                 width,
                 height,
-            } => builder.picture(
-                TilePicture::new(picture_handle(*image), *width, *height),
-                PICTURE_MAX_MM,
-            ),
+            } => {
+                let photo = builder.picture(
+                    TilePicture::new(picture_handle(*image), *width, *height),
+                    PICTURE_MAX_MM,
+                );
+                if let Some(index) = link {
+                    photo.picture_links(vec![kobo_sdk::PictureLink {
+                        action: kobo_sdk::action_id(&link_action(*index)),
+                        x: 0,
+                        y: 0,
+                        width: *width,
+                        height: *height,
+                    }])
+                } else {
+                    photo
+                }
+            }
         };
     }
     builder
@@ -559,7 +580,10 @@ fn prose(builder: ScreenBuilder, runs: &[Run]) -> ScreenBuilder {
 /// Flattens a document into pieces, with each anchor's piece index.
 #[must_use]
 pub fn pieces(document: &Document) -> (Vec<Piece>, Vec<(String, usize)>) {
-    let mut flat = Flattener::default();
+    let mut flat = Flattener {
+        links: &document.links,
+        ..Flattener::default()
+    };
     if let Some(note) = warnings_note(&document.warnings) {
         flat.out.push(Piece::Note(note));
     }
@@ -635,7 +659,8 @@ fn warnings_note(warnings: &[Warning]) -> Option<String> {
 }
 
 #[derive(Default)]
-struct Flattener {
+struct Flattener<'a> {
+    links: &'a [kobo_web_document::Link],
     out: Vec<Piece>,
     anchors: Vec<(String, usize)>,
     /// Images met so far, which is the next image's index in
@@ -651,7 +676,7 @@ struct Style {
     link: Option<usize>,
 }
 
-impl Flattener {
+impl Flattener<'_> {
     fn anchor(&mut self, anchor: Option<&String>) {
         if let Some(anchor) = anchor {
             self.anchors.push((anchor.clone(), self.out.len()));
@@ -672,8 +697,21 @@ impl Flattener {
                 content,
                 anchor,
             } => {
-                self.anchor(anchor.as_ref());
                 let text = plain(content);
+                // Responsive and accessibility copies of the page title
+                // can become adjacent in Reader. Retain both destinations
+                // and never discard a heading with its own link.
+                if *level == 1
+                    && links_in(content).is_empty()
+                    && matches!(self.out.last(), Some(Piece::Heading { level: 1, text: prior, links, .. })
+                        if links.is_empty() && prior == text.trim())
+                {
+                    if let Some(id) = anchor {
+                        self.anchors.push((id.clone(), self.out.len() - 1));
+                    }
+                    return;
+                }
+                self.anchor(anchor.as_ref());
                 if !text.trim().is_empty() {
                     self.out.push(Piece::Heading {
                         level: (*level).clamp(1, 6),
@@ -739,17 +777,59 @@ impl Flattener {
             Block::Image(image) => {
                 let index = self.images;
                 self.images = self.images.saturating_add(1);
-                if let (Some(width), Some(height)) = (image.width, image.height) {
+                // Reserve space for content photos whose dimensions normally
+                // come from CSS. Keep icons, unknown endpoints and spacers out
+                // of the automatic picture fetch path.
+                let size = image.width.zip(image.height).or_else(|| {
+                    let path = image.src.path().to_ascii_lowercase();
+                    let photo = |path: &str| {
+                        [".jpeg", ".jpg", ".png", ".webp"]
+                            .iter()
+                            .any(|ext| path.ends_with(ext))
+                    };
+                    // An image linking to a larger copy is still content.
+                    // Do not enlarge unsized buttons leading to other pages.
+                    let button = image.link.is_some_and(|id| {
+                        self.links
+                            .get(id)
+                            .is_none_or(|link| !photo(&link.target.path().to_ascii_lowercase()))
+                    });
+                    if !photo(&path)
+                        || button
+                        || image.width.is_some_and(|x| x < 240)
+                        || image.height.is_some_and(|y| y < 135)
+                        || ["icon", "avatar", "logo", "badge", "sprite", "pixel"]
+                            .iter()
+                            .any(|word| path.contains(word))
+                    {
+                        return None;
+                    }
+                    let width = image.width.unwrap_or(800);
+                    Some((width, image.height.unwrap_or(width.saturating_mul(9) / 16)))
+                });
+                if let Some((width, height)) = size {
                     if width >= PICTURE_MIN_SIDE && height >= PICTURE_MIN_SIDE {
                         self.out.push(Piece::Picture {
                             image: index,
+                            link: image.link,
                             width,
                             height,
                         });
-                        if image.link.is_none() && image.alt.trim().is_empty() {
+                        if matches!(image.local, Some(kobo_web_document::LocalPicture::Strip(_)))
+                            || (image.link.is_none() && image.alt.trim().is_empty())
+                        {
                             return;
                         }
                     }
+                }
+                // Tiny inline favicons are decorative. Do not turn each
+                // one into a separate line between a title and its snippet.
+                if image.link.is_none()
+                    && image.alt.trim().is_empty()
+                    && (image.width.is_some_and(|v| v < PICTURE_MIN_SIDE)
+                        || image.height.is_some_and(|v| v < PICTURE_MIN_SIDE))
+                {
+                    return;
                 }
                 let alt = drawable(image.alt.trim());
                 let label = if alt.is_empty() {
@@ -1180,6 +1260,40 @@ impl Paginator {
         &self.pages
     }
 
+    /// Begin a fresh layout near a distant target. Keep source indices so
+    /// history, headings and the scrollbar still refer to the whole document.
+    pub fn start_at(&mut self, place: usize) {
+        if self.pages.is_empty() {
+            let remove = place.min(self.queue.len().saturating_sub(1));
+            self.queue.drain(..remove);
+        }
+    }
+
+    #[must_use]
+    pub fn first_place(&self) -> usize {
+        self.starts
+            .first_key_value()
+            .map_or_else(|| self.queue.front().map_or(0, |(i, _)| *i), |(&i, _)| i)
+    }
+
+    #[must_use]
+    pub fn fragment_place(&self, fragment: &str) -> Option<usize> {
+        self.anchors
+            .iter()
+            .find(|(name, _)| name == fragment)
+            .map(|(_, place)| *place)
+    }
+
+    /// Last source piece, even before layout has reached the end. A
+    /// scrollbar can target the document without paginating it up front.
+    #[must_use]
+    pub fn last_place(&self) -> usize {
+        self.queue.back().map_or_else(
+            || self.starts.last_key_value().map_or(0, |(&i, _)| i),
+            |(i, _)| *i,
+        )
+    }
+
     /// Whether every page has been made.
     #[must_use]
     pub fn done(&self) -> bool {
@@ -1236,6 +1350,19 @@ impl Paginator {
             let Some((origin, piece)) = self.queue.pop_front() else {
                 break 'fill;
             };
+            // A picture's fallback text is hidden after a successful
+            // decode. Keep the pair on one page when possible so the
+            // description cannot reappear after the next page turn.
+            if page.len() > 1
+                && matches!(page.last(), Some(Piece::Picture { link: None, .. }))
+                && matches!(&piece, Piece::Note(text) if text.starts_with("Image: "))
+            {
+                if let (Some(picture), Some(from)) = (page.pop(), origins.pop()) {
+                    self.queue.push_front((origin, piece));
+                    self.queue.push_front((from, picture));
+                    break 'fill;
+                }
+            }
             // Does not fit whole. Take as much of it as fits here.
             if let Some((head, tail)) = cut(&page, &piece, fits) {
                 page.push(head);

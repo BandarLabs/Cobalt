@@ -37,6 +37,7 @@ mod hn_tests;
 mod image_supply;
 mod inline_field;
 mod live;
+mod local_art;
 mod native_font_adapter;
 mod page_images;
 mod page_mode;
@@ -47,6 +48,7 @@ mod renderer;
 #[cfg(test)]
 mod s0_native;
 mod saved;
+mod search;
 mod sheet_supply;
 mod svg_image;
 mod wikipedia;
@@ -146,12 +148,15 @@ enum View {
     Unsupported(Url, &'static str),
     /// A form cannot be sent with the browser's current network support.
     FormUnavailable(String),
-    /// POST confirmation: still does not send until a supported runtime path exists.
-    PostConfirm(usize),
+    /// The reviewed form and the submit button that requested the write.
+    PostConfirm(usize, Option<usize>),
+    PostFailed(Failure),
 }
 
 /// A fetch in flight, and what to do with history when it lands.
 struct Pending {
+    post: bool,
+    refreshes: u8,
     task: TaskId,
     url: Url,
     /// For Back and Forward, which have already moved history, where it
@@ -232,8 +237,17 @@ impl IndexSnapshot {
     }
 }
 
+/// A web launch owns one visit, even if the first request redirects or fails.
+#[derive(Clone, Copy)]
+enum WebEntry {
+    Opening,
+    At(usize),
+}
+
 struct Browser {
     history: History,
+    /// History depth at which Back returns to the app that opened this link.
+    web_entry: Option<WebEntry>,
     /// One small painted index, so Back returns to the links in their original order.
     previous_index: Option<IndexSnapshot>,
     downloads: downloads::Downloads,
@@ -266,6 +280,7 @@ struct Browser {
     clock: Heartbeat,
     /// Pictures fetched for the page being read.
     pictures: Pictures,
+    panel: Option<search::Panel>,
     /// Pages kept on the reader for reading without a network.
     saved: Saved,
     /// A kept copy being read back in place of a page that did not come:
@@ -300,6 +315,7 @@ impl Default for Browser {
     fn default() -> Self {
         Self {
             history: History::new(),
+            web_entry: None,
             previous_index: None,
             downloads: downloads::Downloads::default(),
             companion: renderer::Companion::default(),
@@ -323,6 +339,7 @@ impl Default for Browser {
             pager: None,
             clock: Heartbeat::every(2),
             pictures: Pictures::default(),
+            panel: None,
             saved: Saved::default(),
             reading: None,
             css: CssStage::production(),
@@ -362,6 +379,22 @@ impl Browser {
         }
     }
 
+    fn navigate(&mut self, url: Url) -> Go {
+        let before = self.history.position();
+        let go = self.history.navigate(url);
+        self.web_entry = match self.web_entry {
+            Some(WebEntry::Opening) => Some(WebEntry::At(self.history.position())),
+            // At capacity the oldest entry slides out of history.
+            Some(WebEntry::At(start))
+                if !matches!(go, Go::Stay) && before == self.history.position() =>
+            {
+                Some(WebEntry::At(start.saturating_sub(1)))
+            }
+            other => other,
+        };
+        go
+    }
+
     fn open(&mut self, context: &mut Context, url: &Url) {
         if self.downloads.busy() {
             return;
@@ -388,7 +421,7 @@ impl Browser {
             self.show(context);
             return;
         }
-        let go = self.history.navigate(url.clone());
+        let go = self.navigate(url.clone());
         self.carry_out(context, go);
     }
 
@@ -480,7 +513,7 @@ impl Browser {
         })
     }
 
-    fn fetch(&mut self, context: &mut Context, url: &Url, stepped_from: Option<usize>) {
+    fn begin_navigation(&mut self, context: &mut Context) {
         self.forget_reading();
         if let Some(pending) = self.pending.take() {
             self.companion.cancel(context);
@@ -493,11 +526,55 @@ impl Browser {
         self.images.clear(context);
         self.image_owner = None;
         self.sheet_owner = None;
+    }
+
+    fn submit_target(&mut self, context: &mut Context, target: forms::Target) {
+        match target {
+            forms::Target::Get(url) => self.open(context, &url),
+            forms::Target::Review(index, submit) => {
+                self.view = View::PostConfirm(index, submit);
+                self.show(context);
+            }
+            forms::Target::Post(url, body) => {
+                self.begin_navigation(context);
+                let task = context.spawn(Task::Post {
+                    url: url.to_string(),
+                    body,
+                    content_type: "application/x-www-form-urlencoded".into(),
+                    credential: None,
+                    headers: vec![Header::new("Accept", fetch::ACCEPT)],
+                    max_bytes: fetch::MAX_PAGE_BYTES,
+                });
+                if let Some(task) = task {
+                    self.pending = Some(Pending {
+                        post: true,
+                        refreshes: 0,
+                        task,
+                        url: url.clone(),
+                        stepped_from: None,
+                    });
+                    self.view = View::Loading(url);
+                    self.clock.stop(context);
+                    self.clock.start(context);
+                } else {
+                    self.view = View::FormUnavailable(
+                        "Could not start the request. Nothing was sent.".into(),
+                    );
+                }
+                self.show(context);
+            }
+        }
+    }
+
+    fn fetch(&mut self, context: &mut Context, url: &Url, stepped_from: Option<usize>) {
+        self.begin_navigation(context);
         // Pairing is permission to offer JavaScript, never to share navigation.
         let task = Self::direct(context, url);
         match task {
             Some(task) => {
                 self.pending = Some(Pending {
+                    post: false,
+                    refreshes: 0,
                     task,
                     url: url.clone(),
                     stepped_from,
@@ -545,7 +622,7 @@ impl Browser {
         let pending = self.pending.take().expect("active companion request");
         self.clock.stop(context);
         if pending.stepped_from.is_none() {
-            let _ = self.history.navigate(pending.url.clone());
+            let _ = self.navigate(pending.url.clone());
         }
         self.view = View::Page;
         self.show_document_noted(
@@ -556,6 +633,48 @@ impl Browser {
             Some(InitialView::Capture(page)),
         );
         self.saved.keep(context, &cache_key(&pending.url), html);
+    }
+
+    // Follow immediate HTTPS refreshes from the head or a noscript fallback.
+    // Keep them within the current navigation, with a separate hop limit.
+    fn follow_refresh(&mut self, context: &mut Context, pending: &Pending, body: &[u8]) -> bool {
+        if pending.refreshes >= 4 || !matches!(fetch::sniff(body), Kind::Html) {
+            return false;
+        }
+        let Some(next) = kobo_web_document::immediate_refresh(body, &pending.url) else {
+            return false;
+        };
+        self.fetch(context, &next, pending.stepped_from);
+        if let Some(request) = &mut self.pending {
+            request.refreshes = pending.refreshes + 1;
+        }
+        true
+    }
+
+    fn finish_request(&mut self, context: &mut Context, pending: Pending, outcome: TaskOutcome) {
+        self.clock.stop(context);
+        match outcome {
+            TaskOutcome::Completed(ref body) if self.follow_refresh(context, &pending, body) => {}
+            // A POST response is not a GET representation of its action.
+            // Neither cache it under that address nor replay a failed write.
+            TaskOutcome::Completed(body) if pending.post => {
+                self.display(context, pending.url, None, &body, None);
+            }
+            TaskOutcome::Failed(error) if pending.post => {
+                self.view = View::PostFailed(failure(error));
+            }
+            TaskOutcome::Completed(body) => self.arrived(context, &pending, &body),
+            TaskOutcome::Failed(error) => {
+                self.failed(context, &pending.url, failure(error), pending.stepped_from);
+            }
+            TaskOutcome::Cancelled => {
+                if let Some(position) = pending.stepped_from {
+                    self.history.return_to(position);
+                }
+                self.view = View::Page;
+            }
+        }
+        self.show(context);
     }
 
     fn arrived(&mut self, context: &mut Context, pending: &Pending, body: &[u8]) {
@@ -595,7 +714,7 @@ impl Browser {
             }
             kind => {
                 if stepped_from.is_none() {
-                    let _ = self.history.navigate(url.clone());
+                    let _ = self.navigate(url.clone());
                 }
                 // Before the page is laid out, so the pictures on its first
                 // screen are measured on the page and not the Loading screen.
@@ -738,6 +857,7 @@ impl Browser {
         note: Option<String>,
         initial: Option<InitialView>,
     ) {
+        self.clear_panel(context);
         // Each arriving native document starts at actual size. Painted zoom is
         // an explicit page operation, never a label carried onto native prose.
         self.zoom = 100;
@@ -753,6 +873,9 @@ impl Browser {
         self.sheets.clear(context);
         self.images.clear(context);
         self.image_owner = None;
+        let media = page_mode::PageMode::css_width(&context.metrics(), self.zoom)
+            .and_then(kobo_web_document::MediaContext::new)
+            .map(kobo_web_document::MediaContext::with_light_scheme);
         // The arrival's parse. Enabled stage only: it owns a copy (<= the input ceiling) that the parse and
         // preparation both read. Disabled keeps the exact existing call and allocates nothing.
         #[cfg(not(test))]
@@ -761,6 +884,7 @@ impl Browser {
             url,
             self.css.is_enabled(),
             self.pictures.colour(),
+            media,
         );
         #[cfg(test)]
         let mut parsed = {
@@ -775,6 +899,7 @@ impl Browser {
                 input,
                 self.loaded.is_some(),
                 self.pictures.colour(),
+                media,
             )
         };
         #[cfg(test)]
@@ -878,6 +1003,15 @@ impl Browser {
                 .loaded
                 .as_ref()
                 .is_some_and(|loaded| long_article_menu(&loaded.document));
+        // If the existing main anchor already lands on the headline within
+        // our pagination budget, keep the preceding pages a tap away.
+        let at_headline = self.loaded.as_ref().is_some_and(|loaded| {
+            let doc = &loaded.document;
+            let first = doc.reader.first().and_then(|&i| doc.blocks.get(i));
+            matches!(first, Some(kobo_web_document::Block::Heading { anchor: Some(anchor), .. })
+                if Some(anchor) == doc.main.as_ref())
+        });
+        let article = article && (!at_headline || self.main_page(context).is_none());
         if article {
             self.toggle_reader(context);
         }
@@ -915,7 +1049,13 @@ impl Browser {
             }
             Some(InitialView::Capture(_)) | None => false,
         };
-        if !restored {
+        if !restored && page == 0 && !article {
+            self.panel = self
+                .loaded
+                .as_ref()
+                .and_then(|l| search::Panel::new(l, context));
+        }
+        if !restored && self.panel.is_none() {
             // Reader is cheaper for prose. Preserve the layout of link-heavy
             // indexes on monochrome readers and authored RGB on colour panels.
             // Keep native forms, fragment/history positions and saved-copy notices
@@ -1194,7 +1334,7 @@ impl Browser {
 
     /// Repaints once with the settled external images, keeping the reading place. Nothing changes when no image
     /// survived the refusals.
-    fn settle_painted_images(&mut self, context: &Context) {
+    fn settle_painted_images(&mut self, context: &mut Context) {
         let Some((url, width)) = self.sheet_owner.as_ref() else {
             return;
         };
@@ -1215,6 +1355,28 @@ impl Browser {
             || loaded.note.is_some()
             || loaded.full.is_some()
         {
+            return;
+        }
+        // A tall illustration cannot fit Page's whole-image budget.
+        // Choose the paginated decoder before publishing a broken layout.
+        // Only switch for an actual Reader image, never a CSS background.
+        if bodies.iter().any(|(src, bytes)| {
+            local_art::strip_size(bytes).is_some()
+                && loaded.url.join(src).is_ok_and(|url| {
+                    loaded
+                        .document
+                        .images()
+                        .iter()
+                        .any(|i| i.local.is_none() && i.src == url)
+                })
+        }) {
+            self.scroll_places.remove(url);
+            loaded.paint_requested = false;
+            loaded.painted = None;
+            loaded.linked_images.clear();
+            self.images.clear(context);
+            context.drop_picture(page_mode::HANDLE);
+            self.fetch_pictures(context);
             return;
         }
         loaded.resource_width = Some(*width);
@@ -1316,8 +1478,35 @@ impl Browser {
         }
     }
 
+    /// On a very long page, measure a few pieces before a distant jump
+    /// instead of laying out hundreds of intervening pages on the UI thread.
+    /// A hard break lets a backwards turn reach the preceding text exactly.
+    fn window_at(loaded: &mut Loaded, place: usize) {
+        let note = loaded
+            .full
+            .is_none()
+            .then_some(loaded.note.as_deref())
+            .flatten();
+        let (mut paginator, lead) = paginator_for(&loaded.document, note);
+        paginator.start_at(place.saturating_sub(6));
+        paginator.break_before_place(place);
+        loaded.paginator = paginator;
+        loaded.page = 0;
+        loaded.lead = lead;
+    }
+
     /// The page holding piece `place`, making pages until it exists.
     fn place_page(&mut self, context: &Context, place: usize) -> Option<usize> {
+        let loaded = self.loaded.as_mut()?;
+        let last = loaded.paginator.pages().len().saturating_sub(1);
+        let made = loaded.paginator.place_of(last).unwrap_or_default();
+        if place < loaded.paginator.first_place()
+            || (!loaded.paginator.done()
+                && place > made.saturating_add(48)
+                && loaded.paginator.page_of_place(place).is_none())
+        {
+            Self::window_at(loaded, place);
+        }
         loop {
             let loaded = self.loaded.as_ref()?;
             if let Some(page) = loaded.paginator.page_of_place(place) {
@@ -1355,26 +1544,14 @@ impl Browser {
     }
 
     fn fragment_page(&mut self, context: &Context, fragment: &str) -> Option<usize> {
-        let loaded = self.loaded.as_ref()?;
-        if !loaded.paginator.has_fragment(fragment) {
-            return None;
-        }
-        loop {
-            let loaded = self.loaded.as_ref()?;
-            if let Some(page) = loaded.paginator.page_of(fragment) {
-                return Some(page);
-            }
-            let made = loaded.paginator.pages().len();
-            self.make_pages(context, made);
-            if self.loaded.as_ref()?.paginator.pages().len() == made {
-                return None;
-            }
-        }
+        let place = self.loaded.as_ref()?.paginator.fragment_place(fragment)?;
+        self.place_page(context, place)
     }
 
     /// Swaps between the whole page and its reader view. The reader view
     /// starts at its top; leaving it returns to where the whole page was.
     fn toggle_reader(&mut self, context: &mut Context) {
+        self.clear_panel(context);
         let Some(loaded) = self.loaded.as_mut() else {
             return;
         };
@@ -1472,11 +1649,16 @@ impl Browser {
             return;
         };
         let colour = self.pictures.colour();
-        let mut document = if colour {
-            kobo_web_document::parse_coloured_document(source, &loaded.url, &Limits::DEFAULT)
-        } else {
-            kobo_web_document::parse_document(source, &loaded.url, &Limits::DEFAULT)
-        };
+        let media = page_mode::PageMode::css_width(&context.metrics(), self.zoom)
+            .and_then(kobo_web_document::MediaContext::new)
+            .map(kobo_web_document::MediaContext::with_light_scheme);
+        let mut document = kobo_web_document::parse_reader_document(
+            source,
+            &loaded.url,
+            &Limits::DEFAULT,
+            colour,
+            media,
+        );
         let original = loaded.full.as_ref().unwrap_or(&loaded.document);
         if document.visible_text() != original.visible_text()
             || document.links != original.links
@@ -1533,7 +1715,102 @@ impl Browser {
         self.turn_to(context, page);
     }
 
+    fn receive_local(
+        &mut self,
+        context: &mut Context,
+        image: usize,
+        room: (u32, u32),
+        outcome: &TaskOutcome,
+    ) -> bool {
+        if let Some(kobo_web_document::LocalPicture::Svg(xml, _)) =
+            self.loaded.as_ref().and_then(|l| {
+                l.document
+                    .images()
+                    .get(image)
+                    .and_then(|i| i.local.as_ref())
+            })
+        {
+            let asset = if let TaskOutcome::Completed(bytes) = outcome {
+                Some(bytes.as_slice())
+            } else {
+                None
+            };
+            let art = local_art::diagram(xml, room, asset);
+            self.pictures.publish_local(context, image, art);
+
+            return true;
+        }
+        if let TaskOutcome::Completed(bytes) = outcome {
+            if self.expand_tall_image(context, image, bytes) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn expand_tall_image(&mut self, context: &mut Context, index: usize, bytes: &[u8]) -> bool {
+        use kobo_web_document::{Block, LocalPicture};
+        if !bytes.starts_with(b"\x89PNG") {
+            return false;
+        }
+        let Some(loaded) = self.loaded.as_mut() else {
+            return false;
+        };
+        let doc = &mut loaded.document;
+        let images = doc.images();
+        let Some(image) = images.get(index) else {
+            return false;
+        };
+        if images
+            .iter()
+            .any(|i| matches!(i.local, Some(LocalPicture::Strip(_))))
+        {
+            return false;
+        }
+        let Some(at) = doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b,Block::Image(i) if std::ptr::eq(i,*image)))
+        else {
+            return false;
+        };
+        let Some(strips) = local_art::strips(bytes, image) else {
+            return false;
+        };
+        let added = strips.len() - 1;
+        doc.blocks
+            .splice(at..=at, strips.into_iter().map(Block::Image));
+        if let Ok(pos) = doc.reader.binary_search(&at) {
+            for i in &mut doc.reader[pos + 1..] {
+                *i += added;
+            }
+            doc.reader.splice(pos..=pos, at..=at + added);
+        } else {
+            for i in &mut doc.reader {
+                if *i > at {
+                    *i += added;
+                }
+            }
+        }
+        // Rebuild the normal page stream so the scrollbar, Back, and link
+        // hit testing include every strip and the article after it.
+        let note = loaded.note.as_deref().filter(|_| loaded.full.is_none());
+        let (paginator, lead) = paginator_for(doc, note);
+        let page = loaded.page;
+        loaded.paginator = paginator;
+        loaded.lead = lead;
+        for key in self.pictures.clear(context) {
+            self.saved.stop_reading(&key);
+        }
+        self.make_pages(context, page);
+        self.fetch_pictures(context);
+        true
+    }
+
     fn fetch_pictures(&mut self, context: &mut Context) {
+        if self.panel.is_some() {
+            return;
+        }
         let Some(loaded) = self.loaded.as_ref() else {
             return;
         };
@@ -1559,13 +1836,26 @@ impl Browser {
             return;
         };
         let images = loaded.document.images();
+        self.pictures.draw_local(context, &images, &wanted, &rooms);
         let saved = &mut self.saved;
         let colour = self.pictures.colour();
         self.pictures.want(
             context,
             &wanted,
-            |image| images.get(image).map(|found| found.src.to_string()),
+            |image| {
+                let found = images.get(image)?;
+                match &found.local {
+                    Some(kobo_web_document::LocalPicture::Svg(_, Some(url))) => {
+                        Some(url.to_string())
+                    }
+                    Some(_) => None,
+                    None => Some(found.src.to_string()),
+                }
+            },
             |context, image, url| {
+                if images.get(image)?.local.is_some() {
+                    return None;
+                }
                 let (width, height) = rooms.get(&image)?;
                 let key = pictures::shelf_key(url, *width, *height, colour);
                 saved.read(context, &key).then_some(key)
@@ -1794,7 +2084,7 @@ impl Browser {
             return false;
         }
         if form.is_some_and(|f| f.method == kobo_web_document::Method::Post && f.urlencoded) {
-            self.view = View::PostConfirm(index);
+            self.view = View::PostConfirm(index, selected);
             self.show(context);
             return true;
         }
@@ -1842,6 +2132,9 @@ impl Browser {
     }
 
     fn page_mode_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if action == action_id("page-view") || action == action_id("native-reader") {
+            self.clear_panel(context);
+        }
         if action == action_id("page-view") {
             // Re-selecting the current mode is a dismissal, not a reflow.
             // Metric and resource changes already rebuild through their owners.
@@ -1971,17 +2264,18 @@ impl Browser {
     fn render_target(&self) -> Option<&Url> {
         let url = match &self.view {
             View::Page => &self.loaded.as_ref()?.url,
-            View::Failed(url, _) if self.companion.can_interact(url) => url,
+            View::Failed(url, failure) if *failure != Failure::Denied => url,
             _ => return None,
         };
         kobo_browser_core::chromium::Renderer::eligible(url).then_some(url)
     }
 
     fn render_javascript(&mut self, context: &mut Context) {
+        self.menu_open = false;
         let Some(url) = self.render_target().map(Url::without_fragment) else {
+            self.companion.help = true;
             return;
         };
-        self.menu_open = false;
         self.companion.help = false;
         if self.companion.can_interact(&url) {
             if let Some(mut tab) = self.companion.interact(&url, &context.metrics()) {
@@ -1992,7 +2286,13 @@ impl Browser {
                 }
             }
         } else if let Some(task) = self.companion.start(context, &url, !self.pictures.colour()) {
+            self.companion.failed_page = match self.view {
+                View::Failed(_, failure) => Some(failure),
+                _ => None,
+            };
             self.pending = Some(Pending {
+                post: false,
+                refreshes: 0,
                 task,
                 url: url.clone(),
                 stepped_from: matches!(self.view, View::Page).then(|| self.history.position()),
@@ -2034,6 +2334,67 @@ impl Browser {
         }
     }
 
+    fn display_task(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> bool {
+        self.panel
+            .as_mut()
+            .is_some_and(|panel| panel.task(context, task, outcome))
+            || self.live_result(context, task, outcome)
+            || self.downloads.task(context, task, outcome)
+    }
+
+    fn clear_panel(&mut self, context: &mut Context) {
+        if let Some(mut panel) = self.panel.take() {
+            panel.clear(context);
+        }
+    }
+
+    fn panel_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if self.view != View::Page
+            || self.address.is_open()
+            || self.form_entry.is_open()
+            || self.menu_open
+            || self.zoom_panel
+        {
+            return false;
+        }
+        let (Some(panel), Some(loaded)) = (&mut self.panel, &mut self.loaded) else {
+            return false;
+        };
+        if let Some(form) = panel.review(action) {
+            self.view = View::PostConfirm(form, None);
+            self.show(context);
+            return true;
+        }
+        if panel.toggle(loaded, action) {
+            self.show(context);
+            return true;
+        }
+        let Some((form, field)) = panel.editor() else {
+            return false;
+        };
+        let Some(&f) = forms::forms(&loaded.document.blocks).get(form) else {
+            return false;
+        };
+        let submit = f
+            .fields
+            .iter()
+            .enumerate()
+            .position(|(n, _)| action == action_id(&format!("search-submit-{n}")));
+        if action != action_id(search::QUERY) && submit.is_none() {
+            return false;
+        }
+        if let Some(target) = submit.and_then(|n| panel.target(loaded, Some(n))) {
+            self.submit_target(context, target);
+        } else if let Some(Field::Text { value, .. } | Field::TextArea { value, .. }) =
+            f.fields.get(field)
+        {
+            self.editing = Some((form, field));
+            self.form_entry.open_with(value);
+            self.show(context);
+        }
+        true
+    }
+
     fn show(&mut self, context: &mut Context) {
         if !self.downloads.previewing_pdf {
             if let Some(screen) = self.downloads.screen(self.pdf_source().is_some()) {
@@ -2046,6 +2407,12 @@ impl Browser {
             return;
         }
         if matches!(self.view, View::Page) {
+            if let (Some(panel), Some(loaded)) = (&mut self.panel, &self.loaded) {
+                if panel.publish(context, loaded).is_none() {
+                    self.clear_panel(context);
+                    self.fetch_pictures(context);
+                }
+            }
             if let Some(loaded) = &self.loaded {
                 if let Some(painted) = &loaded.painted {
                     if !painted.publish(
@@ -2243,6 +2610,19 @@ impl Browser {
                         .and_then(|form| form.fields.get_mut(field))
                     {
                         *current = value;
+                    }
+                    if self.view == View::Page {
+                        if let Some(panel) = self
+                            .panel
+                            .as_mut()
+                            .filter(|p| p.editor() == Some((index, field)))
+                        {
+                            panel.invalidate();
+                            if let Some(target) = panel.target(loaded, None) {
+                                self.submit_target(context, target);
+                                return;
+                            }
+                        }
                     }
                 }
             }
@@ -2549,7 +2929,8 @@ impl Browser {
             .top_bar("POST form")
             .heading("Review submission")
             .text(format!("Send form data to {}?", form.action.origin()))
-            .secondary("POST may change data on this site. This browser cannot send POST yet.")
+            .secondary("Sending this form may change data on the site.")
+            .button("send-post", "Send form")
             .button("cancel-post", "Cancel")
     }
 
@@ -2594,14 +2975,30 @@ impl Browser {
     }
 
     fn handle_form_return(&mut self, context: &mut Context, action: ActionId) -> bool {
-        if let View::PostConfirm(index) = self.view {
+        if let View::PostConfirm(index, selected) = self.view {
+            if action == action_id("send-post") {
+                let target = self.loaded.as_ref().and_then(|loaded| {
+                    let f = *forms::forms(&loaded.document.blocks).get(index)?;
+                    forms::post_target(f, selected)
+                });
+                if let Some(target) = target {
+                    self.submit_target(context, target);
+                } else {
+                    self.view =
+                        View::FormUnavailable("Only HTTPS URL-encoded forms can be sent.".into());
+                    self.show(context);
+                }
+                return true;
+            }
             if action == action_id("cancel-post") || action == action_id("back") {
                 self.view = View::Form(index, 0);
                 self.show(context);
                 return true;
             }
         }
-        if matches!(self.view, View::FormUnavailable(_)) && action == action_id("return-to-form") {
+        if matches!(self.view, View::FormUnavailable(_) | View::PostFailed(_))
+            && action == action_id("return-to-form")
+        {
             self.view = View::Page;
             self.show(context);
             return true;
@@ -2747,7 +3144,15 @@ impl Browser {
             return screen;
         }
         screen.dialog("Render with JavaScript", "dismiss-js", |panel| {
-            if self.companion.paired() {
+            if self.render_target().is_none() {
+                let reason=match &self.view {
+                    View::Failed(_,Failure::Denied)=>"Network access for Browse is turned off in Settings.",
+                    View::Page if self.loaded.as_ref().is_some_and(|p|p.url.query().is_some())=>"This address contains a query. Browse keeps search terms and other URL parameters on the reader.",
+                    View::Failed(url,_) if url.query().is_some()=>"This address contains a query. Browse keeps search terms and other URL parameters on the reader.",
+                    _=>"Sidekick can only render public HTTPS pages without a query or a custom port.",
+                };
+                panel.text(reason).button("dismiss-js","Got it")
+            } else if self.companion.paired() {
                 panel.text("JavaScript is unavailable. Check Wi-Fi and start Sidekick on your paired computer.")
                     .secondary("kobo sidekick run")
                     .buttons([("dismiss-js","Dismiss"),("retry-js","Try again")])
@@ -2759,6 +3164,83 @@ impl Browser {
                     .button("dismiss-js","Got it")
             }
         })
+    }
+
+    fn scroll_bar(&self, builder: ScreenBuilder) -> ScreenBuilder {
+        if self.panel.is_some() || self.form_entry.is_open() || self.view != View::Page {
+            return builder;
+        }
+        let Some(loaded) = &self.loaded else {
+            return builder;
+        };
+        let (position, last) = if let Some(painted) = &loaded.painted {
+            let max = painted.view.max_scroll();
+            (
+                u64::from(painted.scroll_position().min(max)),
+                u64::from(max),
+            )
+        } else if loaded.paginator.done() && loaded.paginator.first_place() == 0 {
+            (
+                loaded.page as u64,
+                loaded.paginator.pages().len().saturating_sub(1) as u64,
+            )
+        } else {
+            (
+                loaded.paginator.place_of(loaded.page).unwrap_or(0) as u64,
+                loaded.paginator.last_place() as u64,
+            )
+        };
+        let fraction = position * u64::from(u16::MAX) / last.max(1);
+        builder.browser_scrollbar(u16::try_from(fraction).unwrap_or(u16::MAX))
+    }
+
+    fn seek_document(&mut self, context: &mut Context, fraction: u16) {
+        if self.view != View::Page
+            || self.menu_open
+            || self.zoom_panel
+            || self.address.is_open()
+            || self.form_entry.is_open()
+            || self.panel.is_some()
+        {
+            return;
+        }
+        let Some(loaded) = self.loaded.as_mut() else {
+            return;
+        };
+        let scale = |last: usize| {
+            (last * usize::from(fraction) + usize::from(u16::MAX) / 2) / usize::from(u16::MAX)
+        };
+        if let Some(painted) = &mut loaded.painted {
+            let max = u64::from(painted.view.max_scroll());
+            let top = max * u64::from(fraction) / u64::from(u16::MAX);
+            painted.restore_scroll(u32::try_from(top).unwrap_or_default());
+            let key = loaded.url.to_string();
+            let place = (self.zoom, painted.scroll_position());
+            if self.scroll_places.len() >= 64 && !self.scroll_places.contains_key(&key) {
+                if let Some(first) = self.scroll_places.keys().next().cloned() {
+                    self.scroll_places.remove(&first);
+                }
+            }
+            self.scroll_places.insert(key, place);
+        } else {
+            let page = if loaded.paginator.done() && loaded.paginator.first_place() == 0 {
+                scale(loaded.paginator.pages().len().saturating_sub(1))
+            } else {
+                let target = scale(loaded.paginator.last_place());
+                let page = self.place_page(context, target).unwrap_or_default();
+                if fraction == u16::MAX {
+                    // Include any continuation of the last source paragraph.
+                    self.make_pages(context, kobo_web_layout::MAX_PAGES);
+                    self.loaded
+                        .as_ref()
+                        .map_or(page, |l| l.paginator.pages().len().saturating_sub(1))
+                } else {
+                    page
+                }
+            };
+            self.turn_to(context, page);
+        }
+        self.show(context);
     }
 
     fn browser_screen(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
@@ -2805,7 +3287,7 @@ impl Browser {
             } else if matches!(self.view, View::Failed(..) | View::Unsupported(..)) {
                 builder.recovery_browser_bar()
             } else {
-                browser_chrome::toolbar(builder, self.zoom, false)
+                browser_chrome::toolbar(self.scroll_bar(builder), self.zoom, false)
             };
             if self.zoom_panel {
                 builder.popover("browser-zoom", |panel| {
@@ -2823,7 +3305,22 @@ impl Browser {
                 })
             } else if self.menu_open {
                 builder.popover("browser-more", |menu| {
-                    let menu = menu.button("navigate", "Page tools");
+                    if matches!(
+                        self.view,
+                        View::Failed(..) | View::Unsupported(..) | View::Loading(_)
+                    ) {
+                        let menu = if matches!(self.view, View::Failed(..)) {
+                            menu.button("render-js", "Render with JavaScript")
+                        } else {
+                            menu
+                        };
+                        return menu
+                            .button("edit-address", "Edit address")
+                            .button("go-home", "Home");
+                    }
+                    let menu = menu
+                        .button("render-js", "Render with JavaScript")
+                        .button("navigate", "Page tools");
                     let menu = if self
                         .loaded
                         .as_ref()
@@ -2832,11 +3329,6 @@ impl Browser {
                         menu.button("forms", "Forms")
                     } else {
                         menu
-                    };
-                    let menu = if self.render_target().is_some() {
-                        menu.button("render-js", "Render with JavaScript")
-                    } else {
-                        menu.button("edit-address", "Edit address")
                     };
                     menu.button("add-favourite", "Bookmark page")
                         .button("bookmarks", "Bookmarks")
@@ -2855,7 +3347,44 @@ impl Browser {
     fn keyboard_pieces(&self, metrics: &DisplayMetrics) -> Vec<Piece> {
         let pieces = self.current_pieces();
         if !self.address.is_open() {
-            return pieces.to_vec();
+            // Preserve the page break, but use the decoded aspect ratio
+            // within the reserved slot. The runtime scales to the declared
+            // rectangle, which would stretch an unsized portrait to 16:9.
+            return pieces
+                .iter()
+                .enumerate()
+                .filter_map(|(index, piece)| {
+                    // Alt text replaces an unavailable image. Keep it on
+                    // failure and keep linked labels as real tap targets.
+                    if let Piece::Note(label) = piece {
+                        if label.starts_with("Image: ") && index > 0 {
+                            if let Piece::Picture { image, .. } = &pieces[index - 1] {
+                                if matches!(
+                                    self.pictures.state(*image),
+                                    Some(pictures::State::Shown(..))
+                                ) {
+                                    return None;
+                                }
+                            }
+                        }
+                    }
+                    if let Piece::Picture { image, link, .. } = piece {
+                        match self.pictures.state(*image) {
+                            Some(pictures::State::Shown(width, height)) => {
+                                return Some(Piece::Picture {
+                                    image: *image,
+                                    link: *link,
+                                    width,
+                                    height,
+                                })
+                            }
+                            Some(pictures::State::Failed) => return None,
+                            _ => {}
+                        }
+                    }
+                    Some(piece.clone())
+                })
+                .collect();
         }
         let Some(loaded) = &self.loaded else {
             return Vec::new();
@@ -2866,9 +3395,7 @@ impl Browser {
                 &loaded.title,
                 candidate,
                 loaded.page,
-                loaded
-                    .paginator
-                    .done()
+                (loaded.paginator.done() && loaded.paginator.first_place() == 0)
                     .then(|| loaded.paginator.pages().len()),
                 if loaded.full.is_some() {
                     Some(true)
@@ -2910,6 +3437,30 @@ impl Browser {
     )]
     fn browser_content(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
         if self.form_entry.is_open() {
+            if self.view == View::Page
+                && self
+                    .panel
+                    .as_ref()
+                    .and_then(search::Panel::editor)
+                    .is_some()
+            {
+                return ScreenBuilder::new("browser-search-entry")
+                    .top_bar("Search")
+                    .top_bar_glyph("kb.cancel", "Close keyboard", Glyph::Close)
+                    .field(
+                        "edit-address",
+                        self.displayed_address(),
+                        "Search or enter address",
+                    )
+                    .heading(self.loaded.as_ref().map_or("Search", |l| l.title.as_str()))
+                    .field(
+                        search::QUERY,
+                        address_with_caret(&self.form_entry),
+                        "Search the web",
+                    )
+                    .fill()
+                    .keyboard(self.form_entry.keyboard(), "Search");
+            }
             return self.form_entry_screen();
         }
         match (&self.view, &self.loaded) {
@@ -2952,8 +3503,10 @@ impl Browser {
                     .heading(heading)
                     .text(sentence)
                     .secondary(url.to_string());
-                if self.render_target().is_some() {
-                    builder = builder.button("render-js", "Render with JavaScript");
+                if self.render_target().is_some()
+                    && (*failure == Failure::Refused || self.companion.can_interact(url))
+                {
+                    builder = builder.button("retry-with-js", "Render with JavaScript");
                 }
                 if failure.worth_retrying() {
                     builder = builder.button("retry", "Try again");
@@ -2963,7 +3516,13 @@ impl Browser {
                 }
                 builder
             }
-            (View::PostConfirm(index), Some(loaded)) => {
+            (View::PostFailed(reason), _) => ScreenBuilder::new("browser-post-failed")
+                .top_bar("Form")
+                .heading("No response to the form")
+                .text(reason.explain().0)
+                .secondary("The site may have received your data. The form was not retried.")
+                .button("return-to-form", "Back to the page"),
+            (View::PostConfirm(index, _), Some(loaded)) => {
                 Self::post_screen(forms::forms(&loaded.document.blocks).get(*index).copied())
             }
             (View::FormUnavailable(reason), _) => Self::form_unavailable_screen(reason),
@@ -3021,6 +3580,11 @@ impl Browser {
                     pages.len(),
                 )
             }
+            (View::Page, Some(_)) if self.panel.is_some() && !self.address.is_open() => self
+                .panel
+                .as_ref()
+                .expect("active form")
+                .screen(&self.displayed_address()),
             (View::Page, Some(loaded)) if loaded.painted.is_some() => {
                 loaded.painted.as_ref().expect("painted").screen(
                     &loaded.title,
@@ -3049,9 +3613,7 @@ impl Browser {
                 &self.keyboard_pieces(metrics),
                 loaded.page,
                 // The count in the bar is only honest once every page exists.
-                loaded
-                    .paginator
-                    .done()
+                (loaded.paginator.done() && loaded.paginator.first_place() == 0)
                     .then(|| loaded.paginator.pages().len()),
                 if loaded.full.is_some() {
                     Some(true)
@@ -3071,6 +3633,7 @@ impl Browser {
         let loaded = self.loaded.as_ref()?;
         let candidates: Vec<usize> = match self.view {
             View::Links(_) => self.page_links(),
+            View::Page if self.panel.is_some() => (0..loaded.document.links.len()).collect(),
             View::Page if loaded.painted.is_some() => self.page_links(),
             _ => self
                 .current_pieces()
@@ -3126,6 +3689,7 @@ impl KoboApp for Browser {
             } else {
                 View::Start
             };
+            self.web_entry = Some(WebEntry::Opening);
             self.open(context, &url);
         }
     }
@@ -3135,6 +3699,9 @@ impl KoboApp for Browser {
         reason = "keep related view transitions together"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if self.panel_action(context, action) {
+            return;
+        }
         if action == action_id("preview-pdf") {
             self.preview_pdf(context);
             self.show(context);
@@ -3181,8 +3748,10 @@ impl KoboApp for Browser {
             self.show(context);
             return;
         }
-        if action == action_id("render-js")
-            && (self.menu_open || matches!(self.view, View::Failed(..)))
+        if ((action == action_id("render-js")
+            && self.menu_open
+            && matches!(self.view, View::Page | View::Failed(..)))
+            || (action == action_id("retry-with-js") && matches!(self.view, View::Failed(..))))
             && self.pending.is_none()
         {
             self.render_javascript(context);
@@ -3223,6 +3792,17 @@ impl KoboApp for Browser {
             self.menu_open = false;
             self.zoom_panel = false;
         }
+        if let Some(fraction) = action.browser_scroll() {
+            self.seek_document(context, fraction);
+            return;
+        }
+        let action = if kobo_ui::PageTurns::scroll_fraction(action).is_some() {
+            action_id("previous-page")
+        } else if action == action_id(kobo_ui::PageTurns::SCROLL_DOWN) {
+            action_id("next-page")
+        } else {
+            action
+        };
         if let Some(value) = action
             .0
             .checked_sub(page_mode::SCROLL_BASE.0)
@@ -3317,11 +3897,31 @@ impl KoboApp for Browser {
             }) {
                 let to = if action == action_id("next-page") {
                     page.saturating_add(1)
+                } else if page == 0 {
+                    let before = self
+                        .loaded
+                        .as_ref()
+                        .filter(|l| l.painted.is_none())
+                        .map_or(0, |l| l.paginator.first_place());
+                    if before > 0 {
+                        Self::window_at(self.loaded.as_mut().unwrap(), before);
+                        self.place_page(context, before)
+                            .unwrap_or(0)
+                            .saturating_sub(1)
+                    } else {
+                        0
+                    }
                 } else {
-                    page.saturating_sub(1)
+                    page - 1
                 };
                 self.turn_to(context, to);
             }
+        } else if action == action_id("back")
+            && matches!(self.view, View::Loading(_))
+            && matches!(self.web_entry, Some(WebEntry::Opening))
+        {
+            context.exit();
+            return;
         } else if matches!(self.view, View::Loading(_))
             && (action == action_id("cancel-load")
                 || action == action_id("back")
@@ -3348,6 +3948,18 @@ impl KoboApp for Browser {
             } else {
                 View::Start
             };
+        } else if action == action_id("back")
+            && matches!(
+                self.view,
+                View::Page | View::Failed(..) | View::Unsupported(..)
+            )
+            && self.web_entry.is_some_and(|entry| match entry {
+                WebEntry::Opening => true,
+                WebEntry::At(start) => self.history.position() <= start,
+            })
+        {
+            context.exit();
+            return;
         } else if action == action_id("back") {
             self.stepped_from = Some(self.history.position());
             let go = self.history.back();
@@ -3419,8 +4031,7 @@ impl KoboApp for Browser {
         if self.pdf_result(context, task, &outcome) {
             return;
         }
-        if self.live_result(context, task, &outcome) || self.downloads.task(context, task, &outcome)
-        {
+        if self.display_task(context, task, &outcome) {
             self.show(context);
             return;
         }
@@ -3450,6 +4061,10 @@ impl KoboApp for Browser {
         if let Some(image) = self.pictures.fetching(task) {
             match self.picture_room(&context.metrics(), image) {
                 Some(room) => {
+                    if self.receive_local(context, image, room, &outcome) {
+                        self.show(context);
+                        return;
+                    }
                     if let Some(packed) = self.pictures.arrived(context, image, outcome, Some(room))
                     {
                         if let Some(url) = self.image_source(image) {
@@ -3457,8 +4072,8 @@ impl KoboApp for Browser {
                                 pictures::shelf_key(&url, room.0, room.1, self.pictures.colour());
                             self.saved.keep(context, &key, &packed);
                         }
-                        self.show(context);
                     }
+                    self.show(context);
                 }
                 // Turned away from before it came: asked for again on return.
                 None => self.pictures.forget(image),
@@ -3489,7 +4104,15 @@ impl KoboApp for Browser {
                     return;
                 }
                 renderer::Reply::Native => {
+                    let failed = self
+                        .companion
+                        .failed_page
+                        .take()
+                        .map(|why| View::Failed(pending.url.clone(), why));
                     self.stop(context);
+                    if let Some(view) = failed {
+                        self.view = view;
+                    }
                     self.companion.help = true;
                     self.show(context);
                     return;
@@ -3500,20 +4123,7 @@ impl KoboApp for Browser {
             // An answer to a request that was cancelled or replaced.
             return;
         };
-        self.clock.stop(context);
-        match outcome {
-            TaskOutcome::Completed(body) => self.arrived(context, &pending, &body),
-            TaskOutcome::Failed(error) => {
-                self.failed(context, &pending.url, failure(error), pending.stepped_from);
-            }
-            TaskOutcome::Cancelled => {
-                if let Some(position) = pending.stepped_from {
-                    self.history.return_to(position);
-                }
-                self.view = View::Page;
-            }
-        }
-        self.show(context);
+        self.finish_request(context, pending, outcome);
     }
 
     fn on_device_result(
@@ -3586,6 +4196,7 @@ impl KoboApp for Browser {
     }
 
     fn on_background(&mut self, context: &mut Context) {
+        self.web_entry = None;
         if self.live.is_some() {
             self.end_live(context);
             self.show(context);
@@ -3897,27 +4508,61 @@ fn long_article_menu(document: &Document) -> bool {
     let Some(&first) = document.reader.first() else {
         return false;
     };
-    if !matches!(document.blocks[first], Block::Heading { level: 1, .. }) {
+    // A story can open with a lead image before its headline.
+    let opening = document
+        .reader
+        .iter()
+        .map(|&i| &document.blocks[i])
+        .find(|block| !matches!(block, Block::Image(_)));
+    if !matches!(opening, Some(Block::Heading { level: 1 | 2, .. })) {
         return false;
     }
     // A long article can have many citations after the headline. Only
     // count links in the prefix that the reader view would skip.
-    document.blocks[..first]
-        .iter()
-        .filter_map(|b| match b {
-            Block::Paragraph { content, .. } => Some(content),
-            _ => None,
-        })
-        .flatten()
-        .filter(|part| matches!(part, Inline::Link { .. }))
-        .nth(127)
-        .is_some()
+    let mut prefix = document.blocks[..first].iter().collect::<Vec<_>>();
+    let mut links = 0;
+    while let Some(block) = prefix.pop() {
+        match block {
+            Block::List { items, .. } => {
+                links += items.len();
+                prefix.extend(items.iter().flatten());
+            }
+            Block::Table(table) => links += table.rows.len(),
+            Block::Paragraph { content, .. } => {
+                links += content
+                    .iter()
+                    .filter(|part| matches!(part, Inline::Link { .. }))
+                    .count();
+            }
+            _ => {}
+        }
+        if links >= 36 {
+            return true;
+        }
+    }
+    false
 }
 
 // A script mount surrounded only by branding and footer links can look
 // like a finished page. Keep its links available while explaining the gap.
 fn script_only(document: &Document) -> bool {
     use kobo_web_document::{Block, Inline, Warning};
+    // An HTML redirect fallback can otherwise look like the whole result
+    // page, with no indication that its navigation script was removed.
+    if document.blocks.len() == 1
+        && document.links.len() == 1
+        && document
+            .warnings
+            .iter()
+            .any(|w| matches!(w, Warning::ActiveContentRemoved(_)))
+        && document
+            .visible_text()
+            .trim()
+            .to_ascii_lowercase()
+            .contains("if you are not redirected")
+    {
+        return true;
+    }
     !document.links.is_empty()
         && document.blocks.len() <= 6
         && document
@@ -3981,7 +4626,21 @@ fn paginator_for(document: &Document, note: Option<&str>) -> (Paginator, usize) 
             "This page needs JavaScript. Choose More → Render with JavaScript.".into(),
         ));
         pieces.extend(links.into_iter().filter(|p| matches!(p, Piece::Prose(_))));
-    } else if pieces.is_empty() || is_loading_placeholder(&pieces) {
+    } else if pieces.is_empty()
+        || is_loading_placeholder(&pieces)
+        || (document.blocks.is_empty() && !document.warnings.is_empty())
+    {
+        if let Some(title) = &document.title {
+            pieces.insert(
+                0,
+                Piece::Heading {
+                    level: 1,
+                    text: title.clone(),
+                    spans: Vec::new(),
+                    links: Vec::new(),
+                },
+            );
+        }
         pieces.push(Piece::Note(
             "No readable content. This page may need JavaScript. Check the More menu for rendering options.".into(),
         ));

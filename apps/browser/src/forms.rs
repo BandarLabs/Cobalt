@@ -123,7 +123,14 @@ fn field_title(field: &Field) -> Option<(String, String)> {
             label.clone(),
             if *checked { "On" } else { "Off" }.to_owned(),
         )),
-        Field::Submit { value, .. } => Some((value.clone(), "Submit this form".to_owned())),
+        Field::Submit { value, .. } => Some((
+            if value.is_empty() {
+                "Submit".into()
+            } else {
+                value.clone()
+            },
+            "Submit this form".to_owned(),
+        )),
         Field::Hidden { .. } => None,
     }
 }
@@ -373,6 +380,22 @@ pub fn body(form: &Form, submit: Option<usize>) -> Option<String> {
     Some(pairs.join("&"))
 }
 
+pub(super) enum Target {
+    Get(kobo_web_document::Url),
+    Review(usize, Option<usize>),
+    Post(kobo_web_document::Url, String),
+}
+
+pub(super) fn post_target(form: &Form, selected: Option<usize>) -> Option<Target> {
+    if form.method != kobo_web_document::Method::Post
+        || form.action.scheme() != kobo_web_document::Scheme::Https
+    {
+        return None;
+    }
+    let data = body(form, selected.or_else(|| default_submit(form)))?;
+    Some(Target::Post(form.action.without_fragment(), data))
+}
+
 pub fn get_url(form: &Form, submit: Option<usize>) -> Option<kobo_web_document::Url> {
     if form.method != kobo_web_document::Method::Get {
         return None;
@@ -593,6 +616,7 @@ mod tests {
                     radio: true,
                 },
                 Field::Checkbox {
+                    image: None,
                     name: "only".into(),
                     value: "yes".into(),
                     label: "Only".into(),

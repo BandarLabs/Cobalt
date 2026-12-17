@@ -143,6 +143,8 @@ pub struct BoxTree {
     /// Image boxes created so far; assigns sentinel indexes in document
     /// (box creation) order.
     image_count: usize,
+    /// Only a rendered HTML body can supply the document canvas color.
+    body_source: Option<usize>,
     pub unsupported: bool,
     /// Image boxes that reserve space without any bytes (external source, never fetched).
     pub reserved_images: usize,
@@ -150,7 +152,8 @@ pub struct BoxTree {
     pub quirks: bool,
     /// CANDIDATE-local API growth (disclosed): copied from `StyleTree::ext`; stretch and centring of absolute leaves require it.
     pub ext: bool,
-    /// Page-view list markers keyed by box index; exact painters ignore these.
+    /// Sparse Page styles keyed by box index. Exact painters ignore these.
+    pub page_first_line_colors: std::collections::BTreeMap<usize, u32>,
     pub page_list_markers: std::collections::BTreeMap<usize, String>,
     /// BASIC-LANE generated content: declarations/rules skipped by the tight
     /// `::before/::after` enrollment allowlist, copied from the style tree so
@@ -3221,6 +3224,14 @@ impl BoxTree {
                 node
             })
             .collect();
+        self.page_first_line_colors = std::mem::take(&mut self.page_first_line_colors)
+            .into_iter()
+            .filter_map(|(i, v)| mapping.get(i).map(|&key| (key, v)))
+            .collect();
+        self.page_list_markers = std::mem::take(&mut self.page_list_markers)
+            .into_iter()
+            .filter_map(|(i, v)| mapping.get(i).map(|&key| (key, v)))
+            .collect();
         self.roots[0] = mapping[self.roots[0]];
         true
     }
@@ -3592,6 +3603,28 @@ impl BoxTree {
             .collect()
     }
 
+    pub(crate) fn canvas_body(&self) -> Option<usize> {
+        let source = self.body_source?;
+        let root = self.boxes.get(*self.roots.first()?)?;
+        root.children
+            .iter()
+            .copied()
+            .find(|&i| self.boxes.get(i).is_some_and(|b| b.source == Some(source)))
+    }
+
+    /// The root supplies the canvas color, falling back to the rendered
+    /// body even when another element generated the first child box.
+    #[must_use]
+    pub fn canvas_background(&self) -> Option<u32> {
+        let root = self.boxes.get(*self.roots.first()?)?;
+        root.style.used_background_color().or_else(|| {
+            self.boxes
+                .get(self.canvas_body()?)?
+                .style
+                .used_background_color()
+        })
+    }
+
     #[must_use]
     pub fn from_style(styled: &StyleTree) -> Self {
         Self::from_style_inner(styled, false)
@@ -3701,8 +3734,10 @@ impl BoxTree {
                     Display::ListItem if node.style.list_style_none => Some(BoxKind::Block),
                     Display::ListItem => Some(BoxKind::ListItem),
                     Display::Flex | Display::InlineFlex => Some(BoxKind::Flex),
-                    Display::Table => Some(BoxKind::Table),
-                    Display::TableRowGroup => Some(BoxKind::TableRowGroup),
+                    Display::InlineTable | Display::Table => Some(BoxKind::Table),
+                    Display::TableRowGroup
+                    | Display::TableHeaderGroup
+                    | Display::TableFooterGroup => Some(BoxKind::TableRowGroup),
                     Display::TableRow => Some(BoxKind::TableRow),
                     Display::TableCell => Some(BoxKind::TableCell),
                     Display::TableCaption => Some(BoxKind::TableCaption),
@@ -3810,6 +3845,12 @@ impl BoxTree {
                     })
                     .unwrap_or_else(|| "• ".to_owned());
                 tree.page_list_markers.insert(index, marker);
+            }
+            if node.tag == "body" && node.parent.is_some_and(|i| styled.nodes[i].tag == "html") {
+                tree.body_source.get_or_insert(source);
+            }
+            if let Some(color) = styled.page_first_line_colors.get(&source) {
+                tree.page_first_line_colors.insert(index, *color);
             }
             tree.boxes.push(CssBox {
                 inline_phrase: node.inline_phrase,
@@ -3938,6 +3979,30 @@ impl BoxTree {
             for b in &mut tree.boxes {
                 b.style.positioned.clear = Clear::None;
             }
+        }
+        // CSS tables display the header before body groups and the footer
+        // after them, independently of their order in the HTML source.
+        for index in 0..tree.boxes.len() {
+            if tree.boxes[index].kind != BoxKind::Table {
+                continue;
+            }
+            let mut children = std::mem::take(&mut tree.boxes[index].children);
+            children.sort_by_key(|&child| {
+                match tree.boxes[child].style.display {
+                    Display::TableHeaderGroup => return 0,
+                    Display::TableFooterGroup => return 2,
+                    _ => {}
+                }
+                match tree.boxes[child]
+                    .source
+                    .map(|i| styled.nodes[i].tag.as_str())
+                {
+                    Some("thead") => 0,
+                    Some("tfoot") => 2,
+                    _ => 1,
+                }
+            });
+            tree.boxes[index].children = children;
         }
         // CANDIDATE (FL39, ext only): a positive px `min-height` on a box with a px `height` is folded into the height
         // (used = max(height, min-height); no max-height exists in this build) and min-height is reset to auto, so every later

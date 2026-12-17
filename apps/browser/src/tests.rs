@@ -121,7 +121,7 @@ fn post_review_does_not_send_and_cancel_returns_to_form() {
     runner.action(action_id("form-0"));
     let history = runner.app().history.entries().len();
     runner.action(action_id("submit-form"));
-    assert_eq!(runner.app().view, View::PostConfirm(0));
+    assert_eq!(runner.app().view, View::PostConfirm(0, None));
     assert!(runner.app().pending.is_none());
     assert_eq!(runner.app().history.entries().len(), history);
     runner.action(action_id("cancel-post"));
@@ -796,6 +796,10 @@ fn a_sized_picture_on_the_screen_is_fetched_fitted_and_shown() {
     let commands = runner.task_outcome(*task, TaskOutcome::Completed(a_png(200, 150)));
     let put = put_pictures(&commands);
     assert_eq!(put.len(), 1, "one picture sent");
+    let shown = runner.app().keyboard_pieces(&runner.context().metrics());
+    assert!(!shown
+        .iter()
+        .any(|piece| matches!(piece, Piece::Note(text) if text == "Image: A plate")));
     let (handle, width, height) = put[0];
     assert_eq!(handle, 1);
     // Fitted to its room, which keeps the declared 4:3 shape.
@@ -803,7 +807,10 @@ fn a_sized_picture_on_the_screen_is_fetched_fitted_and_shown() {
         width > 200 && (width * 3).abs_diff(height * 4) <= 4,
         "{width}x{height}"
     );
-    assert_eq!(runner.app().pictures.state(0), Some(pictures::State::Shown));
+    assert!(matches!(
+        runner.app().pictures.state(0),
+        Some(pictures::State::Shown(..))
+    ));
     assert!(
         commands
             .iter()
@@ -1179,7 +1186,10 @@ fn a_shown_picture_is_kept_and_comes_back_with_its_page_offline() {
         first,
         "the same picture, from the shelf"
     );
-    assert_eq!(runner.app().pictures.state(0), Some(pictures::State::Shown));
+    assert!(matches!(
+        runner.app().pictures.state(0),
+        Some(pictures::State::Shown(..))
+    ));
 }
 
 #[test]
@@ -1870,7 +1880,7 @@ fn inline_address_keyboard_preserves_page_and_suppresses_page_actions() {
 
 #[test]
 fn the_browser_menu_offers_forms_only_on_pages_that_have_them() {
-    for (mut browser, has_forms) in [
+    for (mut browser, has_forms) in vec![
         (runner(TextScale::Default), false),
         (form_runner(TextScale::Default), true),
     ] {
@@ -2077,7 +2087,7 @@ fn explicit_get_submitter_uses_only_the_chosen_button_value() {
 }
 
 #[test]
-fn offscreen_submitter_cannot_submit_and_post_choice_still_never_sends() {
+fn offscreen_submitter_cannot_submit_and_post_choice_waits_for_review() {
     let mut runner = runner(TextScale::Default);
     let mut html =
         "<!doctype html><title>Many controls</title><form action='https://forms.invalid/search'>"
@@ -2093,7 +2103,7 @@ fn offscreen_submitter_cannot_submit_and_post_choice_still_never_sends() {
     open_web_page(&mut runner,"<!doctype html><title>POST choices</title><form method=post><input name=q><input type=submit name=go value=one><input type=submit name=go value=two></form>");
     runner.action(action_id("form-0"));
     runner.action(action_id("submit-field-2"));
-    assert_eq!(runner.app().view, View::PostConfirm(0));
+    assert_eq!(runner.app().view, View::PostConfirm(0, Some(2)));
     assert!(runner.app().pending.is_none());
 }
 
@@ -2364,7 +2374,10 @@ fn colour_identity_switch_prefers_existing_rgb_shelf_over_grey() {
             ..
         }
     )));
-    assert_eq!(runner.app().pictures.state(0), Some(pictures::State::Shown));
+    assert!(matches!(
+        runner.app().pictures.state(0),
+        Some(pictures::State::Shown(..))
+    ));
 }
 
 #[test]
@@ -5782,6 +5795,55 @@ fn back_preserves_a_short_last_screen_below_the_scroll_limit() {
 }
 
 #[test]
+fn javascript_menu_keeps_query_urls_local_and_retries_the_failed_page() {
+    let mut r = runner(TextScale::Default);
+    let m = r.context().metrics();
+    let button = |r: &AppRunner<Browser>, name: &str| {
+        let l = r
+            .app()
+            .screen(&m)
+            .build()
+            .layout_with(&m, &Chrome::measuring(true));
+        let id = action_id(name);
+        let rect = l
+            .rect_of_action(id)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(
+            l.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+            Some(id)
+        );
+    };
+    local_page(&mut r, "https://example.org/watch?v=private");
+    r.app_mut().companion.configure(Some(
+        format!("{}\n192.168.1.9:9331", "x".repeat(44)).as_bytes(),
+    ));
+    r.action(action_id("browser-more"));
+    button(&r, "render-js");
+    let commands = r.action(action_id("render-js"));
+    assert!(r.app().companion.help && r.app().pending.is_none());
+    assert!(!commands.iter().any(|c| matches!(
+        c,
+        kobo_sdk::Command::Spawn {
+            work: Task::Post { .. },
+            ..
+        }
+    )));
+    r.action(action_id("dismiss-js"));
+    let url = Url::parse("https://example.org/story").unwrap();
+    r.app_mut().view = View::Failed(url.clone(), Failure::Refused);
+    button(&r, "browser-more");
+    r.action(action_id("browser-more"));
+    button(&r, "render-js");
+    r.action(action_id("render-js"));
+    assert_eq!(r.app().pending.as_ref().unwrap().url, url);
+    r.task_outcome(pending_task(&r), TaskOutcome::Failed(TaskError::TimedOut));
+    assert!(r.app().companion.help);
+    assert_eq!(r.app().view, View::Failed(url.clone(), Failure::Refused));
+    r.action(action_id("retry-js"));
+    assert_eq!(r.app().pending.as_ref().unwrap().url, url);
+}
+
+#[test]
 fn javascript_setup_is_explicit_and_reload_stays_on_the_reader() {
     let mut r = runner(TextScale::Default);
     open_web_page(&mut r, "<html><title>Article</title><p>Hello</p></html>");
@@ -6257,4 +6319,623 @@ fn zoom_reflows_long_reader_pages_without_a_second_layout() {
     r.action(action_id("zoom-reset"));
     assert_eq!(r.app().screen(&m).build().text_scale, None);
     assert_eq!(position(&r), place);
+}
+
+#[test]
+fn a_single_query_control_uses_the_original_action_and_submitter() {
+    let mut r = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut r,
+        concat!(
+            "<title>Search</title><img alt=Mark src=/mark.png>",
+            "<form action=/find><input name=q><input type=submit value=Search></form>"
+        ),
+    );
+    assert!(r.app().panel.is_some());
+    assert!(!put_pictures(&commands).is_empty());
+    r.action(action_id("edit-search"));
+    r.app_mut().form_entry.open_with("tea cups");
+    r.action(action_id("kb.enter"));
+    assert!(
+        matches!(&r.app().view,View::Loading(url) if url.to_string()=="https://example.com/find?q=tea+cups")
+    );
+}
+
+#[test]
+fn typed_addresses_are_not_rewritten_to_named_search_providers() {
+    for url in [
+        "https://google.com/",
+        "https://duckduckgo.com/",
+        "https://duckduckgo.com/?q=tea",
+    ] {
+        let mut r = runner(TextScale::Default);
+        r.open_url(url);
+        assert!(matches!(&r.app().view, View::Loading(target) if target.to_string()==url));
+    }
+}
+
+#[test]
+fn post_submits_once_after_review_and_displays_the_actual_reply() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(
+        &mut r,
+        concat!(
+            "<form action='/find?lang=en#top' method=POST><input name=q>",
+            "<input type=submit name=b value=''></form>"
+        ),
+    );
+    r.action(action_id("edit-search"));
+    r.app_mut().form_entry.open_with("tea & milk");
+    r.action(action_id("kb.enter"));
+    assert_eq!(r.app().view, View::PostConfirm(0, None));
+    assert!(r.app().pending.is_none());
+    let commands = r.action(action_id("send-post"));
+    assert!(commands.iter().any(|c|matches!(c,kobo_sdk::Command::Spawn{work:Task::Post{url,body,content_type,credential:None,..},..}
+        if url=="https://example.com/find?lang=en" && body=="q=tea+%26+milk&b=" && content_type=="application/x-www-form-urlencoded")));
+    let id = pending_task(&r);
+    r.action(action_id("send-post"));
+    assert_eq!(pending_task(&r), id);
+    r.task_outcome(
+        id,
+        TaskOutcome::Completed(b"<title>Results</title><p>Cup of tea</p>".to_vec()),
+    );
+    assert!(r.app().panel.is_none());
+    assert!(r
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .document
+        .visible_text()
+        .contains("Cup of tea"));
+}
+
+#[test]
+fn image_form_review_carries_the_hidden_token_and_button_value() {
+    let mut r = runner(TextScale::Default);
+    let token = "a".repeat(900);
+    open_web_page(
+        &mut r,
+        &format!(
+            r#"<form method="post" id="f">
+        <input type="hidden" name="ct" value="{token}">
+        <label><input type="checkbox" name="x"><img src="/a.png"></label>
+        <label><input type="checkbox" name="y"><img src="/b.png"></label>
+        <button form="f" name="submit" value="yes">Send</button></form>"#
+        ),
+    );
+    r.action(action_id("choose-2"));
+    r.action(action_id("review-choices"));
+    assert_eq!(r.app().view, View::PostConfirm(0, None));
+    let commands = r.action(action_id("send-post"));
+    assert!(commands.iter().any(
+        |c| matches!(c,kobo_sdk::Command::Spawn{work:Task::Post{body,..},..}
+        if body==&format!("ct={token}&y=on&submit=yes"))
+    ));
+}
+
+#[test]
+fn immediate_refresh_follows_the_sites_noscript_destination_as_get() {
+    let mut r = runner(TextScale::Default);
+    let requests = open_web_page(
+        &mut r,
+        r#"<head><noscript><meta content="0; url=&quot;/html/&quot;" http-equiv="refresh"></noscript></head>"#,
+    );
+    assert_eq!(fetches(&requests)[0].1, "https://example.com/html/");
+    let url = Url::parse("https://example.com/").unwrap();
+    let body = br#"<body><noscript><style>p{display:none}</style><meta content="0;url=/enable" http-equiv="refresh"></noscript>"#;
+    assert_eq!(
+        kobo_web_document::immediate_refresh(body, &url)
+            .unwrap()
+            .path(),
+        "/enable"
+    );
+    for markup in [
+        "<meta http-equiv=refresh content='5;url=/delay'>",
+        "<meta http-equiv=refresh content='0;url=http://invalid.net/'>",
+        "<script>let s = \"<meta http-equiv=refresh content='0;url=/script'>\"</script>",
+        "<meta http-equiv=refresh content='0;url=/#again'>",
+    ] {
+        assert!(kobo_web_document::immediate_refresh(markup.as_bytes(), &url).is_none());
+    }
+}
+
+#[test]
+fn labelled_checkbox_images_are_fetched_and_stay_with_their_own_controls() {
+    let mut r = runner(TextScale::Default);
+    let requests = open_web_page(
+        &mut r,
+        r#"<p>Choose a picture</p><form method=post>
+        <label for="a"><img src="/first.jpg"></label><input type=checkbox id=a name=first>
+        <label><input type=checkbox name=second><img src="/second.jpg"></label>
+        <label hidden for="a"><img src="/invisible.jpg"></label></form>"#,
+    );
+    let urls = fetches(&requests)
+        .into_iter()
+        .map(|(_, u, _)| u)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        urls,
+        [
+            "https://example.com/first.jpg",
+            "https://example.com/second.jpg"
+        ]
+    );
+    r.action(action_id("choose-1"));
+    let checked = |r: &AppRunner<Browser>| {
+        let doc = &r.app().loaded.as_ref().unwrap().document;
+        forms::forms(&doc.blocks)[0]
+            .fields
+            .iter()
+            .map(|f| matches!(f, Field::Checkbox { checked: true, .. }))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(checked(&r), [false, true]);
+    r.action(action_id("choose-1"));
+    assert_eq!(checked(&r), [false, false]);
+    assert!(r.app().pending.is_none());
+}
+
+#[test]
+fn a_component_keeps_article_structure_and_label_spacing() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(
+        &mut r,
+        "<!doctype html><site-root><nav><a href=/a>Menu</a></nav><main><post-body><h1><span>Title:</span>Story</h1><p><span>Author:</span><a href=/people>Pat</a></p></post-body></main></site-root>");
+    let doc = &r.app().loaded.as_ref().unwrap().document;
+    assert!(doc
+        .blocks
+        .iter()
+        .any(|b| matches!(b, kobo_web_document::Block::Heading { level: 1, .. })));
+    let text = doc.visible_text();
+    assert!(
+        text.contains("Title: Story") && text.contains("Author: Pat"),
+        "{text}"
+    );
+}
+
+#[test]
+fn nested_menu_yields_to_a_matching_article_without_losing_the_menu() {
+    let mut r = runner(TextScale::Default);
+    let items = "<li><a href='/menu'>Menu</a></li>".repeat(50);
+    let html = format!(
+        "<!doctype html><title>Reading on the train | Journal</title><main><div>Resources</div><ul>{items}</ul><h1>Reading on the train</h1><p>{}</p></main>", "Long article about reading while commuting. ".repeat(5));
+    open_web_page(&mut r, &html);
+    let loaded = r.app().loaded.as_ref().unwrap();
+    assert!(loaded
+        .document
+        .visible_text()
+        .starts_with("Reading on the train"));
+    assert!(loaded
+        .full
+        .as_ref()
+        .unwrap()
+        .visible_text()
+        .contains("Menu"));
+}
+
+#[test]
+fn a_redirect_stub_explains_the_removed_script_and_keeps_the_link() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(
+        &mut r,
+        "<!doctype html><title>Search</title><body><script>void 0</script><p>Please <a href='/again'>try again</a> if you are not redirected.</p>");
+    let doc = &r.app().loaded.as_ref().unwrap().document;
+    assert!(script_only(doc));
+    assert_eq!(doc.links[0].text, "try again");
+}
+
+#[test]
+fn an_unsized_portrait_keeps_its_aspect_ratio_inside_the_reserved_slot() {
+    let mut r = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut r,
+        "<title>Photo</title><img src='/photo.jpg' alt='Portrait'>",
+    );
+    let (task, ..) = fetches(&commands)[0].clone();
+    let metrics = r.context().metrics();
+    let (_, reserved_height) = r.app().picture_room(&metrics, 0).unwrap();
+    r.task_outcome(task, TaskOutcome::Completed(a_png(100, 200)));
+    let (width, height) = r.app().picture_room(&metrics, 0).unwrap();
+    assert!(
+        height <= reserved_height && (width * 2).abs_diff(height) <= 2,
+        "{width} x {height}"
+    );
+}
+
+#[test]
+fn spaced_inline_labels_do_not_swallow_the_next_word() {
+    let doc = kobo_web_document::parse_document(
+        br"<!doctype html><p><span class='mr-2'>By</span><span>Pat</span></p><div class='flex gap-x-2'><span>01</span><span>Intro</span></div><p>mid<span>word</span></p>",&Url::parse("https://example.net/").unwrap(),&Limits::DEFAULT);
+    let text = doc.visible_text();
+    assert!(
+        text.contains("By Pat") && text.contains("01 Intro") && text.contains("midword"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_unsized_linked_badge_is_not_promoted_to_an_article_photo() {
+    let mut r = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut r,
+        "<p>Story</p><a href='/follow'><img src='/button.png' alt='Follow us'></a>",
+    );
+    assert!(fetches(&commands).is_empty());
+    assert!(r
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .document
+        .visible_text()
+        .contains("Follow us"));
+}
+
+#[test]
+fn a_linked_photo_survives_its_script_only_placeholder() {
+    let doc = kobo_web_document::parse_document(
+        br#"<img class="lazy hide-when-no-script" src="/grey-placeholder.png">
+             <a href="/full/story.jpg"><img src="/small/story.jpg" alt="Story"></a>"#,
+        &Url::parse("https://example.com/").unwrap(),
+        &Limits::DEFAULT,
+    );
+    assert_eq!(doc.images().len(), 1);
+    assert_eq!(doc.images()[0].src.path(), "/small/story.jpg");
+    let (pieces, _) = kobo_web_layout::pieces(&doc);
+    assert!(
+        pieces
+            .iter()
+            .any(|piece| matches!(piece, Piece::Picture { image: 0, .. })),
+        "{pieces:?}"
+    );
+}
+
+#[test]
+fn a_link_menu_and_long_footer_leave_the_query_field_interactive() {
+    let mut r = runner(TextScale::Default);
+    use std::fmt::Write;
+    let mut links = String::new();
+    for n in 0..15 {
+        write!(links, "<a href='/{n}'>Link {n}</a> ").unwrap();
+    }
+    let commands = open_web_page(&mut r, &format!(
+        "<!doctype html><ul><li><a href='/news'>News</a></li><li><a href='/images'>Images</a></li></ul>
+        <img src='/logo.png' alt='Logo'><p><a href='/more'>More options</a></p>
+        <form action='/search'><input name='q'><button>Search</button></form>
+        <p>Available in {links}</p><p>Copyright <a href='/terms'>Terms</a> and <a href='/privacy'>Privacy</a></p>"));
+    assert!(!put_pictures(&commands).is_empty());
+    r.action(action_id("edit-search"));
+    r.app_mut().form_entry.open_with("a b");
+    r.action(action_id("kb.enter"));
+    assert!(
+        matches!(&r.app().view, View::Loading(url) if url.to_string()=="https://example.com/search?q=a+b")
+    );
+}
+
+#[test]
+fn a_submit_caption_never_becomes_the_value_of_an_empty_button() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(
+        &mut r,
+        r#"<form action="/find"><input type=search name=q><input type=submit name=search value=""><input type=hidden name=form value=home></form>"#,
+    );
+    r.action(action_id("edit-search"));
+    r.app_mut().form_entry.open_with("tea");
+    r.action(action_id("kb.enter"));
+    assert!(
+        matches!(&r.app().view, View::Loading(url) if url.to_string()=="https://example.com/find?q=tea&search=&form=home")
+    );
+}
+
+fn seek_on_screen(r: &mut AppRunner<Browser>, percent: i32) {
+    let m = r.context().metrics();
+    let layout = r
+        .app()
+        .screen(&m)
+        .build()
+        .layout_with(&m, &Chrome::measuring(true));
+    let rect = layout
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, kobo_ui::LayoutKind::BrowserScroll { .. }))
+        .unwrap()
+        .rect;
+    let action = layout
+        .hit_test(
+            rect.x + rect.width / 2,
+            rect.y + (rect.height - 1) * percent / 100,
+        )
+        .unwrap();
+    assert!(action.browser_scroll().is_some());
+    r.action(action);
+}
+
+#[test]
+fn scrollbar_tracks_a_painted_window_and_returns_to_the_top() {
+    let mut r = runner(TextScale::Default);
+    r.action(link_to(&r, "Notes on reading"));
+    r.action(action_id("page-view"));
+    let position = |r: &AppRunner<Browser>| {
+        let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
+        (p.scroll_position(), p.view.max_scroll())
+    };
+    seek_on_screen(&mut r, 50);
+    let (at, last) = position(&r);
+    assert!(last > 0 && at.abs_diff(last / 2) < last / 100 + 2);
+    seek_on_screen(&mut r, 100);
+    assert_eq!(position(&r).0, last);
+    seek_on_screen(&mut r, 0);
+    assert_eq!(position(&r).0, 0);
+}
+
+#[test]
+fn scrollbar_seeks_beyond_native_lookahead_and_preserves_back() {
+    let mut r = runner(TextScale::Default);
+    let html = format!(
+        "<!doctype html><title>Long</title>{}<h2>Last paragraph</h2>",
+        "<p>A line on a very long page of text.</p>".repeat(580)
+    );
+    open_web_page(&mut r, &html);
+    seek_on_screen(&mut r, 100);
+    let l = r.app().loaded.as_ref().unwrap();
+    assert!(l.paginator.first_place() > 500);
+    assert!(l.page < PAGES_AHEAD);
+    assert_eq!(l.page + 1, l.paginator.pages().len());
+    let before = l.paginator.first_place();
+    for _ in 0..3 {
+        r.action(action_id("previous-page"));
+    }
+    assert!(r.app().loaded.as_ref().unwrap().paginator.first_place() < before);
+    seek_on_screen(&mut r, 0);
+    assert_eq!(r.app().loaded.as_ref().unwrap().page, 0);
+    r.action(action_id(kobo_ui::PageTurns::SCROLL_DOWN));
+    assert_eq!(r.app().loaded.as_ref().unwrap().page, 1);
+    r.action(kobo_ui::PageTurns::scroll_up(0));
+    assert_eq!(r.app().loaded.as_ref().unwrap().page, 0);
+}
+
+#[test]
+fn back_leaves_a_web_visit_only_at_its_entry() {
+    let mut r = runner(TextScale::Default);
+    let url = "https://example.org/story";
+    let _ = r.open_url(url);
+    let html = b"<html><body><a href='#two'>jump</a><h2 id='two'>Two</h2></body></html>";
+    r.task_outcome(pending_task(&r), TaskOutcome::Completed(html.to_vec()));
+    let jump = link_to(&r, "jump");
+    r.action(jump);
+    assert_eq!(
+        r.app().history.current().unwrap().url.fragment(),
+        Some("two")
+    );
+    let exit = |c: &kobo_sdk::Command| matches!(c, kobo_sdk::Command::Exit);
+    assert!(!r.action(action_id("back")).iter().any(exit));
+    assert_eq!(r.app().history.current().unwrap().url.to_string(), url);
+    assert!(r.action(action_id("back")).iter().any(exit));
+}
+
+#[test]
+fn back_can_leave_a_web_visit_while_the_first_request_is_pending() {
+    let mut r = runner(TextScale::Default);
+    r.open_url("https://example.org/story");
+    assert!(r
+        .action(action_id("back"))
+        .iter()
+        .any(|c| matches!(c, kobo_sdk::Command::Exit)));
+}
+
+#[test]
+fn grayscale_reader_honours_screen_visibility_for_print_duplicates() {
+    let mut r = runner(TextScale::Default);
+    r.open_url("https://example.org/photos");
+    let html = br"<html><head><style media='screen'>.paper{display:none!important}
+        @media print{.paper{display:block!important}}</style></head>
+        <body><article><h1>News</h1><img src='/screen.jpg' alt='Photo'>
+        <img class='paper' src='/print.jpg' alt='Photo'>
+        <p>By the photographer</p><p class='paper'>By the photographer</p></article></body></html>";
+    r.task_outcome(pending_task(&r), TaskOutcome::Completed(html.to_vec()));
+    let document = &r.app().loaded.as_ref().unwrap().document;
+    assert_eq!(document.images().len(), 1);
+    assert_eq!(
+        document
+            .visible_text()
+            .matches("By the photographer")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn reader_table_keeps_spanned_headers_over_their_data() {
+    let url = Url::parse("https://example.org/topics").unwrap();
+    let doc = kobo_web_document::parse_styled_document(
+        br"<style>.print{display:none}</style><table>
+        <tr><th colspan=2>Topic</th><th>Replies</th><th>Views</th><th>Activity</th></tr>
+        <tr class=print><td>Duplicate</td></tr>
+        <tr><td>First</td><td></td><td>5</td><td>333</td><td>June</td></tr></table>",
+        &url,
+        &Limits::DEFAULT,
+    );
+    let (pieces, _) = pieces(&doc);
+    let rows = pieces
+        .iter()
+        .find_map(|p| match p {
+            Piece::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].cells, ["Topic", "", "Replies", "Views", "Activity"]);
+    assert_eq!(rows[1].cells[2], "5");
+}
+
+#[test]
+fn a_skip_link_survives_nested_containers_with_their_own_ids() {
+    let url = Url::parse("https://example.org/article").unwrap();
+    let doc = kobo_web_document::parse_styled_document(
+        br##"<a href="#main-content">Skip to Main Content</a><nav>Menu</nav>
+        <main id="main-content"><div id="content"><h1>Story</h1></div></main>"##,
+        &url,
+        &kobo_web_document::Limits::DEFAULT,
+    );
+    let target = doc.links[0].target.fragment().unwrap();
+    assert_eq!(doc.main.as_deref(), Some(target));
+    assert!(paginator_for(&doc, None).0.has_fragment(target));
+}
+
+#[test]
+fn reader_picture_taps_follow_the_link_instead_of_turning_the_page() {
+    let mut runner = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut runner,
+        r#"<p>Article</p><a href="/more"><img src="/plate.png" width="400" height="300" alt="Gallery"></a>"#,
+    );
+    let (task, ..) = fetches(&commands)[0].clone();
+    runner.task_outcome(task, TaskOutcome::Completed(a_png(200, 150)));
+    let metrics = runner.context().metrics();
+    let layout = runner
+        .app()
+        .screen(&metrics)
+        .build()
+        .layout_with(&metrics, &Chrome::measuring(true));
+    let photo = layout
+        .nodes
+        .iter()
+        .find(|node| matches!(node.kind, kobo_ui::LayoutKind::FramedPicture(_)))
+        .expect("visible picture")
+        .rect;
+    let action = layout
+        .hit_test(photo.x + photo.width / 2, photo.y + photo.height / 2)
+        .expect("touch target");
+    assert_eq!(runner.app().link_named(action), Some(0));
+    assert_eq!(runner.app().page_links(), [0]);
+    let requests = runner.action(action);
+    assert_eq!(fetches(&requests)[0].1, "https://example.com/more");
+}
+
+#[test]
+fn a_lead_image_before_the_headline_does_not_strand_readers_in_a_long_menu() {
+    let mut r = runner(TextScale::Default);
+    let items = "<li><a href='/menu'>Section</a></li>".repeat(125);
+    let html = format!(
+        "<!doctype html><title>Reading on the train</title><nav><ul>{items}</ul></nav><main id='story'><article><img src='/rail.jpg' width='700' height='300'><h1>Reading on the train</h1><p>{}</p></article></main>", "Long article about reading while commuting. ".repeat(10));
+    open_web_page(&mut r, &html);
+    let loaded = r.app().loaded.as_ref().unwrap();
+    assert!(matches!(
+        loaded.document.blocks.first(),
+        Some(kobo_web_document::Block::Image(_))
+    ));
+    assert!(loaded
+        .document
+        .visible_text()
+        .contains("Reading on the train"));
+    assert!(loaded
+        .full
+        .as_ref()
+        .unwrap()
+        .visible_text()
+        .contains("Section"));
+}
+
+/// Pair evaluation lives in tests/wpt/render.py. This part uses the same
+/// native Page painter and fonts as Browse, including XHTML input bytes.
+#[test]
+#[ignore = "run tests/wpt/render.py with pinned Web Platform Tests"]
+fn paint_public_reftests() {
+    use crate::page_view::{PageFontAdapter, PageView};
+    let root = std::path::PathBuf::from(std::env::var_os("BROWSE_REFTEST_DIR").unwrap());
+    let face = PageFontAdapter::bundled().unwrap();
+    kobo_text::install(kobo_ui::CLARA_BW_METRICS).unwrap();
+    for name in std::fs::read_to_string(root.join("inputs.txt"))
+        .unwrap()
+        .lines()
+    {
+        let bytes = std::fs::read(root.join(format!("{name}.html"))).unwrap();
+        let view = match PageView::paint(&bytes, 800, 600, 1, &face, &face, &face) {
+            Ok(view) => view,
+            Err(reason) => {
+                std::fs::write(root.join(format!("{name}.refused")), reason).unwrap();
+                continue;
+            }
+        };
+        let pixels = view.raster_page_rgb(0);
+        let png = kobo_image::encode_png_rgb(800, 600, &pixels).unwrap();
+        std::fs::write(root.join(format!("{name}.browse.png")), png).unwrap();
+    }
+}
+
+#[test]
+fn a_strip_page_turn_releases_pixels_and_does_not_fetch_again() {
+    let mut r = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut r,
+        r#"<p>Before.</p><img src="/tall.png" alt="A strip"><p>After.</p>"#,
+    );
+    let task = fetches(&commands)[0].0;
+    let first = r.task_outcome(task, TaskOutcome::Completed(a_png(369, 6051)));
+    assert!(!put_pictures(&first).is_empty());
+    assert!(fetches(&first).is_empty());
+    let loaded = r.app().loaded.as_ref().unwrap();
+    assert_eq!(loaded.document.images().len(), 12);
+    let next = r.page_turn(true);
+    assert!(next
+        .iter()
+        .any(|op| matches!(op, kobo_sdk::Command::DropPicture(_))));
+    assert!(!put_pictures(&next).is_empty());
+    assert!(fetches(&next).is_empty());
+    let back = r.page_turn(false);
+    assert_eq!(put_pictures(&first), put_pictures(&back));
+    assert!(fetches(&back).is_empty());
+}
+
+#[test]
+fn a_static_diagram_preserves_the_ancestor_state_without_executing_scripts() {
+    let mut r = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut r,
+        r#"<p>Here is a chart.</p><figure data-view="expanded">
+        <svg viewBox="0 0 160 100" class="chart" role="img" aria-label="Chart">
+        <style>.bar { opacity: 0 } [data-view="expanded"] .chart .bar { opacity: 1 }</style>
+        <rect class="bar" width="100" height="80"/></svg></figure>"#,
+    );
+    assert!(fetches(&commands).is_empty());
+    assert_eq!(put_pictures(&commands).len(), 1);
+}
+
+#[test]
+fn a_zero_height_box_keeps_its_overflowing_text_without_painting_the_background() {
+    use crate::page_view::{PageFontAdapter, PageView};
+    let face = PageFontAdapter::bundled().unwrap();
+    let render = |input: &[u8]| {
+        PageView::paint(input, 320, 160, 1, &face, &face, &face)
+            .unwrap()
+            .raster_page_rgb(0)
+    };
+    let reference = render(b"<div>Visible overflow</div>");
+    assert!(reference.iter().any(|v| *v < 150));
+    assert_eq!(
+        reference,
+        render(b"<div style='height:0;height:-1px;background:red'>Visible overflow</div>")
+    );
+}
+
+#[test]
+fn automatic_page_moves_a_tall_png_to_the_strip_decoder() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().pictures.set_colour(true);
+    let commands = open_web_page(
+        &mut r,
+        r#"<!doctype html><p>Before.</p><img src="/tall.png" alt="Strip"><p>After.</p>"#,
+    );
+    assert!(r.app().loaded.as_ref().unwrap().painted.is_some());
+    let task = fetches(&commands)[0].0;
+    let bytes = a_png(377, 7000);
+    let reload = r.task_outcome(task, TaskOutcome::Completed(bytes[..64].to_vec()));
+    assert!(r.app().loaded.as_ref().unwrap().painted.is_none());
+    let requests = fetches(&reload);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].1, "https://example.com/tall.png");
+    let shown = r.task_outcome(requests[0].0, TaskOutcome::Completed(bytes));
+    assert!(!put_pictures(&shown).is_empty());
+    assert!(fetches(&shown).is_empty());
 }
