@@ -900,7 +900,15 @@ impl Reader {
             area,
             batch: Batch::default(),
             resume: None,
+            back: 0,
         };
+        if index_of(self.memory.at) >= self.document.blocks.len() {
+            self.memory.at =
+                u32::try_from(self.document.blocks.len().saturating_sub(1)).unwrap_or(u32::MAX);
+            self.memory.within = 0;
+        }
+        self.picture_index.take();
+        self.chapter_starts.clear();
         let at = index_of(self.memory.at);
         // A saved block and its byte offset are independent of page numbers.
         // Start there even if it is the last chapter of a very long book.
@@ -972,6 +980,10 @@ impl Reader {
         if job.batch.flow.is_none() {
             self.pages = job.batch.pages;
             self.finish_pages(capped);
+            if job.back != 0 {
+                self.page = self.page.saturating_sub(job.back);
+                self.remember_position();
+            }
             return true;
         }
         if job.resume.is_none() {
@@ -1248,6 +1260,9 @@ impl Reader {
 
     /// Turns forward. Returns whether anything moved.
     pub fn forward(&mut self) -> bool {
+        if let Some(job) = &mut self.layout {
+            job.back = 0;
+        }
         self.extend_window();
         if self.page + 1 >= self.pages.len() {
             return false;
@@ -1260,8 +1275,17 @@ impl Reader {
 
     /// Turns back. Returns whether anything moved.
     pub fn backward(&mut self) -> bool {
-        if self.page == 0 && self.can_go_back() {
-            self.complete_layout();
+        if self.page == 0 {
+            let Some(job) = self.layout.as_mut().filter(|job| job.resume.is_some()) else {
+                return false;
+            };
+            // A resume window starts at the saved line. Only the canonical
+            // layout knows the preceding page. Queue the turn and let the
+            // existing continuation finish it between input events.
+            job.back = job.back.saturating_add(1);
+            self.found = None;
+            self.advance_by(3);
+            return true;
         }
         if !self.can_go_back() {
             return false;
@@ -1282,7 +1306,12 @@ impl Reader {
         self.memory.within = 0;
         self.found = None;
         self.set_chrome(Chrome::Hidden, panel);
-        self.repaginate(panel);
+        if self.layout_pending() {
+            self.panel = *panel;
+            self.start_layout();
+        } else {
+            self.repaginate(panel);
+        }
     }
 
     /// Goes to a linked/search result while preserving an exact logical way
@@ -1316,7 +1345,14 @@ impl Reader {
 
     /// Turns to the page holding a place and puts away whatever was open.
     fn turn_to(&mut self, block: Locator, within: u32, panel: &DisplayMetrics) {
-        self.complete_layout();
+        if self.layout_pending() {
+            self.memory.at = block;
+            self.memory.within = within;
+            self.set_chrome(Chrome::Hidden, panel);
+            self.panel = *panel;
+            self.start_layout();
+            return;
+        }
         self.page = self.page_holding_place(block, within);
         // The place itself is what is remembered, not the top of the page it
         // happens to be on. A passage found near the foot of a page was kept
@@ -1883,7 +1919,7 @@ impl Reader {
     fn act_beyond_the_page(&mut self, name: &str, panel: &DisplayMetrics) -> Option<Outcome> {
         if matches!(
             name,
-            action::GO_TO | action::CONTENTS | action::HIGHLIGHTS | action::LINKS | action::FIND
+            action::GO_TO | action::HIGHLIGHTS | action::LINKS | action::FIND
         ) {
             self.complete_layout();
         }
@@ -2619,7 +2655,7 @@ impl Reader {
                     if Some(index) == current {
                         entry.icon = Some(Glyph::Book);
                     }
-                    if let Some(page) = starts[&chapter.block] {
+                    if let Some(page) = starts[&chapter.block].filter(|_| !self.layout_pending()) {
                         entry.trailing = format!("Page {page}");
                     }
                     entry
@@ -3238,6 +3274,17 @@ impl Reader {
     ) {
         self.pictures = pictures;
         self.repaginate(panel);
+    }
+
+    /// Reflow late formula and diagram sizes without blocking the event loop.
+    pub fn set_pictures_incremental(
+        &mut self,
+        pictures: BTreeMap<String, kobo_ui::TilePicture>,
+        panel: &DisplayMetrics,
+    ) {
+        self.pictures = pictures;
+        self.panel = *panel;
+        self.start_layout();
     }
 
     /// Every picture the book refers to, in the order it refers to them.
@@ -4563,6 +4610,7 @@ struct LayoutJob {
     // Only needed on resume. The local window stays interactive while the
     // canonical pagination advances independently from the start.
     resume: Option<Batch>,
+    back: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -5844,6 +5892,53 @@ mod tests {
         }
         assert_eq!(small.pages, reference.pages);
         assert_eq!(small.page_number(), reference.page_number());
+    }
+
+    #[test]
+    fn back_and_contents_do_not_complete_a_long_resume_in_the_input_handler() {
+        let memory = Memory {
+            at: 600,
+            ..Memory::default()
+        };
+        let mut r = Reader::open_incremental(book(1000), memory.clone(), &panel(), BTreeMap::new());
+        assert!(r.backward());
+        assert!(r.layout_pending());
+        let mut reference = Reader::open(book(1000), memory, &panel());
+        assert!(reference.backward());
+        while r.layout_pending() {
+            r.advance_layout();
+        }
+        assert_eq!(r.page(), reference.page());
+        let mut r = Reader::open_incremental(
+            book(1000),
+            Memory {
+                at: 600,
+                ..Memory::default()
+            },
+            &panel(),
+            BTreeMap::new(),
+        );
+        r.act(action::CONTENTS, &panel());
+        assert!(r.layout_pending());
+        r.go_to(700, &panel());
+        assert!(r.layout_pending());
+        assert_eq!(r.top(), 700);
+    }
+
+    #[test]
+    fn a_shorter_edition_starts_at_the_last_surviving_passage() {
+        let mut r = Reader::open_incremental(
+            book(200),
+            Memory {
+                at: 600,
+                ..Memory::default()
+            },
+            &panel(),
+            BTreeMap::new(),
+        );
+        assert_eq!(r.top(), 200);
+        r.complete_layout();
+        assert!(r.page().iter().any(|p| p.block == 200));
     }
 
     #[test]

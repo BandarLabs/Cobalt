@@ -827,6 +827,42 @@ mod nickel {
         merge_from(listing, Path::new(DATABASE), &roots, None);
     }
 
+    fn volume_path(
+        content_id: &str,
+        mime: &str,
+        downloaded: bool,
+        card: Option<&Path>,
+    ) -> Option<PathBuf> {
+        let named =
+            content_id
+                .strip_prefix("file://")
+                .map(|path| match (card, path.strip_prefix(CARD)) {
+                    (Some(card), Some(inside)) => card.join(inside),
+                    _ => PathBuf::from(path),
+                });
+        // Store rows can carry a bare volume id instead of a file URL.
+        // Restrict this lookup to a single ASCII identifier, and never
+        // follow links from a copied database into another directory.
+        named.or_else(|| {
+            if !downloaded
+                || !mime.eq_ignore_ascii_case("application/x-kobo-epub+zip")
+                || content_id.is_empty()
+                || content_id.len() > 128
+                || !content_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return None;
+            }
+            let root = card.unwrap_or_else(|| Path::new(CARD));
+            let dir = root.join(".kobo/kepub");
+            let path = dir.join(content_id);
+            (path.symlink_metadata().ok()?.is_file()
+                && dir.canonicalize().ok()? == root.canonicalize().ok()?.join(".kobo/kepub"))
+            .then_some(path)
+        })
+    }
+
     /// Adds the stock library's titles to a walk of `roots`.
     ///
     /// `card` is where a copy of the card is kept, when the database came off
@@ -897,12 +933,7 @@ mod nickel {
             if mime.to_ascii_lowercase().contains("mp3") {
                 continue;
             }
-            let named = content_id.strip_prefix("file://").map(|path| {
-                match (card, path.strip_prefix(CARD)) {
-                    (Some(card), Some(inside)) => card.join(inside),
-                    _ => PathBuf::from(path),
-                }
-            });
+            let named = volume_path(&content_id, &mime, downloaded, card);
             if named.as_deref().is_some_and(skipped_internal) {
                 continue;
             }
@@ -1882,6 +1913,7 @@ mod tests {
         let kepubs = card.join(".kobo/kepub");
         fs::create_dir_all(&kepubs).unwrap();
         fs::write(kepubs.join("local"), b"local book").unwrap();
+        fs::write(kepubs.join("abc-123"), b"store book").unwrap();
         fs::write(kepubs.join("preview"), b"sample").unwrap();
         let connection = rusqlite::Connection::open(&database).unwrap();
         connection
@@ -1892,6 +1924,7 @@ mod tests {
                     Accessibility INTEGER, BookID TEXT, ___ExpirationStatus INTEGER
                 );
                 INSERT INTO content (ContentID, Title, IsDownloaded, Accessibility, BookID, ___ExpirationStatus) VALUES
+                    ('abc-123', 'Bare volume', 'true', 1, NULL, 0),
                     ('a', 'Owned', 'false', 1, NULL, 0),
                     ('b', 'Purchased', '0', 2, NULL, NULL),
                     ('c', 'Borrowed', '1', 8, NULL, 0),
@@ -1920,6 +1953,7 @@ mod tests {
         assert_eq!(
             titles,
             [
+                ("Bare volume", true),
                 ("Borrowed", false),
                 ("Local", true),
                 ("Owned", false),
