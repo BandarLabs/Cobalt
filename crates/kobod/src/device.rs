@@ -4415,6 +4415,7 @@ fn host_applications(
         // warning waits here for a panel it may stand on.
         let mut battery_watch = kobod::battery::Watch::default();
         let mut battery_card: Option<kobo_ui::NoticeCard> = None;
+        let mut link_failure = None;
         // Set when Back has been handed to an application that asked for it,
         // and cleared by the next screen that application draws. The reader's
         // way out is never left waiting on an application: if this is still
@@ -4717,7 +4718,16 @@ fn host_applications(
                 };
             let battery_room =
                 kobod::notices::room_for(&kobod::notices::Opens::Battery, notice_room);
-            let battery_up = matches!(notice_up, Some((_, kobod::notices::Opens::Battery)));
+            let battery_up = matches!(
+                notice_up,
+                Some((
+                    _,
+                    kobod::notices::Opens::Battery | kobod::notices::Opens::LinkUnavailable
+                ))
+            );
+            if link_failure.is_some_and(|owner| owner != front) {
+                link_failure = None;
+            }
             if notice_up.as_ref().is_some_and(|(until, opens)| {
                 kobod::notices::room_for(opens, notice_room) != kobod::notices::Room::Show
                     || now >= *until
@@ -4737,15 +4747,30 @@ fn host_applications(
                     &home,
                     &mut status,
                 )?;
-            } else if battery_card.is_some() && battery_room == kobod::notices::Room::Show {
+            } else if (battery_card.is_some() || (link_failure.is_some() && !battery_up))
+                && battery_room == kobod::notices::Room::Show
+            {
                 // Over news, if a card of news is up: the battery is the more
                 // pressing, and the news stays in the list.
                 notices.card_gone();
-                status.notice = battery_card.take();
+                let (card, opens) = if let Some(card) = battery_card.take() {
+                    (card, kobod::notices::Opens::Battery)
+                } else {
+                    link_failure = None;
+                    (
+                        kobo_ui::NoticeCard {
+                            glyph: kobo_ui::Glyph::App,
+                            heading: "Browse unavailable".into(),
+                            line: "Install or update Browse in App Store.".into(),
+                        },
+                        kobod::notices::Opens::LinkUnavailable,
+                    )
+                };
+                status.notice = Some(card);
                 status.battery_card = true;
                 notice_up = Some((
                     now + Duration::from_millis(kobod::notices::SHOWN_FOR_MS),
-                    kobod::notices::Opens::Battery,
+                    opens,
                 ));
                 pressed = None;
                 release_due = None;
@@ -5989,7 +6014,13 @@ fn host_applications(
                             )?;
                             // The battery's warning opens nothing: a tap only
                             // takes it away, onto the screen it was over.
-                            if opens != Some(kobod::notices::Opens::Battery) {
+                            if !matches!(
+                                opens,
+                                Some(
+                                    kobod::notices::Opens::Battery
+                                        | kobod::notices::Opens::LinkUnavailable
+                                )
+                            ) {
                                 let target = match opens {
                                     Some(kobod::notices::Opens::One(id)) => {
                                         notices.target(id, Path::new(LIBRARY))
@@ -7258,6 +7289,7 @@ fn host_applications(
                                                 >= kobo_protocol::BROWSER_BAR_VERSION
                                         })
                                     {
+                                        link_failure = Some(id);
                                         continue;
                                     }
                                     front = switch_to(
@@ -7285,6 +7317,9 @@ fn host_applications(
                                 // other application down with it, all because
                                 // one entry was missing.
                                 Err(error) => {
+                                    if web {
+                                        link_failure = Some(id);
+                                    }
                                     println!("launch refused: {error}");
                                     visited.push(error);
                                 }

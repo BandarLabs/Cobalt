@@ -30,7 +30,7 @@ pub fn measure(root: &Path) -> io::Result<Report> {
     let (total, free) =
         kobo_abi::volume_space(root).ok_or_else(|| io::Error::other("volume unavailable"))?;
     let device = root.symlink_metadata()?.dev();
-    let mut budget = 100_000;
+
     let mut apps = BTreeMap::<String, Usage>::new();
     for area in ["apps", "bin", "data", "state"] {
         let dir = root.join(area);
@@ -62,6 +62,9 @@ pub fn measure(root: &Path) -> io::Result<Report> {
             if apps.len() >= 512 && !apps.contains_key(id) {
                 return Err(io::Error::other("too many apps"));
             }
+            // A large shelf must not consume another application's scan
+            // allowance. Retain the depth, device and per-tree bounds.
+            let mut budget = 100_000;
             let used = allocated(&entry.path(), &mut budget, 16, device)?;
             let app = apps.entry(id.to_owned()).or_default();
             let field = match area {
