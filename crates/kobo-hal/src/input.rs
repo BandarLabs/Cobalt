@@ -148,7 +148,7 @@ impl TouchSession {
         thread::spawn(move || {
             let _health = DecoderLifetime(Arc::clone(&decoder_quiescent));
             let mut reader = reader;
-            let mut decoder = TouchDecoder::new(reporting);
+            let mut decoder = TouchDecoder::new(reporting).with_pinches();
             let mut buffer = [0_u8; EVENT_BYTES * READ_CHUNK_EVENTS];
             loop {
                 let Ok(read) = reader.read(&mut buffer) else {

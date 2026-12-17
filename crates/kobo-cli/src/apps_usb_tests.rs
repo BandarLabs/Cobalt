@@ -275,6 +275,25 @@ fn install_then_list_then_update_then_remove_is_the_whole_life_of_an_app() {
 }
 
 #[test]
+fn update_all_on_usb_leaves_uninstalled_apps_alone_and_is_repeatable() {
+    let volume = volume("bulk", "0.3.37");
+    let original = Published::stable(&[offer("almanac", "Almanac", "1.0.0")]);
+    verb(&volume, &original, &["install", "almanac"]).expect("first install");
+    let latest = Published::stable(&[
+        offer("almanac", "Almanac", "1.1.0"),
+        offer("tide-table", "Tide Table", "3.1.0"),
+    ]);
+    assert!(verb(&volume, &latest, &["update-all", "tide-table"]).is_err());
+    let update = verb(&volume, &latest, &["update-all"]).expect("update all");
+    assert_eq!(update.data["results"][0]["outcome"], "updated");
+    assert!(!volume.join(".adds/cobalt/apps/tide-table").exists());
+    let again = verb(&volume, &latest, &["update-all"]).expect("nothing left");
+    assert!(!again.changed);
+    assert_eq!(again.data["results"], serde_json::json!([]));
+    let _ = fs::remove_dir_all(volume);
+}
+
+#[test]
 fn an_app_already_at_the_catalogs_version_is_verified_and_not_downloaded_again() {
     let volume = volume("current", "0.3.37");
     let published = Published::stable(&[offer("almanac", "Almanac", "1.0.0")]);

@@ -1,11 +1,23 @@
 //! A save barrier is distinct from a background notification.
-use crate::{AppRunner, Command, KoboApp};
+use std::collections::BTreeSet;
+
+use crate::{AppRunner, Command, KoboApp, TaskId};
 
 #[derive(Debug)]
 pub(super) struct Barrier {
     generation: u64,
     replied: bool,
     pub failed: bool,
+    /// Work the application asked for after the runtime began preparing to
+    /// sleep, and has not yet heard back about.
+    ///
+    /// The runtime stops taking work before it asks applications to get
+    /// ready, so everything here is refused without running and reports back
+    /// as cancelled. It cannot hold the reply up. Counting it did: Settings'
+    /// Wi-Fi page starts its scan timer again whenever the last one ends, so
+    /// each refusal brought a new timer, there was always one in flight, the
+    /// reply never went, and the power button did nothing on that page.
+    refused: BTreeSet<TaskId>,
 }
 
 impl<A: KoboApp> AppRunner<A> {
@@ -19,6 +31,7 @@ impl<A: KoboApp> AppRunner<A> {
             generation,
             replied: false,
             failed: false,
+            refused: BTreeSet::new(),
         });
         self.retrying.clear();
         self.dispatch(KoboApp::on_suspend)
@@ -51,8 +64,25 @@ impl<A: KoboApp> AppRunner<A> {
         self.dispatch(KoboApp::on_scheduled_wake)
     }
 
+    /// Forget work asked for during the barrier once it has reported back.
+    pub(super) fn settle_refused(&mut self, task: TaskId) {
+        if let Some(barrier) = &mut self.suspend_barrier {
+            barrier.refused.remove(&task);
+        }
+    }
+
     pub(super) fn append_suspend_reply(&mut self, commands: &mut Vec<Command>) {
-        if self.outstanding_answers() != 0 || self.tasks_in_flight() != 0 {
+        let Some(barrier) = &mut self.suspend_barrier else {
+            return;
+        };
+        barrier
+            .refused
+            .extend(commands.iter().filter_map(|command| match command {
+                Command::Spawn { task, .. } => Some(*task),
+                _ => None,
+            }));
+        let refused = barrier.refused.len();
+        if self.outstanding_answers() != 0 || self.tasks_in_flight() > refused {
             return;
         }
         if let Some(barrier) = &mut self.suspend_barrier {
@@ -133,6 +163,68 @@ mod tests {
         assert!(runner.prepare_suspend(1).is_empty());
         assert_eq!(runner.prepare_suspend(2).len(), 1);
         assert_eq!(runner.app().saves, 2);
+    }
+
+    /// Starts a timer whenever the last one ends, however it ended, as
+    /// Settings' Wi-Fi page does to keep its list of networks fresh.
+    #[derive(Default)]
+    struct Scanner;
+    impl KoboApp for Scanner {
+        fn on_start(&mut self, context: &mut Context) {
+            context.spawn(Task::Sleep { seconds: 5 });
+        }
+        fn on_action(&mut self, _: &mut Context, _: ActionId) {}
+        fn on_task(&mut self, context: &mut Context, _: TaskId, _: TaskOutcome) {
+            context.spawn(Task::Sleep { seconds: 5 });
+        }
+    }
+
+    fn spawned(commands: &[Command]) -> Vec<TaskId> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Spawn { task, .. } => Some(*task),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_application_that_restarts_its_timer_on_every_cancellation_still_answers_ready() {
+        let mut runner = AppRunner::new(Scanner);
+        let first = spawned(&runner.start());
+        assert_eq!(first, [TaskId(1)]);
+        assert!(runner.prepare_suspend(1).is_empty());
+        // The runtime cancels the running timer and refuses the next one, but
+        // the refusal and the timer started in its place cross on the wire.
+        let after_cancel = runner.task_outcome(TaskId(1), TaskOutcome::Cancelled);
+        assert_eq!(spawned(&after_cancel), [TaskId(2)]);
+        assert!(after_cancel.contains(&Command::SuspendReady {
+            generation: 1,
+            ready: true
+        }));
+        let after_refusal = runner.task_outcome(TaskId(2), TaskOutcome::Cancelled);
+        assert_eq!(spawned(&after_refusal), [TaskId(3)]);
+        assert!(
+            !after_refusal
+                .iter()
+                .any(|command| matches!(command, Command::SuspendReady { .. })),
+            "the answer goes once"
+        );
+    }
+
+    #[test]
+    fn work_started_before_the_runtime_prepared_to_sleep_still_holds_the_answer() {
+        let mut runner = AppRunner::new(Scanner);
+        runner.start();
+        assert!(runner.prepare_suspend(1).is_empty());
+        assert_eq!(runner.tasks_in_flight(), 1);
+        assert!(
+            runner
+                .store_result(StoreResult::Saved { key: "x".into() })
+                .is_empty(),
+            "the timer from before the barrier has not reported"
+        );
     }
 
     #[test]

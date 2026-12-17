@@ -35,9 +35,10 @@ tap-id reader-controls
 wait-for Page 1 of
 tap-id reader-highlights
 wait-for Highlights and notes
-expect move: seen at dusk
+expect move
+expect seen at dusk
 shot books-word-notes
-tap move: seen at dusk
+tap seen at dusk
 wait-for Marker 1
 # Back from a definition goes back to the page, not out of the book.
 input touch 3 47 0;3 57 9;3 53 520;3 54 771;0 0 0
@@ -58,4 +59,5 @@ tap-id reader-controls
 wait-for Page 1 of
 tap-id reader-highlights
 wait-for Highlights and notes
-expect move: seen at dusk
+expect move
+expect seen at dusk

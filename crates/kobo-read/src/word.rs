@@ -583,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn a_noted_word_is_listed_under_highlights_and_notes_with_its_note_after_a_colon() {
+    fn a_saved_note_sits_under_the_word_it_belongs_to() {
         let mut reader = book();
         reader.hold(heron(), &panel());
         reader.act(action::WORD_NOTE, &panel());
@@ -593,15 +593,11 @@ mod tests {
             .unwrap();
         reader.act(action::HIGHLIGHTS, &panel());
         let screen = reader.screen("A Book");
-        let labels: Vec<String> = screen
-            .nodes
-            .iter()
-            .filter_map(|node| match node {
-                Node::Heading { text, .. } => Some(text.clone()),
-                Node::Button { label, .. } => Some(label.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(labels, ["Highlights and notes", "heron: seen at dusk"]);
+        assert!(screen.nodes.iter().any(|node| matches!(node,
+            Node::Section { title, .. } if title == "Highlights and notes"
+        )));
+        assert!(screen.nodes.iter().any(|node| matches!(node,
+            Node::Rows { rows, .. } if rows.iter().any(|row| row.title == "heron" && row.summary == "seen at dusk")
+        )));
     }
 }

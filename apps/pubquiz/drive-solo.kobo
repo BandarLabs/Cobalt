@@ -108,5 +108,5 @@ expect-missing snooker
 expect Sport & Games · Question 1 of 10
 tap-id 4294967295
 tap Leave round
-expect Ready when you are
+expect New game
 expect 1 round played

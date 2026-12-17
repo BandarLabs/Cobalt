@@ -835,6 +835,36 @@ fn the_sync_engine_is_allowed_its_port_only_while_it_is_the_one_holding_it() {
 }
 
 #[test]
+fn the_runtimes_printer_is_allowed_its_port_only_while_the_runtime_is_the_one_holding_it() {
+    let (root, layout) = reader("allow-printer");
+    let table = |port: u16| {
+        fs::write(
+            root.join("proc/net/tcp"),
+            format!("{NO_SOCKETS}{}", listening(port, 3100)),
+        )
+        .expect("sockets");
+    };
+    let runtime = Path::new("/mnt/onboard/.adds/cobalt/bin/kobod");
+    table(kobod::print::PORT);
+    assert_eq!(
+        exposure(&layout, None),
+        Exposure::Listening(kobod::print::PORT)
+    );
+    process_holding(&root, 600, runtime, &[5, 3100]);
+    assert_eq!(exposure(&layout, None), Exposure::Acceptable);
+    // The same port held by some other program is a stranger's.
+    process_holding(&root, 600, Path::new("/tmp/another-printer"), &[5, 3100]);
+    assert_eq!(
+        exposure(&layout, None),
+        Exposure::Listening(kobod::print::PORT)
+    );
+    // And the runtime listening anywhere else is not the printer.
+    process_holding(&root, 600, runtime, &[5, 3100]);
+    table(8631);
+    assert_eq!(exposure(&layout, None), Exposure::Listening(8631));
+}
+
+#[test]
 fn the_daemons_own_listener_does_not_take_its_tunnel_down() {
     let (root, layout, supervisor) = connected_reader("allow-daemon");
     let daemon = recorded_pid(&layout.home.join(DAEMON_PID)).expect("daemon recorded");

@@ -63,6 +63,17 @@ const SETTINGS: usize = 0;
 /// handler left the tab on the bar as a control that answered with nothing.
 const BOOKS: usize = 1;
 
+/// Where the names of the applications last opened are kept, newest first,
+/// one to a line.
+const RECENT: &str = "recent";
+
+/// How many of those names are kept.
+///
+/// Two pages of a Clara's grid. The order past that is the catalogue's own,
+/// and a list that grew with every application ever opened would be read and
+/// written whole on each launch for the sake of tiles nobody is looking for.
+const RECENT_KEPT: usize = 18;
+
 const ENTRIES: &[Entry] = &[
     Entry {
         name: "settings",
@@ -144,6 +155,13 @@ struct Launcher {
     /// behind it. Marked on its tile rather than claimed in words, because the
     /// launcher has no telemetry to say more than "you left this open".
     working: Option<usize>,
+    /// The applications opened from a tile, newest first, by name.
+    ///
+    /// What the owner was last in is what they most often want next, and the
+    /// ones opened lately are the ones still running behind this screen. Kept
+    /// by name because the catalogue changes under it: an application that
+    /// was removed simply has no tile to bring forward.
+    recent: Vec<String>,
     /// Store-installed applications discovered from verified manifests.
     installed: Vec<AppInfo>,
     /// Runtime-owned model and version facts, absent until the daemon replies.
@@ -194,26 +212,93 @@ impl Launcher {
 
     /// The entries on each page, for the panel this is actually running on.
     ///
-    /// Asked of the runtime rather than assumed. Six fit a Clara and more fit
-    /// a Sage, and an application that picked a number would be wrong on every
-    /// panel but one.
+    /// App icons need less height than a square illustration. Use a generous
+    /// 20 mm pitch, including the caption, with the pager and both bars reserved.
+    /// Keep the regular grid at larger text sizes and in landscape.
     fn pages(&self, context: &Context) -> Vec<Vec<usize>> {
-        let tiles = self.tiles();
-        let pages = context.paginate_tiles(tiles.len(), TileShape::Square, true);
+        let tiles = self.tiles(context);
+        let metrics = context.metrics();
+        let pages = if metrics.height > metrics.width && metrics.text_scale.percent() <= 100 {
+            let height = metrics.prose_area(true, true).height
+                - metrics.status_band_height()
+                - metrics.page_position_band();
+            let rows = usize::try_from(height / metrics.tenth_mm(200).max(1))
+                .unwrap_or(1)
+                .max(1);
+            let columns =
+                metrics.grid_columns_for_width(TileShape::Square, metrics.content_width());
+            let count = (columns * rows).clamp(1, kobo_sdk::MAX_ROWS);
+            tiles
+                .chunks(count)
+                .map(<[usize]>::to_vec)
+                .collect::<Vec<_>>()
+        } else {
+            context
+                .paginate_tiles(tiles.len(), TileShape::Square, true)
+                .into_iter()
+                .map(|page| page.into_iter().map(|place| tiles[place]).collect())
+                .collect()
+        };
         if pages.is_empty() {
-            return vec![Vec::new()];
+            vec![Vec::new()]
+        } else {
+            pages
         }
-        pages
-            .into_iter()
-            .map(|page| page.into_iter().map(|place| tiles[place]).collect())
-            .collect()
     }
 
     /// The entries that get a tile, in the order they are drawn.
-    fn tiles(&self) -> Vec<usize> {
-        (0..self.entry_count())
+    ///
+    /// The ones opened lately come first, newest first, and the rest follow
+    /// in the catalogue's order. A reader nobody has opened anything on shows
+    /// the catalogue exactly as it always was. Only the order changes: the
+    /// grid, its cells and its captions are the same for any order, so a
+    /// tile coming forward moves nothing else on the screen.
+    fn tiles(&self, context: &Context) -> Vec<usize> {
+        let tab = self.browser_tab(context);
+        let mut tiles: Vec<usize> = (0..self.entry_count())
             .filter(|&index| ENTRIES.get(index).is_none_or(|entry| !entry.on_tab_bar))
-            .collect()
+            .filter(|&index| Some(index) != tab)
+            .collect();
+        let place = |index: usize| {
+            let name = self.entry_name(index);
+            self.recent
+                .iter()
+                .position(|recent| recent == name)
+                .unwrap_or(usize::MAX)
+        };
+        // Stable, so everything never opened keeps the catalogue's order.
+        tiles.sort_by_key(|&index| place(index));
+        tiles
+    }
+
+    /// The name an entry is started by, without building the rest of it.
+    fn entry_name(&self, index: usize) -> &str {
+        ENTRIES.get(index).map_or_else(
+            || self.installed[index - ENTRIES.len()].id.as_str(),
+            |entry| entry.name,
+        )
+    }
+
+    /// Puts an application at the head of the ones opened lately.
+    ///
+    /// Returns whether the list changed, so opening the same application
+    /// twice running writes nothing.
+    fn opened(&mut self, name: &str) -> bool {
+        if self.recent.first().is_some_and(|first| first == name) {
+            return false;
+        }
+        self.recent.retain(|recent| recent != name);
+        self.recent.insert(0, name.to_owned());
+        self.recent.truncate(RECENT_KEPT);
+        true
+    }
+
+    fn browser_tab(&self, context: &Context) -> Option<usize> {
+        let position = self.installed.iter().position(|app| app.id == "browser")?;
+        context
+            .metrics()
+            .nav_labels_fit(&["Apps", "Books", "Browse", "Settings", "Kobo reader"])
+            .then_some(ENTRIES.len() + position)
     }
 
     fn app_grid(screen: ScreenBuilder, entries: Vec<(DisplayEntry, bool)>) -> ScreenBuilder {
@@ -279,18 +364,19 @@ impl Launcher {
                 screen = screen.top_bar_action(notices::OPEN_LIST, label);
             }
         }
+        let mut tabs = vec![
+            ("home", "Apps", Glyph::App),
+            ("books", "Books", Glyph::Book),
+            ("settings", "Settings", Glyph::Settings),
+            ("reader", "Kobo reader", Glyph::Reader),
+        ];
+        if self.browser_tab(context).is_some() {
+            tabs.insert(2, ("open-browser", "Browse", Glyph::Globe));
+        }
         let screen = Self::app_grid(screen, entries)
             .page_turns("previous", "next")
             .page_position(page_number, page_count)
-            .nav_bar_marked(
-                0,
-                [
-                    ("home", "Apps", Glyph::App),
-                    ("books", "Books", Glyph::Book),
-                    ("settings", "Settings", Glyph::Settings),
-                    ("reader", "Kobo reader", Glyph::Reader),
-                ],
-            );
+            .nav_bar_marked(0, tabs);
         // The sheet goes on last, after everything that takes an identifier,
         // so the screen under it is node for node the screen without it and
         // nothing that addresses the grid by position has to know about it.
@@ -415,6 +501,7 @@ impl KoboApp for Launcher {
         if self.release.notes().is_some() {
             context.store().load(whats_new::SEEN);
         }
+        context.store().load(RECENT);
         self.show(context);
     }
 
@@ -426,6 +513,25 @@ impl KoboApp for Launcher {
     /// probably cannot be written either, and a sheet that could not record
     /// being put away would come back at every start.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == RECENT {
+            // A store that cannot be read leaves the catalogue's own order,
+            // which is what every launcher before this one showed.
+            if let StoreResult::Loaded {
+                value: Some(value), ..
+            } = result
+            {
+                self.recent = String::from_utf8_lossy(&value)
+                    .lines()
+                    .filter(|name| !name.is_empty())
+                    .take(RECENT_KEPT)
+                    .map(str::to_owned)
+                    .collect();
+                if matches!(self.view, View::Home) && !self.recent.is_empty() {
+                    self.show(context);
+                }
+            }
+            return;
+        }
         if key != whats_new::SEEN {
             return;
         }
@@ -465,6 +571,16 @@ impl KoboApp for Launcher {
         // running behind the launcher rather than gone. Remember which, so its
         // tile can say so.
         self.working = Some(index);
+        // Only now, for the same reason: an application that never took the
+        // panel was not opened, and should not come forward as if it had been.
+        // And only for something with a tile. Books and Settings are tabs:
+        // they have no tile to bring forward, and kept here they would take
+        // two of the places from applications that do.
+        let on_tab_bar = ENTRIES.get(index).is_some_and(|entry| entry.on_tab_bar);
+        let name = self.entry_name(index).to_owned();
+        if !on_tab_bar && self.opened(&name) {
+            context.store().save(RECENT, self.recent.join("\n"));
+        }
         self.view = View::Home;
         self.show(context);
     }
@@ -756,7 +872,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::whats_new::{parse, Change, Release, DONE, SEEN};
-    use super::{opening, Entry, Launcher, View, BOOKS, ENTRIES, SETTINGS};
+    use super::{opening, Entry, Launcher, View, BOOKS, ENTRIES, RECENT, RECENT_KEPT, SETTINGS};
     use kobo_sdk::{
         action_id, AppInfo, AppRunner, Command, DeviceRequest, DeviceResult, Glyph, Lifecycle,
         StoreRequest, StoreResult,
@@ -799,6 +915,43 @@ mod tests {
 
     fn painted(commands: Vec<Command>) -> kobo_sdk::Screen {
         repainted(commands).expect("a screen was painted")
+    }
+
+    #[test]
+    fn browse_has_one_reachable_destination_on_every_panel_and_scale() {
+        for (name, panel) in panels() {
+            for text_scale in TextScale::STEPS {
+                let metrics = DisplayMetrics {
+                    text_scale,
+                    ..panel
+                };
+                let mut runner = AppRunner::with_metrics(Launcher::default(), metrics);
+                runner.start();
+                let screen = painted(runner.device_result(installed(&["Browser"])));
+                let layout = screen.layout_with(&metrics, &Chrome::with_back(false));
+                let browse = action_id("open-browser");
+                let targets = layout.nodes.iter().filter(|node| matches!(
+                    node.kind, LayoutKind::NavDestination(action, _) | LayoutKind::Tile(action, ..) if action == browse
+                )).collect::<Vec<_>>();
+                assert_eq!(targets.len(), 1, "{name} {text_scale:?}");
+                if metrics == CLARA_BW_METRICS {
+                    assert!(matches!(targets[0].kind, LayoutKind::NavDestination(..)));
+                }
+                for node in layout.nodes.iter().filter(|node| {
+                    matches!(
+                        node.kind,
+                        LayoutKind::NavDestination(..) | LayoutKind::NavDestinationSelected(..)
+                    )
+                }) {
+                    assert!(node.rect.width >= metrics.touch_target_minimum(), "{name}");
+                }
+                assert!(layout.rect_of_action(action_id("reader")).is_some());
+                assert!(runner
+                    .action(browse)
+                    .iter()
+                    .any(|cmd| matches!(cmd, Command::Launch(id) if id == "browser")));
+            }
+        }
     }
 
     #[test]
@@ -1463,6 +1616,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn default_grid_uses_the_extra_height_of_a_larger_panel() {
+        let names: Vec<_> = (1..=20).map(|i| format!("App {i}")).collect();
+        let apps: Vec<_> = names.iter().map(String::as_str).collect();
+        for (width, height, expected) in [(1072, 1448, 12), (1264, 1680, 15)] {
+            let metrics = DisplayMetrics::for_panel(width, height, 300, TextScale::Default);
+            let mut runner = AppRunner::with_metrics(Launcher::default(), metrics);
+            runner.start();
+            let screen = painted(runner.device_result(installed(&apps)));
+            let result = screen.diagnostics(&metrics, &Chrome::measuring(false));
+            assert!(!result.has_errors(), "{:?}", result.issues);
+            assert_eq!(
+                result
+                    .layout
+                    .nodes
+                    .iter()
+                    .filter(|node| matches!(node.kind, LayoutKind::Tile(..)))
+                    .count(),
+                expected
+            );
+        }
+    }
+
     /// Each tile name on every page, as the panel draws it at `metrics`,
     /// with [`LONG_NAMES`] installed.
     fn drawn_names(metrics: DisplayMetrics) -> Vec<Vec<String>> {
@@ -1528,6 +1704,145 @@ mod tests {
                 _ => break,
             }
         }
+    }
+
+    /// The names on the first page, in the order they are drawn.
+    fn first_page(screen: &kobo_sdk::Screen) -> Vec<String> {
+        screen
+            .layout_with(&CLARA_BW_METRICS, &Chrome::with_back(false))
+            .nodes
+            .iter()
+            .filter(|node| matches!(node.kind, LayoutKind::TileLabel))
+            .map(|node| node.text_lines.concat())
+            .collect()
+    }
+
+    fn recent(value: Option<&str>) -> StoreResult {
+        StoreResult::Loaded {
+            key: RECENT.to_owned(),
+            value: value.map(|value| value.as_bytes().to_vec()),
+        }
+    }
+
+    fn saved_recent(commands: &[Command]) -> Option<String> {
+        commands.iter().find_map(|command| match command {
+            Command::Store(StoreRequest::Save { key, value }) if key == RECENT => {
+                Some(String::from_utf8_lossy(value).into_owned())
+            }
+            _ => None,
+        })
+    }
+
+    /// Starts the launcher and answers what it asks of the store before the
+    /// order, so the next answer a test gives is the order's.
+    fn started() -> AppRunner<Launcher> {
+        let mut runner = AppRunner::new(Launcher::default());
+        if asks_what_was_seen(&runner.start()) {
+            runner.store_result(seen(Some(env!("CARGO_PKG_VERSION"))));
+        }
+        runner
+    }
+
+    #[test]
+    fn a_reader_nothing_was_opened_on_shows_the_catalogue_in_its_own_order() {
+        let mut runner = started();
+        runner.store_result(recent(None));
+        let screen = painted(runner.device_result(installed(&["Verses", "Almanac", "Chess"])));
+        assert_eq!(
+            first_page(&screen),
+            ["App Store", "Terminal", "Almanac", "Chess", "Verses"]
+        );
+    }
+
+    #[test]
+    fn an_application_opened_from_its_tile_comes_first_and_the_rest_keep_their_order() {
+        let mut runner = AppRunner::new(Launcher::default());
+        runner.start();
+        runner.device_result(installed(&["Verses", "Almanac", "Chess"]));
+        runner.action(action_id(&opening("chess")));
+        let left = runner.lifecycle(Lifecycle::Background);
+        assert_eq!(saved_recent(&left).as_deref(), Some("chess"));
+        assert_eq!(
+            first_page(&painted(left)),
+            ["Chess", "App Store", "Terminal", "Almanac", "Verses"]
+        );
+        runner.action(action_id(&opening("verses")));
+        let left = runner.lifecycle(Lifecycle::Background);
+        assert_eq!(saved_recent(&left).as_deref(), Some("verses\nchess"));
+        assert_eq!(
+            first_page(&painted(left)),
+            ["Verses", "Chess", "App Store", "Terminal", "Almanac"]
+        );
+    }
+
+    #[test]
+    fn the_order_kept_from_the_last_session_is_the_order_this_one_opens_with() {
+        let mut runner = started();
+        runner.device_result(installed(&["Verses", "Almanac", "Chess"]));
+        // A name with no tile, as after an application is removed, brings
+        // nothing forward and leaves no gap.
+        let screen = painted(runner.store_result(recent(Some("almanac\nremoved\nstore"))));
+        assert_eq!(
+            first_page(&screen),
+            ["Almanac", "App Store", "Terminal", "Chess", "Verses"]
+        );
+    }
+
+    #[test]
+    fn an_application_that_never_took_the_panel_does_not_come_forward() {
+        let mut runner = AppRunner::new(Launcher::default());
+        runner.start();
+        runner.device_result(installed(&["Verses", "Almanac", "Chess"]));
+        let asked = runner.action(action_id(&opening("chess")));
+        assert!(saved_recent(&asked).is_none());
+        // The owner gives up on the splash and comes back to the grid.
+        let screen = painted(runner.action(action_id("home")));
+        assert_eq!(
+            first_page(&screen),
+            ["App Store", "Terminal", "Almanac", "Chess", "Verses"]
+        );
+    }
+
+    #[test]
+    fn opening_a_tab_takes_no_place_among_the_applications_opened_lately() {
+        let mut runner = AppRunner::new(Launcher::default());
+        runner.start();
+        runner.device_result(installed(&["Verses", "Almanac", "Chess"]));
+        runner.action(action_id(&opening("chess")));
+        assert_eq!(
+            saved_recent(&runner.lifecycle(Lifecycle::Background)).as_deref(),
+            Some("chess")
+        );
+        for tab in ["settings", "books"] {
+            runner.lifecycle(Lifecycle::Foreground);
+            runner.action(action_id(tab));
+            let left = runner.lifecycle(Lifecycle::Background);
+            assert!(saved_recent(&left).is_none(), "{tab} was written down");
+        }
+        let launcher = runner.app();
+        assert_eq!(launcher.recent, ["chess"]);
+    }
+
+    #[test]
+    fn opening_the_same_application_again_writes_nothing() {
+        let mut runner = AppRunner::new(Launcher::default());
+        runner.start();
+        runner.device_result(installed(&["Chess"]));
+        runner.action(action_id(&opening("chess")));
+        assert!(saved_recent(&runner.lifecycle(Lifecycle::Background)).is_some());
+        runner.lifecycle(Lifecycle::Foreground);
+        runner.action(action_id(&opening("chess")));
+        assert!(saved_recent(&runner.lifecycle(Lifecycle::Background)).is_none());
+    }
+
+    #[test]
+    fn no_more_names_are_kept_than_two_pages_of_tiles() {
+        let mut launcher = Launcher::default();
+        for index in 0..40 {
+            launcher.opened(&format!("app-{index}"));
+        }
+        assert_eq!(launcher.recent.len(), RECENT_KEPT);
+        assert_eq!(launcher.recent[0], "app-39");
     }
 
     #[test]

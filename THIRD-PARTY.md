@@ -2,8 +2,8 @@
 
 Cobalt is licensed under the GNU Affero General Public License, version 3. It
 links code and embeds fonts written by other people, all under permissive
-licences or compatible GPL terms, so a binary built from this tree can be
-redistributed under the AGPL as long as the notices below travel with it.
+licences or compatible copyleft terms. The GPL-covered parts of a combined
+work retain their GPL terms under section 13 of both licences.
 
 ## Rust dependencies
 
@@ -16,14 +16,14 @@ cargo metadata --format-version 1 --all-features
 
 | Selected licence | Crates |
 | --- | --- |
-| Apache-2.0 | dependencies that offer Apache-2.0 as an alternative, including `image`, `http`, `rustls`, `libc`, `png`, `flate2`, `ttf-parser`, and their transitive dependencies |
+| Apache-2.0 | dependencies that offer Apache-2.0 as an alternative, including `image`, `jpeg-decoder`, `http`, `rustls`, `libc`, `png`, `flate2`, `ttf-parser`, and their transitive dependencies |
 | MIT | `bytes`, `byteorder-lite`, `derive_more`, `dom_query`, `dom_smoothie`, `extended`, `gjson`, `html-escape`, `memchr`, `new_debug_unreachable`, `nom`, `phf`, `phf_shared`, `precomputed-hash`, `pulldown-cmark`, `pulldown-cmark-escape`, `qrcodegen`, `simd-adler32`, `vt100`, `zip` |
 | Apache-2.0 and ISC | `ring` |
 | ISC | `rustls-webpki`, `untrusted` |
 | BSD-3-Clause | `rusty-opus`, `subtle` |
 | MPL-2.0 | `symphonia` and its `symphonia-*` crates; `cssparser`, `selectors`, `dtoa-short` |
 | CDLA-Permissive-2.0 | `webpki-roots` |
-| GPL-3.0-or-later | `shakmaty` |
+| GPL-3.0-or-later | `shakmaty`, `kobo-stockfish` |
 | Zlib | `foldhash` |
 
 Proc-macro and build-script crates (`unicode-ident` and its dependents, `cc`,
@@ -35,6 +35,16 @@ notices in `licenses/LICENSE-Rust-dependencies.txt`. That includes `ring`'s
 Apache-2.0 and ISC terms and the CDLA-Permissive-2.0 agreement for the Mozilla
 CA data bundled by `webpki-roots`. The GPL-3.0-or-later terms selected for
 `shakmaty` ship separately in `licenses/LICENSE-shakmaty.txt`.
+
+## Stockfish 10
+
+The offline opponent in Lichess links a modified [Stockfish 10](third_party/stockfish/README.md)
+under [GPLv3 or later](licenses/LICENSE-Stockfish.txt). See the [authors](third_party/stockfish/AUTHORS)
+and individual source headers for attribution. The Store build links to its
+exact source revision under **Play the computer → Licences and source**.
+Run `kobo-lichess --licenses` for the engine notices and licence texts.
+The ARM build statically links the GCC runtime libraries under the
+[GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception-3.1.html).
 
 ## Audio dependencies
 
@@ -91,6 +101,7 @@ are in `licenses/LICENSE-Rust-dependencies.txt`.
 | `grimoire` | Excerpts from the System Reference Document 5.1 and 5.2 by Wizards of the Coast LLC | Creative Commons Attribution 4.0 International; attribution is also included in the app |
 | `pubquiz` | Question packs the owner downloads from Open Trivia DB (the bundled questions are original) | Creative Commons Attribution-ShareAlike 4.0; the app carries `QUESTION-DATA-LICENSE.md` and stores it beside each cached pack |
 | `verses` | Short poems by Emily Dickinson, William Blake and Percy Bysshe Shelley | Public domain; source and publication year are retained with each poem |
+| Runtime (`kobo-ui`) | Desk wallpaper photographs and artwork, [credits and feed terms](licenses/WALLPAPERS.md#desk-editions) | The Met Open Access (CC0), US National Archives, NASA and mission partner media terms |
 | Runtime (`kobo-ui`) | The Moon's near side, 128 pixels square (`crates/kobo-ui/src/wallpaper/near-side.grey`), drawn on the Moons sleep wallpapers. Projected as seen from Earth from the 1024 by 512 colour map in NASA's CGI Moon Kit (Scientific Visualization Studio, from Lunar Reconnaissance Orbiter Camera data), reduced to grey and its contrast stretched | Public domain, as a work of NASA |
 
 ## Test fixtures
@@ -137,6 +148,7 @@ the artifacts that contain them.
 | Atkinson Hyperlegible (Regular and Bold, with a plain zero) | SIL Open Font License 1.1 | `crates/kobo-text/fonts/LICENSE-AtkinsonHyperlegible.txt`; the change in `licenses/SOURCE-AtkinsonHyperlegible.md` |
 | DejaVu Sans Mono | Bitstream Vera and Arev fonts licence | `crates/kobo-text/fonts/LICENSE-DejaVu.txt` |
 | Literata (Regular, SemiBold and Italic, Latin subset) | SIL Open Font License 1.1 | `crates/kobo-text/fonts/LICENSE-Literata.txt`; subset recipe in `licenses/SOURCE-Literata.md` |
+| Cobalt Han (Noto Sans SC subset) | SIL Open Font License 1.1 | `crates/kobo-text/fonts/LICENSE-Cobalt-Han.txt` and `crates/kobo-text/fonts/subset_han.py` |
 | Cobalt Japanese (derived Noto Sans CJK JP subset) | SIL Open Font License 1.1 | `licenses/LICENSE-Cobalt-Japanese-font.txt`; source and deterministic subset recipe in `licenses/SOURCE-Cobalt-Japanese-font.md` |
 
 Both licences permit embedding and redistribution. The OFL forbids selling the font on
@@ -181,7 +193,10 @@ publishes, while LGPL-3.0 asks for relinking of a statically linked device
 binary. LGPL-3.0 is therefore no longer an accepted term for this app, so the
 choice cannot quietly revert the next time the notices are regenerated.
 
-## Flashcards SVG rendering
+## Reader and Flashcards SVG rendering
+
+The reader uses `resvg` and `usvg` 0.45.1 to draw embedded line diagrams
+with labels set in the bundled Literata font.
 
 The host Flashcards importer links `resvg`/`usvg` 0.45.1 to rasterize accepted
 SVG image media before publication. The device application links the same
@@ -245,3 +260,7 @@ copyright notice, conditions and disclaimer are reproduced verbatim in
 installed on the reader with Cobalt. The corresponding source is
 <https://github.com/tailscale/tailscale/tree/v1.104.7>, and the digests are
 listed in [`apps/tailscale/THIRD-PARTY.md`](apps/tailscale/THIRD-PARTY.md).
+
+## PDF rendering
+
+The separate PDF worker links MuPDF. See [source and licence information](tools/pdf/NOTICE.md).

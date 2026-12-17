@@ -296,6 +296,12 @@ impl Picture {
         &self.grey
     }
 
+    /// Hand both planes to the runtime without copying RGB artwork.
+    #[must_use]
+    pub fn into_planes(self) -> (Vec<u8>, Option<Vec<u8>>) {
+        (self.grey, self.colour)
+    }
+
     #[must_use]
     pub fn into_grey(self) -> Vec<u8> {
         self.grey
@@ -634,6 +640,18 @@ pub fn fitted_size(source: (u32, u32), width: u32, height: u32) -> (u32, u32) {
     } else {
         let scaled = by_height / u64::from(source_height);
         (u32::try_from(scaled).unwrap_or(width).max(1), height)
+    }
+}
+
+/// Keep the RGB plane only when the target display can use it.
+///
+/// # Errors
+/// Returns the decoder's format, size or pixel-limit error.
+pub fn decode_for_panel(bytes: &[u8], colour: bool) -> Result<Picture, ImageError> {
+    if colour {
+        decode_colour(bytes)
+    } else {
+        decode(bytes)
     }
 }
 

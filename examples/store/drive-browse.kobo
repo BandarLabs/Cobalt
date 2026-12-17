@@ -3,19 +3,18 @@
 # installs that fail for want of room or permission. The title is not
 # what the route waits on: at the largest size the bar cuts it short.
 wait-for Link a browser
-wait-for 1 /
+wait-for 1 of
 expect All
 expect Installed
 expect Updates
 expect Available
 expect-missing refreshing
-# The list turns forward and back, and its heading says where it is.
+# The list turns forward and back, and its footer says where it is.
 tap-id next
-wait-for 2 /
+wait-for 2 of
 shot store-catalog-page-two
-expect Previous
 tap-id previous
-wait-for 1 /
+wait-for 1 of
 # An installed app's row opens the app; the mark at its edge opens its page,
 # which says what it may do in words and offers Open and Uninstall only.
 # At the largest size the facts turn onto a second page of their own.
@@ -32,7 +31,7 @@ expect-missing Not installed
 maybe-tap-id detail-previous
 wait-for Permissions
 tap-id 4294967295
-wait-for 1 /
+wait-for 1 of
 # The Installed tab lists built-in apps too; Updates has none to offer here.
 tap-id filter-installed
 wait-for Installed
@@ -41,10 +40,9 @@ tap-id filter-updates
 wait-for Every installed app is up to date.
 shot store-updates-empty
 tap-id filter-all
-wait-for 1 /
+wait-for 1 of
 # Built-in apps come last. Their page offers Open and nothing that would
-# remove them. The catalog has no page turn to page by, so the route presses
-# More until it is gone: 11 pages at the default size, 26 at the largest.
+# remove them. Turn until the last page at either text size.
 maybe-tap-id next
 maybe-tap-id next
 maybe-tap-id next
@@ -94,7 +92,7 @@ scenario offline
 tap-id refresh
 wait-for The list could not be updated
 expect Connect to Wi-Fi and refresh.
-expect Apps
+expect All
 shot store-refresh-offline
 scenario normal
 tap-id refresh

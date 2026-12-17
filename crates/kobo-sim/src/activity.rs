@@ -23,7 +23,7 @@ impl From<&Task> for Kind {
                 kobo_protocol::UpdateMethod::Put => Self::Put,
                 kobo_protocol::UpdateMethod::Patch => Self::Patch,
             },
-            Task::ReadFile { .. } => Self::File,
+            Task::ReadFile { .. } | Task::PdfPage { .. } => Self::File,
             Task::Sleep { .. } => Self::Sleep,
         }
     }
@@ -115,6 +115,7 @@ impl Activity {
                 | Message::Held { .. }
                 | Message::Notices(_)
                 | Message::OpenDocument { .. }
+                | Message::Launch { .. }
         ) {
             self.callbacks = self.callbacks.saturating_add(1);
             self.revision = self.revision.saturating_add(1);
@@ -157,6 +158,19 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opening_a_web_link_counts_as_a_browser_callback() {
+        let mut activity = Activity::default();
+        activity.callback_complete();
+        activity.sent(&Message::Launch {
+            name: "https://example.org/".into(),
+        });
+        assert!(activity.json().contains("\"idle\":false"));
+        activity.callback_complete();
+        assert!(activity.connected());
+        assert!(activity.json().contains("\"idle\":true"));
+    }
+
     #[test]
     fn task_completion_is_not_idle_until_its_callback_has_finished() {
         let mut activity = Activity::default();

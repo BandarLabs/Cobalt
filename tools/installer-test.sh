@@ -541,7 +541,8 @@ add_mac_app() {
     # Left without its execute bit, as an archive made from an artifact
     # could leave it: the installer is what makes it a program.
     printf '#!/bin/sh\necho the Mac app\n' > "$bundle/Contents/MacOS/Cobalt"
-    chmod 644 "$bundle/Contents/MacOS/Cobalt"
+    printf '#!/bin/sh\necho PDF converter\n' > "$bundle/Contents/MacOS/cobalt-extract"
+    chmod 644 "$bundle/Contents/MacOS/Cobalt" "$bundle/Contents/MacOS/cobalt-extract"
     printf 'icon\n' > "$bundle/Contents/Resources/Cobalt.icns"
     printf 'seal\n' > "$bundle/Contents/_CodeSignature/CodeResources"
     case "$wrong" in
@@ -600,6 +601,7 @@ case "$app_host" in
 esac
 app_dir=$app_home/data/kobo/hosts/$app_host
 [ "$("$app_dir/Cobalt.app/Contents/MacOS/Cobalt")" = "the Mac app" ]
+[ "$("$app_dir/Cobalt.app/Contents/MacOS/cobalt-extract")" = "PDF converter" ]
 [ -f "$app_dir/Cobalt.app/Contents/Resources/Cobalt.icns" ]
 [ "$(cat "$app_dir/APP_ARCHIVE_SHA256")" = "$app_sha" ]
 [ "$("$app_home/.local/bin/kobo")" = stable-one ]
@@ -610,11 +612,72 @@ run_install "$app_home" "$with_app" --platform macos-arm64 >/dev/null
 # again replaces it with the current release's app.
 grep -F "Cobalt.app is in $app_home/Applications." "$WORK/app.out" >/dev/null
 [ "$("$app_home/Applications/Cobalt.app/Contents/MacOS/Cobalt")" = "the Mac app" ]
+[ "$("$app_home/Applications/Cobalt.app/Contents/MacOS/cobalt-extract")" = "PDF converter" ]
 printf 'stale\n' > "$app_home/Applications/Cobalt.app/Contents/Resources/Cobalt.icns"
 run_install "$app_home" "$with_app" --platform macos-arm64 >/dev/null
 cmp "$app_home/Applications/Cobalt.app/Contents/Resources/Cobalt.icns" \
     "$app_dir/Cobalt.app/Contents/Resources/Cobalt.icns"
 [ -z "$(find "$app_home/Applications" -name '.Cobalt.app.new.*')" ]
+
+# With nothing said about setup, an install that put the app in Applications
+# ends by opening it and leaves the reader to the window. The terminal does
+# not set the reader up as well: the stand-in command would have said its
+# name if it had been run.
+cat > "$WORK/open-stub" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$1" >> "$OPEN_LOG"
+STUB
+chmod +x "$WORK/open-stub"
+install_opening() {
+    home=$1
+    opener=$2
+    shift 2
+    mkdir -p "$home"
+    HOME=$home \
+    XDG_DATA_HOME=$home/data \
+    XDG_CACHE_HOME=$home/cache \
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    KOBO_INSTALLER_TESTING=1 \
+    KOBO_INSTALLER_BASE_URL="file://$with_app" \
+    KOBO_INSTALLER_OPEN=$opener \
+    OPEN_LOG=$WORK/open.log \
+    sh "$INSTALLER" --yes --no-path --platform macos-arm64 "$@"
+}
+open_home=$WORK/home-app-open
+install_opening "$open_home" "$WORK/open-stub" > "$WORK/app-open.out"
+[ "$(cat "$WORK/open.log")" = "$open_home/Applications/Cobalt.app" ]
+grep -F "Mac app: Cobalt.app, in Applications, opened when this finishes" "$WORK/app-open.out" >/dev/null
+grep -F "Opened Cobalt." "$WORK/app-open.out" >/dev/null
+grep -F "run: kobo setup" "$WORK/app-open.out" >/dev/null
+if grep -F -e "Setting up the reader" -e stable-one "$WORK/app-open.out" >/dev/null; then
+    printf 'the terminal set the reader up beside the window\n' >&2
+    exit 1
+fi
+# A Mac with no screen to open a window on is set up in the terminal, as
+# every install was before.
+rm -f "$WORK/open.log"
+install_opening "$WORK/home-app-no-screen" /usr/bin/false > "$WORK/app-no-screen.out"
+grep -F "Setting up the reader" "$WORK/app-no-screen.out" >/dev/null
+grep -F stable-one "$WORK/app-no-screen.out" >/dev/null
+if grep -F "Opened Cobalt." "$WORK/app-no-screen.out" >/dev/null; then
+    printf 'a window that did not open was said to have opened\n' >&2
+    exit 1
+fi
+# An install that was told not to set a reader up opens nothing, and one
+# with nobody there opens nothing either. Each is given an opener that would
+# have written down what it was asked to open, and neither says beforehand
+# that a window will open.
+for quiet in --no-setup --non-interactive; do
+    rm -f "$WORK/open.log"
+    install_opening "$WORK/home-app$quiet" "$WORK/open-stub" "$quiet" > "$WORK/app$quiet.out"
+    [ ! -e "$WORK/open.log" ]
+    grep -F "Mac app: Cobalt.app, in Applications" "$WORK/app$quiet.out" >/dev/null
+    if grep -F -e "opened when this finishes" -e "Opened Cobalt." "$WORK/app$quiet.out" >/dev/null; then
+        printf 'an install with %s said a window would open\n' "$quiet" >&2
+        exit 1
+    fi
+done
+[ ! -e "$app_home/open.log" ]
 
 # A Cobalt.app the installer did not put there is never replaced.
 foreign_home=$WORK/home-app-foreign

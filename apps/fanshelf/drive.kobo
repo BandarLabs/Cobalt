@@ -52,27 +52,38 @@ expect The Clockwork Garden
 expect All
 clean
 shot fandom-filter
+tap Manage
+expect 1 in this filter
+expect-missing Лунная библиотека
+tap The Clockwork Garden
+expect 1 selected
+tap Remove selected
+expect Remove 1 downloaded copy?
+tap Go back
+tap Shelf
 
 tap All
 expect A Field Guide to Small Hours
 
 tap Manage
-expect Remove downloaded copies
+expect 0 selected
+tap Select all
+expect Remove selected
 expect 2 on the reader
 clean
 shot manage
 
-tap Remove downloaded copies
+tap Remove selected
 expect Remove 2 downloaded copies?
 expect Reading places are kept
 clean
 shot manage-confirm
 
 tap Go back
-expect Remove downloaded copies
+expect Remove selected
 tap Shelf
 
-tap Followed tags
+tap-id follow
 expect Public Domain Fairy Tales
 expect Synthetic Library Stories
 clean
@@ -95,11 +106,11 @@ expect nonsense
 clean
 shot add-mistyped
 tap Back
-wait-for Followed tags
+wait-for Tags
 expect Ready offline: 2 works
 
 # Following a tag is typed on the reader's keyboard and joins the list.
-tap Followed tags
+tap-id follow
 tap-id add-tag
 wait-for Follow an AO3 tag
 type opera
@@ -123,7 +134,7 @@ tap Back
 wait-for Newest works in this tag on AO3
 expect The Borrowed Compass
 tap Shelf
-wait-for Followed tags
+wait-for Tags
 tap The Clockwork Garden
 wait-for Download new chapters
 tap Download new chapters
@@ -140,17 +151,17 @@ tap Update all
 wait-for This reader is not on Wi-Fi. Join Wi-Fi, then tap Update all again.
 clean
 shot update-all-offline
-scenario normal
 
 # Removing the downloaded copies keeps the works and their reading places,
 # and the shelf stops claiming anything is ready offline.
 tap Shelf
 tap Manage
-tap Remove downloaded copies
+tap Select all
+tap Remove selected
 wait-for Remove 2 downloaded copies?
 tap-id remove-copies
 wait-for Removed 2 copies
-expect 0 on the reader
+expect No removable downloads
 clean
 shot manage-removed
 tap Shelf
@@ -165,7 +176,7 @@ restart
 wait-for Fanshelf
 expect Nothing is ready offline yet
 expect A Field Guide to Small Hours
-tap Followed tags
+tap-id follow
 wait-for opera
 tap Shelf
 
@@ -175,7 +186,7 @@ wait-for Chapters 13
 shot work-dates
 expect-missing 2026-09-01
 tap Shelf
-tap Followed tags
+tap-id follow
 tap opera
 wait-for Newest works in this tag on AO3
 shot feed-dates

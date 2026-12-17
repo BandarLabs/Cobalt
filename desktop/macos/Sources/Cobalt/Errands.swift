@@ -62,7 +62,7 @@ struct ErrandPane: View {
             FactGrid(facts: [("Reader", only.name)])
         }
         if nobody {
-            Notice("No reader is saved on this computer, so there is none to check. Installing Cobalt on one from here saves it.")
+            Notice("Set up your Kobo in Reader before checking its connection.")
         } else {
             SaidView(blocks: scene.points.map { .item($0) })
         }
@@ -85,7 +85,7 @@ struct ErrandPane: View {
         if scene.newer != nil {
             // The window that ran the update is the release it replaced.
             // Nothing is wrong with it; it is only not the new one.
-            Notice("This window is still Cobalt \(store.computer?.kobo ?? "").")
+            Notice("You’re still running Cobalt \(store.computer?.kobo ?? "").")
         }
         details(scene)
     }
@@ -207,12 +207,7 @@ enum Relaunch {
     /// Said with it when the app was hidden, so the new copy is too.
     static let hidden = "--hidden"
 
-    /// Opens the newly selected app as a second copy and quits this one
-    /// once it has started. In that order, so that an app which fails to
-    /// open leaves the owner with the window they had and not with nothing.
-    ///
-    /// The copy opened is the one this window came from, where an update
-    /// has replaced it, and otherwise the one beside the installed command.
+    /// Open the updated bundle in place or the copy beside the selected command.
     static func open(_ update: HostUpdate) {
         let bundle = Bundle.main.bundleURL
         let target = SelfUpdate.relaunchTarget(
@@ -222,25 +217,19 @@ enum Relaunch {
             onDisk: SelfUpdate.versionOnDisk(of: bundle)
         ) ?? update.app.map { URL(fileURLWithPath: $0, isDirectory: true) }
         guard let target else { return }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: target, configuration: configuration, completionHandler: whenOpened { worked in
-            if worked { NSApp.terminate(nil) }
-        })
+        (NSApp.delegate as? AppDelegate)?.relaunch(target)
     }
 
-    /// Opens `app` in place of a window the owner cannot see, without
-    /// bringing it forward, and quits this one once it has started.
-    /// `opened` is told whether it did.
-    static func quietly(_ app: URL, hidden: Bool, opened: @escaping @MainActor @Sendable (Bool) -> Void) {
+    /// Start a replacement without giving it a window until this copy exits.
+    static func start(_ app: URL, quietly: Bool, opened: @escaping @MainActor @Sendable (Bool) -> Void) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
-        configuration.activates = false
-        configuration.arguments = hidden ? [outOfSight, Self.hidden] : [outOfSight]
-        NSWorkspace.shared.openApplication(at: app, configuration: configuration, completionHandler: whenOpened { worked in
-            opened(worked)
-            if worked { NSApp.terminate(nil) }
-        })
+        configuration.arguments = [WindowLaunch.replacing, String(getpid())]
+        if quietly {
+            configuration.activates = false
+            configuration.arguments += NSApp.isHidden ? [outOfSight, Self.hidden] : [outOfSight]
+        }
+        NSWorkspace.shared.openApplication(at: app, configuration: configuration, completionHandler: whenOpened(opened))
     }
 
     /// The handler Launch Services calls once a copy has started, which

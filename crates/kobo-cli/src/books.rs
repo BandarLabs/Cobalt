@@ -446,18 +446,12 @@ impl Outcome {
                     landed.wanted, landed.wanted
                 ));
             }
-            // Only a size is worth a line to itself: what happens to a PDF is
-            // the same for every PDF, and is said once below.
             if let Some(note) = size_note(landed.kind, landed.bytes) {
                 lines.push(format!("{name}: {note}"));
             }
         }
         if new.iter().any(|landed| !landed.kind.is_readable()) {
-            lines.push(
-                "Books lists the PDFs and Kobo EPUBs among them, and the Kobo's own reader \
-                 opens those."
-                    .to_owned(),
-            );
+            lines.push("Kobo EPUBs open in the Kobo's own reader.".to_owned());
         }
         lines.extend(self.said_of_those_waiting());
         if !self.left_out.is_empty() {
@@ -482,9 +476,7 @@ fn reading_note(kind: Kind, bytes: u64) -> Option<String> {
 
 /// What a file's size costs it on the reader, when it costs anything.
 ///
-/// A file Books never opens itself, a PDF or a Kobo EPUB, is only too large
-/// once Books stops listing it; how much Books can open says nothing about a
-/// file it hands to the Kobo's own reader.
+/// PDFs page from disk and do not use the reflowable document buffer.
 fn size_note(kind: Kind, bytes: u64) -> Option<String> {
     if let Some(limit) = larger_than_books_lists(bytes) {
         return Some(format!(
@@ -494,7 +486,8 @@ fn size_note(kind: Kind, bytes: u64) -> Option<String> {
             size_words(limit)
         ));
     }
-    let limit = larger_than_books_opens(bytes).filter(|_| kind.is_readable())?;
+    let limit =
+        larger_than_books_opens(bytes).filter(|_| kind.is_readable() && kind != Kind::Pdf)?;
     Some(format!(
         "It is {}, and Books opens files up to {}, so Books lists it and cannot open it.",
         size_words(bytes),
@@ -1413,11 +1406,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pdf_is_said_to_open_in_the_kobos_own_reader() {
-        assert_eq!(
-            reading_note(Kind::Pdf, 1_000).as_deref(),
-            Some("Books lists it, and the Kobo's own reader opens it.")
-        );
+    fn pdfs_open_in_books() {
+        assert_eq!(reading_note(Kind::Pdf, 1_000), None);
         assert!(reading_note(Kind::Kepub, 1_000).is_some());
     }
 

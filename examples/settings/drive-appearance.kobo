@@ -1,0 +1,21 @@
+wait-for Settings
+tap-paged Display & light
+wait-for Brightness
+expect-missing Page colours
+tap-id display-mode
+wait-for Page colours
+expect-missing Brightness
+shot appearance-light
+tap-id appearance-dark
+wait-for White text on a black page.
+shot appearance-dark
+tap-id appearance-auto
+wait-for Dark from
+shot appearance-auto
+tap-id front-light
+wait-for Warmth
+expect-missing Page colours
+tap-id display-mode
+wait-for Dark from
+tap-id appearance-light
+wait-for Black text on a white page.

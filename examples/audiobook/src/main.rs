@@ -952,10 +952,12 @@ impl Audiobook {
         let Some(bytes) = player.take_cover_bytes() else {
             return;
         };
-        let Some((width, height, grey)) = cover_picture(&bytes) else {
+        let Some(picture) = cover_picture(&bytes, context.panel_shows_colour()) else {
             return;
         };
-        let cover = context.put_picture(PictureHandle(2), width, height, grey);
+        let (width, height) = (picture.width(), picture.height());
+        let (grey, colour) = picture.into_planes();
+        let cover = context.put_picture_shown(PictureHandle(2), width, height, grey, colour);
         player.set_cover(cover);
     }
 
@@ -2110,15 +2112,15 @@ fn now_secs() -> u64 {
 ///
 /// A picture too small to be a cover is left out: blown up to the hero it
 /// is a grey smear, which is worse than the lettered cover already there.
-fn cover_picture(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+fn cover_picture(bytes: &[u8], colour: bool) -> Option<kobo_image::Picture> {
     const MIN_COVER_PX: u32 = 96;
-    let picture = kobo_image::decode(bytes).ok()?;
+    let picture = kobo_image::decode_for_panel(bytes, colour).ok()?;
     if picture.width() < MIN_COVER_PX || picture.height() < MIN_COVER_PX {
         return None;
     }
     let mut fitted = picture.fit(COVER_WIDTH, COVER_HEIGHT).ok()?;
     fitted.dither(kobo_image::PANEL_GREYS);
-    Some((fitted.width(), fitted.height(), fitted.into_grey()))
+    Some(fitted)
 }
 
 /// Reads the saved archive-name-to-title index.

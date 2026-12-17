@@ -3,8 +3,8 @@
 //! Books is an included application. It lists files on the card (`/mnt/onboard`,
 //! `/mnt/sd`, the books Cobalt applications keep) and titles from the stock
 //! Kobo library. EPUB, Markdown, HTML and plain text open in the shared reader,
-//! at the page and text size they were closed at. PDF and Kobo Store books are
-//! listed on a shelf of their own and say they open in the Kobo reader. A Kobo
+//! at the page and text size they were closed at. PDFs open one page at a time.
+//! Kobo Store books stay on the Kobo reader shelf. A Kobo
 //! Store title that has not been downloaded is listed and says so when opened.
 //!
 //! ## Why it opens on the book being read
@@ -28,9 +28,12 @@
 //! books, so Books reads each one once, a few at a time while the shelf is on
 //! the panel, and keeps what it learned. See [`covers`].
 
+mod arrivals;
 mod articles;
 mod covers;
+mod printed;
 mod ranges;
+mod stats;
 
 use articles::{Kept, Said};
 use covers::{Cover, Described, Recent, Thumb, DESCRIBED};
@@ -84,10 +87,13 @@ const QUIET_CHECK_EVERY_MS: u64 = 5 * 60 * 1000;
 /// Where to send an owner for anything Books cannot open itself.
 const IN_KOBO_READER: &str = "To get there, tap Kobo reader at the foot of the Cobalt home screen.";
 
-/// Store key for the books opened most recently, newest first.
+/// Store key for the books opened or arrived most recently, newest first.
 const RECENT: &str = "recent-v1";
 /// Store key for the order the owner keeps the Library shelf in.
 const ORDER: &str = "library-order-v1";
+const KOBO_ORDER: &str = "kobo-order-v1";
+const FILTER: &str = "shelf-filter";
+const SORT: &str = "shelf-sort";
 /// How many recently opened books are remembered.
 const RECENT_LIMIT: usize = 24;
 /// How many covers are kept in the store.
@@ -106,6 +112,17 @@ const HELD_COVERS: usize = 48;
 /// was. It is also every book Books can open under a runtime that does not
 /// answer ranges; see [`Ranges`].
 const LARGEST_WHOLE: u32 = 4 * 1024 * 1024;
+
+/// From this size, a book asked for whole says it is opening.
+///
+/// The wait for a book is not its arrival, which is one round trip for any
+/// book up to [`LARGEST_WHOLE`]. It is setting every page of it before the
+/// first can be shown, on a reader with one slow core: a book of under a
+/// megabyte that ran to 1,872 pages kept the shelf on the panel, unchanged,
+/// long enough for its owner to tap it three times and conclude the tap had
+/// been lost. Below this size the first page is up about as soon as a screen
+/// saying so would be, and that screen would only be a flash before it.
+const OPENING_SHOWN_FROM: u32 = 256 * 1024;
 
 /// The largest book Books opens, read from the runtime a range at a time.
 ///
@@ -197,7 +214,7 @@ impl Kind {
     }
 
     const fn is_readable(self) -> bool {
-        !matches!(self, Self::Pdf | Self::Kepub)
+        !matches!(self, Self::Kepub)
     }
 
     /// Whether the book is a package with a cover and a title page to read.
@@ -249,7 +266,7 @@ impl Document {
     /// Whether tapping it opens it here rather than explaining why not,
     /// where `largest` is the most Books can open under this runtime.
     const fn opens_here(&self, largest: u32) -> bool {
-        self.belongs_here() && self.bytes <= largest
+        self.belongs_here() && (matches!(self.kind, Kind::Pdf) || self.bytes <= largest)
     }
 
     /// Whether it has to be asked for a range at a time.
@@ -334,9 +351,9 @@ enum Shelf {
     Library,
     /// Web articles sent from the owner's computer, unread first.
     Articles,
-    /// What was opened lately, newest first.
+    /// What was opened or arrived lately, newest first.
     Recent,
-    /// Kobo Store books, PDFs and titles not yet downloaded.
+    /// Kobo Store books and titles not yet downloaded.
     KoboReader,
     /// Articles put away, reached from the Articles shelf rather than home.
     Archive,
@@ -390,10 +407,18 @@ enum Order {
     Recent,
     Title,
     Author,
+    Size,
 }
 
 impl Order {
-    const ALL: [Self; 3] = [Self::Recent, Self::Title, Self::Author];
+    fn for_shelf(pile: Shelf) -> &'static [Self] {
+        // The stock database listing does not supply a last-opened time.
+        if pile == Shelf::KoboReader {
+            &[Self::Title, Self::Author, Self::Size]
+        } else {
+            &[Self::Recent, Self::Title, Self::Author, Self::Size]
+        }
+    }
 
     /// The action that chooses it, which is also what is kept in the store.
     const fn name(self) -> &'static str {
@@ -401,17 +426,56 @@ impl Order {
             Self::Recent => "order-recent",
             Self::Title => "order-title",
             Self::Author => "order-author",
+            Self::Size => "order-size",
         }
     }
 
-    /// Short enough for the three to share one row, each a third of it:
-    /// all three orders are on the shelf at once and the one in force is
-    /// the filled one, so nothing has to be opened to see how it stands.
     const fn label(self) -> &'static str {
         match self {
             Self::Recent => "Recent",
             Self::Title => "Title",
             Self::Author => "Author",
+            Self::Size => "Largest",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Filter {
+    #[default]
+    All,
+    Reading,
+    Epub,
+    Documents,
+    Downloaded,
+    Cloud,
+    Pdf,
+}
+
+impl Filter {
+    fn for_shelf(pile: Shelf) -> &'static [Self] {
+        if pile == Shelf::KoboReader {
+            &[Self::All, Self::Downloaded, Self::Cloud]
+        } else {
+            &[
+                Self::All,
+                Self::Reading,
+                Self::Epub,
+                Self::Pdf,
+                Self::Documents,
+            ]
+        }
+    }
+
+    const fn option(self) -> (&'static str, &'static str) {
+        match self {
+            Self::All => ("filter-all", "All"),
+            Self::Reading => ("filter-reading", "Reading"),
+            Self::Epub => ("filter-epub", "EPUB"),
+            Self::Documents => ("filter-documents", "Documents"),
+            Self::Downloaded => ("filter-downloaded", "Downloaded"),
+            Self::Cloud => ("filter-cloud", "In cloud"),
+            Self::Pdf => ("filter-pdf", "PDF"),
         }
     }
 }
@@ -419,22 +483,33 @@ impl Order {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum View {
     Home,
+    Stats,
+    Share,
     Shelf(Shelf),
     Opening(usize),
     Reading,
     Unreadable(usize),
     /// Asking before an article is deleted, which cannot be undone.
     ConfirmDelete,
+    /// The documents printed to this reader. See [`printed`].
+    Printed,
+    /// One of them, open.
+    PrintedPage,
 }
 
 struct Books {
     view: View,
+    stats_export: Option<kobo_sdk::exports::Export>,
     /// Where Back from a book, or from a note about one, returns to.
     came_from: View,
     page: usize,
     documents: Vec<Document>,
     book: BookView,
+    pdf: Option<kobo_bookview::pdf::Pdf>,
     open_title: Option<String>,
+    // Reuse the exact title and picture handle already on the panel.
+    opening_header: Option<ScreenBuilder>,
+    opening_preview: Option<Screen>,
     /// Where every book was left, and at what size.
     ///
     /// Every open used to start from a blank record and nothing was ever
@@ -458,8 +533,14 @@ struct Books {
     /// How many store values that record was last read from or kept in, so
     /// a shorter record empties the ones it no longer needs.
     described_parts: usize,
-    /// The books opened most recently, newest first, with how far into each.
+    /// The books opened or arrived most recently, newest first, with how far
+    /// into each. One that has only arrived has no page; see
+    /// [`Recent::arrived`].
     recent: Vec<Recent>,
+    streak: Option<(i64, u32)>,
+    /// What it takes to tell which books are new to the card; see
+    /// [`arrivals`].
+    arrivals: arrivals::Watch,
     /// Real covers in memory, by library identifier.
     covers: BTreeMap<String, Thumb>,
     /// Lettered covers for books with none, so they are drawn once, with the
@@ -480,9 +561,11 @@ struct Books {
     /// until a listing that names it arrives. An article announced a moment
     /// ago is newer than any listing already held.
     asked_to_open: Option<String>,
+    /// The Printed pile: what was sent to the reader with Print.
+    printed: printed::State,
     /// The Articles shelf: what is known about each article, and Sync.
     articles: articles::State,
-    /// How the Library shelf is arranged and what it is narrowed to.
+    /// Independent saved orders and the current shelf’s search and filter.
     library: Arranged,
     /// Whether this runtime hands a large book over in ranges.
     ranges: Ranges,
@@ -496,10 +579,13 @@ struct Books {
     replaced: bool,
 }
 
-/// How the owner has the Library shelf: its order, and a search of it.
+/// Each book shelf remembers its order. Filters and search last for one visit.
 #[derive(Debug, Default)]
 struct Arranged {
     order: Order,
+    kobo_order: Option<Order>,
+    filter: Filter,
+    menu: Option<&'static str>,
     /// The field a search is typed into.
     search: TextEntry,
     /// What the shelf is narrowed to, or empty for all of it.
@@ -535,14 +621,19 @@ impl Books {
     fn empty() -> Self {
         Self {
             asked_to_open: None,
+            printed: printed::State::default(),
             view: View::Home,
+            stats_export: None,
             came_from: View::Home,
             page: 0,
             documents: Vec::new(),
             // Books passes on the answers a copy of the reader's notes waits
             // for, in `on_save` and `on_shelf`, so the notes may offer one.
+            pdf: None,
             book: BookView::new().keeping_copies(),
             open_title: None,
+            opening_header: None,
+            opening_preview: None,
             progress: Progress::default(),
             reading_id: None,
             opened: None,
@@ -552,6 +643,8 @@ impl Books {
             record: Record::Unread,
             described_parts: 0,
             recent: Vec::new(),
+            streak: None,
+            arrivals: arrivals::Watch::default(),
             covers: BTreeMap::new(),
             lettered: BTreeMap::new(),
             wanted: VecDeque::new(),
@@ -604,9 +697,22 @@ impl Books {
         self.on_panel.clear();
         let screen = match self.view {
             View::Home => self.home(context),
-            View::Shelf(Shelf::Library) if self.library.search.is_open() => {
+            View::Stats => self.stats_screen(context),
+            View::Share => self.stats_export.as_ref().map_or_else(
+                || {
+                    ScreenBuilder::new("stats-error")
+                        .top_bar("Reading stats")
+                        .owns_back(true)
+                        .text("The image could not be prepared.")
+                        .build()
+                },
+                kobo_sdk::exports::Export::screen,
+            ),
+            View::Shelf(pile @ (Shelf::Library | Shelf::KoboReader))
+                if self.library.search.is_open() =>
+            {
                 ScreenBuilder::new("books-search")
-                    .top_bar(Shelf::Library.title())
+                    .top_bar(pile.title())
                     .text_entry_with_hint(
                         &self.library.search,
                         "Search the library",
@@ -616,7 +722,7 @@ impl Books {
                     .build()
             }
             View::Shelf(pile) => self.shelf(context, pile),
-            View::Opening(index) if self.opening_in_ranges() => self.arriving(context, index),
+            View::Opening(index) if self.opening_is_shown(index) => self.arriving(context, index),
             View::Opening(_) => match self.came_from {
                 View::Shelf(pile) => self.shelf(context, pile),
                 _ => self.home(context),
@@ -627,12 +733,131 @@ impl Books {
             // page left Books with the book still open, and Books opened that
             // book again the next time it came forward: the shelves could not
             // be reached at all. Back from a page closes the book.
-            View::Reading => self.reading().with_own_back(true),
+            View::Reading => {
+                // An image-only first page would otherwise be a blank panel
+                // between the end of pagination and the cover decode.
+                if let Some(header) = self
+                    .opening_header
+                    .as_ref()
+                    .filter(|_| self.book.preparing_cover())
+                {
+                    self.opening_preview.clone().unwrap_or_else(|| {
+                        header.clone().activity("Loading cover", Some(100)).build()
+                    })
+                } else {
+                    self.opening_header = None;
+                    self.opening_preview = None;
+                    self.reading().with_own_back(true)
+                }
+            }
             View::Unreadable(index) => self.unreadable(index),
             View::ConfirmDelete => self.confirm_delete(),
+            View::PrintedPage => match self.printed.reading_screen() {
+                Some(page) => page,
+                None => self.printed_or_home(context),
+            },
+            View::Printed => self.printed_or_home(context),
         };
         context.set_screen(screen);
         self.read_next(context);
+    }
+
+    /// The Printed pile, or home once the pile has nothing left in it: a
+    /// pile emptied while it was open has no tile to come back to either.
+    fn printed_or_home(&mut self, context: &mut Context) -> Screen {
+        if self.printed.count() == 0 && !self.printed.arriving() {
+            self.view = View::Home;
+            return self.home(context);
+        }
+        self.view = View::Printed;
+        self.printed.list(context, CANCEL_OPEN, PREVIOUS, NEXT)
+    }
+
+    /// Leaves whatever is open for the Printed pile, the way Back would
+    /// have left it: a book keeps its place, and one arriving is let go.
+    fn go_to_printed(&mut self, context: &mut Context) {
+        match self.view {
+            View::Reading => {
+                self.came_from = View::Home;
+                self.close_reader(context);
+            }
+            View::Opening(_) => self.stop_fetching(),
+            // Another printed document gives its pictures back first.
+            View::PrintedPage => self.printed.close(context),
+            _ => {}
+        }
+        self.view = View::Printed;
+    }
+
+    /// What the pile heard decides what the panel shows next.
+    fn after_printed(&mut self, context: &mut Context, heard: printed::Heard) {
+        match heard {
+            printed::Heard::Elsewhere | printed::Heard::Quiet => {}
+            printed::Heard::Listed => {
+                // A document a notice asked for is on its way in.
+                if self.printed.arriving() {
+                    self.go_to_printed(context);
+                }
+                if matches!(self.view, View::Home | View::Printed) {
+                    self.show(context);
+                }
+            }
+            printed::Heard::Moved => {
+                if matches!(self.view, View::Printed | View::PrintedPage) {
+                    self.show(context);
+                }
+            }
+            printed::Heard::Opened => {
+                if self.view == View::Printed {
+                    self.view = View::PrintedPage;
+                    self.show(context);
+                } else {
+                    // Tapped, and left before it arrived.
+                    self.printed.close(context);
+                }
+            }
+            printed::Heard::Closed => {
+                self.view = View::Printed;
+                self.show(context);
+            }
+        }
+    }
+
+    /// Taps on the Printed pile and in a document open from it. Returns
+    /// whether the action was one of theirs.
+    fn printed_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        match self.view {
+            View::PrintedPage => {
+                let heard = self.printed.act(context, action);
+                self.after_printed(context, heard);
+                true
+            }
+            View::Printed => {
+                let back = action == action_id(BACK) || action == ActionId::BACK;
+                if self.printed.arriving() && (back || action == action_id(CANCEL_OPEN)) {
+                    self.printed.give_up();
+                } else if back {
+                    self.view = View::Home;
+                } else if action == action_id(NEXT) || action == action_id(PREVIOUS) {
+                    self.printed.turn_list(action == action_id(NEXT));
+                } else if let Some(row) = self.printed.row_of(action) {
+                    self.printed.open_row(context, row);
+                } else {
+                    return false;
+                }
+                self.show(context);
+                true
+            }
+            _ if action == action_id(printed::PILE) => {
+                self.view = View::Printed;
+                // Read again as it opens, so a document printed a moment
+                // ago is in it.
+                self.printed.refresh(context);
+                self.show(context);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether the book being opened is arriving a range at a time.
@@ -640,16 +865,30 @@ impl Books {
         self.fetching.as_ref().is_some_and(|fetch| fetch.opening)
     }
 
-    /// A large book on its way in: which book, how much of it has arrived,
-    /// and a way to give up.
+    /// Whether the book being opened has a screen of its own while it opens,
+    /// in place of the shelf it was tapped on: one arriving in ranges, and
+    /// one that arrives whole but takes long enough to set that the shelf
+    /// would look as if it had ignored the tap. See [`OPENING_SHOWN_FROM`].
+    fn opening_is_shown(&self, index: usize) -> bool {
+        self.opening_in_ranges()
+            || self.documents.get(index).is_some_and(|document| {
+                document.body.is_none() && document.bytes >= OPENING_SHOWN_FROM
+            })
+    }
+
+    /// A book on its way in: which book, how much of it has arrived, and a
+    /// way to give up.
     ///
-    /// A book that arrives whole is on the panel before a screen saying so
-    /// could be drawn, so it keeps the shelf under it. One that takes a
-    /// hundred round trips would leave the owner looking at a shelf that had
-    /// ignored their tap.
+    /// A small book is on the panel before a screen saying so could be
+    /// drawn, so it keeps the shelf under it. One that takes a hundred round
+    /// trips, or arrives in one and then takes seconds to set, would leave
+    /// the owner looking at a shelf that had ignored their tap.
+    ///
+    /// A book arriving whole has no amount to count and nothing to cancel:
+    /// its bytes land in one answer and Books is then busy setting them until
+    /// the first page is up, so a Cancel there would be a button that did
+    /// nothing when pressed. For EPUBs the bar tracks spine entries until a page is ready.
     fn arriving(&mut self, context: &mut Context, index: usize) -> Screen {
-        type Build = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
-        let picture = self.cover(context, HERO_HANDLE, index);
         let (received, total) = self
             .fetching
             .as_ref()
@@ -658,6 +897,22 @@ impl Books {
         // Until the first range says how long the file is, the listing's
         // word for it is the best there is.
         let total = total.or_else(|| document.map(|document| document.bytes));
+        let screen = self.opening_heading(context, index);
+        self.opening_header = Some(screen.clone());
+        if self.opening_in_ranges() {
+            screen
+                .transfer("Opening", u64::from(received), total.map(u64::from))
+                .cancellable(CANCEL_OPEN, "Cancel")
+                .build()
+        } else {
+            screen.activity("Opening", Some(0)).build()
+        }
+    }
+
+    fn opening_heading(&mut self, context: &mut Context, index: usize) -> ScreenBuilder {
+        type Build = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
+        let picture = self.cover(context, HERO_HANDLE, index);
+        let document = self.documents.get(index);
         let title = document.map_or_else(String::new, |document| document.title.clone());
         let author = document.and_then(|document| document.author.clone());
         let about: Build = Box::new(move |slot: ScreenBuilder| {
@@ -685,11 +940,7 @@ impl Books {
             }
             None => about(screen),
         };
-        screen
-            .spacer(Space::Medium)
-            .transfer("Opening", u64::from(received), total.map(u64::from))
-            .cancellable(CANCEL_OPEN, "Cancel")
-            .build()
+        screen.spacer(Space::Medium)
     }
 
     /// The splash for a library that could not be listed or is empty.
@@ -708,7 +959,10 @@ impl Books {
         }
         // A paired reader keeps its Articles shelf, and Sync on it, even
         // before anything else is on the card.
-        if self.documents.is_empty() && self.articles.computer.is_none() {
+        if self.documents.is_empty()
+            && self.articles.computer.is_none()
+            && self.printed.count() == 0
+        {
             return Some(
                 screen
                     .splash(
@@ -728,11 +982,16 @@ impl Books {
         if let Some(splash) = self.nothing_to_show(screen.clone()) {
             return splash;
         }
-        let mut screen = self.notices(screen);
+        let mut screen = self.notices(screen.top_bar_glyph("stats", "Reading stats", Glyph::Chart));
         let current = self.current();
         if let Some(index) = current {
             let picture = self.cover(context, HERO_HANDLE, index);
             screen = self.continuing(screen, index, picture);
+        }
+        // Lead with real books when the panel can show an entire row.
+        // Keep the shelf overview for empty libraries and enlarged layouts.
+        if let Some(landing) = self.reading_home(context, screen.clone(), current) {
+            return landing;
         }
         let piles: Vec<_> = Shelf::ALL
             .into_iter()
@@ -756,29 +1015,39 @@ impl Books {
                 } else {
                     books_word(members.len())
                 };
-                Some((shelf, count, picture))
+                let glyph = if shelf == Shelf::Articles {
+                    Glyph::News
+                } else {
+                    Glyph::Book
+                };
+                Some((shelf.name(), shelf.title(), glyph, count, picture))
             })
             .collect();
+        // Last, and only once something has been printed: a pile nobody
+        // has used is not one of the reader's shelves.
+        let printed = (self.printed.count() > 0).then(|| {
+            (
+                printed::PILE,
+                printed::TITLE,
+                Glyph::Note,
+                printed::documents_word(self.printed.count()),
+                None,
+            )
+        });
         screen = screen.section("Your books").tile_grid(
             TileShape::Square,
-            piles.into_iter().map(|(shelf, count, picture)| {
-                (
-                    shelf.name(),
-                    shelf.title(),
-                    if shelf == Shelf::Articles {
-                        Glyph::News
-                    } else {
-                        Glyph::Book
-                    },
-                    move |tile: Tile| {
+            piles
+                .into_iter()
+                .chain(printed)
+                .map(|(name, title, glyph, count, picture)| {
+                    (name, title, glyph, move |tile: Tile| {
                         let tile = tile.with_subtitle(count);
                         match picture {
                             Some(picture) => tile.with_picture(picture),
                             None => tile,
                         }
-                    },
-                )
-            }),
+                    })
+                }),
         );
         if current.is_none() {
             // Nothing has been opened yet, so there is no book to continue.
@@ -820,7 +1089,7 @@ impl Books {
         let place = self
             .recent
             .iter()
-            .find(|recent| recent.id == document.id)
+            .find(|recent| recent.id == document.id && recent.opened())
             .cloned();
         let about: Build = Box::new(move |slot: ScreenBuilder| {
             // A level down from the page's own heading: the title of one book
@@ -832,6 +1101,7 @@ impl Books {
                 None => slot,
             };
             let slot = match place {
+                Some(place) if place.page == 0 => slot.secondary("In progress"),
                 Some(place) if place.page >= place.pages && place.pages > 0 => {
                     slot.secondary("Finished").progress(100)
                 }
@@ -864,34 +1134,38 @@ impl Books {
         }
         let members = self.standing_on(pile);
         if members.is_empty() {
-            let searched = pile == Shelf::Library && !self.library.query.is_empty();
-            let bare = ScreenBuilder::new("books-shelf")
-                .top_bar(pile.title())
-                .owns_back(true);
-            return if searched {
-                ScreenBuilder::new("books-shelf")
-                    .top_bar(format!("Search: {}", self.library.query))
-                    .owns_back(true)
-                    .top_bar_action(CLEAR_SEARCH, "Clear")
+            let screen = self.shelf_prefix(pile, 0);
+            let filtered = matches!(pile, Shelf::Library | Shelf::KoboReader)
+                && self.library.filter != Filter::All;
+            let screen = if filtered {
+                screen
                     .splash(
                         Some(Glyph::Book),
-                        "Nothing found",
-                        format!(
-                            "No title or author in the library has {} in it.",
-                            self.library.query
-                        ),
+                        "No matching books",
+                        "Try another filter or show all books.",
                     )
-                    .build()
+                    .compact_primary("reset-shelf", "Show all books")
+            } else if matches!(pile, Shelf::Library | Shelf::KoboReader)
+                && !self.library.query.is_empty()
+            {
+                screen.splash(
+                    Some(Glyph::Book),
+                    "Nothing found",
+                    format!(
+                        "No title or author on this shelf has {} in it.",
+                        self.library.query
+                    ),
+                )
             } else {
-                bare.splash(
+                screen.splash(
                     Some(Glyph::Book),
                     "Nothing on this shelf",
                     "Books you add or open appear here.",
                 )
-                .build()
             };
+            return self.shelf_menu(screen, pile).build();
         }
-        let mut screen = self.shelf_prefix(pile);
+        let mut screen = self.shelf_prefix(pile, members.len());
         let pages = self.pages(context, pile, members.len());
         self.page = self.page.min(pages.len().saturating_sub(1));
         let page: Vec<usize> = pages
@@ -909,59 +1183,101 @@ impl Books {
             let total = u16::try_from(page_count).unwrap_or(u16::MAX);
             screen = screen.page_turns(PREVIOUS, NEXT).page_position(page, total);
         }
-        screen.build()
+        self.shelf_menu(screen, pile).build()
     }
 
-    /// The bar of a shelf of covers and everything that stands above the
-    /// covers, which is what a page of them is measured under.
-    ///
-    /// The Library shelf carries Search in its bar and the order it stands
-    /// in under it. While it is narrowed by a search the bar says what was
-    /// searched for and offers Clear in Search's place, because a shelf of
-    /// four books with nothing to say why reads as a library that lost the
-    /// rest. The bar says it rather than a line under it: a line there took
-    /// a whole row of covers off every page of results.
-    fn shelf_prefix(&self, pile: Shelf) -> ScreenBuilder {
-        if pile != Shelf::Library {
-            return self.notices(
-                ScreenBuilder::new("books-shelf")
-                    .top_bar(pile.title())
-                    .owns_back(true),
-            );
-        }
-        let screen = ScreenBuilder::new("books-shelf").owns_back(true);
-        let screen = if self.library.query.is_empty() {
-            self.notices(
-                screen
-                    .top_bar(pile.title())
-                    .top_bar_action(SEARCH, "Search"),
-            )
+    fn order(&self, pile: Shelf) -> Order {
+        if pile == Shelf::KoboReader {
+            self.library.kobo_order.unwrap_or(Order::Title)
         } else {
-            self.notices(
-                screen
-                    .top_bar(format!("Search: {}", self.library.query))
-                    .top_bar_action(CLEAR_SEARCH, "Clear"),
-            )
+            self.library.order
+        }
+    }
+
+    // Measure just the persistent row. Opening a menu must not repaginate the shelf.
+    fn shelf_prefix(&self, pile: Shelf, count: usize) -> ScreenBuilder {
+        let screen = ScreenBuilder::new("books-shelf").owns_back(true);
+        if !matches!(pile, Shelf::Library | Shelf::KoboReader) {
+            return self.notices(screen.top_bar(pile.title()));
+        }
+        let screen = if self.library.query.is_empty() {
+            screen
+                .top_bar(pile.title())
+                .top_bar_glyph(SEARCH, "Search", Glyph::Search)
+        } else {
+            screen
+                .top_bar(format!("Search: {}", self.library.query))
+                .top_bar_action(CLEAR_SEARCH, "Clear")
         };
-        let chosen = Order::ALL
-            .iter()
-            .position(|order| *order == self.library.order)
-            .unwrap_or_default();
-        screen.segmented(
-            chosen,
-            Order::ALL.map(|order| (order.name(), order.label())),
+        let total = if count == 1 {
+            "1 book".to_owned()
+        } else {
+            format!("{} books", grouped(count))
+        };
+        self.notices(screen).band(
+            BandAlign::Middle,
+            [
+                (
+                    SlotWidth::Natural,
+                    Some(FILTER),
+                    format!("Filter: {}", self.library.filter.option().1),
+                ),
+                (
+                    SlotWidth::Fill,
+                    Some(SORT),
+                    format!("Sort: {}", self.order(pile).label()),
+                ),
+                (SlotWidth::Natural, None, total),
+            ]
+            .map(|(width, action, text)| {
+                (width, move |slot: ScreenBuilder| match action {
+                    Some(action) => slot.inline_action(action, text),
+                    None => slot.secondary(text),
+                })
+            }),
         )
     }
 
-    /// The documents a shelf is showing: all of it, or on the Library shelf
-    /// the part a search narrowed it to.
+    fn shelf_menu(&self, screen: ScreenBuilder, pile: Shelf) -> ScreenBuilder {
+        match self.library.menu {
+            Some(FILTER) => screen.popover(FILTER, |menu| {
+                Filter::for_shelf(pile).iter().fold(menu, |m, f| {
+                    let (id, label) = f.option();
+                    m.button(id, label)
+                })
+            }),
+            Some(SORT) => screen.popover(SORT, |menu| {
+                Order::for_shelf(pile)
+                    .iter()
+                    .fold(menu, |m, o| m.button(o.name(), o.label()))
+            }),
+            _ => screen,
+        }
+    }
+
+    /// The shelf after applying its filter and title or author search.
     ///
     /// Kept apart from [`Self::members`], which the home screen counts and
     /// piles from: a search is of the shelf it was typed on and must not
     /// change how many books home says the library holds.
     fn standing_on(&self, pile: Shelf) -> Vec<usize> {
         let mut members = self.members(pile);
-        if pile != Shelf::Library || self.library.query.is_empty() {
+        if !matches!(pile, Shelf::Library | Shelf::KoboReader) {
+            return members;
+        }
+        members.retain(|&index| {
+            let doc = &self.documents[index];
+            match self.library.filter {
+                Filter::All => true,
+                Filter::Reading => self.percent_read(&doc.id).is_some_and(|p| p < 100),
+                Filter::Epub => doc.kind == Kind::Epub,
+                Filter::Documents => doc.kind != Kind::Epub,
+                Filter::Downloaded => doc.on_card,
+                Filter::Cloud => !doc.on_card,
+                Filter::Pdf => doc.kind == Kind::Pdf,
+            }
+        });
+        if self.library.query.is_empty() {
             return members;
         }
         let sought = folded(&self.library.query);
@@ -1075,22 +1391,7 @@ impl Books {
                         members.push(index);
                     }
                 }
-                let title = |index: usize| folded(&self.documents[index].title);
-                match self.library.order {
-                    Order::Recent => {}
-                    Order::Title => members.sort_by_cached_key(|&index| title(index)),
-                    // A book that names no author, or has not been read for
-                    // one yet, stands after those that do rather than
-                    // before every A.
-                    Order::Author => members.sort_by_cached_key(|&index| {
-                        let author = self.documents[index].author.as_deref();
-                        (
-                            author.is_none(),
-                            author.map(folded).unwrap_or_default(),
-                            title(index),
-                        )
-                    }),
-                }
+                self.sort_shelf(pile, &mut members);
                 members
             }
             Shelf::Articles | Shelf::Archive => {
@@ -1108,9 +1409,35 @@ impl Books {
                 });
                 members
             }
-            Shelf::KoboReader => (0..self.documents.len())
-                .filter(|&index| !self.documents[index].belongs_here())
-                .collect(),
+            Shelf::KoboReader => {
+                let mut members: Vec<_> = (0..self.documents.len())
+                    .filter(|&index| !self.documents[index].belongs_here())
+                    .collect();
+                self.sort_shelf(pile, &mut members);
+                members
+            }
+        }
+    }
+
+    fn sort_shelf(&self, pile: Shelf, members: &mut [usize]) {
+        let title = |index: usize| folded(&self.documents[index].title);
+        match self.order(pile) {
+            Order::Recent => {}
+            Order::Size => members.sort_by_cached_key(|&index| {
+                (std::cmp::Reverse(self.documents[index].bytes), title(index))
+            }),
+            Order::Title => members.sort_by_cached_key(|&index| title(index)),
+            // A book that names no author, or has not been read for
+            // one yet, stands after those that do rather than
+            // before every A.
+            Order::Author => members.sort_by_cached_key(|&index| {
+                let author = self.documents[index].author.as_deref();
+                (
+                    author.is_none(),
+                    author.map(folded).unwrap_or_default(),
+                    title(index),
+                )
+            }),
         }
     }
 
@@ -1515,22 +1842,29 @@ impl Books {
     }
 
     /// The book to offer to continue: the last one opened that still opens.
+    /// One that has only arrived is not being read.
     fn current(&self) -> Option<usize> {
-        self.recent.iter().find_map(|recent| {
-            self.documents.iter().position(|document| {
-                document.id == recent.id && document.opens_here(self.largest())
+        self.recent
+            .iter()
+            .filter(|recent| recent.opened())
+            .find_map(|recent| {
+                self.documents.iter().position(|document| {
+                    document.id == recent.id && document.opens_here(self.largest())
+                })
             })
-        })
     }
 
     fn percent_read(&self, id: &str) -> Option<u8> {
         self.recent
             .iter()
-            .find(|recent| recent.id == id)
+            .find(|recent| recent.id == id && recent.opened())
             .map(Recent::percent)
     }
 
     fn reading(&self) -> Screen {
+        if let Some(pdf) = &self.pdf {
+            return pdf.screen();
+        }
         let title = self.open_title.as_deref().unwrap_or("Reading");
         self.book.screen(title).unwrap_or_else(Self::missing_reader)
     }
@@ -1559,10 +1893,6 @@ impl Books {
             format!("This book is in your Kobo library but is not downloaded yet. Open it in the Kobo reader to download it. {IN_KOBO_READER}")
         } else if document.is_some_and(|document| document.kind == Kind::Kepub) {
             format!("Books from the Kobo Store open in the Kobo reader. {IN_KOBO_READER}")
-        } else if document.is_some_and(|document| document.kind == Kind::Pdf) {
-            format!(
-                "PDFs open in the Kobo reader. Books cannot show PDF pages yet. {IN_KOBO_READER}"
-            )
         } else if let Some(document) = document.filter(|document| document.bytes > self.largest()) {
             format!(
                 "Books can open files up to {} MB, and this one is {}. Open it in the app it came from, or in the Kobo reader if you copied it on yourself.",
@@ -1617,7 +1947,7 @@ impl Books {
     fn pages(&self, context: &Context, pile: Shelf, count: usize) -> Vec<Vec<usize>> {
         // Measured under the banners, so a notice with its action line takes
         // room from the grid's page rather than squeezing every tile.
-        let placed = self.shelf_prefix(pile).build();
+        let placed = self.shelf_prefix(pile, count).build();
         let pages = context.paginate_tiles_under(count, TileShape::Portrait, false, &placed);
         if pages.is_empty() {
             vec![Vec::new()]
@@ -1659,6 +1989,7 @@ impl Books {
         self.place(context, handle, key, || Thumb {
             width,
             height,
+            colour: None,
             grey: document_preview(&preview, document.kind.badge(), width, height),
         })
     }
@@ -1697,6 +2028,7 @@ impl Books {
                     Some(Thumb {
                         width: cover_width,
                         height: cover_height,
+                        colour: None,
                         grey: document_preview(
                             &document.preview,
                             document.kind.badge(),
@@ -1709,11 +2041,8 @@ impl Books {
             thumbs.push(thumb);
         }
         let borrowed: Vec<Option<&Thumb>> = thumbs.iter().map(Option::as_ref).collect();
-        let grey = covers::stack(&borrowed, width, height);
-        self.place(context, handle, key, || Thumb {
-            width,
-            height,
-            grey,
+        self.place(context, handle, key, || {
+            covers::stack(&borrowed, width, height)
         })
     }
 
@@ -1740,6 +2069,7 @@ impl Books {
             let thumb = Thumb {
                 width,
                 height,
+                colour: None,
                 grey: typographic_cover(&document.title, document.author.as_deref(), width, height),
             };
             self.lettered.insert(document.id.clone(), (name, thumb));
@@ -1761,8 +2091,13 @@ impl Books {
             }
         }
         let thumb = picture();
-        let reference =
-            context.put_picture(PictureHandle(handle), thumb.width, thumb.height, thumb.grey)?;
+        let reference = context.put_picture_shown(
+            PictureHandle(handle),
+            thumb.width,
+            thumb.height,
+            thumb.grey,
+            thumb.colour,
+        )?;
         self.placed.insert(handle, (key, reference));
         Some(reference)
     }
@@ -1863,10 +2198,9 @@ impl Books {
             self.articles.changed = true;
         }
         let (width, height) = tile_pixels(context);
-        let thumb = description
-            .cover
-            .as_deref()
-            .and_then(|cover| covers::thumbnail(cover, width, height));
+        let thumb = description.cover.as_deref().and_then(|cover| {
+            covers::thumbnail(cover, width, height, context.panel_shows_colour())
+        });
         let kept = self
             .described
             .values()
@@ -1906,7 +2240,13 @@ impl Books {
 
     /// Keeps a decoded cover in memory, letting go of ones off the panel.
     fn hold(&mut self, id: &str, thumb: Thumb) {
-        if self.covers.len() >= HELD_COVERS {
+        // Keep the same off-screen memory budget with four bytes per pixel.
+        let limit = if thumb.colour.is_some() {
+            HELD_COVERS / 4
+        } else {
+            HELD_COVERS
+        };
+        if self.covers.len() >= limit {
             let away: Vec<String> = self
                 .covers
                 .keys()
@@ -1975,19 +2315,154 @@ impl Books {
         let Some((id, page, pages)) = self.open_place() else {
             return;
         };
-        let place = Recent { id, page, pages };
+        // Keep only the last reading day and count. No titles or day log.
+        if let Some(today) = kobo_sdk::clock::Clock::now(&kobo_sdk::clock::SystemClock::reader())
+            .ok()
+            .and_then(kobo_sdk::clock::Snapshot::local_day)
+        {
+            if self.streak.is_none_or(|(day, _)| day != today) {
+                let count = self
+                    .streak
+                    .filter(|(day, _)| *day == today - 1)
+                    .map_or(1, |(_, n)| n.saturating_add(1));
+                self.streak = Some((today, count));
+            }
+        }
+        // A book with no pages is still one that was opened.
+        let place = Recent {
+            id,
+            page,
+            pages: pages.max(1),
+        };
         self.recent.retain(|recent| recent.id != place.id);
         self.recent.insert(0, place);
-        self.recent.truncate(RECENT_LIMIT);
-        context
-            .store()
-            .save(RECENT, covers::encode_recent(&self.recent));
+        covers::trim_recent(&mut self.recent, RECENT_LIMIT, arrivals::KEPT);
+        context.store().save(RECENT, self.recent_record());
+    }
+
+    /// Extra fields on the first row are ignored by older readers. Save
+    /// both together so a refused write cannot advance the count by itself.
+    fn recent_record(&self) -> Vec<u8> {
+        let mut bytes = covers::encode_recent(&self.recent);
+        if let (Some((day, count)), Some(i)) = (self.streak, bytes.iter().position(|b| *b == b'\n'))
+        {
+            bytes.splice(i..i, format!("\t{day}\t{count}").bytes());
+        }
+        bytes
+    }
+
+    /// The store answered for the recent books, with a list or with none.
+    fn recent_loaded(&mut self, context: &mut Context, result: StoreResult) {
+        if let StoreResult::Loaded {
+            value: Some(bytes), ..
+        } = result
+        {
+            self.recent = covers::decode_recent(&bytes);
+            self.streak = std::str::from_utf8(&bytes).ok().and_then(|text| {
+                let mut fields = text.lines().next()?.split('\t').skip(3);
+                Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+            });
+        }
+        self.arrivals.recent_read = true;
+        self.note_arrivals(context);
+        if matches!(self.view, View::Home | View::Shelf(_)) {
+            self.show(context);
+        }
+    }
+
+    /// The store said which books Books was shown before, or would not.
+    ///
+    /// Anything but an answer leaves it unread, and nothing is then
+    /// concluded or written over for this session.
+    fn seen_loaded(&mut self, context: &mut Context, result: StoreResult) {
+        let StoreResult::Loaded { value, .. } = result else {
+            return;
+        };
+        self.arrivals.seen = match value {
+            Some(bytes) => arrivals::Seen::Known(arrivals::decode(&bytes)),
+            None => arrivals::Seen::Never,
+        };
+        let before = self.recent.len();
+        self.note_arrivals(context);
+        if self.recent.len() != before && matches!(self.view, View::Home | View::Shelf(_)) {
+            self.show(context);
+        }
+    }
+
+    /// Puts the books that are new to the card at the front of the recent
+    /// ones, once the listing, the recent books and the record of what was
+    /// seen before are all in hand. See [`arrivals`].
+    ///
+    /// Articles are left out: they have a shelf that already puts the unread
+    /// first. So is anything that does not open here.
+    fn note_arrivals(&mut self, context: &mut Context) {
+        if !self.arrivals.listed || !self.arrivals.recent_read {
+            return;
+        }
+        let listed = self
+            .documents
+            .iter()
+            .filter(|document| document.on_card && document.body.is_none())
+            .map(|document| document.id.as_str());
+        let seen = match &self.arrivals.seen {
+            arrivals::Seen::Unread => return,
+            arrivals::Seen::Never => {
+                let (_, marks) = arrivals::since(&BTreeSet::new(), listed, true);
+                context
+                    .store()
+                    .save(arrivals::SEEN, arrivals::encode(&marks));
+                self.arrivals.seen = arrivals::Seen::Known(marks);
+                return;
+            }
+            arrivals::Seen::Known(seen) => seen,
+        };
+        let (new, marks) = arrivals::since(seen, listed, !self.truncated);
+        let largest = self.largest();
+        let arrived: Vec<String> = new
+            .into_iter()
+            .filter(|id| !articles::is_article(id))
+            .filter(|id| {
+                self.documents
+                    .iter()
+                    .any(|document| document.id == *id && document.opens_here(largest))
+            })
+            .filter(|id| !self.recent.iter().any(|recent| recent.id == *id))
+            .take(arrivals::KEPT)
+            .map(str::to_owned)
+            .collect();
+        if &marks != seen {
+            context
+                .store()
+                .save(arrivals::SEEN, arrivals::encode(&marks));
+            self.arrivals.seen = arrivals::Seen::Known(marks);
+        }
+        if arrived.is_empty() {
+            return;
+        }
+        // Put in from the last, so they stand in the order they were listed.
+        for id in arrived.into_iter().rev() {
+            self.recent.insert(0, Recent::arrived(id));
+        }
+        covers::trim_recent(&mut self.recent, RECENT_LIMIT, arrivals::KEPT);
+        context.store().save(RECENT, self.recent_record());
     }
 
     /// The open book, with the page it is on and how many it has.
     fn open_place(&mut self) -> Option<(String, u32, u32)> {
         let id = self.opened.clone()?;
+        if let Some(pdf) = &self.pdf {
+            return pdf.position().map(|(page, pages)| (id, page, pages));
+        }
         let (page, pages) = self.book.reader_mut().map_or((1, 1), |reader| {
+            if reader.layout_pending() {
+                // Preserve the last exact count. Zero of one is an
+                // opened book whose pagination has never completed.
+                return self
+                    .recent
+                    .iter()
+                    .find(|place| place.id == id && place.opened())
+                    .map_or((0, 1), |place| (place.page, place.pages));
+            }
             (
                 u32::try_from(reader.page_number()).unwrap_or(u32::MAX),
                 u32::try_from(reader.page_count()).unwrap_or(u32::MAX),
@@ -2000,6 +2475,12 @@ impl Books {
         let Some(document) = self.documents.get(index).cloned() else {
             return;
         };
+        // A second tap on a book that is already opening asked the runtime
+        // for the whole of it again, and a third again, each one more file
+        // to read before the first page.
+        if self.view == View::Opening(index) {
+            return;
+        }
         if matches!(self.view, View::Home | View::Shelf(_)) {
             self.came_from = self.view;
         }
@@ -2011,9 +2492,30 @@ impl Books {
             self.show(context);
             return;
         }
+        self.opening_header = None;
+        self.opening_preview = None;
+        if document.kind == Kind::Pdf {
+            self.stop_fetching();
+            let page = self
+                .recent
+                .iter()
+                .find(|r| r.id == document.id)
+                .map_or(0, |r| r.page.saturating_sub(1));
+            self.opened = Some(document.id.clone());
+            self.pdf = Some(kobo_bookview::pdf::Pdf::open(
+                context,
+                document.id,
+                document.title,
+                false,
+                page,
+            ));
+            self.view = View::Reading;
+            self.show(context);
+            return;
+        }
         if let Some(body) = document.body.as_ref() {
             let bytes = fixture_bytes(&document, body);
-            self.finish_open(context, index, &document, &bytes);
+            self.finish_open(context, index, &document, &bytes, &mut |_| {});
             return;
         }
         self.view = View::Opening(index);
@@ -2094,7 +2596,13 @@ impl Books {
     }
 
     /// One answer to a range Books asked for.
-    fn on_range(&mut self, context: &mut Context, request: &DeviceRequest, result: &DeviceResult) {
+    fn on_range(
+        &mut self,
+        context: &mut Context,
+        request: &DeviceRequest,
+        result: &DeviceResult,
+        progress: &mut dyn FnMut(Screen),
+    ) {
         let Some(fetch) = self.fetching.as_mut() else {
             return;
         };
@@ -2114,7 +2622,7 @@ impl Books {
                 if let Some(fetch) = self.fetching.take() {
                     let id = fetch.assembly.id().to_owned();
                     let bytes = fetch.assembly.take();
-                    self.on_document(context, &id, &bytes);
+                    self.on_document(context, &id, &bytes, progress);
                 }
             }
             Arrival::Failed(fault) => {
@@ -2151,6 +2659,7 @@ impl Books {
         index: usize,
         document: &Document,
         bytes: &[u8],
+        progress: &mut dyn FnMut(Screen),
     ) {
         // An EPUB is a zip. One that is not, a download cut short or a file
         // renamed by mistake, used to open as its own bytes set as prose.
@@ -2164,22 +2673,75 @@ impl Books {
         }
         let id = position_id(&document.id);
         let memory = self.progress.memory(&id);
-        if self
-            .book
-            .open_bytes(context, document.kind.filename(), bytes, memory)
-            .is_ok()
+        let header = self.opening_header.take();
+        let parsed = if let Some(heading) = header.as_ref().filter(|_| document.kind == Kind::Epub)
         {
-            // A book whose package Books has not read yet, such as an article
-            // opened from its notice the moment it arrived, is still known by
-            // its file name, and the bar said "Electronic paper (3)". The
-            // package names it, and reading only that much is cheap.
-            let named = (document.kind == Kind::Epub)
-                .then(|| kobo_doc::epub::names(bytes).ok()?.title)
-                .flatten()
-                .map(|title| drawable(&title));
-            self.open_title = Some(named.unwrap_or_else(|| document.title.clone()));
+            let mut displayed = false;
+            let held = self
+                .placed
+                .get(&HERO_HANDLE)
+                .filter(|(key, _)| *key == format!("cover:{}", document.id));
+            kobo_doc::epub::parse_with_opening(bytes, |stage| {
+                use kobo_doc::epub::Opening;
+                if displayed {
+                    return;
+                }
+                let excerpt = match stage {
+                    Opening::Progress(percent) => {
+                        progress(heading.clone().activity("Opening", Some(percent)).build());
+                        return;
+                    }
+                    Opening::Excerpt(excerpt) if memory.at == 0 && memory.within == 0 => *excerpt,
+                    Opening::Excerpt(_) => return,
+                };
+                let mut pictures = std::collections::BTreeMap::new();
+                if let [kobo_doc::Block::Picture { name, .. }] = excerpt.blocks.as_slice() {
+                    let Some((_, picture)) = held else {
+                        return;
+                    };
+                    pictures.insert(name.clone(), *picture);
+                }
+                let cover = !pictures.is_empty();
+                let title = excerpt
+                    .title
+                    .as_deref()
+                    .map_or_else(|| document.title.clone(), drawable);
+                let first = kobo_read::Reader::open_incremental(
+                    excerpt,
+                    memory.clone(),
+                    &context.metrics(),
+                    pictures,
+                );
+                // A partial last page could still pick up the next spine item.
+                if cover || first.page_count() > 1 {
+                    let screen = first.screen(&title).with_own_back(true);
+                    if cover {
+                        self.opening_preview = Some(screen.clone());
+                    }
+                    displayed = true;
+                    progress(screen);
+                }
+            })
+        } else {
+            kobo_doc::read(document.kind.filename(), bytes)
+        };
+        if let Ok(parsed) = parsed {
+            let title = parsed
+                .title
+                .as_deref()
+                .filter(|_| document.kind == Kind::Epub)
+                .map(drawable);
+            self.open_title = Some(title.unwrap_or_else(|| document.title.clone()));
+            if document.body.is_none() {
+                self.book.open_incremental(context, parsed, memory);
+            } else {
+                self.book.open(context, parsed, memory);
+            }
             self.opened = Some(document.id.clone());
             self.reading_id = Some(id);
+            if self.book.preparing_cover() {
+                self.opening_header = header.or_else(|| Some(self.opening_heading(context, index)));
+            }
             self.view = View::Reading;
         } else {
             self.book.close(context);
@@ -2192,7 +2754,12 @@ impl Books {
     fn close_reader(&mut self, context: &mut Context) {
         self.keep_position(context);
         self.note_reading(context);
+        if let Some(pdf) = self.pdf.take() {
+            pdf.close(context);
+        }
         self.book.close(context);
+        self.opening_header = None;
+        self.opening_preview = None;
         self.open_title = None;
         self.opened = None;
         self.reading_id = None;
@@ -2206,6 +2773,10 @@ impl Books {
     /// rather than given up on, because the usual cause is a write that
     /// collided with something else and will go through the next time.
     fn keep_position(&mut self, context: &mut Context) {
+        if self.pdf.is_some() {
+            self.note_place(context);
+            return;
+        }
         let (Some(id), Some(memory)) = (&self.reading_id, self.book.memory()) else {
             return;
         };
@@ -2217,6 +2788,14 @@ impl Books {
     }
 
     fn read_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if let Some(pdf) = &mut self.pdf {
+            if pdf.act(context, action) {
+                self.close_reader(context);
+            } else {
+                self.show(context);
+            }
+            return true;
+        }
         if !matches!(self.view, View::Reading) {
             return false;
         }
@@ -2231,11 +2810,40 @@ impl Books {
         false
     }
 
-    /// Search and order on the Library shelf. Returns whether the action
-    /// was one of theirs.
+    /// Search, filter and sort on the two book shelves.
     fn library_action(&mut self, context: &mut Context, action: ActionId) -> bool {
-        if self.view != View::Shelf(Shelf::Library) {
+        let View::Shelf(pile @ (Shelf::Library | Shelf::KoboReader)) = self.view else {
             return false;
+        };
+        if self.library.menu.take().is_some()
+            && (action == action_id(BACK) || action == ActionId::BACK)
+        {
+            self.show(context);
+            return true;
+        }
+        if action == action_id("reset-shelf") {
+            self.library.query.clear();
+            self.library.filter = Filter::All;
+            self.page = 0;
+            self.show(context);
+            return true;
+        }
+        if let Some(menu) = [FILTER, SORT].into_iter().find(|n| action == action_id(n)) {
+            self.library.menu = Some(menu);
+            self.show(context);
+            return true;
+        }
+        if let Some(filter) = Filter::for_shelf(pile)
+            .iter()
+            .copied()
+            .find(|f| action == action_id(f.option().0))
+        {
+            if self.library.filter != filter {
+                self.library.filter = filter;
+                self.page = 0;
+            }
+            self.show(context);
+            return true;
         }
         match self.library.search.handle(action) {
             Some(Typing::Submitted(words)) => {
@@ -2263,16 +2871,21 @@ impl Books {
             self.show(context);
             return true;
         }
-        if let Some(order) = Order::ALL
-            .into_iter()
+        if let Some(order) = Order::for_shelf(pile)
+            .iter()
+            .copied()
             .find(|order| action == action_id(order.name()))
         {
-            if order != self.library.order {
-                self.library.order = order;
+            if order != self.order(pile) {
+                let key = if pile == Shelf::KoboReader {
+                    self.library.kobo_order = Some(order);
+                    KOBO_ORDER
+                } else {
+                    self.library.order = order;
+                    ORDER
+                };
                 self.page = 0;
-                context
-                    .store()
-                    .save(ORDER, order.name().as_bytes().to_vec());
+                context.store().save(key, order.name().as_bytes().to_vec());
             }
             self.show(context);
             return true;
@@ -2299,8 +2912,8 @@ impl Books {
                 self.show(context);
             }
             Outcome::Save => {
-                self.keep_position(context);
                 self.show(context);
+                self.keep_position(context);
             }
             Outcome::Elsewhere | Outcome::Repaint => self.show(context),
         }
@@ -2435,9 +3048,7 @@ impl Books {
             self.recent.retain(|recent| recent.id != id);
             self.articles.kept.remove(id);
             self.save_articles(context);
-            context
-                .store()
-                .save(RECENT, covers::encode_recent(&self.recent));
+            context.store().save(RECENT, self.recent_record());
             self.articles.delete_failed = false;
         } else {
             self.articles.delete_failed = true;
@@ -2451,6 +3062,8 @@ impl Books {
         self.library_failed = false;
         self.truncated = truncated;
         self.take_documents(entries.into_iter().filter_map(from_entry).collect());
+        self.arrivals.listed = true;
+        self.note_arrivals(context);
         if self.documents.iter().any(Document::in_ranges) {
             self.ask_about_ranges(context);
         }
@@ -2476,7 +3089,13 @@ impl Books {
         }
     }
 
-    fn on_document(&mut self, context: &mut Context, id: &str, bytes: &[u8]) {
+    fn on_document(
+        &mut self,
+        context: &mut Context,
+        id: &str,
+        bytes: &[u8],
+        progress: &mut dyn FnMut(Screen),
+    ) {
         if self.describing.as_deref() == Some(id) {
             self.describing = None;
             self.describe(context, id, bytes);
@@ -2484,7 +3103,7 @@ impl Books {
         if let View::Opening(index) = self.view {
             if let Some(document) = self.documents.get(index).cloned() {
                 if document.id == id {
-                    self.finish_open(context, index, &document, bytes);
+                    self.finish_open(context, index, &document, bytes, progress);
                     return;
                 }
             }
@@ -2553,7 +3172,7 @@ impl Books {
         let thumb = match result {
             StoreResult::Loaded {
                 value: Some(bytes), ..
-            } => covers::from_png(&bytes),
+            } => covers::from_png(&bytes, context.panel_shows_colour()),
             _ => None,
         };
         if let Some(thumb) = thumb {
@@ -2572,6 +3191,13 @@ impl KoboApp for Books {
     /// The owner tapped a notice announcing this document. Listed afresh
     /// first, because the document arrived after any listing Books holds.
     fn on_open_document(&mut self, context: &mut Context, id: String) {
+        // Printed pages are not in the library the runtime lists. Their
+        // notice names a file in the runtime's own folder, which the pile
+        // reads through the shelf.
+        if let Some(file) = kobo_sdk::printed::file_of(&id) {
+            self.printed.ask_for(context, file);
+            return;
+        }
         self.asked_to_open = Some(id);
         context.device().list_library();
     }
@@ -2592,6 +3218,8 @@ impl KoboApp for Books {
         context.store().load(articles::HOSTS);
         context.store().load(articles::PAIRING);
         context.store().load(ORDER);
+        self.printed.refresh(context);
+        context.store().load(arrivals::SEEN);
         if self.documents.is_empty() {
             context.device().list_library();
         }
@@ -2628,35 +3256,37 @@ impl KoboApp for Books {
                     self.show(context);
                 }
             }
-            ORDER => {
+            ORDER | KOBO_ORDER => {
+                let pile = if key == KOBO_ORDER {
+                    Shelf::KoboReader
+                } else {
+                    Shelf::Library
+                };
                 if let StoreResult::Loaded {
                     value: Some(bytes), ..
                 } = result
                 {
                     // A name this build does not know, from a later one or a
                     // damaged value, leaves the shelf as it was.
-                    if let Some(order) = Order::ALL
-                        .into_iter()
+                    if let Some(order) = Order::for_shelf(pile)
+                        .iter()
+                        .copied()
                         .find(|order| order.name().as_bytes() == bytes.as_slice())
                     {
-                        self.library.order = order;
+                        if pile == Shelf::KoboReader {
+                            // A late load must not undo a choice made on this visit.
+                            self.library.kobo_order.get_or_insert(order);
+                        } else {
+                            self.library.order = order;
+                        }
                     }
                 }
                 if matches!(self.view, View::Home | View::Shelf(_)) {
                     self.show(context);
                 }
             }
-            RECENT => {
-                if let StoreResult::Loaded {
-                    value: Some(bytes), ..
-                } = result
-                {
-                    self.recent = covers::decode_recent(&bytes);
-                }
-                if matches!(self.view, View::Home | View::Shelf(_)) {
-                    self.show(context);
-                }
-            }
+            RECENT => self.recent_loaded(context, result),
+            arrivals::SEEN => self.seen_loaded(context, result),
             key if articles::part_of(key).is_some() => {
                 let index = articles::part_of(key).unwrap_or_default();
                 if index != self.articles.parts_stored || self.articles.loaded {
@@ -2711,12 +3341,37 @@ impl KoboApp for Books {
     /// offered to a computer, and the answers about that file are the
     /// reader's.
     fn on_shelf(&mut self, context: &mut Context, name: &str, result: StoreResult) {
+        if self
+            .stats_export
+            .as_mut()
+            .is_some_and(|copy| copy.on_shelf(context, name, &result))
+        {
+            if self.view == View::Share {
+                self.show(context);
+            }
+            return;
+        }
+        let heard = self.printed.on_shelf(context, name, &result);
+        if heard != printed::Heard::Elsewhere {
+            self.after_printed(context, heard);
+            return;
+        }
         if self.book.shelved(context, name, &result) && matches!(self.view, View::Reading) {
             self.show(context);
         }
     }
 
     fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if self
+            .stats_export
+            .as_mut()
+            .is_some_and(|copy| copy.on_save(context, key, &result))
+        {
+            if self.view == View::Share {
+                self.show(context);
+            }
+            return;
+        }
         if self.book.saved(context, key, &result) {
             if matches!(self.view, View::Reading) {
                 self.show(context);
@@ -2747,6 +3402,10 @@ impl KoboApp for Books {
     fn on_foreground(&mut self, context: &mut Context) {
         if matches!(self.view, View::Home | View::Shelf(_)) {
             context.device().list_library();
+        }
+        // Pages may have been printed while Books was away.
+        if matches!(self.view, View::Home | View::Shelf(_) | View::Printed) {
+            self.printed.refresh(context);
         }
         // The pairing may have been written while Books was away, and the
         // computer may have something by now.
@@ -2804,7 +3463,13 @@ impl KoboApp for Books {
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if self.stats_action(context, action) {
+            return;
+        }
         if self.read_action(context, action) {
+            return;
+        }
+        if self.printed_action(context, action) {
             return;
         }
         if self.article_action(context, action) {
@@ -2835,6 +3500,12 @@ impl KoboApp for Books {
         {
             self.page = 0;
             self.library.query.clear();
+            self.library.menu = None;
+            self.library.filter = Filter::All;
+            // Keep the startup store queue free for reading positions and covers.
+            if shelf == Shelf::KoboReader && self.library.kobo_order.is_none() {
+                context.store().load(KOBO_ORDER);
+            }
             self.view = View::Shelf(shelf);
             self.show(context);
             return;
@@ -2848,7 +3519,9 @@ impl KoboApp for Books {
         }
         // Giving up on a large book returns to where it was tapped, as Back
         // from the book itself would have.
-        let giving_up = self.opening_in_ranges()
+        let opening_shown =
+            matches!(self.view, View::Opening(index) if self.opening_is_shown(index));
+        let giving_up = opening_shown
             && (action == action_id(CANCEL_OPEN)
                 || action == action_id(BACK)
                 || action == ActionId::BACK);
@@ -2887,6 +3560,16 @@ impl KoboApp for Books {
     }
 
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        if let Some(paint) = self
+            .pdf
+            .as_mut()
+            .and_then(|pdf| pdf.woke(context, task, &outcome))
+        {
+            if paint {
+                self.show(context);
+            }
+            return;
+        }
         if let Some((syncing, quiet)) = self.articles.syncing {
             if syncing == task {
                 self.articles.syncing = None;
@@ -2911,6 +3594,15 @@ impl KoboApp for Books {
         }
         match self.book.woke(context, task, &outcome) {
             Step::Repaint => self.show(context),
+            // A failed decode may finish quietly. Never strand the reader
+            // on the opening screen when no further work is scheduled.
+            Step::Quiet
+                if self.view == View::Reading
+                    && self.opening_header.is_some()
+                    && !self.book.preparing_cover() =>
+            {
+                self.show(context);
+            }
             Step::Quiet | Step::Elsewhere => {}
         }
     }
@@ -2920,6 +3612,16 @@ impl KoboApp for Books {
         context: &mut Context,
         request: DeviceRequest,
         result: DeviceResult,
+    ) {
+        self.on_device_result_with_progress(context, request, result, &mut |_| {});
+    }
+
+    fn on_device_result_with_progress(
+        &mut self,
+        context: &mut Context,
+        request: DeviceRequest,
+        result: DeviceResult,
+        progress: &mut dyn FnMut(Screen),
     ) {
         if request == DeviceRequest::ReadFrontlight {
             if let DeviceResult::Frontlight { percent } = result {
@@ -2959,13 +3661,13 @@ impl KoboApp for Books {
             return;
         }
         if let DeviceRequest::ReadLibraryRange { .. } = request {
-            self.on_range(context, &request, &result);
+            self.on_range(context, &request, &result, progress);
             return;
         }
         if let DeviceRequest::ReadLibrary { id: asked } = request {
             match result {
                 DeviceResult::LibraryDocument { id, bytes } => {
-                    self.on_document(context, &id, &bytes);
+                    self.on_document(context, &id, &bytes, progress);
                 }
                 DeviceResult::Denied(_) | DeviceResult::Failed(_) => {
                     self.on_document_refused(context, &asked);
@@ -2976,6 +3678,12 @@ impl KoboApp for Books {
     }
 
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
+        if self.view == View::PrintedPage {
+            if self.printed.turn(context, forward) {
+                self.show(context);
+            }
+            return;
+        }
         if matches!(self.view, View::Reading) {
             let action = if forward {
                 kobo_read::action::FORWARD
@@ -3252,6 +3960,32 @@ mod tests {
         described: Option<Vec<u8>>,
         recent: Option<Vec<u8>>,
     ) -> Vec<Command> {
+        // Not an answer to a load, so Books concludes nothing about which
+        // books are new and writes nothing about it: the tests that start
+        // this way are about something else.
+        answer_start_seen(
+            runner,
+            reading,
+            described,
+            recent,
+            StoreResult::Keys(Vec::new()),
+        )
+    }
+
+    /// The last thing Books asks as it starts, left without an answer. See
+    /// [`answer_start`].
+    fn seen_left_unread(runner: &mut AppRunner<Books>) -> Vec<Command> {
+        runner.store_result(StoreResult::Keys(Vec::new()))
+    }
+
+    /// [`answer_start`], with the store's answer about the books seen before.
+    fn answer_start_seen(
+        runner: &mut AppRunner<Books>,
+        reading: Option<Vec<u8>>,
+        described: Option<Vec<u8>>,
+        recent: Option<Vec<u8>>,
+        seen: StoreResult,
+    ) -> Vec<Command> {
         let mut commands = Vec::new();
         // A record that was kept is followed by a question about its next
         // part, which Books asks on reading the first and so is answered
@@ -3271,6 +4005,8 @@ mod tests {
                 value,
             }));
         }
+        commands.extend(nothing_printed(runner));
+        commands.extend(runner.store_result(seen));
         if more {
             commands.extend(runner.store_result(StoreResult::Loaded {
                 key: covers::described_key(1),
@@ -3278,6 +4014,18 @@ mod tests {
             }));
         }
         commands
+    }
+
+    /// Answers the list of printed documents Books reads as it starts, last
+    /// of what it asks the store: an empty list, as on a reader nothing has
+    /// been printed to.
+    fn nothing_printed(runner: &mut AppRunner<Books>) -> Vec<Command> {
+        runner.store_result(StoreResult::ShelfRead {
+            name: "printed.index".to_owned(),
+            offset: 0,
+            bytes: Vec::new(),
+            size: 0,
+        })
     }
 
     /// Books started fresh, with its saved records handed back the way the
@@ -3309,8 +4057,8 @@ mod tests {
     /// The same book carrying `padding` bytes nothing in it refers to, so it
     /// takes several ranges to arrive without taking any longer to parse.
     fn a_book_with_a_cover_and(padding: usize) -> Vec<u8> {
-        let cover =
-            kobo_image::encode_png_grey(200, 300, &vec![0x20; 200 * 300]).expect("a cover picture");
+        let cover = kobo_image::encode_png_rgb(200, 300, &[160, 40, 90].repeat(200 * 300))
+            .expect("a cover picture");
         let members = [
             ("mimetype", b"application/epub+zip".to_vec()),
             (
@@ -3512,12 +4260,7 @@ mod tests {
         let text = words(&screen);
         assert!(text.contains("The Open Sea"), "{text}");
         assert!(text.contains("Notes on a Rainy Afternoon"), "{text}");
-        assert!(
-            !text.contains("Timetable"),
-            "a PDF is on the Kobo reader's shelf"
-        );
-        let elsewhere = words(&shown(runner.action(action_id("shelf-kobo-reader"))));
-        assert!(elsewhere.contains("Timetable"), "{elsewhere}");
+        assert!(text.contains("Timetable"), "{text}");
     }
 
     #[test]
@@ -3563,7 +4306,7 @@ mod tests {
         let key = covers::key("0/sea.epub", size, "sea");
         let kept = saved(&commands, &key).expect("the cover was kept in the store");
         assert!(
-            covers::from_png(&kept).is_some(),
+            covers::from_png(&kept, false).is_some(),
             "the kept cover reads back"
         );
         let text = words(&shown(commands.clone()));
@@ -3594,6 +4337,53 @@ mod tests {
             )),
             "the kept cover was not asked for"
         );
+    }
+
+    #[test]
+    fn a_colour_reader_refreshes_a_grey_cover_once_and_reuses_the_rgb_copy() {
+        let book = a_book_with_a_cover();
+        let size = u32::try_from(book.len()).unwrap();
+        let id = "0/sea.epub";
+        let key = covers::key(id, size, "sea");
+        let start = |colour, record| {
+            let mut runner = AppRunner::new(Books::empty()).showing_colour(colour);
+            runner.start();
+            answer_start(&mut runner, None, record, None);
+            runner.device_result(DeviceResult::Library {
+                entries: vec![entry(id, "sea", 1, size, true)],
+                truncated: false,
+            });
+            runner
+        };
+        let document = || DeviceResult::LibraryDocument {
+            id: id.to_owned(),
+            bytes: book.clone(),
+        };
+        let grey = start(false, None).device_result(document());
+        let record = saved(&grey, DESCRIBED).unwrap();
+        let mut colour = start(true, Some(record.clone()));
+        let reload = colour.store_result(StoreResult::Loaded {
+            key: key.clone(),
+            value: saved(&grey, &key),
+        });
+        assert!(reload.iter().any(|command| matches!(command,
+            Command::Device(DeviceRequest::ReadLibrary { id: requested }) if requested == id
+        )));
+        let refreshed = colour.device_result(document());
+        let rgb = saved(&refreshed, &key).unwrap();
+        let cached = start(true, Some(record)).store_result(StoreResult::Loaded {
+            key,
+            value: Some(rgb),
+        });
+        assert!(!cached
+            .iter()
+            .any(|command| matches!(command, Command::Device(DeviceRequest::ReadLibrary { .. }))));
+        for commands in [refreshed, cached] {
+            assert!(commands.iter().any(|command| matches!(command,
+                Command::PutPicture { format: kobo_sdk::PictureFormat::Rgb, pixels, .. }
+                if pixels.chunks_exact(3).any(|pixel| pixel == [160, 40, 90])
+            )));
+        }
     }
 
     #[test]
@@ -4105,30 +4895,16 @@ mod tests {
     }
 
     #[test]
-    fn a_pdf_is_listed_and_will_not_open() {
+    fn pdf_opens_from_the_library_and_returns_to_its_shelf() {
         let mut runner = AppRunner::new(Books::seeded());
         runner.start();
-        runner.action(action_id("shelf-kobo-reader"));
-        let screen = open(&mut runner, Kind::Pdf);
-        let text = words(&screen);
-        assert!(
-            text.contains("PDFs open in the Kobo reader"),
-            "opening a PDF did not say where to read it: {text}"
-        );
-        assert!(
-            matches!(runner.app().view, View::Unreadable(_)),
-            "a PDF tap left the shelf as if nothing happened"
-        );
-        assert!(
-            !runner.app().book.is_open(),
-            "a PDF was opened in the reader"
-        );
+        runner.action(action_id("shelf-library"));
+        open(&mut runner, Kind::Pdf);
+        assert!(runner.app().pdf.is_some());
+        assert!(!runner.app().book.is_open());
         runner.action(ActionId::BACK);
-        assert_eq!(
-            runner.app().view,
-            View::Shelf(super::Shelf::KoboReader),
-            "the bar's back arrow did not return to the shelf it came from"
-        );
+        assert_eq!(runner.app().view, View::Shelf(super::Shelf::Library));
+        assert!(runner.app().pdf.is_none());
     }
 
     #[test]
@@ -4162,6 +4938,43 @@ mod tests {
             truncated: false,
         });
         assert!(requests(&asked).is_empty(), "{:?}", requests(&asked));
+    }
+
+    #[test]
+    fn an_image_only_opening_page_reuses_the_cover_until_full_pixels_arrive() {
+        let source = a_book_with_a_cover_and(300_000);
+        let archive = kobo_doc::zip::Archive::open(&source).expect("test EPUB");
+        let members: Vec<_> = archive
+            .names()
+            .map(|name| {
+                let bytes = if name == "oebps/one.xhtml" {
+                    br#"<p><img src="cover.png" alt="The sea"/></p>"#.to_vec()
+                } else {
+                    archive.read(name).expect("EPUB member")
+                };
+                (name.to_owned(), bytes)
+            })
+            .collect();
+        let book = kobo_doc::zip::stored(&members).expect("illustrated EPUB");
+        let (mut runner, _) = started_with_a_large_book();
+        let mut card = |request: &DeviceRequest| super::ranges::tests::answer(request, &book, 1);
+        let answered = runner_identity(&mut runner);
+        serve(&mut runner, answered, &mut card);
+        let opening = runner.action(action_id("book-0"));
+        let commands = serve(&mut runner, opening, &mut card);
+        assert!(runner.app().book.preparing_cover());
+        let preview = shown(commands.clone());
+        assert!(preview.nodes.iter().any(|node| matches!(node,
+            Node::Picture { handle, .. } if *handle == kobo_ui::PictureHandle(super::HERO_HANDLE)
+        )));
+        let waiting = words(&preview);
+        assert!(!waiting.contains("Loading cover"), "{waiting}");
+        assert!(waiting.contains("The Open Sea"), "{waiting}");
+        assert!(!waiting.contains("Cancel"), "{waiting}");
+        let cover = run_tasks(&mut runner, commands).expect("cover was painted");
+        assert!(!runner.app().book.preparing_cover());
+        assert!(!words(&cover).contains("Loading cover"));
+        assert_eq!(runner.app().view, View::Reading);
     }
 
     #[test]
@@ -4384,6 +5197,153 @@ mod tests {
             assert!(ranges_asked(&late).is_empty(), "asked on after giving up");
             assert!(runner.app().fetching.is_none());
         }
+    }
+
+    /// A library of one plain text book the listing says is `listed` bytes.
+    fn started_with_a_letter_of(listed: u32) -> AppRunner<Books> {
+        let mut runner = AppRunner::new(Books::empty());
+        runner.start();
+        answer_start(&mut runner, None, None, None);
+        runner.device_result(DeviceResult::Library {
+            entries: vec![entry("0/letter.txt", "A Letter Home", 4, listed, true)],
+            truncated: false,
+        });
+        runner.action(action_id("shelf-library"));
+        runner
+    }
+
+    fn whole_reads(commands: &[Command]) -> usize {
+        requests(commands)
+            .iter()
+            .filter(|request| matches!(request, DeviceRequest::ReadLibrary { .. }))
+            .count()
+    }
+
+    fn the_letter() -> DeviceResult {
+        DeviceResult::LibraryDocument {
+            id: "0/letter.txt".to_owned(),
+            bytes: b"Dear M,\n\nThe hill behind the house is still green.".to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_book_that_takes_a_while_to_set_says_it_is_opening_and_a_small_one_keeps_its_shelf() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        let opening = runner.action(action_id("book-0"));
+        assert_eq!(whole_reads(&opening), 1);
+        let screen = shown(opening);
+        let text = words(&screen);
+        assert!(text.contains("A Letter Home"), "{text}");
+        assert!(text.contains("Opening"), "{text}");
+        // No byte count or cancel button on a single-response read.
+        assert!(screen
+            .layout_with(&CLARA_BW_METRICS, &Chrome::with_back(true))
+            .nodes
+            .iter()
+            .any(|node| node.kind == LayoutKind::ActivityProgress));
+        assert!(!text.contains("Cancel"), "{text}");
+        assert!(!text.contains(" of "), "{text}");
+        assert!(screen.validate(&CLARA_BW_METRICS).is_empty());
+        let opened = shown(runner.device_result(the_letter()));
+        assert_eq!(runner.app().view, View::Reading);
+        assert!(words(&opened).contains("The hill behind the house"));
+
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM - 1);
+        let opening = runner.action(action_id("book-0"));
+        assert_eq!(whole_reads(&opening), 1);
+        // The shelf stays as it was: nothing new is drawn over it.
+        for command in opening {
+            if let Command::SetScreen(screen) = command {
+                let text = words(&screen);
+                assert!(!text.contains("Opening"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn long_text_is_readable_while_the_rest_is_being_measured() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        runner.action(action_id("book-0"));
+        let answer = DeviceResult::LibraryDocument {
+            id: "0/letter.txt".to_owned(),
+            bytes: b"The hill behind the house is still green.\n\n".repeat(1000),
+        };
+        let commands = runner.device_result(answer);
+        assert!(words(&shown(commands.clone())).contains("The hill behind the house"));
+        let first = runner.app().book.reader().unwrap();
+        assert!(first.layout_pending());
+        assert!(first.page_count() < 10);
+        runner.action(action_id(kobo_read::action::FORWARD));
+        assert_eq!(runner.app().book.reader().unwrap().page_number(), 2);
+        run_tasks(&mut runner, commands);
+        let done = runner.app().book.reader().unwrap();
+        assert!(!done.layout_pending());
+        assert_eq!(done.page_number(), 2);
+        assert!(done.page_count() > 20);
+    }
+
+    #[test]
+    fn leaving_during_pagination_cancels_the_job_and_keeps_the_passage() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        runner.action(action_id("book-0"));
+        let commands = runner.device_result(DeviceResult::LibraryDocument {
+            id: "0/letter.txt".to_owned(),
+            bytes: b"The hill behind the house is still green.\n\n".repeat(1000),
+        });
+        let task = commands
+            .iter()
+            .find_map(|command| match command {
+                Command::Spawn { task, .. } => Some(*task),
+                _ => None,
+            })
+            .expect("layout continuation");
+        runner.action(action_id(kobo_read::action::FORWARD));
+        let at = runner.app().book.reader().unwrap().memory().at;
+        assert!(at > 0);
+        let closing = runner.action(ActionId::BACK);
+        assert!(closing
+            .iter()
+            .any(|command| matches!(command, Command::Cancel(id) if *id == task)));
+        assert!(runner.app().book.reader().is_none());
+        assert!(runner.app().recent[0].percent() < 100);
+        assert_eq!(
+            runner
+                .app()
+                .progress
+                .memory(&super::position_id("0/letter.txt"))
+                .at,
+            at
+        );
+        assert!(run_tasks(&mut runner, commands).is_none());
+    }
+
+    #[test]
+    fn a_second_tap_on_a_book_that_is_opening_does_not_ask_for_it_again() {
+        // On the shelf, where the tile is still under the finger.
+        let mut runner = started_with_a_letter_of(4_000);
+        let first = runner.action(action_id("book-0"));
+        assert_eq!(whole_reads(&first), 1);
+        for _ in 0..2 {
+            let again = runner.action(action_id("book-0"));
+            assert_eq!(whole_reads(&again), 0, "asked for the book again");
+        }
+        runner.device_result(the_letter());
+        assert_eq!(runner.app().view, View::Reading);
+    }
+
+    #[test]
+    fn back_from_a_book_that_is_opening_whole_returns_to_its_shelf_and_its_late_answer_opens_nothing(
+    ) {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        runner.action(action_id("book-0"));
+        let left = runner.action(ActionId::BACK);
+        assert_eq!(runner.app().view, View::Shelf(Shelf::Library));
+        assert!(words(&shown(left)).contains("A Letter Home"));
+        runner.device_result(the_letter());
+        assert_eq!(runner.app().view, View::Shelf(Shelf::Library));
+        // And it can be opened again from there.
+        let again = runner.action(action_id("book-0"));
+        assert_eq!(whole_reads(&again), 1);
     }
 
     #[test]
@@ -4693,12 +5653,12 @@ mod tests {
             .iter()
             .map(|document| document.title.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(order, ["Notes", "Timetable", "Piranesi"]);
+        assert_eq!(order, ["Timetable", "Notes", "Piranesi"]);
     }
 
     /// A card of `count` documents filed the way a managed library files
     /// them, an author to a folder and a book to a folder inside it. Every
-    /// seventh is a PDF, which is listed and opens elsewhere.
+    /// seventh is a PDF, which now opens here too.
     fn a_card_of(count: u32) -> Vec<LibraryEntry> {
         (0..count)
             .map(|n| {
@@ -4751,9 +5711,7 @@ mod tests {
             truncated: false,
         }));
         let text = words(&home);
-        // 286 of the 2,000 are PDFs and stand on the Kobo reader's shelf.
-        assert!(text.contains("1714 books"), "{text}");
-        assert!(text.contains("286 books"), "{text}");
+        assert!(text.contains("2000 books"), "{text}");
         assert!(
             !text.contains("not shown"),
             "a whole listing was called partial: {text}"
@@ -4847,6 +5805,8 @@ mod tests {
         ] {
             runner.store_result(StoreResult::Loaded { key, value });
         }
+        nothing_printed(&mut runner);
+        seen_left_unread(&mut runner);
         assert_eq!(
             runner.app().record,
             super::Record::Unread,
@@ -4920,6 +5880,8 @@ mod tests {
                 value,
             });
         }
+        nothing_printed(&mut runner);
+        seen_left_unread(&mut runner);
         runner.store_result(StoreResult::Loaded {
             key: covers::described_key(1),
             value: None,
@@ -4942,6 +5904,197 @@ mod tests {
             .into_iter()
             .map(|tile| tile.label)
             .collect()
+    }
+
+    /// Books started with the recent books and the marks the store kept,
+    /// before any listing.
+    fn started_knowing(seen: Option<&[&str]>, recent: &[covers::Recent]) -> AppRunner<Books> {
+        let mut runner = AppRunner::new(Books::empty());
+        runner.start();
+        let marks = seen.map(|ids| {
+            super::arrivals::encode(&ids.iter().map(|id| super::arrivals::mark(id)).collect())
+        });
+        let recent = (!recent.is_empty()).then(|| covers::encode_recent(recent));
+        answer_start_seen(
+            &mut runner,
+            None,
+            None,
+            recent,
+            StoreResult::Loaded {
+                key: super::arrivals::SEEN.into(),
+                value: marks,
+            },
+        );
+        runner
+    }
+
+    fn letters(names: &[&str]) -> DeviceResult {
+        DeviceResult::Library {
+            entries: names
+                .iter()
+                .map(|name| entry(&format!("0/{name}.txt"), name, 4, 4_000, true))
+                .collect(),
+            truncated: false,
+        }
+    }
+
+    /// The card listed afresh, as it is when a notice of something that is
+    /// no longer there is tapped.
+    fn listed_again(runner: &mut AppRunner<Books>, names: &[&str]) -> Vec<Command> {
+        runner.open_document("0/gone since.txt".to_owned());
+        runner.device_result(letters(names))
+    }
+
+    fn recent_ids(runner: &AppRunner<Books>) -> Vec<(String, bool)> {
+        runner
+            .app()
+            .recent
+            .iter()
+            .map(|book| (book.id.clone(), book.opened()))
+            .collect()
+    }
+
+    #[test]
+    fn a_book_new_to_the_card_stands_first_in_recent_and_is_not_the_one_being_read() {
+        let reading = covers::Recent {
+            id: "0/Old.txt".to_owned(),
+            page: 3,
+            pages: 9,
+        };
+        let mut runner = started_knowing(Some(&["0/Old.txt"]), &[reading]);
+        let listed = runner.device_result(letters(&["Arrived", "Old"]));
+        assert_eq!(
+            recent_ids(&runner),
+            [
+                ("0/Arrived.txt".to_owned(), false),
+                ("0/Old.txt".to_owned(), true)
+            ]
+        );
+        // Both records are written, so it is new once and not at every start.
+        let marks = super::arrivals::decode(&saved(&listed, super::arrivals::SEEN).expect("marks"));
+        assert!(marks.contains(&super::arrivals::mark("0/Arrived.txt")));
+        assert_eq!(
+            covers::decode_recent(&saved(&listed, RECENT).expect("recent")),
+            runner.app().recent
+        );
+        // Home still offers the book that was being read, at its page.
+        let home = words(&shown(listed));
+        assert!(home.contains("Page 3 of 9"), "{home}");
+        let app = runner.app();
+        assert_eq!(
+            app.current().map(|index| app.documents[index].id.as_str()),
+            Some("0/Old.txt")
+        );
+        // A book that has only arrived has no percentage read.
+        assert_eq!(app.percent_read("0/Arrived.txt"), None);
+        let recent = shown(runner.action(action_id("shelf-recent")));
+        assert_eq!(titles(&recent), ["Arrived", "Old"]);
+        // And it leads the Library, ahead of what its title would give it.
+        runner.action(ActionId::BACK);
+        let library = shown(runner.action(action_id("shelf-library")));
+        assert_eq!(titles(&library), ["Arrived", "Old"]);
+
+        // The same listing again finds nothing new and writes nothing.
+        let again = listed_again(&mut runner, &["Arrived", "Old"]);
+        assert_eq!(runner.app().recent.len(), 2);
+        assert!(saved(&again, super::arrivals::SEEN).is_none());
+        assert!(saved(&again, RECENT).is_none());
+    }
+
+    #[test]
+    fn the_first_start_that_keeps_marks_calls_nothing_on_the_card_new() {
+        let mut runner = started_knowing(None, &[]);
+        let listed = runner.device_result(letters(&["Jane Eyre", "Wuthering Heights"]));
+        assert!(
+            runner.app().recent.is_empty(),
+            "a whole library was called new"
+        );
+        let marks = super::arrivals::decode(&saved(&listed, super::arrivals::SEEN).expect("marks"));
+        assert_eq!(marks.len(), 2);
+        // From then on, one that arrives is new.
+        listed_again(&mut runner, &["Jane Eyre", "Villette", "Wuthering Heights"]);
+        assert_eq!(recent_ids(&runner), [("0/Villette.txt".to_owned(), false)]);
+    }
+
+    #[test]
+    fn opening_a_book_that_arrived_makes_it_the_book_being_read() {
+        let mut runner = started_knowing(Some(&[]), &[]);
+        runner.device_result(letters(&["Arrived"]));
+        assert_eq!(recent_ids(&runner), [("0/Arrived.txt".to_owned(), false)]);
+        assert_eq!(runner.app().current(), None);
+        runner.action(action_id("shelf-recent"));
+        runner.action(action_id("book-0"));
+        runner.device_result(DeviceResult::LibraryDocument {
+            id: "0/Arrived.txt".to_owned(),
+            bytes: b"Dear M,\n\nThe hill behind the house is still green.".to_vec(),
+        });
+        assert_eq!(runner.app().view, View::Reading);
+        runner.action(ActionId::BACK);
+        assert_eq!(recent_ids(&runner), [("0/Arrived.txt".to_owned(), true)]);
+        assert_eq!(runner.app().current(), Some(0));
+    }
+
+    #[test]
+    fn a_folder_of_books_copied_over_at_once_never_pushes_out_one_that_was_opened() {
+        let opened: Vec<covers::Recent> = (0..super::RECENT_LIMIT)
+            .map(|index| covers::Recent {
+                id: format!("0/Read {index:02}.txt"),
+                page: 2,
+                pages: 7,
+            })
+            .collect();
+        let known: Vec<&str> = opened.iter().map(|book| book.id.as_str()).collect();
+        let mut runner = started_knowing(Some(&known), &opened);
+        let mut names: Vec<String> = (0..40).map(|index| format!("Copied {index:02}")).collect();
+        names.extend((0..super::RECENT_LIMIT).map(|index| format!("Read {index:02}")));
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        runner.device_result(letters(&names));
+        let recent = recent_ids(&runner);
+        let arrived = recent.iter().filter(|(_, opened)| !opened).count();
+        let kept = recent.iter().filter(|(_, opened)| *opened).count();
+        assert_eq!(arrived, super::arrivals::KEPT);
+        assert_eq!(kept, super::RECENT_LIMIT);
+        assert_eq!(recent[0].0, "0/Copied 00.txt");
+    }
+
+    #[test]
+    fn an_article_that_arrives_is_left_to_its_own_shelf() {
+        let mut runner = started_knowing(Some(&[]), &[]);
+        let listed = runner.device_result(DeviceResult::Library {
+            entries: vec![entry(
+                "0/Articles/A Long Read.epub",
+                "A Long Read",
+                1,
+                4_000,
+                true,
+            )],
+            truncated: false,
+        });
+        assert!(runner.app().recent.is_empty());
+        // Marked as seen all the same, so it is not looked at again.
+        assert!(saved(&listed, super::arrivals::SEEN).is_some());
+    }
+
+    #[test]
+    fn nothing_is_called_new_until_the_store_has_said_what_was_seen_before() {
+        // The listing lands first, as it can on a slow card.
+        let mut runner = AppRunner::new(Books::empty());
+        runner.start();
+        let listed = runner.device_result(letters(&["Arrived", "Old"]));
+        assert!(saved(&listed, super::arrivals::SEEN).is_none());
+        assert!(runner.app().recent.is_empty());
+        let marks = super::arrivals::encode(&[super::arrivals::mark("0/Old.txt")].into());
+        answer_start_seen(
+            &mut runner,
+            None,
+            None,
+            None,
+            StoreResult::Loaded {
+                key: super::arrivals::SEEN.into(),
+                value: Some(marks),
+            },
+        );
+        assert_eq!(recent_ids(&runner), [("0/Arrived.txt".to_owned(), false)]);
     }
 
     #[test]
@@ -5031,6 +6184,71 @@ mod tests {
     }
 
     #[test]
+    fn kobo_filters_combine_with_search_without_changing_the_library() {
+        let mut runner = AppRunner::new(Books::empty());
+        runner.start();
+        runner.device_result(DeviceResult::Library {
+            entries: vec![
+                entry("0/atlas.pdf", "Atlas", 5, 200, true),
+                entry("0/sea.kepub.epub", "Sea", 6, 300, true),
+                entry("n/cloud", "Cloud", 1, 0, false),
+                entry("0/a.md", "Notes", 2, 80, true),
+            ],
+            truncated: false,
+        });
+        let shelf = shown(runner.action(action_id("shelf-kobo-reader")));
+        assert!(words(&shelf).contains("2 books"));
+        assert_eq!(titles(&shelf), ["Cloud", "Sea"]);
+        runner.action(action_id(super::SORT));
+        let ordered = runner.action(action_id("order-size"));
+        assert_eq!(
+            saved(&ordered, super::KOBO_ORDER).as_deref(),
+            Some(&b"order-size"[..])
+        );
+        assert_eq!(titles(&shown(ordered)), ["Sea", "Cloud"]);
+        runner.action(action_id(super::FILTER));
+        let downloaded = shown(runner.action(action_id("filter-downloaded")));
+        assert_eq!(titles(&downloaded), ["Sea"]);
+        assert!(downloaded.validate(&CLARA_BW_METRICS).is_empty());
+        runner.action(action_id(super::SEARCH));
+        let empty = shown(runner.type_text("Cloud"));
+        assert!(words(&empty).contains("No matching books"));
+        assert_eq!(
+            titles(&shown(runner.action(action_id("reset-shelf")))).len(),
+            2
+        );
+        assert_eq!(
+            titles(&shown(runner.action(action_id("filter-cloud")))),
+            ["Cloud"]
+        );
+        runner.action(ActionId::BACK);
+        let local = shown(runner.action(action_id("shelf-library")));
+        assert_eq!(titles(&local).len(), 2);
+        assert!(words(&local).contains("Sort: Recent"));
+        assert_eq!(
+            titles(&shown(runner.action(action_id("filter-pdf")))),
+            ["Atlas"]
+        );
+    }
+
+    #[test]
+    fn library_filters_keep_search_and_home_counts_independent() {
+        let mut runner = on_a_named_shelf(None);
+        assert_eq!(
+            titles(&shown(runner.action(action_id("filter-epub")))).len(),
+            3
+        );
+        runner.action(action_id(super::SEARCH));
+        assert_eq!(titles(&shown(runner.type_text("bronte"))).len(), 2);
+        assert_eq!(runner.app().members(Shelf::Library).len(), 4);
+        runner.action(ActionId::BACK);
+        assert_eq!(
+            titles(&shown(runner.action(action_id("filter-documents")))),
+            ["Émile Zola, notes"]
+        );
+    }
+
+    #[test]
     fn the_library_stands_in_the_order_its_owner_chose_and_the_choice_is_kept() {
         let mut runner = on_a_named_shelf(None);
         let chosen = runner.action(action_id("order-title"));
@@ -5050,11 +6268,10 @@ mod tests {
             ]
         );
         assert_eq!(runner.app().library.order, super::Order::Title);
-        // All three orders stand on the shelf at once, and the screen they
-        // share with the covers has nothing to remark on.
-        let text = words(&by_title);
-        for label in ["Recent", "Title", "Author"] {
-            assert!(text.contains(label), "{label}: {text}");
+        assert!(words(&by_title).contains("Sort: Title"));
+        let menu = shown(runner.action(action_id(super::SORT)));
+        for label in ["Recent", "Title", "Author", "Largest"] {
+            assert!(words(&menu).contains(label));
         }
         let issues = by_title.validate(&CLARA_BW_METRICS);
         assert!(issues.is_empty(), "{issues:?}");
@@ -5418,6 +6635,11 @@ mod tests {
                 .remove(0)
         };
         let mut answer = |key: String, value: Option<Vec<u8>>| {
+            // The list of printed documents is read from the shelf, and is
+            // answered as a shelf answers.
+            if key == "printed.index" {
+                return nothing_printed(&mut runner);
+            }
             runner.store_result(StoreResult::Loaded { key, value })
         };
         let asked = |commands: &[Command], wanted: &str| {
@@ -5438,6 +6660,10 @@ mod tests {
         answer(articles::HOSTS.to_owned(), None);
         answer(articles::PAIRING.to_owned(), None);
         answer(super::ORDER.to_owned(), None);
+        answer("printed.index".to_owned(), None);
+        // What Books asks last, answered as never kept. No listing follows
+        // in this test, so nothing comes of it.
+        answer(super::arrivals::SEEN.to_owned(), None);
         let commands = answer(articles::part_key(1), Some(part("read", true)));
         assert!(asked(&commands, &articles::part_key(2)));
         answer(articles::part_key(2), None);
@@ -5606,6 +6832,8 @@ mod tests {
                 value,
             }));
         }
+        commands.extend(nothing_printed(&mut runner));
+        commands.extend(seen_left_unread(&mut runner));
         (runner, commands)
     }
 
@@ -5654,6 +6882,8 @@ mod tests {
                 value,
             }));
         }
+        commands.extend(nothing_printed(&mut runner));
+        commands.extend(seen_left_unread(&mut runner));
         (runner, commands)
     }
 

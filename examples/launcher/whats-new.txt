@@ -8,8 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.72
-Flashcards: decks merged from another collection keep each card's review date.
-Battery: at 3%, apps save what you typed before the reader turns off.
-Restore: a restore cut off partway changes nothing, and undo keeps your old copy.
-Sending: a sent passage arrives as its own book instead of replacing the article.
+0.3.76
+Books: search and filter your Library and Kobo shelves, each with its own sort order.
+Covers: colour readers now keep the original colours of book covers and wallpaper previews.
+The Cobalt Times: an almanac appears while headlines load on the sleep screen.
+Reading: resume before page counting finishes and tap tool names in the reader menu.
+PDFs: read in Books or Browse, or convert a scan to EPUB on a Mac.

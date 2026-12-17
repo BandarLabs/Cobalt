@@ -23,7 +23,7 @@ private func scratch(_ name: String) -> URL {
 private func writeBundle(_ bundle: URL, version: String) throws {
     let contents = bundle.appendingPathComponent("Contents", isDirectory: true)
     try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
-    let list = try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": version], format: .xml, options: 0)
+    let list = try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": version, "CFBundleIdentifier": "io.github.bandarlabs.cobalt", "CFBundleExecutable": "Cobalt"], format: .xml, options: 0)
     try list.write(to: contents.appendingPathComponent("Info.plist"))
 }
 
@@ -41,6 +41,40 @@ private func claim(in config: URL, token: String?, made: Date? = nil) throws {
 @Suite("When the window asks for an update and when it moves onto one")
 struct SelfUpdateRuleTests {
     let opened = Date(timeIntervalSince1970: 1_800_000_000)
+
+    @Test("A development copy can switch only to a complete, separately installed release")
+    func installedCopy() throws {
+        let home = scratch("installed")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let root = home.appendingPathComponent("data/kobo")
+        let host = root.appendingPathComponent("hosts/0.3.74-beta-arm64")
+        let app = host.appendingPathComponent("Cobalt.app", isDirectory: true)
+        let dev = home.appendingPathComponent("dev/Cobalt.app")
+        func executable(_ file: URL) throws {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+        func selected(from bundle: URL) -> InstalledCommand.InstalledApp? {
+            InstalledCommand.installedApp(beside: bundle, environment: [:], home: home)
+        }
+        let launcher = root.appendingPathComponent("launcher/kobo")
+        try executable(launcher)
+        try executable(home.appendingPathComponent("dev/kobo"))
+        let record = home.appendingPathComponent(InstalledCommand.record)
+        try FileManager.default.createDirectory(at: record.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(launcher.path.utf8).write(to: record)
+        let current = root.appendingPathComponent("current")
+        try Data("0.3.74-beta-arm64\n".utf8).write(to: current)
+        try writeBundle(app, version: "0.3.74")
+        try executable(app.appendingPathComponent("Contents/MacOS/Cobalt"))
+        #expect(selected(from: dev) == nil)
+        try executable(host.appendingPathComponent("kobo"))
+        #expect(selected(from: dev) == .init(url: app, version: "0.3.74"))
+        #expect(selected(from: app) == nil)
+        try Data("../hosts/0.3.74-beta-arm64".utf8).write(to: current)
+        #expect(selected(from: dev) == nil)
+    }
 
     @Test("The first question waits until the window has been open a while")
     func the_first_question_waits_until_the_window_has_been_open_a_while() {
@@ -145,6 +179,38 @@ struct SelfUpdateRuleTests {
 @MainActor
 @Suite("Updating this computer with nothing on screen")
 struct BackgroundUpdateTests {
+    @Test("Update availability follows the helper, the installation and the active job")
+    func availability() async throws {
+        let board = Board(["GET /api/state": .json(200, stateJSON())])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        #expect(store.macUpdateState == .connecting)
+        await store.start()
+        #expect(store.macUpdateState == .unmanaged)
+        #expect(!(await store.updateInBackground()))
+        board["GET /api/state"] = .json(200, stateJSON(api: "2"))
+        await store.refresh()
+        #expect(store.macUpdateState == .incompatible)
+        board["GET /api/state"] = .json(200, installed("0.3.38", running: false))
+        await store.refresh()
+        let pending = try #require(store.newerInstalled)
+        #expect(store.macUpdateState == .reopen(pending))
+        store.serverStopped(said: "")
+        #expect(store.macUpdateState == .disconnected(Lost(.stopped)))
+        board["GET /api/state"] = .json(200, installed())
+        await store.start()
+        #expect(store.macUpdateState == .ready)
+        #expect(!stage.asked.contains { $0.method == "POST" })
+
+        board["POST /api/reader/check"] = .json(200, #"{"job": 14}"#)
+        board["GET /api/job"] = .json(200, jobJSON(id: 14, title: "Checking the reader", running: true, kind: "send", volume: nil))
+        store.open(errand: .check)
+        await store.startErrand()
+        #expect(store.macUpdateState == .busy)
+        #expect(!(await store.updateInBackground()))
+    }
+
     @Test("An update the window starts by itself opens no errand and is forgotten when it ends")
     func an_update_the_window_starts_by_itself_opens_no_errand_and_is_forgotten_when_it_ends() async {
         let board = Board([
@@ -157,6 +223,7 @@ struct BackgroundUpdateTests {
         await store.start()
         #expect(store.nothingInProgress)
         #expect(await store.updateInBackground())
+        #expect(store.macUpdateState == .updating)
         #expect(store.backgroundUpdate == 12)
         #expect(store.errand.open == nil)
         #expect(store.place == .send)

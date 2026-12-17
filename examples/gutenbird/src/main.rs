@@ -367,6 +367,8 @@ struct StackEntry {
     /// that answers a search run against every catalog at once, so each row
     /// can say where it came from.
     sources: Vec<String>,
+    /// Catalog to follow for each link on a multi-catalog search shelf.
+    navigation_sources: Vec<usize>,
     /// Decoded covers for `feed.publications`, parallel to that list.
     /// Nothing is fetched for a page the reader has not turned to yet.
     covers: Vec<Option<TilePicture>>,
@@ -393,6 +395,22 @@ struct StackEntry {
 }
 
 impl StackEntry {
+    // A regular mixed feed uses navigation for browsing categories. On
+    // search shelves the links are themselves results, often one per book.
+    fn navigation_pages(&self) -> usize {
+        if self.feed.publications.is_empty() || !self.navigation_sources.is_empty() {
+            self.feed.navigation.len().div_ceil(SHELF_PAGE)
+        } else {
+            0
+        }
+    }
+
+    fn first_book(&self) -> Option<usize> {
+        self.page
+            .checked_sub(self.navigation_pages())
+            .map(|page| page * SHELF_PAGE)
+    }
+
     fn fresh(feed: Feed, url: String) -> Self {
         let next = feed
             .next()
@@ -406,6 +424,7 @@ impl StackEntry {
             next,
             page: 0,
             sources: Vec::new(),
+            navigation_sources: Vec::new(),
             covers,
             nav_covers: vec![None; navigation],
             examined: BTreeSet::new(),
@@ -1781,6 +1800,10 @@ impl Gutenbird {
     ) {
         let Ok(mut feed) = kobo_opds::parse(bytes, &base) else {
             context.log(LogLevel::Warn, format!("unreadable answer from {base}"));
+            if matches!(purpose, FeedPurpose::Federated { .. }) {
+                self.advance_federated(context);
+                return;
+            }
             self.problem = Some("That catalog's answer could not be read.".to_owned());
             self.view = View::Shelf;
             return;
@@ -1859,7 +1882,19 @@ impl Gutenbird {
             FeedPurpose::Federated { catalog } => {
                 let name = self.catalogs[catalog].name.clone();
                 if let Some(entry) = self.stack.last_mut() {
-                    let room = MAX_PUBLICATIONS.saturating_sub(entry.feed.publications.len());
+                    let room = MAX_PUBLICATIONS.saturating_sub(
+                        entry.feed.publications.len() + entry.feed.navigation.len(),
+                    );
+                    let links = feed.navigation.len().min(room);
+                    entry
+                        .navigation_sources
+                        .extend(std::iter::repeat_n(catalog, links));
+                    entry
+                        .feed
+                        .navigation
+                        .extend(feed.navigation.into_iter().take(links));
+                    entry.nav_covers.resize(entry.feed.navigation.len(), None);
+                    let room = room - links;
                     let taken: Vec<Publication> =
                         feed.publications.into_iter().take(room).collect();
                     entry.sources.extend(std::iter::repeat_n(name, taken.len()));
@@ -2132,6 +2167,8 @@ impl Gutenbird {
         }
         let Some(catalog) = self.all_queue.pop_front() else {
             self.federating = false;
+            self.want_covers(context);
+            self.hydrate_visible(context);
             self.show(context);
             return;
         };
@@ -2219,10 +2256,10 @@ impl Gutenbird {
         // is still a shelf of things to open, and drawing it as a list while
         // a second list of books sat underneath gave the page two paginations
         // and left the books past the first screenful unreachable.
-        let shown_screen = if entry.feed.publications.is_empty() {
-            Self::navigation_grid(entry, &self.nav_letters, screen)
+        let shown_screen = if let Some(first) = entry.first_book() {
+            self.publication_grid(first, entry, screen)
         } else {
-            self.publication_grid(context, entry, screen)
+            Self::navigation_grid(entry, &self.nav_letters, screen)
         };
         Self::paginated(entry, shown_screen)
     }
@@ -2295,11 +2332,10 @@ impl Gutenbird {
 
     fn publication_grid(
         &self,
-        _context: &Context,
+        first: usize,
         entry: &StackEntry,
         screen: ScreenBuilder,
     ) -> ScreenBuilder {
-        let first = entry.page * SHELF_PAGE;
         let tiles = entry
             .feed
             .publications
@@ -2979,21 +3015,17 @@ impl Gutenbird {
     fn took_nav_cover(&mut self, context: &mut Context, bytes: &[u8], href: &str) {
         let (cell_width, cell_height) = context.metrics().tile_body(TileShape::Portrait);
         if let (Ok(width), Ok(height)) = (u32::try_from(cell_width), u32::try_from(cell_height)) {
-            if let Ok(picture) = decode_for_panel(context, bytes) {
+            if let Ok(picture) = kobo_image::decode_for_panel(bytes, context.panel_shows_colour()) {
                 if let Ok(mut picture) = picture.fit_enlarging(width, height) {
                     picture.dither(kobo_image::PANEL_GREYS);
                     let handle = PictureHandle(NAV_COVER_HANDLE_BASE + self.nav_cover_handle);
                     self.nav_cover_handle =
                         self.nav_cover_handle.wrapping_add(1) % NAV_COVER_HANDLES;
                     let (drawn_width, drawn_height) = (picture.width(), picture.height());
-                    let colour = picture.colour().map(<[u8]>::to_vec);
-                    if let Some(reference) = context.put_picture_shown(
-                        handle,
-                        drawn_width,
-                        drawn_height,
-                        picture.into_grey(),
-                        colour,
-                    ) {
+                    let (grey, colour) = picture.into_planes();
+                    if let Some(reference) =
+                        context.put_picture_shown(handle, drawn_width, drawn_height, grey, colour)
+                    {
                         if let Some(entry) = self.stack.last_mut() {
                             if let Some(at) = entry
                                 .feed
@@ -3062,7 +3094,9 @@ impl Gutenbird {
         let Some(entry) = self.stack.last() else {
             return;
         };
-        let first = entry.page * SHELF_PAGE;
+        let Some(first) = entry.first_book() else {
+            return;
+        };
         let (cell_width, cell_height) = context.metrics().tile_body(TileShape::Portrait);
         let Ok(cell_width) = u32::try_from(cell_width) else {
             return;
@@ -3196,7 +3230,7 @@ impl Gutenbird {
         let Ok(cell_height) = u32::try_from(cell_height) else {
             return false;
         };
-        let Ok(picture) = decode_for_panel(context, bytes) else {
+        let Ok(picture) = kobo_image::decode_for_panel(bytes, context.panel_shows_colour()) else {
             self.set_a_cover(context, index, cell_width, cell_height);
             return false;
         };
@@ -3210,10 +3244,8 @@ impl Gutenbird {
         picture.dither(kobo_image::PANEL_GREYS);
         let handle = PictureHandle(u32::try_from(index).unwrap_or(0));
         let (width, height) = (picture.width(), picture.height());
-        let colour = picture.colour().map(<[u8]>::to_vec);
-        let Some(reference) =
-            context.put_picture_shown(handle, width, height, picture.into_grey(), colour)
-        else {
+        let (grey, colour) = picture.into_planes();
+        let Some(reference) = context.put_picture_shown(handle, width, height, grey, colour) else {
             return false;
         };
         if let Some(entry) = self.stack.last_mut() {
@@ -3328,23 +3360,25 @@ impl Gutenbird {
 
     fn took_open_cover(&mut self, context: &mut Context, bytes: &[u8]) -> bool {
         let (width, height) = OPEN_COVER_PX;
-        let Ok(picture) = kobo_image::decode(bytes) else {
+        let Ok(picture) = kobo_image::decode_for_panel(bytes, context.panel_shows_colour()) else {
             return false;
         };
         if picture.width() < MIN_COVER_PX || picture.height() < MIN_COVER_PX {
             return false;
         }
-        let Ok(mut picture) = picture.fit_enlarging(width, height) else {
+        // Centre both planes in the reserved box so the text below stays put.
+        let Ok(mut picture) = kobo_image::sleep::placed(
+            &picture,
+            (width, height),
+            kobo_image::sleep::Border::White(0),
+        ) else {
             return false;
         };
         picture.dither(kobo_image::PANEL_GREYS);
-        // Padded out to the reserved box rather than handed over at whatever
-        // size it came back. A cover an eighth taller than three by two would
-        // otherwise be an eighth taller on the page than the frame that was
-        // standing in for it, and the block underneath would move by that much
-        // at the moment it arrived -- which is the whole thing being fixed.
-        let padded = on_paper(&picture, width, height);
-        let Some(reference) = context.put_picture(OPEN_COVER_HANDLE, width, height, padded) else {
+        let (grey, colour) = picture.into_planes();
+        let Some(reference) =
+            context.put_picture_shown(OPEN_COVER_HANDLE, width, height, grey, colour)
+        else {
             return false;
         };
         self.open_cover = Some(reference);
@@ -3613,7 +3647,21 @@ impl Gutenbird {
         let read_ms = started.elapsed().as_millis();
         let downloaded = download.bytes.len();
         let _ = name;
-        if let Ok(document) = result {
+        if let Ok(mut document) = result {
+            // A catalogue can identify a plain-text title without guessing
+            // from capitalisation or promoting the first sentence of a book.
+            if download.kind == DownloadKind::Text {
+                if let (Some(book), Some(first)) = (&self.open, document.blocks.first_mut()) {
+                    if let kobo_doc::Block::Paragraph(text) = first {
+                        if text.trim() == book.title.trim() && text.chars().count() <= 160 {
+                            *first = kobo_doc::Block::Heading {
+                                level: 1,
+                                text: std::mem::take(text),
+                            };
+                        }
+                    }
+                }
+            }
             let blocks = document.blocks.len();
             let named = (document.title.clone(), document.author.clone());
             let started = std::time::Instant::now();
@@ -3880,12 +3928,7 @@ fn outcome_name(outcome: &TaskOutcome) -> String {
 }
 
 fn shelf_pages(entry: &StackEntry) -> usize {
-    let shown = if entry.feed.publications.is_empty() {
-        entry.feed.navigation.len()
-    } else {
-        entry.feed.publications.len()
-    };
-    shown.div_ceil(SHELF_PAGE).max(1)
+    (entry.navigation_pages() + entry.feed.publications.len().div_ceil(SHELF_PAGE)).max(1)
 }
 
 /// The blob name a book is kept under, and the key its reading place is kept
@@ -3970,43 +4013,6 @@ fn decode_library(bytes: &[u8]) -> Vec<OnDevice> {
 
 fn cover_key(url: &str) -> String {
     kobo_sdk::cache_key(format!("cover.{:08x}", stamp(url)))
-}
-
-/// Centres a picture on a sheet of exactly `width` by `height`.
-///
-/// The renderer draws a picture at the shape it was handed, so a cover handed
-/// over at its own shape has a height decided by its publisher -- and a page
-/// cannot reserve room for a number it does not know yet. Padding moves that
-/// variation into a margin of white, which on white paper is nothing to look
-/// at, and leaves everything below the cover exactly where it was first drawn.
-///
-/// A picture larger than the sheet in either direction is cropped rather than
-/// scaled: callers fit before they get here, and silently resampling would
-/// disagree with what was measured.
-fn on_paper(picture: &kobo_image::Picture, width: u32, height: u32) -> Vec<u8> {
-    let sheet_width = usize::try_from(width).unwrap_or(0);
-    let sheet_height = usize::try_from(height).unwrap_or(0);
-    let mut sheet = vec![u8::MAX; sheet_width * sheet_height];
-    let source_width = usize::try_from(picture.width()).unwrap_or(0);
-    let copied_width = source_width.min(sheet_width);
-    let copied_height = usize::try_from(picture.height())
-        .unwrap_or(0)
-        .min(sheet_height);
-    let left = (sheet_width - copied_width) / 2;
-    let top = (sheet_height - copied_height) / 2;
-    let grey = picture.grey();
-    for row in 0..copied_height {
-        let from = row * source_width;
-        let to = (top + row) * sheet_width + left;
-        let (Some(source), Some(target)) = (
-            grey.get(from..from + copied_width),
-            sheet.get_mut(to..to + copied_width),
-        ) else {
-            break;
-        };
-        target.copy_from_slice(source);
-    }
-    sheet
 }
 
 fn stamp(url: &str) -> u32 {
@@ -4943,7 +4949,11 @@ impl KoboApp for Gutenbird {
             for (index, navigation) in entry.feed.navigation.iter().enumerate() {
                 if action == action_id(&format!("nav-{index}")) {
                     let href = navigation.href.clone();
-                    self.follow(context, href);
+                    if let Some(&catalog) = entry.navigation_sources.get(index) {
+                        self.spawn_feed(context, href, FeedPurpose::Push { catalog });
+                    } else {
+                        self.follow(context, href);
+                    }
                     return;
                 }
             }
@@ -6496,6 +6506,35 @@ Please read this before you distribute or use this work.\n";
     }
 
     #[test]
+    fn details_pad_the_cover_without_losing_its_colour() {
+        let png = kobo_image::encode_png_rgb(96, 96, &[196, 48, 26].repeat(96 * 96)).unwrap();
+        for colour in [false, true] {
+            let mut runner = AppRunner::new(Gutenbird::default()).showing_colour(colour);
+            let mut context = runner.context();
+            assert!(runner.app_mut().took_open_cover(&mut context, &png));
+            let Command::PutPicture {
+                width,
+                height,
+                pixels,
+                ..
+            } = &context.commands()[0]
+            else {
+                panic!("missing cover")
+            };
+            assert_eq!((*width, *height), super::OPEN_COVER_PX);
+            assert_eq!(
+                pixels.len(),
+                (*width * *height) as usize * if colour { 3 } else { 1 }
+            );
+            assert_eq!(pixels[0], 255);
+            if colour {
+                let centre = (height / 2 * width + width / 2) as usize * 3;
+                assert_eq!(&pixels[centre..centre + 3], &[196, 48, 26]);
+            }
+        }
+    }
+
+    #[test]
     fn a_book_with_no_picture_has_its_cover_set_in_type() {
         let book = publication("Plain Book", vec![epub_acquisition("https://x/1.epub")]);
         let mut app = app_with_stack(Feed::default());
@@ -6900,6 +6939,39 @@ Please read this before you distribute or use this work.\n";
             entry.next.is_none(),
             "paging followed a host the reader never asked for"
         );
+    }
+
+    #[test]
+    fn every_catalog_keeps_links_and_direct_books_on_reachable_pages() {
+        let mut app = app_with_stack(Feed::default());
+        let mut context = Context::default();
+        for (catalog, answer) in [
+            (
+                0,
+                r#"{"publications":[{"metadata":{"title":"Emma"},"links":[{"rel":"http://opds-spec.org/acquisition/open-access","href":"https://a.example/1.epub","type":"application/epub+zip"}]}]}"#,
+            ),
+            (
+                1,
+                r#"{"navigation":[{"title":"Jane Austen","href":"https://b.example/2"}]}"#,
+            ),
+        ] {
+            app.took_feed(
+                &mut context,
+                answer.as_bytes(),
+                super::FeedPurpose::Federated { catalog },
+                BASE.to_owned(),
+            );
+        }
+        let shelf = app.stack.last().unwrap();
+        assert_eq!(super::shelf_pages(shelf), 2);
+        assert_eq!(shelf.navigation_sources, [1]);
+        assert!(screen_text(&app.shelf_screen(&context))
+            .join(" ")
+            .contains("Jane Austen"));
+        app.stack.last_mut().unwrap().page = 1;
+        assert!(screen_text(&app.shelf_screen(&context))
+            .join(" ")
+            .contains("Emma"));
     }
 
     #[test]
@@ -9247,20 +9319,5 @@ mod device_tests {
         assert_eq!(decoded, vec![tabbed, record("book-00000001", "Emma")]);
         assert!(decode_library(b"book-1\tonly two fields\n").is_empty());
         assert!(decode_library(b"not-a-book\tT\tA\t\t\n").is_empty());
-    }
-}
-
-/// Reads a cover for the panel it will be shown on: in colour where the reader
-/// can show colour, since a cover is the one picture here worth it, and in grey
-/// everywhere else, where a colour read would cost twice the memory to draw
-/// the same thing.
-fn decode_for_panel(
-    context: &Context,
-    bytes: &[u8],
-) -> Result<kobo_image::Picture, kobo_image::ImageError> {
-    if context.panel_shows_colour() {
-        kobo_image::decode_colour(bytes)
-    } else {
-        kobo_image::decode(bytes)
     }
 }

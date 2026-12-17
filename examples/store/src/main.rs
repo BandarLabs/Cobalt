@@ -308,7 +308,13 @@ impl Store {
         if compact {
             return screen;
         }
-        screen.section_with_value(title, format!("{} / {}", page + 1, pages.max(1)))
+        if self.offers_update_all() && pages > 1 {
+            screen.section_with_value(title, format!("{} / {}", page + 1, pages))
+        } else if self.refreshing || self.filter != Filter::All {
+            screen.section(title)
+        } else {
+            screen
+        }
     }
 
     /// The four tab labels, each with its count where `counts` says so.
@@ -476,7 +482,12 @@ impl Store {
             .map(|entry| (page, entry.id.clone()));
         self.page = page;
         self.anchor = anchor;
-        if pages > 1 || update_all {
+        if pages > 1 && !update_all {
+            screen = screen.page_turns(PREVIOUS, NEXT).page_position(
+                u16::try_from(page + 1).unwrap_or(1),
+                u16::try_from(pages).unwrap_or(1),
+            );
+        } else if update_all {
             let mut actions = Vec::new();
             if page > 0 {
                 actions.push((PREVIOUS, "Previous", Some(Glyph::Previous)));
