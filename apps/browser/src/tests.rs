@@ -121,7 +121,7 @@ fn post_review_does_not_send_and_cancel_returns_to_form() {
     runner.action(action_id("form-0"));
     let history = runner.app().history.entries().len();
     runner.action(action_id("submit-form"));
-    assert_eq!(runner.app().view, View::PostConfirm(0));
+    assert_eq!(runner.app().view, View::PostConfirm(0, None));
     assert!(runner.app().pending.is_none());
     assert_eq!(runner.app().history.entries().len(), history);
     runner.action(action_id("cancel-post"));
@@ -2083,7 +2083,7 @@ fn explicit_get_submitter_uses_only_the_chosen_button_value() {
 }
 
 #[test]
-fn offscreen_submitter_cannot_submit_and_post_choice_still_never_sends() {
+fn offscreen_submitter_cannot_submit_and_post_choice_waits_for_review() {
     let mut runner = runner(TextScale::Default);
     let mut html =
         "<!doctype html><title>Many controls</title><form action='https://forms.invalid/search'>"
@@ -2099,7 +2099,7 @@ fn offscreen_submitter_cannot_submit_and_post_choice_still_never_sends() {
     open_web_page(&mut runner,"<!doctype html><title>POST choices</title><form method=post><input name=q><input type=submit name=go value=one><input type=submit name=go value=two></form>");
     runner.action(action_id("form-0"));
     runner.action(action_id("submit-field-2"));
-    assert_eq!(runner.app().view, View::PostConfirm(0));
+    assert_eq!(runner.app().view, View::PostConfirm(0, Some(2)));
     assert!(runner.app().pending.is_none());
 }
 
@@ -6269,62 +6269,122 @@ fn zoom_reflows_long_reader_pages_without_a_second_layout() {
 }
 
 #[test]
-fn search_home_is_an_editable_form_with_a_real_destination() {
-    let google = concat!(
-        "<title>Google</title><img alt=Google src=/mark.png>",
-        "<form action=/search><input name=q><input type=submit value=Search></form>",
-    );
-    let duck = concat!(
-        "<title>Search</title><form method=post action=/html/>",
-        "<input type=search name=q><input type=submit value=Search></form>",
-    );
-    for (start, page, document, result) in [
-        (
-            "https://google.com/",
-            "https://www.google.com/",
-            google,
-            "https://www.google.com/search?q=tea",
+fn a_single_query_control_uses_the_original_action_and_submitter() {
+    let mut r = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut r,
+        concat!(
+            "<title>Search</title><img alt=Mark src=/mark.png>",
+            "<form action=/find><input name=q><input type=submit value=Search></form>"
         ),
-        (
-            "https://duckduckgo.com/",
-            "https://html.duckduckgo.com/html/",
-            duck,
-            "https://html.duckduckgo.com/html/?q=tea",
-        ),
+    );
+    assert!(r.app().panel.is_some());
+    assert!(!put_pictures(&commands).is_empty());
+    r.action(action_id("edit-search"));
+    r.app_mut().form_entry.open_with("tea cups");
+    r.action(action_id("kb.enter"));
+    assert!(
+        matches!(&r.app().view,View::Loading(url) if url.to_string()=="https://example.com/find?q=tea+cups")
+    );
+}
+
+#[test]
+fn typed_addresses_are_not_rewritten_to_named_search_providers() {
+    for url in [
+        "https://google.com/",
+        "https://duckduckgo.com/",
+        "https://duckduckgo.com/?q=tea",
     ] {
         let mut r = runner(TextScale::Default);
-        r.open_url(start);
-        let commands = r.task_outcome(
-            pending_task(&r),
-            TaskOutcome::Completed(document.as_bytes().to_vec()),
-        );
-        assert_eq!(r.app().loaded.as_ref().unwrap().url.to_string(), page);
-        assert!(r.app().panel.is_some());
-        assert!(!put_pictures(&commands).is_empty());
-        r.action(action_id("edit-search"));
-        assert!(r.app().form_entry.is_open());
-        r.app_mut().form_entry.open_with("tea");
-        r.action(action_id("kb.enter"));
-        assert!(
-            matches!(&r.app().view, View::Loading(url) if url.to_string() == result),
-            "{:?}",
-            r.app().view
-        );
+        r.open_url(url);
+        assert!(matches!(&r.app().view, View::Loading(target) if target.to_string()==url));
     }
 }
 
 #[test]
-fn other_sites_keep_their_forms_and_search_parameters() {
+fn post_submits_once_after_review_and_displays_the_actual_reply() {
     let mut r = runner(TextScale::Default);
     open_web_page(
         &mut r,
-        "<img alt=Google src=/mark.png><form action=/search><input name=q></form>",
+        concat!(
+            "<form action='/find?lang=en#top' method=POST><input name=q>",
+            "<input type=submit name=b value=''></form>"
+        ),
+    );
+    r.action(action_id("edit-search"));
+    r.app_mut().form_entry.open_with("tea & milk");
+    r.action(action_id("kb.enter"));
+    assert_eq!(r.app().view, View::PostConfirm(0, None));
+    assert!(r.app().pending.is_none());
+    let commands = r.action(action_id("send-post"));
+    assert!(commands.iter().any(|c|matches!(c,kobo_sdk::Command::Spawn{work:Task::Post{url,body,content_type,credential:None,..},..}
+        if url=="https://example.com/find?lang=en" && body=="q=tea+%26+milk&b=" && content_type=="application/x-www-form-urlencoded")));
+    let id = pending_task(&r);
+    r.action(action_id("send-post"));
+    assert_eq!(pending_task(&r), id);
+    r.task_outcome(
+        id,
+        TaskOutcome::Completed(b"<title>Results</title><p>Cup of tea</p>".to_vec()),
     );
     assert!(r.app().panel.is_none());
-    r.open_url("https://duckduckgo.com/?q=somebody");
-    assert!(
-        matches!(&r.app().view,View::Loading(url) if url.to_string()=="https://duckduckgo.com/?q=somebody")
+    assert!(r
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .document
+        .visible_text()
+        .contains("Cup of tea"));
+}
+
+#[test]
+fn image_form_review_carries_the_hidden_token_and_button_value() {
+    let mut r = runner(TextScale::Default);
+    let token = "a".repeat(900);
+    open_web_page(
+        &mut r,
+        &format!(
+            r#"<form method="post" id="f">
+        <input type="hidden" name="ct" value="{token}">
+        <label><input type="checkbox" name="x"><img src="/a.png"></label>
+        <label><input type="checkbox" name="y"><img src="/b.png"></label>
+        <button form="f" name="submit" value="yes">Send</button></form>"#
+        ),
     );
+    r.action(action_id("choose-2"));
+    r.action(action_id("review-choices"));
+    assert_eq!(r.app().view, View::PostConfirm(0, None));
+    let commands = r.action(action_id("send-post"));
+    assert!(commands.iter().any(
+        |c| matches!(c,kobo_sdk::Command::Spawn{work:Task::Post{body,..},..}
+        if body==&format!("ct={token}&y=on&submit=yes"))
+    ));
+}
+
+#[test]
+fn immediate_refresh_follows_the_sites_noscript_destination_as_get() {
+    let mut r = runner(TextScale::Default);
+    let requests = open_web_page(
+        &mut r,
+        r#"<head><noscript><meta content="0; url=&quot;/html/&quot;" http-equiv="refresh"></noscript></head>"#,
+    );
+    assert_eq!(fetches(&requests)[0].1, "https://example.com/html/");
+    let url = Url::parse("https://example.com/").unwrap();
+    let body = br#"<body><noscript><style>p{display:none}</style><meta content="0;url=/enable" http-equiv="refresh"></noscript>"#;
+    assert_eq!(
+        kobo_web_document::immediate_refresh(body, &url)
+            .unwrap()
+            .path(),
+        "/enable"
+    );
+    for markup in [
+        "<meta http-equiv=refresh content='5;url=/delay'>",
+        "<meta http-equiv=refresh content='0;url=http://invalid.net/'>",
+        "<script>let s = \"<meta http-equiv=refresh content='0;url=/script'>\"</script>",
+        "<meta http-equiv=refresh content='0;url=/#again'>",
+    ] {
+        assert!(kobo_web_document::immediate_refresh(markup.as_bytes(), &url).is_none());
+    }
 }
 
 #[test]
@@ -6475,5 +6535,42 @@ fn a_linked_photo_survives_its_script_only_placeholder() {
             .iter()
             .any(|piece| matches!(piece, Piece::Picture { image: 0, .. })),
         "{pieces:?}"
+    );
+}
+
+#[test]
+fn a_link_menu_and_long_footer_leave_the_query_field_interactive() {
+    let mut r = runner(TextScale::Default);
+    use std::fmt::Write;
+    let mut links = String::new();
+    for n in 0..15 {
+        write!(links, "<a href='/{n}'>Link {n}</a> ").unwrap();
+    }
+    let commands = open_web_page(&mut r, &format!(
+        "<!doctype html><ul><li><a href='/news'>News</a></li><li><a href='/images'>Images</a></li></ul>
+        <img src='/logo.png' alt='Logo'><p><a href='/more'>More options</a></p>
+        <form action='/search'><input name='q'><button>Search</button></form>
+        <p>Available in {links}</p><p>Copyright <a href='/terms'>Terms</a> and <a href='/privacy'>Privacy</a></p>"));
+    assert!(!put_pictures(&commands).is_empty());
+    r.action(action_id("edit-search"));
+    r.app_mut().form_entry.open_with("a b");
+    r.action(action_id("kb.enter"));
+    assert!(
+        matches!(&r.app().view, View::Loading(url) if url.to_string()=="https://example.com/search?q=a+b")
+    );
+}
+
+#[test]
+fn a_submit_caption_never_becomes_the_value_of_an_empty_button() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(
+        &mut r,
+        r#"<form action="/find"><input type=search name=q><input type=submit name=search value=""><input type=hidden name=form value=home></form>"#,
+    );
+    r.action(action_id("edit-search"));
+    r.app_mut().form_entry.open_with("tea");
+    r.action(action_id("kb.enter"));
+    assert!(
+        matches!(&r.app().view, View::Loading(url) if url.to_string()=="https://example.com/find?q=tea&search=&form=home")
     );
 }

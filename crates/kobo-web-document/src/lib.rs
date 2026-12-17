@@ -388,6 +388,53 @@ pub fn parse_coloured_document(bytes: &[u8], url: &Url, limits: &Limits) -> Docu
     parse_with_styles(bytes, url, limits, true, true)
 }
 
+/// Read an immediate HTML refresh with scripting disabled, including a
+/// noscript fallback in the body. Ignore script strings and comments.
+#[must_use]
+pub fn immediate_refresh(bytes: &[u8], current: &Url) -> Option<Url> {
+    let head = &bytes[..bytes.len().min(32 * 1024)];
+    if !head.windows(7).any(|s| s.eq_ignore_ascii_case(b"refresh")) {
+        return None;
+    }
+    let options = html5ever::ParseOpts {
+        tree_builder: html5ever::tree_builder::TreeBuilderOpts {
+            scripting_enabled: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let tree = html5ever::parse_document(dom::Sink::new(head.len()), options)
+        .one(String::from_utf8_lossy(head).as_ref())
+        .into_nodes();
+    let tag = |i: usize| match &tree[i].data {
+        dom::Data::Element { name, .. } => name.local.as_ref(),
+        _ => "",
+    };
+    for (i, node) in tree.iter().enumerate() {
+        if tag(i) != "meta"
+            || !css::attribute(&tree, i, "http-equiv")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh"))
+        {
+            continue;
+        }
+        let parent = node.parent?;
+        if tag(parent) != "head" && tag(parent) != "noscript" {
+            continue;
+        }
+        let (delay, target) = css::attribute(&tree, i, "content")?.split_once(';')?;
+        if delay.trim() != "0" {
+            return None;
+        }
+        let (name, value) = target.split_once('=')?;
+        if !name.trim().eq_ignore_ascii_case("url") {
+            return None;
+        }
+        let url = current.join(value.trim().trim_matches(['\'', '"'])).ok()?;
+        return (url.scheme() == Scheme::Https && !current.same_document(&url)).then_some(url);
+    }
+    None
+}
+
 fn parse_with_styles(
     bytes: &[u8],
     url: &Url,

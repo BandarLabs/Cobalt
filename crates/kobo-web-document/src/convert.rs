@@ -1607,14 +1607,34 @@ impl Converter<'_> {
                 }
                 continue;
             }
-            if self.tag(node) == Some("input") {
+            if matches!(self.tag(node), Some("input" | "button")) {
+                let button = self.tag(node) == Some("button");
                 let kind = self
                     .attr(node, "type")
-                    .unwrap_or("text")
+                    .unwrap_or(if button { "submit" } else { "text" })
                     .to_ascii_lowercase();
+                if button && kind != "submit" {
+                    continue;
+                }
+                if kind == "submit"
+                    && (["formaction", "formmethod", "formenctype"]
+                        .iter()
+                        .any(|k| self.attr(node, k).is_some())
+                        || self
+                            .attr(node, "form")
+                            .is_some_and(|owner| self.attr(handle, "id") != Some(owner)))
+                {
+                    // Do not send a different request from the button's declared action.
+                    return None;
+                }
                 let name = self.attr(node, "name").map(str::to_owned);
                 let value = self.attr(node, "value").unwrap_or("").to_owned();
-                if name.as_ref().is_some_and(|n| n.len() > 128) || value.len() > 512 {
+                // Opaque form tokens can be longer than editable text.
+                let limit = if kind == "hidden" { 4096 } else { 512 };
+                if name.as_ref().is_some_and(|n| n.len() > 128) || value.len() > limit {
+                    if method == Method::Post {
+                        return None;
+                    }
                     continue;
                 }
                 let before = fields.len();
@@ -1677,11 +1697,9 @@ impl Converter<'_> {
                     }
                     ("submit", name) => fields.push(Field::Submit {
                         name,
-                        value: if value.is_empty() {
-                            "Submit".to_owned()
-                        } else {
-                            value
-                        },
+                        // A fallback caption is presentation only. An empty
+                        // named button must still serialize as name=.
+                        value,
                     }),
                     _ => {}
                 }

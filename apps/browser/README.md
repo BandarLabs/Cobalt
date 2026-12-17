@@ -25,12 +25,11 @@ Use **More → Page tools** for Reader, Page view, sections and links.
 Reader paginates text and uses native controls. Page view preserves supported
 styles and images. Tap a link on the page or choose it from Links. Use the
 page edges to turn pages and the Zoom panel to increase, decrease or reset
-the size. GET forms can submit data. POST forms stop at review.
-
-Browse uses the search fields and links in the HTML returned by Google and
-DuckDuckGo. It opens DuckDuckGo’s HTML site for script-free searches. When a
-site asks you to select pictures, Browse shows the images with their checkboxes.
-It cannot submit a POST verification form or run a script-only redirect.
+the size. Browse uses the page’s own form actions, links and submit buttons.
+URL-encoded POST forms show the destination before sending over HTTPS.
+Browse sends the form once and keeps the response out of the GET cache.
+Immediate HTML refreshes can follow a site’s no-script fallback. Pages that
+require JavaScript can still refuse a search or ask for verification.
 
 Page view uses two panel pixels per CSS pixel at 100%. It draws text at panel
 resolution and sends only the visible page. Colour screens and link-heavy

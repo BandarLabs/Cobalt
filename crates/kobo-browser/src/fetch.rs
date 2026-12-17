@@ -59,6 +59,7 @@ pub fn sniff(body: &[u8]) -> Kind {
         b"<html",
         b"<head",
         b"<body",
+        b"<form",
         b"<title",
         b"<meta",
         b"<p",

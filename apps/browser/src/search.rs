@@ -2,8 +2,8 @@
 //! Sources, destinations and field values come from the parsed document.
 //! No remote renderer or script execution is involved.
 use super::{
-    action_id, address, forms, page_mode, pictures, ActionId, Context, Document, Field, Loaded,
-    ScreenBuilder, TaskId, TaskOutcome, Url,
+    action_id, forms, page_mode, pictures, ActionId, Context, Document, Field, Loaded,
+    ScreenBuilder, TaskId, TaskOutcome,
 };
 use crate::image_supply::ImageSupply;
 use kobo_sdk::{PictureHandle, TilePicture};
@@ -17,8 +17,7 @@ pub(super) const QUERY: &str = FIELD;
 
 #[derive(Debug)]
 enum Layout {
-    Home {
-        google: bool,
+    Query {
         form: usize,
         field: usize,
     },
@@ -54,20 +53,37 @@ fn plain(parts: &[Inline]) -> String {
     s
 }
 
-fn query_field(f: &kobo_web_document::Form, google: bool, url: &Url) -> Option<usize> {
-    if google
-        && (f.method != Method::Get
-            || f.action.path() != "/search"
-            || f.action.origin() != url.origin())
-    {
+// A compact form may use the page's own query control, images, text and
+// links. Fall back to the regular paginator for any unrepresented content.
+fn query_field(doc: &Document, f: &kobo_web_document::Form) -> Option<usize> {
+    if !f.urlencoded || doc.blocks.len() > 14 || doc.links.len() > 24 || doc.images().len() > 1 {
         return None;
     }
-    f.fields.iter().position(|field| {
-        matches!(field,
-            Field::Text { name, readonly: false, .. }
-            | Field::TextArea { name, readonly: false, .. } if name == "q"
-        )
-    })
+    let mut query = None;
+    let mut buttons = 0;
+    for (i, field) in f.fields.iter().enumerate() {
+        match field {
+            Field::Text {
+                name,
+                readonly: false,
+                value,
+                ..
+            }
+            | Field::TextArea {
+                name,
+                readonly: false,
+                value,
+                ..
+            } if name == "q" && value.is_empty() && query.is_none() => query = Some(i),
+            Field::Hidden { .. } => {}
+            Field::Submit { .. } => buttons += 1,
+            _ => return None,
+        }
+    }
+    if !(1..=2).contains(&buttons) {
+        return None;
+    }
+    query
 }
 
 impl Panel {
@@ -121,41 +137,16 @@ impl Panel {
                 prompt,
             }
         } else {
-            let google = matches!(
-                url.origin().as_str(),
-                "https://www.google.com" | "https://google.com"
-            ) && url.path() == "/";
-            let duck = matches!(
-                url.origin().as_str(),
-                "https://duckduckgo.com"
-                    | "https://www.duckduckgo.com"
-                    | "https://html.duckduckgo.com"
-            ) && matches!(url.path(), "/" | "/html/" | "/html");
-            if !google && !duck
-                || url
-                    .query()
-                    .is_some_and(|q| q.split('&').any(|s| s.starts_with("q=")))
-            {
+            let [f] = forms.as_slice() else {
                 return None;
+            };
+            let field = query_field(doc, f)?;
+            if let Some(image) = doc.images().first() {
+                sources.push(("logo".into(), image.src.clone()));
+            } else if let Some(icon) = &doc.icon {
+                sources.push(("logo".into(), icon.clone()));
             }
-            let (form, field) = forms
-                .iter()
-                .enumerate()
-                .find_map(|(i, f)| query_field(f, google, url).map(|field| (i, field)))?;
-            if google {
-                let im = doc
-                    .images()
-                    .into_iter()
-                    .find(|im| im.alt.eq_ignore_ascii_case("Google"))?;
-                sources.push(("logo".into(), im.src.clone()));
-            } else if let Some(icon) = doc.icon.clone() {
-                sources.push(("logo".into(), icon));
-            }
-            Layout::Home {
-                google,
-                form,
-                field,
-            }
+            Layout::Query { form: 0, field }
         };
         let mut supply = ImageSupply::default();
         supply.begin(context, &sources);
@@ -187,17 +178,12 @@ impl Panel {
 
     pub(super) fn editor(&self) -> Option<(usize, usize)> {
         match self.layout {
-            Layout::Home { form, field, .. } => Some((form, field)),
+            Layout::Query { form, field, .. } => Some((form, field)),
             Layout::Choices { .. } => None,
         }
     }
-    pub(super) fn target(&self, loaded: &Loaded, submit: Option<usize>) -> Option<Url> {
-        let Layout::Home {
-            google,
-            form,
-            field,
-        } = self.layout
-        else {
+    pub(super) fn target(&self, loaded: &Loaded, submit: Option<usize>) -> Option<forms::Target> {
+        let Layout::Query { form, field } = self.layout else {
             return None;
         };
         let f = *forms::forms(&loaded.document.blocks).get(form)?;
@@ -208,15 +194,17 @@ impl Panel {
         if value.trim().is_empty() {
             return None;
         }
-        if google {
-            forms::get_url(f, submit.or_else(|| forms::default_submit(f)))
+        if f.method == Method::Get {
+            forms::get_url(f, submit.or_else(|| forms::default_submit(f))).map(forms::Target::Get)
         } else {
-            Url::parse(&format!(
-                "{}{}",
-                address::DEFAULT_SEARCH,
-                address::encode_query(value.trim())
-            ))
-            .ok()
+            Some(forms::Target::Review(form, submit))
+        }
+    }
+
+    pub(super) fn review(&self, action: ActionId) -> Option<usize> {
+        match self.layout {
+            Layout::Choices { form, .. } if action == action_id("review-choices") => Some(form),
+            _ => None,
         }
     }
 
@@ -261,17 +249,12 @@ impl Panel {
         }
         let mut canvas = Canvas::new(size, &loaded.document)?;
         match &self.layout {
-            Layout::Home {
-                google,
-                form,
-                field,
-            } => canvas.home(
+            Layout::Query { form, field } => canvas.home(
                 &loaded.document,
-                *google,
                 *form,
                 *field,
                 self.supply.outcome().and_then(|m| m.get("logo")),
-            ),
+            )?,
             Layout::Choices {
                 form,
                 fields,
@@ -453,97 +436,87 @@ impl Canvas {
     fn home(
         &mut self,
         doc: &Document,
-        google: bool,
         form: usize,
         field: usize,
         logo: Option<&Vec<u8>>,
-    ) {
+    ) -> Option<()> {
         let (w, h) = (self.width, self.height);
-        let unit = |d: i32| ((d * w.min(h * 10 / 9) + 536) / 1072).max(1);
         let cx = w / 2;
         let f = forms::forms(&doc.blocks)[form];
-        let (head, languages, footer, advanced) = home_links(doc, google);
-        if google {
-            self.link_row(doc, &head, h / 16, unit(31), unit(56), unit(84));
+        let mut rows = Vec::new();
+        if doc.images().is_empty() && doc.icon.is_some() {
+            rows.push(Row::Image(None));
         }
-        let logo_y = if google { h * 24 / 100 } else { h * 26 / 100 };
-        if google {
-            if !logo.is_some_and(|b| self.image(b, cx, logo_y, unit(478), unit(162))) {
-                self.label("Google", cx, logo_y, w - 60, unit(96), true, 26);
-            }
-        } else {
-            let mark = unit(166);
-            if let Some(b) = logo {
-                self.image(b, cx, logo_y - mark / 3, mark, mark);
-            }
-            self.label(
-                "DuckDuckGo",
-                cx,
-                logo_y + unit(95),
-                w - 60,
-                unit(65),
-                true,
-                17,
-            );
-        }
-        self.search_controls(google, f, field);
-        if google {
-            self.link_row(doc, &advanced, h * 59 / 100, unit(27), unit(30), unit(58));
-            if !languages.is_empty() {
-                self.label(
-                    "Google offered in",
-                    cx,
-                    h * 68 / 100,
-                    w,
-                    unit(28),
-                    false,
-                    84,
-                );
-                for (j, row) in languages.chunks(5).take(2).enumerate() {
-                    self.link_row(
-                        doc,
-                        row,
-                        h * 74 / 100 + j as i32 * unit(74),
-                        unit(35),
-                        unit(43),
-                        unit(70),
-                    );
+        for block in &doc.blocks {
+            match block {
+                Block::Image(im) => rows.push(Row::Image(Some(im))),
+                Block::Form(_) => rows.push(Row::Controls),
+                Block::Paragraph { content, .. } => add_rows(&mut rows, content)?,
+                Block::List {
+                    ordered: false,
+                    items,
+                    ..
+                } => {
+                    for item in items {
+                        let [Block::Paragraph { content, .. }] = item.as_slice() else {
+                            return None;
+                        };
+                        if !matches!(content.as_slice(), [Inline::Link { .. }]) {
+                            return None;
+                        }
+                        add_rows(&mut rows, content)?;
+                    }
                 }
+                _ => return None,
             }
         }
-        if footer.is_empty() {
-            return;
+        let total: i32 = rows.iter().map(Row::height).sum();
+        // Leave the input and submit buttons at full size. Allow modest
+        // compression of surrounding navigation on link-heavy pages.
+        if total > 1520 {
+            return None;
         }
-        let y = h - h / 8;
-        self.rect(0, y, w, 2, 0, 188);
-        let split = if footer.len() > 4 { 3 } else { footer.len() };
-        self.link_row(
-            doc,
-            &footer[..split],
-            if footer.len() > split {
-                y + h / 30
+        let mut y = (h - total.min(1190) * h / 1200) / 2;
+        for row in rows {
+            let units = if matches!(row, Row::Controls) || total <= 1190 {
+                row.height()
             } else {
-                y + h / 16
-            },
-            unit(27),
-            unit(44),
-            h / 18,
-        );
-        self.link_row(
-            doc,
-            &footer[split..footer.len().min(split + 4)],
-            y + h * 9 / 100,
-            unit(27),
-            unit(44),
-            h / 18,
-        );
+                row.height() * (1190 - 270) / (total - 270)
+            };
+            let height = units * h / 1200;
+            let middle = y + height / 2;
+            match row {
+                Row::Image(im) => {
+                    let loaded =
+                        logo.is_some_and(|b| self.image(b, cx, middle, w * 2 / 3, height * 4 / 5));
+                    if let Some(im) = im {
+                        if !loaded {
+                            self.label(&im.alt, cx, middle, w - 30, w / 22, true, 45);
+                        }
+                        if let Some(index) = im.link {
+                            self.hit(
+                                w / 6,
+                                y,
+                                w * 2 / 3,
+                                height,
+                                action_id(&super::link_action(index)),
+                            );
+                        }
+                    }
+                }
+                Row::Text(text) => self.label(text, cx, middle, w - 38, w / 35, false, 44),
+                Row::Links(indices) => self.link_row(doc, &indices, middle, w / 32, w / 30, height),
+                Row::Controls => self.search_controls(f, field, y + height / 4),
+            }
+            y += height;
+        }
+        Some(())
     }
 
-    fn search_controls(&mut self, google: bool, f: &kobo_web_document::Form, field: usize) {
+    fn search_controls(&mut self, f: &kobo_web_document::Form, field: usize, bar_y: i32) {
         let (w, h) = (self.width, self.height);
         let unit = |d: i32| ((d * w.min(h * 10 / 9) + 536) / 1072).max(1);
         let cx = w / 2;
-        let bar_y = if google { h * 40 / 100 } else { h * 48 / 100 };
         let bh = unit(104).min(h / 8);
         let bw = w * 87 / 100;
         let left = cx - bw / 2;
@@ -604,7 +577,7 @@ impl Canvas {
             })
             .take(2)
             .collect();
-        let count = if google { buttons.len().max(1) } else { 1 } as i32;
+        let count = buttons.len() as i32;
         let b_w = unit(306);
         let gap = unit(22);
         let y = bar_y + bh + unit(23);
@@ -612,22 +585,15 @@ impl Canvas {
             let (n, text) = buttons.get(j as usize).copied().unwrap_or((0, "Search"));
             let x = cx + ((2 * j - count + 1) * (b_w + gap)) / 2;
             let bh = unit(84);
-            self.rect(
-                x - b_w / 2,
-                y - bh / 2,
-                b_w,
-                bh,
-                unit(13),
-                if google { 232 } else { 25 },
-            );
+            self.rect(x - b_w / 2, y - bh / 2, b_w, bh, unit(13), 25);
             self.label(
-                if google { text } else { "Search" },
+                if text.is_empty() { "Search" } else { text },
                 x,
                 y,
                 b_w - 14,
                 unit(30),
                 false,
-                if google { 12 } else { 255 },
+                255,
             );
             self.hit(
                 x - b_w / 2,
@@ -635,6 +601,30 @@ impl Canvas {
                 b_w,
                 bh,
                 action_id(&format!("search-submit-{n}")),
+            );
+        }
+    }
+
+    fn checkmark(&mut self, left: i32, top: i32) {
+        let w = self.width.min(self.height);
+        let unit = |d: i32| (d * w / 1072).max(1);
+        self.rect(left, top, unit(56), unit(56), unit(28), 255);
+        self.rect(
+            left + unit(7),
+            top + unit(7),
+            unit(42),
+            unit(42),
+            unit(21),
+            0,
+        );
+        for k in 0..unit(26) {
+            self.rect(
+                left + unit(14) + k,
+                top + unit(33) - (k - unit(9)).abs(),
+                unit(5),
+                unit(5),
+                0,
+                255,
             );
         }
     }
@@ -701,27 +691,7 @@ impl Canvas {
                 );
             }
             if checked {
-                let left = x - side / 2 + unit(9);
-                let top = y - side / 2 + unit(9);
-                self.rect(left, top, unit(56), unit(56), unit(28), 255);
-                self.rect(
-                    left + unit(7),
-                    top + unit(7),
-                    unit(42),
-                    unit(42),
-                    unit(21),
-                    0,
-                );
-                for k in 0..unit(26) {
-                    self.rect(
-                        left + unit(14) + k,
-                        top + unit(33) - (k - unit(9)).abs(),
-                        unit(5),
-                        unit(5),
-                        0,
-                        255,
-                    );
-                }
+                self.checkmark(x - side / 2 + unit(9), y - side / 2 + unit(9));
             }
             self.hit(
                 x - side / 2,
@@ -731,57 +701,82 @@ impl Canvas {
                 action_id(&format!("choose-{field}")),
             );
         }
-        let msg = if f.method == Method::Post {
-            "Browse can display this form but cannot submit it."
+        if f.method == Method::Post && f.urlencoded {
+            let bh = (h / 12).min(unit(90));
+            let y = h * 94 / 100;
+            let bw = w / 2;
+            self.rect(cx - bw / 2, y - bh / 2, bw, bh, unit(13), 12);
+            self.label(
+                "Review and submit",
+                cx,
+                y,
+                bw - unit(12),
+                unit(32),
+                false,
+                255,
+            );
+            self.hit(cx - bw / 2, y - bh / 2, bw, bh, action_id("review-choices"));
         } else {
-            "Open Forms to review and submit your selection."
-        };
-        self.label(msg, cx, h * 95 / 100, w - 30, unit(28), false, 49);
+            self.label(
+                "Open Forms to review your selection.",
+                cx,
+                h * 95 / 100,
+                w - 30,
+                unit(28),
+                false,
+                49,
+            );
+        }
     }
 }
 
-fn home_links(doc: &Document, google: bool) -> (Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>) {
-    let mut head = Vec::new();
-    let mut languages = Vec::new();
-    let mut footer = Vec::new();
-    let mut advanced = Vec::new();
-    for (i, l) in doc.links.iter().enumerate() {
-        if l.text.trim().is_empty() || l.text.len() > 90 {
-            continue;
-        }
-        match l.target.path() {
-            "/setprefs" => languages.push(i),
-            "/advanced_search" => advanced.push(i),
-            _ if google
-                && (l.target.host() == "mail.google.com"
-                    || l.target.path() == "/imghp"
-                    || l.target.host() == "accounts.google.com") =>
-            {
-                head.push(i);
-            }
-            _ if google => footer.push(i),
-            _ if !google
-                && matches!(
-                    l.target.path(),
-                    "/about"
-                        | "/about/"
-                        | "/privacy"
-                        | "/settings"
-                        | "/app"
-                        | "/bangs"
-                        | "/newsletter"
-                        | "/help"
-                )
-                && !footer
-                    .iter()
-                    .any(|&n: &usize| doc.links[n].target == l.target) =>
-            {
-                footer.push(i);
-            }
-            _ => {}
+enum Row<'a> {
+    Image(Option<&'a kobo_web_document::ImageRef>),
+    Controls,
+    Links(Vec<usize>),
+    Text(&'a str),
+}
+
+impl Row<'_> {
+    fn height(&self) -> i32 {
+        match self {
+            Self::Image(_) => 225,
+            Self::Controls => 270,
+            Self::Links(_) => 80,
+            Self::Text(_) => 56,
         }
     }
-    (head, languages, footer, advanced)
+}
+
+fn add_rows<'a>(rows: &mut Vec<Row<'a>>, content: &'a [Inline]) -> Option<()> {
+    for item in content {
+        match item {
+            Inline::Link { index, .. } => {
+                if let Some(Row::Links(row)) = rows
+                    .last_mut()
+                    .filter(|r| matches!(r,Row::Links(v) if v.len()<5))
+                {
+                    row.push(*index);
+                } else {
+                    rows.push(Row::Links(vec![*index]));
+                }
+            }
+            Inline::Emphasis(inner) | Inline::Strong(inner) | Inline::Inert(inner) => {
+                add_rows(rows, inner)?;
+            }
+            Inline::Text(t) | Inline::ColouredText { text: t, .. } | Inline::Code(t) => {
+                let text = t.trim();
+                if text.chars().count() > 70 {
+                    return None;
+                }
+                if !text.is_empty() {
+                    rows.push(Row::Text(text));
+                }
+            }
+            Inline::LineBreak => {}
+        }
+    }
+    Some(())
 }
 
 #[cfg(test)]

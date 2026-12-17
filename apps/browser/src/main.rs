@@ -147,12 +147,15 @@ enum View {
     Unsupported(Url, &'static str),
     /// A form cannot be sent with the browser's current network support.
     FormUnavailable(String),
-    /// POST confirmation: still does not send until a supported runtime path exists.
-    PostConfirm(usize),
+    /// The reviewed form and the submit button that requested the write.
+    PostConfirm(usize, Option<usize>),
+    PostFailed(Failure),
 }
 
 /// A fetch in flight, and what to do with history when it lands.
 struct Pending {
+    post: bool,
+    refreshes: u8,
     task: TaskId,
     url: Url,
     /// For Back and Forward, which have already moved history, where it
@@ -366,17 +369,6 @@ impl Browser {
     }
 
     fn open(&mut self, context: &mut Context, url: &Url) {
-        // The transport returns only a body. Use the canonical homepage before
-        // fetching so a relative logo, action and links share its real origin.
-        let canonical = match url.to_string().as_str() {
-            "https://google.com/" => Url::parse("https://www.google.com/").ok(),
-            // The regular landing page hides its search form until scripts run.
-            "https://duckduckgo.com/" | "https://www.duckduckgo.com/" => {
-                Url::parse("https://html.duckduckgo.com/html/").ok()
-            }
-            _ => None,
-        };
-        let url = canonical.as_ref().unwrap_or(url);
         if self.downloads.busy() {
             return;
         }
@@ -494,7 +486,7 @@ impl Browser {
         })
     }
 
-    fn fetch(&mut self, context: &mut Context, url: &Url, stepped_from: Option<usize>) {
+    fn begin_navigation(&mut self, context: &mut Context) {
         self.forget_reading();
         if let Some(pending) = self.pending.take() {
             self.companion.cancel(context);
@@ -507,11 +499,55 @@ impl Browser {
         self.images.clear(context);
         self.image_owner = None;
         self.sheet_owner = None;
+    }
+
+    fn submit_target(&mut self, context: &mut Context, target: forms::Target) {
+        match target {
+            forms::Target::Get(url) => self.open(context, &url),
+            forms::Target::Review(index, submit) => {
+                self.view = View::PostConfirm(index, submit);
+                self.show(context);
+            }
+            forms::Target::Post(url, body) => {
+                self.begin_navigation(context);
+                let task = context.spawn(Task::Post {
+                    url: url.to_string(),
+                    body,
+                    content_type: "application/x-www-form-urlencoded".into(),
+                    credential: None,
+                    headers: vec![Header::new("Accept", fetch::ACCEPT)],
+                    max_bytes: fetch::MAX_PAGE_BYTES,
+                });
+                if let Some(task) = task {
+                    self.pending = Some(Pending {
+                        post: true,
+                        refreshes: 0,
+                        task,
+                        url: url.clone(),
+                        stepped_from: None,
+                    });
+                    self.view = View::Loading(url);
+                    self.clock.stop(context);
+                    self.clock.start(context);
+                } else {
+                    self.view = View::FormUnavailable(
+                        "Could not start the request. Nothing was sent.".into(),
+                    );
+                }
+                self.show(context);
+            }
+        }
+    }
+
+    fn fetch(&mut self, context: &mut Context, url: &Url, stepped_from: Option<usize>) {
+        self.begin_navigation(context);
         // Pairing is permission to offer JavaScript, never to share navigation.
         let task = Self::direct(context, url);
         match task {
             Some(task) => {
                 self.pending = Some(Pending {
+                    post: false,
+                    refreshes: 0,
                     task,
                     url: url.clone(),
                     stepped_from,
@@ -570,6 +606,48 @@ impl Browser {
             Some(InitialView::Capture(page)),
         );
         self.saved.keep(context, &cache_key(&pending.url), html);
+    }
+
+    // Follow immediate HTTPS refreshes from the head or a noscript fallback.
+    // Keep them within the current navigation, with a separate hop limit.
+    fn follow_refresh(&mut self, context: &mut Context, pending: &Pending, body: &[u8]) -> bool {
+        if pending.refreshes >= 4 || !matches!(fetch::sniff(body), Kind::Html) {
+            return false;
+        }
+        let Some(next) = kobo_web_document::immediate_refresh(body, &pending.url) else {
+            return false;
+        };
+        self.fetch(context, &next, pending.stepped_from);
+        if let Some(request) = &mut self.pending {
+            request.refreshes = pending.refreshes + 1;
+        }
+        true
+    }
+
+    fn finish_request(&mut self, context: &mut Context, pending: Pending, outcome: TaskOutcome) {
+        self.clock.stop(context);
+        match outcome {
+            TaskOutcome::Completed(ref body) if self.follow_refresh(context, &pending, body) => {}
+            // A POST response is not a GET representation of its action.
+            // Neither cache it under that address nor replay a failed write.
+            TaskOutcome::Completed(body) if pending.post => {
+                self.display(context, pending.url, None, &body, None);
+            }
+            TaskOutcome::Failed(error) if pending.post => {
+                self.view = View::PostFailed(failure(error));
+            }
+            TaskOutcome::Completed(body) => self.arrived(context, &pending, &body),
+            TaskOutcome::Failed(error) => {
+                self.failed(context, &pending.url, failure(error), pending.stepped_from);
+            }
+            TaskOutcome::Cancelled => {
+                if let Some(position) = pending.stepped_from {
+                    self.history.return_to(position);
+                }
+                self.view = View::Page;
+            }
+        }
+        self.show(context);
     }
 
     fn arrived(&mut self, context: &mut Context, pending: &Pending, body: &[u8]) {
@@ -1828,7 +1906,7 @@ impl Browser {
             return false;
         }
         if form.is_some_and(|f| f.method == kobo_web_document::Method::Post && f.urlencoded) {
-            self.view = View::PostConfirm(index);
+            self.view = View::PostConfirm(index, selected);
             self.show(context);
             return true;
         }
@@ -2030,6 +2108,8 @@ impl Browser {
             }
         } else if let Some(task) = self.companion.start(context, &url, !self.pictures.colour()) {
             self.pending = Some(Pending {
+                post: false,
+                refreshes: 0,
                 task,
                 url: url.clone(),
                 stepped_from: matches!(self.view, View::Page).then(|| self.history.position()),
@@ -2097,6 +2177,11 @@ impl Browser {
         let (Some(panel), Some(loaded)) = (&mut self.panel, &mut self.loaded) else {
             return false;
         };
+        if let Some(form) = panel.review(action) {
+            self.view = View::PostConfirm(form, None);
+            self.show(context);
+            return true;
+        }
         if panel.toggle(loaded, action) {
             self.show(context);
             return true;
@@ -2116,7 +2201,7 @@ impl Browser {
             return false;
         }
         if let Some(target) = submit.and_then(|n| panel.target(loaded, Some(n))) {
-            self.open(context, &target);
+            self.submit_target(context, target);
         } else if let Some(Field::Text { value, .. } | Field::TextArea { value, .. }) =
             f.fields.get(field)
         {
@@ -2351,7 +2436,7 @@ impl Browser {
                         {
                             panel.invalidate();
                             if let Some(target) = panel.target(loaded, None) {
-                                self.open(context, &target);
+                                self.submit_target(context, target);
                                 return;
                             }
                         }
@@ -2661,7 +2746,8 @@ impl Browser {
             .top_bar("POST form")
             .heading("Review submission")
             .text(format!("Send form data to {}?", form.action.origin()))
-            .secondary("POST may change data on this site. This browser cannot send POST yet.")
+            .secondary("Sending this form may change data on the site.")
+            .button("send-post", "Send form")
             .button("cancel-post", "Cancel")
     }
 
@@ -2706,14 +2792,30 @@ impl Browser {
     }
 
     fn handle_form_return(&mut self, context: &mut Context, action: ActionId) -> bool {
-        if let View::PostConfirm(index) = self.view {
+        if let View::PostConfirm(index, selected) = self.view {
+            if action == action_id("send-post") {
+                let target = self.loaded.as_ref().and_then(|loaded| {
+                    let f = *forms::forms(&loaded.document.blocks).get(index)?;
+                    forms::post_target(f, selected)
+                });
+                if let Some(target) = target {
+                    self.submit_target(context, target);
+                } else {
+                    self.view =
+                        View::FormUnavailable("Only HTTPS URL-encoded forms can be sent.".into());
+                    self.show(context);
+                }
+                return true;
+            }
             if action == action_id("cancel-post") || action == action_id("back") {
                 self.view = View::Form(index, 0);
                 self.show(context);
                 return true;
             }
         }
-        if matches!(self.view, View::FormUnavailable(_)) && action == action_id("return-to-form") {
+        if matches!(self.view, View::FormUnavailable(_) | View::PostFailed(_))
+            && action == action_id("return-to-form")
+        {
             self.view = View::Page;
             self.show(context);
             return true;
@@ -3120,7 +3222,13 @@ impl Browser {
                 }
                 builder
             }
-            (View::PostConfirm(index), Some(loaded)) => {
+            (View::PostFailed(reason), _) => ScreenBuilder::new("browser-post-failed")
+                .top_bar("Form")
+                .heading("No response to the form")
+                .text(reason.explain().0)
+                .secondary("The site may have received your data. The form was not retried.")
+                .button("return-to-form", "Back to the page"),
+            (View::PostConfirm(index, _), Some(loaded)) => {
                 Self::post_screen(forms::forms(&loaded.document.blocks).get(*index).copied())
             }
             (View::FormUnavailable(reason), _) => Self::form_unavailable_screen(reason),
@@ -3665,20 +3773,7 @@ impl KoboApp for Browser {
             // An answer to a request that was cancelled or replaced.
             return;
         };
-        self.clock.stop(context);
-        match outcome {
-            TaskOutcome::Completed(body) => self.arrived(context, &pending, &body),
-            TaskOutcome::Failed(error) => {
-                self.failed(context, &pending.url, failure(error), pending.stepped_from);
-            }
-            TaskOutcome::Cancelled => {
-                if let Some(position) = pending.stepped_from {
-                    self.history.return_to(position);
-                }
-                self.view = View::Page;
-            }
-        }
-        self.show(context);
+        self.finish_request(context, pending, outcome);
     }
 
     fn on_device_result(
