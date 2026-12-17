@@ -1215,6 +1215,41 @@ impl Converter<'_> {
         }
     }
 
+    // When Reader flattens a short row of fields, keep the separation
+    // between its date, label, description and value. Never walk an
+    // unbounded sibling list or split ordinary inline word fragments.
+    fn metadata_boundary(&self, handle: Handle) -> bool {
+        let Some(parent) = self.nodes[handle].parent else {
+            return false;
+        };
+        let fields = &self.nodes[parent].children;
+        if !(2..=12).contains(&fields.len())
+            || fields.first() == Some(&handle)
+            || !matches!(self.tag(parent), Some("div" | "span"))
+            || !fields.iter().all(|&field| self.tag(field).is_some())
+        {
+            return false;
+        }
+        if self.tag(parent) == Some("div")
+            && fields.len() == 2
+            && self.tag(fields[0]) == Some("strong")
+        {
+            return true;
+        }
+        fields.iter().any(|&field| {
+            self.tag(field) == Some("time")
+                || self.attr(field, "role") == Some("status")
+                || self.attr(field, "class").is_some_and(|classes| {
+                    classes.split_ascii_whitespace().any(|c| {
+                        matches!(
+                            c.rsplit(['-', '_']).next(),
+                            Some("status" | "meta" | "metadata")
+                        )
+                    })
+                })
+        })
+    }
+
     // Preserve metadata spacing when a page relies on utility classes.
     fn inline_label(&mut self, handle: Handle, depth: usize, gather: &mut Gather) {
         let classes = self.attr(handle, "class").unwrap_or("");
@@ -1236,24 +1271,7 @@ impl Converter<'_> {
         let badge = classes
             .split_ascii_whitespace()
             .any(|c| c == "badge" || c.ends_with("_badge") || c.ends_with("-badge"));
-        // Two-part labels often use an external stylesheet to stack
-        // the name and description. Restrict this to a complete pair
-        // inside a div so ordinary inline word fragments stay together.
-        let description = self.nodes[handle].parent.is_some_and(|parent| {
-            let [name, detail] = self.nodes[parent].children.as_slice() else {
-                return false;
-            };
-            if *detail != handle || self.tag(parent) != Some("div") {
-                return false;
-            }
-            self.tag(*name) == Some("strong")
-                || self.attr(*name, "role") == Some("status")
-                || self.attr(*name, "class").is_some_and(|classes| {
-                    classes
-                        .split_ascii_whitespace()
-                        .any(|c| matches!(c.rsplit(['-', '_']).next(), Some("status")))
-                })
-        });
+        let description = self.metadata_boundary(handle);
         if (gap || chip || badge || description)
             && !gather.inlines.is_empty()
             && !inline_tail_space(&gather.inlines)
@@ -2742,6 +2760,7 @@ mod label_tests {
                 <div><strong>Service</strong><span>Healthy</span></div>
                 <div><span class="job-status">Ready</span><span>12 ms</span></div>
                 <div><span role="status">Waiting</span><span>3 s</span></div>
+                <div><time>May 1</time><span><span>Complete</span><span class="task-meta">Batch</span></span><span>2 min</span></div>
                 <div><span>fire</span><span>fly</span></div>
                 <div class="metric"><small>Count</small><strong>123</strong></div>
                 <div><span class="meta-chip">Red</span><span class="inline-flex">Blue</span></div>"#,
@@ -2756,6 +2775,7 @@ mod label_tests {
             "Ready 12 ms",
             "Waiting 3 s",
             "firefly",
+            "May 1 Complete Batch 2 min",
             "Count 123",
             "Red Blue",
         ] {
