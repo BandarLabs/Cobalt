@@ -6939,3 +6939,87 @@ fn automatic_page_moves_a_tall_png_to_the_strip_decoder() {
     assert!(!put_pictures(&shown).is_empty());
     assert!(fetches(&shown).is_empty());
 }
+
+#[test]
+fn inline_equations_stay_in_the_sentence_and_share_visible_ink() {
+    let mut runner = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut runner,
+        r"<p>Écrire <a href='/proof'><img class='latex' src='/tex' alt='\mathrm{rad}(m)=\prod_{p\mid m}p'></a>, then <em>\(\sqrt{x}\)</em> and $\sqrt{x}$.</p>",
+    );
+    assert!(fetches(&commands).is_empty());
+    let pictures = put_pictures(&commands);
+    assert_eq!(pictures.len(), 2);
+    let screen = runner.app().screen(&runner.context().metrics()).build();
+    let (text, formulae, links) = screen
+        .nodes
+        .iter()
+        .find_map(|node| match node {
+            kobo_ui::Node::RichText {
+                text,
+                formulae,
+                links,
+                ..
+            } if text.contains("Écrire") => Some((text, formulae, links)),
+            _ => None,
+        })
+        .expect("a single paragraph");
+    assert_eq!(
+        text,
+        r"Écrire \mathrm{rad}(m)=\prod_{p\mid m}p, then \sqrt{x} and \sqrt{x}."
+    );
+    assert_eq!(formulae.len(), 3);
+    assert_eq!(formulae[1].handle, formulae[2].handle);
+    assert_eq!(
+        &text[formulae[0].start..formulae[0].end],
+        r"\mathrm{rad}(m)=\prod_{p\mid m}p"
+    );
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        (links[0].start, links[0].end),
+        (formulae[0].start, formulae[0].end)
+    );
+    for formula in formulae {
+        assert!(pictures.contains(&(formula.handle.0, formula.source.0, formula.source.1)));
+    }
+}
+
+#[test]
+fn inline_mathml_and_nested_powers_survive_quotes_and_page_turns() {
+    let mut runner = runner(TextScale::Default);
+    let mut body = String::from(
+        r"<blockquote><p>Given $x_i a \equiv 1 \mod 2^{2^{i+1}}$, halve <math><mfrac><mi>x</mi><mn>2</mn></mfrac></math>.</p></blockquote>",
+    );
+    body.push_str(&"<p>Turn the page to read further.</p>".repeat(60));
+    let commands = open_web_page(&mut runner, &body);
+    let ink = put_pictures(&commands);
+    assert_eq!(ink.len(), 2);
+    let screen = runner.app().screen(&runner.context().metrics()).build();
+    assert!(screen.nodes.iter().any(|node| {
+        matches!(node, kobo_ui::Node::RichText { presentation, formulae, text, .. }
+            if presentation.start_indent_em > 0 && formulae.len() == 2 && text.ends_with('.'))
+    }));
+    let leaving = runner.page_turn(true);
+    assert_eq!(
+        leaving
+            .iter()
+            .filter(|c| matches!(c, kobo_sdk::Command::DropPicture { .. }))
+            .count(),
+        2
+    );
+    assert_eq!(put_pictures(&runner.page_turn(false)), ink);
+}
+
+#[test]
+fn unsupported_inline_tex_keeps_its_text_without_a_picture_or_fetch() {
+    let mut runner = runner(TextScale::Default);
+    let commands = open_web_page(
+        &mut runner,
+        r"<p>Keep <img class='latex' src='/math' alt='\input{file}'> here.</p>",
+    );
+    assert!(put_pictures(&commands).is_empty() && fetches(&commands).is_empty());
+    assert!(runner.app().current_pieces().iter().any(|piece| {
+        matches!(piece, Piece::Prose(runs)
+            if runs.iter().map(|r| r.text.as_str()).collect::<String>() == r"Keep \input{file} here.")
+    }));
+}

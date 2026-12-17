@@ -295,6 +295,41 @@ fn supported_command(name: &str) -> bool {
     )
 }
 
+/// Measure using the actual ink so pagination and painting agree. Repeated
+/// expressions share their pixels, including across page boundaries.
+pub(super) fn prepare_formulae(pieces: &mut [kobo_web_layout::Piece]) {
+    use kobo_web_layout::{Formula, Piece};
+    let mut cache = std::collections::BTreeMap::<Arc<str>, Arc<Formula>>::new();
+    let mut remaining = 1024 * 1024;
+    for piece in pieces {
+        let Piece::Prose(runs) = piece else { continue };
+        for formula in runs.iter_mut().filter_map(|r| r.formula.as_mut()) {
+            if let Some(previous) = cache.get(&formula.tex) {
+                *formula = previous.clone();
+                continue;
+            }
+            // Keep these separate from photo indices and Page's tile handles.
+            let handle = kobo_ui::PictureHandle(
+                0x7000_0000 + u32::try_from(cache.len()).unwrap_or_default(),
+            );
+            if remaining > 0 && cache.len() < 128 && supported_math(&formula.tex) {
+                let ink = kobo_html::math::raster_inline(&formula.tex, 38.0).and_then(|bytes| {
+                    let (w, h) = kobo_image::size(&bytes).ok()?;
+                    if usize::try_from(w.checked_mul(h)?).ok()? > remaining {
+                        return None;
+                    }
+                    let picture = crate::pictures::prepare_for(&bytes, w, h, false)?;
+                    remaining -= picture.pixels.len();
+                    let tile = kobo_ui::TilePicture::new(handle, picture.width, picture.height);
+                    Some((tile, picture.pixels.into()))
+                });
+                Arc::make_mut(formula).ink = ink;
+            }
+            cache.insert(formula.tex.clone(), formula.clone());
+        }
+    }
+}
+
 pub(super) fn draw(image: &ImageRef, room: (u32, u32)) -> Option<Prepared> {
     match image.local.as_ref()? {
         LocalPicture::Svg(svg, _) => diagram(svg, room, None),
@@ -422,7 +457,6 @@ mod tests {
     #[test]
     fn display_math_and_mathml_produce_ink_with_no_script_engine() {
         for input in [
-            r"<p>Given $x_i a \equiv 1 \mod 2^{2^{i+1}}$, continue.</p>",
             r"<p>A <em>spiral</em> $$r =a e^{b\theta},$$ where $e$ is the base.</p>",
             r"<p>$$b=\frac{\ln{\phi}}{(\pi/2)}=0.3063489...$$ where $ \phi$ is a ratio.</p>",
             r"<p>Before \[ x^2 + y^2 \] after.</p>",

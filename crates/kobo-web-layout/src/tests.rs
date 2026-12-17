@@ -376,6 +376,7 @@ fn a_picture_is_never_squeezed_into_the_foot_of_a_page() {
             let alone = page_screen(
                 "Plates",
                 &[Piece::Picture {
+                    framed: true,
                     image: 0,
                     link: None,
                     width: 800,
@@ -1227,4 +1228,71 @@ fn a_separate_code_gutter_does_not_turn_into_pages_of_numbers() {
         text.contains("one\ntwo\nthree") && text.contains("7\n8\n9"),
         "{text}"
     );
+}
+
+#[test]
+fn inline_formula_is_atomic_for_word_character_and_probe_breaks() {
+    let prefix = "é".repeat(PROBE_BYTES / 2 - 1);
+    let formula = r"\frac{a + b}{x}";
+    let doc = parse_document(
+        format!("<p>{prefix} ${formula}$, next.</p>").as_bytes(),
+        &Url::parse("https://example.com").unwrap(),
+        &Limits::DEFAULT,
+    );
+    let (pieces, _) = pieces(&doc);
+    let piece = &pieces[0];
+    let start = prefix.len() + 1;
+    let end = start + formula.len();
+    assert_eq!(probe_end(piece), Some(start));
+    for points in [cut_points(piece), char_points(piece)] {
+        assert!(points.contains(&start));
+        assert!(points.iter().all(|&at| at <= start || at >= end));
+    }
+    let (_, tail) = split_at(piece, start);
+    assert!(
+        matches!(tail, Piece::Prose(ref runs) if runs[0].formula.is_some() && runs[0].text == formula)
+    );
+}
+
+#[test]
+fn display_equations_keep_source_order_and_only_photos_get_frames() {
+    for math in [
+        r"<math display='block'><mfrac><mi>a</mi><mi>b</mi></mfrac></math>",
+        r"<img class='latex' alt='\displaystyle{x^2}'>",
+        r"<img class='math' style='display:block' alt='x'>",
+        r"$$\sqrt{2}$$",
+    ] {
+        let doc = html(&format!(
+            "<p>Before {math} after</p><img src='a.jpg' width='400' height='300'>"
+        ));
+        let (flat, _) = pieces(&doc);
+        assert!(
+            matches!(&flat[0], Piece::Prose(r) if r[0].text == "Before"),
+            "{flat:?}"
+        );
+        assert!(matches!(flat[1], Piece::Picture { framed: false, .. }));
+        assert!(flat
+            .iter()
+            .any(|p| matches!(p, Piece::Prose(r) if r[0].text == "after")));
+        assert!(flat
+            .iter()
+            .any(|p| matches!(p, Piece::Picture { framed: true, .. })));
+    }
+}
+
+#[test]
+fn a_paragraph_does_not_silently_lose_late_formulae() {
+    let count = kobo_ui::MAX_INLINE_FORMULAE + 1;
+    let input = r"\(\sqrt{x}\) ".repeat(count);
+    let (flat, _) = pieces(&html(&format!("<p>{input}</p>")));
+    let counts: Vec<usize> = flat
+        .iter()
+        .filter_map(|piece| {
+            let Piece::Prose(runs) = piece else {
+                return None;
+            };
+            Some(runs.iter().filter(|r| r.formula.is_some()).count())
+        })
+        .collect();
+    assert_eq!(counts, [kobo_ui::MAX_INLINE_FORMULAE, 1]);
 }

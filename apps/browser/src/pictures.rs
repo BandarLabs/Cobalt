@@ -47,6 +47,7 @@ pub struct Pictures {
     colour: bool,
     states: BTreeMap<usize, State>,
     local: Vec<usize>,
+    formulae: BTreeMap<kobo_ui::PictureHandle, std::sync::Arc<[u8]>>,
     /// Shelf keys being read, and the image each is for.
     reading: BTreeMap<String, usize>,
 }
@@ -76,6 +77,7 @@ impl Pictures {
     /// the runtime is holding. For a new page.
     /// Returns the shelf keys that were being read, to stop.
     pub fn clear(&mut self, context: &mut Context) -> Vec<String> {
+        self.draw_formulae(context, &[]);
         self.local.clear();
         for (image, state) in std::mem::take(&mut self.states) {
             match state {
@@ -90,6 +92,37 @@ impl Pictures {
     #[must_use]
     pub fn state(&self, image: usize) -> Option<State> {
         self.states.get(&image).copied()
+    }
+
+    /// Only publish ink needed on the visible screen. A reflow or new
+    /// document can reuse the same handle for a different expression.
+    pub fn draw_formulae(&mut self, context: &mut Context, pieces: &[kobo_web_layout::Piece]) {
+        let mut visible = BTreeMap::new();
+        for piece in pieces {
+            let kobo_web_layout::Piece::Prose(runs) = piece else {
+                continue;
+            };
+            for (tile, pixels) in runs.iter().filter_map(|r| r.formula.as_ref()?.ink.as_ref()) {
+                visible.insert(tile.handle, (tile.source, pixels));
+            }
+        }
+        self.formulae.retain(|handle, old| {
+            if visible
+                .get(handle)
+                .is_some_and(|(_, new)| std::sync::Arc::ptr_eq(old, new))
+            {
+                return true;
+            }
+            context.drop_picture(*handle);
+            false
+        });
+        for (handle, ((w, h), pixels)) in visible {
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.formulae.entry(handle) {
+                if context.put_picture(handle, w, h, pixels.to_vec()).is_some() {
+                    entry.insert(pixels.clone());
+                }
+            }
+        }
     }
 
     /// Keep decoded local pixels only while their page is visible.
