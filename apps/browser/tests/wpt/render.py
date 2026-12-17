@@ -56,6 +56,11 @@ def chrome(inputs, out, channel):
 
 
 def compare(a, b):
+    for path in (a, b):
+        if not path.exists() and path.name.endswith(".browse.png"):
+            refusal = path.with_name(path.name.removesuffix(".browse.png") + ".refused")
+            if refusal.is_file():
+                return None
     with Image.open(a) as left, Image.open(b) as right:
         x, y = left.convert("RGB"), right.convert("RGB")
     if x.size != (800, 600) or y.size != x.size:
@@ -70,16 +75,24 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--channel", default="chrome")
-    parser.add_argument("--strict", action="store_true", help="fail on any mismatched pair")
+    parser.add_argument("--expanded", action="store_true", help="compare the broader static CSS2 corpus")
+    parser.add_argument("--strict", action="store_true", help="fail on any mismatched pair, including open cases")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     inputs = {}
     pairs = {}
-    for row in (HERE / "visual.tsv").read_text().splitlines():
-        test, ref, a, b = row.split("\t")
+    required = {}
+    rows = (HERE / "visual.tsv").read_text().splitlines()
+    if args.expanded:
+        rows.extend((HERE / "expanded.tsv").read_text().splitlines())
+    for row in rows:
+        test, ref, a, b, *expect = row.split("\t")
+        if expect and (len(expect) != 2 or not set(expect) <= {"match", "open"}):
+            raise ValueError(f"Invalid expectations for {test}")
+        required[test] = expect or ["match", "match"]
         name = "-".join(Path(test).with_suffix("").parts[-2:])
-        if name in pairs:
+        if name in inputs or name + "-ref" in inputs:
             raise ValueError(name)
         pairs[name] = test, ref
         for key, path, digest in [(name, test, a), (name + "-ref", ref, b)]:
@@ -90,9 +103,15 @@ def run():
     # accept stale screenshots in that case.
     for key in inputs:
         (out / (key + ".browse.png")).unlink(missing_ok=True)
+        (out / (key + ".refused")).unlink(missing_ok=True)
     subprocess.run(["cargo", "test", "--locked", "-p", "kobo-browser",
                     "tests::paint_public_reftests", "--", "--ignored", "--exact"],
                    cwd=HERE.parents[3], check=True, env=dict(os.environ, BROWSE_REFTEST_DIR=str(out)))
+    for key in inputs:
+        png = (out / (key + ".browse.png")).is_file()
+        refusal = (out / (key + ".refused")).is_file()
+        if png == refusal:
+            raise RuntimeError(f"Missing or ambiguous Browse result: {key}")
     version = chrome(inputs, out, args.channel)
     rows = []
     cards = []
@@ -105,9 +124,13 @@ def run():
         rows.append(dict(test=test, reference=ref, **results))
         label = " · ".join(f"{engine} {diff if diff is not None else 'blank'}"
                            for engine, diff in results.items())
-        cards.append(f'<h2><a href="{BASE}{test}">{html.escape(name)}</a></h2><p>{label}</p>'
-                     + "".join(f'<a href="{f}"><img loading="lazy" alt="{f}" src="{f}"></a>'
-                               for f in shots))
+        cards.append(f'<h2><a href="{BASE}{test}">{html.escape(name)}</a></h2><p>{label}</p>')
+        for f in shots:
+            if (out / f).exists():
+                cards.append(f'<a href="{f}"><img loading="lazy" alt="{f}" src="{f}"></a>')
+            else:
+                reason = (out / (f.removesuffix(".browse.png") + ".refused")).read_text()
+                cards.append(f'<span>Browse declined this page ({html.escape(reason)})</span>')
     scores = {k: sum(row[k] == 0 for row in rows) for k in ("browse", "chrome", "cross")}
     print(version, len(rows), scores)
     data = dict(pin=PIN, chrome_version=version, viewport=[800, 600], javascript=False,
@@ -122,13 +145,15 @@ def run():
         f'The two engines rendered {scores["cross"]} identical test screenshots.</p>'
         '<p>JavaScript off · 800 × 600 · desktop. Each row shows Browse test, Browse reference, '
         'Chrome test and Chrome reference. Counts are differing pixels. Cross compares test images '
-        'between engines. Blank images cannot pass. Click a screenshot for full size.</p>'
+        'between engines. Blank or refused images cannot pass. Click a screenshot for full size.</p>'
         + "".join(cards))
-    known = "css/CSS2/normal-flow/block-formatting-contexts-003.xht"
+    failures = []
     for row in rows:
-        allowed = row["test"] == known and not args.strict and row["browse"] is not None and row["browse"] <= 2732
-        if row["chrome"] != 0 or (row["browse"] != 0 and not allowed):
-            raise SystemExit(f"Unexpected reference mismatch in {row['test']}")
+        for engine, expect in zip(("browse", "chrome"), required[row["test"]]):
+            if row[engine] != 0 and (args.strict or expect == "match"):
+                failures.append(f"{engine} {row['test']}")
+    if failures:
+        raise SystemExit("Unexpected reference mismatches:\n" + "\n".join(failures))
 
 
 if __name__ == "__main__":

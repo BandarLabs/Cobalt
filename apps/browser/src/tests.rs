@@ -6802,7 +6802,13 @@ fn paint_public_reftests() {
         .lines()
     {
         let bytes = std::fs::read(root.join(format!("{name}.html"))).unwrap();
-        let view = PageView::paint(&bytes, 800, 600, 1, &face, &face, &face).unwrap();
+        let view = match PageView::paint(&bytes, 800, 600, 1, &face, &face, &face) {
+            Ok(view) => view,
+            Err(reason) => {
+                std::fs::write(root.join(format!("{name}.refused")), reason).unwrap();
+                continue;
+            }
+        };
         let pixels = view.raster_page_rgb(0);
         let png = kobo_image::encode_png_rgb(800, 600, &pixels).unwrap();
         std::fs::write(root.join(format!("{name}.browse.png")), png).unwrap();
