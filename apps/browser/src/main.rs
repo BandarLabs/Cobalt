@@ -1899,6 +1899,9 @@ impl Browser {
         if sample(&loaded.url).is_some() || loaded.painted.is_some() || waiting_for_paint {
             return;
         }
+        if let Some(page) = loaded.paginator.pages().get(loaded.page) {
+            self.pictures.draw_formulae(context, page);
+        }
         let wanted: Vec<usize> = self
             .current_pieces()
             .iter()
@@ -3459,10 +3462,17 @@ impl Browser {
                             }
                         }
                     }
-                    if let Piece::Picture { image, link, .. } = piece {
+                    if let Piece::Picture {
+                        image,
+                        link,
+                        framed,
+                        ..
+                    } = piece
+                    {
                         match self.pictures.state(*image) {
                             Some(pictures::State::Shown(width, height)) => {
                                 return Some(Piece::Picture {
+                                    framed: *framed,
                                     image: *image,
                                     link: *link,
                                     width,
@@ -4772,6 +4782,7 @@ fn paginator_for(document: &Document, note: Option<&str>) -> (Paginator, usize) 
         .main
         .as_ref()
         .and_then(|name| anchors.iter().find(|(id, _)| id == name).map(|(_, at)| *at));
+    local_art::prepare_formulae(&mut pieces);
     let mut paginator = Paginator::new(pieces, anchors);
     if let Some(at) = main.filter(|&at| lead == 0 && at >= 2 && !has_lead_photo(document)) {
         paginator.break_before_place(at);

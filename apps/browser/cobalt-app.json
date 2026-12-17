@@ -4,8 +4,8 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through articles. Switch between Reader and Page view, fill in simple forms, or save a book. A paired computer can render JavaScript pages and optionally handle interactive maps and forms.",
-  "version": "0.1.6",
-  "release_notes": "Clear history and offline pages, confirm file deletion, and recognise PDF, EPUB and image downloads without filename extensions. Reader supports more declared text encodings and explains rendering failures.",
+  "version": "0.1.7",
+  "release_notes": "Reader keeps inline equations in their sentences, including fractions, roots and nested powers. Follow linked formulas and turn pages without losing their place.",
   "glyph": "reader",
   "capabilities": [
     "network"

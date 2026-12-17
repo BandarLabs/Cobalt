@@ -40,7 +40,10 @@ fn plain(parts: &[Inline]) -> String {
     let mut s = String::new();
     for part in parts {
         match part {
-            Inline::Text(t) | Inline::Code(t) | Inline::ColouredText { text: t, .. } => {
+            Inline::Formula { text: t, .. }
+            | Inline::Text(t)
+            | Inline::Code(t)
+            | Inline::ColouredText { text: t, .. } => {
                 s.push_str(t);
             }
             Inline::Emphasis(p)
@@ -764,7 +767,10 @@ fn add_rows<'a>(rows: &mut Vec<Row<'a>>, content: &'a [Inline]) -> Option<()> {
             Inline::Emphasis(inner) | Inline::Strong(inner) | Inline::Inert(inner) => {
                 add_rows(rows, inner)?;
             }
-            Inline::Text(t) | Inline::ColouredText { text: t, .. } | Inline::Code(t) => {
+            Inline::Formula { text: t, .. }
+            | Inline::Text(t)
+            | Inline::ColouredText { text: t, .. }
+            | Inline::Code(t) => {
                 let text = t.trim();
                 if text.chars().count() > 70 {
                     return None;

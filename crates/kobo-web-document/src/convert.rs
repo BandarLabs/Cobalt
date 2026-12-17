@@ -840,14 +840,13 @@ impl Converter<'_> {
         }
     }
 
-    // The native text widget can position only one level of Unicode
-    // superscripts. Keep multi-level scripts and fractions in source order
-    // as display runs, so they use the same typesetter as display math.
+    // Simple symbols use the text face. Keep structured expressions at the
+    // original byte position, reserving separate blocks for display math.
     fn paragraph_text(
         &mut self,
         handle: Handle,
         text: &str,
-        blocks: &mut Vec<Block>,
+        mut blocks: Option<&mut Vec<Block>>,
         gather: &mut Gather,
     ) {
         let mut rest = text;
@@ -884,6 +883,21 @@ impl Converter<'_> {
                 {
                     continue;
                 }
+                if !display {
+                    let Some(image) = self.formula(inner, inner) else {
+                        break;
+                    };
+                    self.push_source_text(&mut gather.inlines, &rest[..start], handle);
+                    if let Some(crate::LocalPicture::Formula(tex)) = image.local {
+                        gather.inlines.push(Inline::Formula {
+                            tex,
+                            text: image.alt,
+                        });
+                    }
+                    rest = tail;
+                    scan = 0;
+                    continue;
+                }
                 let punct = tail
                     .chars()
                     .next()
@@ -893,8 +907,12 @@ impl Converter<'_> {
                     break;
                 };
                 self.push_source_text(&mut gather.inlines, &rest[..start], handle);
-                self.flush(blocks, gather);
-                self.push_block(blocks, Block::Image(image));
+                if let Some(blocks) = blocks.as_deref_mut() {
+                    self.flush(blocks, gather);
+                    self.push_block(blocks, Block::Image(image));
+                } else {
+                    gather.images.push(image);
+                }
                 rest = &tail[usize::from(punct.is_some())..];
                 scan = 0;
             }
@@ -911,14 +929,14 @@ impl Converter<'_> {
         gather: &mut Gather,
     ) {
         if let Data::Text(text) = &self.nodes[handle].data {
-            self.paragraph_text(handle, text, blocks, gather);
+            self.paragraph_text(handle, text, Some(blocks), gather);
             return;
         }
         let Some(tag) = self.tag(handle) else { return };
         let tag = tag.to_owned();
         if matches!(tag.as_str(), "svg" | "math") {
             if !self.hidden(handle) && self.attr(handle, "aria-hidden") != Some("true") {
-                self.foreign_image(handle, &tag, gather);
+                self.foreign_image(handle, &tag, gather, Some(blocks));
             }
             return;
         }
@@ -1048,13 +1066,7 @@ impl Converter<'_> {
             }
             "img" => {
                 if let Some(image) = self.image(handle, None) {
-                    if let Some(crate::LocalPicture::Formula(tex)) = &image.local {
-                        if let Some(simple) = simple_math(tex) {
-                            push_text(&mut gather.inlines, &simple);
-                            return;
-                        }
-                    }
-                    gather.images.push(image);
+                    self.gather_image(handle, image, gather, Some(blocks));
                 } else if let Some(alt) = self.attr(handle, "alt") {
                     push_text(&mut gather.inlines, alt);
                 }
@@ -1104,7 +1116,7 @@ impl Converter<'_> {
         for index in 0..self.nodes[handle].children.len() {
             let child = self.nodes[handle].children[index];
             match &self.nodes[child].data {
-                Data::Text(text) => self.push_source_text(&mut gather.inlines, text, child),
+                Data::Text(text) => self.paragraph_text(child, text, None, gather),
                 Data::Element { .. } => self.inline(child, depth + 1, gather),
                 _ => {}
             }
@@ -1117,7 +1129,7 @@ impl Converter<'_> {
         let tag = tag.to_owned();
         if matches!(tag.as_str(), "svg" | "math") {
             if !self.hidden(handle) && self.attr(handle, "aria-hidden") != Some("true") {
-                self.foreign_image(handle, &tag, gather);
+                self.foreign_image(handle, &tag, gather, None);
             }
             return;
         }
@@ -1183,7 +1195,7 @@ impl Converter<'_> {
             "img" => {
                 let link = None;
                 if let Some(image) = self.image(handle, link) {
-                    gather.images.push(image);
+                    self.gather_image(handle, image, gather, None);
                 } else if let Some(alt) = self.attr(handle, "alt") {
                     push_text(&mut gather.inlines, alt);
                 }
@@ -1403,8 +1415,60 @@ impl Converter<'_> {
         )
     }
 
-    fn foreign_image(&mut self, handle: Handle, tag: &str, gather: &mut Gather) {
-        if self.images >= self.limits.max_images || self.local_bytes >= 256 * 1024 {
+    fn gather_image(
+        &mut self,
+        handle: Handle,
+        image: ImageRef,
+        gather: &mut Gather,
+        blocks: Option<&mut Vec<Block>>,
+    ) {
+        let Some(crate::LocalPicture::Formula(tex)) = &image.local else {
+            gather.images.push(image);
+            return;
+        };
+        let display = self.styles.is_block(self.nodes, handle)
+            || self.attr(handle, "display") == Some("block")
+            || self.attr(handle, "class").is_some_and(|classes| {
+                classes
+                    .split_ascii_whitespace()
+                    .any(|c| c == "mwe-math-fallback-image-display")
+            })
+            || tex
+                .trim_start_matches('{')
+                .trim_start()
+                .starts_with(r"\displaystyle");
+        if display {
+            if let Some(blocks) = blocks {
+                self.flush(blocks, gather);
+                self.push_block(blocks, Block::Image(image));
+            } else {
+                gather.images.push(image);
+            }
+        } else if let Some(simple) = simple_math(tex) {
+            push_text(&mut gather.inlines, &simple);
+        } else {
+            let text = if image.alt.trim().is_empty() {
+                tex.to_string()
+            } else {
+                image.alt
+            };
+            gather.inlines.push(Inline::Formula {
+                tex: tex.clone(),
+                text,
+            });
+        }
+    }
+
+    fn foreign_image(
+        &mut self,
+        handle: Handle,
+        tag: &str,
+        gather: &mut Gather,
+        blocks: Option<&mut Vec<Block>>,
+    ) {
+        if tag != "math"
+            && (self.images >= self.limits.max_images || self.local_bytes >= 256 * 1024)
+        {
             return;
         }
         if tag == "svg" && (self.chrome > 0 || self.attr(handle, "role") == Some("presentation")) {
@@ -1418,7 +1482,7 @@ impl Converter<'_> {
         if tag == "math" {
             let (text, tex) = kobo_html::math::with_presentation(&xml);
             if let Some(image) = tex.as_deref().and_then(|t| self.formula(t, &text)) {
-                gather.images.push(image);
+                self.gather_image(handle, image, gather, blocks);
             } else {
                 push_text(&mut gather.inlines, &text);
             }
@@ -2142,9 +2206,10 @@ impl Converter<'_> {
 /// Look through semantic wrappers without changing their ranges or identity.
 fn inline_tail_space(inlines: &[Inline]) -> bool {
     inlines.last().is_some_and(|inline| match inline {
-        Inline::Text(text) | Inline::Code(text) | Inline::ColouredText { text, .. } => {
-            text.ends_with(' ')
-        }
+        Inline::Formula { text, .. }
+        | Inline::Text(text)
+        | Inline::Code(text)
+        | Inline::ColouredText { text, .. } => text.ends_with(' '),
         Inline::Emphasis(inner) | Inline::Strong(inner) | Inline::Inert(inner) => {
             inline_tail_space(inner)
         }
@@ -2634,7 +2699,10 @@ fn trim_inlines(mut inlines: Vec<Inline>) -> Vec<Inline> {
 pub fn flatten(inlines: &[Inline], out: &mut String) {
     for inline in inlines {
         match inline {
-            Inline::Text(text) | Inline::Code(text) | Inline::ColouredText { text, .. } => {
+            Inline::Formula { text, .. }
+            | Inline::Text(text)
+            | Inline::Code(text)
+            | Inline::ColouredText { text, .. } => {
                 out.push_str(text);
             }
             Inline::Emphasis(inner) | Inline::Strong(inner) | Inline::Inert(inner) => {

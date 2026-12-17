@@ -138,6 +138,11 @@ pub enum Block {
 /// Text inside a block.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Inline {
+    /// The accessible text stays in reading order even without a typesetter.
+    Formula {
+        tex: std::sync::Arc<str>,
+        text: String,
+    },
     Text(String),
     /// Opt-in authored colour from the same DOM's computed style. Unstyled
     /// parse entries never construct this variant. Browser-generated labels
