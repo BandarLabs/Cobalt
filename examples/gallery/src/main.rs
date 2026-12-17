@@ -1857,7 +1857,12 @@ impl Gallery {
                     "Version 1.4",
                     Glyph::Book,
                 ),
-                ("store-moths", "Moths", "Installed · example.org", Glyph::Book),
+                (
+                    "store-moths",
+                    "Moths",
+                    "Installed · example.org",
+                    Glyph::Book,
+                ),
             ])
             .row_button("store-birds", "store-birds-update", "Update")
             .row_badge("store-birds", 3)
