@@ -1590,32 +1590,14 @@ exit 0
     #[cfg(unix)]
     #[test]
     fn the_older_tool_lists_a_device_named_like_a_failure_too() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("kobo-hal-ctl-names-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("a scratch folder");
-        let tool = root.join("bluetoothctl");
-        std::fs::write(
-            &tool,
-            "#!/bin/sh\n\
-             if [ \"$1\" = devices ]; then\n\
-             echo 'Device AA:BB:CC:DD:EE:FF Failed Speaker'\n\
-             echo 'Device 11:22:33:44:55:66 Desk Keys'\n\
-             else\n\
-             echo \"Device $2\"\n\
-             echo '\tAlias: Failed Speaker (not available)'\n\
-             echo '\tIcon: audio-card'\n\
-             echo '\tPaired: yes'\n\
-             fi\n",
-        )
-        .expect("a stand-in tool");
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("runnable");
+        // Use a read-only fixture. Creating and executing a script while
+        // other tests spawn processes can race an inherited write handle.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
         let bluetooth = Bluetooth {
-            backend: Backend::Bluetoothctl(tool),
+            backend: Backend::Bluetoothctl(root.join("bluetoothctl")),
             ..mtk_backend(&root)
         };
         let devices = bluetooth.ctl_devices();
-        let _ = std::fs::remove_dir_all(&root);
         assert_eq!(devices.len(), 2, "one name does not empty the list");
         assert_eq!(devices[0].name, "Failed Speaker (not available)");
         assert_eq!(devices[0].kind, BluetoothDeviceKind::Audio);

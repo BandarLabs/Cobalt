@@ -1,3 +1,4 @@
+# sweep: needs https://poetrydb.org/author/John%20Keats/author,title,linecount
 # PoetryDB search, live: a suggested poet, results grouped by poet and paged,
 # a poem opened and turned, kept as a favourite, More by this poet, and a card
 # made from a searched poem. Assertions stay on what PoetryDB has held for

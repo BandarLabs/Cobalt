@@ -160,7 +160,7 @@ def route_directive(route):
     """
     first = route.read_text().splitlines()[:1]
     match = re.match(r'#\s*sweep:\s*(.*)$', first[0]) if first else None
-    options = dict(bare=False, seed_root=None, after_main=False, skip=False,
+    options = dict(offline=False, bare=False, seed_root=None, after_main=False, skip=False,
                    articles=False, paired=False, computer=False, needs=[])
     if match is None:
         return options
@@ -168,7 +168,9 @@ def route_directive(route):
     index = 0
     while index < len(words):
         word = words[index]
-        if word == '--bare':
+        if word == 'offline':
+            options['offline'] = True
+        elif word == '--bare':
             options['bare'] = True
         elif word == '--seed-root' and index + 1 < len(words):
             options['seed_root'] = ROOT / words[index + 1]
@@ -190,6 +192,8 @@ def route_directive(route):
         else:
             raise ValueError(f'{route}: unknown sweep directive {word!r}')
         index += 1
+    if options['offline'] and options['needs']:
+        raise ValueError(f'{route}: an offline route cannot need a live site')
     return options
 
 
@@ -379,7 +383,7 @@ def run_routes(app, kobo, out, environment, timeout):
     """The main route, then every `drive-*.kobo` beside it as it asks."""
     directory = app_directory(app)
     # The main route always starts from the seeded state, so the one thing
-    # its first line may ask for is a site.
+    # its first line may select is the network condition.
     main = directory / 'drive.kobo' if directory else None
     down = None
     if main is not None and main.is_file():
@@ -449,6 +453,8 @@ def run_app(app, kobo, out, environment, timeout, bare=False, route_override=Non
         env = dict(environment, TMPDIR=state, KOBO_INKLING_DAY='2026-09-01',
                    KOBO_UTC_OFFSET_MINUTES=environment.get('KOBO_UTC_OFFSET_MINUTES', '0'))
         env.pop('KOBO_SIM_DATA', None)
+        if route and route.suffix == '.kobo' and route_directive(route)['offline']:
+            env['KOBO_SIM_OFFLINE'] = '1'
         if seed_root is not None and Path(seed_root).is_dir():
             shutil.copytree(seed_root, state, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns('*.sock'))
