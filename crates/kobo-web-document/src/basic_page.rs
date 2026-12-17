@@ -3510,11 +3510,7 @@ fn paint_families<F: FontProvider>(
     }
     let mut list: Vec<Command> = Vec::new();
     let root = tree.roots[0];
-    let body = tree.boxes[root].children.first().copied();
-    let canvas = tree.boxes[root]
-        .style
-        .used_background_color()
-        .or_else(|| body.and_then(|b| tree.boxes[b].style.used_background_color()));
+    let canvas = tree.canvas_background();
     if let Some(color) = canvas {
         list.push(Command::Fill {
             rect: Rect {
@@ -3608,11 +3604,7 @@ pub fn paint_basic_page(
     let mut list: Vec<Command> = Vec::new();
     let root = tree.roots[0];
     // Canvas background from root (or body) as in the exact painter.
-    let body = tree.boxes[root].children.first().copied();
-    let canvas = tree.boxes[root]
-        .style
-        .used_background_color()
-        .or_else(|| body.and_then(|b| tree.boxes[b].style.used_background_color()));
+    let canvas = tree.canvas_background();
     if let Some(color) = canvas {
         list.push(Command::Fill {
             rect: Rect {
