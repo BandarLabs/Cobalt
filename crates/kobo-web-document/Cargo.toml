@@ -8,6 +8,7 @@ publish = false
 description = "Untrusted HTML into a small, bounded document model for an e-ink reader browser."
 
 [dependencies]
+encoding_rs = "=0.8.35"
 kobo-html = { path = "../kobo-html" }
 # The HTML5 tree builder Servo uses. Malformed markup is the normal case on
 # the web, and recovering from it the way browsers do is the hard part of a

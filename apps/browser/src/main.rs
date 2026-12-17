@@ -245,6 +245,13 @@ enum WebEntry {
     At(usize),
 }
 
+#[derive(PartialEq, Eq)]
+enum LibraryState {
+    Loading,
+    Ready,
+    ConfirmClear,
+}
+
 struct Browser {
     history: History,
     /// History depth at which Back returns to the app that opened this link.
@@ -256,7 +263,7 @@ struct Browser {
     live: Option<live::Session>,
     optional_font: Option<kobo_sdk::ShelfDownload>,
     library: Library,
-    library_loaded: bool,
+    library_state: LibraryState,
     menu_open: bool,
     zoom_panel: bool,
     home_page: Option<Url>,
@@ -323,7 +330,7 @@ impl Default for Browser {
             live: None,
             optional_font: None,
             library: Library::default(),
-            library_loaded: false,
+            library_state: LibraryState::Loading,
             menu_open: false,
             zoom_panel: false,
             home_page: None,
@@ -530,6 +537,18 @@ impl Browser {
                     Some(body.as_slice())
                 };
                 if let Some(page) = page {
+                    if !pending.post && self.downloads.offer_binary(&pending.url, page) {
+                        if let Some(position) = pending.stepped_from {
+                            self.history.return_to(position);
+                        }
+                        self.view = if self.loaded.is_some() {
+                            View::Page
+                        } else {
+                            View::Start
+                        };
+                        self.show(context);
+                        return;
+                    }
                     if self.follow_refresh(context, &pending, page) {
                         self.show(context);
                         return;
@@ -823,7 +842,7 @@ impl Browser {
                 }
                 return;
             }
-            if key == "browser-library" && !self.library_loaded {
+            if key == "browser-library" && self.library_state == LibraryState::Loading {
                 let mut library = value.as_deref().map(Library::decode).unwrap_or_default();
                 // The sample can arrive before the startup store load. Keep
                 // visits made in this process ahead of older stored visits.
@@ -838,7 +857,7 @@ impl Browser {
                     library.visit(place.url.clone(), &place.title);
                 }
                 self.library = library;
-                self.library_loaded = true;
+                self.library_state = LibraryState::Ready;
                 if pending_changes {
                     self.save_library(context);
                 }
@@ -1468,7 +1487,7 @@ impl Browser {
     }
 
     fn save_library(&self, context: &mut Context) {
-        if self.library_loaded {
+        if self.library_state == LibraryState::Ready {
             context
                 .store()
                 .save("browser-library", self.library.encode());
@@ -2333,6 +2352,7 @@ impl Browser {
 
     fn render_javascript(&mut self, context: &mut Context) {
         self.menu_open = false;
+        self.companion.failure = None;
         let Some(url) = self.render_target().map(Url::without_fragment) else {
             self.companion.help = true;
             return;
@@ -3072,7 +3092,12 @@ impl Browser {
         if action == action_id("back") || action == action_id("return") {
             return false;
         }
-        if action == action_id("mark") && matches!(self.view, View::Navigate) {
+        if action == action_id("clear-history")
+            && matches!(self.view, View::Recent(_))
+            && self.library_state == LibraryState::Ready
+        {
+            self.library_state = LibraryState::ConfirmClear;
+        } else if action == action_id("mark") && matches!(self.view, View::Navigate) {
             if let Some(loaded) = &self.loaded {
                 let title = loaded
                     .document
@@ -3202,6 +3227,11 @@ impl Browser {
                 screen = screen.text_scale(scale);
             }
         }
+        if self.library_state == LibraryState::ConfirmClear {
+            return screen.dialog("Clear history?", "keep-history", |panel| panel
+                .text("Remove visited pages and their offline copies. Bookmarks and downloads stay on this reader.")
+                .buttons([("keep-history","Cancel"),("confirm-clear-history","Clear history")]));
+        }
         if !self.companion.help {
             return screen;
         }
@@ -3215,8 +3245,7 @@ impl Browser {
                 };
                 panel.text(reason).button("dismiss-js","Got it")
             } else if self.companion.paired() {
-                panel.text("No page came back. Check Wi-Fi and Sidekick on your computer. Some sites block this view.")
-                    .secondary("kobo sidekick run")
+                panel.text(self.companion.failure.unwrap_or("Check Wi-Fi and start Sidekick on your computer."))
                     .buttons([("dismiss-js","Dismiss"),("retry-js","Try again")])
             } else {
                 panel.text("On your computer, run these commands, then reopen Browse.")
@@ -3780,6 +3809,21 @@ impl KoboApp for Browser {
             return;
         }
         if !self.downloads.previewing_pdf && self.downloads.action(context, action) {
+            self.show(context);
+            return;
+        }
+        if self.library_state == LibraryState::ConfirmClear {
+            self.library_state = LibraryState::Ready;
+            if action == action_id("confirm-clear-history") && matches!(self.view, View::Recent(_))
+            {
+                self.library.recent.clear();
+                self.save_library(context);
+                self.saved.clear(context);
+                self.history = History::new();
+                self.previous_index = None;
+                self.loaded = None;
+                self.view = View::Start;
+            }
             self.show(context);
             return;
         }
@@ -4367,6 +4411,11 @@ fn place_screen(
             u16::try_from(page + 1).unwrap_or(u16::MAX),
             u16::try_from(of.max(1)).unwrap_or(u16::MAX),
         );
+    let builder = if recent {
+        builder.button("clear-history", "Clear history…")
+    } else {
+        builder
+    };
     if total == 0 {
         return builder.text(if recent {
             "No pages visited yet."

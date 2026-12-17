@@ -199,6 +199,9 @@ fn visit(path: &str) -> AppRunner<Browser> {
 }
 
 fn shows(runner: &AppRunner<Browser>) -> String {
+    if runner.app().downloads.visible {
+        return "download offer".into();
+    }
     match &runner.app().view {
         View::Page => format!(
             "page: {}",
@@ -224,7 +227,7 @@ fn every_kind_of_server_reply_ends_on_a_screen_that_says_what_happened() {
         ("/moved", "page: Fixture page"),
         ("/mislabelled", "page: Fixture page"),
         ("/text", "page: localhost"),
-        ("/pdf", "unsupported: a PDF"),
+        ("/pdf", "download offer"),
         ("/gone", "failed: NotFound"),
         // A body cut short of its Content-Length, or a connection dropped
         // mid-header, is a host that did not answer usefully.

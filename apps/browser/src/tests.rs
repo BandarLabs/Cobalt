@@ -447,9 +447,13 @@ fn a_file_that_is_not_a_page_is_named_and_text_is_shown_as_lines() {
     runner.action(web);
     let task = pending_task(&runner);
     runner.task_outcome(task, TaskOutcome::Completed(b"%PDF-1.7 ...".to_vec()));
-    assert!(matches!(runner.app().view, View::Unsupported(_, "a PDF")));
+    assert!(runner.app().downloads.visible);
+    assert_eq!(
+        runner.app().downloads.transfer.as_ref().unwrap().phase,
+        downloads::Phase::Confirm
+    );
     assert_eq!(runner.app().history.entries().len(), 1);
-    runner.action(action_id("return"));
+    runner.action(action_id("download-cancel"));
     let web = link_to(&runner, "example.com");
     runner.action(web);
     let task = pending_task(&runner);
@@ -7049,4 +7053,24 @@ fn a_denied_post_never_retries_as_a_legacy_page_request() {
     assert!(fetches(&commands).is_empty());
     assert!(r.app().pending.is_none());
     assert!(matches!(r.app().view, View::PostFailed(_)));
+}
+
+#[test]
+fn clearing_history_requires_confirmation_and_preserves_bookmarks() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    r.action(action_id("navigate"));
+    let commands = r.action(action_id("mark"));
+    store.pump(&mut r, commands);
+    r.action(action_id("recent"));
+    r.action(action_id("clear-history"));
+    r.action(ActionId::BACK);
+    assert!(!r.app().library.recent.is_empty());
+    r.action(action_id("clear-history"));
+    let commands = r.action(action_id("confirm-clear-history"));
+    store.pump(&mut r, commands);
+    assert_eq!(r.app().view, View::Start);
+    assert!(r.app().library.recent.is_empty());
+    assert_eq!(r.app().library.bookmarks.len(), 1);
+    assert!(r.app().saved.index().unwrap().entries().is_empty());
 }

@@ -123,6 +123,7 @@ pub struct Transfer {
     pub key: String,
     pub done: usize,
     pub phase: Phase,
+    format: Option<Format>,
     buffered: usize,
     last: bool,
 }
@@ -187,6 +188,10 @@ fn download_label(key: &str) -> String {
 
 impl Transfer {
     pub fn new(url: Url) -> Self {
+        let format = Format::of(&url);
+        Self::with_format(url, format)
+    }
+    fn with_format(url: Url, format: Option<Format>) -> Self {
         // Separate attempts never overwrite or remove an earlier completed download.
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -197,7 +202,17 @@ impl Transfer {
             &url,
             stamp ^ SERIAL.fetch_add(1, Ordering::Relaxed).rotate_left(32),
         );
+        let key = if Format::of(&url).is_none() {
+            match format {
+                Some(Format::Pdf) => format!("{key}.pdf"),
+                Some(Format::Png | Format::Jpeg | Format::Epub) => format!("{key}.epub"),
+                _ => key,
+            }
+        } else {
+            key
+        };
         Self {
+            format,
             key,
             url,
             done: 0,
@@ -269,12 +284,12 @@ impl Transfer {
             .owns_back(true)
             .text(
                 if self.phase == Phase::Confirm
-                    && matches!(Format::of(&self.url), Some(Format::Png | Format::Jpeg))
+                    && matches!(self.format, Some(Format::Png | Format::Jpeg))
                 {
                     format!(
                         "{}.{}",
                         self.title(),
-                        if Format::of(&self.url) == Some(Format::Png) {
+                        if self.format == Some(Format::Png) {
                             "png"
                         } else {
                             "jpg"
@@ -293,7 +308,7 @@ impl Transfer {
     pub fn screen(&self) -> ScreenBuilder {
         let mut s = self.header();
         match &self.phase {
-            Phase::Confirm if Format::of(&self.url) == Some(Format::Pdf) => {
+            Phase::Confirm if self.format == Some(Format::Pdf) => {
                 s = s
                     .heading("PDF")
                     .secondary("Opening also saves a copy in Books. Up to 32 MiB.")
@@ -304,7 +319,7 @@ impl Transfer {
                     ]);
             }
             Phase::Confirm => {
-                let detail = match Format::of(&self.url) {
+                let detail = match self.format {
                     Some(Format::Pdf) => "PDF up to 32 MiB. Books stores the original file.",
                     Some(Format::Png | Format::Jpeg) => {
                         "Images up to 2 MiB are saved as a one-page EPUB for Books."
@@ -567,6 +582,7 @@ pub struct Downloads {
     pub listing: bool,
     pub files: Vec<(String, u32)>,
     list_page: usize,
+    delete: Option<Deletion>,
     opening: bool,
     retry_wait: bool,
     chunk_retries: u8,
@@ -575,7 +591,69 @@ pub struct Downloads {
     upload: Option<kobo_sdk::ShelfUpload>,
     pdf_tail: Vec<u8>,
 }
+enum Deletion {
+    Confirm(String),
+    Pending(String),
+    Failed,
+}
+
 impl Downloads {
+    pub fn offer_binary(&mut self, url: &Url, bytes: &[u8]) -> bool {
+        if self.visible || self.busy() {
+            return false;
+        }
+        let kind = if bytes.starts_with(b"%PDF-") {
+            Format::Pdf
+        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Format::Png
+        } else if bytes.starts_with(b"\xff\xd8\xff") {
+            Format::Jpeg
+        } else if bytes.starts_with(b"PK\x03\x04")
+            && bytes.get(30..58) == Some(b"mimetypeapplication/epub+zip")
+        {
+            Format::Epub
+        } else {
+            return false;
+        };
+        // This is an offer only. Approval re-fetches the original URL and
+        // applies the same size and content validation as a named download.
+        self.preview_failed = false;
+        self.open_pdf = false;
+        self.transfer = Some(Transfer::with_format(url.clone(), Some(kind)));
+        self.visible = true;
+        self.listing = false;
+        true
+    }
+
+    fn delete_action(&mut self, c: &mut kobo_sdk::Context, a: kobo_sdk::ActionId) -> bool {
+        use kobo_sdk::action_id;
+        if matches!(self.delete, Some(Deletion::Pending(_))) {
+            return true;
+        }
+        if let Some(state) = self.delete.take() {
+            if let Deletion::Confirm(key) = state {
+                if a == action_id("delete-file") && self.files.iter().any(|(name, _)| name == &key)
+                {
+                    c.shelf().remove(key.clone());
+                    self.delete = Some(Deletion::Pending(key));
+                }
+            }
+            return true;
+        }
+        if let Some((_, (key, _))) = self
+            .files
+            .iter()
+            .enumerate()
+            .skip(self.list_page * LIST_ROWS)
+            .take(LIST_ROWS)
+            .find(|(i, _)| a == action_id(&format!("delete-file-{i}")))
+        {
+            self.delete = Some(Deletion::Confirm(key.clone()));
+            return true;
+        }
+        false
+    }
+
     // Keep only URLs in memory. No bytes are fetched until the reader approves
     // each file, and the next file cannot interrupt an outstanding shelf write.
     pub fn enqueue(&mut self, url: &Url) -> bool {
@@ -692,7 +770,7 @@ impl Downloads {
                     return true;
                 };
                 self.chunk_retries = 0;
-                let Some(kind) = Format::of(&t.url) else {
+                let Some(kind) = t.format else {
                     self.fail(c, "Unsupported file type.");
                     return true;
                 };
@@ -787,6 +865,9 @@ impl Downloads {
             return true;
         }
         if self.listing {
+            if self.delete_action(c, a) {
+                return true;
+            }
             if a == action_id("download-list-next") {
                 self.list_page = self
                     .list_page
@@ -855,17 +936,16 @@ impl Downloads {
             };
             let allowed = match t.phase {
                 Phase::Confirm => {
-                    a == action_id("download-start")
-                        || (read && Format::of(&t.url) == Some(Format::Pdf))
+                    a == action_id("download-start") || (read && t.format == Some(Format::Pdf))
                 }
                 Phase::Failed(_) => a == action_id("download-retry"),
                 _ => false,
             };
-            if !allowed || !supported(&t.url) {
+            if !allowed || t.format.is_none() {
                 return true;
             }
             self.open_pdf = read;
-            let mut next = Transfer::new(t.url.clone());
+            let mut next = Transfer::with_format(t.url.clone(), t.format);
             self.clear_buffers();
             next.reserve();
             next.reserved();
@@ -948,12 +1028,38 @@ impl Downloads {
         }
         true
     }
+    fn deleted(
+        &mut self,
+        c: &mut kobo_sdk::Context,
+        name: &str,
+        result: &kobo_sdk::StoreResult,
+    ) -> bool {
+        if matches!(&self.delete,Some(Deletion::Pending(key)) if key==name) {
+            match result {
+                kobo_sdk::StoreResult::ShelfRemoved { name: removed } if removed == name => {
+                    self.files.retain(|(key, _)| key != name);
+                    self.list_page = self
+                        .list_page
+                        .min(self.files.len().saturating_sub(1) / LIST_ROWS);
+                    self.delete = None;
+                    c.shelf().list();
+                }
+                kobo_sdk::StoreResult::Denied(_) => self.delete = Some(Deletion::Failed),
+                _ => {}
+            }
+            return true;
+        }
+        false
+    }
     pub fn shelf(
         &mut self,
         c: &mut kobo_sdk::Context,
         name: &str,
         result: &kobo_sdk::StoreResult,
     ) -> bool {
+        if self.deleted(c, name, result) {
+            return true;
+        }
         let Some(t) = &self.transfer else {
             return false;
         };
@@ -1050,7 +1156,7 @@ impl Downloads {
             && !self.listing
             && !self.previewing_pdf
             && matches!(t.phase, Phase::Confirm | Phase::Complete)
-            && Format::of(&t.url) == Some(Format::Pdf))
+            && t.format == Some(Format::Pdf))
         .then_some(&t.url)
     }
 
@@ -1091,6 +1197,30 @@ impl Downloads {
             if (self.list_page + 1) * LIST_ROWS < self.files.len() {
                 s = s.button("download-list-next", "Next");
             }
+            for i in (self.list_page * LIST_ROWS..self.files.len()).take(LIST_ROWS) {
+                s = s.row_button(
+                    format!("download-file-{i}"),
+                    format!("delete-file-{i}"),
+                    "Delete",
+                );
+            }
+            s = match &self.delete {
+                Some(Deletion::Confirm(key)) => {
+                    s.dialog("Delete download?", "keep-file", |panel| {
+                        panel
+                            .text(format!(
+                                "Remove {} from Downloads and Books?",
+                                download_label(key)
+                            ))
+                            .buttons([("keep-file", "Cancel"), ("delete-file", "Delete")])
+                    })
+                }
+                Some(Deletion::Pending(_)) => s.secondary("Deleting…"),
+                Some(Deletion::Failed) => s.dialog("Could not delete file", "keep-file", |panel| {
+                    panel.button("keep-file", "Dismiss")
+                }),
+                None => s,
+            };
             return Some(s.build());
         }
         if let Some(pdf) = &self.pdf {
@@ -1127,4 +1257,38 @@ impl Downloads {
             screen.build()
         })
     }
+}
+
+#[test]
+fn binary_offers_keep_the_original_url_and_deletion_waits_for_confirmation() {
+    use kobo_sdk::{action_id, Context, StoreResult};
+    let mut c = Context::default();
+    let mut d = Downloads::default();
+    let url = Url::parse("https://example.org/export?id=7").unwrap();
+    assert!(!d.offer_binary(&url, b"PK\x03\x04"));
+    assert!(d.offer_binary(&url, b"%PDF-1.7"));
+    let t = d.transfer.as_ref().unwrap();
+    assert_eq!(t.url, url);
+    assert!(has_extension(&t.key, "pdf"));
+    assert_eq!(t.phase, Phase::Confirm);
+    let mut d = Downloads::default();
+    d.list(&mut c);
+    let key = "download-test.pdf".to_owned();
+    d.hear_list(&StoreResult::Shelf(vec![
+        (key.clone(), 256),
+        ("page-private".into(), 1),
+    ]));
+    d.action(&mut c, action_id("delete-file-0"));
+    d.action(&mut c, action_id("keep-file"));
+    d.action(&mut c, action_id("delete-file"));
+    assert!(d.delete.is_none());
+    d.action(&mut c, action_id("delete-file-0"));
+    d.action(&mut c, action_id("delete-file"));
+    assert_eq!(d.files.len(), 1);
+    d.shelf(
+        &mut c,
+        &key,
+        &StoreResult::ShelfRemoved { name: key.clone() },
+    );
+    assert!(d.files.is_empty());
 }
