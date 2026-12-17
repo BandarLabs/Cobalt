@@ -74,8 +74,7 @@ struct RootView: View {
     }
 
     private var canDiscover: Bool {
-        store.link == .connected && !store.saved.isEmpty && !store.awaitingReader
-            && Advice.absence(store.state) == .none && store.versionTrouble?.blocks != true
+        store.canDiscoverSavedReaders
     }
 
     private var subtitle: String {
@@ -286,6 +285,10 @@ struct Sidebar: View {
             await store.loadSend()
             await store.loadPanelApps()
         }
+        .onChange(of: store.wifiAppsReader) { connected in
+            guard let connected, connected == store.panelReader, !store.panels.installed.problem.isEmpty else { return }
+            Task { await store.loadPanelApps() }
+        }
         // A reader asleep when the window opened could not say which apps
         // it has. Coming back to the window is when the owner has likely
         // woken it, so the question is asked again while the answer is
@@ -304,8 +307,8 @@ struct Sidebar: View {
             return store.reader.onWifi[name]?.usesCable == true ? "\(name) · USB" : "\(name) · Wi-Fi"
         }
         if store.reader.onWifi.values.contains(.looking) { return "Searching…" }
-        if let only = store.saved.first, store.saved.count == 1, store.reader.onWifi[only.name] == .missing {
-            return "\(only.name) · Offline"
+        if let name = store.panelReader, store.reader.onWifi[name] == .missing {
+            return "\(name) · Offline"
         }
         return nil
     }

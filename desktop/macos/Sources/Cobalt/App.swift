@@ -235,16 +235,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 await store?.tick()
             }
         })
-        // A saved reader that was asleep when the Reader place opened is
-        // looked for again without being asked. On its own beat, because a
-        // look can take as long as a reader takes to refuse, and the state
-        // must go on being read meanwhile. Only in front: behind other
-        // windows nobody is reading the row, and coming forward looks at
-        // once.
-        polling.append(Task { [store] in
+        // A reader can charge, reboot or move while the window stays open.
+        // Keep slow network discovery independent of the local state timer.
+        polling.append(Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                if NSApp.isActive { await store?.lookForMissingReaders() }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                guard let self, let window = self.window, window.occlusionState.contains(.visible) else { continue }
+                await self.store?.refreshSavedReadersIfNeeded()
             }
         })
         // Once a minute is often enough to notice an update finished under
@@ -375,11 +372,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    // Coming back to the window is when the owner has likely just woken a
-    // reader that did not answer before, so it is looked for now rather
-    // than at the end of whatever wait the unasked looks had reached.
+    // Recheck after a hidden window is restored, even if the app was
+    // already active. The store coalesces this with activation and polling.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if window?.occlusionState.contains(.visible) == true {
+            Task { [store] in await store?.refreshSavedReadersIfNeeded(atOnce: true) }
+        }
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
-        Task { [store] in await store?.lookForMissingReaders(atOnce: true) }
+        Task { [store] in await store?.refreshSavedReadersIfNeeded(atOnce: true) }
     }
 
     /// The app is its one window. Closing it with Settings still open would
