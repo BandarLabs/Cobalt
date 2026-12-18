@@ -20708,7 +20708,12 @@ fn paint_layout(
             LayoutKind::JustifiedText(style, extra) => {
                 if let Some(text) = node.text_lines.first() {
                     if style.highlighted {
-                        fill_clipped(surface, node.rect, palette.highlight(style.tint), clip);
+                        fill_clipped(
+                            surface,
+                            node.rect,
+                            scheme::highlight(palette.highlight(style.tint)),
+                            clip,
+                        );
                     }
                     let mut start = 0;
                     for word in text.split(' ') {
@@ -20747,7 +20752,7 @@ fn paint_layout(
                         fill_clipped(
                             surface,
                             node.rect,
-                            palette.highlight(presentation.tint),
+                            scheme::highlight(palette.highlight(presentation.tint)),
                             clip,
                         );
                     }

@@ -251,3 +251,20 @@ fn a_sweep_whose_words_are_not_on_the_screen_washes_nothing() {
     };
     assert_eq!(screen.clone().swept(elsewhere), screen);
 }
+
+#[test]
+fn a_grey_highlight_on_a_dark_screen_is_a_mid_grey_and_not_one_lost_against_the_ground() {
+    let page = Screen::new(1, vec![paragraph(1, 3, LINE, vec![washed(8, 15, None)])]);
+    let light = paint(&page, &Chrome::measuring(false));
+    let dark = paint(&page, &Chrome::measuring(false).with_scheme(Scheme::Dark));
+    let shows = |surface: &Surface, grey: u8| surface.pixels.contains(&grey);
+    // The light page keeps the surface grey it always drew.
+    assert!(shows(&light, tone::SURFACE));
+    // Reversed, that grey would sit a few steps off black. The dark page
+    // shows the darker wash reversed instead, well clear of the ground and
+    // well clear of the paper-coloured type on it.
+    let mid = u8::MAX - scheme::REVERSED_WASH;
+    assert!(!shows(&dark, u8::MAX - tone::SURFACE));
+    assert!(shows(&dark, mid), "no wash of grey {mid}");
+    assert!((48..=96).contains(&mid));
+}
