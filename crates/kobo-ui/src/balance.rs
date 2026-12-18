@@ -20,15 +20,17 @@ use super::{
     Hyphenation, RichTextSpan,
 };
 
-/// How much wider than its column a line may be thought to be while the
-/// breaks are weighed, in pixels.
+/// How near its column's edge a line has to come, in pixels, before it is
+/// measured whole rather than added up from its pieces.
 ///
-/// Every piece of a paragraph is measured once and the pieces are added up,
-/// which leaves out the kerning between the last letter of one piece and the
-/// first of the next. Allowing for the few pixels that can come to means
-/// every line that fits measured whole is among those weighed, and the lines
-/// chosen are measured whole before they are used.
-const ROUNDING: i32 = 2;
+/// Every piece of a paragraph is measured once, to the pixel, and a line's
+/// width is the sum of its pieces. Each piece rounds on its own and the
+/// kerning between pieces is left out, so a line of a dozen pieces can be
+/// off by several pixels. Far from the edge that does not matter; near it,
+/// a line thought to fit that does not, or thought not to fit that does,
+/// would change how many lines the paragraph takes, so there the line is
+/// measured as it will be drawn.
+const NEAR_THE_EDGE: i32 = 24;
 
 /// What every line costs, far above any spacing a line can have.
 ///
@@ -148,9 +150,9 @@ pub(super) fn ranges(
         lines.extend(chosen);
         start = stretch_end;
     }
-    // Measured whole, every chosen line has to fit. One that does not is the
-    // rounding above coming to more than was kept in hand, and the paragraph
-    // is better filled line by line than drawn past its margin.
+    // Measured whole, every chosen line has to fit. One that does not is a
+    // line whose pieces added up to far less than it measures, and the
+    // paragraph is better filled line by line than drawn past its margin.
     for (index, &(line_start, line_end)) in lines.iter().enumerate() {
         let hyphen = if hyphenated_at(text, line_end, language) {
             hyphen_width
@@ -219,20 +221,29 @@ fn choose(
             } else {
                 breaks[from - 1].next
             };
-            let natural = width_to(end.end)
+            let hyphen = if end.hyphen { hyphen_width } else { 0 };
+            let estimate = width_to(end.end)
                 .saturating_sub(width_to(line_start))
-                .saturating_add(if end.hyphen { hyphen_width } else { 0 });
-            if natural > widest {
+                .saturating_add(hyphen);
+            if estimate > widest.saturating_add(NEAR_THE_EDGE) {
                 break;
             }
             let Some(so_far) = cost[from] else {
                 continue;
             };
-            let room = widths(line_of[from]).max(1).saturating_add(ROUNDING);
-            if natural > room || end.end <= line_start {
+            let room = widths(line_of[from]).max(1);
+            if end.end <= line_start || estimate > room.saturating_add(NEAR_THE_EDGE) {
                 continue;
             }
-            let spare = room.saturating_sub(ROUNDING).saturating_sub(natural);
+            let natural = if estimate >= room.saturating_sub(NEAR_THE_EDGE) {
+                measure(line_start, end.end).saturating_add(hyphen)
+            } else {
+                estimate
+            };
+            if natural > room {
+                continue;
+            }
+            let spare = room.saturating_sub(natural);
             let mut line_cost = LINE.saturating_add(if last {
                 0
             } else {
