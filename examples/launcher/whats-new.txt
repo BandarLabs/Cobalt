@@ -8,9 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.76
-Books: search and filter your Library and Kobo shelves, each with its own sort order.
-Covers: colour readers now keep the original colours of book covers and wallpaper previews.
-The Cobalt Times: an almanac appears while headlines load on the sleep screen.
-Reading: resume before page counting finishes and tap tool names in the reader menu.
-PDFs: read in Books or Browse, or convert a scan to EPUB on a Mac.
+0.3.77
+Reading: return to your place in a PDF, even when you read one column at a time.
+Landscape: reach controls and menus more easily with large text.
+Browse: save an article as an EPUB in Books with Export to Reader.
+Bluetooth: playback fades in briefly when you start or resume a book.
+Sleep: a brief cover signal no longer puts the reader to sleep.
