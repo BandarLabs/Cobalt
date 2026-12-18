@@ -165,6 +165,8 @@ mod link_target_tests;
 mod quiet_tests;
 
 #[cfg(test)]
+mod balance_tests;
+#[cfg(test)]
 mod notice_tests;
 #[cfg(test)]
 mod responsive_profile_tests;
@@ -1040,8 +1042,11 @@ pub const NAV_SELECTION_MIN_TENTH_MM: i32 = 80;
 /// The most verbs an action bar will draw. See [`BarStyle::Actions`].
 pub const MAX_ACTION_BAR_ACTIONS: usize = 3;
 
+mod balance;
 mod colour;
 mod environment;
+mod hyphenate;
+pub use hyphenate::Hyphenation;
 mod scheme;
 mod sweep;
 mod terminal_cells;
@@ -4844,6 +4849,33 @@ pub enum ParagraphAlignment {
     Justify,
 }
 
+/// How a paragraph's lines are broken.
+///
+/// Every paragraph used to be filled a line at a time, and every paragraph
+/// an application already draws still is, so no page it has measured moves.
+/// A book asks for more where it sets prose: its lines chosen together, so a
+/// long word late in a line does not leave the line before it gaping, and
+/// in a language the runtime has patterns for, a long word broken with a
+/// hyphen where that keeps the spacing even. Protocol 21.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Wrapping {
+    #[default]
+    LineByLine,
+    WholeParagraph,
+    Hyphenated(Hyphenation),
+}
+
+impl Wrapping {
+    /// The language whose words may be broken, if any may.
+    #[must_use]
+    pub const fn language(self) -> Option<Hyphenation> {
+        match self {
+            Self::Hyphenated(language) => Some(language),
+            Self::LineByLine | Self::WholeParagraph => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ParagraphPresentation {
     pub alignment: ParagraphAlignment,
@@ -4869,6 +4901,8 @@ pub struct ParagraphPresentation {
     /// [`TextPresentation::code`] inside a plain paragraph still sets that run
     /// alone.
     pub monospaced: bool,
+    /// How the lines are broken. See [`Wrapping`].
+    pub wrapping: Wrapping,
 }
 
 impl ParagraphPresentation {
@@ -4885,6 +4919,7 @@ impl ParagraphPresentation {
         start_indent_em: 0,
         initial_lines: 0,
         monospaced: false,
+        wrapping: Wrapping::LineByLine,
     };
 }
 
@@ -8605,6 +8640,40 @@ fn rich_text_lines(
 ) -> (Vec<(usize, usize)>, Option<InitialLetter>) {
     let block = block_indent(presentation, prose);
     let initial = initial_letter(text, presentation, prose, line_height, formulae);
+    // Chosen together only where there is nothing drawn into the lines: a
+    // formula is a picture whose width the pieces cannot be added up from.
+    if presentation.wrapping != Wrapping::LineByLine
+        && formulae.is_empty()
+        && !presentation.monospaced
+    {
+        let from = initial.map_or(0, |initial| initial.end);
+        let widths = |line: usize| {
+            let beside = initial
+                .filter(|initial| line < initial.lines)
+                .map_or(0, |initial| initial.width);
+            let first = if line == 0 && initial.is_none() {
+                indent.max(0)
+            } else {
+                0
+            };
+            width
+                .saturating_sub(block)
+                .saturating_sub(beside)
+                .saturating_sub(first)
+                .max(1)
+        };
+        if let Some(ranges) = balance::ranges(
+            text,
+            from,
+            &widths,
+            prose,
+            spans,
+            line_height,
+            presentation.wrapping.language(),
+        ) {
+            return (ranges, initial);
+        }
+    }
     let ranges = match initial {
         Some(initial) => wrap_ranges_from(
             text,
@@ -9253,6 +9322,15 @@ fn layout_node(
                     break;
                 }
                 let line = &text[from..to];
+                // A word broken at the end of the line carries its hyphen,
+                // which is drawn after the last run and counted in the line.
+                let hyphen = if line_index + 1 < ranges.len()
+                    && balance::hyphenated_at(text, to, presentation.wrapping.language())
+                {
+                    measure_text_in("-", FontSize::Body, prose).0
+                } else {
+                    0
+                };
                 let line_width = measure_rich_range(
                     text,
                     from,
@@ -9262,7 +9340,8 @@ fn layout_node(
                     spans,
                     formulae,
                     line_height,
-                );
+                )
+                .saturating_add(hyphen);
                 // An initial stands in for the first-line indent: the letter
                 // is what marks the paragraph's start.
                 let first_indent = if line_index == 0 && initial.is_none() {
@@ -9441,6 +9520,21 @@ fn layout_node(
                     });
                     run_x = run_x.saturating_add(run_width);
                     cursor = end;
+                }
+                if hyphen > 0 {
+                    if let Some(node) = layout.nodes.last_mut().filter(|node| {
+                        node.id == *id
+                            && node.rect.y == line_y
+                            && matches!(
+                                node.kind,
+                                LayoutKind::RichText(_) | LayoutKind::JustifiedText(..)
+                            )
+                    }) {
+                        if let Some(drawn) = node.text_lines.first_mut() {
+                            drawn.push('-');
+                            node.rect.width = node.rect.width.saturating_add(hyphen);
+                        }
+                    }
                 }
                 let x_at = |offset: usize| placed_x(text, &placed, line_x, offset, prose);
                 for link in links.iter().take(MAX_TEXT_LINKS) {

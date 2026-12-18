@@ -410,6 +410,13 @@ pub const PDF_VERSION: u8 = 20;
 /// byte, which was the byte's last, says one more byte follows naming the
 /// accent whose wash the highlight is drawn in; a run without a colour is
 /// written exactly as it was.
+///
+/// The same release reads the top four bits of a paragraph's alignment byte
+/// as how its lines are broken (see [`kobo_ui::Wrapping`]): a book's prose
+/// with its lines chosen together, and in English hyphenated. Zero there is
+/// the line-at-a-time breaking every earlier paragraph has, so the byte is
+/// unchanged for anything that does not ask, and it is written only to a
+/// runtime that reads it, because an older one refuses the value.
 pub const SWEEP_VERSION: u8 = 21;
 pub const VERSION: u8 = 21;
 /// Version introducing server-bound account records.
@@ -7297,12 +7304,23 @@ fn encode_node(
                     output.push(tint.wire_value());
                 }
             }
-            output.push(match presentation.alignment {
+            let alignment = match presentation.alignment {
                 kobo_ui::ParagraphAlignment::Start => 0,
                 kobo_ui::ParagraphAlignment::Center => 1,
                 kobo_ui::ParagraphAlignment::End => 2,
                 kobo_ui::ParagraphAlignment::Justify => 3,
-            });
+            };
+            let wrapping = if version >= SWEEP_VERSION {
+                match presentation.wrapping {
+                    kobo_ui::Wrapping::LineByLine => 0,
+                    kobo_ui::Wrapping::WholeParagraph => 1,
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish) => 2,
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish) => 3,
+                }
+            } else {
+                0
+            };
+            output.push(alignment | (wrapping << 4));
             push_u16(output, presentation.line_height_percent);
             push_u16(output, presentation.margin_before_em);
             push_u16(output, presentation.margin_after_em);
@@ -8887,15 +8905,24 @@ fn decode_node(
                     presentation: style,
                 });
             }
-            let alignment = match reader.u8()? {
+            let byte = reader.u8()?;
+            let alignment = match byte & 0x0f {
                 0 => kobo_ui::ParagraphAlignment::Start,
                 1 => kobo_ui::ParagraphAlignment::Center,
                 2 => kobo_ui::ParagraphAlignment::End,
                 3 => kobo_ui::ParagraphAlignment::Justify,
                 _ => return Err(ProtocolError::InvalidValue("paragraph alignment")),
             };
+            let wrapping = match (byte >> 4, version >= SWEEP_VERSION) {
+                (0, _) => kobo_ui::Wrapping::LineByLine,
+                (1, true) => kobo_ui::Wrapping::WholeParagraph,
+                (2, true) => kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish),
+                (3, true) => kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish),
+                _ => return Err(ProtocolError::InvalidValue("paragraph alignment")),
+            };
             let presentation = kobo_ui::ParagraphPresentation {
                 alignment,
+                wrapping,
                 line_height_percent: reader.u16()?.clamp(80, 250),
                 margin_before_em: reader.u16()?.min(2_000),
                 margin_after_em: reader.u16()?.min(2_000),
