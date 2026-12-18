@@ -109,7 +109,7 @@ impl Sweeper {
         self.resting = None;
         self.drawn = None;
         let action = layout.hold.filter(|_| layout.sweep)?;
-        let word = layout.word_at(x, y)?;
+        let word = layout.word_to_hold(x, y)?;
         let drawn = Drawn {
             words: layout.text_hits.clone(),
             action,
@@ -166,6 +166,42 @@ impl Sweeper {
         let run = next.run()?;
         self.drawn = Some(next);
         Some(run)
+    }
+
+    /// The run as it is drawn while the finger is down: one rectangle a
+    /// line, in the screen's own coordinates, from the first word of the line
+    /// to the last so the spaces between them are part of it.
+    ///
+    /// No two overlap. They are inverted on the panel, and a strip that two
+    /// lines both claimed would be turned twice and come out as it was.
+    #[must_use]
+    pub fn lines(&self) -> Vec<Rect> {
+        let Some(drawn) = &self.drawn else {
+            return Vec::new();
+        };
+        let (from, to) = (drawn.anchor.min(drawn.head), drawn.anchor.max(drawn.head));
+        let mut lines: Vec<Rect> = Vec::new();
+        for (rect, _) in drawn.words.get(from..=to).unwrap_or_default() {
+            match lines.last_mut() {
+                Some(line) if line.y == rect.y && line.height == rect.height => {
+                    let right = (line.x + line.width).max(rect.x + rect.width);
+                    line.x = line.x.min(rect.x);
+                    line.width = right - line.x;
+                }
+                _ => lines.push(*rect),
+            }
+        }
+        for at in 1..lines.len() {
+            let above = lines[at - 1].y + lines[at - 1].height;
+            let line = &mut lines[at];
+            if line.y < above {
+                let bottom = line.y + line.height;
+                line.y = above.min(bottom);
+                line.height = bottom - line.y;
+            }
+        }
+        lines.retain(|line| line.width > 0 && line.height > 0);
+        lines
     }
 
     /// The finger lifted. `None` when no sweep was under way, which leaves
@@ -402,5 +438,52 @@ mod tests {
         };
         assert_eq!(spans_of(&swept, 0), wash(FIRST, 4, FIRST.len()));
         assert_eq!(spans_of(&swept, 1), wash(SECOND, 0, 21));
+    }
+
+    #[test]
+    fn a_hold_in_the_margin_beside_a_line_takes_that_lines_nearest_word() {
+        let screen = page();
+        let layout = laid_out(&screen);
+        let (rect, hit) = layout.text_hits[0];
+        let mut sweeper = Sweeper::default();
+        sweeper.landed(0, 0, 0);
+        let run = sweeper
+            .begin(&layout, rect.x - rect.height / 2, rect.y + rect.height / 2)
+            .expect("a hold just short of the first letter is on its word");
+        assert_eq!(run.start.offset, hit.start);
+        // Far out from any line there is nothing to take.
+        let mut far = Sweeper::default();
+        assert!(far
+            .begin(&layout, rect.x, rect.y - 4 * rect.height)
+            .is_none());
+    }
+
+    #[test]
+    fn a_run_is_drawn_a_rectangle_a_line_and_no_two_of_them_overlap() {
+        let screen = page();
+        let layout = laid_out(&screen);
+        let (x, y) = centre_of(&layout, "quick", FIRST, 7);
+        let mut sweeper = Sweeper::default();
+        sweeper.begin(&layout, x, y);
+        let (x, y) = centre_of(&layout, "box", SECOND, 8);
+        sweeper.reached(x, y);
+        let lines = sweeper.lines();
+        let rows: std::collections::BTreeSet<i32> = layout
+            .text_hits
+            .iter()
+            .map(|(rect, _)| rect.y)
+            .filter(|row| {
+                lines
+                    .iter()
+                    .any(|line| line.y <= *row && *row < line.y + line.height)
+            })
+            .collect();
+        assert_eq!(lines.len(), rows.len());
+        for pair in lines.windows(2) {
+            assert!(pair[0].y + pair[0].height <= pair[1].y, "{pair:?}");
+        }
+        // The spaces between the words of a line are part of it.
+        let (first, _) = layout.text_hits[1];
+        assert!(lines[0].x <= first.x && first.x + first.width <= lines[0].x + lines[0].width);
     }
 }

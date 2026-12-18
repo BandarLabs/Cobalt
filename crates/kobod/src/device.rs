@@ -4448,6 +4448,10 @@ fn host_applications(
         let mut wash_pending: Option<kobo_ui::TextSweep> = None;
         let mut washed_at = Instant::now();
         let mut wash_due: Option<Instant> = None;
+        // The page as it was before the run was drawn on it, and the lines of
+        // the run inverted on it now, in panel coordinates.
+        let mut wash_base: Option<Surface> = None;
+        let mut washed_lines: Vec<kobo_ui::Rect> = Vec::new();
         // Updates the background checker found, held until the panel has been
         // quiet long enough to apply them. A newer report replaces an older
         // one outright: the newer one was computed against newer facts.
@@ -4588,23 +4592,25 @@ fn host_applications(
                     sweeper.dropped();
                     None
                 };
-                if let Some(sweep) = begun {
+                if begun.is_some() {
                     if let Some((rect, metrics, _)) = pressed.take() {
                         surface.invert_press(rect, &metrics);
+                        panel.paint_feedback(display, whole_screen, &surface, rect)?;
                     }
                     release_due = None;
                     wash_pending = None;
                     washed_at = now;
-                    repaint_swept(
-                        &mut apps,
-                        front,
+                    let base = wash_base.insert(surface.clone());
+                    washed_lines.clear();
+                    let lines = run_on_panel(&sweeper, &apps, front);
+                    draw_run(
                         display,
                         whole_screen,
                         &mut surface,
                         &mut panel,
-                        &home,
-                        &mut status,
-                        Some(sweep),
+                        base,
+                        &mut washed_lines,
+                        lines,
                     )?;
                 }
             }
@@ -4612,19 +4618,19 @@ fn host_applications(
             // show it. Every movement is read as it arrives, which is cheap,
             // and only the latest run is drawn, so a finger that outruns the
             // panel is caught up with rather than followed step by step.
-            if sweeper.is_drawing() && now >= washed_at + WASH_STEP {
-                if let Some(sweep) = wash_pending.take() {
-                    washed_at = now;
-                    repaint_swept(
-                        &mut apps,
-                        front,
+            if sweeper.is_drawing() && now >= washed_at + WASH_STEP && wash_pending.take().is_some()
+            {
+                washed_at = now;
+                if let Some(base) = &wash_base {
+                    let lines = run_on_panel(&sweeper, &apps, front);
+                    draw_run(
                         display,
                         whole_screen,
                         &mut surface,
                         &mut panel,
-                        &home,
-                        &mut status,
-                        Some(sweep),
+                        base,
+                        &mut washed_lines,
+                        lines,
                     )?;
                 }
             }
@@ -5901,6 +5907,10 @@ fn host_applications(
                             // shown. The last stretch, if the panel had not
                             // caught up, arrives with that frame.
                             wash_pending = None;
+                            // The run stays inverted on the panel until the
+                            // application draws what it makes of it.
+                            wash_base = None;
+                            washed_lines.clear();
                             if let Some(lifted) = sweeper.lifted() {
                                 let message = match lifted {
                                     kobod::sweep::Lifted::Word { action, hit } => {
@@ -5934,6 +5944,8 @@ fn host_applications(
                         }
                         TouchEvent::Cancel | TouchEvent::Pinch { .. } => {
                             wash_pending = None;
+                            wash_base = None;
+                            washed_lines.clear();
                             if sweeper.dropped() {
                                 repaint(
                                     &mut apps,
@@ -6364,12 +6376,10 @@ fn host_applications(
                                         &chrome,
                                     );
                                     wash_pending = None;
-                                    if let Some(sweep) = sweeper.redrawn(&layout) {
-                                        screen.swept(sweep)
-                                    } else {
+                                    if sweeper.redrawn(&layout).is_none() {
                                         swallow_gesture = finger_down;
-                                        screen
                                     }
+                                    screen
                                 } else {
                                     screen
                                 };
@@ -6383,6 +6393,18 @@ fn host_applications(
                                     apps[index].orientation,
                                     apps[index].landscape_turn,
                                 );
+                                // The run goes back over the page it was
+                                // drawn on, now drawn afresh.
+                                if sweeper.is_drawing() {
+                                    wash_base = Some(surface.clone());
+                                    washed_lines = run_on_panel(&sweeper, &apps, front);
+                                    for line in &washed_lines {
+                                        surface.invert_rounded(*line, 0);
+                                    }
+                                } else {
+                                    wash_base = None;
+                                    washed_lines.clear();
+                                }
                                 panel.paint(display, whole_screen, &surface)?;
                                 apps[index].painted += 1;
                                 if apps[index].painted == 1 {
@@ -10811,7 +10833,7 @@ fn page_key_message(
 /// How often the wash under a finger drawing out a sweep is brought up to
 /// date: about as often as a greyscale refresh of a few lines completes, so
 /// the panel is never asked for a frame it cannot yet show.
-const WASH_STEP: Duration = Duration::from_millis(150);
+const WASH_STEP: Duration = Duration::from_millis(100);
 
 /// How long a wash left by a lifted finger waits for the application to draw
 /// before the runtime takes it off itself. Far longer than an answer takes;
@@ -10821,6 +10843,116 @@ const WASH_GRACE: Duration = Duration::from_secs(3);
 /// Milliseconds since `start`, on the clock holds are measured by.
 fn since(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The run being drawn out, a rectangle a line, where those lines are on the
+/// panel.
+fn run_on_panel(
+    sweeper: &kobod::sweep::Sweeper,
+    apps: &[Hosted],
+    front: u64,
+) -> Vec<kobo_ui::Rect> {
+    let Some(index) = index_of(apps, front) else {
+        return Vec::new();
+    };
+    let physical = crate::device_metrics();
+    sweeper
+        .lines()
+        .into_iter()
+        .map(|line| {
+            physical_feedback_rect(
+                line,
+                apps[index].orientation,
+                apps[index].landscape_turn,
+                &physical,
+            )
+        })
+        .collect()
+}
+
+/// Draws the run a finger is drawing out over the page: the lines it no
+/// longer covers put back as they were, the ones it covers now inverted, and
+/// only that much of the panel refreshed, with the fast waveform.
+///
+/// Inverted rather than washed grey, because the fast waveform knows only
+/// black and white: a grey wash had to go out with the slow one, which takes
+/// half a second and blinks, so the run lurched after the finger. Black
+/// under white words is what the fast one draws best, and it is the press a
+/// button already shows.
+fn draw_run(
+    display: &DisplaySession,
+    whole_screen: Rect,
+    surface: &mut Surface,
+    panel: &mut Painter,
+    base: &Surface,
+    shown: &mut Vec<kobo_ui::Rect>,
+    lines: Vec<kobo_ui::Rect>,
+) -> Result<(), String> {
+    let mut damage: Option<kobo_ui::Rect> = None;
+    let mut grow = |rect: kobo_ui::Rect| {
+        damage = Some(damage.map_or(rect, |all| {
+            let x = all.x.min(rect.x);
+            let y = all.y.min(rect.y);
+            kobo_ui::Rect {
+                x,
+                y,
+                width: (all.x + all.width).max(rect.x + rect.width) - x,
+                height: (all.y + all.height).max(rect.y + rect.height) - y,
+            }
+        }));
+    };
+    for rect in shown.drain(..) {
+        put_back(surface, base, rect);
+        grow(rect);
+    }
+    for rect in &lines {
+        surface.invert_rounded(*rect, 0);
+        grow(*rect);
+    }
+    *shown = lines;
+    match damage {
+        Some(damage) => panel.paint_feedback(display, whole_screen, surface, damage),
+        None => Ok(()),
+    }
+}
+
+/// Copies `rect` of `base` back over `surface`, both planes.
+fn put_back(surface: &mut Surface, base: &Surface, rect: kobo_ui::Rect) {
+    if surface.width != base.width || surface.height != base.height {
+        return;
+    }
+    let width = i32::try_from(surface.width).unwrap_or(i32::MAX);
+    let height = i32::try_from(surface.height).unwrap_or(i32::MAX);
+    let bounds = kobo_ui::Rect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let Some(rect) = rect.intersection(bounds) else {
+        return;
+    };
+    let (x, w) = (
+        usize::try_from(rect.x).unwrap_or(0),
+        usize::try_from(rect.width).unwrap_or(0),
+    );
+    for y in rect.y..rect.y + rect.height {
+        let start = usize::try_from(y).unwrap_or(0) * surface.width + x;
+        if let (Some(to), Some(from)) = (
+            surface.pixels.get_mut(start..start + w),
+            base.pixels.get(start..start + w),
+        ) {
+            to.copy_from_slice(from);
+        }
+        if let (Some(to), Some(from)) = (surface.chroma.as_mut(), base.chroma.as_ref()) {
+            if let (Some(to), Some(from)) = (
+                to.get_mut(start * 3..(start + w) * 3),
+                from.get((start * 3)..(start + w) * 3),
+            ) {
+                to.copy_from_slice(from);
+            }
+        }
+    }
 }
 
 /// The application's screen as the panel shows it, laid out, and a point on

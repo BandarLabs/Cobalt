@@ -257,6 +257,38 @@ impl Layout {
             .rposition(|(rect, _)| rect.contains(x, y))
     }
 
+    /// The word a hold that may begin a sweep was meant for.
+    ///
+    /// The word under the finger when there is one. Otherwise the nearest
+    /// word of the line the finger is on, if it is within a line's height of
+    /// it: a finger held at the start of a line rests on the margin as often
+    /// as on the first letter, and a hold there that took nothing let the
+    /// finger go on to turn the page. Never through a control.
+    #[must_use]
+    pub fn word_to_hold(&self, x: i32, y: i32) -> Option<usize> {
+        if let Some(word) = self.word_at(x, y) {
+            return Some(word);
+        }
+        if self.hit_control(x, y).is_some() || self.hit_inert_control(x, y) {
+            return None;
+        }
+        self.text_hits
+            .iter()
+            .enumerate()
+            .filter(|(_, (rect, _))| y >= rect.y && y < rect.y + rect.height)
+            .map(|(index, (rect, _))| {
+                let away = if x < rect.x {
+                    rect.x - x
+                } else {
+                    (x - (rect.x + rect.width - 1)).max(0)
+                };
+                (index, away, rect.height)
+            })
+            .filter(|&(_, away, reach)| away <= reach)
+            .min_by_key(|&(_, away, _)| away)
+            .map(|(index, ..)| index)
+    }
+
     /// The word nearest a finger that is being drawn across the page. See
     /// [`nearest_word`].
     #[must_use]

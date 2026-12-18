@@ -3333,11 +3333,25 @@ fn layout_overlay(
             (x, y, None)
         }
         OverlayKind::Popover { anchor } => {
+            // Everything that acts on the anchor, taken together. A control
+            // is one rectangle, but words picked out on a page are a rectangle
+            // a line, and a menu hung from the first of them covered the rest
+            // of the words it was about.
             let target = layout
                 .nodes
                 .iter()
-                .find(|node| node.kind.acts_on() == Some(anchor))
-                .map(|node| node.rect);
+                .filter(|node| node.kind.acts_on() == Some(anchor))
+                .map(|node| node.rect)
+                .reduce(|all, rect| {
+                    let x = min(all.x, rect.x);
+                    let y = min(all.y, rect.y);
+                    Rect {
+                        x,
+                        y,
+                        width: max(all.x + all.width, rect.x + rect.width) - x,
+                        height: max(all.y + all.height, rect.y + rect.height) - y,
+                    }
+                });
             let Some(target) = target else {
                 // An anchor that is not on the screen is an application bug,
                 // and the least surprising thing to do with a popover that has

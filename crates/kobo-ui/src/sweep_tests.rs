@@ -268,3 +268,58 @@ fn a_grey_highlight_on_a_dark_screen_is_a_mid_grey_and_not_one_lost_against_the_
     assert!(shows(&dark, mid), "no wash of grey {mid}");
     assert!((48..=96).contains(&mid));
 }
+
+#[test]
+fn a_popover_hung_from_words_on_two_lines_stands_clear_of_both() {
+    let anchor = ActionId(77);
+    let mut screen = Screen::new(
+        1,
+        vec![Node::RichText {
+            id: NodeId(1),
+            text: LINE.repeat(3),
+            spans: Vec::new(),
+            links: vec![TextLink {
+                action: anchor,
+                start: 8,
+                end: LINE.len() + 20,
+            }],
+            presentation: ParagraphPresentation::default(),
+            selection: Some(TextSelection {
+                context: 3,
+                offset: 0,
+            }),
+            formulae: Vec::new(),
+        }],
+    );
+    screen.overlay = Some(Box::new(Overlay::popover(
+        NodeId(9),
+        anchor,
+        vec![Node::Button {
+            id: NodeId(10),
+            label: "Highlight".into(),
+            action: ActionId(78),
+            state: ControlState::Enabled,
+            emphasis: Emphasis::Normal,
+        }],
+    )));
+    let layout = screen.layout_for(&CLARA_BW_METRICS);
+    let words: Vec<Rect> = layout
+        .nodes
+        .iter()
+        .filter(|node| node.kind.acts_on() == Some(anchor))
+        .map(|node| node.rect)
+        .collect();
+    assert!(words.len() >= 2, "the words wrap onto a second line");
+    let menu = layout
+        .nodes
+        .iter()
+        .find(|node| node.kind == LayoutKind::Overlay)
+        .expect("the popover is laid out")
+        .rect;
+    for word in words {
+        assert!(
+            menu.intersection(word).is_none(),
+            "{menu:?} covers {word:?}"
+        );
+    }
+}
