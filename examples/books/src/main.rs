@@ -630,7 +630,7 @@ impl Books {
             // Books passes on the answers a copy of the reader's notes waits
             // for, in `on_save` and `on_shelf`, so the notes may offer one.
             pdf: None,
-            book: BookView::new().keeping_copies(),
+            book: BookView::new().keeping_copies().sweeping(),
             open_title: None,
             opening_header: None,
             opening_preview: None,
@@ -3499,6 +3499,26 @@ impl KoboApp for Books {
             }
         }
         self.on_action(context, action);
+    }
+
+    /// A finger held on a word and drawn on across the page highlights the
+    /// words it was drawn over. The runtime washed them as the finger moved;
+    /// the shared reader keeps them.
+    fn on_text_sweep(
+        &mut self,
+        context: &mut Context,
+        action: ActionId,
+        sweep: kobo_sdk::TextSweep,
+    ) {
+        if matches!(self.view, View::Reading) {
+            if let Some(outcome) = self.book.sweep(context, action, sweep) {
+                self.after_reader(context, outcome);
+                return;
+            }
+        }
+        // Not the page it was drawn on any more: draw what is up now, which
+        // takes the wash off.
+        self.show(context);
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {

@@ -188,6 +188,10 @@ enum LayoutMode {
 /// it is what an application holds while somebody is browsing, and every
 /// method says so rather than panicking.
 #[derive(Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "separate facts about one view, each read on its own"
+)]
 pub struct BookView {
     layout_task: Option<TaskId>,
     layout_mode: LayoutMode,
@@ -261,6 +265,8 @@ pub struct BookView {
     searching: Option<TaskId>,
     /// Whether the application has said it forwards what a copy needs.
     copies: bool,
+    /// Whether the application has said it forwards sweeps.
+    sweeps: bool,
     /// The copy of the reader's notes being made for a computer, while its
     /// screen is up.
     copy: Option<kobo_sdk::exports::Export>,
@@ -309,6 +315,22 @@ impl BookView {
         self.copies = true;
         if let Some(reader) = &mut self.reader {
             reader.offer_copy(true);
+        }
+        self
+    }
+
+    /// The same view, letting a finger held on a word draw a highlight out
+    /// across the words after it.
+    ///
+    /// For an application that forwards `on_text_sweep` to
+    /// [`BookView::sweep`]. One that does not would see its reader's words
+    /// washed and then forgotten, so pages do not ask for sweeps until this
+    /// is asked for.
+    #[must_use]
+    pub fn sweeping(mut self) -> Self {
+        self.sweeps = true;
+        if let Some(reader) = &mut self.reader {
+            reader.offer_sweeps(true);
         }
         self
     }
@@ -421,6 +443,7 @@ impl BookView {
             Reader::open_with_pictures(document, memory, &metrics, self.reserved.clone())
         };
         reader.offer_copy(self.copies);
+        reader.offer_sweeps(self.sweeps);
         self.reader = Some(reader);
         // Give the runtime the first page before decoding pictures or
         // measuring the remaining chapters.
@@ -874,6 +897,25 @@ impl BookView {
             }
         }
         self.act(context, action)
+    }
+
+    /// Takes a run of words a held finger was drawn across, and keeps it as a
+    /// highlight.
+    ///
+    /// What an application forwards from `on_text_sweep`. `None` when nothing
+    /// is open or the sweep was not the reader's, as [`BookView::hold`]
+    /// answers.
+    pub fn sweep(
+        &mut self,
+        context: &mut Context,
+        action: kobo_ui::ActionId,
+        sweep: kobo_ui::TextSweep,
+    ) -> Option<Outcome> {
+        if action != kobo_sdk::action_id(kobo_read::action::MARKING) {
+            return None;
+        }
+        let metrics = context.metrics();
+        Some(self.reader.as_mut()?.sweep(sweep, &metrics))
     }
 
     /// Takes the runtime's answer to a word this view asked about.

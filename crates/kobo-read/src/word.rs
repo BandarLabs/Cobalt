@@ -25,8 +25,8 @@ use kobo_sdk::{DictionaryEntry, Screen, ScreenBuilder, TextHit};
 use kobo_ui::{DisplayMetrics, Face};
 
 use crate::{
-    action, AnnotationId, Chrome, Locator, Outcome, Reader, TextPosition, TextRange,
-    MAX_ANNOTATIONS,
+    action, AnnotationFault, AnnotationId, Chrome, Locator, Outcome, Reader, TextPosition,
+    TextRange, MAX_ANNOTATIONS,
 };
 
 /// How much of a definition is offered to the panel, in characters, longest
@@ -174,6 +174,34 @@ impl Reader {
                 Outcome::Save
             }
             _ => Outcome::Elsewhere,
+        }
+    }
+
+    /// Keeps the run of words a finger was drawn across as a highlight.
+    ///
+    /// The runtime has already washed those words on the panel, so the page
+    /// drawn next is the one already showing. A run that is exactly a
+    /// highlight already kept is left as it is, rather than laid over itself.
+    /// A run that names no text here, which a page that changed under the
+    /// finger can send, is dropped and the page drawn clean.
+    pub fn sweep(&mut self, sweep: kobo_ui::TextSweep, panel: &DisplayMetrics) -> Outcome {
+        let position = |at: kobo_ui::TextSelection| {
+            Some(TextPosition {
+                block: u32::try_from(at.context).ok()?,
+                offset: at.offset,
+            })
+        };
+        let (Some(start), Some(end)) = (position(sweep.start), position(sweep.end)) else {
+            return Outcome::Repaint;
+        };
+        let range = TextRange { start, end };
+        if self.kept(range).is_some() {
+            return Outcome::Repaint;
+        }
+        match self.annotate(range, None, panel) {
+            Ok(_) => Outcome::Save,
+            Err(AnnotationFault::TooMany) => self.refuse_highlight(panel),
+            Err(_) => Outcome::Repaint,
         }
     }
 
@@ -599,5 +627,125 @@ mod tests {
         assert!(screen.nodes.iter().any(|node| matches!(node,
             Node::Rows { rows, .. } if rows.iter().any(|row| row.title == "heron" && row.summary == "seen at dusk")
         )));
+    }
+
+    fn swept(from: (u64, u32), to: (u64, u32)) -> kobo_ui::TextSweep {
+        kobo_ui::TextSweep {
+            start: kobo_ui::TextSelection {
+                context: from.0,
+                offset: from.1,
+            },
+            end: kobo_ui::TextSelection {
+                context: to.0,
+                offset: to.1,
+            },
+        }
+    }
+
+    /// The colours the page draws its highlights in, run by run.
+    fn tints_on_page(reader: &Reader) -> Vec<Option<kobo_ui::Accent>> {
+        reader
+            .screen("A Book")
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::RichText { spans, .. } => Some(spans.clone()),
+                _ => None,
+            })
+            .flatten()
+            .filter(|span| span.presentation.highlighted)
+            .map(|span| span.presentation.tint)
+            .collect()
+    }
+
+    #[test]
+    fn a_run_swept_across_two_paragraphs_is_kept_as_one_highlight_of_exactly_those_words() {
+        let mut reader = book();
+        let outcome = reader.sweep(swept((0, 4), (1, 12)), &panel());
+        assert_eq!(outcome, Outcome::Save);
+        let kept = reader.annotations();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            reader.text_in(kept[0].range).as_deref(),
+            Some("heron stood in the shallows.\nNothing else")
+        );
+    }
+
+    #[test]
+    fn sweeping_a_run_already_highlighted_lays_no_second_highlight_over_it() {
+        let mut reader = book();
+        reader.sweep(swept((0, 4), (0, 20)), &panel());
+        assert_eq!(
+            reader.sweep(swept((0, 4), (0, 20)), &panel()),
+            Outcome::Repaint
+        );
+        assert_eq!(reader.annotations().len(), 1);
+    }
+
+    #[test]
+    fn a_sweep_that_names_no_text_here_keeps_nothing_and_draws_the_page_clean() {
+        let mut reader = book();
+        assert_eq!(
+            reader.sweep(swept((7, 0), (7, 4)), &panel()),
+            Outcome::Repaint
+        );
+        assert!(reader.annotations().is_empty());
+    }
+
+    #[test]
+    fn highlights_made_one_after_another_come_out_in_different_colours() {
+        let mut reader = book();
+        reader.sweep(swept((0, 4), (0, 9)), &panel());
+        reader.sweep(swept((0, 23), (0, 31)), &panel());
+        reader.sweep(swept((1, 0), (1, 7)), &panel());
+        assert_eq!(
+            tints_on_page(&reader),
+            [
+                Some(kobo_ui::Accent::Amber),
+                Some(kobo_ui::Accent::Blue),
+                Some(kobo_ui::Accent::Green)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_colour_of_a_highlight_is_not_written_into_the_reading_record() {
+        // An earlier Books refuses a record it cannot write back byte for
+        // byte, so a line it does not know would cost a reader every place
+        // and mark after going back a version.
+        let mut reader = book();
+        reader.sweep(swept((0, 4), (0, 9)), &panel());
+        let written = String::from_utf8(reader.memory().encode()).expect("text");
+        assert_eq!(
+            written
+                .lines()
+                .filter(|line| line.starts_with("ann "))
+                .count(),
+            1
+        );
+        assert!(written.lines().all(|line| {
+            ["at ", "scale ", "ann ", "next-ann "]
+                .iter()
+                .any(|known| line.starts_with(known))
+        }));
+        assert_eq!(
+            Memory::decode(written.as_bytes()).encode(),
+            written.into_bytes()
+        );
+    }
+
+    #[test]
+    fn a_page_asks_for_sweeps_only_once_offered_and_names_the_next_highlights_colour() {
+        let mut reader = book();
+        assert!(!reader.screen("A Book").sweep);
+        reader.offer_sweeps(true);
+        let screen = reader.screen("A Book");
+        assert!(screen.sweep);
+        assert_eq!(screen.sweep_tint, Some(kobo_ui::Accent::Amber));
+        reader.sweep(swept((0, 4), (0, 9)), &panel());
+        assert_eq!(
+            reader.screen("A Book").sweep_tint,
+            Some(kobo_ui::Accent::Blue)
+        );
     }
 }
