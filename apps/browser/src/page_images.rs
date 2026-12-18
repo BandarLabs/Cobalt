@@ -4,7 +4,7 @@ use kobo_web_document::{basic_page::PartialStats, box_tree::BoxTree};
 use std::collections::BTreeMap;
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
-const MAX_PIXELS: u64 = 1_048_576;
+pub(super) const MAX_PIXELS: u64 = 1_048_576;
 
 /// Fetched external image bodies keyed by the `src` exactly as the page authored it.
 pub(crate) type External = BTreeMap<String, Vec<u8>>;

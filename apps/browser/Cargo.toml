@@ -9,11 +9,12 @@ publish = false
 [dependencies]
 kobo-article = { path = "../../crates/kobo-article" }
 png = "0.18"
+gif = { version = "0.13.3", default-features = false, features = ["std"] }
 resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
 kobo-html = { path = "../../crates/kobo-html", features = ["raster"] }
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 kobo-doc = { path = "../../crates/kobo-doc" }
-image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "=0.25.8", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 roxmltree = "0.20"
 svgtypes = "0.15"
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }

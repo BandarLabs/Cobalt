@@ -24,11 +24,12 @@ pub const MAX_PER_PAGE: usize = 48;
 
 /// What the decoder reads. Asking for these only keeps a server that can
 /// convert (Wikipedia's can) from sending AVIF, which it cannot.
-const ACCEPT: &str = "image/jpeg,image/png;q=0.9,image/webp;q=0.9,image/svg+xml;q=0.8";
+const ACCEPT: &str =
+    "image/jpeg,image/png;q=0.9,image/webp;q=0.9,image/svg+xml;q=0.8,image/gif;q=0.7";
 
 /// Endings that name formats the decoder does not read, so they are not
 /// fetched at all.
-const UNREADABLE: [&str; 3] = [".gif", ".avif", ".ico"];
+const UNREADABLE: [&str; 2] = [".avif", ".ico"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {

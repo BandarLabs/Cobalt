@@ -6933,6 +6933,27 @@ fn a_zero_height_box_keeps_its_overflowing_text_without_painting_the_background(
 }
 
 #[test]
+fn reader_keeps_article_figures_that_exceed_the_shared_page_budget() {
+    for (side, expected_page) in [(500, true), (800, false)] {
+        let mut r = runner(TextScale::Default);
+        r.app_mut().pictures.set_colour(true);
+        let commands = open_web_page(
+            &mut r,
+            r#"<!doctype html><p>Before.</p><img src="/a.png" alt="Photo"><p>Middle.</p><img src="/b.png" alt="Plot"><p>After.</p>"#,
+        );
+        let requests = fetches(&commands);
+        assert_eq!(requests.len(), 2);
+        for (task, _, _) in requests {
+            r.task_outcome(task, TaskOutcome::Completed(a_png(side, side)));
+        }
+        assert_eq!(
+            r.app().loaded.as_ref().unwrap().painted.is_some(),
+            expected_page
+        );
+    }
+}
+
+#[test]
 fn automatic_page_moves_a_tall_png_to_the_strip_decoder() {
     let mut r = runner(TextScale::Default);
     r.app_mut().pictures.set_colour(true);
