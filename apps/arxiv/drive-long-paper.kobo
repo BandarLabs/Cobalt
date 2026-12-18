@@ -1,4 +1,4 @@
-# sweep: --bare
+# sweep: --bare needs https://export.arxiv.org/api/query
 # This paper exceeded the old 768 KiB limit. The full article now fits,
 # so keeping it should leave the abstract open with a saved copy.
 wait-for Preprints
