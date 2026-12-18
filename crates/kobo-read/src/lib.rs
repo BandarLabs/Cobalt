@@ -55,8 +55,10 @@ use unicode_segmentation::UnicodeSegmentation;
 mod copy;
 mod find;
 mod goto;
+mod lines;
 mod place;
 mod word;
+pub use lines::{hyphenation_for, LineEnds};
 
 /// Where something is in a book, independent of how the book is set.
 ///
@@ -621,6 +623,14 @@ pub mod action {
     pub const WORD_BACK: &str = "reader-word-back";
     /// Turns on to the definition after the one showing.
     pub const WORD_NEXT: &str = "reader-word-next";
+    /// What every choice of line ends begins with.
+    pub const LINES: &str = "reader-lines-";
+    /// Prose set justified or ragged as the book set it.
+    pub const LINES_PUBLISHED: &str = "reader-lines-published";
+    /// Every paragraph of prose justified.
+    pub const LINES_JUSTIFIED: &str = "reader-lines-justified";
+    /// Every paragraph of prose ragged at the end edge.
+    pub const LINES_RAGGED: &str = "reader-lines-ragged";
     /// Opens the search of this book: the places last found if there are
     /// any, the field to type in if not.
     pub const FIND: &str = "reader-find";
@@ -757,6 +767,10 @@ pub struct Reader {
     word: Option<word::Held>,
     /// The field a note on that word is typed into.
     note: kobo_sdk::keyboard::TextEntry,
+    /// How the lines of prose end, which the reader chooses for every book.
+    line_ends: LineEnds,
+    /// The patterns this book's language is hyphenated with, if any.
+    hyphenation: Option<kobo_ui::Hyphenation>,
 }
 
 impl Reader {
@@ -818,6 +832,8 @@ impl Reader {
             web_source: None,
             word: None,
             note: kobo_sdk::keyboard::TextEntry::new(),
+            line_ends: LineEnds::default(),
+            hyphenation: lines::hyphenation_for(document.language.as_deref()),
             document,
             memory,
             pages: Vec::new(),
@@ -1944,6 +1960,7 @@ impl Reader {
                 }
             }
             _ if name.starts_with(action::FOUND) => self.go_to_found(name, panel),
+            _ if name.starts_with(action::LINES) => self.line_action(name, panel),
             _ => return None,
         })
     }
@@ -2038,6 +2055,9 @@ impl Reader {
             action::WORD_NOTE.into(),
             action::WORD_BACK.into(),
             action::WORD_NEXT.into(),
+            action::LINES_PUBLISHED.into(),
+            action::LINES_JUSTIFIED.into(),
+            action::LINES_RAGGED.into(),
             action::FIND.into(),
             action::FIND_AGAIN.into(),
             action::RETURN.into(),
@@ -2438,6 +2458,7 @@ impl Reader {
                 u8::try_from(scale.step().saturating_mul(100) / (TextScale::STEPS.len() - 1))
                     .unwrap_or(100),
             );
+        let panel = self.line_choices(panel);
 
         // Keep the names short enough to read alongside one another. The
         // shelf gives the icon and its name the same touch target.
@@ -3433,7 +3454,7 @@ impl Reader {
                 .selectable_rich_text_linking(
                     piece.text.clone(),
                     self.spans_showing_found(piece, offset),
-                    piece.presentation,
+                    self.typeset(piece.presentation),
                     u64::from(piece.block),
                     offset,
                     self.links_in(piece),
@@ -3451,7 +3472,7 @@ impl Reader {
                 .rich_text_linking(
                     piece.text.clone(),
                     piece.spans.clone(),
-                    piece.presentation,
+                    self.typeset(piece.presentation),
                     self.links_in(piece),
                 )
                 .with_formulae(formulae)

@@ -1818,6 +1818,7 @@ impl Books {
     /// it was on its way can have their places reset now.
     fn reading_loaded(&mut self, context: &mut Context, result: StoreResult) {
         self.progress.load(result);
+        self.book.set_line_ends(self.progress.line_ends());
         self.restart_renewed(context);
         self.show(context);
     }
@@ -2809,6 +2810,7 @@ impl Books {
         } else {
             return;
         };
+        self.progress.choose_line_ends(self.book.line_ends());
         self.progress.keep(context, id.clone(), memory);
         if self.progress.failed {
             self.progress.retry(context);
