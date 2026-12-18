@@ -60,6 +60,7 @@ pub enum Property {
     VerticalFlow,
     IntrinsicWidth,
     ColumnSpan,
+    CloneDecoration,
     BreakAfter,
     BreakInside,
     MarkerPosition,
@@ -273,6 +274,23 @@ impl ListMarker {
     }
 }
 
+/// Keep currentColor unresolved through the cascade, including when a rule
+/// is copied to an anonymous column set. Both variants fit in eight bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GapRule {
+    CurrentColor(u16),
+    Opaque(u16, u32),
+}
+
+impl GapRule {
+    pub(crate) fn resolve(self, foreground: u32) -> (u16, u32) {
+        match self {
+            Self::CurrentColor(width) => (width, foreground),
+            Self::Opaque(width, color) => (width, color),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -288,12 +306,12 @@ pub struct PageLayout {
     pub grid_column_end: i16,
     pub grid_row_start: i16,
     pub grid_row_end: i16,
-    pub column_rule: Option<(u16, u32)>,
+    pub column_rule: Option<GapRule>,
     pub opacity: u8,
     pub content_visible: Option<bool>,
     pub width_deduction: u16,
     pub height_deduction: u16,
-    pub row_rule: Option<(u16, u32)>,
+    pub row_rule: Option<GapRule>,
     pub rule_break: bool,
     pub rule_overlap: bool,
     pub column_count: u8,
@@ -311,7 +329,9 @@ pub struct PageLayout {
     pub last_baseline: bool,
     pub self_baseline: Option<bool>,
     pub inline_math: bool,
+    pub operator_shift: Option<i16>,
     pub column_span: bool,
+    pub clone_decoration: bool,
     pub intrinsic_height: bool,
     pub avoid_inside: bool,
     pub avoid_after: bool,
@@ -352,7 +372,9 @@ impl PageLayout {
         last_baseline: false,
         self_baseline: None,
         inline_math: false,
+        operator_shift: None,
         column_span: false,
+        clone_decoration: false,
         intrinsic_height: false,
         avoid_inside: false,
         avoid_after: false,
@@ -674,12 +696,12 @@ pub enum Value {
     OutlineWidth(u32),
     OutlineColor(Option<u32>),
     OutlineOffset(u32),
-    ColumnRule(Option<(u16, u32)>),
+    ColumnRule(Option<GapRule>),
     Opacity(u8),
     ContentVisible(Option<bool>),
     WidthDeduction(u16),
     HeightDeduction(u16),
-    RowRule(Option<(u16, u32)>),
+    RowRule(Option<GapRule>),
     RuleBreak(bool),
     RuleOverlap(bool),
     ColumnGap(Length),
@@ -699,6 +721,7 @@ pub enum Value {
     VerticalFlow(bool),
     IntrinsicWidth(bool),
     ColumnSpan(bool),
+    CloneDecoration(bool),
     BreakAfter(bool),
     BreakInside(bool),
     LastBaseline,
@@ -1181,7 +1204,7 @@ impl Computed {
     /// (or in [`Property::DECOR`], which is chained in below) is silently dropped - that is how
     /// mask-image was lost after it had already reached the property match. Keep it in sync: the
     /// test `every_property_is_cascaded_or_decor` pins the union against the variant count.
-    const CASCADED: [Property; 92] = [
+    const CASCADED: [Property; 93] = [
         Property::Display,
         Property::Position,
         Property::Float,
@@ -1232,6 +1255,7 @@ impl Computed {
         Property::VerticalFlow,
         Property::IntrinsicWidth,
         Property::ColumnSpan,
+        Property::CloneDecoration,
         Property::BreakAfter,
         Property::BreakInside,
         Property::MarkerPosition,
@@ -1412,6 +1436,7 @@ impl Computed {
                 Property::VerticalFlow => Value::VerticalFlow(initial.page.vertical_flow),
                 Property::IntrinsicWidth => Value::IntrinsicWidth(initial.page.intrinsic_width),
                 Property::ColumnSpan => Value::ColumnSpan(false),
+                Property::CloneDecoration => Value::CloneDecoration(false),
                 Property::BreakAfter => Value::BreakAfter(false),
                 Property::BreakInside => Value::BreakInside(false),
                 Property::MarkerPosition => {
@@ -1628,6 +1653,9 @@ impl Computed {
                 }
                 Value::BreakAfter(v) if property == Property::BreakAfter => {
                     computed.page.avoid_after = v;
+                }
+                Value::CloneDecoration(v) if property == Property::CloneDecoration => {
+                    computed.page.clone_decoration = v;
                 }
                 Value::ColumnSpan(v) if property == Property::ColumnSpan => {
                     computed.page.column_span = v;
@@ -2005,6 +2033,7 @@ fn resolve(
         Property::VerticalFlow => Value::VerticalFlow(initial.page.vertical_flow),
         Property::IntrinsicWidth => Value::IntrinsicWidth(initial.page.intrinsic_width),
         Property::ColumnSpan => Value::ColumnSpan(false),
+        Property::CloneDecoration => Value::CloneDecoration(false),
         Property::BreakAfter => Value::BreakAfter(false),
         Property::BreakInside => Value::BreakInside(false),
         Property::MarkerPosition => Value::MarkerPosition(Some(true)),
@@ -2130,6 +2159,9 @@ fn resolve(
         Property::BreakInside => Value::BreakInside(parent.unwrap_or(initial).page.avoid_inside),
         Property::BreakAfter => Value::BreakAfter(parent.unwrap_or(initial).page.avoid_after),
         Property::ColumnSpan => Value::ColumnSpan(parent.unwrap_or(initial).page.column_span),
+        Property::CloneDecoration => {
+            Value::CloneDecoration(parent.unwrap_or(initial).page.clone_decoration)
+        }
         Property::IntrinsicWidth => {
             Value::IntrinsicWidth(parent.unwrap_or(initial).page.intrinsic_width)
         }
@@ -2553,7 +2585,7 @@ mod tests {
         // then silently dropped, with no refusal count to show for it. This pins the union against
         // the variant count so a new variant cannot be added unwired: if you add one, this fails
         // and tells you to wire it.
-        const VARIANTS: usize = 110;
+        const VARIANTS: usize = 111;
         let union = Computed::CASCADED.len() + Property::DECOR.len();
         assert_eq!(
             union,

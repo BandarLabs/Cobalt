@@ -124,6 +124,7 @@ pub struct Transfer {
     pub done: usize,
     pub phase: Phase,
     format: Option<Format>,
+    article: Option<String>,
     buffered: usize,
     last: bool,
 }
@@ -213,6 +214,7 @@ impl Transfer {
         };
         Self {
             format,
+            article: None,
             key,
             url,
             done: 0,
@@ -273,12 +275,22 @@ impl Transfer {
         self.buffered = 0;
     }
     fn title(&self) -> &str {
+        if let Some(title) = &self.article {
+            return title;
+        }
         self.key
             .strip_prefix("download-")
             .and_then(|s| s.rsplit_once('-'))
             .map_or(self.key.as_str(), |(title, _)| title)
     }
     fn header(&self) -> ScreenBuilder {
+        if let Some(title) = &self.article {
+            return ScreenBuilder::new("browser-download")
+                .top_bar("Export to Reader")
+                .owns_back(true)
+                .text(title)
+                .secondary(self.url.host());
+        }
         let mut s = ScreenBuilder::new("browser-download")
             .top_bar("Download")
             .owns_back(true)
@@ -306,7 +318,34 @@ impl Transfer {
     }
 
     pub fn screen(&self) -> ScreenBuilder {
-        let mut s = self.header();
+        let s = self.header();
+        if self.article.is_some() {
+            match &self.phase {
+                Phase::Saving => {
+                    return s
+                        .heading("Saving article")
+                        .secondary("Adding the EPUB to Books.")
+                }
+                Phase::Complete => {
+                    return s
+                        .heading("Article saved")
+                        .text("Read it offline in Books or Browse downloads.")
+                        .button("download-open", "Open in Reader")
+                        .button("download-done", "Done")
+                }
+                Phase::Failed(reason) => {
+                    return s
+                        .heading("Article not saved")
+                        .text(reason)
+                        .button("download-done", "Back to page")
+                }
+                _ => {}
+            }
+        }
+        self.transfer_screen(s)
+    }
+
+    fn transfer_screen(&self, mut s: ScreenBuilder) -> ScreenBuilder {
         match &self.phase {
             Phase::Confirm if self.format == Some(Format::Pdf) => {
                 s = s
@@ -598,6 +637,53 @@ enum Deletion {
 }
 
 impl Downloads {
+    // Use the same atomic shelf upload and offline reader as EPUB downloads.
+    // Re-exporting the same article replaces the finished book only on the
+    // final acknowledged write. A failed update must never delete that book.
+    pub fn export_article(
+        &mut self,
+        c: &mut kobo_sdk::Context,
+        page: &super::Loaded,
+        colour: bool,
+    ) {
+        if self.visible || self.busy() {
+            return;
+        }
+        let url = page.url.without_fragment();
+        let mut t = Transfer::with_format(url.clone(), Some(Format::Epub));
+        t.article = Some(page.title.clone());
+        match article(page, colour) {
+            Ok(book) => {
+                let id = kobo_article::identifier(&url.to_string(), None);
+                let stem: String = book
+                    .title
+                    .split_whitespace()
+                    .flat_map(|word| {
+                        word.chars()
+                            .filter(char::is_ascii_alphanumeric)
+                            .map(|c| c.to_ascii_lowercase())
+                            .chain(std::iter::once('-'))
+                    })
+                    .take(23)
+                    .collect();
+                let stem = stem.trim_matches('-');
+                let label = if stem.is_empty() { "article" } else { stem };
+                t.key = format!("download-{label}-{}.epub", &id[id.len() - 16..]);
+                t.article = Some(book.title);
+                t.phase = Phase::Saving;
+                let mut upload = kobo_sdk::ShelfUpload::new(t.key.clone(), book.epub);
+                upload.start(c);
+                self.upload = Some(upload);
+            }
+            Err(reason) => t.fail(&reason),
+        }
+        self.transfer = Some(t);
+        self.preview_failed = false;
+        self.open_pdf = false;
+        self.visible = true;
+        self.listing = false;
+    }
+
     pub fn offer_binary(&mut self, url: &Url, bytes: &[u8]) -> bool {
         if self.visible || self.busy() {
             return false;
@@ -740,7 +826,9 @@ impl Downloads {
     fn fail(&mut self, c: &mut kobo_sdk::Context, reason: &str) {
         self.clear_buffers();
         if let Some(t) = &mut self.transfer {
-            c.shelf().remove(t.key.clone());
+            if t.article.is_none() {
+                c.shelf().remove(t.key.clone());
+            }
             t.fail(reason);
         }
     }
@@ -855,6 +943,11 @@ impl Downloads {
         use kobo_sdk::action_id;
         if !self.visible {
             return false;
+        }
+        if self.transfer.as_ref().is_some_and(|t| {
+            t.article.is_some() && (t.phase == Phase::Saving || a == action_id("download-retry"))
+        }) {
+            return true;
         }
         if let Some(pdf) = &mut self.pdf {
             if pdf.act(c, a) {
@@ -1291,4 +1384,55 @@ fn binary_offers_keep_the_original_url_and_deletion_waits_for_confirmation() {
         &StoreResult::ShelfRemoved { name: key.clone() },
     );
     assert!(d.files.is_empty());
+}
+
+// Send to Kobo accepts a supplied page and a Fetch implementation. Only
+// offer images already in the current page cache. Export must never replay
+// a POST, fetch another page, or send the address to a companion.
+struct LoadedPictures<'a>(&'a super::Loaded);
+
+impl kobo_article::Fetch for LoadedPictures<'_> {
+    fn fetch(&self, request: &kobo_article::Request<'_>) -> Result<kobo_article::Answer, String> {
+        if request.kind == kobo_article::Kind::Picture {
+            for (src, body) in &self.0.linked_images {
+                if body.len() <= request.max_bytes
+                    && self
+                        .0
+                        .url
+                        .join(src)
+                        .is_ok_and(|u| u.without_fragment().to_string() == request.address)
+                    && kobo_image::size(body)
+                        .is_ok_and(|(w, h)| u64::from(w) * u64::from(h) <= 1_048_576)
+                {
+                    return Ok(kobo_article::Answer {
+                        body: body.clone(),
+                        address: request.address.to_owned(),
+                    });
+                }
+            }
+        }
+        Err("This resource is not on the reader.".into())
+    }
+}
+
+fn article(page: &super::Loaded, colour: bool) -> Result<kobo_article::Clipping, String> {
+    let bytes = page.page_source.as_deref().ok_or(
+        "The complete page is unavailable. Use Send to Kobo on your computer for this article.",
+    )?;
+    let html = kobo_article::page_text(bytes).map_err(|e| e.to_string())?;
+    let options = kobo_article::Options {
+        colour,
+        pictures: !page.linked_images.is_empty(),
+        max_pictures: 8,
+        max_picture_bytes: IMAGE_LIMIT,
+        max_book_bytes: BOOK_LIMIT,
+        ..kobo_article::Options::default()
+    };
+    kobo_article::clip(
+        &html,
+        &page.url.without_fragment().to_string(),
+        &LoadedPictures(page),
+        &options,
+    )
+    .map_err(|e| e.to_string())
 }

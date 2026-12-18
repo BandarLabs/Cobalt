@@ -3,8 +3,8 @@
 //! The owner sees an article in a browser and wants it on the Kobo, read the
 //! way a browser's reader mode shows it: the story, its headings, figures and
 //! captions, and nothing of the menus, share bars, cookie notices,
-//! advertisements and lists of other stories around it. This crate does that
-//! on the owner's computer and hands back an EPUB.
+//! advertisements and lists of other stories around it. Both Send to Kobo
+//! and Browse use this crate to turn the page into an EPUB.
 //!
 //! The work is four steps, each in a module of its own:
 //!

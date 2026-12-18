@@ -230,9 +230,10 @@ pub(super) fn grid_rules(
         } else {
             (&ys, &xs, page.row_rule)
         };
-        let Some((width, color)) = rule else {
+        let Some(rule) = rule else {
             continue;
         };
+        let (width, color) = rule.resolve(style.color);
         let size = i64::from(width);
         let full = [(spans[0].0, spans[spans.len() - 1].1)];
         let sections = if page.rule_break {

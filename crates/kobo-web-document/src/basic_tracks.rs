@@ -368,24 +368,30 @@ impl<F: FontProvider> Painter<'_, F> {
                         let mut pending = false;
                         let (runs, _) = self.collect_runs_of(&k.children, k.style.color).ok()?;
                         let face = self.face_for(id);
-                        for (text, bold, _, size, italic, ..) in runs {
-                            let size = if size == 0 { k.style.font_size } else { size };
-                            for ch in text.chars() {
-                                if ch.is_ascii_whitespace() {
-                                    pending = advance > 0;
-                                    continue;
-                                }
-                                if pending {
+                        if let Some(decorated) =
+                            crate::basic_text_paint::decorated_width(&runs, face, &k.style)
+                        {
+                            advance = i64::from(decorated);
+                        } else {
+                            for (text, bold, _, size, italic, ..) in runs {
+                                let size = if size == 0 { k.style.font_size } else { size };
+                                for ch in text.chars() {
+                                    if ch.is_ascii_whitespace() {
+                                        pending = advance > 0;
+                                        continue;
+                                    }
+                                    if pending {
+                                        advance += i64::from(
+                                            face.page_advance(' ', size, bold, italic)
+                                                .unwrap_or(size / 4),
+                                        );
+                                        pending = false;
+                                    }
                                     advance += i64::from(
-                                        face.page_advance(' ', size, bold, italic)
-                                            .unwrap_or(size / 4),
+                                        face.page_advance(ch, size, bold, italic)
+                                            .unwrap_or(size / 2),
                                     );
-                                    pending = false;
                                 }
-                                advance += i64::from(
-                                    face.page_advance(ch, size, bold, italic)
-                                        .unwrap_or(size / 2),
-                                );
                             }
                         }
                         let edges = pad_or_zero(k.style.padding_left)
