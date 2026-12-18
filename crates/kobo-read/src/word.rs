@@ -39,6 +39,49 @@ use crate::{
 /// that shows whole is kept, so what is cut is cut at a word and marked.
 const DEFINITION_LENGTHS: [usize; 6] = [900, 640, 440, 300, 200, 120];
 
+/// The letters a hold landed on, as a range of the book.
+fn held_range(hit: TextHit) -> Option<TextRange> {
+    let block = Locator::try_from(hit.context).ok()?;
+    Some(TextRange {
+        start: TextPosition {
+            block,
+            offset: hit.start,
+        },
+        end: TextPosition {
+            block,
+            offset: hit.end,
+        },
+    })
+}
+
+/// The browser's search page for `words`, encoded as a form would send them.
+fn web_search(words: &str) -> String {
+    use std::fmt::Write as _;
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut end = words.len().min(MAX_WEB_QUERY_BYTES);
+    while !words.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut url = String::from("https://html.duckduckgo.com/html/?q=");
+    for byte in words[..end].bytes() {
+        match byte {
+            b' ' => url.push('+'),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                url.push(char::from(byte));
+            }
+            _ => {
+                let _ = write!(url, "%{byte:02X}");
+            }
+        }
+    }
+    url
+}
+
+/// The most of a passage sent to a web search. A search engine reads the
+/// first few words of a long query and ignores the rest, and the address a
+/// whole paragraph makes is longer than the browser will take.
+const MAX_WEB_QUERY_BYTES: usize = 200;
+
 /// The word a finger was held on, for as long as its screen is up.
 #[derive(Clone, Debug)]
 pub(crate) struct Held {
@@ -59,17 +102,7 @@ impl Reader {
     /// `None` when the hold did not land on words of this book, which leaves
     /// the caller free to treat it as the plain hold it also is.
     pub fn hold(&mut self, hit: TextHit, panel: &DisplayMetrics) -> Option<String> {
-        let block = Locator::try_from(hit.context).ok()?;
-        let range = TextRange {
-            start: TextPosition {
-                block,
-                offset: hit.start,
-            },
-            end: TextPosition {
-                block,
-                offset: hit.end,
-            },
-        };
+        let range = held_range(hit)?;
         let word = self.text_in(range)?.trim().to_owned();
         if word.is_empty() {
             return None;
@@ -118,6 +151,15 @@ impl Reader {
             .map(|annotation| annotation.id)
     }
 
+    /// A hold where sweeps are offered that found no words under it: on a
+    /// heading, a picture or the margin. It closes whatever was open and
+    /// opens nothing, because the only screen it could open is the list of
+    /// paragraphs a reader holding the page did not ask for.
+    pub(crate) fn held_on_nothing(&mut self, panel: &DisplayMetrics) -> Outcome {
+        self.set_chrome(Chrome::Hidden, panel);
+        Outcome::Repaint
+    }
+
     /// Applies one of the word screen's own actions.
     pub(crate) fn word_action(&mut self, name: &str, panel: &DisplayMetrics) -> Outcome {
         let Some(held) = self.word.clone() else {
@@ -153,6 +195,13 @@ impl Reader {
                 self.set_chrome(Chrome::Hidden, panel);
                 Outcome::Save
             }
+            // The words themselves, tapped while the menu hangs off them.
+            action::SELECTED => Outcome::Repaint,
+            action::SELECTED_FIND => {
+                let query = held.word.split_whitespace().collect::<Vec<_>>().join(" ");
+                self.begin_search(&query, panel);
+                Outcome::Repaint
+            }
             action::WORD_NOTE => {
                 let Some(id) = self.keep(held.range, panel) else {
                     return self.refuse_highlight(panel);
@@ -175,6 +224,178 @@ impl Reader {
             }
             _ => Outcome::Elsewhere,
         }
+    }
+
+    /// Keeps the run of words a finger was drawn across as a highlight, and
+    /// hangs the menu of what else to do with it off it.
+    ///
+    /// Kept on the lift, as a reader expects: drawing a finger across words
+    /// is how highlighting is done, and the menu is where it is undone, noted
+    /// or searched for. A run that is exactly a highlight already kept is not
+    /// laid over itself. A run that names no text here, which a page that
+    /// changed under the finger can send, is dropped and the page drawn clean.
+    pub fn sweep(&mut self, sweep: kobo_ui::TextSweep, panel: &DisplayMetrics) -> Outcome {
+        let position = |at: kobo_ui::TextSelection| {
+            Some(TextPosition {
+                block: u32::try_from(at.context).ok()?,
+                offset: at.offset,
+            })
+        };
+        let (Some(start), Some(end)) = (position(sweep.start), position(sweep.end)) else {
+            return Outcome::Repaint;
+        };
+        let range = TextRange { start, end };
+        if self.kept(range).is_some() {
+            return self.select(range, panel);
+        }
+        match self.annotate(range, None, panel) {
+            Ok(_) => {
+                self.select(range, panel);
+                Outcome::Save
+            }
+            Err(crate::AnnotationFault::TooMany) => self.refuse_highlight(panel),
+            Err(_) => {
+                self.set_chrome(Chrome::Hidden, panel);
+                Outcome::Repaint
+            }
+        }
+    }
+
+    /// Picks out the one word a finger was held on, as [`Reader::sweep`]
+    /// picks out a run. `Elsewhere` when the hold was not on words of the
+    /// book, which leaves it to be the plain hold it also is.
+    pub fn select_word(&mut self, hit: TextHit, panel: &DisplayMetrics) -> Outcome {
+        // A word inside a highlight is a way to that highlight: the menu is
+        // for the whole of it, so it can be taken off or noted.
+        let within = held_range(hit).and_then(|word| {
+            self.memory
+                .annotations
+                .values()
+                .find(|kept| kept.range.start <= word.start && word.end <= kept.range.end)
+                .map(|kept| kept.range)
+        });
+        if let Some(range) = within {
+            return self.select(range, panel);
+        }
+        match held_range(hit) {
+            Some(range)
+                if self
+                    .text_in(range)
+                    .is_some_and(|text| !text.trim().is_empty()) =>
+            {
+                self.select(range, panel)
+            }
+            _ => Outcome::Elsewhere,
+        }
+    }
+
+    fn select(&mut self, range: TextRange, panel: &DisplayMetrics) -> Outcome {
+        let Some(word) = self.text_in(range).map(|text| text.trim().to_owned()) else {
+            self.set_chrome(Chrome::Hidden, panel);
+            return Outcome::Repaint;
+        };
+        if word.is_empty() {
+            self.set_chrome(Chrome::Hidden, panel);
+            return Outcome::Repaint;
+        }
+        self.set_chrome(Chrome::Hidden, panel);
+        self.word = Some(Held {
+            range,
+            word,
+            entries: None,
+            showing: 0,
+            noting: None,
+        });
+        self.set_chrome(Chrome::Selected, panel);
+        Outcome::Repaint
+    }
+
+    /// What can be done with the words picked out.
+    ///
+    /// Highlight first, because it is what most picking out is for, and it
+    /// sits nearest the words so it is one short reach from where the finger
+    /// lifted. Words already highlighted offer to take it off instead of a
+    /// second highlight over the first. The web search goes to the browser's
+    /// own search page, as the address field's would.
+    pub(crate) fn selection_menu(&self, panel: ScreenBuilder) -> ScreenBuilder {
+        let Some(held) = &self.word else {
+            return panel;
+        };
+        let panel = if self.kept(held.range).is_some() {
+            panel.button(action::WORD_CLEAR, "Remove highlight")
+        } else {
+            panel.button(action::WORD_HIGHLIGHT, "Highlight")
+        };
+        panel
+            .button(action::WORD_NOTE, "Add note")
+            .button(action::SELECTED_FIND, "Search in book")
+            .button(web_search(&held.word), "Search the web")
+    }
+
+    /// `spans` and `links` of the piece with the words picked out washed and
+    /// made the anchor the menu hangs from.
+    ///
+    /// The wash is the plain grey, whatever panel this is: colour is what a
+    /// kept highlight has, and these are not kept yet. A link of the book's
+    /// own that the words cross is left off while they are picked out, so a
+    /// tap on them is the menu's and not a jump somewhere else.
+    pub(crate) fn showing_selection(
+        &self,
+        piece: &crate::Piece,
+        offset: u32,
+        spans: Vec<kobo_ui::RichTextSpan>,
+        links: Vec<(String, usize, usize)>,
+    ) -> (Vec<kobo_ui::RichTextSpan>, Vec<(String, usize, usize)>) {
+        let Some(held) = self
+            .word
+            .as_ref()
+            .filter(|_| self.chrome == Chrome::Selected)
+        else {
+            return (spans, links);
+        };
+        let range = held.range;
+        // A highlight already shows in its own colour; only words not yet
+        // kept need the plain wash to be seen as picked out.
+        let kept = self.kept(range).is_some();
+        if piece.block < range.start.block || piece.block > range.end.block {
+            return (spans, links);
+        }
+        let begins = usize::try_from(offset).unwrap_or(usize::MAX);
+        let ends = begins.saturating_add(piece.text.len());
+        let from = if piece.block == range.start.block {
+            usize::try_from(range.start.offset).unwrap_or(usize::MAX)
+        } else {
+            0
+        };
+        let to = if piece.block == range.end.block {
+            usize::try_from(range.end.offset).unwrap_or(0)
+        } else {
+            usize::MAX
+        };
+        let (from, to) = (from.max(begins), to.min(ends));
+        if from >= to {
+            return (spans, links);
+        }
+        let (start, end) = (from - begins, to - begins);
+        let spans = if kept {
+            spans
+        } else {
+            kobo_ui::washed_spans(
+                &spans,
+                &piece.text,
+                &[kobo_ui::Wash {
+                    start,
+                    end,
+                    tint: None,
+                }],
+            )
+        };
+        let mut links: Vec<_> = links
+            .into_iter()
+            .filter(|(_, a, b)| *b <= start || end <= *a)
+            .collect();
+        links.push((action::SELECTED.to_owned(), start, end));
+        (spans, links)
     }
 
     /// The highlight on `range`, made now if the word had none.
@@ -599,5 +820,239 @@ mod tests {
         assert!(screen.nodes.iter().any(|node| matches!(node,
             Node::Rows { rows, .. } if rows.iter().any(|row| row.title == "heron" && row.summary == "seen at dusk")
         )));
+    }
+
+    fn swept(from: (u64, u32), to: (u64, u32)) -> kobo_ui::TextSweep {
+        kobo_ui::TextSweep {
+            start: kobo_ui::TextSelection {
+                context: from.0,
+                offset: from.1,
+            },
+            end: kobo_ui::TextSelection {
+                context: to.0,
+                offset: to.1,
+            },
+        }
+    }
+
+    /// The colours the page draws its highlights in, run by run.
+    fn tints_on_page(reader: &Reader) -> Vec<Option<kobo_ui::Accent>> {
+        reader
+            .screen("A Book")
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::RichText { spans, .. } => Some(spans.clone()),
+                _ => None,
+            })
+            .flatten()
+            .filter(|span| span.presentation.highlighted)
+            .map(|span| span.presentation.tint)
+            .collect()
+    }
+
+    #[test]
+    fn a_run_swept_across_two_paragraphs_is_kept_as_one_highlight_of_exactly_those_words() {
+        let mut reader = book();
+        let outcome = reader.sweep(swept((0, 4), (1, 12)), &panel());
+        assert_eq!(outcome, Outcome::Save);
+        let kept = reader.annotations();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            reader.text_in(kept[0].range).as_deref(),
+            Some("heron stood in the shallows.\nNothing else")
+        );
+    }
+
+    #[test]
+    fn sweeping_a_run_already_highlighted_lays_no_second_highlight_over_it() {
+        let mut reader = book();
+        reader.sweep(swept((0, 4), (0, 20)), &panel());
+        assert_eq!(
+            reader.sweep(swept((0, 4), (0, 20)), &panel()),
+            Outcome::Repaint
+        );
+        assert_eq!(reader.annotations().len(), 1);
+    }
+
+    #[test]
+    fn a_sweep_that_names_no_text_here_keeps_nothing_and_draws_the_page_clean() {
+        let mut reader = book();
+        assert_eq!(
+            reader.sweep(swept((7, 0), (7, 4)), &panel()),
+            Outcome::Repaint
+        );
+        assert!(reader.annotations().is_empty());
+    }
+
+    #[test]
+    fn highlights_made_one_after_another_come_out_in_different_colours() {
+        let mut reader = book();
+        reader.sweep(swept((0, 4), (0, 9)), &panel());
+        reader.sweep(swept((0, 23), (0, 31)), &panel());
+        reader.sweep(swept((1, 0), (1, 7)), &panel());
+        assert_eq!(
+            tints_on_page(&reader),
+            [
+                Some(kobo_ui::Accent::Amber),
+                Some(kobo_ui::Accent::Blue),
+                Some(kobo_ui::Accent::Green)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_colour_of_a_highlight_is_not_written_into_the_reading_record() {
+        // An earlier Books refuses a record it cannot write back byte for
+        // byte, so a line it does not know would cost a reader every place
+        // and mark after going back a version.
+        let mut reader = book();
+        reader.sweep(swept((0, 4), (0, 9)), &panel());
+        let written = String::from_utf8(reader.memory().encode()).expect("text");
+        assert_eq!(
+            written
+                .lines()
+                .filter(|line| line.starts_with("ann "))
+                .count(),
+            1
+        );
+        assert!(written.lines().all(|line| {
+            ["at ", "scale ", "ann ", "next-ann "]
+                .iter()
+                .any(|known| line.starts_with(known))
+        }));
+        assert_eq!(
+            Memory::decode(written.as_bytes()).encode(),
+            written.into_bytes()
+        );
+    }
+
+    #[test]
+    fn a_page_asks_for_sweeps_only_once_offered_and_names_the_next_highlights_colour() {
+        let mut reader = book();
+        assert!(!reader.screen("A Book").sweep);
+        reader.offer_sweeps(true);
+        let screen = reader.screen("A Book");
+        assert!(screen.sweep);
+        assert_eq!(screen.sweep_tint, Some(kobo_ui::Accent::Amber));
+        reader.sweep(swept((0, 4), (0, 9)), &panel());
+        assert_eq!(
+            reader.screen("A Book").sweep_tint,
+            Some(kobo_ui::Accent::Blue)
+        );
+    }
+
+    /// The labels of the menu hanging off the words picked out, top to bottom.
+    fn menu(reader: &Reader) -> Vec<String> {
+        let screen = reader.screen("A Book");
+        let Some(overlay) = screen.overlay else {
+            return Vec::new();
+        };
+        overlay
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Button { label, .. } => Some(label.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn offering_sweeps() -> Reader {
+        let mut reader = book();
+        reader.offer_sweeps(true);
+        reader
+    }
+
+    #[test]
+    fn a_lifted_sweep_is_kept_and_the_menu_over_it_offers_to_take_it_off_again() {
+        let mut reader = offering_sweeps();
+        assert_eq!(
+            reader.sweep(swept((0, 4), (0, 20)), &panel()),
+            Outcome::Save
+        );
+        assert_eq!(reader.annotations().len(), 1);
+        assert_eq!(reader.chrome, Chrome::Selected);
+        assert_eq!(
+            menu(&reader),
+            [
+                "Remove highlight",
+                "Add note",
+                "Search in book",
+                "Search the web"
+            ]
+        );
+        assert_eq!(reader.act(action::WORD_CLEAR, &panel()), Outcome::Save);
+        assert!(reader.annotations().is_empty());
+        assert_eq!(reader.chrome, Chrome::Hidden);
+    }
+
+    #[test]
+    fn a_word_held_without_drawing_on_is_picked_out_under_the_menu_and_kept_only_when_asked() {
+        let mut reader = offering_sweeps();
+        assert_eq!(reader.select_word(heron(), &panel()), Outcome::Repaint);
+        assert!(reader.annotations().is_empty());
+        assert_eq!(
+            menu(&reader),
+            ["Highlight", "Add note", "Search in book", "Search the web"]
+        );
+        assert_eq!(reader.act(action::WORD_HIGHLIGHT, &panel()), Outcome::Save);
+        assert_eq!(reader.annotations().len(), 1);
+    }
+
+    #[test]
+    fn a_word_held_inside_a_highlight_picks_out_the_whole_highlight() {
+        let mut reader = offering_sweeps();
+        reader.sweep(swept((0, 0), (0, 18)), &panel());
+        reader.act_on(kobo_ui::ActionId::BACK, &panel());
+        assert_eq!(reader.select_word(heron(), &panel()), Outcome::Repaint);
+        assert_eq!(menu(&reader)[0], "Remove highlight");
+        assert_eq!(
+            reader.word.as_ref().map(|held| held.word.as_str()),
+            Some("The heron stood in")
+        );
+    }
+
+    #[test]
+    fn a_hold_that_found_no_words_opens_no_screen_where_sweeps_are_offered() {
+        let mut reader = offering_sweeps();
+        assert_eq!(reader.act(action::HOLD, &panel()), Outcome::Repaint);
+        assert_eq!(reader.chrome, Chrome::Hidden);
+        assert!(reader.screen("A Book").overlay.is_none());
+    }
+
+    #[test]
+    fn searching_the_book_for_picked_out_words_looks_for_them_on_one_line() {
+        let mut reader = offering_sweeps();
+        reader.sweep(swept((0, 23), (1, 7)), &panel());
+        assert_eq!(
+            reader.act(action::SELECTED_FIND, &panel()),
+            Outcome::Repaint
+        );
+        assert_eq!(reader.chrome, Chrome::Found);
+        assert!(reader.is_searching());
+        let said = format!("{:?}", reader.screen("A Book"));
+        assert!(said.contains("shallows. Nothing"), "{said}");
+    }
+
+    #[test]
+    fn the_web_search_for_picked_out_words_is_the_browsers_search_page_with_them_encoded() {
+        assert_eq!(
+            web_search("caf\u{e9} & the\nheron"),
+            "https://html.duckduckgo.com/html/?q=caf%C3%A9+%26+the+heron"
+        );
+        let long = "word ".repeat(100);
+        assert!(web_search(&long).len() < 260);
+    }
+
+    #[test]
+    fn the_words_picked_out_are_the_anchor_the_menu_hangs_from() {
+        let mut reader = offering_sweeps();
+        reader.select_word(heron(), &panel());
+        let screen = reader.screen("A Book");
+        let layout = screen.layout_for(&panel());
+        assert!(layout
+            .rect_of_action(kobo_sdk::action_id(action::SELECTED))
+            .is_some());
     }
 }

@@ -24,25 +24,29 @@
 //! bottom of the panel: the layout engine drops whatever does not fit,
 //! silently, and the reader sees a page that stops mid-sentence.
 //!
-//! # Why a highlight is drawn as a quote
+//! # Why a marked paragraph is drawn as a quote
 //!
-//! There is no text selection on this panel and there should not be: selecting
-//! a phrase needs a cursor a finger cannot place on a display that takes most
-//! of a second to repaint. So the unit of highlighting is the paragraph, which
-//! is what a tap can address, and a highlighted paragraph is set as a
-//! depth-one quote, indented, with a rule down the left. That is what a marked
-//! passage looks like in a printed book, it needs nothing new from the
-//! renderer, and because the paragraph is *paginated* at that depth as well,
-//! marking one never pushes the foot of the page off the bottom.
+//! A whole paragraph can be marked from a list of the page's paragraphs, which
+//! is what a tap can address, and a marked paragraph is set as a depth-one
+//! quote, indented, with a rule down the left. That is what a marked passage
+//! looks like in a printed book, it needs nothing new from the renderer, and
+//! because the paragraph is *paginated* at that depth as well, marking one
+//! never pushes the foot of the page off the bottom.
 //!
-//! # Why one word can still be held
+//! # How a run of words is highlighted without a cursor
 //!
 //! A hold needs no cursor. The panel reports which word was under the finger,
 //! whole, so a word can be named without either of its ends being placed by
 //! hand. That is enough to ask a dictionary about it, to highlight it and to
-//! write a note beside it, and it is as fine as marking goes here: a phrase
-//! has two ends, and placing them is the thing the paragraph list exists to
-//! avoid.
+//! write a note beside it.
+//!
+//! A phrase has two ends, and neither needs placing more finely than a word
+//! either. Where the application offers sweeps, a finger held on a word until
+//! the word takes a wash can then be drawn on across the page, and the wash
+//! follows it a word at a time; lifted, the run is kept as one highlight. The
+//! runtime draws the wash, because only the runtime hears the finger move,
+//! and a wash that arrives a moment late is still plainly under the finger,
+//! where a caret placed between two letters would not be.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -93,6 +97,34 @@ pub struct Annotation {
 
 pub const MAX_ANNOTATIONS: usize = 2_048;
 pub const MAX_NOTE_BYTES: usize = 4_096;
+
+/// The colours highlights take on a colour panel, in turn.
+///
+/// Light ones only, each a wash checked to keep ink readable over it, and in
+/// an order that puts no two alike side by side, so the highlights a reader
+/// makes on one page are told apart. Yellow first, because that is the colour
+/// a highlighter is.
+const HIGHLIGHT_TINTS: [kobo_ui::Accent; 5] = [
+    kobo_ui::Accent::Amber,
+    kobo_ui::Accent::Blue,
+    kobo_ui::Accent::Green,
+    kobo_ui::Accent::Red,
+    kobo_ui::Accent::Purple,
+];
+
+/// The colour of the highlight with this identity, on a colour panel.
+///
+/// Worked out from the identity rather than kept beside it. A colour written
+/// into the reading record would be a line an earlier Books does not write
+/// itself, and an earlier Books refuses a record it cannot write back byte for
+/// byte, so going back a version would cost a reader every place and mark they
+/// have. Identities are handed out in turn, so highlights made one after
+/// another come out in different colours all the same.
+#[must_use]
+pub fn highlight_tint(id: AnnotationId) -> kobo_ui::Accent {
+    let turn = id.saturating_sub(1) % HIGHLIGHT_TINTS.len() as u64;
+    HIGHLIGHT_TINTS[usize::try_from(turn).unwrap_or(0)]
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AnnotationFault {
@@ -195,13 +227,20 @@ pub enum Chrome {
     Contents,
     /// The paragraphs on this page, to choose one to mark.
     ///
-    /// A separate screen because there is no text selection on this panel: a
-    /// finger cannot place a cursor on a display that takes most of a second
-    /// to repaint, so the paragraph is picked from a list instead.
+    /// A separate screen, reached by a hold on anything that is not a word,
+    /// so a whole paragraph can be marked with a tap rather than by drawing a
+    /// finger across all of it.
     Marking,
     /// The word a finger was held on: what a dictionary says of it, and the
     /// ways to keep it.
     Word,
+    /// Words picked out on the page, under a small menu of what can be done
+    /// with them.
+    ///
+    /// The page stays where it is and the menu hangs off the words, because
+    /// a reader who picked out a sentence is still reading it: a screen of
+    /// its own took the sentence away to ask what to do with it.
+    Selected,
     /// The field a note beside a highlighted word is typed into.
     Note,
     /// The field the words to find are typed into.
@@ -621,6 +660,15 @@ pub mod action {
     pub const WORD_BACK: &str = "reader-word-back";
     /// Turns on to the definition after the one showing.
     pub const WORD_NEXT: &str = "reader-word-next";
+    /// A finger held on the page where sweeps are offered. On words it picks
+    /// them out; anywhere else it does nothing, because a reader holding a
+    /// heading or the margin has not asked for a screen of paragraphs.
+    pub const HOLD: &str = "reader-hold";
+    /// The words picked out on the page, which the menu over them hangs
+    /// from. Tapping them again leaves the menu where it is.
+    pub const SELECTED: &str = "reader-selected";
+    /// Looks for the words picked out everywhere else in the book.
+    pub const SELECTED_FIND: &str = "reader-selected-find";
     /// Opens the search of this book: the places last found if there are
     /// any, the field to type in if not.
     pub const FIND: &str = "reader-find";
@@ -677,6 +725,10 @@ pub enum Outcome {
 
 /// A book, open.
 #[derive(Clone, Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "separate facts about one open book, each read on its own"
+)]
 pub struct Reader {
     layout: Option<Box<LayoutJob>>,
     document: Document,
@@ -751,6 +803,9 @@ pub struct Reader {
     /// answers, which the reader cannot do, and a control that started
     /// something nothing would ever finish is worse than no control.
     offers_copy: bool,
+    /// Whether a held word may be drawn out into a highlight; see
+    /// [`Reader::offer_sweeps`].
+    offers_sweeps: bool,
     /// Only the public article address, never an app's API endpoint.
     web_source: Option<String>,
     /// The word a finger is being held to account for, while its screen is up.
@@ -815,6 +870,7 @@ impl Reader {
             chapter_starts: Vec::new(),
             go_to: goto::GoTo::default(),
             offers_copy: false,
+            offers_sweeps: false,
             web_source: None,
             word: None,
             note: kobo_sdk::keyboard::TextEntry::new(),
@@ -1073,12 +1129,44 @@ impl Reader {
         // Creation is idempotent by identity, so a fresh annotation needs an
         // identity nothing else holds. Reusing one would quietly return the
         // annotation already there instead of marking the words just chosen.
-        let mut id = self.memory.next_annotation_id.max(1);
-        while self.memory.annotations.contains_key(&id) {
-            id = id.checked_add(1).ok_or(AnnotationFault::TooMany)?;
-        }
+        let id = self.next_annotation().ok_or(AnnotationFault::TooMany)?;
         self.create_annotation(id, range, note, panel)?;
         Ok(id)
+    }
+
+    /// What a finger held on the page can mark.
+    ///
+    /// Holding a finger on the page asks to mark something on it, which is
+    /// what a hold does in every reader anyone has used. Held on a word of the
+    /// prose, it is that word that is looked up and can be kept, or, where
+    /// sweeps are offered, the first of a run the finger is drawn across. Held
+    /// anywhere else, it opens the list of this page's paragraphs, except
+    /// where sweeps are offered: there the run drawn across the page is the
+    /// way to mark, and a hold that found no words does nothing. No caret is
+    /// dropped into the text: on E Ink a handle redraws a third of a second
+    /// behind the finger, and a word is as fine as either end of a highlight
+    /// needs to be.
+    fn marking_by_hand(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        if self.markable().is_empty() {
+            return screen;
+        }
+        // Washed while it is drawn in the colour it will be kept in, so a
+        // colour panel does not change it again when the finger lifts.
+        if self.offers_sweeps {
+            return screen
+                .hold(action::HOLD)
+                .sweep(self.next_annotation().map(highlight_tint));
+        }
+        screen.hold(action::MARKING)
+    }
+
+    /// The identity the next annotation made here will have.
+    fn next_annotation(&self) -> Option<AnnotationId> {
+        let mut id = self.memory.next_annotation_id.max(1);
+        while self.memory.annotations.contains_key(&id) {
+            id = id.checked_add(1)?;
+        }
+        Some(id)
     }
 
     /// Changes only an annotation's marginal note, never its selected words.
@@ -1764,6 +1852,17 @@ impl Reader {
         self.offers_copy = offered;
     }
 
+    /// Says whether a finger held on a word may draw a highlight out across
+    /// the words after it, as on a phone.
+    ///
+    /// Called by whatever forwards the runtime's sweeps to
+    /// [`Reader::sweep`]. One that does not would show a reader their words
+    /// marked and then forget them, so pages do not ask for sweeps until this
+    /// is said.
+    pub const fn offer_sweeps(&mut self, offered: bool) {
+        self.offers_sweeps = offered;
+    }
+
     /// Offer the original page under Links and resolve its relative anchors.
     pub fn set_web_source(&mut self, url: &str) {
         self.web_source = kobo_sdk::is_web_url(url).then(|| url.to_owned());
@@ -1860,6 +1959,7 @@ impl Reader {
                 self.set_chrome(list_chrome(name), panel);
                 Outcome::Repaint
             }
+            action::HOLD => self.held_on_nothing(panel),
             action::FULL_PAGE => self.turn_full_page_over(panel),
             action::LIST_BACK => self.turn_list(false, panel),
             action::LIST_NEXT => self.turn_list(true, panel),
@@ -1928,7 +2028,9 @@ impl Reader {
             | action::WORD_CLEAR
             | action::WORD_NOTE
             | action::WORD_BACK
-            | action::WORD_NEXT => self.word_action(name, panel),
+            | action::WORD_NEXT
+            | action::SELECTED
+            | action::SELECTED_FIND => self.word_action(name, panel),
             action::FIND | action::FIND_AGAIN => self.find_action(name, panel),
             action::GO_TO
             | action::GO_TO_LESS
@@ -2038,6 +2140,9 @@ impl Reader {
             action::WORD_NOTE.into(),
             action::WORD_BACK.into(),
             action::WORD_NEXT.into(),
+            action::SELECTED.into(),
+            action::SELECTED_FIND.into(),
+            action::HOLD.into(),
             action::FIND.into(),
             action::FIND_AGAIN.into(),
             action::RETURN.into(),
@@ -2132,6 +2237,7 @@ impl Reader {
             | Chrome::Light
             | Chrome::Hidden
             | Chrome::Word
+            | Chrome::Selected
             | Chrome::Note
             | Chrome::Find
             | Chrome::Found
@@ -2320,17 +2426,7 @@ impl Reader {
         screen = screen
             .page_turns(action::BACK, action::FORWARD)
             .reading_menu(action::CONTROLS);
-        // Holding a finger on the page asks to mark something on it, which is
-        // what a hold does in every reader anyone has used. Held on a word of
-        // the prose, it is that word that is looked up and can be kept; held
-        // anywhere else, it opens the list of this page's paragraphs rather
-        // than dropping a caret into the text: a selection dragged out by
-        // hand on E Ink means chasing a handle that redraws a third of a
-        // second behind the finger, and a paragraph is the unit a passage is
-        // marked in anyway.
-        if !self.markable().is_empty() {
-            screen = screen.hold(action::MARKING);
-        }
+        screen = self.marking_by_hand(screen);
         if self.chrome == Chrome::Hidden {
             // No panel over the page: a book, the reader's own hands, and the
             // muted place at the foot when the bar is kept. This is the point
@@ -2353,13 +2449,13 @@ impl Reader {
         // drawn over the page too. Laid out above it, it pushed the page down
         // and the last lines were cut off for as long as the panel was open.
         match self.chrome {
-            Chrome::Light => screen
-                .popover(action::LIGHT, |panel| Self::light_panel(self, panel))
-                .build(),
-            _ => screen
-                .popover(action::CONTROLS, |panel| self.controls_panel(panel))
-                .build(),
+            Chrome::Light => screen.popover(action::LIGHT, |panel| Self::light_panel(self, panel)),
+            Chrome::Selected => {
+                screen.popover(action::SELECTED, |panel| self.selection_menu(panel))
+            }
+            _ => screen.popover(action::CONTROLS, |panel| self.controls_panel(panel)),
         }
+        .build()
         .with_auto_hidden_top_bar(self.memory.full_page)
     }
 
@@ -3429,14 +3525,20 @@ impl Reader {
     fn prose(&self, screen: kobo_sdk::ScreenBuilder, piece: &Piece) -> kobo_sdk::ScreenBuilder {
         let formulae = self.formulae_in(piece);
         if let Some(offset) = piece.source_offset {
+            let (spans, links) = self.showing_selection(
+                piece,
+                offset,
+                self.spans_showing_found(piece, offset),
+                self.links_in(piece),
+            );
             screen
                 .selectable_rich_text_linking(
                     piece.text.clone(),
-                    self.spans_showing_found(piece, offset),
+                    spans,
                     piece.presentation,
                     u64::from(piece.block),
                     offset,
-                    self.links_in(piece),
+                    links,
                 )
                 .with_formulae(formulae)
         } else {
@@ -4221,7 +4323,7 @@ fn decorate_annotation_ranges(
         let (piece_from, piece_to) = (first.source, last.source + last.length);
         *cursor = piece_to;
         piece.source_offset = u32::try_from(piece_from).ok();
-        let mut ranges = Vec::new();
+        let mut washes = Vec::new();
         for annotation in annotations.values() {
             if piece.block < annotation.range.start.block
                 || piece.block > annotation.range.end.block
@@ -4242,89 +4344,37 @@ fn decorate_annotation_ranges(
                 let start = from.max(run.source);
                 let end = to.min(run.source + run.length);
                 if start < end {
-                    ranges.push((
-                        run.within + (start - run.source),
-                        run.within + (end - run.source),
-                    ));
+                    washes.push(kobo_ui::Wash {
+                        start: run.within + (start - run.source),
+                        end: run.within + (end - run.source),
+                        tint: Some(highlight_tint(annotation.id)),
+                    });
                 }
             }
         }
-        if !ranges.is_empty() {
-            piece.spans = highlighted_spans(&piece.spans, &piece.text, &ranges);
+        if !washes.is_empty() {
+            piece.spans = kobo_ui::washed_spans(&piece.spans, &piece.text, &washes);
         }
     }
 }
 
-/// Moves `offset` back to the nearest character boundary at or before it.
-///
-/// A stored annotation names an offset in the book as it was parsed. If the
-/// bytes behind it change -- a re-downloaded edition, a book re-parsed at a
-/// different boundary -- that offset can land inside a character. A span cut
-/// there is refused by the wire encoding, which would take the reading
-/// application down rather than draw the page.
-fn snapped(text: &str, offset: usize) -> usize {
-    let mut offset = offset.min(text.len());
-    while !text.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    offset
-}
-
+/// The runs a piece is drawn in with `highlights` washed in grey over the
+/// runs it already has, a found match among them. Grey on every panel, so a
+/// match is not mistaken for one of the reader's own coloured highlights.
 fn highlighted_spans(
     publisher: &[kobo_ui::RichTextSpan],
     text: &str,
     highlights: &[(usize, usize)],
 ) -> Vec<kobo_ui::RichTextSpan> {
-    let length = text.len();
-    let mut boundaries = BTreeSet::from([0, length]);
-    for span in publisher {
-        boundaries.insert(snapped(text, span.start));
-        boundaries.insert(snapped(text, span.end));
-    }
-    for &(start, end) in highlights {
-        boundaries.insert(snapped(text, start));
-        boundaries.insert(snapped(text, end));
-    }
-    let boundaries = boundaries.into_iter().collect::<Vec<_>>();
-    let mut spans: Vec<kobo_ui::RichTextSpan> = Vec::new();
-    for window in boundaries.windows(2) {
-        let (start, end) = (window[0], window[1]);
-        if start >= end {
-            continue;
-        }
-        let mut presentation = publisher
-            .iter()
-            .find(|span| span.start <= start && start < span.end)
-            .map_or_else(kobo_ui::TextPresentation::default, |span| span.presentation);
-        presentation.highlighted |= highlights
-            .iter()
-            .any(|&(from, to)| from < end && start < to);
-        if presentation == kobo_ui::TextPresentation::default() {
-            continue;
-        }
-        if let Some(last) = spans
-            .last_mut()
-            .filter(|last| last.end == start && last.presentation == presentation)
-        {
-            last.end = end;
-        } else {
-            spans.push(kobo_ui::RichTextSpan {
-                start,
-                end,
-                presentation,
-            });
-        }
-    }
-    if spans.len() > kobo_ui::MAX_RICH_TEXT_SPANS {
-        spans.truncate(kobo_ui::MAX_RICH_TEXT_SPANS);
-        if let Some(last) = spans.last_mut() {
-            last.end = length;
-            last.presentation.highlighted = highlights
-                .iter()
-                .any(|&(from, to)| from < length && last.start < to);
-        }
-    }
-    spans
+    let washes = highlights
+        .iter()
+        .map(|&(start, end)| kobo_ui::Wash {
+            start,
+            end,
+            tint: None,
+        })
+        .collect::<Vec<_>>();
+    kobo_ui::washed_spans(publisher, text, &washes)
 }
 
 /// Gathers the run of rows starting at `from` back into the one table they
