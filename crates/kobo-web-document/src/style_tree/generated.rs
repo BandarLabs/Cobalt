@@ -18,6 +18,7 @@ enum Action {
 #[derive(Clone)]
 enum Piece {
     Literal(String),
+    Attribute(String, String),
     Number {
         name: String,
         separator: Option<String>,
@@ -73,6 +74,20 @@ fn content(mut s: &str) -> Option<Action> {
         let name = parts.next()?;
         if !identifier(name) {
             return None;
+        }
+        if function == "attr" {
+            let fallback = if let Some(raw) = parts.next() {
+                let (value, end) = quoted(raw)?;
+                if !end.is_empty() || parts.next().is_some() {
+                    return None;
+                }
+                value
+            } else {
+                String::new()
+            };
+            result.push(Piece::Attribute(name.to_owned(), fallback));
+            s = tail.trim_start();
+            continue;
         }
         let separator = match function {
             "counter" => None,
@@ -166,11 +181,46 @@ fn parse(name: &str, value: &str) -> Option<Op> {
 #[derive(Default, Clone)]
 pub(super) struct Winners([Option<(Priority, Rc<Op>)>; 4]);
 impl Winners {
+    pub(super) fn label(value: &str) -> Self {
+        let mut winners = Self::default();
+        let text = Op {
+            slot: 2,
+            action: Action::Text(vec![Piece::Literal(value.to_owned())]),
+        };
+        winners.add(&Rc::new(text), (false, (0, 0, 0), 0));
+        winners
+    }
     pub(super) fn add(&mut self, op: &Rc<Op>, rank: Priority) {
         let slot = &mut self.0[op.slot];
         if slot.as_ref().is_none_or(|(old, _)| *old <= rank) {
             *slot = Some((rank, Rc::clone(op)));
         }
+    }
+    pub(super) fn bind(&mut self, nodes: &[crate::dom::Node], handle: usize) {
+        let Some((_, op)) = &mut self.0[2] else {
+            return;
+        };
+        let Action::Text(parts) = &op.action else {
+            return;
+        };
+        if !parts.iter().any(|p| matches!(p, Piece::Attribute(..))) {
+            return;
+        }
+        let mut bound = parts.clone();
+        for part in &mut bound {
+            if let Piece::Attribute(name, fallback) = part {
+                let value = css::attribute(nodes, handle, name).unwrap_or(fallback);
+                if value.len() > 2048 {
+                    self.0[2] = None;
+                    return;
+                }
+                *part = Piece::Literal(value.to_owned());
+            }
+        }
+        *op = Rc::new(Op {
+            slot: 2,
+            action: Action::Text(bound),
+        });
     }
     pub(super) fn generates(&self, fallback: crate::computed_style::Content) -> bool {
         self.0[2].as_ref().map_or(
@@ -228,6 +278,8 @@ pub(super) fn selector(input: &str) -> Option<css::Selector> {
                 match kind {
                     css::Pseudo::Before => css::Pseudo::DetailsBefore,
                     css::Pseudo::After => css::Pseudo::DetailsAfter,
+                    css::Pseudo::FirstLetter => css::Pseudo::DetailsFirstLetter,
+                    css::Pseudo::FirstLine => css::Pseudo::DetailsFirstLine,
                     _ => return None,
                 },
             )
@@ -315,6 +367,7 @@ impl Counters {
         for part in parts {
             match part {
                 Piece::Literal(s) => text.push_str(s),
+                Piece::Attribute(..) => return None,
                 Piece::Number {
                     name,
                     separator,

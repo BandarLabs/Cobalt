@@ -36,6 +36,7 @@ pub enum Property {
     OutlineColor,
     OutlineOffset,
     ColumnRule,
+    PaintContainment,
     Opacity,
     ContentVisible,
     WidthDeduction,
@@ -55,10 +56,13 @@ pub enum Property {
     GridRowStart,
     GridRowEnd,
     ColumnCount,
+    ColumnHeight,
+    ColumnNoWrap,
     ColumnWidth,
     ColumnFillAuto,
     VerticalFlow,
     IntrinsicWidth,
+    AspectRatio,
     ColumnSpan,
     CloneDecoration,
     BreakAfter,
@@ -307,6 +311,7 @@ pub struct PageLayout {
     pub grid_row_start: i16,
     pub grid_row_end: i16,
     pub column_rule: Option<GapRule>,
+    pub contain_paint: bool,
     pub opacity: u8,
     pub content_visible: Option<bool>,
     pub width_deduction: u16,
@@ -315,7 +320,11 @@ pub struct PageLayout {
     pub rule_break: bool,
     pub rule_overlap: bool,
     pub column_count: u8,
+    pub column_row: bool,
+    pub justify_left: bool,
     pub marker: Option<ListMarker>,
+    pub column_height: u16,
+    pub column_no_wrap: bool,
     pub column_width: u16,
     pub column_fill_auto: bool,
     pub vertical_flow: bool,
@@ -330,6 +339,12 @@ pub struct PageLayout {
     pub self_baseline: Option<bool>,
     pub inline_math: bool,
     pub operator_shift: Option<i16>,
+    pub aspect_ratio: (u16, u16),
+    pub stretch_width: bool,
+    pub stretch_height: bool,
+    pub fit_width: bool,
+    pub max_intrinsic_width: bool,
+    pub max_intrinsic_height: bool,
     pub column_span: bool,
     pub clone_decoration: bool,
     pub intrinsic_height: bool,
@@ -351,6 +366,7 @@ impl PageLayout {
         grid_row_start: 0,
         grid_row_end: 0,
         column_rule: None,
+        contain_paint: false,
         opacity: 255,
         content_visible: None,
         width_deduction: 0,
@@ -359,7 +375,11 @@ impl PageLayout {
         rule_break: false,
         rule_overlap: false,
         column_count: 0,
+        column_row: false,
+        justify_left: false,
         marker: None,
+        column_height: 0,
+        column_no_wrap: false,
         column_width: 0,
         column_fill_auto: false,
         vertical_flow: false,
@@ -373,6 +393,12 @@ impl PageLayout {
         self_baseline: None,
         inline_math: false,
         operator_shift: None,
+        aspect_ratio: (0, 0),
+        stretch_width: false,
+        stretch_height: false,
+        fit_width: false,
+        max_intrinsic_width: false,
+        max_intrinsic_height: false,
         column_span: false,
         clone_decoration: false,
         intrinsic_height: false,
@@ -697,6 +723,7 @@ pub enum Value {
     OutlineColor(Option<u32>),
     OutlineOffset(u32),
     ColumnRule(Option<GapRule>),
+    PaintContainment(bool),
     Opacity(u8),
     ContentVisible(Option<bool>),
     WidthDeduction(u16),
@@ -716,10 +743,16 @@ pub enum Value {
     GridRowStart(i16),
     GridRowEnd(i16),
     ColumnCount(u8),
+    ColumnHeight(u16),
+    ColumnNoWrap(bool),
     ColumnWidth(u16),
     ColumnFillAuto(bool),
     VerticalFlow(bool),
     IntrinsicWidth(bool),
+    AspectRatio(u16, u16),
+    Stretch(Length),
+    FitWidth(Length),
+    NaturalMaxWidth,
     ColumnSpan(bool),
     CloneDecoration(bool),
     BreakAfter(bool),
@@ -735,6 +768,7 @@ pub enum Value {
 
     MaxWidth(Length),
     JustifyContent(JustifyContent),
+    JustifyLeft,
     AlignItems(AlignItems),
     Margin(Margin),
     /// MEASUREMENT-ONLY: signed `rem` margin in ten-thousandths of a rem. Rewritten to `Margin(Px)` by
@@ -854,6 +888,8 @@ pub const PADDING_UNREPRESENTABLE: u32 = u32::MAX;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Margin {
     Auto,
+    /// Page keeps calculated fractional margins in 1/64 CSS pixels.
+    Subpixel(i32),
     Px(i32),
     Percent(i32),
     /// Ten-thousandths of one em, resolved against the element's own computed
@@ -1204,7 +1240,7 @@ impl Computed {
     /// (or in [`Property::DECOR`], which is chained in below) is silently dropped - that is how
     /// mask-image was lost after it had already reached the property match. Keep it in sync: the
     /// test `every_property_is_cascaded_or_decor` pins the union against the variant count.
-    const CASCADED: [Property; 93] = [
+    const CASCADED: [Property; 97] = [
         Property::Display,
         Property::Position,
         Property::Float,
@@ -1231,6 +1267,7 @@ impl Computed {
         Property::OutlineColor,
         Property::OutlineOffset,
         Property::ColumnRule,
+        Property::PaintContainment,
         Property::Opacity,
         Property::ContentVisible,
         Property::WidthDeduction,
@@ -1250,11 +1287,14 @@ impl Computed {
         Property::GridRowStart,
         Property::GridRowEnd,
         Property::ColumnCount,
+        Property::ColumnHeight,
+        Property::ColumnNoWrap,
         Property::ColumnWidth,
         Property::ColumnFillAuto,
         Property::VerticalFlow,
         Property::IntrinsicWidth,
         Property::ColumnSpan,
+        Property::AspectRatio,
         Property::CloneDecoration,
         Property::BreakAfter,
         Property::BreakInside,
@@ -1419,6 +1459,7 @@ impl Computed {
                 Property::HeightDeduction => Value::HeightDeduction(initial.page.height_deduction),
                 Property::WidthDeduction => Value::WidthDeduction(initial.page.width_deduction),
                 Property::ContentVisible => Value::ContentVisible(initial.page.content_visible),
+                Property::PaintContainment => Value::PaintContainment(false),
                 Property::Opacity => Value::Opacity(initial.page.opacity),
                 Property::ColumnRule => Value::ColumnRule(initial.page.column_rule),
                 Property::FlexDirection => Value::FlexDirection(initial.page.flex_direction),
@@ -1431,10 +1472,13 @@ impl Computed {
                 Property::GridRowStart => Value::GridRowStart(initial.page.grid_row_start),
                 Property::GridRowEnd => Value::GridRowEnd(initial.page.grid_row_end),
                 Property::ColumnCount => Value::ColumnCount(initial.page.column_count),
+                Property::ColumnHeight => Value::ColumnHeight(initial.page.column_height),
+                Property::ColumnNoWrap => Value::ColumnNoWrap(initial.page.column_no_wrap),
                 Property::ColumnWidth => Value::ColumnWidth(initial.page.column_width),
                 Property::ColumnFillAuto => Value::ColumnFillAuto(initial.page.column_fill_auto),
                 Property::VerticalFlow => Value::VerticalFlow(initial.page.vertical_flow),
                 Property::IntrinsicWidth => Value::IntrinsicWidth(initial.page.intrinsic_width),
+                Property::AspectRatio => Value::AspectRatio(0, 0),
                 Property::ColumnSpan => Value::ColumnSpan(false),
                 Property::CloneDecoration => Value::CloneDecoration(false),
                 Property::BreakAfter => Value::BreakAfter(false),
@@ -1555,9 +1599,28 @@ impl Computed {
                 }
                 Value::Color(color) if property == Property::Color => computed.color = color,
                 Value::Width(width) if property == Property::Width => computed.width = width,
+                Value::AspectRatio(x, y) if property == Property::AspectRatio => {
+                    computed.page.aspect_ratio = (x, y);
+                }
+                Value::Stretch(v) if property == Property::Width => {
+                    computed.page.stretch_width = true;
+                    computed.width = v;
+                }
+                Value::Stretch(v) if property == Property::Height => {
+                    computed.page.stretch_height = true;
+                    computed.height = v;
+                }
+                Value::FitWidth(v) if property == Property::Width => {
+                    computed.page.fit_width = true;
+                    computed.width = v;
+                }
+                Value::NaturalMaxWidth if property == Property::MaxWidth => {
+                    computed.page.max_intrinsic_width = true;
+                }
                 Value::IntrinsicHeight
                     if matches!(property, Property::Height | Property::MaxHeight) =>
                 {
+                    computed.page.max_intrinsic_height = property == Property::MaxHeight;
                     computed.page.intrinsic_height = true;
                 }
                 Value::Height(height) if property == Property::Height => computed.height = height,
@@ -1611,6 +1674,9 @@ impl Computed {
                 Value::ContentVisible(v) if property == Property::ContentVisible => {
                     computed.page.content_visible = v;
                 }
+                Value::PaintContainment(v) if property == Property::PaintContainment => {
+                    computed.page.contain_paint = v;
+                }
                 Value::Opacity(v) if property == Property::Opacity => computed.page.opacity = v,
                 Value::ColumnRule(v) if property == Property::ColumnRule => {
                     computed.page.column_rule = v;
@@ -1638,6 +1704,12 @@ impl Computed {
                 }
                 Value::ColumnCount(v) if property == Property::ColumnCount => {
                     computed.page.column_count = v;
+                }
+                Value::ColumnHeight(v) if property == Property::ColumnHeight => {
+                    computed.page.column_height = v;
+                }
+                Value::ColumnNoWrap(v) if property == Property::ColumnNoWrap => {
+                    computed.page.column_no_wrap = v;
                 }
                 Value::ColumnWidth(v) if property == Property::ColumnWidth => {
                     computed.page.column_width = v;
@@ -1685,6 +1757,9 @@ impl Computed {
                 }
 
                 Value::MaxWidth(v) if property == Property::MaxWidth => computed.max_width = v,
+                Value::JustifyLeft if property == Property::JustifyContent => {
+                    computed.page.justify_left = true;
+                }
                 Value::JustifyContent(v) if property == Property::JustifyContent => {
                     computed.justify_content = v;
                 }
@@ -2016,6 +2091,7 @@ fn resolve(
         Property::HeightDeduction => Value::HeightDeduction(initial.page.height_deduction),
         Property::WidthDeduction => Value::WidthDeduction(initial.page.width_deduction),
         Property::ContentVisible => Value::ContentVisible(initial.page.content_visible),
+        Property::PaintContainment => Value::PaintContainment(false),
         Property::Opacity => Value::Opacity(initial.page.opacity),
         Property::ColumnRule => Value::ColumnRule(initial.page.column_rule),
         Property::FlexDirection => Value::FlexDirection(initial.page.flex_direction),
@@ -2028,10 +2104,13 @@ fn resolve(
         Property::GridRowStart => Value::GridRowStart(initial.page.grid_row_start),
         Property::GridRowEnd => Value::GridRowEnd(initial.page.grid_row_end),
         Property::ColumnCount => Value::ColumnCount(initial.page.column_count),
+        Property::ColumnHeight => Value::ColumnHeight(initial.page.column_height),
+        Property::ColumnNoWrap => Value::ColumnNoWrap(initial.page.column_no_wrap),
         Property::ColumnWidth => Value::ColumnWidth(initial.page.column_width),
         Property::ColumnFillAuto => Value::ColumnFillAuto(initial.page.column_fill_auto),
         Property::VerticalFlow => Value::VerticalFlow(initial.page.vertical_flow),
         Property::IntrinsicWidth => Value::IntrinsicWidth(initial.page.intrinsic_width),
+        Property::AspectRatio => Value::AspectRatio(0, 0),
         Property::ColumnSpan => Value::ColumnSpan(false),
         Property::CloneDecoration => Value::CloneDecoration(false),
         Property::BreakAfter => Value::BreakAfter(false),
@@ -2128,6 +2207,9 @@ fn resolve(
         Property::ContentVisible => {
             Value::ContentVisible(parent.unwrap_or(initial).page.content_visible)
         }
+        Property::PaintContainment => {
+            Value::PaintContainment(parent.unwrap_or(initial).page.contain_paint)
+        }
         Property::Opacity => Value::Opacity(parent.unwrap_or(initial).page.opacity),
         Property::ColumnRule => Value::ColumnRule(parent.unwrap_or(initial).page.column_rule),
         Property::FlexDirection => {
@@ -2148,6 +2230,10 @@ fn resolve(
         }
         Property::GridRowEnd => Value::GridRowEnd(parent.unwrap_or(initial).page.grid_row_end),
         Property::ColumnCount => Value::ColumnCount(parent.unwrap_or(initial).page.column_count),
+        Property::ColumnHeight => Value::ColumnHeight(parent.unwrap_or(initial).page.column_height),
+        Property::ColumnNoWrap => {
+            Value::ColumnNoWrap(parent.unwrap_or(initial).page.column_no_wrap)
+        }
         Property::ColumnWidth => Value::ColumnWidth(parent.unwrap_or(initial).page.column_width),
         Property::ColumnFillAuto => {
             Value::ColumnFillAuto(parent.unwrap_or(initial).page.column_fill_auto)
@@ -2158,6 +2244,10 @@ fn resolve(
         )),
         Property::BreakInside => Value::BreakInside(parent.unwrap_or(initial).page.avoid_inside),
         Property::BreakAfter => Value::BreakAfter(parent.unwrap_or(initial).page.avoid_after),
+        Property::AspectRatio => {
+            let (x, y) = parent.unwrap_or(initial).page.aspect_ratio;
+            Value::AspectRatio(x, y)
+        }
         Property::ColumnSpan => Value::ColumnSpan(parent.unwrap_or(initial).page.column_span),
         Property::CloneDecoration => {
             Value::CloneDecoration(parent.unwrap_or(initial).page.clone_decoration)
@@ -2585,7 +2675,7 @@ mod tests {
         // then silently dropped, with no refusal count to show for it. This pins the union against
         // the variant count so a new variant cannot be added unwired: if you add one, this fails
         // and tells you to wire it.
-        const VARIANTS: usize = 111;
+        const VARIANTS: usize = 115;
         let union = Computed::CASCADED.len() + Property::DECOR.len();
         assert_eq!(
             union,

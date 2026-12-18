@@ -90,25 +90,98 @@ impl Edges {
     }
 }
 
+/// Each column maps to a horizontal track and a row offset. A row
+/// taller than an outer fragment resumes in the next outer column.
+#[derive(Clone, Copy)]
+pub(super) struct ColumnRows {
+    pub columns: i64,
+    pub height: i64,
+    pub gap: i64,
+    pub outer: Option<(i64, i64)>,
+}
+
+impl ColumnRows {
+    /// Return the horizontal index, paint offset and next source boundary.
+    pub fn slot(self, offset: i64) -> (i64, i64, i64) {
+        let row_size = self.columns * self.height;
+        let row = offset.max(0) / row_size;
+        let local = offset - row * row_size;
+        let (top, height) = if let Some((outer, capacity)) = self.outer {
+            let top = row * ((self.height + outer - 1) / outer) * outer;
+            let remaining = capacity - top;
+            (
+                top,
+                if remaining > 0 {
+                    self.height.min(remaining)
+                } else {
+                    self.height
+                },
+            )
+        } else {
+            (row * (self.height + self.gap), self.height)
+        };
+        let col = (local / height).max(0);
+        (
+            col,
+            top + local - col * height,
+            row * row_size + ((col + 1) * height).min(row_size),
+        )
+    }
+}
+
+/// Round a column start once, after accumulating the fractional part of
+/// every preceding column. Overflow columns continue at the same pitch.
+#[derive(Clone, Copy)]
+pub(super) struct ColumnPitch {
+    pub span: i64,
+    pub count: i64,
+}
+
+impl ColumnPitch {
+    pub fn offset(self, column: i64) -> i64 {
+        (column
+            .saturating_mul(self.span)
+            .saturating_add(self.count / 2))
+            / self.count
+    }
+}
+
 /// Split solid areas at fragmentainer edges. Keep a glyph's mask and its
 /// hit-test bounds together, and never replicate a page full of glyphs.
 pub(super) fn fragment(
     list: &mut Vec<Command>,
     start: usize,
     top: i64,
-    step: i64,
+    step: ColumnPitch,
     height: i64,
+    rows: Option<ColumnRows>,
 ) -> bool {
-    if height <= 0 || step <= 0 {
+    if height <= 0 || step.span < step.count {
         return false;
     }
+    let slot = |offset: i64| {
+        rows.map_or_else(
+            || {
+                let col = (offset / height).max(0);
+                (col, offset - col * height, (col + 1) * height)
+            },
+            |r| r.slot(offset),
+        )
+    };
     let mut extra = 0usize;
     for cmd in &list[start..] {
         match cmd {
             Command::PushClip(_) | Command::PopClip | Command::BgImage { .. } => return false,
             Command::Fill { rect, .. } => {
                 extra = extra.saturating_add(
-                    usize::try_from(i64::from(rect.height) / height + 1).unwrap_or(usize::MAX),
+                    usize::try_from(
+                        i64::from(rect.height)
+                            / rows
+                                .and_then(|r| r.outer)
+                                .map_or(height, |(h, _)| height.min(h))
+                            + if rows.is_some() { 2 } else { 1 },
+                    )
+                    .unwrap_or(usize::MAX),
                 );
                 if extra > 4096 {
                     return false;
@@ -127,11 +200,11 @@ pub(super) fn fragment(
                 let mut y = i64::from(rect.y) - top;
                 let end = y + i64::from(rect.height);
                 while y < end {
-                    let column = (y / height).max(0);
-                    let bottom = end.min((column + 1) * height);
+                    let (column, offset, next) = slot(y);
+                    let bottom = end.min(next);
                     if let (Ok(x), Ok(dy)) = (
-                        (i64::from(rect.x) + column * step).try_into(),
-                        (top + y - column * height).try_into(),
+                        (i64::from(rect.x) + step.offset(column)).try_into(),
+                        (top + offset).try_into(),
                     ) {
                         list.push(Command::Fill {
                             rect: Rect {
@@ -148,11 +221,12 @@ pub(super) fn fragment(
                 }
             }
             Command::GlyphRun { layout, .. } => {
-                let column = ((i64::from(layout.y) - top) / height).max(0);
+                let y = i64::from(layout.y) - top;
+                let (column, offset, _) = slot(y);
                 if table::move_commands(
                     std::slice::from_mut(&mut cmd),
-                    column * step,
-                    -column * height,
+                    step.offset(column),
+                    offset - y,
                 )
                 .is_ok()
                 {

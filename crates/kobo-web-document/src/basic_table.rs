@@ -621,13 +621,32 @@ impl<F: FontProvider> Painter<'_, F> {
         commands: &mut Vec<Command>,
         origin: (i64, i64),
     ) -> Result<(i64, Option<i64>), &'static str> {
-        let style = self.tree.boxes[table].style;
-        if style.direction != Direction::Ltr
-            || !matches!(
-                style.positioned.position,
-                Position::Static | Position::Absolute | Position::Relative
-            )
-            || style.positioned.hidden
+        let mut style = self.tree.boxes[table].style;
+        if let (Length::Percent(p), Some(h)) = (style.height, self.containing_height.take()) {
+            style.height =
+                Length::Px(u32::try_from(u64::from(h) * u64::from(p) / 10000).unwrap_or(u32::MAX));
+        }
+        if style.height == Length::Auto
+            && self.tree.boxes[table].parent.is_some_and(|parent| {
+                let s = self.tree.boxes[parent].style;
+                matches!(
+                    s.display,
+                    crate::computed_style::Display::Flex
+                        | crate::computed_style::Display::InlineFlex
+                ) && matches!(
+                    s.page.flex_direction,
+                    crate::computed_style::Flow::Column
+                        | crate::computed_style::Flow::ColumnReverse
+                )
+            })
+            && style.flex_grow == 0
+        {
+            style.height = style.flex_basis;
+        }
+        if !matches!(
+            style.positioned.position,
+            Position::Static | Position::Absolute | Position::Relative
+        ) || style.positioned.hidden
         {
             return Err("table-style");
         }
@@ -698,6 +717,19 @@ impl<F: FontProvider> Painter<'_, F> {
                     return Err("table-row-border");
                 }
             }
+            // A rowspan cannot extend through the end of its row group.
+            let ends_group = row.is_some_and(|id| {
+                let parent = self.tree.boxes[id].parent;
+                parent.is_some_and(|k| {
+                    self.tree.boxes[k].kind == BoxKind::TableRowGroup
+                        && self.tree.boxes[k]
+                            .children
+                            .iter()
+                            .rev()
+                            .find(|&&i| self.tree.boxes[i].kind == BoxKind::TableRow)
+                            == Some(&id)
+                })
+            });
             let mut row_cells = Vec::new();
             for &cell in children {
                 let node = &self.tree.boxes[cell];
@@ -709,13 +741,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 if node.kind != BoxKind::TableCell {
                     return Err("table-row-child");
                 }
-                if node
-                    .style
-                    .decor
-                    .border_style
-                    .iter()
-                    .any(|style| !matches!(style, BorderStyle::None | BorderStyle::Solid))
-                {
+                if node.style.decor.border_style.contains(&BorderStyle::Double) {
                     return Err("table-cell-border-style");
                 }
                 if [
@@ -728,7 +754,8 @@ impl<F: FontProvider> Painter<'_, F> {
                 {
                     return Err("table-cell-padding");
                 }
-                if node.table_span.1 != 1 || !(1..=64).contains(&node.table_span.0) {
+                if (node.table_span.1 != 1 && !ends_group) || !(1..=64).contains(&node.table_span.0)
+                {
                     return Err("table-span-not-wired");
                 }
                 if !matches!(
@@ -773,7 +800,11 @@ impl<F: FontProvider> Painter<'_, F> {
                 Length::Px(v) => v.max(edges),
                 _ => edges,
             };
-            let width = used(style.width, horizontal_edges);
+            let width = if matches!(style.width, Length::Percent(_)) {
+                available.max(horizontal_edges)
+            } else {
+                used(style.width, horizontal_edges)
+            };
             let height = i64::from(used(
                 style.height,
                 style.padding_top.saturating_add(style.padding_bottom),
@@ -794,7 +825,24 @@ impl<F: FontProvider> Painter<'_, F> {
             self.table_outer_width = width;
             return Ok((height, None));
         };
-        let column_boxes = self.column_boxes(table, count)?;
+        let mut column_boxes = self.column_boxes(table, count)?;
+        if style.direction == Direction::Rtl {
+            // Tracks are painted left to right. Reverse physical cell order,
+            // preserving source nodes, text direction and spans.
+            for row in &mut grid {
+                let used = row
+                    .iter()
+                    .map(|&i| self.tree.boxes[i].table_span.0 as usize)
+                    .sum::<usize>();
+                if used != count {
+                    return Err("table-rtl-missing-slots");
+                }
+                row.reverse();
+            }
+            for (_, first, end) in &mut column_boxes {
+                (*first, *end) = (count - *end, count - *first);
+            }
+        }
         let mut fixed = vec![false; count];
         for &(id, start, end) in &column_boxes {
             let cs = self.tree.boxes[id].style;
@@ -820,6 +868,12 @@ impl<F: FontProvider> Painter<'_, F> {
                         let [top, right, bottom, left] =
                             self.tree.boxes[id].style.decor.used_border();
                         top == 0
+                            && self.tree.boxes[id]
+                                .style
+                                .decor
+                                .border_style
+                                .iter()
+                                .all(|s| matches!(s, BorderStyle::Solid | BorderStyle::None))
                             && bottom == 0
                             && (i != 0 || left == 0)
                             && (i + 1 != count || right == 0)
@@ -1561,8 +1615,41 @@ impl<F: FontProvider> Painter<'_, F> {
                 BorderColor::CurrentColor => node.style.color,
                 BorderColor::Opaque(color) => color,
             };
-            if bw > 0 && bh > 0 {
-                table_fill(commands, commands.len(), bx, by, bw, bh, color, node.source)?;
+            if bw == 0 || bh <= 0 {
+                continue;
+            }
+            let horizontal = side % 2 == 0;
+            let (length, thickness) = if horizontal {
+                (i64::from(bw), bh)
+            } else {
+                (bh, i64::from(bw))
+            };
+            let segment = match node.style.decor.border_style[side] {
+                BorderStyle::Dashed => (3 * thickness).min(length),
+                BorderStyle::Dotted => thickness.min(length),
+                _ => length,
+            };
+            let count = (1 + length / (2 * segment)).min(128);
+            if commands
+                .len()
+                .saturating_add(usize::try_from(count).unwrap_or(128))
+                > 65_536
+            {
+                return Err("table-border-segments");
+            }
+            for part in 0..count {
+                let start = part * (length - segment) / (count - 1).max(1);
+                let (px, py, w, h) = if horizontal {
+                    (
+                        bx + start,
+                        by,
+                        u32::try_from(segment).map_err(|_| "table-border-size")?,
+                        bh,
+                    )
+                } else {
+                    (bx, by + start, bw, segment)
+                };
+                table_fill(commands, commands.len(), px, py, w, h, color, node.source)?;
                 self.stats.fills += 1;
             }
         }

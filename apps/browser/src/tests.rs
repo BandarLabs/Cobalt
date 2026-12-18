@@ -2882,7 +2882,9 @@ fn native_coloured_heading_quote_table_apply_inline_font_styles() {
         } else {
             "Styled words"
         };
-        let html=format!("<!doctype html><h2 style='color:red'>{inner}</h2><blockquote><p style='color:blue'>{inner}</p></blockquote><table><tr><th>Title</th></tr><tr><td style='color:green'>{inner}</td></tr></table><form><input name=q></form>");
+        // Give all three containers normal weight so the ink difference
+        // measures the inline strong element, including inside a heading.
+        let html=format!("<!doctype html><h2 style='color:red;font-weight:normal'>{inner}</h2><blockquote><p style='color:blue'>{inner}</p></blockquote><table><tr><th>Title</th></tr><tr><td style='color:green'>{inner}</td></tr></table><form><input name=q></form>");
         open_web_page(&mut runner, &html);
         let metrics = kobo_ui::CLARA_BW_METRICS;
         let screen = runner.app().screen(&metrics).build();
@@ -4522,11 +4524,18 @@ fn identity_picture_transfer_is_byte_exact_rgb_and_grey() {
                     }
                 })
                 .unwrap();
-            assert_eq!(w, sw);
+            assert_eq!(w, u32::try_from(p.metrics.width).unwrap());
+            assert!(w > sw && w - sw < 32);
             assert!(h <= sh);
-            let source = &rgb[..(w * h * 3) as usize];
+            // The body bytes must transfer exactly. Only the scroll gutter
+            // adds pixels to the right of the measured page.
+            let mut source = Vec::new();
+            for row in rgb.chunks_exact(sw as usize * 3).take(h as usize) {
+                source.extend_from_slice(row);
+                source.resize(source.len() + 3 * (w - sw) as usize, 255);
+            }
             let expected = if colour {
-                source.to_vec()
+                source
             } else {
                 source
                     .chunks_exact(3)

@@ -18,6 +18,7 @@ fn m(x: Margin) -> String {
         Margin::Auto => "auto".into(),
         Margin::Percent(p) => format!("pct({p})"),
         Margin::Em(e) => format!("em({e})"),
+        Margin::Subpixel(n) => format!("subpixel({n}/64)"),
     }
 }
 fn d(x: Display) -> &'static str {

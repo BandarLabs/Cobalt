@@ -96,7 +96,7 @@ fn still_webp(body: &[u8]) -> bool {
 #[must_use]
 pub fn sniff(body: &[u8]) -> bool {
     supported_raster(body)
-        || (crate::svg_image::sniff(body) && crate::svg_image::render(body, None).is_some())
+        || (crate::svg_image::sniff(body) && crate::svg_image::picture(body, None).is_some())
 }
 
 impl ImageSupply {

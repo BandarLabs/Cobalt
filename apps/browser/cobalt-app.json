@@ -4,8 +4,8 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through articles. Switch between Reader and Page view, fill in simple forms, or save a book. A paired computer can render JavaScript pages and optionally handle interactive maps and forms.",
-  "version": "0.1.10",
-  "release_notes": "Browse keeps articles readable when Page view would overlap text or hide the story behind a menu. Pending images leave space to turn the page. Export to Reader opens with a Back button.",
+  "version": "0.1.11",
+  "release_notes": "Page view keeps columns, tables and forms closer to their intended size. It also handles more grid and flex layouts, inline equations and labels on form borders.",
   "glyph": "reader",
   "capabilities": [
     "network"

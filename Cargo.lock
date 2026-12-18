@@ -2039,6 +2039,7 @@ dependencies = [
  "encoding_rs",
  "html5ever",
  "kobo-html",
+ "roxmltree",
  "taffy",
  "unicode-bidi",
  "unicode-bidi-mirroring",

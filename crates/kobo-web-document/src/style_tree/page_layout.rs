@@ -200,6 +200,53 @@ fn gap_rule(value: &str) -> Option<GapRule> {
 )]
 pub(super) fn declarations(name: &str, v: &str) -> Option<Vec<(P, V)>> {
     let item = match name {
+        "aspect-ratio" => {
+            let (width, height) = v.split_once('/').unwrap_or((v, "1"));
+            let (x, y) = (width.trim().parse().ok()?, height.trim().parse().ok()?);
+            if x == 0 || y == 0 {
+                return None;
+            }
+            (P::AspectRatio, V::AspectRatio(x, y))
+        }
+        "width" | "height" if v.ends_with("px") && v.contains('.') => {
+            let (whole, fraction) = v.strip_suffix("px")?.split_once('.')?;
+            if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let n = if whole.is_empty() {
+                0
+            } else {
+                whole.parse::<u32>().ok()?
+            };
+            let n = Length::Px(n.checked_add(u32::from(fraction.as_bytes()[0] >= b'5'))?);
+            if name == "width" {
+                (P::Width, V::Width(n))
+            } else {
+                (P::Height, V::Height(n))
+            }
+        }
+        "width" | "height" if v.starts_with("stretch(") => {
+            let len = parse_width(v.strip_prefix("stretch(")?.strip_suffix(')')?.trim())?;
+            if len == Length::Auto {
+                return None;
+            }
+            (
+                if name == "width" { P::Width } else { P::Height },
+                V::Stretch(len),
+            )
+        }
+        "width" if v.starts_with("fit-content(") => {
+            let len = parse_width(v.strip_prefix("fit-content(")?.strip_suffix(')')?.trim())?;
+            if len == Length::Auto {
+                return None;
+            }
+            (P::Width, V::FitWidth(len))
+        }
+        "max-width" if matches!(v, "max-content" | "min-content") => {
+            (P::MaxWidth, V::NaturalMaxWidth)
+        }
+        "max-width" if v.ends_with('%') => (P::MaxWidth, V::MaxWidth(parse_width(v)?)),
+
         "box-decoration-break" | "-webkit-box-decoration-break"
             if matches!(v, "slice" | "clone") =>
         {
@@ -256,6 +303,9 @@ pub(super) fn declarations(name: &str, v: &str) -> Option<Vec<(P, V)>> {
             P::TextDecoration,
             V::TextDecoration(crate::computed_style::TextDecoration::Underline),
         ),
+        "contain" if matches!(v, "paint" | "strict" | "content" | "none") => {
+            (P::PaintContainment, V::PaintContainment(v != "none"))
+        }
         "opacity" => {
             let value = if let Some(n) = v.strip_suffix('%') {
                 n.parse::<f32>().ok()? / 100.0
@@ -408,8 +458,23 @@ pub(super) fn declarations(name: &str, v: &str) -> Option<Vec<(P, V)>> {
                 (P::RowGap, V::RowGap(r)),
             ]);
         }
+        "column-height" => (
+            P::ColumnHeight,
+            V::ColumnHeight(if v == "auto" {
+                0
+            } else {
+                v.strip_suffix("px")?.parse::<u16>().ok()?.max(1)
+            }),
+        ),
+        "column-wrap" if matches!(v, "auto" | "wrap" | "nowrap") => {
+            (P::ColumnNoWrap, V::ColumnNoWrap(v == "nowrap"))
+        }
         "columns" | "column-count" | "column-width" => {
             let mut output = Vec::new();
+            if name == "columns" {
+                output.push((P::ColumnHeight, V::ColumnHeight(0)));
+                output.push((P::ColumnNoWrap, V::ColumnNoWrap(false)));
+            }
             for token in v.split_ascii_whitespace().take(2) {
                 if let Some(px) = token.strip_suffix("px") {
                     output.push((P::ColumnWidth, V::ColumnWidth(px.parse().ok()?)));
@@ -487,7 +552,16 @@ pub(super) fn declarations(name: &str, v: &str) -> Option<Vec<(P, V)>> {
         "grid-row-end" => (P::GridRowEnd, V::GridRowEnd(line(v)?)),
         "grid-column" | "grid-row" => {
             let (start, end) = v.split_once('/').unwrap_or((v, "auto"));
-            let (a, b) = (line(start.trim())?, line(end.trim())?);
+            let a = line(start.trim())?;
+            let b = if let Some(span) = end.trim().strip_prefix("span ") {
+                let count = line(span.trim())?;
+                if a <= 0 || count <= 0 {
+                    return None;
+                }
+                a.checked_add(count)?
+            } else {
+                line(end.trim())?
+            };
             return Some(if name == "grid-column" {
                 vec![
                     (P::GridColumnStart, V::GridColumnStart(a)),

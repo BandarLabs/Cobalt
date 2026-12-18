@@ -16,9 +16,9 @@ fn raster_size(bytes: &[u8]) -> Option<(u32, u32)> {
     kobo_image::size(bytes).ok()
 }
 
-/// Decode each path-only icon once, even when a page repeats the same logo.
+/// Decode each static SVG icon once, even when a page repeats the same logo.
 pub(super) fn svg_picture(bytes: &[u8]) -> Option<kobo_image::Picture> {
-    let raster = crate::svg_image::render(bytes, None)?;
+    let raster = crate::svg_image::picture(bytes, None)?;
     let mut rgb = Vec::with_capacity(raster.rgba.len() / 4 * 3);
     for pixel in raster.rgba.chunks_exact(4) {
         let alpha = u16::from(pixel[3]);
@@ -286,13 +286,13 @@ pub(crate) fn bg_bitmaps(
             };
             bytes_left = bytes_left.checked_sub(bytes.len())?;
             let bitmap = if crate::svg_image::sniff(bytes) {
-                let first = crate::svg_image::render(bytes, None)?;
+                let first = crate::svg_image::picture(bytes, None)?;
                 let intrinsic = (first.width, first.height);
                 let target = request.tile(intrinsic)?;
                 let raster = if target == intrinsic {
                     first
                 } else {
-                    crate::svg_image::render(bytes, Some(target))?
+                    crate::svg_image::picture(bytes, Some(target))?
                 };
                 Bitmap {
                     width: raster.width,

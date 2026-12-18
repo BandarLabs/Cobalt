@@ -8,7 +8,7 @@ python3 apps/browser/tests/wpt/render.py /tmp/browse-wpt
 
 Use `--channel chromium` to run a Playwright Chromium installation. The first run fetches the files listed in [visual.tsv](visual.tsv) from [Web Platform Tests](https://github.com/web-platform-tests/wpt/tree/7efa3ab5de117cfd01ac23b65a7ab58d43397238/css/CSS2) at the same revision as the form fixtures. Each row gives the test path, reference path and both SHA-256 digests. Subsequent runs verify the cached bytes. The default 22 CSS2 cases exercise text transformation, selectors, block formatting and sizing. Use `--expanded` to include 313 more tests from [expanded.tsv](expanded.tsv). They need no fonts outside the browser, script, frames, images, response headers or linked style sheets.
 
-Browse uses its native Page painter and bundled face. Chrome runs with JavaScript disabled. The runner supplies the original bytes, uses XHTML for Chrome's `.xht` pages and blocks all other network requests. Browse accepts the same bytes through its HTML parser. Both render the first 800 × 600 pixels at scale 1. This checks the host paint path. It does not exercise Reader reflow, networking, page turns or e-ink presentation.
+Browse uses its native Page painter and bundled face. Chrome runs with JavaScript disabled. The runner supplies the original bytes, uses XHTML for Chrome's `.xht` pages and blocks all other network requests. Browse uses the same bytes, including the XML path for recognized XHTML documents. Both render the first 800 × 600 pixels at scale 1. This checks the host paint path. It does not exercise Reader reflow, networking, page turns or e-ink presentation.
 
 Open `index.html` to inspect all four screenshots per case. The counts in `results.json` are differing RGB pixels. Each engine is compared to its own rendering of the upstream reference, as in a [WPT reftest](https://web-platform-tests.org/writing-tests/reftests.html). A uniform canvas cannot pass. The cross-engine count compares the two test screenshots directly, including differences in fonts and antialiasing. The default run requires exact matches in both engines for all 22 pairs.
 
@@ -72,18 +72,36 @@ omissions in each case's `issues` list. They are excluded from
 `browse_after_checks` and fail `--strict` even if both Browse images match.
 Unprobed pairs may still have shared rendering defects.
 
-### Browse 0.1.9 snapshot
+### Browse 0.1.11 snapshot
 
-At 800 × 600 with JavaScript off, Browse matched 483 of 552 references and
-Chrome 159 matched 518. Only 16 test images were identical across engines.
+On December 18, 2026, the desktop Page painter matched 542 of 552
+references at 800 × 600 with JavaScript off. Chrome 159.0.8154.108 matched
+518. Only 19 test images were identical between engines.
 
-Browse 0.1.8 matched 480 after drawing checks. The three shared omissions
-now have visible paint on both sides of their pairs. Check the backgrounds
-and borders on cloned bidirectional fragments, the column rules on either
-side of a fieldset spanner, and the size of MathML operator backgrounds.
-These checks do not establish full bidi or mathematical layout support.
+| Cases | Pairs | Browse | Chrome |
+| --- | ---: | ---: | ---: |
+| CSS | 470 | 462 | 440 |
+| HTML | 59 | 57 | 56 |
+| MathML | 23 | 23 | 22 |
 
-The 69 remaining Browse pairs include 66 pixel differences and three uniform
-images. These results use the Page painter. The offscreen ARM harness reuses
-the same inputs and viewport. Live panel captures use the reader’s own
-viewport and grayscale output and must be reported separately.
+Browse 0.1.9 matched 483 pairs. The same inputs now have 59 more required
+matches. All 89 visible paint checks passed, including checks for a cyan
+collapsed table border and a green option group label. Both details were
+missing from matching test and reference images during development.
+
+The 10 open pairs include eight pixel differences and two identical white
+pairs. The latter cover first-line inheritance and fixed positioning.
+The harness treats equal solid images as inconclusive. A white canvas
+against a green reference is a mismatch, as in the root box case.
+Five of the eight mismatches also differ in Chrome. Other open cases cover
+nested columns, wrapping flex baselines, intrinsic sizing, inherited values
+and fieldset legends. None of the ten requires JavaScript.
+
+For the two white pairs, the Page tests check clipping with a visible
+marker and fixed positioning with a colored wrapping flex box. Widening
+the parent must expose a red strip beside the box. These controls are
+separate from the WPT counts.
+
+These counts cover only this static sample. Screenshots from live sites
+on a reader use its own viewport, grayscale display and Page or Reader
+mode. Keep those results separate from the desktop comparisons.
