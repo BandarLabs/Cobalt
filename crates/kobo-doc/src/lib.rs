@@ -500,6 +500,10 @@ pub struct Document {
     /// filename is wrong often enough to be worse than nothing.
     pub title: Option<String>,
     pub author: Option<String>,
+    /// The language the book says its text is in, as a tag such as `en-GB`,
+    /// when it says. Read for the breaking of long words, which follows a
+    /// language's own rules and is wrong when applied to any other.
+    pub language: Option<String>,
     pub blocks: Vec<Block>,
     /// Whether something was left out because a limit was reached.
     ///
@@ -928,6 +932,13 @@ impl Builder {
         let title = collapse(title);
         if !title.is_empty() && self.document.title.is_none() {
             self.document.title = Some(title);
+        }
+    }
+
+    pub(crate) fn set_language(&mut self, language: &str) {
+        let language = language.trim();
+        if !language.is_empty() && self.document.language.is_none() {
+            self.document.language = Some(language.to_owned());
         }
     }
 

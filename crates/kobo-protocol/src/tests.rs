@@ -1799,6 +1799,45 @@ fn a_block_indent_and_an_initial_travel_from_protocol_eighteen() {
     assert_eq!((quiet.start_indent_em, quiet.initial_lines), (0, 0));
 }
 
+fn wrapped_paragraph(wrapping: kobo_ui::Wrapping) -> Screen {
+    Screen::new(
+        5,
+        vec![Node::RichText {
+            id: kobo_ui::NodeId(1),
+            text: "It was the best of times, it was the worst of times".to_owned(),
+            spans: Vec::new(),
+            links: Vec::new(),
+            presentation: kobo_ui::ParagraphPresentation {
+                alignment: kobo_ui::ParagraphAlignment::Justify,
+                wrapping,
+                ..kobo_ui::ParagraphPresentation::default()
+            },
+            selection: None,
+            formulae: Vec::new(),
+        }],
+    )
+}
+
+/// How a book's lines are broken reaches a runtime that breaks them that
+/// way, alongside the alignment it shares a byte with, and an older runtime
+/// is sent the alignment it has always read.
+#[test]
+fn how_a_paragraph_is_wrapped_travels_from_protocol_twenty_one() {
+    for wrapping in [
+        kobo_ui::Wrapping::LineByLine,
+        kobo_ui::Wrapping::WholeParagraph,
+        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish),
+        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish),
+    ] {
+        let sent = paragraph_of(&decoded_at(SWEEP_VERSION, wrapped_paragraph(wrapping)));
+        assert_eq!(sent.wrapping, wrapping);
+        assert_eq!(sent.alignment, kobo_ui::ParagraphAlignment::Justify);
+        let older = paragraph_of(&decoded_at(PDF_VERSION, wrapped_paragraph(wrapping)));
+        assert_eq!(older.wrapping, kobo_ui::Wrapping::LineByLine);
+        assert_eq!(older.alignment, kobo_ui::ParagraphAlignment::Justify);
+    }
+}
+
 #[test]
 fn a_muted_run_keeps_its_tone_on_the_wire_alongside_every_other_style() {
     let every = kobo_ui::TextPresentation {
