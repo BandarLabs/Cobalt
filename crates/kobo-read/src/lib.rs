@@ -234,6 +234,13 @@ pub enum Chrome {
     /// The word a finger was held on: what a dictionary says of it, and the
     /// ways to keep it.
     Word,
+    /// Words picked out on the page, under a small menu of what can be done
+    /// with them.
+    ///
+    /// The page stays where it is and the menu hangs off the words, because
+    /// a reader who picked out a sentence is still reading it: a screen of
+    /// its own took the sentence away to ask what to do with it.
+    Selected,
     /// The field a note beside a highlighted word is typed into.
     Note,
     /// The field the words to find are typed into.
@@ -653,6 +660,15 @@ pub mod action {
     pub const WORD_BACK: &str = "reader-word-back";
     /// Turns on to the definition after the one showing.
     pub const WORD_NEXT: &str = "reader-word-next";
+    /// A finger held on the page where sweeps are offered. On words it picks
+    /// them out; anywhere else it does nothing, because a reader holding a
+    /// heading or the margin has not asked for a screen of paragraphs.
+    pub const HOLD: &str = "reader-hold";
+    /// The words picked out on the page, which the menu over them hangs
+    /// from. Tapping them again leaves the menu where it is.
+    pub const SELECTED: &str = "reader-selected";
+    /// Looks for the words picked out everywhere else in the book.
+    pub const SELECTED_FIND: &str = "reader-selected-find";
     /// Opens the search of this book: the places last found if there are
     /// any, the field to type in if not.
     pub const FIND: &str = "reader-find";
@@ -1123,8 +1139,10 @@ impl Reader {
     /// Holding a finger on the page asks to mark something on it, which is
     /// what a hold does in every reader anyone has used. Held on a word of the
     /// prose, it is that word that is looked up and can be kept, or, where
-    /// sweeps are offered, the first of a run the finger is drawn across; held
-    /// anywhere else, it opens the list of this page's paragraphs. No caret is
+    /// sweeps are offered, the first of a run the finger is drawn across. Held
+    /// anywhere else, it opens the list of this page's paragraphs, except
+    /// where sweeps are offered: there the run drawn across the page is the
+    /// way to mark, and a hold that found no words does nothing. No caret is
     /// dropped into the text: on E Ink a handle redraws a third of a second
     /// behind the finger, and a word is as fine as either end of a highlight
     /// needs to be.
@@ -1132,13 +1150,14 @@ impl Reader {
         if self.markable().is_empty() {
             return screen;
         }
-        let screen = screen.hold(action::MARKING);
         // Washed while it is drawn in the colour it will be kept in, so a
         // colour panel does not change it again when the finger lifts.
         if self.offers_sweeps {
-            return screen.sweep(self.next_annotation().map(highlight_tint));
+            return screen
+                .hold(action::HOLD)
+                .sweep(self.next_annotation().map(highlight_tint));
         }
-        screen
+        screen.hold(action::MARKING)
     }
 
     /// The identity the next annotation made here will have.
@@ -1940,6 +1959,7 @@ impl Reader {
                 self.set_chrome(list_chrome(name), panel);
                 Outcome::Repaint
             }
+            action::HOLD => self.held_on_nothing(panel),
             action::FULL_PAGE => self.turn_full_page_over(panel),
             action::LIST_BACK => self.turn_list(false, panel),
             action::LIST_NEXT => self.turn_list(true, panel),
@@ -2008,7 +2028,9 @@ impl Reader {
             | action::WORD_CLEAR
             | action::WORD_NOTE
             | action::WORD_BACK
-            | action::WORD_NEXT => self.word_action(name, panel),
+            | action::WORD_NEXT
+            | action::SELECTED
+            | action::SELECTED_FIND => self.word_action(name, panel),
             action::FIND | action::FIND_AGAIN => self.find_action(name, panel),
             action::GO_TO
             | action::GO_TO_LESS
@@ -2118,6 +2140,9 @@ impl Reader {
             action::WORD_NOTE.into(),
             action::WORD_BACK.into(),
             action::WORD_NEXT.into(),
+            action::SELECTED.into(),
+            action::SELECTED_FIND.into(),
+            action::HOLD.into(),
             action::FIND.into(),
             action::FIND_AGAIN.into(),
             action::RETURN.into(),
@@ -2212,6 +2237,7 @@ impl Reader {
             | Chrome::Light
             | Chrome::Hidden
             | Chrome::Word
+            | Chrome::Selected
             | Chrome::Note
             | Chrome::Find
             | Chrome::Found
@@ -2423,13 +2449,13 @@ impl Reader {
         // drawn over the page too. Laid out above it, it pushed the page down
         // and the last lines were cut off for as long as the panel was open.
         match self.chrome {
-            Chrome::Light => screen
-                .popover(action::LIGHT, |panel| Self::light_panel(self, panel))
-                .build(),
-            _ => screen
-                .popover(action::CONTROLS, |panel| self.controls_panel(panel))
-                .build(),
+            Chrome::Light => screen.popover(action::LIGHT, |panel| Self::light_panel(self, panel)),
+            Chrome::Selected => {
+                screen.popover(action::SELECTED, |panel| self.selection_menu(panel))
+            }
+            _ => screen.popover(action::CONTROLS, |panel| self.controls_panel(panel)),
         }
+        .build()
         .with_auto_hidden_top_bar(self.memory.full_page)
     }
 
@@ -3499,14 +3525,20 @@ impl Reader {
     fn prose(&self, screen: kobo_sdk::ScreenBuilder, piece: &Piece) -> kobo_sdk::ScreenBuilder {
         let formulae = self.formulae_in(piece);
         if let Some(offset) = piece.source_offset {
+            let (spans, links) = self.showing_selection(
+                piece,
+                offset,
+                self.spans_showing_found(piece, offset),
+                self.links_in(piece),
+            );
             screen
                 .selectable_rich_text_linking(
                     piece.text.clone(),
-                    self.spans_showing_found(piece, offset),
+                    spans,
                     piece.presentation,
                     u64::from(piece.block),
                     offset,
-                    self.links_in(piece),
+                    links,
                 )
                 .with_formulae(formulae)
         } else {

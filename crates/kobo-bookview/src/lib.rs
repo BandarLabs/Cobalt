@@ -885,7 +885,14 @@ impl BookView {
     ) -> Option<Outcome> {
         let metrics = context.metrics();
         let reader = self.reader.as_mut()?;
-        if action == kobo_sdk::action_id(kobo_read::action::MARKING) {
+        if action == kobo_sdk::action_id(kobo_read::action::HOLD) {
+            // A held word is picked out under the same small menu a run
+            // drawn across the page gets, rather than opening a screen.
+            match reader.select_word(hit, &metrics) {
+                Outcome::Elsewhere => {}
+                outcome => return Some(outcome),
+            }
+        } else if action == kobo_sdk::action_id(kobo_read::action::MARKING) {
             if let Some(word) = reader.hold(hit, &metrics) {
                 // A word the runtime will not take a question about has no
                 // answer on its way, and a screen left saying it is looking
@@ -899,8 +906,8 @@ impl BookView {
         self.act(context, action)
     }
 
-    /// Takes a run of words a held finger was drawn across, and keeps it as a
-    /// highlight.
+    /// Takes a run of words a held finger was drawn across, keeps it as a
+    /// highlight, and hangs the menu of what else to do with it off it.
     ///
     /// What an application forwards from `on_text_sweep`. `None` when nothing
     /// is open or the sweep was not the reader's, as [`BookView::hold`]
@@ -911,7 +918,7 @@ impl BookView {
         action: kobo_ui::ActionId,
         sweep: kobo_ui::TextSweep,
     ) -> Option<Outcome> {
-        if action != kobo_sdk::action_id(kobo_read::action::MARKING) {
+        if action != kobo_sdk::action_id(kobo_read::action::HOLD) {
             return None;
         }
         let metrics = context.metrics();
