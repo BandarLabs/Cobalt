@@ -1602,24 +1602,9 @@ impl Converter<'_> {
         let src = self.base.join(src).ok()?;
         // Prefer a bounded, same-origin variant of responsive photographs.
         // Leave density lists and data URLs to the ordinary src fallback.
-        let responsive = self.attr(handle, "srcset").and_then(|list| {
-            if list.contains("data:") {
-                return None;
-            }
-            list.split(',')
-                .take(24)
-                .filter_map(|item| {
-                    let mut words = item.split_ascii_whitespace();
-                    let href = words.next()?;
-                    let width = words.next()?.strip_suffix('w')?.parse::<u32>().ok()?;
-                    if words.next().is_some() || !(320..=1280).contains(&width) {
-                        return None;
-                    }
-                    let url = self.base.join(href).ok()?;
-                    (url.origin() == src.origin()).then_some((width, url))
-                })
-                .max_by_key(|(width, _)| *width)
-        });
+        let responsive = self
+            .attr(handle, "srcset")
+            .and_then(|list| self.base.responsive_image(&src, list, 1280));
         let dimension = |value: Option<&str>| {
             value.and_then(|v| v.trim().trim_end_matches("px").parse::<u32>().ok())
         };

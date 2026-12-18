@@ -1182,12 +1182,14 @@ impl Downloads {
                     let bytes = self.local.take().unwrap().take();
                     self.opening = false;
                     let key = self.transfer.as_ref().unwrap().key.clone();
+                    // Leave a direct Back target on a newly exported article.
+                    let mut memory = kobo_read::Memory::default();
+                    if self.transfer.as_ref().is_some_and(|t| t.article.is_some()) {
+                        memory.full_page = false;
+                    }
                     if ![".epub", ".txt"].iter().any(|ext| key.ends_with(ext))
                         || (has_extension(&key, "epub") && !bytes.starts_with(b"PK\x03\x04"))
-                        || self
-                            .book
-                            .open_bytes(c, &key, &bytes, kobo_read::Memory::default())
-                            .is_err()
+                        || self.book.open_bytes(c, &key, &bytes, memory).is_err()
                     {
                         if let Some(t) = &mut self.transfer {
                             t.phase = Phase::OpenFailed(

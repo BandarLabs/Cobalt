@@ -111,6 +111,8 @@ pub struct ImageFacts {
     /// host that fetched it can supply the bytes. The engine itself never fetches: without `external_dims` the image
     /// is the alt-text fallback, exactly as before.
     pub src_external: Option<String>,
+    /// Bounded width candidates for the host's image inventory.
+    pub srcset: Option<Box<str>>,
     /// Pixel size of a host-fetched external image, set by the host after it sized the bytes. This is the only way
     /// an external source becomes an image box.
     pub external_dims: Option<(u32, u32)>,
@@ -2094,6 +2096,9 @@ impl StyleTree {
                         src_external: attr("src").filter(|s| {
                             !s.starts_with("data:") && !s.is_empty() && s.len() <= MAX_EXTERNAL_SRC
                         }),
+                        srcset: attr("srcset")
+                            .filter(|v| v.len() <= MAX_EXTERNAL_SRC)
+                            .map(String::into_boxed_str),
                         external_dims: None,
                         alt: attr("alt"),
                         attr_width: dim("width"),

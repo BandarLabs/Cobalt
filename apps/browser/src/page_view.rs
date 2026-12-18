@@ -407,7 +407,10 @@ impl PageView {
             if is_hidden {
                 continue;
             }
-            let Some(src) = node.image.as_ref().and_then(|f| f.src_external.as_ref()) else {
+            let Some(facts) = &node.image else {
+                continue;
+            };
+            let Some(src) = facts.src_external.as_ref() else {
                 continue;
             };
             if !seen.insert(src.clone()) {
@@ -415,7 +418,21 @@ impl PageView {
             }
             if let Ok(url) = base.join(src) {
                 if url.scheme() == kobo_web_document::Scheme::Https && !url.host().contains('@') {
-                    out.push((src.clone(), url.without_fragment()));
+                    // Keep the authored key for layout. A full-resolution logo
+                    // can otherwise exhaust the decoded-pixel budget before
+                    // the first article illustration arrives.
+                    let slot = match node.style.width {
+                        kobo_web_document::computed_style::Length::Px(w) if w > 0 => {
+                            w.min(css_width)
+                        }
+                        _ => css_width,
+                    };
+                    let selected = facts
+                        .srcset
+                        .as_deref()
+                        .and_then(|list| base.responsive_image(&url, list, slot))
+                        .map_or(url, |(_, candidate)| candidate);
+                    out.push((src.clone(), selected.without_fragment()));
                 }
             }
         }
@@ -492,6 +509,7 @@ impl PageView {
             return Err("pending stylesheet");
         }
         let mut boxes = BoxTree::from_style(&tree);
+        crate::page_images::fit_placeholders(&mut boxes, css_width, page_height_css);
 
         // Only a change to intrinsic image geometry needs another layout.
         let paint = |tree: &BoxTree| {
@@ -597,7 +615,11 @@ impl PageView {
     /// intake itself was cut short, or too much of the page never painted.
     pub(crate) fn falls_back_to_reader(&self) -> bool {
         falls_back(&self.stats)
-            || text_needs_reflow(&self.commands, self.css_width, self.page_height_css)
+            || text_needs_reflow(
+                &self.commands,
+                self.css_width,
+                self.page_height_css.saturating_mul(3),
+            )
             || (self.images.values().all(|(_, picture)| picture.is_none())
                 && self.bg_bitmaps.is_empty()
                 && !self.commands.iter().any(|cmd| {
@@ -1026,7 +1048,13 @@ fn link_targets(tree: &StyleTree, commands: &mut [Command]) -> (Vec<String>, Vec
 
 fn text_needs_reflow(commands: &[Command], width: u32, height: u32) -> bool {
     let visible = commands.iter().filter_map(|command| {
-        let Command::GlyphRun { bounds, source, .. } = command else {
+        let Command::GlyphRun {
+            bounds,
+            source,
+            coverage,
+            ..
+        } = command
+        else {
             return None;
         };
         let x = i64::from(bounds.x);
@@ -1034,14 +1062,25 @@ fn text_needs_reflow(commands: &[Command], width: u32, height: u32) -> bool {
         let right = (x + i64::from(bounds.width)).min(i64::from(width));
         let bottom = (y + i64::from(bounds.height)).min(i64::from(height));
         let (left, top) = (x.max(0), y.max(0));
-        (right - left >= 8 && bottom - top >= 6).then_some((left, top, right, bottom, source.node))
+        (right - left >= 8 && bottom - top >= 6).then_some((
+            left,
+            top,
+            right,
+            bottom,
+            source.node,
+            bounds,
+            coverage.as_slice(),
+        ))
     });
     let mut seen = Vec::new();
     // Over-constrained columns can break a heading into a vertical stack
     // of one- and two-letter lines. Let Reader reflow these instead.
     let mut narrow = std::collections::BTreeMap::new();
     let mut columns = std::collections::BTreeMap::new();
-    for (x, y, right, bottom, node) in visible.take(128) {
+    // The first screen can be a masthead. Check the opening article too,
+    // with a fixed limit on both comparisons and glyph-mask reads.
+    let mut budget = 128 * 1024usize;
+    for (x, y, right, bottom, node, bounds, mask) in visible.take(256) {
         // A desktop sidebar can leave an entire paragraph with a few
         // characters per line. Group by source so separate labels, list
         // items and neighbouring table cells do not look like one paragraph.
@@ -1062,16 +1101,40 @@ fn text_needs_reflow(commands: &[Command], width: u32, height: u32) -> bool {
                 return true;
             }
         }
-        for &(l, t, r, b) in &seen {
+        for &(l, t, r, b, previous, pixels) in &seen {
             let shared_width = right.min(r) - x.max(l);
             let shared_height = bottom.min(b) - y.max(t);
             if 2 * shared_width >= (right - x).min(r - l)
                 && 2 * shared_height >= (bottom - y).min(b - t)
             {
-                return true;
+                // Reordered text can wrap around another run on the same
+                // line. Its bounding box includes whitespace between spans.
+                let ink = |rect: &Rect, data: &[u8], px: i64, py: i64| {
+                    let index =
+                        (py - i64::from(rect.y)) * i64::from(rect.width) + px - i64::from(rect.x);
+                    usize::try_from(index)
+                        .ok()
+                        .and_then(|i| data.get(i))
+                        .is_none_or(|&v| v > 32)
+                };
+                let mut common = 0;
+                for py in y.max(t)..bottom.min(b) {
+                    for px in x.max(l)..right.min(r) {
+                        if budget == 0 {
+                            return true;
+                        }
+                        budget -= 1;
+                        if ink(bounds, mask, px, py) && ink(previous, pixels, px, py) {
+                            common += 1;
+                            if common >= 3 {
+                                return true;
+                            }
+                        }
+                    }
+                }
             }
         }
-        seen.push((x, y, right, bottom));
+        seen.push((x, y, right, bottom, bounds, mask));
     }
     width >= 320
         && columns.values().any(|(left, right, lines)| {
@@ -1607,6 +1670,39 @@ mod tests {
             536,
             524
         ));
+    }
+
+    #[test]
+    fn overlapping_run_bounds_do_not_mean_the_glyphs_overlap() {
+        let mut a = glyph_line(10, 14);
+        let mut b = glyph_line(10, 14);
+        for (run, middle) in [(&mut a, false), (&mut b, true)] {
+            if let Command::GlyphRun { coverage, .. } = run {
+                for (i, px) in coverage.iter_mut().enumerate() {
+                    if (20..80).contains(&(i % 100)) != middle {
+                        *px = 0;
+                    }
+                }
+            }
+        }
+        assert!(!text_needs_reflow(&[a, b], 536, 600));
+        assert!(text_needs_reflow(
+            &[glyph_line(750, 13), glyph_line(751, 13)],
+            536,
+            1800
+        ));
+    }
+
+    #[test]
+    fn a_pending_linked_scan_leaves_room_to_turn_the_page() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let html = br#"<a href="/scan"><img src="/image" width="1429" height="1898"></a><p>Caption and story.</p>"#;
+        let page = PageView::paint(html, 536, 600, 2, &face, &face, &face).unwrap();
+        assert_eq!(page.links(), ["/scan"]);
+        let links = page.picture_links(0, 1072, 1200, 1200);
+        assert!(!links.is_empty());
+        assert!(links.iter().all(|(r, _)| r.height < 1000));
+        assert_eq!(page.pages(), 1);
     }
 
     #[test]
@@ -2674,6 +2770,46 @@ mod tests {
         assert_eq!(sources.len(), 2);
         assert_eq!(sources[0].0, "/icon.svg");
     }
+
+    #[test]
+    fn responsive_inventory_keeps_the_authored_key_and_limits_decoded_pixels() {
+        let html = br#"<img style="width:200px" src="/logo" srcset="/logo-large 1024w, /logo-small 500w">
+          <img src="/diagram" srcset="/small 320w, /medium 768w, /large 1024w, https://elsewhere.org/x 540w">
+          <img src="/photo" srcset="/double 2x">
+          <img src="/fallback" srcset="https://elsewhere.org/x 540w, /huge 3000w">"#;
+        let base = kobo_web_document::Url::parse("https://example.org/post").unwrap();
+        let sources = PageView::external_image_sources(html, &[], 536, &base, 16);
+        assert_eq!(sources.len(), 4);
+        for ((key, url), (src, expected)) in sources.iter().zip([
+            ("/logo", "/logo-small"),
+            ("/diagram", "/medium"),
+            ("/photo", "/photo"),
+            ("/fallback", "/fallback"),
+        ]) {
+            assert_eq!(key, src);
+            assert_eq!(url, &base.join(expected).unwrap());
+        }
+    }
+
+    #[test]
+    fn rejected_external_image_leaves_room_for_the_article() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let mut external = crate::page_images::External::new();
+        let png = kobo_image::encode_png_rgb(1025, 1024, &vec![155; 1025 * 1024 * 3]).unwrap();
+        external.insert("/photo".into(), png);
+        let html = br#"<a href="/original"><img src="/photo" width="1025" height="1024"></a><p>The article continues here.</p>"#;
+        let view =
+            PageView::paint_with_resources(html, &[], &external, 536, 600, 1, &face, &face, &face);
+        let view = view.unwrap();
+        assert_eq!(view.stats.skips.get("native-image-unavailable"), Some(&1));
+        assert_eq!(view.pages(), 1);
+        assert!(view
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::GlyphRun{ bounds, .. } if bounds.y < 150)));
+        assert!(!view.links.is_empty());
+    }
+
     fn test_base64(bytes: &[u8]) -> String {
         const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut out = String::new();
