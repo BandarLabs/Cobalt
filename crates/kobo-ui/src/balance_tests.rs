@@ -149,3 +149,25 @@ fn only_a_place_the_patterns_allow_counts_as_a_broken_word() {
     assert!(!balance::hyphenated_at(text, 11, language));
     assert!(!balance::hyphenated_at(text, 2, None));
 }
+
+/// A reader counts a page's lines by filling them one at a time and sends
+/// its share of a paragraph to be set again, so a paragraph chosen whole
+/// taking a line more would lose its last line off the foot of the page.
+#[test]
+fn a_paragraph_chosen_whole_never_takes_more_lines_than_one_filled_line_by_line() {
+    for width in (360..=1000).step_by(20) {
+        let filled = lines(Wrapping::LineByLine, width).len();
+        assert!(
+            lines(Wrapping::WholeParagraph, width).len() <= filled,
+            "at {width}"
+        );
+        assert!(
+            lines(Wrapping::Hyphenated(Hyphenation::UsEnglish), width).len() <= filled,
+            "at {width}"
+        );
+        assert!(
+            lines(Wrapping::Hyphenated(Hyphenation::BritishEnglish), width).len() <= filled,
+            "at {width}"
+        );
+    }
+}

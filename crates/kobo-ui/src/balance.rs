@@ -20,13 +20,25 @@ use super::{
     Hyphenation, RichTextSpan,
 };
 
-/// How much narrower than its column a line is chosen to be, in pixels.
+/// How much wider than its column a line may be thought to be while the
+/// breaks are weighed, in pixels.
 ///
 /// Every piece of a paragraph is measured once and the pieces are added up,
 /// which leaves out the kerning between the last letter of one piece and the
-/// first of the next. The few pixels that can come to are kept in hand here,
-/// and the chosen lines are measured whole before they are used.
+/// first of the next. Allowing for the few pixels that can come to means
+/// every line that fits measured whole is among those weighed, and the lines
+/// chosen are measured whole before they are used.
 const ROUNDING: i32 = 2;
+
+/// What every line costs, far above any spacing a line can have.
+///
+/// The fewest lines come first and even spacing second. A reader paginates a
+/// book by filling lines one at a time, and sends a page's share of a
+/// paragraph to be set again here; set with a line more than was counted, the
+/// last line of the page would fall off its foot. Filling one at a time takes
+/// the fewest lines there can be, so a paragraph set here never takes more,
+/// and hyphenation can only take fewer.
+const LINE: u64 = 1 << 40;
 
 /// What a broken word costs, against a line whose gaps grow by a whole word
 /// space each: a hyphen is taken only when it saves a clearly looser line.
@@ -216,15 +228,16 @@ fn choose(
             let Some(so_far) = cost[from] else {
                 continue;
             };
-            let room = widths(line_of[from]).max(1).saturating_sub(ROUNDING);
+            let room = widths(line_of[from]).max(1).saturating_add(ROUNDING);
             if natural > room || end.end <= line_start {
                 continue;
             }
-            let mut line_cost = if last {
+            let spare = room.saturating_sub(ROUNDING).saturating_sub(natural);
+            let mut line_cost = LINE.saturating_add(if last {
                 0
             } else {
-                looseness(&text[line_start..end.end], room - natural, space_width)
-            };
+                looseness(&text[line_start..end.end], spare, space_width)
+            });
             if end.hyphen {
                 line_cost = line_cost.saturating_add(HYPHEN);
                 if from > 0 && breaks[from - 1].hyphen {
