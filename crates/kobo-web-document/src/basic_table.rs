@@ -82,8 +82,8 @@ impl<F: FontProvider> Painter<'_, F> {
             let node = &self.tree.boxes[children[0]];
             let cs = node.style;
             if !matches!(node.kind, BoxKind::Block | BoxKind::AnonymousBlock)
-                || matches!(cs.width, Length::Percent(_))
-                || matches!(cs.height, Length::Percent(_))
+                || cs.width != Length::Auto
+                || cs.height != Length::Auto
                 || cs.min_width != Length::Auto
                 || cs.max_width != Length::Auto
                 || cs.min_height != Length::Auto
@@ -731,8 +731,10 @@ impl<F: FontProvider> Painter<'_, F> {
                 if node.table_span.1 != 1 || !(1..=64).contains(&node.table_span.0) {
                     return Err("table-span-not-wired");
                 }
-                if node.style.positioned.position != Position::Static
-                    || node.style.positioned.hidden
+                if !matches!(
+                    node.style.positioned.position,
+                    Position::Static | Position::Relative
+                ) || node.style.positioned.hidden
                     || node.style.white_space_pre
                 {
                     return Err("table-cell-style");
@@ -1082,6 +1084,21 @@ impl<F: FontProvider> Painter<'_, F> {
                 y += self.group_edge(previous_group, group, grid_x, y, columns.width, commands)?;
                 previous_group = group;
             }
+            let boxes = self.tree;
+            let relative = |id: usize| {
+                use crate::computed_style::{Margin, Position};
+                let s = boxes.boxes[id].style.positioned;
+                if s.position != Position::Relative {
+                    return (0, 0);
+                }
+                let [top, right, bottom, left] = s.offsets;
+                let offset = |a, b| match (a, b) {
+                    (Margin::Px(n), _) => i64::from(n),
+                    (Margin::Auto, Margin::Px(n)) => -i64::from(n),
+                    _ => 0,
+                };
+                (offset(left, right), offset(top, bottom))
+            };
             let row_entry = commands.len();
             let mut cell_x = grid_x + gap;
             // CSS 2.2 17.5.3: an authored row height is a minimum,
@@ -1169,6 +1186,14 @@ impl<F: FontProvider> Painter<'_, F> {
                     let capture = self.cell_baseline_stack_admitted(cell);
                     self.cell_baseline_capture = capture.then_some(None);
                     self.table_stack_depth += 1;
+                    let cell_origin = if cs.positioned.position == Position::Relative
+                        || rows[row_number].0.into_iter().chain(group).any(|id| {
+                            self.tree.boxes[id].style.positioned.position == Position::Relative
+                        }) {
+                        (cell_x, y)
+                    } else {
+                        origin
+                    };
                     let height = self.layout_block_contents(
                         cell,
                         cell_x + i64::from(left) - i64::from(cs.padding_left),
@@ -1181,7 +1206,7 @@ impl<F: FontProvider> Painter<'_, F> {
                             width
                         },
                         &mut ink,
-                        origin,
+                        cell_origin,
                         true,
                     );
                     self.table_stack_depth -= 1;
@@ -1307,6 +1332,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 }
             }
             for (cell, cell_x, width, mut ink, _block_cell, natural, baseline) in painted_cells {
+                let cell_entry = commands.len();
                 let align = self.tree.boxes[cell].style.vertical_align;
                 let dy = match align {
                     crate::computed_style::VerticalAlign::Middle => (height - natural).max(0) / 2,
@@ -1354,6 +1380,10 @@ impl<F: FontProvider> Painter<'_, F> {
                     self.table_box_border(cell, cell_x, y, width, height, commands)?;
                 }
                 commands.extend(ink);
+                let (dx, dy) = relative(cell);
+                if dx != 0 || dy != 0 {
+                    move_commands(&mut commands[cell_entry..], dx, dy)?;
+                }
                 self.stats.blocks_painted += 1;
             }
             if shared {
@@ -1390,6 +1420,12 @@ impl<F: FontProvider> Painter<'_, F> {
                     )?;
                 }
             }
+            for id in [rows[row_number].0, group].into_iter().flatten() {
+                let (dx, dy) = relative(id);
+                if dx != 0 || dy != 0 {
+                    move_commands(&mut commands[row_entry..], dx, dy)?;
+                }
+            }
             // Row-group backgrounds are a layer below row and cell paint.
             // Include internal row spacing, excluding the gap to the next
             // group. Anonymous rows use their first cell's parent.
@@ -1408,11 +1444,21 @@ impl<F: FontProvider> Painter<'_, F> {
         for (group, group_top, group_bottom) in group_extents.into_iter().rev() {
             let node = &self.tree.boxes[group];
             if let Some(color) = node.style.used_background_color() {
+                let [top, _, _, left] = node.style.positioned.offsets;
+                let delta = |m| match m {
+                    crate::computed_style::Margin::Px(n)
+                        if node.style.positioned.position
+                            == crate::computed_style::Position::Relative =>
+                    {
+                        i64::from(n)
+                    }
+                    _ => 0,
+                };
                 table_fill(
                     commands,
                     entry,
-                    grid_x + gap,
-                    group_top,
+                    grid_x + gap + delta(left),
+                    group_top + delta(top),
                     columns.width,
                     group_bottom - group_top,
                     color,

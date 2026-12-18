@@ -35,7 +35,39 @@ pub enum Property {
     OutlineWidth,
     OutlineColor,
     OutlineOffset,
+    ColumnRule,
+    Opacity,
+    ContentVisible,
+    WidthDeduction,
+    HeightDeduction,
+    RowRule,
+    RuleBreak,
+    RuleOverlap,
     ColumnGap,
+    PageMarker,
+    FlexDirection,
+    FlexWrap,
+    RowGap,
+    GridColumns,
+    GridRows,
+    GridColumnStart,
+    GridColumnEnd,
+    GridRowStart,
+    GridRowEnd,
+    ColumnCount,
+    ColumnWidth,
+    ColumnFillAuto,
+    VerticalFlow,
+    IntrinsicWidth,
+    ColumnSpan,
+    BreakAfter,
+    BreakInside,
+    MarkerPosition,
+    AlignContent,
+    AlignSelf,
+    PageShadow,
+    PaddingBottomPercent,
+
     MaxWidth,
     JustifyContent,
     AlignItems,
@@ -133,6 +165,202 @@ pub struct Shadow {
     pub rgb: u32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Flow {
+    Row,
+    RowReverse,
+    Column,
+    ColumnReverse,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Wrap {
+    NoWrap,
+    Wrap,
+    Reverse,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Track {
+    Auto,
+    Px(u16),
+    Fraction(u16),
+    Percent(u16),
+    Fit(u16),
+}
+/// A bounded explicit track list. Repeated identical tracks use one slot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Tracks {
+    pub items: [Track; 6],
+    pub len: u8,
+    pub repeat: u8,
+}
+impl Tracks {
+    pub const EMPTY: Self = Self {
+        items: [Track::Auto; 6],
+        len: 0,
+        repeat: 1,
+    };
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PageShadow {
+    pub dx: i32,
+    pub dy: i32,
+    pub spread: i32,
+    pub inset: bool,
+    pub rgb: u32,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ListMarker {
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
+    Open,
+    Closed,
+}
+
+impl ListMarker {
+    #[must_use]
+    pub fn label(self, n: usize) -> String {
+        let mut label = String::new();
+        match self {
+            Self::Disc => return "• ".into(),
+            Self::Circle => return "○ ".into(),
+            Self::Square => return "▪ ".into(),
+            Self::Open => return "▼ ".into(),
+            Self::Closed => return "▶ ".into(),
+            Self::LowerAlpha | Self::UpperAlpha if n > 0 => {
+                let mut value = n;
+                while value > 0 {
+                    value -= 1;
+                    label.insert(0, char::from(b'A' + u8::try_from(value % 26).unwrap_or(0)));
+                    value /= 26;
+                }
+            }
+            Self::LowerRoman | Self::UpperRoman if (1..=3999).contains(&n) => {
+                let mut value = n;
+                for (amount, digits) in [
+                    (1000, "M"),
+                    (900, "CM"),
+                    (500, "D"),
+                    (400, "CD"),
+                    (100, "C"),
+                    (90, "XC"),
+                    (50, "L"),
+                    (40, "XL"),
+                    (10, "X"),
+                    (9, "IX"),
+                    (5, "V"),
+                    (4, "IV"),
+                    (1, "I"),
+                ] {
+                    while value >= amount {
+                        label.push_str(digits);
+                        value -= amount;
+                    }
+                }
+            }
+            _ => label = n.to_string(),
+        }
+        if matches!(self, Self::LowerAlpha | Self::LowerRoman) {
+            label.make_ascii_lowercase();
+        }
+        label.push_str(". ");
+        label
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent CSS property switches"
+)]
+pub struct PageLayout {
+    pub flex_direction: Flow,
+    pub flex_wrap: Wrap,
+    pub row_gap: Length,
+    pub grid_columns: Tracks,
+    pub grid_rows: Tracks,
+    pub grid_column_start: i16,
+    pub grid_column_end: i16,
+    pub grid_row_start: i16,
+    pub grid_row_end: i16,
+    pub column_rule: Option<(u16, u32)>,
+    pub opacity: u8,
+    pub content_visible: Option<bool>,
+    pub width_deduction: u16,
+    pub height_deduction: u16,
+    pub row_rule: Option<(u16, u32)>,
+    pub rule_break: bool,
+    pub rule_overlap: bool,
+    pub column_count: u8,
+    pub marker: Option<ListMarker>,
+    pub column_width: u16,
+    pub column_fill_auto: bool,
+    pub vertical_flow: bool,
+    pub intrinsic_width: bool,
+    pub align_content: Option<JustifyContent>,
+    pub align_self: Option<AlignItems>,
+    pub page_shadow: Option<PageShadow>,
+    pub padding_bottom_percent: u16,
+    /// Native progress/meter value in thousandths and whether this is a meter.
+    pub gauge: Option<(u16, bool)>,
+    pub last_baseline: bool,
+    pub self_baseline: Option<bool>,
+    pub inline_math: bool,
+    pub column_span: bool,
+    pub intrinsic_height: bool,
+    pub avoid_inside: bool,
+    pub avoid_after: bool,
+    pub legend: bool,
+    pub fieldset: bool,
+    pub outside_marker: Option<bool>,
+}
+impl PageLayout {
+    pub const INITIAL: Self = Self {
+        flex_direction: Flow::Row,
+        flex_wrap: Wrap::NoWrap,
+        row_gap: Length::Auto,
+        grid_columns: Tracks::EMPTY,
+        grid_rows: Tracks::EMPTY,
+        grid_column_start: 0,
+        grid_column_end: 0,
+        grid_row_start: 0,
+        grid_row_end: 0,
+        column_rule: None,
+        opacity: 255,
+        content_visible: None,
+        width_deduction: 0,
+        height_deduction: 0,
+        row_rule: None,
+        rule_break: false,
+        rule_overlap: false,
+        column_count: 0,
+        marker: None,
+        column_width: 0,
+        column_fill_auto: false,
+        vertical_flow: false,
+        intrinsic_width: false,
+        align_content: None,
+        align_self: None,
+        page_shadow: None,
+        padding_bottom_percent: 0,
+        gauge: None,
+        last_baseline: false,
+        self_baseline: None,
+        inline_math: false,
+        column_span: false,
+        intrinsic_height: false,
+        avoid_inside: false,
+        avoid_after: false,
+        legend: false,
+        fieldset: false,
+        outside_marker: None,
+    };
+}
 /// Which box edge the background colour is clipped to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Clip {
@@ -149,6 +377,7 @@ pub enum BorderStyle {
     Solid,
     Dashed,
     Dotted,
+    Double,
 }
 
 /// Computed borders and background layer clipping. Sides are top, right,
@@ -354,6 +583,9 @@ pub enum Display {
     /// modelled; the container itself is a flex container exactly as `Flex`
     /// is, which is what flex-item blockification keys off.
     InlineFlex,
+    Grid,
+    InlineGrid,
+    Contents,
     InlineTable,
     Table,
     TableRowGroup,
@@ -383,13 +615,17 @@ impl Display {
     /// the axes live, instead of inheriting a wildcard answer nobody looked at.
     pub const fn outer(self) -> Outer {
         match self {
-            Self::Inline | Self::InlineBlock | Self::InlineFlex | Self::InlineTable => {
-                Outer::Inline
-            }
+            Self::Inline
+            | Self::InlineBlock
+            | Self::InlineFlex
+            | Self::InlineGrid
+            | Self::InlineTable => Outer::Inline,
             Self::None
             | Self::Block
             | Self::ListItem
             | Self::Flex
+            | Self::Grid
+            | Self::Contents
             | Self::Table
             | Self::TableRowGroup
             | Self::TableHeaderGroup
@@ -438,7 +674,42 @@ pub enum Value {
     OutlineWidth(u32),
     OutlineColor(Option<u32>),
     OutlineOffset(u32),
+    ColumnRule(Option<(u16, u32)>),
+    Opacity(u8),
+    ContentVisible(Option<bool>),
+    WidthDeduction(u16),
+    HeightDeduction(u16),
+    RowRule(Option<(u16, u32)>),
+    RuleBreak(bool),
+    RuleOverlap(bool),
     ColumnGap(Length),
+    PageMarker(Option<ListMarker>),
+    FlexDirection(Flow),
+    FlexWrap(Wrap),
+    RowGap(Length),
+    GridColumns(Tracks),
+    GridRows(Tracks),
+    GridColumnStart(i16),
+    GridColumnEnd(i16),
+    GridRowStart(i16),
+    GridRowEnd(i16),
+    ColumnCount(u8),
+    ColumnWidth(u16),
+    ColumnFillAuto(bool),
+    VerticalFlow(bool),
+    IntrinsicWidth(bool),
+    ColumnSpan(bool),
+    BreakAfter(bool),
+    BreakInside(bool),
+    LastBaseline,
+    SelfBaseline(bool),
+    IntrinsicHeight,
+    MarkerPosition(Option<bool>),
+    AlignContent(Option<JustifyContent>),
+    AlignSelf(Option<AlignItems>),
+    PageShadow(Option<PageShadow>),
+    PaddingBottomPercent(u16),
+
     MaxWidth(Length),
     JustifyContent(JustifyContent),
     AlignItems(AlignItems),
@@ -716,6 +987,7 @@ pub struct Computed {
     pub outline_color: Option<u32>,
     pub outline_offset: u32,
     pub column_gap: Length,
+    pub page: PageLayout,
     pub max_width: Length,
     pub justify_content: JustifyContent,
     pub align_items: AlignItems,
@@ -802,6 +1074,7 @@ impl Computed {
         outline_color: None,
         outline_offset: 0,
         column_gap: Length::Auto,
+        page: PageLayout::INITIAL,
         max_width: Length::Auto,
         justify_content: JustifyContent::FlexStart,
         align_items: AlignItems::Stretch,
@@ -908,7 +1181,7 @@ impl Computed {
     /// (or in [`Property::DECOR`], which is chained in below) is silently dropped - that is how
     /// mask-image was lost after it had already reached the property match. Keep it in sync: the
     /// test `every_property_is_cascaded_or_decor` pins the union against the variant count.
-    const CASCADED: [Property; 61] = [
+    const CASCADED: [Property; 92] = [
         Property::Display,
         Property::Position,
         Property::Float,
@@ -934,7 +1207,38 @@ impl Computed {
         Property::OutlineWidth,
         Property::OutlineColor,
         Property::OutlineOffset,
+        Property::ColumnRule,
+        Property::Opacity,
+        Property::ContentVisible,
+        Property::WidthDeduction,
+        Property::HeightDeduction,
+        Property::RowRule,
+        Property::RuleBreak,
+        Property::RuleOverlap,
         Property::ColumnGap,
+        Property::PageMarker,
+        Property::FlexDirection,
+        Property::FlexWrap,
+        Property::RowGap,
+        Property::GridColumns,
+        Property::GridRows,
+        Property::GridColumnStart,
+        Property::GridColumnEnd,
+        Property::GridRowStart,
+        Property::GridRowEnd,
+        Property::ColumnCount,
+        Property::ColumnWidth,
+        Property::ColumnFillAuto,
+        Property::VerticalFlow,
+        Property::IntrinsicWidth,
+        Property::ColumnSpan,
+        Property::BreakAfter,
+        Property::BreakInside,
+        Property::MarkerPosition,
+        Property::AlignContent,
+        Property::AlignSelf,
+        Property::PageShadow,
+        Property::PaddingBottomPercent,
         Property::MaxWidth,
         Property::JustifyContent,
         Property::AlignItems,
@@ -1002,6 +1306,10 @@ impl Computed {
             outline_color: None,
             outline_offset: 0,
             column_gap: Length::Auto,
+            page: PageLayout {
+                vertical_flow: parent.unwrap_or(initial).page.vertical_flow,
+                ..PageLayout::INITIAL
+            },
             max_width: Length::Auto,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
@@ -1080,6 +1388,42 @@ impl Computed {
                 Property::OutlineColor => Value::OutlineColor(initial.outline_color),
                 Property::OutlineOffset => Value::OutlineOffset(initial.outline_offset),
                 Property::ColumnGap => Value::ColumnGap(initial.column_gap),
+                Property::RuleOverlap => Value::RuleOverlap(initial.page.rule_overlap),
+                Property::RuleBreak => Value::RuleBreak(initial.page.rule_break),
+                Property::RowRule => Value::RowRule(initial.page.row_rule),
+                Property::PageMarker => Value::PageMarker(initial.page.marker),
+                Property::HeightDeduction => Value::HeightDeduction(initial.page.height_deduction),
+                Property::WidthDeduction => Value::WidthDeduction(initial.page.width_deduction),
+                Property::ContentVisible => Value::ContentVisible(initial.page.content_visible),
+                Property::Opacity => Value::Opacity(initial.page.opacity),
+                Property::ColumnRule => Value::ColumnRule(initial.page.column_rule),
+                Property::FlexDirection => Value::FlexDirection(initial.page.flex_direction),
+                Property::FlexWrap => Value::FlexWrap(initial.page.flex_wrap),
+                Property::RowGap => Value::RowGap(initial.page.row_gap),
+                Property::GridColumns => Value::GridColumns(initial.page.grid_columns),
+                Property::GridRows => Value::GridRows(initial.page.grid_rows),
+                Property::GridColumnStart => Value::GridColumnStart(initial.page.grid_column_start),
+                Property::GridColumnEnd => Value::GridColumnEnd(initial.page.grid_column_end),
+                Property::GridRowStart => Value::GridRowStart(initial.page.grid_row_start),
+                Property::GridRowEnd => Value::GridRowEnd(initial.page.grid_row_end),
+                Property::ColumnCount => Value::ColumnCount(initial.page.column_count),
+                Property::ColumnWidth => Value::ColumnWidth(initial.page.column_width),
+                Property::ColumnFillAuto => Value::ColumnFillAuto(initial.page.column_fill_auto),
+                Property::VerticalFlow => Value::VerticalFlow(initial.page.vertical_flow),
+                Property::IntrinsicWidth => Value::IntrinsicWidth(initial.page.intrinsic_width),
+                Property::ColumnSpan => Value::ColumnSpan(false),
+                Property::BreakAfter => Value::BreakAfter(false),
+                Property::BreakInside => Value::BreakInside(false),
+                Property::MarkerPosition => {
+                    Value::MarkerPosition(parent.and_then(|p| p.page.outside_marker))
+                }
+                Property::AlignContent => Value::AlignContent(initial.page.align_content),
+                Property::AlignSelf => Value::AlignSelf(initial.page.align_self),
+                Property::PageShadow => Value::PageShadow(initial.page.page_shadow),
+                Property::PaddingBottomPercent => {
+                    Value::PaddingBottomPercent(initial.page.padding_bottom_percent)
+                }
+
                 Property::MaxWidth => Value::MaxWidth(initial.max_width),
                 Property::JustifyContent => Value::JustifyContent(initial.justify_content),
                 Property::AlignItems => Value::AlignItems(initial.align_items),
@@ -1186,6 +1530,11 @@ impl Computed {
                 }
                 Value::Color(color) if property == Property::Color => computed.color = color,
                 Value::Width(width) if property == Property::Width => computed.width = width,
+                Value::IntrinsicHeight
+                    if matches!(property, Property::Height | Property::MaxHeight) =>
+                {
+                    computed.page.intrinsic_height = true;
+                }
                 Value::Height(height) if property == Property::Height => computed.height = height,
                 Value::FlexGrow(grow) if property == Property::FlexGrow => {
                     computed.flex_grow = grow;
@@ -1216,9 +1565,106 @@ impl Computed {
                     computed.outline_offset = v;
                 }
                 Value::ColumnGap(v) if property == Property::ColumnGap => computed.column_gap = v,
+                Value::RuleOverlap(v) if property == Property::RuleOverlap => {
+                    computed.page.rule_overlap = v;
+                }
+                Value::RuleBreak(v) if property == Property::RuleBreak => {
+                    computed.page.rule_break = v;
+                }
+                Value::RowRule(v) if property == Property::RowRule => {
+                    computed.page.row_rule = v;
+                }
+                Value::PageMarker(v) if property == Property::PageMarker => {
+                    computed.page.marker = v;
+                }
+                Value::HeightDeduction(v) if property == Property::HeightDeduction => {
+                    computed.page.height_deduction = v;
+                }
+                Value::WidthDeduction(v) if property == Property::WidthDeduction => {
+                    computed.page.width_deduction = v;
+                }
+                Value::ContentVisible(v) if property == Property::ContentVisible => {
+                    computed.page.content_visible = v;
+                }
+                Value::Opacity(v) if property == Property::Opacity => computed.page.opacity = v,
+                Value::ColumnRule(v) if property == Property::ColumnRule => {
+                    computed.page.column_rule = v;
+                }
+                Value::FlexDirection(v) if property == Property::FlexDirection => {
+                    computed.page.flex_direction = v;
+                }
+                Value::FlexWrap(v) if property == Property::FlexWrap => computed.page.flex_wrap = v,
+                Value::RowGap(v) if property == Property::RowGap => computed.page.row_gap = v,
+                Value::GridColumns(v) if property == Property::GridColumns => {
+                    computed.page.grid_columns = v;
+                }
+                Value::GridRows(v) if property == Property::GridRows => computed.page.grid_rows = v,
+                Value::GridColumnStart(v) if property == Property::GridColumnStart => {
+                    computed.page.grid_column_start = v;
+                }
+                Value::GridColumnEnd(v) if property == Property::GridColumnEnd => {
+                    computed.page.grid_column_end = v;
+                }
+                Value::GridRowStart(v) if property == Property::GridRowStart => {
+                    computed.page.grid_row_start = v;
+                }
+                Value::GridRowEnd(v) if property == Property::GridRowEnd => {
+                    computed.page.grid_row_end = v;
+                }
+                Value::ColumnCount(v) if property == Property::ColumnCount => {
+                    computed.page.column_count = v;
+                }
+                Value::ColumnWidth(v) if property == Property::ColumnWidth => {
+                    computed.page.column_width = v;
+                }
+                Value::ColumnFillAuto(v) if property == Property::ColumnFillAuto => {
+                    computed.page.column_fill_auto = v;
+                }
+                Value::VerticalFlow(v) if property == Property::VerticalFlow => {
+                    computed.page.vertical_flow = v;
+                }
+                Value::BreakInside(v) if property == Property::BreakInside => {
+                    computed.page.avoid_inside = v;
+                }
+                Value::BreakAfter(v) if property == Property::BreakAfter => {
+                    computed.page.avoid_after = v;
+                }
+                Value::ColumnSpan(v) if property == Property::ColumnSpan => {
+                    computed.page.column_span = v;
+                }
+                Value::IntrinsicWidth(v) if property == Property::IntrinsicWidth => {
+                    computed.page.intrinsic_width = v;
+                }
+                Value::AlignContent(v) if property == Property::AlignContent => {
+                    computed.page.align_content = v;
+                }
+                Value::SelfBaseline(last) if property == Property::AlignSelf => {
+                    computed.page.self_baseline = Some(last);
+                    computed.page.align_self = Some(if last {
+                        AlignItems::FlexEnd
+                    } else {
+                        AlignItems::FlexStart
+                    });
+                }
+                Value::AlignSelf(v) if property == Property::AlignSelf => {
+                    computed.page.align_self = v;
+                }
+                Value::PageShadow(v) if property == Property::PageShadow => {
+                    computed.page.page_shadow = v;
+                }
+                Value::PaddingBottomPercent(v) if property == Property::PaddingBottomPercent => {
+                    computed.page.padding_bottom_percent = v;
+                }
+
                 Value::MaxWidth(v) if property == Property::MaxWidth => computed.max_width = v,
                 Value::JustifyContent(v) if property == Property::JustifyContent => {
                     computed.justify_content = v;
+                }
+                Value::LastBaseline if property == Property::AlignItems => {
+                    computed.page.last_baseline = true;
+                }
+                Value::MarkerPosition(v) if property == Property::MarkerPosition => {
+                    computed.page.outside_marker = v;
                 }
                 Value::AlignItems(v) if property == Property::AlignItems => {
                     computed.align_items = v;
@@ -1535,6 +1981,40 @@ fn resolve(
         Property::OutlineColor => Value::OutlineColor(initial.outline_color),
         Property::OutlineOffset => Value::OutlineOffset(initial.outline_offset),
         Property::ColumnGap => Value::ColumnGap(initial.column_gap),
+        Property::RuleOverlap => Value::RuleOverlap(initial.page.rule_overlap),
+        Property::RuleBreak => Value::RuleBreak(initial.page.rule_break),
+        Property::RowRule => Value::RowRule(initial.page.row_rule),
+        Property::PageMarker => Value::PageMarker(initial.page.marker),
+        Property::HeightDeduction => Value::HeightDeduction(initial.page.height_deduction),
+        Property::WidthDeduction => Value::WidthDeduction(initial.page.width_deduction),
+        Property::ContentVisible => Value::ContentVisible(initial.page.content_visible),
+        Property::Opacity => Value::Opacity(initial.page.opacity),
+        Property::ColumnRule => Value::ColumnRule(initial.page.column_rule),
+        Property::FlexDirection => Value::FlexDirection(initial.page.flex_direction),
+        Property::FlexWrap => Value::FlexWrap(initial.page.flex_wrap),
+        Property::RowGap => Value::RowGap(initial.page.row_gap),
+        Property::GridColumns => Value::GridColumns(initial.page.grid_columns),
+        Property::GridRows => Value::GridRows(initial.page.grid_rows),
+        Property::GridColumnStart => Value::GridColumnStart(initial.page.grid_column_start),
+        Property::GridColumnEnd => Value::GridColumnEnd(initial.page.grid_column_end),
+        Property::GridRowStart => Value::GridRowStart(initial.page.grid_row_start),
+        Property::GridRowEnd => Value::GridRowEnd(initial.page.grid_row_end),
+        Property::ColumnCount => Value::ColumnCount(initial.page.column_count),
+        Property::ColumnWidth => Value::ColumnWidth(initial.page.column_width),
+        Property::ColumnFillAuto => Value::ColumnFillAuto(initial.page.column_fill_auto),
+        Property::VerticalFlow => Value::VerticalFlow(initial.page.vertical_flow),
+        Property::IntrinsicWidth => Value::IntrinsicWidth(initial.page.intrinsic_width),
+        Property::ColumnSpan => Value::ColumnSpan(false),
+        Property::BreakAfter => Value::BreakAfter(false),
+        Property::BreakInside => Value::BreakInside(false),
+        Property::MarkerPosition => Value::MarkerPosition(Some(true)),
+        Property::AlignContent => Value::AlignContent(initial.page.align_content),
+        Property::AlignSelf => Value::AlignSelf(initial.page.align_self),
+        Property::PageShadow => Value::PageShadow(initial.page.page_shadow),
+        Property::PaddingBottomPercent => {
+            Value::PaddingBottomPercent(initial.page.padding_bottom_percent)
+        }
+
         Property::MaxWidth => Value::MaxWidth(initial.max_width),
         Property::JustifyContent => Value::JustifyContent(initial.justify_content),
         Property::AlignItems => Value::AlignItems(initial.align_items),
@@ -1606,6 +2086,60 @@ fn resolve(
         Property::OutlineColor => Value::OutlineColor(parent.unwrap_or(initial).outline_color),
         Property::OutlineOffset => Value::OutlineOffset(parent.unwrap_or(initial).outline_offset),
         Property::ColumnGap => Value::ColumnGap(parent.unwrap_or(initial).column_gap),
+        Property::RuleOverlap => Value::RuleOverlap(parent.unwrap_or(initial).page.rule_overlap),
+        Property::RuleBreak => Value::RuleBreak(parent.unwrap_or(initial).page.rule_break),
+        Property::RowRule => Value::RowRule(parent.unwrap_or(initial).page.row_rule),
+        Property::PageMarker => Value::PageMarker(parent.unwrap_or(initial).page.marker),
+        Property::HeightDeduction => {
+            Value::HeightDeduction(parent.unwrap_or(initial).page.height_deduction)
+        }
+        Property::WidthDeduction => {
+            Value::WidthDeduction(parent.unwrap_or(initial).page.width_deduction)
+        }
+        Property::ContentVisible => {
+            Value::ContentVisible(parent.unwrap_or(initial).page.content_visible)
+        }
+        Property::Opacity => Value::Opacity(parent.unwrap_or(initial).page.opacity),
+        Property::ColumnRule => Value::ColumnRule(parent.unwrap_or(initial).page.column_rule),
+        Property::FlexDirection => {
+            Value::FlexDirection(parent.unwrap_or(initial).page.flex_direction)
+        }
+        Property::FlexWrap => Value::FlexWrap(parent.unwrap_or(initial).page.flex_wrap),
+        Property::RowGap => Value::RowGap(parent.unwrap_or(initial).page.row_gap),
+        Property::GridColumns => Value::GridColumns(parent.unwrap_or(initial).page.grid_columns),
+        Property::GridRows => Value::GridRows(parent.unwrap_or(initial).page.grid_rows),
+        Property::GridColumnStart => {
+            Value::GridColumnStart(parent.unwrap_or(initial).page.grid_column_start)
+        }
+        Property::GridColumnEnd => {
+            Value::GridColumnEnd(parent.unwrap_or(initial).page.grid_column_end)
+        }
+        Property::GridRowStart => {
+            Value::GridRowStart(parent.unwrap_or(initial).page.grid_row_start)
+        }
+        Property::GridRowEnd => Value::GridRowEnd(parent.unwrap_or(initial).page.grid_row_end),
+        Property::ColumnCount => Value::ColumnCount(parent.unwrap_or(initial).page.column_count),
+        Property::ColumnWidth => Value::ColumnWidth(parent.unwrap_or(initial).page.column_width),
+        Property::ColumnFillAuto => {
+            Value::ColumnFillAuto(parent.unwrap_or(initial).page.column_fill_auto)
+        }
+        Property::VerticalFlow => Value::VerticalFlow(parent.unwrap_or(initial).page.vertical_flow),
+        Property::MarkerPosition => Value::MarkerPosition(Some(
+            parent.and_then(|p| p.page.outside_marker).unwrap_or(true),
+        )),
+        Property::BreakInside => Value::BreakInside(parent.unwrap_or(initial).page.avoid_inside),
+        Property::BreakAfter => Value::BreakAfter(parent.unwrap_or(initial).page.avoid_after),
+        Property::ColumnSpan => Value::ColumnSpan(parent.unwrap_or(initial).page.column_span),
+        Property::IntrinsicWidth => {
+            Value::IntrinsicWidth(parent.unwrap_or(initial).page.intrinsic_width)
+        }
+        Property::AlignContent => Value::AlignContent(parent.unwrap_or(initial).page.align_content),
+        Property::AlignSelf => Value::AlignSelf(parent.unwrap_or(initial).page.align_self),
+        Property::PageShadow => Value::PageShadow(parent.unwrap_or(initial).page.page_shadow),
+        Property::PaddingBottomPercent => {
+            Value::PaddingBottomPercent(parent.unwrap_or(initial).page.padding_bottom_percent)
+        }
+
         Property::MaxWidth => Value::MaxWidth(parent.unwrap_or(initial).max_width),
         Property::JustifyContent => {
             Value::JustifyContent(parent.unwrap_or(initial).justify_content)
@@ -1802,6 +2336,7 @@ mod tests {
             outline_color: None,
             outline_offset: 0,
             column_gap: Length::Auto,
+            page: PageLayout::INITIAL,
             max_width: Length::Auto,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
@@ -1864,6 +2399,7 @@ mod tests {
                 outline_color: None,
                 outline_offset: 0,
                 column_gap: Length::Auto,
+                page: PageLayout::INITIAL,
                 max_width: Length::Auto,
                 justify_content: JustifyContent::FlexStart,
                 align_items: AlignItems::Stretch,
@@ -2017,7 +2553,7 @@ mod tests {
         // then silently dropped, with no refusal count to show for it. This pins the union against
         // the variant count so a new variant cannot be added unwired: if you add one, this fails
         // and tells you to wire it.
-        const VARIANTS: usize = 79;
+        const VARIANTS: usize = 110;
         let union = Computed::CASCADED.len() + Property::DECOR.len();
         assert_eq!(
             union,
@@ -2087,6 +2623,7 @@ mod tests {
             outline_color: None,
             outline_offset: 0,
             column_gap: Length::Auto,
+            page: PageLayout::INITIAL,
             max_width: Length::Auto,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
@@ -2158,6 +2695,7 @@ mod tests {
                     outline_color: None,
                     outline_offset: 0,
                     column_gap: Length::Auto,
+                    page: PageLayout::INITIAL,
                     max_width: Length::Auto,
                     justify_content: JustifyContent::FlexStart,
                     align_items: AlignItems::Stretch,

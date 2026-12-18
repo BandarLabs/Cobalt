@@ -83,6 +83,51 @@ fn has_page_detail(rgb: &[u8], width: u32) -> bool {
         >= required_rows
 }
 
+// A solid diagram may have only one or two horizontal transitions.
+// Require a sustained interior run, contrast within the same row and
+// a bounded width. A full-width banner or page border is insufficient.
+fn has_figure(rgb: &[u8], width: u32) -> bool {
+    let w = width as usize;
+    if w < 16 {
+        return false;
+    }
+    let edge = (w / 50).max(2);
+    let mut rows = 0;
+    for row in rgb.chunks_exact(w * 3) {
+        let mut span = 0;
+        let mut largest = 0;
+        let mut light = false;
+        for pixel in row[edge * 3..(w - edge) * 3].chunks_exact(3) {
+            if pixel.iter().all(|&channel| channel >= 240) {
+                light = true;
+                span = 0;
+            } else {
+                span += 1;
+                largest = largest.max(span);
+            }
+        }
+        if light && largest >= 8 && largest < w * 9 / 10 {
+            rows += 1;
+            if rows >= 8 {
+                return true;
+            }
+        } else {
+            rows = 0;
+        }
+    }
+    false
+}
+
+#[test]
+fn solid_figures_have_visible_area_even_without_text() {
+    let mut pixels = vec![255; 64 * 64 * 3];
+    for row in pixels.chunks_exact_mut(64 * 3).take(16) {
+        row[..16 * 3].fill(0);
+    }
+    assert!(!has_page_detail(&pixels, 64));
+    assert!(has_figure(&pixels, 64));
+    assert!(!has_figure(&[0; 64 * 64 * 3], 64));
+}
 #[test]
 fn a_border_and_banner_alone_do_not_make_a_readable_screen() {
     let mut pixels = vec![255; 30 * 30 * 3];
@@ -92,6 +137,7 @@ fn a_border_and_banner_alone_do_not_make_a_readable_screen() {
         row[87..].fill(0);
     }
     assert!(!has_page_detail(&pixels, 30));
+    assert!(!has_figure(&pixels, 30));
     for row in pixels.chunks_exact_mut(90).skip(10).take(6) {
         row[12..21].fill(0);
         row[30..39].fill(0);
@@ -424,7 +470,12 @@ impl PageMode {
             } else {
                 height
             };
-            if !has_page_detail(&source[..rows as usize * width as usize * 3], width) {
+            let visible = &source[..rows as usize * width as usize * 3];
+            if !(has_page_detail(visible, width)
+                || (self.view.pages() == 1
+                    && self.view.stats().text_blocks_painted == 0
+                    && has_figure(visible, width)))
+            {
                 return false;
             }
         }

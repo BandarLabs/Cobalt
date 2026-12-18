@@ -209,6 +209,7 @@ pub(super) fn extract(input: &str) -> (std::borrow::Cow<'_, str>, Vec<(Rc<Op>, b
 pub(super) fn selector(input: &str) -> Option<css::Selector> {
     let input = input.trim();
     for (suffix, kind) in [
+        ("details-content", css::Pseudo::DetailsContent),
         ("before", css::Pseudo::Before),
         ("after", css::Pseudo::After),
         ("first-letter", css::Pseudo::FirstLetter),
@@ -221,6 +222,18 @@ pub(super) fn selector(input: &str) -> Option<css::Selector> {
             continue;
         }
         let base = base.strip_suffix(':').unwrap_or(base);
+        let (base, kind) = if let Some(host) = base.strip_suffix("::details-content") {
+            (
+                host,
+                match kind {
+                    css::Pseudo::Before => css::Pseudo::DetailsBefore,
+                    css::Pseudo::After => css::Pseudo::DetailsAfter,
+                    _ => return None,
+                },
+            )
+        } else {
+            (base, kind)
+        };
         let extended;
         let base = if base.is_empty() || base.ends_with(char::is_whitespace) {
             extended = format!("{base}*");

@@ -462,6 +462,7 @@ impl PageView {
         };
         let media = MediaContext::new(css_width)
             .ok_or("viewport")?
+            .with_height(page_height_css)
             .with_light_scheme();
         let sheets: Vec<Vec<u8>> = sheets
             .iter()
@@ -600,12 +601,27 @@ impl PageView {
             || (self.images.values().all(|(_, picture)| picture.is_none())
                 && self.bg_bitmaps.is_empty()
                 && !self.commands.iter().any(|cmd| {
-                    matches!(cmd,
-                    Command::GlyphRun { bounds, .. } if bounds.height >= 6
-                        && i64::from(bounds.x) < i64::from(self.css_width)
+                    // A CSS illustration can consist solely of painted boxes.
+                    // Ignore the canvas itself, blank backgrounds and offscreen ink.
+                    let bounds = match cmd {
+                        Command::GlyphRun { bounds, .. } if bounds.height >= 6 => bounds,
+                        Command::Fill { rect, color, .. }
+                            if *color != Rgb(255, 255, 255)
+                                && rect.width >= 2
+                                && rect.height >= 2
+                                && !(rect.x <= 0
+                                    && rect.y <= 0
+                                    && rect.width >= self.css_width
+                                    && rect.height >= self.page_height_css) =>
+                        {
+                            rect
+                        }
+                        _ => return false,
+                    };
+                    i64::from(bounds.x) < i64::from(self.css_width)
                         && i64::from(bounds.y) < i64::from(self.page_height_css)
                         && i64::from(bounds.x) + i64::from(bounds.width) > 0
-                        && i64::from(bounds.y) + i64::from(bounds.height) > 0)
+                        && i64::from(bounds.y) + i64::from(bounds.height) > 0
                 }))
     }
 
@@ -1363,7 +1379,20 @@ fn paint_device_text(
     ) else {
         return false;
     };
-    let Some(clusters) = face.session.shape(&run.text, size, run.bold, run.italic) else {
+    // The line breaker collapses ASCII controls to a space. Keep the same
+    // byte offsets for the stored pens when reshaping at panel resolution.
+    let normalized;
+    let text = if run
+        .text
+        .bytes()
+        .any(|b| b.is_ascii_whitespace() && b != b' ')
+    {
+        normalized = run.text.replace(['\n', '\r', '\t', '\x0c'], " ");
+        &normalized
+    } else {
+        &run.text
+    };
+    let Some(clusters) = face.session.shape(text, size, run.bold, run.italic) else {
         return false;
     };
     let pen = |byte| {
@@ -2000,6 +2029,125 @@ mod tests {
                 == draw("<div style='margin-left:16px;color:green'>First</div><div>Second</div>")
         );
         assert!(styled != draw("<div style='color:green'>First Second</div>"));
+    }
+
+    #[test]
+    fn css_only_content_survives_reader_fallback_without_blank_canvas_matches() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let page = |html: &str| {
+            PageView::paint(html.as_bytes(), 320, 320, 1, &face, &face, &face).unwrap()
+        };
+        for html in [
+            "<body style='background:white'></body>",
+            "<div style='height:50px;width:50px;background:white'></div>",
+            "<div style='position:absolute;left:-300px;width:20px;height:20px;background:red'></div>",
+        ] {
+            assert!(page(html).falls_back_to_reader());
+        }
+        let grid = page("<style>body{margin:0}main{display:grid;grid-template-columns:30px 40px;grid-template-rows:25px;gap:5px}div{background:blue}</style><main><div></div><div></div></main>");
+        assert!(!grid.falls_back_to_reader());
+        let ink = grid.raster_page_rgb(0);
+        let pixel = |x: usize| &ink[x * 3..x * 3 + 3];
+        assert_eq!(pixel(0), [0, 0, 255]);
+        assert_eq!(pixel(32), [255, 255, 255]);
+        assert_eq!(pixel(74), [0, 0, 255]);
+        assert_eq!(pixel(75), [255, 255, 255]);
+    }
+
+    #[test]
+    fn page_paints_shapes_instead_of_matching_two_empty_references() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |html: &str| {
+            PageView::paint(html.as_bytes(), 320, 320, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+        };
+        let count = |html: &str, color: [u8; 3]| {
+            draw(html).chunks_exact(3).filter(|px| *px == color).count()
+        };
+        assert_eq!(
+            count(
+                "<div style='height:40px;width:60px;box-shadow:5px 5px green inset'></div>",
+                [0, 128, 0]
+            ),
+            475
+        );
+        assert_eq!(count("<div style='display:flex;flex-flow:column;gap:10px;width:40px;height:80px;background:green'><div style='flex:1;background:blue'></div><div style='flex:1;background:blue'></div></div>",[0,128,0]),400);
+        let columns=draw("<div style='width:32px;height:64px;columns:1;column-fill:auto;gap:0'><div style='height:128px;background:green'></div></div>");
+        assert!(columns == draw("<div style='width:64px;height:64px;background:green'></div>"));
+        assert_eq!(
+            columns
+                .chunks_exact(3)
+                .filter(|px| *px == [0, 128, 0])
+                .count(),
+            4096
+        );
+        let script=draw("<math><mover><mspace width='60px' height='8px' mathbackground='blue'/><mspace width='20px' height='6px' mathbackground='red'/></mover></math>");
+        let red = script
+            .chunks_exact(3)
+            .position(|px| px == [255, 0, 0])
+            .unwrap();
+        let blue = script
+            .chunks_exact(3)
+            .position(|px| px == [0, 0, 255])
+            .unwrap();
+        assert_eq!(red % 320, blue % 320 + 20);
+        assert_eq!(red / 320 + 6, blue / 320);
+    }
+
+    #[test]
+    fn native_gauges_clamp_to_their_html_range() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let filled = |tag: &str, range: &str, ink: [u8; 3]| {
+            let html =
+                format!("<{tag} {range} style='display:block;width:100px;height:40px'></{tag}>");
+            PageView::paint(html.as_bytes(), 320, 240, 1, &face, &face, &face)
+                .unwrap()
+                .raster_page_rgb(0)
+                .chunks_exact(3)
+                .filter(|px| *px == ink)
+                .count()
+        };
+        let meter = [16, 125, 24];
+        let progress = [16, 101, 205];
+        assert_eq!(filled("meter", "min=2 max=6 value=3", meter), 500);
+        assert_eq!(filled("meter", "min=2 max=6 value=-1", meter), 0);
+        assert_eq!(filled("progress", "max=20 value=30", progress), 2000);
+        assert_eq!(filled("progress", "max=20 value=10", progress), 1000);
+    }
+
+    #[test]
+    fn panel_reshaping_preserves_collapsed_space_around_generated_content() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |html: &str| {
+            PageView::paint(html.as_bytes(), 400, 300, 1, &face, &face, &face)
+                .unwrap()
+                .raster_at(0, 300, (1072, 804))
+        };
+        let document = |separator: &str| {
+            draw(&format!(
+                "<style>details::details-content::before{{content:'[before]'}}\
+                 details::details-content::after{{content:'[after]'}}</style>\
+                 <details open><summary>summary</summary> contents{separator}</details>"
+            ))
+        };
+        let expected = document(" ");
+        let generated = document("\n");
+        assert!(expected.contains(&0));
+        assert!(generated == expected);
+    }
+
+    #[test]
+    fn disclosure_marker_and_contents_follow_the_open_attribute() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let draw = |state: &str| {
+            PageView::paint(format!("<details {state}><summary>Title</summary><div style='background:green;height:24px'></div></details>").as_bytes(),320,320,1,&face,&face,&face).unwrap().raster_page_rgb(0)
+        };
+        let closed = draw("");
+        let open = draw("open");
+        assert!(closed.chunks_exact(3).all(|px| px != [0, 128, 0]));
+        assert!(open.chunks_exact(3).any(|px| px == [0, 128, 0]));
+        assert!(closed[..320 * 20 * 3] != open[..320 * 20 * 3]);
     }
 
     #[test]
