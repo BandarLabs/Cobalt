@@ -172,6 +172,13 @@ pub enum Step {
     Repaint,
 }
 
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
+enum LayoutMode {
+    #[default]
+    Complete,
+    Incremental,
+}
+
 /// A document, open, with everything it costs the device accounted for.
 ///
 /// Created with [`BookView::new`], filled with [`BookView::open`] or
@@ -183,6 +190,7 @@ pub enum Step {
 #[derive(Debug, Default)]
 pub struct BookView {
     layout_task: Option<TaskId>,
+    layout_mode: LayoutMode,
     reader: Option<Reader>,
     /// The room claimed for each picture, by name.
     ///
@@ -349,12 +357,12 @@ impl BookView {
     /// the scanned bytes as well as the decoded greyscale meant every plate
     /// was paid for twice.
     pub fn open(&mut self, context: &mut Context, document: Document, memory: Memory) {
-        self.open_document(context, document, memory, false);
+        self.open_document(context, document, memory, LayoutMode::Complete);
     }
 
     /// Shows the reading window before measuring the rest of the book.
     pub fn open_incremental(&mut self, context: &mut Context, document: Document, memory: Memory) {
-        self.open_document(context, document, memory, true);
+        self.open_document(context, document, memory, LayoutMode::Incremental);
     }
 
     fn open_document(
@@ -362,7 +370,7 @@ impl BookView {
         context: &mut Context,
         mut document: Document,
         memory: Memory,
-        incremental: bool,
+        layout_mode: LayoutMode,
     ) {
         self.formulae_as_text = false;
         // Whatever the last document handed over is about to be replaced, so
@@ -406,7 +414,8 @@ impl BookView {
                 }
             }
         }
-        let mut reader = if incremental {
+        self.layout_mode = layout_mode;
+        let mut reader = if layout_mode == LayoutMode::Incremental {
             Reader::open_incremental(document, memory, &metrics, self.reserved.clone())
         } else {
             Reader::open_with_pictures(document, memory, &metrics, self.reserved.clone())
@@ -1057,7 +1066,12 @@ impl BookView {
         }
         let reserved = self.reserved.clone();
         if let Some(reader) = &mut self.reader {
-            reader.set_pictures(reserved, &metrics);
+            if self.layout_mode == LayoutMode::Incremental {
+                reader.set_pictures_incremental(reserved, &metrics);
+                self.schedule_layout(context);
+            } else {
+                reader.set_pictures(reserved, &metrics);
+            }
         }
         self.kick(context);
         true

@@ -4,6 +4,20 @@ import Testing
 
 @Suite("Reader tools")
 struct ReaderToolTests {
+    @Test("A stalled tool times out and explicit cancellation prevents launch")
+    func stopChild() async throws {
+        let command = ToolCommand(["30"])
+        do {
+            _ = try await command.run(at: URL(fileURLWithPath: "/bin/sleep"), timeout: .milliseconds(150))
+            Issue.record("The child should time out")
+        } catch let error as ToolError {
+            #expect(error.localizedDescription.contains("timed out"))
+        }
+        let lifetime = CommandLifetime()
+        lifetime.cancel()
+        #expect(throws: CancellationError.self) { try lifetime.start(Process()) }
+    }
+
     @Test("Every catalogue setup command has a Mac destination")
     func catalogue() throws {
         struct Manifest: Decodable {
@@ -61,6 +75,8 @@ struct ReaderToolTests {
         pad.label = "Edit"
         pad.value = "Text Edit"
         #expect(pad.valid)
+        #expect(pad.arguments.contains("--detail"))
+        #expect(pad.arguments.contains(""))
         #expect(pad.arguments.suffix(3) == ["--launch", "Text Edit", "--confirm"])
         pad.kind = "url"
         pad.value = "https://"

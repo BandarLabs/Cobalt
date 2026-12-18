@@ -140,7 +140,14 @@ fn opening(name: &str) -> String {
 }
 
 #[derive(Default)]
+struct Startup {
+    catalogue: bool,
+    order: bool,
+}
+
+#[derive(Default)]
 struct Launcher {
+    startup: Option<Startup>,
     view: View,
     /// Which page of entries is showing.
     ///
@@ -191,6 +198,14 @@ struct Launcher {
 
 impl Launcher {
     fn show(&mut self, context: &mut Context) {
+        // The first tappable grid must already have its final order. Keep
+        // the runtime launch picture until both independent replies arrive.
+        if let Some(startup) = &self.startup {
+            if !startup.catalogue || !startup.order {
+                return;
+            }
+            self.startup = None;
+        }
         let screen = match self.view {
             View::Home => self.home(context),
             View::Starting(index) => self.starting(index),
@@ -514,6 +529,9 @@ impl KoboApp for Launcher {
     /// being put away would come back at every start.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         if key == RECENT {
+            if let Some(startup) = &mut self.startup {
+                startup.order = true;
+            }
             // A store that cannot be read leaves the catalogue's own order,
             // which is what every launcher before this one showed.
             if let StoreResult::Loaded {
@@ -526,9 +544,11 @@ impl KoboApp for Launcher {
                     .take(RECENT_KEPT)
                     .map(str::to_owned)
                     .collect();
-                if matches!(self.view, View::Home) && !self.recent.is_empty() {
-                    self.show(context);
-                }
+            }
+            if matches!(self.view, View::Home)
+                && (self.startup.is_some() || !self.recent.is_empty())
+            {
+                self.show(context);
             }
             return;
         }
@@ -693,6 +713,15 @@ impl KoboApp for Launcher {
             self.show(context);
             return;
         }
+        if request == DeviceRequest::ListInstalledApps {
+            if let Some(startup) = &mut self.startup {
+                startup.catalogue = true;
+            }
+            if !matches!(result, DeviceResult::Apps { .. }) {
+                self.show(context);
+                return;
+            }
+        }
         match (request, result) {
             (DeviceRequest::ListInstalledApps, DeviceResult::Apps { mut entries }) => {
                 entries.sort_by(|left, right| {
@@ -845,9 +874,12 @@ impl Launcher {
 /// sheet can be drawn and driven between releases, when the notes are for
 /// the version that comes next. A release build never reads it.
 fn launcher() -> Launcher {
+    let launcher = Launcher {
+        startup: Some(Startup::default()),
+        ..Launcher::default()
+    };
     #[cfg(debug_assertions)]
     {
-        let launcher = Launcher::default();
         Launcher {
             release: launcher
                 .release
@@ -856,7 +888,7 @@ fn launcher() -> Launcher {
         }
     }
     #[cfg(not(debug_assertions))]
-    Launcher::default()
+    launcher
 }
 
 fn main() -> ExitCode {
@@ -1773,6 +1805,29 @@ mod tests {
             first_page(&painted(left)),
             ["Verses", "Chess", "App Store", "Terminal", "Almanac"]
         );
+    }
+
+    #[test]
+    fn first_grid_waits_for_both_the_order_and_the_catalogue() {
+        for order_first in [true, false] {
+            let mut runner = AppRunner::new(super::launcher());
+            let commands = runner.start();
+            let notes = asks_what_was_seen(&commands);
+            assert!(repainted(commands).is_none());
+            if notes {
+                runner.store_result(seen(Some(env!("CARGO_PKG_VERSION"))));
+            }
+            let apps = installed(&["Verses", "Chess"]);
+            let order = recent(Some("chess"));
+            let commands = if order_first {
+                assert!(repainted(runner.store_result(order)).is_none());
+                runner.device_result(apps)
+            } else {
+                assert!(repainted(runner.device_result(apps)).is_none());
+                runner.store_result(order)
+            };
+            assert_eq!(first_page(&painted(commands))[0], "Chess");
+        }
     }
 
     #[test]
