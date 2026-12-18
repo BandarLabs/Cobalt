@@ -4440,6 +4440,14 @@ fn host_applications(
         // When and where the finger landed, for telling a tap from a hold.
         let gesture_started = Instant::now();
         let mut holds = kobo_hal::gesture::HoldTracker::default();
+        // A held word being drawn out across more words: the finger it
+        // follows, the run reached but not yet on the panel with when the
+        // panel last took one, and, once the finger has lifted, when the wash
+        // it left is taken off if the application has not drawn by then.
+        let mut sweeper = kobod::sweep::Sweeper::default();
+        let mut wash_pending: Option<kobo_ui::TextSweep> = None;
+        let mut washed_at = Instant::now();
+        let mut wash_due: Option<Instant> = None;
         // Updates the background checker found, held until the panel has been
         // quiet long enough to apply them. A newer report replaces an older
         // one outright: the newer one was computed against newer facts.
@@ -4564,6 +4572,74 @@ fn host_applications(
             if release_due.is_some_and(|(deadline, _)| now >= deadline) {
                 let (_, damage) = release_due.take().expect("release deadline existed");
                 panel.paint_feedback(display, whole_screen, &surface, damage)?;
+            }
+            // A finger that has rested on one place long enough to be a hold.
+            // On a word of a screen that takes sweeps, the word is washed now,
+            // with the finger still down, so the reader sees the hold take
+            // before deciding where to draw it. Anywhere else it is left to be
+            // read on the lift, as holds always were.
+            if let Some((x, y)) = sweeper.ripe(since(gesture_started)) {
+                let shown = index_of(&apps, front).and_then(|index| {
+                    shown_layout(&apps[index], &home, &mut status, display, x, y)
+                });
+                let begun = if let Some((layout, x, y)) = shown {
+                    sweeper.begin(&layout, x, y)
+                } else {
+                    sweeper.dropped();
+                    None
+                };
+                if let Some(sweep) = begun {
+                    if let Some((rect, metrics, _)) = pressed.take() {
+                        surface.invert_press(rect, &metrics);
+                    }
+                    release_due = None;
+                    wash_pending = None;
+                    washed_at = now;
+                    repaint_swept(
+                        &mut apps,
+                        front,
+                        display,
+                        whole_screen,
+                        &mut surface,
+                        &mut panel,
+                        &home,
+                        &mut status,
+                        Some(sweep),
+                    )?;
+                }
+            }
+            // Where the finger has got to, at most as often as the panel can
+            // show it. Every movement is read as it arrives, which is cheap,
+            // and only the latest run is drawn, so a finger that outruns the
+            // panel is caught up with rather than followed step by step.
+            if sweeper.is_drawing() && now >= washed_at + WASH_STEP {
+                if let Some(sweep) = wash_pending.take() {
+                    washed_at = now;
+                    repaint_swept(
+                        &mut apps,
+                        front,
+                        display,
+                        whole_screen,
+                        &mut surface,
+                        &mut panel,
+                        &home,
+                        &mut status,
+                        Some(sweep),
+                    )?;
+                }
+            }
+            if wash_due.is_some_and(|due| now >= due) {
+                wash_due = None;
+                repaint(
+                    &mut apps,
+                    front,
+                    display,
+                    whole_screen,
+                    &mut surface,
+                    &mut panel,
+                    &home,
+                    &mut status,
+                )?;
             }
             // The band is the only thing on the panel that changes without
             // anybody touching it, so the loop has to notice it on its own.
@@ -5121,6 +5197,15 @@ fn host_applications(
                 .min(release_due.map_or(BEAT_INTERVAL, |(deadline, _)| {
                     deadline.saturating_duration_since(now)
                 }))
+                .min(sweeper.due().map_or(BEAT_INTERVAL, |due| {
+                    Duration::from_millis(due.saturating_sub(since(gesture_started)))
+                }))
+                .min(if wash_pending.is_some() {
+                    (washed_at + WASH_STEP).saturating_duration_since(now)
+                } else {
+                    BEAT_INTERVAL
+                })
+                .min(wash_due.map_or(BEAT_INTERVAL, |due| due.saturating_duration_since(now)))
                 .min(notice_up.as_ref().map_or(BEAT_INTERVAL, |(until, _)| {
                     until.saturating_duration_since(now)
                 }))
@@ -5785,6 +5870,84 @@ fn host_applications(
                     let screen = screen.map(|screen| shown_screen(&apps[index], screen, &chrome));
                     let orientation = apps[index].orientation;
                     let landscape_turn = apps[index].landscape_turn;
+                    // A held word being drawn out owns the finger from the
+                    // moment it was washed until it lifts: nothing it passes
+                    // over is pressed, and the lift is no tap.
+                    match event {
+                        TouchEvent::Down { x, y } => sweeper.landed(x, y, since(gesture_started)),
+                        TouchEvent::Move { x, y } if sweeper.is_drawing() => {
+                            if let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) {
+                                let physical = crate::device_metrics();
+                                let (x, y) = kobo_ui::logical_point_with_turn(
+                                    orientation,
+                                    landscape_turn,
+                                    physical.width,
+                                    physical.height,
+                                    x,
+                                    y,
+                                );
+                                if let Some(sweep) = sweeper.reached(x, y) {
+                                    wash_pending = Some(sweep);
+                                }
+                            }
+                            continue;
+                        }
+                        TouchEvent::Move { x, y } => sweeper.moved(x, y),
+                        TouchEvent::Up { .. } if sweeper.is_drawing() => {
+                            holds.observe(event, since(gesture_started));
+                            scroll_drag = None;
+                            // What is on the panel stays until the application
+                            // draws: a run it keeps is then the frame already
+                            // shown. The last stretch, if the panel had not
+                            // caught up, arrives with that frame.
+                            wash_pending = None;
+                            if let Some(lifted) = sweeper.lifted() {
+                                let message = match lifted {
+                                    kobod::sweep::Lifted::Word { action, hit } => {
+                                        Message::TextHold {
+                                            action,
+                                            context: hit.context,
+                                            start: hit.start,
+                                            end: hit.end,
+                                        }
+                                    }
+                                    kobod::sweep::Lifted::Run { action, sweep } => {
+                                        Message::TextSweep { action, sweep }
+                                    }
+                                };
+                                let frame = Frame {
+                                    version: apps[index].protocol,
+                                    request_id: 0,
+                                    message,
+                                };
+                                hand_to(
+                                    &mut apps[index].stream,
+                                    "the application in front",
+                                    &frame,
+                                );
+                                wash_due = Some(Instant::now() + WASH_GRACE);
+                            }
+                            continue;
+                        }
+                        TouchEvent::Up { .. } => {
+                            sweeper.lifted();
+                        }
+                        TouchEvent::Cancel | TouchEvent::Pinch { .. } => {
+                            wash_pending = None;
+                            if sweeper.dropped() {
+                                repaint(
+                                    &mut apps,
+                                    front,
+                                    display,
+                                    whole_screen,
+                                    &mut surface,
+                                    &mut panel,
+                                    &home,
+                                    &mut status,
+                                )?;
+                            }
+                        }
+                    }
                     // A control shows that it has been touched, before
                     // anything it does can be seen. Without this the panel is
                     // simply still for as long as the application takes to
@@ -6190,6 +6353,26 @@ fn host_applications(
                                 // rectangle of the new screen instead.
                                 pressed = None;
                                 release_due = None;
+                                wash_due = None;
+                                // Drawn again under a finger drawing out a
+                                // sweep: the wash goes on the new screen if
+                                // its words are still there, and otherwise
+                                // the sweep is over and so is the gesture.
+                                let screen = if sweeper.is_drawing() {
+                                    let layout = screen.layout_with(
+                                        &metrics_for(&screen).oriented(apps[index].orientation),
+                                        &chrome,
+                                    );
+                                    wash_pending = None;
+                                    if let Some(sweep) = sweeper.redrawn(&layout) {
+                                        screen.swept(sweep)
+                                    } else {
+                                        swallow_gesture = finger_down;
+                                        screen
+                                    }
+                                } else {
+                                    screen
+                                };
                                 kobo_ui::render_oriented_with_turn(
                                     &screen,
                                     &metrics_for(&screen),
@@ -7304,6 +7487,7 @@ fn host_applications(
                         | Message::Welcome { .. }
                         | Message::Action { .. }
                         | Message::TextHold { .. }
+                        | Message::TextSweep { .. }
                         | Message::TaskOutcome { .. }
                         | Message::Lifecycle(_)
                         | Message::PrepareSuspend { .. }
@@ -9157,6 +9341,37 @@ fn repaint(
     home: &Path,
     status: &mut StatusSource,
 ) -> Result<(), String> {
+    repaint_swept(
+        apps,
+        id,
+        display,
+        whole_screen,
+        surface,
+        panel,
+        home,
+        status,
+        None,
+    )
+}
+
+/// [`repaint`], with the words a held finger is drawing across washed the way
+/// the application washes a highlight.
+///
+/// The application's own screen with its runs changed, rendered whole like
+/// any other frame: the planner finds the few lines that differ and refreshes
+/// only those, so the wash costs what a highlight on those lines would.
+#[allow(clippy::too_many_arguments)]
+fn repaint_swept(
+    apps: &mut [Hosted],
+    id: u64,
+    display: &DisplaySession,
+    whole_screen: Rect,
+    surface: &mut Surface,
+    panel: &mut Painter,
+    home: &Path,
+    status: &mut StatusSource,
+    sweep: Option<kobo_ui::TextSweep>,
+) -> Result<(), String> {
     // While the list of open applications is drawn it is what is on the
     // panel, so everything that repaints for its own reason, the band's new
     // reading among them, repaints the list and not the application under it.
@@ -9191,7 +9406,10 @@ fn repaint(
         status,
         appearance_of(display),
     );
-    let screen = shown_screen(&apps[index], screen, &chrome);
+    let mut screen = shown_screen(&apps[index], screen, &chrome);
+    if let Some(sweep) = sweep {
+        screen = screen.swept(sweep);
+    }
     kobo_ui::render_oriented_with_turn(
         &screen,
         &metrics_for(&screen),
@@ -10588,6 +10806,58 @@ fn page_key_message(
             None
         }
     }
+}
+
+/// How often the wash under a finger drawing out a sweep is brought up to
+/// date: about as often as a greyscale refresh of a few lines completes, so
+/// the panel is never asked for a frame it cannot yet show.
+const WASH_STEP: Duration = Duration::from_millis(150);
+
+/// How long a wash left by a lifted finger waits for the application to draw
+/// before the runtime takes it off itself. Far longer than an answer takes;
+/// it is there for an application that keeps nothing it was given.
+const WASH_GRACE: Duration = Duration::from_secs(3);
+
+/// Milliseconds since `start`, on the clock holds are measured by.
+fn since(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The application's screen as the panel shows it, laid out, and a point on
+/// the panel in that screen's own coordinates.
+///
+/// `None` while something of the runtime's is in front of it: a question, a
+/// field being typed into, or the list of open applications. A finger on any
+/// of those is not on the application's words.
+fn shown_layout(
+    app: &Hosted,
+    home: &Path,
+    status: &mut StatusSource,
+    display: &DisplaySession,
+    x: u32,
+    y: u32,
+) -> Option<(kobo_ui::Layout, i32, i32)> {
+    if app.asking_awake.is_some()
+        || app.asking_sender.is_some()
+        || app.typing.is_some()
+        || status.switcher.is_some()
+    {
+        return None;
+    }
+    let screen = app.screen.clone()?;
+    let chrome = chrome_for(&screen, app.path == home, status, appearance_of(display));
+    let screen = shown_screen(app, screen, &chrome);
+    let physical = crate::device_metrics();
+    let (x, y) = kobo_ui::logical_point_with_turn(
+        app.orientation,
+        app.landscape_turn,
+        physical.width,
+        physical.height,
+        i32::try_from(x).ok()?,
+        i32::try_from(y).ok()?,
+    );
+    let layout = screen.layout_with(&metrics_for(&screen).oriented(app.orientation), &chrome);
+    Some((layout, x, y))
 }
 
 fn text_hold_for_oriented(
