@@ -156,6 +156,23 @@ Both licences permit embedding and redistribution. The OFL forbids selling the f
 its own and requires the reserved name to be kept, which embedding does not
 touch.
 
+## Hyphenation patterns
+
+The runtime (`kobo-ui`) embeds two English hyphenation pattern files from the
+hyph-utf8 package ([hyphenation.org](http://www.hyphenation.org/tex)), used
+to break long words in books that ask for it. Each file keeps its original
+header with the copyright and licence notice; the notices are also in
+`licenses/LICENSE-Hyphenation-patterns.txt`.
+
+| Patterns | Copyright | Licence | File |
+| --- | --- | --- | --- |
+| US English | Gerard D.C. Kuiken, 1990, 2004, 2005 | Copying and distribution, with or without modification, permitted provided the copyright notice and the notice are preserved | `crates/kobo-ui/src/hyphenation/en-us.txt` |
+| British English | Dominik Wujastyk, Graham Toal, 1992, 1996, 2005, 2016 | MIT | `crates/kobo-ui/src/hyphenation/en-gb.txt` |
+
+Patterns for other languages are not included. Several are under terms that
+need separate review, and those languages fall back to choosing whole-word
+line breaks without hyphens.
+
 ## Flashcards host conversion
 
 The host-only converter is unofficial and is not affiliated with Ankitects,
