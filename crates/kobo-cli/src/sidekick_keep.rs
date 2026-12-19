@@ -248,6 +248,9 @@ struct Facts {
     reader: Option<String>,
     /// What Browse on that reader has from this computer.
     browse: Browse,
+    /// This computer on its tailnet, asked only when the reader was given a
+    /// tailnet host to compare it with.
+    tailnet: Option<OnTailnet>,
 }
 
 impl Facts {
@@ -268,7 +271,20 @@ impl Facts {
         };
         let set_up = directory.join("ca-cert.pem").is_file() && directory.join("pairing").is_file();
         let reader = paired_reader().map(|reader| reader.nickname);
+        let paired = kobo_stream::pairing_state()
+            .map(|state| state.paired)
+            .unwrap_or_default();
+        let tailnet = paired
+            .iter()
+            .any(|host| is_tailnet_host(host))
+            .then(|| crate::tailnet::detect(&crate::tailnet::Installed))
+            .flatten()
+            .map(|tailnet| OnTailnet {
+                preferred: tailnet.preferred_host().to_owned(),
+                hosts: tailnet.hosts(),
+            });
         Self {
+            tailnet,
             browse: Browse::in_directory(&directory, reader.as_deref()),
             reader,
             setup: match (set_up, directory.join(HOLD).is_file()) {
@@ -297,9 +313,7 @@ impl Facts {
                 (Some(leaf), Some(started)) if leaf > started
             ),
             local: crate::connect::local_address(),
-            paired: kobo_stream::pairing_state()
-                .map(|state| state.paired)
-                .unwrap_or_default(),
+            paired,
         }
     }
 }
@@ -348,8 +362,8 @@ enum Step {
     Start { again: bool },
     /// Stop the helper and start it again.
     Restart(Reason),
-    /// Pair the reader again at this address.
-    Repair { at: String },
+    /// Pair the reader again with these hosts for this computer.
+    Repair { hosts: Vec<String> },
     /// Pair Browse on the saved reader, setting this computer up first
     /// when it never was.
     PairBrowse,
@@ -409,16 +423,66 @@ fn moved_to(paired: &[String], local: Option<&str>) -> Option<String> {
     (given_a_lease && !still_here).then(|| local.to_owned())
 }
 
-/// Refresh the home lease without putting it ahead of Tailscale.
-fn repaired_hosts(paired: &[String], at: &str) -> Vec<String> {
-    let mut hosts = Vec::new();
+/// Whether `host` is one a tailnet gave this computer: its address in the
+/// tailnet's own range, or a name under the tailnet's domain.
+fn is_tailnet_host(host: &str) -> bool {
+    kobo_stream::is_tailnet_address(host) || host.ends_with(".ts.net")
+}
+
+/// This computer on its tailnet, as the keeper compares it: the host a
+/// pairing is written with, and every host it answers to.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct OnTailnet {
+    preferred: String,
+    hosts: Vec<String>,
+}
+
+/// The hosts the reader should have for this computer now, when they are
+/// not the ones it was given.
+///
+/// Two things move. The home lease, when the router hands this computer
+/// another address, as [`moved_to`] says. And the tailnet name or address,
+/// when this computer is renamed on its tailnet or joins another one: the
+/// reader away from home dials only that host, so one that no longer names
+/// this computer strands it as surely as a lost lease does at home. Each is
+/// replaced by what this computer has now, the tailnet host still first.
+/// A tailnet that is off says nothing: the name it last had may well come
+/// back, and a pairing is not taken from the reader on a guess.
+fn refreshed(
+    paired: &[String],
+    local: Option<&str>,
+    tailnet: Option<&OnTailnet>,
+) -> Option<Vec<String>> {
+    let lease = moved_to(paired, local);
+    let renamed = tailnet.filter(|now| {
+        paired
+            .iter()
+            .any(|host| is_tailnet_host(host) && !now.hosts.contains(host))
+    });
+    if lease.is_none() && renamed.is_none() {
+        return None;
+    }
+    let mut hosts: Vec<String> = Vec::new();
     for host in paired {
-        if !crate::readers::is_home_lease(host) && !hosts.iter().any(|kept| kept == host) {
-            hosts.push(host.clone());
+        if crate::readers::is_home_lease(host) {
+            continue;
+        }
+        let host = match renamed {
+            Some(now) if is_tailnet_host(host) && !now.hosts.contains(host) => {
+                now.preferred.clone()
+            }
+            _ => host.clone(),
+        };
+        if !hosts.contains(&host) {
+            hosts.push(host);
         }
     }
-    hosts.push(at.to_owned());
-    hosts
+    let kept_lease = paired
+        .iter()
+        .find(|host| crate::readers::is_home_lease(host))
+        .cloned();
+    hosts.extend(lease.or(kept_lease));
+    Some(hosts)
 }
 
 /// What to do about what one look found.
@@ -433,12 +497,18 @@ fn decide(facts: &Facts, memory: &Memory, now: Instant) -> Vec<Step> {
         }
         return steps;
     }
-    let moved = moved_to(&facts.paired, facts.local.as_deref());
+    let moved = refreshed(
+        &facts.paired,
+        facts.local.as_deref(),
+        facts.tailnet.as_ref(),
+    );
     let repairing = moved
         .clone()
         .filter(|_| memory.next_repair.is_none_or(|next| now >= next));
-    if let Some(at) = &repairing {
-        steps.push(Step::Repair { at: at.clone() });
+    if let Some(hosts) = &repairing {
+        steps.push(Step::Repair {
+            hosts: hosts.clone(),
+        });
     } else if browse_due && moved.is_none() {
         // A computer that moved pairs Browse when it pairs everything
         // else again, at the new address rather than the old one.
@@ -524,7 +594,8 @@ impl Said {
 }
 
 /// What is said after the reader was paired again.
-fn repaired(at: &str) -> String {
+fn repaired(hosts: &[String]) -> String {
+    let at = hosts.join(" and ");
     format!(
         "Updated the reader's pairing: {} is now at {at}.",
         this_computer()
@@ -567,10 +638,10 @@ fn look(memory: &mut Memory) -> Vec<Said> {
     let mut trouble = Vec::new();
     for step in decide(&facts, memory, Instant::now()) {
         match step {
-            Step::Repair { at } => match repair(&at, &facts) {
+            Step::Repair { hosts } => match repair(&hosts, &facts) {
                 Ok(true) => {
                     memory.next_repair = None;
-                    said.push(Said::done(repaired(&at)));
+                    said.push(Said::done(repaired(&hosts)));
                     if facts.helper == Helper::Ours && facts.setup == Setup::Kept {
                         if let Err(why) = restart() {
                             trouble.push(format!("The Sync helper did not start again: {why}"));
@@ -673,26 +744,41 @@ fn restart() -> Result<(), String> {
     start()
 }
 
-/// Pairs the reader again with this computer at `at`.
+/// Whether a reader that answered at `address` can be given a new pairing
+/// from there: it is on this computer's network, or it answered at the
+/// tailnet address saved for it, which reaches it on any network.
+///
+/// Anything else is an address on some other network that only happened to
+/// answer, and the hosts it would be given may be no use to it there.
+fn reachable_for_repair(address: &str, subnet: Option<&str>, tunnel: bool) -> bool {
+    tunnel || subnet.is_some_and(|subnet| address.starts_with(&format!("{subnet}.")))
+}
+
+/// Pairs the reader again with this computer at `hosts`.
+///
+/// The reader is looked for at its saved tailnet address first, when it
+/// has one and this computer is on the tailnet, then at its saved LAN
+/// addresses: the routes the CLI already knows, and no others.
 ///
 /// `Ok(false)` when the reader is not where it can be paired now: not
-/// known, not found, or found only from another network, where the address
-/// it would be given would be no use to it.
-fn repair(at: &str, facts: &Facts) -> Result<bool, String> {
+/// known, not found, or found only at an address of another network.
+fn repair(hosts: &[String], facts: &Facts) -> Result<bool, String> {
     let Some(reader) = paired_reader() else {
         return Ok(false);
     };
     // Found by its serial and held to its key, so the pairing goes to that
     // reader and to no other Kobo on the network.
-    let Ok(answer) = crate::targets::look_on_the_network(&reader.nickname, false) else {
+    let Ok(answer) = crate::targets::look_on_the_network(&reader.nickname, true) else {
         return Ok(false);
     };
-    let on_this_network = crate::connect::local_subnet()
-        .is_some_and(|subnet| answer.address.starts_with(&format!("{subnet}.")));
-    if !on_this_network {
+    if !reachable_for_repair(
+        &answer.address,
+        crate::connect::local_subnet().as_deref(),
+        reader.tunnel_at(&answer.address),
+    ) {
         return Ok(false);
     }
-    let written = repaired_hosts(&facts.paired, at);
+    let written = hosts.to_vec();
     let mut certificate = written.clone();
     if let Some(tailnet) = crate::tailnet::detect(&crate::tailnet::Installed) {
         for host in tailnet.hosts() {
@@ -708,7 +794,7 @@ fn repair(at: &str, facts: &Facts) -> Result<bool, String> {
         reach: None,
     };
     let helper = super::locate()?;
-    let minted = super::mint_planned(&helper, plan, Some(at), false)?;
+    let minted = super::mint_planned(&helper, plan, facts.local.as_deref(), false)?;
     let pairing = super::Pairing::gather(&minted.computers)?;
     // Browse dials the same helper, so its record moves with the rest,
     // keeping whether it was paired for live tabs.
@@ -863,12 +949,17 @@ fn summary(facts: &Facts) -> String {
                 sidekick run to start it."
             .to_owned();
     }
-    if let Some(at) = moved_to(&facts.paired, facts.local.as_deref()) {
+    if let Some(hosts) = refreshed(
+        &facts.paired,
+        facts.local.as_deref(),
+        facts.tailnet.as_ref(),
+    ) {
         return format!(
-            "The reader was given {}, and {} is now at {at}. It is paired again once it is \
-             found on this network.",
+            "The reader was given {}, and {} is now at {}. It is paired again once it is \
+             found.",
             facts.paired.join(" and "),
-            this_computer()
+            this_computer(),
+            hosts.join(" and ")
         );
     }
     if facts.helper == Helper::Stopped {
@@ -1041,7 +1132,7 @@ mod tests {
         assert_eq!(
             decide(&facts, &Memory::default(), now),
             vec![Step::Repair {
-                at: "192.168.1.40".to_owned()
+                hosts: words(&["studio.example.ts.net", "192.168.1.40"])
             }],
             "the pairing restarts the helper itself, so nothing else is asked for"
         );
@@ -1055,7 +1146,7 @@ mod tests {
         assert_eq!(
             decide(&facts, &waiting, now + REPAIR_EVERY),
             vec![Step::Repair {
-                at: "192.168.1.40".to_owned()
+                hosts: words(&["studio.example.ts.net", "192.168.1.40"])
             }]
         );
     }
@@ -1089,23 +1180,87 @@ mod tests {
     #[test]
     fn pairing_again_keeps_the_tailscale_name_ahead_of_the_new_lease() {
         assert_eq!(
-            repaired_hosts(
+            refreshed(
                 &words(&["192.168.1.12", "studio.example.ts.net"]),
-                "192.168.1.40"
+                Some("192.168.1.40"),
+                None
             ),
-            words(&["studio.example.ts.net", "192.168.1.40"])
+            Some(words(&["studio.example.ts.net", "192.168.1.40"]))
         );
         assert_eq!(
-            repaired_hosts(&words(&["192.168.1.12"]), "192.168.1.40"),
-            words(&["192.168.1.40"])
+            refreshed(&words(&["192.168.1.12"]), Some("192.168.1.40"), None),
+            Some(words(&["192.168.1.40"]))
         );
+    }
+
+    fn on_tailnet(name: &str, address: &str) -> OnTailnet {
+        OnTailnet {
+            preferred: name.to_owned(),
+            hosts: words(&[name, name.split('.').next().unwrap_or(name), address]),
+        }
+    }
+
+    #[test]
+    fn a_new_tailnet_name_is_given_to_the_reader_as_a_new_lease_would_be() {
+        let paired = words(&["studio.example.ts.net", "192.168.1.40"]);
+        let renamed = on_tailnet("studio-2.example.ts.net", "100.101.102.103");
+        assert_eq!(
+            refreshed(&paired, Some("192.168.1.40"), Some(&renamed)),
+            Some(words(&["studio-2.example.ts.net", "192.168.1.40"])),
+            "the home lease is kept, the tailnet name replaced"
+        );
+        // A computer that joined another tailnet under its old address.
+        let moved = on_tailnet("studio.other.ts.net", "100.80.1.2");
+        assert_eq!(
+            refreshed(&words(&["100.101.102.103"]), None, Some(&moved)),
+            Some(words(&["studio.other.ts.net"]))
+        );
+        // Unchanged, or Tailscale off: nothing is taken from the reader.
+        let same = on_tailnet("studio.example.ts.net", "100.101.102.103");
+        assert_eq!(refreshed(&paired, Some("192.168.1.40"), Some(&same)), None);
+        assert_eq!(refreshed(&paired, Some("192.168.1.40"), None), None);
+        // A host the owner named is not a tailnet host and is left alone.
+        assert_eq!(
+            refreshed(&words(&["studio.local"]), None, Some(&renamed)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_renamed_tailnet_host_re_pairs_every_app_browse_included() {
+        let mut facts = with_reader(kept("192.168.1.40"));
+        facts.browse = Browse::Granted;
+        facts.tailnet = Some(on_tailnet("studio-2.example.ts.net", "100.101.102.103"));
+        assert_eq!(
+            decide(&facts, &Memory::default(), Instant::now()),
+            vec![Step::Repair {
+                hosts: words(&["studio-2.example.ts.net", "192.168.1.40"])
+            }]
+        );
+    }
+
+    #[test]
+    fn a_reader_away_from_home_is_re_paired_over_its_tailnet_route_and_nowhere_else() {
+        assert!(reachable_for_repair(
+            "192.168.1.23",
+            Some("192.168.1"),
+            false
+        ));
+        assert!(reachable_for_repair("100.70.1.2", Some("192.168.1"), true));
+        assert!(reachable_for_repair("100.70.1.2", None, true));
+        assert!(!reachable_for_repair("10.0.0.23", Some("192.168.1"), false));
+        assert!(!reachable_for_repair(
+            "100.70.1.2",
+            Some("192.168.1"),
+            false
+        ));
     }
 
     #[test]
     fn what_is_said_is_one_plain_line_of_fact() {
         let place = this_computer();
         assert_eq!(
-            repaired("192.168.1.40"),
+            repaired(&words(&["192.168.1.40"])),
             format!("Updated the reader's pairing: {place} is now at 192.168.1.40.")
         );
         assert_eq!(
@@ -1117,7 +1272,7 @@ mod tests {
             "Restarted the Sync helper: Cobalt was updated."
         );
         for line in [
-            repaired("192.168.1.40"),
+            repaired(&words(&["192.168.1.40"])),
             restarted(None),
             restarted(Some(&Reason::Updated)),
             restarted(Some(&Reason::Moved("192.168.1.40".to_owned()))),
@@ -1265,7 +1420,7 @@ mod tests {
         assert_eq!(
             decide(&facts, &Memory::default(), now),
             vec![Step::Repair {
-                at: "192.168.1.40".to_owned()
+                hosts: words(&["studio.example.ts.net", "192.168.1.40"])
             }]
         );
         // Waiting to look for the reader again does not send Browse the

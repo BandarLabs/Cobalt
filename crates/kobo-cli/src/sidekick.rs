@@ -1643,6 +1643,48 @@ mod tests {
         );
     }
 
+    /// A computer connected to a tailnet, standing in for the tool.
+    struct OnATailnet;
+
+    impl crate::tailnet::StatusSource for OnATailnet {
+        fn status(&self) -> Option<String> {
+            Some(
+                r#"{"BackendState":"Running","Self":{"DNSName":"studio.example.ts.net.",
+                "TailscaleIPs":["100.101.102.103"]}}"#
+                    .to_owned(),
+            )
+        }
+    }
+
+    #[test]
+    fn browse_is_given_the_tailnet_name_beside_the_home_address_so_it_works_away_from_home() {
+        let root = scratch("tailnet");
+        let record = |prefer_tailnet: bool| {
+            let plan = crate::tailnet::plan(&[], Some("192.168.1.40"), prefer_tailnet, &OnATailnet)
+                .expect("a plan");
+            super::BrowseGrant::mint(&root, "reader:Clara", true, &plan.written, false)
+                .expect("a grant")
+                .pairing
+                .value
+                .expect("a record")
+        };
+        let both = record(false);
+        let lines: Vec<&str> = both.lines().skip(1).collect();
+        assert_eq!(
+            lines,
+            ["studio.example.ts.net:9331", "192.168.1.40:9331", "live"]
+        );
+        let tailnet_only = record(true);
+        let lines: Vec<&str> = tailnet_only.lines().skip(1).collect();
+        assert_eq!(lines, ["studio.example.ts.net:9331", "live"]);
+        // Without a tailnet it is the home address alone, as before.
+        let plan =
+            crate::tailnet::plan(&[], Some("192.168.1.40"), false, &crate::tailnet::NotAsked)
+                .expect("a plan");
+        assert_eq!(plan.written, words(&["192.168.1.40"]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn pairing_again_leaves_browse_off_once_the_owner_turned_it_off() {
         assert_eq!(super::browse_choice(None, true), (false, false));
