@@ -332,10 +332,21 @@ fn background(arguments: &[String]) -> Result<(), String> {
 /// no login item, on Windows, nothing is set up and nothing is said.
 pub(crate) fn background_by_default() -> Option<&'static str> {
     use crate::queue::{Agent, SIDEKICK};
-    matches!(Agent::here_for(&SIDEKICK).on_by_default(), Ok(Some(_))).then_some(
-        "The Sidekick keeper now starts at login, so the reader is served whenever this \
-         computer is on. kobo sidekick background off stops that.",
-    )
+    // Background sending is set up with it: the reader that was just paired
+    // is the one books and articles wait for.
+    let sending = crate::queue::watch_by_default();
+    let keeper = matches!(Agent::here_for(&SIDEKICK).on_by_default(), Ok(Some(_)));
+    match (keeper, sending) {
+        (true, _) => Some(
+            "The Sidekick keeper now starts at login, so the reader is served whenever this \
+             computer is on. kobo sidekick background off stops that.",
+        ),
+        (false, true) => Some(
+            "Background sending is now on, so what waits for the reader goes when it is next \
+             on Wi-Fi. kobo queue background off stops that.",
+        ),
+        (false, false) => None,
+    }
 }
 
 /// `kobo sidekick browser`.

@@ -63,8 +63,11 @@ reader and no other.
               when it answers, until interrupted. --once looks one time.
   background  Keep watch running in the background from the moment you log in,
               so a book sent in the morning is on the reader by the evening
-              with nothing left open. on starts it, off stops it and takes it
-              out again, status says which.
+              with nothing left open: a launch agent on a Mac, a systemd user
+              unit on Linux. It is set up the first time something is sent or
+              Sidekick is set up. on starts it, off stops it, takes it out
+              again and keeps it out, status says which. On Windows, keep kobo
+              sidekick keep running instead: it watches the queue too.
 
 While nothing is waiting, watch uses no network. While something is, it
 knocks on the reader's last known addresses, and looks across the local
@@ -672,12 +675,21 @@ pub(crate) fn find(
         .find(|address| is_reader(address, memory))
 }
 
-/// The real network.
-fn find_here(reader: &SavedReader, memory: &mut Memory) -> Option<String> {
+/// `reader` with its tailnet route, when it has a usable one, tried first:
+/// a reader away from home answers there and nowhere else, and at home the
+/// route reaches it as well as the LAN does.
+fn with_tunnel(reader: &SavedReader, tunnel: Option<String>) -> SavedReader {
     let mut routes = reader.clone();
-    if let Some(address) = reader.tunnel() {
+    if let Some(address) = tunnel {
+        routes.addresses.retain(|known| *known != address);
         routes.addresses.insert(0, address);
     }
+    routes
+}
+
+/// The real network.
+fn find_here(reader: &SavedReader, memory: &mut Memory) -> Option<String> {
+    let routes = with_tunnel(reader, reader.tunnel());
     find(
         &routes,
         memory,
@@ -1510,6 +1522,28 @@ fn unxml(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// Sets up background sending the first time something is sent, or
+/// Sidekick is set up, unless the owner turned it off. Says whether it was
+/// set up now.
+///
+/// What waits for the reader used to go only while a window was open or
+/// after somebody ran `kobo queue background on`, which the owners this is
+/// for never would: they send a book, close the lid, and expect it on the
+/// reader in the morning. `kobo queue background off` is remembered, and
+/// nothing sets the service up again after it.
+///
+/// Under test this does nothing, so no test can write a real login item.
+pub(crate) fn watch_by_default() -> bool {
+    #[cfg(test)]
+    {
+        false
+    }
+    #[cfg(not(test))]
+    {
+        matches!(Agent::here().on_by_default(), Ok(Some(_)))
+    }
+}
+
 /// `kobo queue background`.
 fn background(arguments: &[String]) -> Result<(), String> {
     let agent = Agent::here();
@@ -1669,6 +1703,26 @@ mod tests {
                 now,
             )
         }
+    }
+
+    #[test]
+    fn a_reader_reachable_only_over_the_tailnet_still_gets_what_waits_for_it() {
+        // Away from home: nothing answers on the home network, and this
+        // computer is on some other network the reader was never seen on.
+        let world = World::new(&[("100.70.1.2", "N111")], Some("10.0.0"));
+        let kobo = reader("kobo", "N111", &["192.168.1.20"]);
+        let routes = with_tunnel(&kobo, Some("100.70.1.2".to_owned()));
+        assert_eq!(routes.addresses, ["100.70.1.2", "192.168.1.20"]);
+        assert_eq!(
+            world.find(&routes, &mut Memory::default(), Instant::now()),
+            Some("100.70.1.2".to_owned())
+        );
+        // Without the route it is not found, and no network is swept.
+        assert_eq!(
+            world.find(&kobo, &mut Memory::default(), Instant::now()),
+            None
+        );
+        assert_eq!(*world.sweeps.borrow(), 0);
     }
 
     #[test]
