@@ -65,6 +65,9 @@ const READER_RECORD: &str = "reader";
 /// Who is keeping the helper now, so a window and a terminal do not both.
 const KEEPER_RECORD: &str = "keeper";
 
+/// The file keepers take turns on, so two never look at once.
+const KEEPER_LOCK: &str = "keeper.lock";
+
 /// Written when the owner turns Browse rendering off, removed when they
 /// turn it on.
 const BROWSE_OFF: &str = "browse-off";
@@ -385,6 +388,8 @@ pub(crate) struct Memory {
     next_browse: Option<Instant>,
     /// How many tries in a row found no reader.
     browse_misses: u32,
+    /// Whether this keeper has made sure of the login items since it began.
+    background_checked: bool,
 }
 
 impl Memory {
@@ -634,6 +639,12 @@ fn browse_paired(trust_changed: bool) -> String {
 /// One look, and what was done about it.
 fn look(memory: &mut Memory) -> Vec<Said> {
     let facts = Facts::here();
+    // A computer set up before the login item was set up by default gets it
+    // from the first keeper that runs there, and only once a run.
+    if facts.setup != Setup::Missing && !memory.background_checked {
+        memory.background_checked = true;
+        let _ = super::background_by_default();
+    }
     let mut said = Vec::new();
     let mut trouble = Vec::new();
     for step in decide(&facts, memory, Instant::now()) {
@@ -864,6 +875,29 @@ fn another_is_keeping(me: u32) -> bool {
     pid != me && seconds_now().saturating_sub(at) < LOOK_EVERY.as_secs() * 3
 }
 
+/// Takes the lock every keeper looks under, waiting for one that holds it.
+/// `None` where the system keeps no such lock, or the folder is missing.
+fn lock_keeping() -> Option<fs::File> {
+    let directory = super::config().ok()?;
+    fs::create_dir_all(&directory).ok()?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.join(KEEPER_LOCK))
+        .ok()?;
+    #[cfg(unix)]
+    {
+        kobo_abi::lock_exclusive(&file).ok()?;
+        Some(file)
+    }
+    #[cfg(not(unix))]
+    {
+        drop(file);
+        None
+    }
+}
+
 /// Leaves the note that says this keeper is at work.
 fn note_keeping(me: u32) {
     if let Ok(directory) = super::config() {
@@ -895,6 +929,12 @@ pub(crate) fn keep_until(
     let me = std::process::id();
     let mut memory = Memory::default();
     loop {
+        // The note alone leaves a moment in which two keepers that started
+        // together, such as the login item's and the Mac app's, both find
+        // no note and both start the helper. Each look is taken under a
+        // lock both can see, so the second finds the first one's note. A
+        // system with no such lock goes on with the note alone.
+        let held = lock_keeping();
         if !another_is_keeping(me) {
             note_keeping(me);
             for said in look(&mut memory) {
@@ -902,6 +942,7 @@ pub(crate) fn keep_until(
             }
             note_keeping(me);
         }
+        drop(held);
         if once {
             return;
         }
@@ -916,7 +957,18 @@ pub(crate) fn keep_until(
 }
 
 /// `kobo sidekick keep`.
+///
+/// It watches the send queue too, as `kobo queue watch` does, so that one
+/// command does everything the reader needs from this computer: on Windows,
+/// where there is no login item, it is the one thing to keep running. A
+/// watcher already at work, such as the queue's own login item, is left to
+/// it: the second watcher stands aside while the first one's note is fresh.
 pub(crate) fn command(once: bool) {
+    if !once {
+        std::thread::spawn(|| {
+            crate::queue::watch_until(|| false, |line| println!("{line}"), false);
+        });
+    }
     let mut any = false;
     keep_until(
         || false,

@@ -52,7 +52,8 @@ const DEVICE_STATE: &str = "/mnt/onboard/.adds/cobalt/state";
 
 const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --browser-live | --no-browser]\n\
                      \x20      kobo sidekick setup [AGENT] | run [--foreground] | status [--json] | stop | sample | test [--json]\n\
-                     \x20      kobo sidekick keep [--once | --stay-awake] | browser [on [--reader NAME] | off | status] | revoke-browser\n\
+                     \x20      kobo sidekick keep [--once | --stay-awake] | background [on | off | status]\n\
+                     \x20      kobo sidekick browser [on [--reader NAME] | off | status] | revoke-browser\n\
                      \n\
                      The helper on this computer that the reader's Sidekick and Deck apps talk to: a\n\
                      coding agent's questions are answered from the reader, Deck's pads run here, and\n\
@@ -80,8 +81,20 @@ const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader
                      \x20          Browse rendering is off; a reader that is asleep or away is looked\n\
                      \x20          for again after 15 minutes, then every 30. The Cobalt window does\n\
                      \x20          all of this while it is open. --once looks once and stops.\n\
+                     \x20          It also watches the send queue, as kobo queue watch does, so\n\
+                     \x20          this one command keeps everything the reader asks this computer\n\
+                     \x20          for working. On Windows, which has no login item for it, keep\n\
+                     \x20          it running in a terminal.\n\
                      \x20          On macOS, --stay-awake prevents system sleep on AC power\n\
                      \x20          while this command runs. The display can still sleep.\n\
+                     \x20 background  Whether keep starts by itself at login: a launch agent on\n\
+                     \x20          a Mac, a systemd user unit on Linux. It is set up the first time\n\
+                     \x20          Sidekick is, unless turned off here.\n\
+                     \x20          on      Set it up and start it now.\n\
+                     \x20          off     Stop it and remove it; it is not set up again by\n\
+                     \x20                  itself until background on.\n\
+                     \x20          status  Say whether it is set up and running. The same as\n\
+                     \x20                  no word.\n\
                      \x20 browser  Whether Browse on the reader renders web pages through this\n\
                      \x20          computer. It is on unless turned off here.\n\
                      \x20          on      Turn it on and pair the saved reader, or the one named,\n\
@@ -170,6 +183,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             }
             ("stop", []) => stop(),
             ("browser", extra) => browser(extra),
+            ("background", extra) => background(extra),
             ("revoke-browser", []) => browse_off(),
             ("keep", []) => {
                 keep::command(false);
@@ -266,6 +280,62 @@ impl Programs {
             }
         }
     }
+}
+
+/// `kobo sidekick background`.
+fn background(arguments: &[String]) -> Result<(), String> {
+    use crate::queue::{Agent, Background, SIDEKICK};
+    let agent = Agent::here_for(&SIDEKICK);
+    let wanted = match arguments {
+        [word] if word == "on" => Some(true),
+        [word] if word == "off" => Some(false),
+        [] => None,
+        [word] if word == "status" => None,
+        _ => return Err(USAGE.to_owned()),
+    };
+    let state = match wanted {
+        Some(on) => {
+            if let Background::Unsupported(why) = agent.state() {
+                return Err(crate::console::unsupported(why));
+            }
+            agent.set(on)?
+        }
+        None => agent.state(),
+    };
+    match state {
+        Background::On => println!(
+            "The Sidekick keeper starts at login{}. It keeps the helper running, the reader \
+             paired and the send queue watched while this computer is on.",
+            if agent.running() {
+                " and is running"
+            } else {
+                ""
+            }
+        ),
+        Background::Off => println!(
+            "The Sidekick keeper does not start at login. Browse, Sync and Deck work while the \
+             Cobalt window is open or kobo sidekick keep runs."
+        ),
+        Background::Unsupported(why) => println!("{why}"),
+    }
+    Ok(())
+}
+
+/// Sets up the login items that keep the reader served, the first time
+/// Sidekick is set up, unless the owner turned them off. Returns what to
+/// say when one was set up.
+///
+/// A reader that renders pages, syncs articles and gets its books only
+/// while a window is open looks broken to an owner who closed it. So the
+/// keeper is set up to start at login with no question asked, and `kobo
+/// sidekick background off` is how it is stopped for good. Where there is
+/// no login item, on Windows, nothing is set up and nothing is said.
+pub(crate) fn background_by_default() -> Option<&'static str> {
+    use crate::queue::{Agent, SIDEKICK};
+    matches!(Agent::here_for(&SIDEKICK).on_by_default(), Ok(Some(_))).then_some(
+        "The Sidekick keeper now starts at login, so the reader is served whenever this \
+         computer is on. kobo sidekick background off stops that.",
+    )
 }
 
 /// `kobo sidekick browser`.
@@ -458,6 +528,9 @@ fn init(arguments: &[String]) -> Result<(), String> {
             // Which reader holds this pairing, so it is that reader, and no
             // other, that is paired again when this computer moves.
             keep::remember_paired_reader(host, name.as_deref());
+            if let Some(said) = background_by_default() {
+                println!("{said}");
+            }
             changed
         }
     };
@@ -1760,7 +1833,15 @@ mod tests {
         // Sync established setup, run, status and stop, and an owner who has
         // used one helper should not have to learn another vocabulary.
         for verb in [
-            "setup", "run", "status", "stop", "sample", "test", "keep", "browser",
+            "setup",
+            "run",
+            "status",
+            "stop",
+            "sample",
+            "test",
+            "keep",
+            "browser",
+            "background",
         ] {
             assert!(USAGE.contains(verb), "{verb} is not in the usage line");
         }
@@ -1774,6 +1855,7 @@ mod tests {
             words(&["status", "--unknown"]),
             words(&["browser", "sometimes"]),
             words(&["browser", "on", "off"]),
+            words(&["background", "sometimes"]),
         ] {
             let error = command(&arguments).expect_err("refused");
             assert_eq!(error, USAGE, "{arguments:?}");

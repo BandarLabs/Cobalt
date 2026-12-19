@@ -969,11 +969,71 @@ pub enum Background {
     Unsupported(String),
 }
 
-/// The name the background service goes by, to the system that runs it.
-const LABEL: &str = "io.github.bandarlabs.cobalt.queue";
+/// One program the system keeps running from login, and how it is named
+/// and spoken of.
+///
+/// Two run this way: the send queue's watcher, and the Sidekick keeper that
+/// keeps the helper Browse, Sync and Deck use running and the reader paired.
+/// Both are the same launch agent or user unit with different words in it,
+/// so one [`Agent`] writes either.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Service {
+    /// The name the service goes by, to launchd.
+    pub label: &'static str,
+    /// The systemd user unit's file name.
+    unit: &'static str,
+    /// What `kobo` is run with.
+    arguments: &'static [&'static str],
+    /// The unit's description.
+    description: &'static str,
+    /// The variable that moves this service's state folder, carried into
+    /// the service when it is set.
+    config_variable: &'static str,
+    /// Where its own words go, under the companion's state folder.
+    log: &'static str,
+    /// The mark the owner's `off` leaves, under the same folder, so the
+    /// service is never set up again by default once it was turned off.
+    off_mark: &'static str,
+    /// What the service is called in a sentence.
+    name: &'static str,
+    /// What to run on a system with no service of its own.
+    instead: &'static str,
+}
 
-/// The service that keeps `kobo queue watch` running from login: a launch
-/// agent on a Mac, a user unit under systemd.
+/// The send queue's watcher.
+pub const QUEUE: Service = Service {
+    label: "io.github.bandarlabs.cobalt.queue",
+    unit: "cobalt-queue.service",
+    arguments: &["queue", "watch"],
+    description: "Send what is waiting to a Kobo when it is next on Wi-Fi",
+    config_variable: "KOBO_CONFIG_DIR",
+    log: "clip/watch.log",
+    off_mark: "clip/background-off",
+    name: "background sending",
+    instead: "keep kobo sidekick keep, or kobo queue watch, running, or leave the Cobalt \
+              window open",
+};
+
+/// The Sidekick keeper: the helper Browse, Sync and Deck reach kept
+/// running, the reader kept paired, and the queue watched, from login.
+pub const SIDEKICK: Service = Service {
+    label: "io.github.bandarlabs.cobalt.sidekick",
+    unit: "cobalt-sidekick.service",
+    arguments: &["sidekick", "keep"],
+    description: "Keep the Sidekick helper running and the Kobo paired with this computer",
+    config_variable: "KOBO_SIDEKICK_CONFIG_DIR",
+    log: "sidekick/keep.log",
+    off_mark: "sidekick/background-off",
+    name: "the Sidekick keeper",
+    instead: "keep kobo sidekick keep running, or leave the Cobalt window open",
+};
+
+/// The name the queue's service goes by, to the system that runs it.
+#[cfg(test)]
+const LABEL: &str = QUEUE.label;
+
+/// The service that keeps `kobo queue watch`, or another [`Service`],
+/// running from login: a launch agent on a Mac, a user unit under systemd.
 ///
 /// Both are the system's own way of doing exactly this, which is why there
 /// is no process here that puts itself in the background and writes down
@@ -981,6 +1041,8 @@ const LABEL: &str = "io.github.bandarlabs.cobalt.queue";
 /// it dies, and stops it when asked, and it says truthfully whether it is
 /// running.
 pub struct Agent {
+    /// Which service this is.
+    service: &'static Service,
     /// The owner's home folder, where both systems keep such services.
     home: PathBuf,
     /// The program the service runs: this one.
@@ -1006,13 +1068,20 @@ enum Kind {
 }
 
 impl Agent {
-    /// The service on this computer.
+    /// The queue's service on this computer.
     #[must_use]
     pub fn here() -> Self {
+        Self::here_for(&QUEUE)
+    }
+
+    /// `service` on this computer.
+    #[must_use]
+    pub fn here_for(service: &'static Service) -> Self {
         Self {
+            service,
             home: kobo_abi::home_directory().unwrap_or_default(),
             program: lasting_program(std::env::current_exe().and_then(fs::canonicalize)),
-            config: std::env::var_os("KOBO_CONFIG_DIR").map(PathBuf::from),
+            config: std::env::var_os(service.config_variable).map(PathBuf::from),
             kind: if cfg!(target_os = "macos") {
                 Kind::Launchd
             } else if cfg!(target_os = "linux") {
@@ -1036,7 +1105,14 @@ impl Agent {
     /// every system command it runs succeeds, and nothing is started.
     #[cfg(test)]
     pub(crate) fn pretend(home: &Path) -> Self {
+        Self::pretend_for(&QUEUE, home)
+    }
+
+    /// [`Agent::pretend`] for `service`.
+    #[cfg(test)]
+    pub(crate) fn pretend_for(service: &'static Service, home: &Path) -> Self {
         Self {
+            service,
             home: home.to_path_buf(),
             program: PathBuf::from("/usr/local/bin/kobo"),
             config: None,
@@ -1052,14 +1128,14 @@ impl Agent {
                 self.home
                     .join("Library")
                     .join("LaunchAgents")
-                    .join(format!("{LABEL}.plist")),
+                    .join(format!("{}.plist", self.service.label)),
             ),
             Kind::Systemd => Some(
                 self.home
                     .join(".config")
                     .join("systemd")
                     .join("user")
-                    .join("cobalt-queue.service"),
+                    .join(self.service.unit),
             ),
             Kind::None => None,
         }
@@ -1068,11 +1144,37 @@ impl Agent {
     /// Where the service's own words go. Only arrivals and refusals are
     /// said, so the file grows by a few lines on a day something was sent.
     fn log(&self) -> PathBuf {
+        self.state_root().join(self.service.log)
+    }
+
+    fn state_root(&self) -> PathBuf {
         self.config
             .clone()
             .unwrap_or_else(|| self.home.join(".config").join("kobo"))
-            .join("clip")
-            .join("watch.log")
+    }
+
+    /// Whether the owner turned the service off, which no default undoes.
+    #[must_use]
+    pub fn turned_off(&self) -> bool {
+        self.state_root().join(self.service.off_mark).is_file()
+    }
+
+    /// Sets the service up the first time what it serves is set up, unless
+    /// the owner turned it off. Returns what it now is when it was set up.
+    ///
+    /// On by default because the owners this is for do not know there is a
+    /// service to turn on, and a reader that only gets its books or its
+    /// pages while a window is open looks broken to them. A service already
+    /// on is left as it is, so this never restarts one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Agent::set`] when the system refuses it.
+    pub fn on_by_default(&self) -> Result<Option<Background>, String> {
+        if self.turned_off() || self.state() != Background::Off {
+            return Ok(None);
+        }
+        self.set(true).map(Some)
     }
 
     /// The launch agent, as the property list launchd reads.
@@ -1089,7 +1191,8 @@ impl Agent {
         if let Some(config) = &self.config {
             let _ = write!(
                 environment,
-                "\t\t<key>KOBO_CONFIG_DIR</key>\n\t\t<string>{}</string>\n",
+                "\t\t<key>{}</key>\n\t\t<string>{}</string>\n",
+                self.service.config_variable,
                 xml(&config.display().to_string())
             );
         }
@@ -1099,10 +1202,9 @@ impl Agent {
              \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
              <plist version=\"1.0\">\n\
              <dict>\n\
-             \t<key>Label</key>\n\t<string>{LABEL}</string>\n\
+             \t<key>Label</key>\n\t<string>{label}</string>\n\
              \t<key>ProgramArguments</key>\n\
-             \t<array>\n\t\t<string>{program}</string>\n\t\t<string>queue</string>\n\
-             \t\t<string>watch</string>\n\t</array>\n\
+             \t<array>\n\t\t<string>{program}</string>\n{arguments}\t</array>\n\
              \t<key>EnvironmentVariables</key>\n\t<dict>\n{environment}\t</dict>\n\
              \t<key>RunAtLoad</key>\n\t<true/>\n\
              \t<key>KeepAlive</key>\n\t<true/>\n\
@@ -1111,7 +1213,16 @@ impl Agent {
              \t<key>StandardErrorPath</key>\n\t<string>{log}</string>\n\
              </dict>\n\
              </plist>\n",
+            label = self.service.label,
             program = xml(&self.program.display().to_string()),
+            arguments = self
+                .service
+                .arguments
+                .iter()
+                .fold(String::new(), |mut list, argument| {
+                    let _ = writeln!(list, "\t\t<string>{argument}</string>");
+                    list
+                }),
             log = xml(&self.log().display().to_string()),
         )
     }
@@ -1119,22 +1230,28 @@ impl Agent {
     /// The same service as a systemd user unit.
     fn unit(&self) -> String {
         let environment = self.config.as_ref().map_or_else(String::new, |config| {
-            format!("Environment=\"KOBO_CONFIG_DIR={}\"\n", config.display())
+            format!(
+                "Environment=\"{}={}\"\n",
+                self.service.config_variable,
+                config.display()
+            )
         });
         format!(
             "[Unit]\n\
-             Description=Send what is waiting to a Kobo when it is next on Wi-Fi\n\
+             Description={}\n\
              After=network-online.target\n\
              \n\
              [Service]\n\
-             ExecStart=\"{}\" queue watch\n\
+             ExecStart=\"{}\" {}\n\
              {environment}\
              Restart=on-failure\n\
              RestartSec=30\n\
              \n\
              [Install]\n\
              WantedBy=default.target\n",
-            self.program.display()
+            self.service.description,
+            self.program.display(),
+            self.service.arguments.join(" ")
         )
     }
 
@@ -1157,11 +1274,11 @@ impl Agent {
         match self.file() {
             Some(file) if file.is_file() => Background::On,
             Some(_) => Background::Off,
-            None => Background::Unsupported(
-                "Background sending is set up on a Mac and on Linux with systemd. Here, keep \
-                 kobo queue watch running, or leave the Cobalt window open."
-                    .to_owned(),
-            ),
+            None => Background::Unsupported(format!(
+                "{} is set up on a Mac and on Linux with systemd. Here, {}.",
+                capitalised(self.service.name),
+                self.service.instead
+            )),
         }
     }
 
@@ -1199,7 +1316,7 @@ impl Agent {
         // Enabling a unit that is already running leaves the old release
         // running, so it is restarted to start the new one.
         if self.kind == Kind::Systemd {
-            (self.run)("systemctl", &["--user", "restart", "cobalt-queue.service"]);
+            (self.run)("systemctl", &["--user", "restart", self.service.unit]);
         }
         Ok(true)
     }
@@ -1214,16 +1331,28 @@ impl Agent {
         };
         match self.kind {
             Kind::Launchd => {
-                let tag =
-                    |key| between(text, key, "<string>", "</string>").map(|found| unxml(&found));
+                let tag = |key: &str| {
+                    between(text, key, "<string>", "</string>").map(|found| unxml(&found))
+                };
                 Some((
                     PathBuf::from(tag("<key>ProgramArguments</key>")?),
-                    tag("<key>KOBO_CONFIG_DIR</key>").map(PathBuf::from),
+                    tag(&format!("<key>{}</key>", self.service.config_variable)).map(PathBuf::from),
                 ))
             }
             Kind::Systemd => Some((
-                PathBuf::from(between(text, "ExecStart=", "\"", "\" queue watch")?),
-                between(text, "Environment=\"KOBO_CONFIG_DIR=", "", "\"\n").map(PathBuf::from),
+                PathBuf::from(between(
+                    text,
+                    "ExecStart=",
+                    "\"",
+                    &format!("\" {}", self.service.arguments.join(" ")),
+                )?),
+                between(
+                    text,
+                    &format!("Environment=\"{}=", self.service.config_variable),
+                    "",
+                    "\"\n",
+                )
+                .map(PathBuf::from),
             )),
             Kind::None => None,
         }
@@ -1241,15 +1370,18 @@ impl Agent {
     }
 
     /// Whether the watcher is running now, as the system tells it.
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         match self.kind {
             Kind::Launchd => (self.run)(
                 "launchctl",
-                &["print", &format!("{}/{LABEL}", Self::domain())],
+                &[
+                    "print",
+                    &format!("{}/{}", Self::domain(), self.service.label),
+                ],
             ),
             Kind::Systemd => (self.run)(
                 "systemctl",
-                &["--user", "--quiet", "is-active", "cobalt-queue.service"],
+                &["--user", "--quiet", "is-active", self.service.unit],
             ),
             Kind::None => false,
         }
@@ -1264,7 +1396,18 @@ impl Agent {
         let Some(file) = self.file() else {
             return Ok(self.state());
         };
+        // Every caller of this is the owner choosing, or a service that was
+        // on being set up again, so off is remembered and on forgets it.
+        let mark = self.state_root().join(self.service.off_mark);
+        if on {
+            take_away(&mark)?;
+        } else {
+            write_service(&mark, "turned off by the owner\n")?;
+        }
         let shown = file.display();
+        let label = self.service.label;
+        let unit = self.service.unit;
+        let (name, instead) = (self.service.name, self.service.instead);
         match (self.kind, on) {
             (Kind::Launchd, true) => {
                 let domain = Self::domain();
@@ -1275,44 +1418,35 @@ impl Agent {
                 write_service(&file, &self.plist())?;
                 // Out first, so that a service already loaded takes the new
                 // file. That fails when none was loaded, which is fine.
-                (self.run)("launchctl", &["bootout", &format!("{domain}/{LABEL}")]);
+                (self.run)("launchctl", &["bootout", &format!("{domain}/{label}")]);
                 if !(self.run)("launchctl", &["bootstrap", &domain, &shown.to_string()]) {
                     let _ = fs::remove_file(&file);
-                    return Err(
-                        "The system would not start background sending (launchctl bootstrap \
-                         failed). Keep kobo queue watch running instead, or leave the Cobalt \
-                         window open."
-                            .to_owned(),
-                    );
+                    return Err(format!(
+                        "The system would not start {name} (launchctl bootstrap failed). \
+                         Instead, {instead}."
+                    ));
                 }
             }
             (Kind::Launchd, false) => {
                 (self.run)(
                     "launchctl",
-                    &["bootout", &format!("{}/{LABEL}", Self::domain())],
+                    &["bootout", &format!("{}/{label}", Self::domain())],
                 );
                 take_away(&file)?;
             }
             (Kind::Systemd, true) => {
                 write_service(&file, &self.unit())?;
                 (self.run)("systemctl", &["--user", "daemon-reload"]);
-                if !(self.run)(
-                    "systemctl",
-                    &["--user", "enable", "--now", "cobalt-queue.service"],
-                ) {
+                if !(self.run)("systemctl", &["--user", "enable", "--now", unit]) {
                     let _ = fs::remove_file(&file);
-                    return Err(
-                        "systemd would not start background sending (systemctl --user enable \
-                         failed). Keep kobo queue watch running instead."
-                            .to_owned(),
-                    );
+                    return Err(format!(
+                        "systemd would not start {name} (systemctl --user enable failed). \
+                         Instead, {instead}."
+                    ));
                 }
             }
             (Kind::Systemd, false) => {
-                (self.run)(
-                    "systemctl",
-                    &["--user", "disable", "--now", "cobalt-queue.service"],
-                );
+                (self.run)("systemctl", &["--user", "disable", "--now", unit]);
                 take_away(&file)?;
                 (self.run)("systemctl", &["--user", "daemon-reload"]);
             }
@@ -1352,6 +1486,14 @@ fn take_away(file: &Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("could not remove {}: {error}", file.display())),
     }
+}
+
+/// `text` with its first letter made a capital, to begin a sentence.
+fn capitalised(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 /// `text` as it is written inside a property list's string.
@@ -1725,6 +1867,7 @@ mod tests {
     fn agent(kind: Kind, home: &Path, ran: &Arc<Mutex<Vec<String>>>) -> Agent {
         let ran = Arc::clone(ran);
         Agent {
+            service: &QUEUE,
             home: home.to_path_buf(),
             program: PathBuf::from("/Users/a & b/bin/kobo"),
             config: None,
@@ -1817,6 +1960,84 @@ mod tests {
             panic!("there is no service here");
         };
         assert!(why.contains("kobo queue watch"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_sidekick_keeper_is_its_own_login_item_running_kobo_sidekick_keep() {
+        let home = scratch("sidekick-agent");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let keeper = Agent {
+            service: &SIDEKICK,
+            ..agent(Kind::Launchd, &home, &ran)
+        };
+        assert_eq!(keeper.set(true), Ok(Background::On));
+        let plist = fs::read_to_string(
+            home.join("Library/LaunchAgents/io.github.bandarlabs.cobalt.sidekick.plist"),
+        )
+        .expect("the agent");
+        assert!(plist.contains("<string>sidekick</string>\n\t\t<string>keep</string>"));
+        assert!(plist.contains("sidekick/keep.log"));
+        // The queue's own agent is a different file, untouched.
+        assert_eq!(
+            Agent {
+                service: &QUEUE,
+                ..agent(Kind::Launchd, &home, &ran)
+            }
+            .state(),
+            Background::Off
+        );
+        let systemd = Agent {
+            service: &SIDEKICK,
+            config: Some(PathBuf::from("/srv/kobo")),
+            ..agent(Kind::Systemd, &home, &ran)
+        };
+        assert_eq!(systemd.set(true), Ok(Background::On));
+        let unit = fs::read_to_string(home.join(".config/systemd/user/cobalt-sidekick.service"))
+            .expect("the unit");
+        assert!(unit.contains("ExecStart=\"/Users/a & b/bin/kobo\" sidekick keep"));
+        assert!(unit.contains("Environment=\"KOBO_SIDEKICK_CONFIG_DIR=/srv/kobo\""));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_login_item_the_owner_turned_off_is_never_set_up_again_by_default() {
+        let home = scratch("off-remembered");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        for service in [&QUEUE, &SIDEKICK] {
+            let agent = Agent {
+                service,
+                ..agent(Kind::Launchd, &home, &ran)
+            };
+            assert_eq!(agent.on_by_default(), Ok(Some(Background::On)));
+            assert_eq!(agent.on_by_default(), Ok(None), "already on is left alone");
+            agent.set(false).expect("off");
+            assert!(agent.turned_off());
+            assert_eq!(agent.on_by_default(), Ok(None));
+            assert_eq!(agent.state(), Background::Off);
+            // Turning it on by name forgets the off.
+            agent.set(true).expect("on");
+            assert!(!agent.turned_off());
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_system_with_no_login_items_names_the_one_command_to_keep_running() {
+        let home = scratch("no-login-items");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        for service in [&QUEUE, &SIDEKICK] {
+            let agent = Agent {
+                service,
+                ..agent(Kind::None, &home, &ran)
+            };
+            let Background::Unsupported(why) = agent.state() else {
+                panic!("there is no service here");
+            };
+            assert!(why.contains("kobo sidekick keep"), "{why}");
+            assert_eq!(agent.on_by_default(), Ok(None));
+        }
+        assert!(ran.lock().expect("the list").is_empty());
         let _ = fs::remove_dir_all(&home);
     }
 
