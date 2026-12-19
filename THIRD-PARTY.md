@@ -83,16 +83,19 @@ resource limits, remaining release checks and the dependency assessment.
 
 ## Web article dependencies
 
-`kobo clip`, on the owner's computer, finds the article in a web page with
-`dom_smoothie` 0.20.0 (MIT), a reader-mode extractor, and the HTML parser and
-selector engine it is built on: `dom_query` 0.30.0 (MIT), `html5ever` and its
-`markup5ever`, `tendril`, `string_cache` and `web_atoms` crates (MIT or
-Apache-2.0), and `selectors`, `cssparser` and `dtoa-short` (MPL-2.0). The
-MPL-2.0 crates are used unmodified and their source is public, as with
-`symphonia` above. Only the `kobo-article` crate depends on them, and only
-`kobo-cli` depends on that, so no reader or app build links any of them;
-`cargo tree -i dom_smoothie --workspace` shows the one path. Their notices
-are in `licenses/LICENSE-Rust-dependencies.txt`.
+`kobo clip` on the owner's computer, and Browse's Export to Reader on the
+reader, find the article in a web page with `dom_smoothie` 0.20.0 (MIT), a
+reader-mode extractor, and the HTML parser and selector engine it is built on:
+`dom_query` 0.30.0 (MIT), `html5ever` and its `markup5ever`, `tendril`,
+`string_cache` and `web_atoms` crates (MIT or Apache-2.0), and `selectors`,
+`cssparser` and `dtoa-short` (MPL-2.0). The MPL-2.0 crates are used unmodified
+and their source is public, as with `symphonia` above. `dom_smoothie` is built
+from a copy in `vendor/dom_smoothie` with one fix that keeps a page from
+stopping Browse; `vendor/dom_smoothie/COBALT-CHANGES.md` lists it and the
+copy keeps its MIT notice. Only the `kobo-article` crate depends on these
+crates, and `kobo-cli` and the Browse app depend on that, so the Browse
+package on a reader links them; `cargo tree -i dom_smoothie --workspace`
+shows both paths. Their notices are in `licenses/LICENSE-Rust-dependencies.txt`.
 
 ## Bundled content
 
