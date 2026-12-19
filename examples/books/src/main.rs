@@ -2455,13 +2455,25 @@ impl Books {
         }
         let (page, pages) = self.book.reader_mut().map_or((1, 1), |reader| {
             if reader.layout_pending() {
-                // The block position follows page turns even before page
-                // numbers exist. Never report a provisional place as finished.
-                let blocks = u32::try_from(reader.document().blocks.len())
-                    .unwrap_or(u32::MAX)
-                    .max(1);
-                let at = reader.memory().at.min(blocks - 1);
-                return (at, blocks);
+                // Until the pages are counted there is no page to name. The
+                // paragraph the reader is on was written here once, and home
+                // and the Reading sleep scene both print this pair as "Page
+                // 600 of 1000", which for a book of 300 pages is a number the
+                // owner never saw. The reading record keeps the true passage
+                // either way, so this only decides what the line says.
+                //
+                // The last counted page stands instead, so a quick look into
+                // a book does not wipe out where home said it was. A book
+                // that was never counted, or was last counted as finished and
+                // has been opened again, is kept at page zero: home already
+                // reads that as "In progress", and the place is put right the
+                // next time the pages are counted.
+                return self
+                    .recent
+                    .iter()
+                    .find(|place| place.id == id)
+                    .filter(|place| place.page > 0 && place.page < place.pages)
+                    .map_or((0, 1), |place| (place.page, place.pages));
             }
             (
                 u32::try_from(reader.page_number()).unwrap_or(u32::MAX),
@@ -5429,7 +5441,6 @@ mod tests {
             .any(|command| matches!(command, Command::Cancel(id) if *id == task)));
         assert!(runner.app().book.reader().is_none());
         assert!(runner.app().recent[0].percent() < 100);
-        assert_eq!(runner.app().recent[0].page, at);
         assert_eq!(
             runner
                 .app()
@@ -5439,6 +5450,68 @@ mod tests {
             at
         );
         assert!(run_tasks(&mut runner, commands).is_none());
+    }
+
+    /// Leaves the letter while its pages are still being counted, two pages
+    /// in, and answers with what Books then holds and shows.
+    fn closed_before_its_pages_are_counted(
+        runner: &mut AppRunner<Books>,
+    ) -> (super::Recent, String) {
+        runner.action(action_id("book-0"));
+        runner.device_result(DeviceResult::LibraryDocument {
+            id: "0/letter.txt".to_owned(),
+            bytes: b"The hill behind the house is still green.\n\n".repeat(1000),
+        });
+        assert!(runner.app().book.reader().unwrap().layout_pending());
+        runner.action(action_id(kobo_read::action::FORWARD));
+        runner.action(action_id(kobo_read::action::FORWARD));
+        assert!(runner.app().book.reader().unwrap().memory().at > 2);
+        runner.action(ActionId::BACK);
+        // Back from the book lands on the shelf it was opened from, and back
+        // again on home, where the place is written out in words.
+        let home = runner.action(ActionId::BACK);
+        assert_eq!(runner.app().view, View::Home);
+        let kept = covers::decode_recent(&runner.app().recent_record())[0].clone();
+        (kept, words(&shown(home)))
+    }
+
+    #[test]
+    fn a_book_closed_before_its_pages_are_counted_never_shows_paragraphs_as_pages() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        let (kept, home) = closed_before_its_pages_are_counted(&mut runner);
+        // The paragraph it was closed on is not a page, so none is named:
+        // page zero, which home reads as a book in progress and the Reading
+        // sleep scene reads as no page line at all.
+        assert_eq!(kept.page, 0);
+        assert!(kept.opened());
+        assert!(home.contains("In progress"), "{home}");
+        assert!(!home.contains("Page "), "{home}");
+    }
+
+    #[test]
+    fn a_book_closed_before_its_pages_are_counted_again_keeps_the_page_last_counted() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        runner.app_mut().recent = vec![super::Recent {
+            id: "0/letter.txt".to_owned(),
+            page: 12,
+            pages: 40,
+        }];
+        let (kept, home) = closed_before_its_pages_are_counted(&mut runner);
+        assert_eq!((kept.page, kept.pages), (12, 40));
+        assert!(home.contains("Page 12 of 40"), "{home}");
+    }
+
+    #[test]
+    fn a_finished_book_opened_again_and_closed_before_its_pages_are_counted_is_in_progress() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        runner.app_mut().recent = vec![super::Recent {
+            id: "0/letter.txt".to_owned(),
+            page: 40,
+            pages: 40,
+        }];
+        let (kept, home) = closed_before_its_pages_are_counted(&mut runner);
+        assert_eq!(kept.page, 0);
+        assert!(!home.contains("Finished"), "{home}");
     }
 
     #[test]
