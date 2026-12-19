@@ -94,8 +94,38 @@ pub fn route(request: &Request, stream: &mut impl Write) {
     respond_json(stream, 503, "Unavailable", "{}");
 }
 
+/// Node, found once and kept while it is still there.
+static NODE: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// The command that starts the renderer: Node by its whole path, told
+/// which browser to drive.
+///
+/// The helper is usually started from the Mac app, whose PATH has none of
+/// the folders Node is installed in, so `node` by name was not found and
+/// Browse saw every page as unavailable. Node is looked for where its
+/// installers put it, once, and looked for again only after it has gone,
+/// so one installed while the helper runs is found at the next page. The
+/// browser is found by the same rules the companion reports with and passed
+/// on, so the renderer drives the browser the owner was told about.
+pub(crate) fn renderer() -> Option<Command> {
+    let node = {
+        let mut known = NODE.lock().ok()?;
+        if known.as_ref().is_none_or(|node| !node.is_file()) {
+            *known = kobo_abi::programs::node();
+        }
+        known.clone()?
+    };
+    let mut command = Command::new(node);
+    if std::env::var_os("KOBO_CHROMIUM").is_none() {
+        if let Some(browser) = kobo_abi::programs::chromium() {
+            command.env("KOBO_CHROMIUM", browser);
+        }
+    }
+    Some(command)
+}
+
 fn render(url: &str, viewport: Option<&str>) -> Option<Vec<u8>> {
-    let mut child = Command::new(std::env::var_os("KOBO_NODE").unwrap_or_else(|| "node".into()))
+    let mut child = renderer()?
         .args(["-e", include_str!("render.cjs")])
         .env("KOBO_SNAPSHOT_STDIN", "1")
         .env("KOBO_VIEWPORT", viewport.unwrap_or_default())
@@ -154,6 +184,26 @@ mod tests {
         std::fs::remove_file(grant).unwrap();
         assert!(!allowed(false) && !allowed(true));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_renderer_looks_for_every_browser_the_companion_reports() {
+        // The companion says a browser was found by the Rust list; the
+        // renderer falls back on its own list, so each browser has to be in
+        // both or the owner is told it works when it does not.
+        let renderer = include_str!("render.cjs");
+        for browser in kobo_abi::programs::MAC_BROWSERS {
+            let (bundle, _) = browser.split_once('/').expect("an app bundle");
+            assert!(renderer.contains(bundle), "{bundle} is not in render.cjs");
+        }
+        for program in [
+            "msedge.exe",
+            "brave.exe",
+            "chrome.exe",
+            "/usr/bin/brave-browser",
+        ] {
+            assert!(renderer.contains(program), "{program} is not in render.cjs");
+        }
     }
 
     #[test]

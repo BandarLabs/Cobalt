@@ -235,11 +235,20 @@ async function render(url) {
 }
 
 async function withBrowser(run, timeout) {
+  // The helper passes the browser it found as KOBO_CHROMIUM. This list is
+  // the same one, for a renderer started some other way. Any Chromium-based
+  // browser drives the same way, so Edge and Brave serve as well as Chrome.
+  const macApps = ["Google Chrome.app/Contents/MacOS/Google Chrome", "Chromium.app/Contents/MacOS/Chromium",
+    "Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Brave Browser.app/Contents/MacOS/Brave Browser"];
+  const windowsRoots = [process.env.ProgramFiles || "C:\\Program Files", process.env["ProgramFiles(x86)"],
+    process.env.LOCALAPPDATA].filter(Boolean);
   const executable = process.env.KOBO_CHROMIUM || [
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome",
-    path.join(process.env.ProgramFiles || "C:\\Program Files", "Google/Chrome/Application/chrome.exe"),
+    ...macApps.map(app => path.join("/Applications", app)),
+    ...macApps.map(app => path.join(os.homedir(), "Applications", app)),
+    "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
+    "/usr/bin/microsoft-edge", "/usr/bin/brave-browser", "/snap/bin/chromium",
+    ...windowsRoots.flatMap(root => ["Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe",
+      "BraveSoftware/Brave-Browser/Application/brave.exe"].map(file => path.join(root, file))),
   ].find(file => fs.existsSync(file));
   if (!executable) throw Error();
   const proxy = proxyServer().listen(0, "127.0.0.1");
