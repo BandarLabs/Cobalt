@@ -24,12 +24,16 @@ for (const entry of [
 // Apply the same policy to redirects, scripts and subresources. Dial the
 // checked IP itself, leaving TLS and certificate validation to Chromium.
 async function connect(target, client, head) {
-  if (!/^[a-z0-9.-]+:443$/i.test(target)) throw Error();
-  const host = target.slice(0, -4);
-  if (!host.includes(".") || net.isIP(host)) throw Error();
+  // Any port, but only on a public address: the check that keeps a page's
+  // scripts off the owner's home network is the resolved address, not the port.
+  const parts = /^([a-z0-9.-]+):(\d{1,5})$/i.exec(target);
+  if (!parts) throw Error();
+  const [, host, digits] = parts;
+  const port = Number(digits);
+  if (port < 1 || port > 65535 || !host.includes(".") || net.isIP(host)) throw Error();
   const { address } = await dns.lookup(host, { family: 4 });
   if (blocked.check(address) || client.destroyed) throw Error();
-  const remote = net.connect(443, address);
+  const remote = net.connect(port, address);
   remote.on("error", () => client.destroy());
   client.on("close", () => remote.destroy());
   await once(remote, "connect");
@@ -230,7 +234,7 @@ async function page(child, url) {
 }
 
 async function render(url) {
-  if (url.protocol !== "https:" || url.username || url.password || url.port || url.search || url.hash) throw Error();
+  if (url.protocol !== "https:" || url.username || url.password || url.hash) throw Error();
   return withBrowser(child => page(child, url), 8000);
 }
 
