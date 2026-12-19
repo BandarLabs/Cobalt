@@ -2372,4 +2372,25 @@ mod tests {
             None
         );
     }
+
+    // The extractor asks whether an embed is a video by looking at the bytes
+    // just before a video site's name. With a letter of several bytes there,
+    // that look landed inside the letter and stopped the whole application,
+    // so a page with a caption like these could not be exported at all.
+    #[test]
+    fn a_video_site_named_just_after_a_non_latin_letter_does_not_stop_extraction() {
+        for embed in [
+            r#"<iframe src="https://example.com/x" title="Видео youtube.com"></iframe>"#,
+            r#"<embed src="https://example.com/x" alt="日本語 archive.org">"#,
+            r#"<object data="https://example.com/x"><p>ab本www.youtube.com</p></object>"#,
+        ] {
+            let html = format!(
+                r"<html><head><title>Tides</title></head><body><h1>Tides</h1>
+                <article><p>{SENTENCES}</p><div>{embed}<p>{SENTENCES}</p></div>
+                <p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"
+            );
+            let article = extract(&html, "https://example.org/tides").expect("an article");
+            assert!(article.content.contains("moon"), "{embed}");
+        }
+    }
 }
