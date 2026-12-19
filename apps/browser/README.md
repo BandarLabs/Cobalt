@@ -80,7 +80,13 @@ Browse uses the same article extraction and EPUB writer as Send to Kobo.
 Choose **Open in Reader** to start reading or **Done** to keep browsing.
 The copy is available offline in Books and in Browse’s Downloads.
 
-Export runs on the Kobo with the page already open. It includes available
+When Browse is paired with a computer for JavaScript rendering, the
+computer makes the book: it loads the page in Chrome when it needs
+scripts, and holds pages too large for the reader. If the computer does
+not answer within a minute, or has no book for the page, export runs on
+the Kobo as below, with no extra message.
+
+Export on the Kobo uses the page already open. It includes available
 cached pictures and never resubmits a form or needs a paired computer.
 If Browse could not keep the complete source or could not find an article,
 it explains why the page was not saved. For large pages, use Send to Kobo

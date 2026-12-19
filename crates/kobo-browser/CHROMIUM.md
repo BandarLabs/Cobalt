@@ -43,6 +43,25 @@ origin falls back to direct browsing. The helper never receives the
 reader's cookies, credentials or POST bodies. Like native pages, a returned
 snapshot may be cached by the reader.
 
+## Export to Reader through the computer
+
+With any Browse pairing, **Export to Reader** asks the computer for the
+book first, at `POST /browser/export` on the same listener, with the same
+token and the same address rule. The helper runs `kobo clip`, which
+downloads the page and loads it in Chrome when the download is not enough,
+then makes the book with the clipper `kobo clip` and the send queue use.
+The book, at most 4 MiB, comes back in the answer and Browse saves it as
+it saves its own. Every Browse grant allows it; `kobo sidekick browser off`
+revokes the grant and with it this route.
+
+Browse waits up to a minute over both addresses, trying the second only
+when the first does not answer. When the computer is off, answers without
+a book, or runs out of time, Browse makes the book on the reader as before
+and says nothing about the computer. The helper makes one book at a time,
+gives each 45 seconds, and refuses a page whose name resolves to a private
+address before the download starts. Pictures in the page are fetched by
+the clipper, as with any `kobo clip`.
+
 ## Interactive tabs
 
 For Google Maps, open `https://www.google.com/maps` and choose

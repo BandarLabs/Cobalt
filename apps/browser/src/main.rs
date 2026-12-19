@@ -2444,6 +2444,27 @@ impl Browser {
         self.companion.help = true;
     }
 
+    /// Takes a task that belongs to Export to Reader on the paired
+    /// computer, and hands back any other.
+    fn export_task(
+        &mut self,
+        context: &mut Context,
+        task: TaskId,
+        outcome: TaskOutcome,
+    ) -> Option<TaskOutcome> {
+        match self.companion.exported(context, task, outcome) {
+            renderer::Exported::Elsewhere(outcome) => return Some(outcome),
+            renderer::Exported::Waiting => {}
+            renderer::Exported::Arrived(book) => {
+                let colour = self.pictures.colour();
+                self.downloads
+                    .article_arrived(context, self.loaded.as_ref(), book, colour);
+                self.show(context);
+            }
+        }
+        None
+    }
+
     fn pdf_source(&self) -> Option<&Url> {
         self.downloads
             .pdf_source()
@@ -4336,16 +4357,8 @@ impl KoboApp for Browser {
             }
             return;
         }
-        let outcome = match self.companion.exported(context, task, outcome) {
-            renderer::Exported::Elsewhere(outcome) => outcome,
-            renderer::Exported::Waiting => return,
-            renderer::Exported::Arrived(book) => {
-                let colour = self.pictures.colour();
-                self.downloads
-                    .article_arrived(context, self.loaded.as_ref(), book, colour);
-                self.show(context);
-                return;
-            }
+        let Some(outcome) = self.export_task(context, task, outcome) else {
+            return;
         };
         if let Some(pending) = &mut self.pending {
             match self.companion.reply(context, &pending.url, task, &outcome) {
