@@ -11,6 +11,8 @@ struct SidekickPanel: View {
     @State private var installing = false
     @State private var stopping = false
     @State private var refreshing = false
+    /// The switch as last flipped here, shown until the next status says.
+    @State private var rendering: Bool?
 
     var body: some View {
         Sections {
@@ -41,6 +43,14 @@ struct SidekickPanel: View {
                     Button("Send Test Question") {
                         session.testSidekick(target)
                     }.disabled(status.watching != true)
+                }
+                Toggle("Render web pages for Browse", isOn: Binding(
+                    get: { rendering ?? status?.browse?.on ?? true },
+                    set: { render($0) }
+                ))
+                .disabled(session.active != nil || status?.browse == nil)
+                if rendering ?? true, let needs = status?.browse?.needs {
+                    Text(needs).foregroundStyle(.secondary)
                 }
                 if !problem.isEmpty { Text(problem).foregroundStyle(.secondary) }
                 HStack {
@@ -92,6 +102,23 @@ struct SidekickPanel: View {
         session.submit(target, progress, ToolCommand(["sidekick", action]), success: success)
     }
 
+    /// Turns Browse rendering on or off with the CLI, which pairs the
+    /// reader when turning it on and the reader can be found.
+    private func render(_ on: Bool) {
+        rendering = on
+        let command = ToolCommand(["sidekick", "browser", on ? "on" : "off"], reader: on ? target.reader : nil)
+        session.perform(target, on ? "Turning on rendering…" : "Turning off rendering…") {
+            let output = String(decoding: try await command.run(), as: UTF8.self)
+            guard on else { return ("Browse no longer renders web pages through this Mac.", nil) }
+            if output.contains("not found just now") {
+                return ("Rendering is on. \(target.reader) is paired for it when it is next found.", nil)
+            }
+            var text = "Browse renders web pages through this Mac."
+            if output.contains("Close Cobalt") { text += " Reopen Cobalt on your Kobo." }
+            return (text, nil)
+        }
+    }
+
     private func refresh() async {
         guard !refreshing else { return }
         refreshing = true
@@ -99,6 +126,7 @@ struct SidekickPanel: View {
         do {
             let result = try await ToolCommand(["sidekick", "status", "--json"]).run()
             status = try ToolCommand.decode(result, for: "sidekick status")
+            rendering = nil
             problem = ""
         } catch { status = nil; problem = error.localizedDescription }
     }
