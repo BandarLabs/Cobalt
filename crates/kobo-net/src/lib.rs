@@ -655,16 +655,25 @@ pub fn fetch_from_controlled(
 
 // Always frame opted-in responses, including unchanged destinations. A
 // server-supplied body must never be able to claim another site's address.
+//
+// The address takes its room from the end of the body rather than pushing
+// the answer past the cap. A long page arrives as exactly the first `limit`
+// bytes the range asked for, so refusing whatever no longer fits once the
+// address is in front turned every page of that length into a failure where
+// it used to open cut short. Only a page within an address's length of the
+// cap gives anything up, and only its last bytes; the caller still never
+// receives more than it asked for.
 fn addressed_page(fetched: Fetched, limit: u32) -> Result<Vec<u8>, TaskError> {
     let Fetched { address, mut body } = fetched;
     if address.len() > 4096 || address.contains(['\n', '\r']) {
         return Err(TaskError::TooLarge);
     }
     let prefix = format!("\0Cobalt-URL {address}\n");
-    let size = prefix.len().saturating_add(body.len());
-    if size > limit as usize {
+    let Some(room) = (limit as usize).checked_sub(prefix.len()) else {
         return Err(TaskError::TooLarge);
-    }
+    };
+    body.truncate(room);
+    let size = prefix.len() + body.len();
     body.resize(size, 0);
     body.copy_within(..size - prefix.len(), prefix.len());
     body[..prefix.len()].copy_from_slice(prefix.as_bytes());
@@ -3331,6 +3340,31 @@ mod addressed_page_tests {
         };
         let framed = addressed_page(page.clone(), 100).unwrap();
         assert!(framed.starts_with(b"\0Cobalt-URL https://example.org/\n\0Cobalt-URL"));
-        assert_eq!(addressed_page(page, 48), Err(TaskError::TooLarge));
+        let cut = addressed_page(page, 48).unwrap();
+        assert_eq!(cut.len(), 48);
+        assert!(cut.starts_with(b"\0Cobalt-URL https://example.org/\n"));
+    }
+
+    #[test]
+    fn a_page_that_filled_its_whole_range_opens_cut_short_with_its_address_in_front() {
+        let limit = 2 * 1024 * 1024;
+        let page = Fetched {
+            address: "https://example.org/book.html".into(),
+            body: vec![b'a'; limit],
+        };
+        let framed = addressed_page(page, u32::try_from(limit).unwrap()).unwrap();
+        let prefix = b"\0Cobalt-URL https://example.org/book.html\n";
+        assert_eq!(framed.len(), limit);
+        assert!(framed.starts_with(prefix));
+        assert!(framed[prefix.len()..].iter().all(|&byte| byte == b'a'));
+    }
+
+    #[test]
+    fn a_cap_too_small_for_the_address_itself_is_still_refused() {
+        let page = Fetched {
+            address: "https://example.org/".into(),
+            body: b"text".to_vec(),
+        };
+        assert_eq!(addressed_page(page, 20), Err(TaskError::TooLarge));
     }
 }
