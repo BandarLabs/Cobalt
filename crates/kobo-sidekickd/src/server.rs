@@ -92,8 +92,8 @@ fn run_mode(sample: bool) -> Result<(), String> {
                 .map_err(|error| format!("bind 127.0.0.1:{hook_port}: {error}"))?,
         )
     };
-    let reader = TcpListener::bind(("0.0.0.0", reader_port))
-        .map_err(|error| format!("bind 0.0.0.0:{reader_port}: {error}"))?;
+    let reader = TcpListener::bind((READER_ADDRESS, reader_port))
+        .map_err(|error| format!("bind {READER_ADDRESS}:{reader_port}: {error}"))?;
     if sample {
         println!("Sidekick sample is ready. Open Sidekick on your reader and choose Received.\nNo agent integration is required. This sample cannot run commands.\nPress Ctrl-C to stop.");
         let sample_board = Arc::clone(&board);
@@ -169,6 +169,13 @@ fn run_mode(sample: bool) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Where the reader's listener is bound: every IPv4 interface, so a reader
+/// reaches it on the home network and, while Tailscale is on at both ends,
+/// at this computer's tailnet name or address from anywhere. Nothing past
+/// the TLS handshake is served to a reader that has not paired, so the
+/// tailnet is treated no differently from the home network.
+const READER_ADDRESS: std::net::Ipv4Addr = std::net::Ipv4Addr::UNSPECIFIED;
 
 /// Admission to one listener: a count of live connection threads, bounded.
 struct Crowd {
@@ -544,6 +551,16 @@ fn ask_json(ask: &Ask) -> kobo_json::Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reader_on_the_tailnet_reaches_the_same_listener_as_one_at_home() {
+        // Bound to every interface, which includes the tailnet's, rather
+        // than to whichever address the home network gave this computer.
+        assert!(super::READER_ADDRESS.is_unspecified());
+        let listener = std::net::TcpListener::bind((super::READER_ADDRESS, 0)).expect("bound");
+        let port = listener.local_addr().expect("an address").port();
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    }
+
     use super::{
         articles_answer, articles_route_with, hook_route, reader_route, reader_route_with_deck,
     };

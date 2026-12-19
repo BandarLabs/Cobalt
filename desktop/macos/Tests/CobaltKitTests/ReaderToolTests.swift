@@ -99,6 +99,21 @@ struct ReaderToolTests {
         let data = Data(#"{"version":1,"command":"sidekick status","data":{"running":true,"managed":false,"watching":null}}"#.utf8)
         let status: SidekickStatus = try ToolCommand.decode(data, for: "sidekick status")
         #expect(status.running && !status.managed && status.watching == nil)
+        #expect(status.browse == nil)
+    }
+
+    @Test("Browse rendering names only what this Mac is missing, and nothing once it is off")
+    func browseNeeds() throws {
+        func needs(_ browse: String) throws -> String? {
+            let json = #"{"version":1,"command":"sidekick status","data":{"running":false,"managed":false,"watching":null,"browse":\#(browse)}}"#
+            let status: SidekickStatus = try ToolCommand.decode(Data(json.utf8), for: "sidekick status")
+            return try #require(status.browse).needs
+        }
+        #expect(try needs(#"{"on":true,"node":"/opt/homebrew/bin/node","chromium":"/Applications/Google Chrome.app"}"#) == nil)
+        #expect(try needs(#"{"on":true,"node":null,"chromium":"/Applications/Google Chrome.app"}"#) == "Needs Node.js")
+        #expect(try needs(#"{"on":true,"node":"/usr/local/bin/node","chromium":null}"#) == "Needs Google Chrome")
+        #expect(try needs(#"{"on":true,"node":null,"chromium":null}"#) == "Needs Node.js and Google Chrome")
+        #expect(try needs(#"{"on":false,"node":null,"chromium":null}"#) == nil)
     }
 
     @Test("Only Allow and Deny confirm that the reader answered the test")
