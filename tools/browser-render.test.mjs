@@ -47,6 +47,24 @@ test("wait for script shells without discarding short articles or search forms",
   assert.equal(renderer.stillLoading("Welcome", body(false, false)), false);
 });
 
+test("a page for the clipper keeps its lazy pictures and the address it ended at", () => {
+  const html = '<html><body><article><p>Story</p><img data-src="/a.jpg" srcset="/a-2x.jpg 2x"></article><noscript><img src="/b.jpg"></noscript></body></html>';
+  const saved = { document: globalThis.document, location: globalThis.location };
+  globalThis.document = {
+    readyState: "complete", contentType: "text/html",
+    body: { innerText: "Story ".repeat(60), querySelector: () => null },
+    documentElement: { outerHTML: html },
+  };
+  globalThis.location = { href: "https://example.org/story/" };
+  try {
+    assert.deepEqual(renderer.snapshot(renderer.stillLoading, true, 4096),
+      { url: "https://example.org/story/", html });
+    assert.equal(renderer.snapshot(renderer.stillLoading, true, 64), undefined);
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+});
+
 import live from "../crates/kobo-sidekickd/src/live.cjs";
 
 test("interactive tabs accept only public HTTPS starts and bounded even viewports", () => {

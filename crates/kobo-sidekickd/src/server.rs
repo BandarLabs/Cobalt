@@ -152,6 +152,10 @@ fn run_mode(sample: bool) -> Result<(), String> {
                         crate::browser::route(&request, &mut stream);
                         return;
                     }
+                    if !sample && request.path() == "/browser/export" {
+                        crate::browser::export::route(&request, &mut stream);
+                        return;
+                    }
                     if let (Some(peer), "/articles/sync") = (peer, request.path()) {
                         articles_route_with(
                             &pairing,

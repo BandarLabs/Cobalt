@@ -10,6 +10,12 @@ const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { setTimeout: pause } = require("node:timers/promises");
 
+// Export to Reader asks for the whole page, as a browser holds it, for the
+// clipper on this computer to make into a book. Browse asks for a snapshot
+// small enough for the reader to lay out itself.
+const ARTICLE = process.env.KOBO_ARTICLE === "1";
+const PAGE_LIMIT = ARTICLE ? 4 * 1024 * 1024 : 512 * 1024;
+
 const blocked = new net.BlockList();
 for (const entry of [
   "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
@@ -53,7 +59,7 @@ function protocol(child, event) {
   let buffer = "", next = 0;
   child.stdio[4].setEncoding("utf8").on("data", chunk => {
     buffer += chunk;
-    if (buffer.length > 4 * 1024 * 1024) throw Error();
+    if (buffer.length > 4 * PAGE_LIMIT + 1024 * 1024) throw Error();
     let end;
     while ((end = buffer.indexOf("\0")) !== -1) {
       const msg = JSON.parse(buffer.slice(0, end));
@@ -89,11 +95,18 @@ function stillLoading(text, body) {
 }
 
 // Both functions run in an isolated world with the browser’s DOM methods.
-function snapshot(stillLoading) {
+function snapshot(stillLoading, whole, limit) {
   if (document.readyState === "loading" || !document.body ||
       document.contentType !== "text/html") return;
   const text = document.body.innerText.trim();
   if (stillLoading(text, document.body)) return;
+  // The clipper finds lazy pictures in data- attributes, srcset and
+  // noscript, so a page for it keeps all of them.
+  if (whole) {
+    const html = document.documentElement.outerHTML;
+    if (html.length < limit) return { url: location.href, html };
+    return;
+  }
   const root = document.documentElement.cloneNode(true);
   // Keep the same style inputs that the native renderer sees. Removing
   // stylesheets flattens a rendered news table back into unrelated cells.
@@ -211,14 +224,18 @@ async function page(child, url) {
     await pause(attempt ? 250 : 1000);
     const { executionContextId } = await tab("Page.createIsolatedWorld", { frameId });
     const { result } = await tab("Runtime.evaluate", {
-      expression: "(" + snapshot.toString() + ")(" + stillLoading.toString() + ")", contextId: executionContextId,
+      expression: "(" + snapshot.toString() + ")(" + stillLoading.toString() + "," + ARTICLE + "," + PAGE_LIMIT + ")",
+      contextId: executionContextId,
       returnByValue: true,
     });
     if (!result.value) continue;
     const status = documents.get(frameId);
     if (!(status >= 200 && status < 300)) return "";
     const { url: final, html } = result.value;
-    if (new URL(final).origin !== url.origin || Buffer.byteLength(html) > 512 * 1024) return "";
+    if (new URL(final).origin !== url.origin || Buffer.byteLength(html) > PAGE_LIMIT) return "";
+    // The clipper resolves the page's pictures and links against where it
+    // ended, so that address goes first, on a line of its own.
+    if (ARTICLE) return final + "\n" + html;
     if (viewport) {
       const visual = await capture(tab, executionContextId, viewport, html, final).catch(() => null);
       if (visual) return visual;
@@ -231,7 +248,7 @@ async function page(child, url) {
 
 async function render(url) {
   if (url.protocol !== "https:" || url.username || url.password || url.port || url.search || url.hash) throw Error();
-  return withBrowser(child => page(child, url), 8000);
+  return withBrowser(child => page(child, url), ARTICLE ? 15000 : 8000);
 }
 
 async function withBrowser(run, timeout) {
@@ -285,4 +302,4 @@ if (!process.env.KOBO_LIVE && (require.main === module || process.env.KOBO_SNAPS
     process.stdout.write(html, () => process.exit(0));
   }).catch(() => process.exit(1));
 }
-module.exports = { render, blocked, proxyServer, stillLoading, withBrowser, protocol, eink };
+module.exports = { render, snapshot, blocked, proxyServer, stillLoading, withBrowser, protocol, eink };

@@ -7278,6 +7278,166 @@ fn export_reader_never_refetches_missing_or_empty_content() {
     }
 }
 
+/// A reader paired for rendering at home and over the tailnet, with the
+/// article open and Export to Reader just chosen.
+fn export_through_the_computer(store: &mut Store) -> (AppRunner<Browser>, Vec<kobo_sdk::Command>) {
+    let mut r = runner_with(store);
+    r.store_result(StoreResult::Loaded {
+        key: "chromium".into(),
+        value: Some(
+            format!("{}\n192.168.1.9:9331\nmac.tail.ts.net:9331", "x".repeat(44)).into_bytes(),
+        ),
+    });
+    let commands = open_web_page(&mut r, &article_for_export());
+    store.pump(&mut r, commands);
+    r.action(action_id("browser-more"));
+    let commands = r.action(action_id("export-reader"));
+    (r, commands)
+}
+
+/// The request for the computer's book among `commands`, with its address.
+fn export_request(commands: &[kobo_sdk::Command]) -> Option<(TaskId, String, String)> {
+    commands.iter().find_map(|command| match command {
+        kobo_sdk::Command::Spawn {
+            task,
+            work: Task::Post { url, body, .. },
+        } if url.ends_with("/browser/export") => Some((*task, url.clone(), body.clone())),
+        _ => None,
+    })
+}
+
+fn computer_book() -> Vec<u8> {
+    kobo_doc::epub::write(
+        "Tide pools, as the computer saw them",
+        None,
+        &[kobo_doc::epub::Chapter {
+            title: "Low tide".into(),
+            body: "Every crab the script on the page had loaded.".into(),
+        }],
+    )
+    .unwrap()
+}
+
+fn saved_article(store: &Store, r: &AppRunner<Browser>) -> String {
+    let transfer = r.app().downloads.transfer.as_ref().unwrap();
+    assert_eq!(transfer.phase, downloads::Phase::Complete);
+    String::from_utf8_lossy(&store.shelf[&transfer.key]).into_owned()
+}
+
+#[test]
+fn a_paired_computer_makes_the_exported_book_and_browse_saves_it_as_its_own() {
+    let mut store = Store::default();
+    let (mut r, commands) = export_through_the_computer(&mut store);
+    let (task, url, body) = export_request(&commands).expect("the computer is asked");
+    assert_eq!(url, "https://192.168.1.9:9331/browser/export");
+    let body = kobo_json::parse(&body).unwrap();
+    assert_eq!(
+        body.get("url").and_then(kobo_json::Value::as_str),
+        Some("https://example.com/")
+    );
+    assert_eq!(
+        body.get("token")
+            .and_then(kobo_json::Value::as_str)
+            .map(str::len),
+        Some(44)
+    );
+    assert_eq!(
+        body.get("colour").and_then(kobo_json::Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(naps(&commands).len(), 1, "one deadline for both addresses");
+    let transfer = r.app().downloads.transfer.as_ref().unwrap();
+    assert_eq!(transfer.phase, downloads::Phase::Saving);
+    assert!(!commands.iter().any(|cmd| matches!(
+        cmd,
+        kobo_sdk::Command::Store(kobo_sdk::StoreRequest::ShelfWrite { .. })
+    )));
+    let book = computer_book();
+    let commands = r.task_outcome(task, TaskOutcome::Completed(book.clone()));
+    assert!(commands
+        .iter()
+        .any(|cmd| matches!(cmd, kobo_sdk::Command::Cancel(_))));
+    store.pump(&mut r, commands);
+    saved_article(&store, &r);
+    let key = r.app().downloads.transfer.as_ref().unwrap().key.clone();
+    assert_eq!(store.shelf[&key], book);
+    assert!(
+        key.starts_with("download-tide-pools-as-the-compu-"),
+        "{key}"
+    );
+}
+
+#[test]
+fn a_computer_that_does_not_answer_on_either_address_leaves_the_book_to_the_reader() {
+    let mut store = Store::default();
+    let (mut r, commands) = export_through_the_computer(&mut store);
+    let (first, ..) = export_request(&commands).unwrap();
+    let commands = r.task_outcome(first, TaskOutcome::Failed(TaskError::Unreachable));
+    let (second, url, _) = export_request(&commands).expect("the other address is tried");
+    assert_eq!(url, "https://mac.tail.ts.net:9331/browser/export");
+    assert!(naps(&commands).is_empty());
+    let commands = r.task_outcome(second, TaskOutcome::Failed(TaskError::Unreachable));
+    assert!(export_request(&commands).is_none());
+    store.pump(&mut r, commands);
+    let saved = saved_article(&store, &r);
+    assert!(saved.contains("Observation 10."));
+}
+
+#[test]
+fn a_computer_that_made_no_book_is_not_asked_again_over_its_other_address() {
+    for answer in [
+        TaskOutcome::Failed(TaskError::NotFound),
+        TaskOutcome::Failed(TaskError::Unauthorized),
+        TaskOutcome::Completed(b"<html>not a book</html>".to_vec()),
+    ] {
+        let mut store = Store::default();
+        let (mut r, commands) = export_through_the_computer(&mut store);
+        let (task, ..) = export_request(&commands).unwrap();
+        let commands = r.task_outcome(task, answer);
+        assert!(export_request(&commands).is_none());
+        store.pump(&mut r, commands);
+        assert!(saved_article(&store, &r).contains("Observation 10."));
+    }
+}
+
+#[test]
+fn a_computer_still_working_at_the_deadline_is_left_and_the_reader_makes_the_book() {
+    let mut store = Store::default();
+    let (mut r, commands) = export_through_the_computer(&mut store);
+    let (task, ..) = export_request(&commands).unwrap();
+    let deadline = naps(&commands)[0];
+    let commands = r.task_outcome(deadline, TaskOutcome::Completed(Vec::new()));
+    assert!(commands
+        .iter()
+        .any(|cmd| matches!(cmd, kobo_sdk::Command::Cancel(cancelled) if *cancelled == task)));
+    store.pump(&mut r, commands);
+    assert!(saved_article(&store, &r).contains("Observation 10."));
+    // A book that comes after all is not saved over the reader's own.
+    let key = r.app().downloads.transfer.as_ref().unwrap().key.clone();
+    let commands = r.task_outcome(task, TaskOutcome::Completed(computer_book()));
+    store.pump(&mut r, commands);
+    assert!(String::from_utf8_lossy(&store.shelf[&key]).contains("Observation 10."));
+}
+
+#[test]
+fn the_article_waits_on_its_saving_screen_while_the_computer_works() {
+    let mut store = Store::default();
+    let (mut r, _) = export_through_the_computer(&mut store);
+    for action in [
+        ActionId::BACK,
+        action_id("download-done"),
+        action_id("export-reader"),
+    ] {
+        let commands = r.action(action);
+        assert!(export_request(&commands).is_none());
+        assert!(r.app().downloads.visible);
+        assert_eq!(
+            r.app().downloads.transfer.as_ref().unwrap().phase,
+            downloads::Phase::Saving
+        );
+    }
+}
+
 #[test]
 fn failed_page_request_keeps_the_article_instead_of_the_menu() {
     let mut r = runner(TextScale::Default);

@@ -1,5 +1,6 @@
 //! Optional Chromium snapshots and live tabs. Only the reader paired for Browse has this
 //! capability. In particular the short code used by Deck cannot invoke it.
+pub mod export;
 pub mod live;
 use crate::http::{respond_json, Request};
 use command_group::CommandGroup;
@@ -125,25 +126,81 @@ pub(crate) fn renderer() -> Option<Command> {
 }
 
 fn render(url: &str, viewport: Option<&str>) -> Option<Vec<u8>> {
-    let mut child = renderer()?
+    let html = run_renderer(
+        url,
+        &[("KOBO_VIEWPORT", viewport.unwrap_or_default())],
+        LIMIT,
+        Duration::from_secs(12),
+    )?;
+    (html.is_empty() || html.starts_with(b"<html") || html.starts_with(b"CBP1")).then_some(html)
+}
+
+/// The most a whole page for the clipper may be, with the line in front
+/// that says where it ended. The renderer keeps the page itself to 4 MiB.
+const ARTICLE_LIMIT: usize = 4 * 1024 * 1024 + 8192;
+
+/// `kobo-sidekickd --read-page URL --out FILE`: the page as Chrome shows it,
+/// for `kobo clip` making a book that Export to Reader in Browse asked for.
+///
+/// It answers the way the clipper reads any page reader: the page in the
+/// file, then the address the page ended at and its status on the output.
+/// Only a page that loaded with a success status is written, so `status
+/// 200` is all it ever says; any other ends with an error and the
+/// clipper keeps what its own download found.
+///
+/// # Errors
+///
+/// When Node or a browser is missing, the page did not load, or the file
+/// could not be written.
+pub fn read_page(address: &str, out: &std::path::Path) -> Result<(), String> {
+    let page = run_renderer(
+        address,
+        &[("KOBO_ARTICLE", "1")],
+        ARTICLE_LIMIT,
+        Duration::from_secs(20),
+    )
+    .ok_or("the page did not load in the browser")?;
+    let (ended_at, html) = split_page(&page).ok_or("the page did not load in the browser")?;
+    std::fs::write(out, html).map_err(|error| format!("{}: {error}", out.display()))?;
+    println!("{ended_at}\nstatus 200");
+    Ok(())
+}
+
+/// The address a whole page ended at and the page, from the renderer's
+/// answer: the address on the first line, the page after it.
+fn split_page(answer: &[u8]) -> Option<(&str, &[u8])> {
+    let end = answer.iter().position(|byte| *byte == b'\n')?;
+    let ended_at = std::str::from_utf8(&answer[..end]).ok()?;
+    let html = &answer[end + 1..];
+    (ended_at.starts_with("https://") && !html.is_empty()).then_some((ended_at, html))
+}
+
+/// Runs the renderer for `url` with `settings` in its environment and
+/// returns what it printed, at most `limit` bytes, if it finished within
+/// `patience`.
+fn run_renderer(
+    url: &str,
+    settings: &[(&str, &str)],
+    limit: usize,
+    patience: Duration,
+) -> Option<Vec<u8>> {
+    let mut command = renderer()?;
+    command
         .args(["-e", include_str!("render.cjs")])
         .env("KOBO_SNAPSHOT_STDIN", "1")
-        .env("KOBO_VIEWPORT", viewport.unwrap_or_default())
+        .envs(settings.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .group_spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let mut child = command.group_spawn().ok()?;
     let sent = child.inner().stdin.take()?.write_all(url.as_bytes());
     let stdout = child.inner().stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut html = Vec::new();
-        stdout.take(LIMIT as u64 + 1).read_to_end(&mut html).ok()?;
-        (html.is_empty()
-            || (html.len() <= LIMIT && (html.starts_with(b"<html") || html.starts_with(b"CBP1"))))
-        .then_some(html)
+        stdout.take(limit as u64 + 1).read_to_end(&mut html).ok()?;
+        (html.len() <= limit).then_some(html)
     });
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + patience;
     while sent.is_ok() && Instant::now() < deadline {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return reader.join().ok()?,
@@ -208,6 +265,21 @@ mod tests {
         ] {
             assert!(renderer.contains(program), "{program} is not in render.cjs");
         }
+    }
+
+    #[test]
+    fn a_whole_page_for_the_clipper_comes_with_the_address_it_ended_at() {
+        let answer = b"https://example.org/story/\n<html><body>Story</body></html>";
+        assert_eq!(
+            split_page(answer),
+            Some((
+                "https://example.org/story/",
+                &b"<html><body>Story</body></html>"[..]
+            ))
+        );
+        assert_eq!(split_page(b""), None);
+        assert_eq!(split_page(b"https://example.org/\n"), None);
+        assert_eq!(split_page(b"<html>no address</html>"), None);
     }
 
     #[test]

@@ -99,6 +99,9 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         Some(("uninstall", rest)) => return super::clip_install::uninstall(rest),
         // Not in the usage: `kobo update` runs it with the new release.
         Some(("refresh", _)) => return super::clip_install::refresh_installed().map(|_| ()),
+        // Not in the usage: the Sidekick helper runs it when Export to
+        // Reader in Browse asks this computer for the book.
+        Some(("for-browse", rest)) => return for_browse(rest),
         _ => {}
     }
     let notify = arguments.iter().any(|word| word == "--notify");
@@ -218,6 +221,28 @@ fn clip(arguments: &[String]) -> Result<String, String> {
         println!("{note}");
     }
     Ok(said)
+}
+
+/// `kobo clip for-browse URL --out FILE [--colour]`: the book Export to
+/// Reader in Browse asked the Sidekick helper for, written where the helper
+/// reads it back.
+///
+/// Made exactly as a clip for the reader is, with the same size limit, so
+/// pictures past it are left out with a note rather than the whole book
+/// refused. Nothing is queued or noted in the history: the reader asked and
+/// is waiting for the answer, and makes the book itself if this fails.
+fn for_browse(arguments: &[String]) -> Result<(), String> {
+    let request = parse(arguments)?;
+    let (Source::Address(_), Some(out), false) = (&request.source, &request.out, request.later)
+    else {
+        return Err("kobo clip for-browse takes a web address and --out FILE".to_owned());
+    };
+    let options = kobo_article::Options {
+        max_book_bytes: READER_BOOK_BYTES,
+        ..request.options
+    };
+    let clipping = make(&request.source, &options)?;
+    fs::write(out, &clipping.epub).map_err(|error| format!("{}: {error}", out.display()))
 }
 
 /// The clipped book as the queue and the reader take it, with the page it
@@ -1023,6 +1048,20 @@ mod tests {
         assert!(!request.options.pictures);
         assert!(matches!(request.source, Source::Address(_)));
         assert!(parse(&words("https://example.org/a --url https://example.org/b")).is_err());
+    }
+
+    #[test]
+    fn a_book_for_browse_is_made_only_from_an_address_into_a_named_file() {
+        for asked in [
+            "https://example.org/a",
+            "page.html --url https://example.org/a --out a.epub",
+            "https://example.org/a --later",
+        ] {
+            let Err(said) = for_browse(&words(asked)) else {
+                panic!("{asked} was accepted");
+            };
+            assert!(said.contains("for-browse"), "{said}");
+        }
     }
 
     #[test]
