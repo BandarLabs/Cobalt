@@ -240,13 +240,16 @@ async function withBrowser(run, timeout) {
   // browser drives the same way, so Edge and Brave serve as well as Chrome.
   const macApps = ["Google Chrome.app/Contents/MacOS/Google Chrome", "Chromium.app/Contents/MacOS/Chromium",
     "Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Brave Browser.app/Contents/MacOS/Brave Browser"];
+  const flatpaks = ["com.google.Chrome", "org.chromium.Chromium", "com.microsoft.Edge", "com.brave.Browser"];
   const windowsRoots = [process.env.ProgramFiles || "C:\\Program Files", process.env["ProgramFiles(x86)"],
     process.env.LOCALAPPDATA].filter(Boolean);
   const executable = process.env.KOBO_CHROMIUM || [
     ...macApps.map(app => path.join("/Applications", app)),
     ...macApps.map(app => path.join(os.homedir(), "Applications", app)),
     "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
-    "/usr/bin/microsoft-edge", "/usr/bin/brave-browser", "/snap/bin/chromium",
+    "/usr/bin/microsoft-edge", "/usr/bin/brave-browser", "/opt/google/chrome/chrome", "/snap/bin/chromium",
+    ...flatpaks.map(name => path.join("/var/lib/flatpak/exports/bin", name)),
+    ...flatpaks.map(name => path.join(os.homedir(), ".local/share/flatpak/exports/bin", name)),
     ...windowsRoots.flatMap(root => ["Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe",
       "BraveSoftware/Brave-Browser/Application/brave.exe"].map(file => path.join(root, file))),
   ].find(file => fs.existsSync(file));

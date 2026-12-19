@@ -196,11 +196,15 @@ mod tests {
             let (bundle, _) = browser.split_once('/').expect("an app bundle");
             assert!(renderer.contains(bundle), "{bundle} is not in render.cjs");
         }
+        for program in kobo_abi::programs::FLATPAK_BROWSERS {
+            assert!(renderer.contains(program), "{program} is not in render.cjs");
+        }
         for program in [
             "msedge.exe",
             "brave.exe",
             "chrome.exe",
             "/usr/bin/brave-browser",
+            "/opt/google/chrome/chrome",
         ] {
             assert!(renderer.contains(program), "{program} is not in render.cjs");
         }

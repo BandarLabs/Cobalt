@@ -886,16 +886,9 @@ fn lock_keeping() -> Option<fs::File> {
         .write(true)
         .open(directory.join(KEEPER_LOCK))
         .ok()?;
-    #[cfg(unix)]
-    {
-        kobo_abi::lock_exclusive(&file).ok()?;
-        Some(file)
-    }
-    #[cfg(not(unix))]
-    {
-        drop(file);
-        None
-    }
+    // Windows keeps no such lock and says so, which is the `None`.
+    kobo_abi::lock_exclusive(&file).ok()?;
+    Some(file)
 }
 
 /// Leaves the note that says this keeper is at work.

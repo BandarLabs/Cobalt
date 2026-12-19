@@ -29,6 +29,9 @@ pub struct Places {
     pub home: Option<PathBuf>,
     /// Fixed places installers put the program on this system.
     pub system: Vec<PathBuf>,
+    /// Version managers outside the home folder, as Windows keeps them: a
+    /// folder of versions, and where the program is inside each.
+    pub managers: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Places {
@@ -40,6 +43,7 @@ impl Places {
             path: std::env::var_os("PATH"),
             home: crate::home_directory(),
             system: system_node(),
+            managers: windows_node_managers(),
         }
     }
 
@@ -51,6 +55,7 @@ impl Places {
             path: None,
             home: crate::home_directory(),
             system: system_chromium(),
+            managers: Vec::new(),
         }
     }
 }
@@ -120,11 +125,15 @@ pub fn find_node(places: &Places) -> Option<PathBuf> {
         }
         candidates.push(home.join("n/bin").join(node_name()));
     }
+    for (versions, inside) in &places.managers {
+        candidates.extend(newest(versions, inside));
+    }
     candidates.into_iter().find(|candidate| runnable(candidate))
 }
 
 /// A Chromium browser in `places`: the one chosen, then the system's
-/// folders, then the owner's own Applications folder.
+/// folders, then the owner's own Applications folder, then browsers
+/// installed for the owner alone as Flatpaks.
 #[must_use]
 pub fn find_chromium(places: &Places) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = places.chosen.iter().cloned().collect();
@@ -134,6 +143,11 @@ pub fn find_chromium(places: &Places) -> Option<PathBuf> {
             MAC_BROWSERS
                 .iter()
                 .map(|inside| home.join("Applications").join(inside)),
+        );
+        candidates.extend(
+            FLATPAK_BROWSERS
+                .iter()
+                .map(|name| home.join(".local/share/flatpak/exports/bin").join(name)),
         );
     }
     candidates.into_iter().find(|candidate| runnable(candidate))
@@ -147,13 +161,29 @@ pub const MAC_BROWSERS: [&str; 4] = [
     "Brave Browser.app/Contents/MacOS/Brave Browser",
 ];
 
+/// The browsers Flathub carries, by the names Flatpak exports them as. Last
+/// on Linux, after every browser installed the usual way: a Flatpak runs in
+/// a sandbox the renderer has not been tried in.
+pub const FLATPAK_BROWSERS: [&str; 4] = [
+    "com.google.Chrome",
+    "org.chromium.Chromium",
+    "com.microsoft.Edge",
+    "com.brave.Browser",
+];
+
 /// Where Homebrew and the system put Node.
 fn system_node() -> Vec<PathBuf> {
     if cfg!(windows) {
-        program_files()
+        // The Node installer, and Volta's shims for the owner alone.
+        let mut found: Vec<PathBuf> = program_files()
             .into_iter()
-            .map(|root| root.join("nodejs/node.exe"))
-            .collect()
+            .map(|root| root.join("nodejs").join("node.exe"))
+            .collect();
+        found.extend(
+            windows_folder("LOCALAPPDATA")
+                .map(|root| root.join("Volta").join("bin").join("node.exe")),
+        );
+        found
     } else {
         [
             "/opt/homebrew/bin/node",
@@ -195,12 +225,44 @@ fn system_chromium() -> Vec<PathBuf> {
             "/usr/bin/google-chrome-stable",
             "/usr/bin/microsoft-edge",
             "/usr/bin/brave-browser",
+            "/opt/google/chrome/chrome",
             "/snap/bin/chromium",
         ]
         .into_iter()
         .map(PathBuf::from)
+        .chain(
+            FLATPAK_BROWSERS
+                .iter()
+                .map(|name| Path::new("/var/lib/flatpak/exports/bin").join(name)),
+        )
         .collect()
     }
+}
+
+/// The version managers Windows keeps outside the home folder: nvm for
+/// Windows, one folder per version with node.exe in it, and fnm.
+fn windows_node_managers() -> Vec<(PathBuf, PathBuf)> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    windows_folder("APPDATA")
+        .map(|roaming| {
+            vec![
+                (roaming.join("nvm"), PathBuf::from("node.exe")),
+                (
+                    roaming.join("fnm").join("node-versions"),
+                    Path::new("installation").join("node.exe"),
+                ),
+            ]
+        })
+        .unwrap_or_default()
+}
+
+/// A folder Windows names in the environment, when it is set.
+fn windows_folder(variable: &str) -> Option<PathBuf> {
+    std::env::var_os(variable)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Both Program Files folders, which Windows names in the environment.
@@ -335,6 +397,7 @@ mod tests {
             path: Some(std::env::join_paths([root.join("path")]).expect("a PATH")),
             home: None,
             system: vec![system],
+            managers: Vec::new(),
         };
         assert_eq!(find_node(&places), Some(chosen));
         let unnamed = Places {
@@ -371,6 +434,40 @@ mod tests {
         assert_eq!(find_chromium(&places), Some(brave));
         let chrome = program(&root.join("Applications").join(MAC_BROWSERS[0]));
         assert_eq!(find_chromium(&places), Some(chrome));
+        fs::remove_dir_all(root).expect("clean up");
+    }
+
+    #[test]
+    fn node_from_nvm_for_windows_is_found_in_its_own_folder_of_versions() {
+        let root = scratch("nvm-windows");
+        let roaming = root.join("AppData/Roaming/nvm");
+        program(&roaming.join("v18.20.0").join(node_name()));
+        let newest = program(&roaming.join("v20.11.1").join(node_name()));
+        let places = Places {
+            managers: vec![(roaming, PathBuf::from(node_name()))],
+            ..Places::default()
+        };
+        assert_eq!(find_node(&places), Some(newest));
+        fs::remove_dir_all(root).expect("clean up");
+    }
+
+    #[test]
+    fn a_browser_installed_as_a_flatpak_for_the_owner_alone_is_found_last() {
+        let root = scratch("flatpak");
+        let home = root.join("home");
+        let flatpak = program(
+            &home
+                .join(".local/share/flatpak/exports/bin")
+                .join(FLATPAK_BROWSERS[1]),
+        );
+        let places = Places {
+            home: Some(home),
+            system: vec![root.join("usr/bin/chromium")],
+            ..Places::default()
+        };
+        assert_eq!(find_chromium(&places), Some(flatpak));
+        let usual = program(&root.join("usr/bin/chromium"));
+        assert_eq!(find_chromium(&places), Some(usual));
         fs::remove_dir_all(root).expect("clean up");
     }
 
