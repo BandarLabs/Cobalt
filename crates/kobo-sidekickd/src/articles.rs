@@ -129,11 +129,16 @@ fn problem(reason: &str) -> String {
 
 /// The companion `kobo sidekick run` named, then the one beside this helper,
 /// as a release unpacks them, then whatever is on PATH.
-fn companion() -> PathBuf {
+///
+/// Beside it on Windows is `kobo.exe`, so the name carries the system's
+/// suffix; without it a helper started by hand there never found the one
+/// beside it.
+pub(crate) fn companion() -> PathBuf {
     let named = std::env::var_os(COMPANION_VARIABLE).map(PathBuf::from);
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|here| here.parent().map(|folder| folder.join("kobo")));
+    let beside = std::env::current_exe().ok().and_then(|here| {
+        here.parent()
+            .map(|folder| folder.join(format!("kobo{}", std::env::consts::EXE_SUFFIX)))
+    });
     named
         .into_iter()
         .chain(beside)
