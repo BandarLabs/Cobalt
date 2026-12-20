@@ -3448,6 +3448,9 @@ fn layout_overlay(
         layout
             .nodes
             .iter()
+            // The empty RichText node spans the entire paragraph for hit
+            // testing. Only a line with ink can be cut by the panel.
+            .filter(|n| !n.text_lines.is_empty())
             .filter(|n| {
                 matches!(
                     n.kind,

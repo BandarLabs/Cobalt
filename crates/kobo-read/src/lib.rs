@@ -7420,6 +7420,45 @@ mod tests {
     }
 
     #[test]
+    fn the_type_panel_covers_only_the_intersecting_line_of_a_long_paragraph() {
+        let metrics = panel();
+        let document = Document {
+            blocks: vec![Block::Paragraph(
+                "The road winds along the river. ".repeat(150),
+            )],
+            is_epub: true,
+            ..Document::default()
+        };
+        let mut reader = Reader::open(document, Memory::default(), &metrics);
+        reader.act(action::CONTROLS, &metrics);
+        let layout = reader
+            .screen("The road")
+            .layout_with(&metrics, &kobo_ui::Chrome::with_back(true));
+        let shelf = layout
+            .nodes
+            .iter()
+            .find(|node| node.kind == kobo_ui::LayoutKind::Overlay)
+            .unwrap()
+            .rect;
+        let lines = layout.nodes.iter().filter(|node| {
+            !node.text_lines.is_empty()
+                && matches!(
+                    node.kind,
+                    kobo_ui::LayoutKind::RichText(_) | kobo_ui::LayoutKind::JustifiedText(..)
+                )
+        });
+        assert!(
+            lines
+                .clone()
+                .any(|line| line.rect.y + line.rect.height <= shelf.y),
+            "{shelf:?}"
+        );
+        assert!(!lines
+            .clone()
+            .any(|line| line.rect.y < shelf.y && line.rect.y + line.rect.height > shelf.y));
+    }
+
+    #[test]
     fn the_controls_panel_carries_every_reading_control() {
         let mut reader = reader(40);
         reader.act(action::CONTROLS, &panel());
