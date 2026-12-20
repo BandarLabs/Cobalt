@@ -628,6 +628,25 @@ impl Audiobook {
     /// Where the player is in the book playing, as its row says it.
     fn player_status(&self) -> Option<String> {
         let player = self.player.as_ref()?;
+        if player.duration().is_zero() {
+            if let Some(saved) = self
+                .place_of(self.playing.as_deref()?)
+                .filter(|p| p.duration_ms > 0)
+            {
+                return Some(format!(
+                    "{} left",
+                    span(saved.duration_ms.saturating_sub(saved.position_ms))
+                ));
+            }
+            return Some(
+                if player.playback() == kobo_sdk::AudioPlaybackState::Loading {
+                    "Loading…"
+                } else {
+                    "Duration unavailable"
+                }
+                .into(),
+            );
+        }
         let left = player
             .duration()
             .saturating_sub(player.position())
@@ -693,6 +712,9 @@ impl Audiobook {
                     "{} left",
                     span(place.duration_ms.saturating_sub(place.position_ms))
                 )
+            }
+            Some(place) if place.duration_ms > 0 => {
+                format!("{} · {}", kind_badge(book.kind), span(place.duration_ms))
             }
             _ => {
                 let mut state = kind_badge(book.kind).to_owned();
@@ -938,8 +960,7 @@ impl Audiobook {
             old.pause(context);
         }
         self.note_place(context, true);
-        player.start(context);
-        player.play(context);
+        player.open_book(context);
         self.saved_position_ms = 0;
         self.player = Some(player);
         self.playing = Some(id);
