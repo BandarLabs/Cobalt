@@ -29,6 +29,14 @@ fn provider(app: &str) -> Option<Provider> {
             port: 43781,
             options: "token_access_type=offline&scope=files.metadata.read%20files.content.read",
         }),
+        "google-drive" => Some(Provider {
+            id: "google-drive",
+            key: option_env!("COBALT_GOOGLE_CLIENT_ID").unwrap_or(""),
+            authorize: "https://accounts.google.com/o/oauth2/v2/auth",
+            token: "https://oauth2.googleapis.com/token",
+            port: 0,
+            options: "access_type=offline&prompt=consent&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.readonly",
+        }),
         _ => None,
     }
 }
@@ -197,6 +205,9 @@ pub(crate) fn connect(app: &str, args: &[String]) -> Result<(), String> {
     let challenge = url64(digest::digest(&digest::SHA256, verifier.as_bytes()).as_ref());
     let key = escape(p.key);
     let url=format!("{}?response_type=code&client_id={key}&redirect_uri={redirect}&code_challenge={challenge}&code_challenge_method=S256&state={state}&{}",p.authorize,p.options);
+    if app == "google-drive" {
+        println!("Google grants read access to all Drive files. Cobalt looks for books in the Cobalt folder at the top of My Drive and its subfolders.");
+    }
     println!("Finish sign-in in your browser. Keep Cobalt open.");
     super::ui::open_in_browser(&url).map_err(|_| "Could not open the default browser.")?;
     let code = listen(&listener, &host, &state)?;

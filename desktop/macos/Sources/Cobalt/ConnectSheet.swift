@@ -35,6 +35,9 @@ struct ConnectSheet: View {
                         done(job)
                     } else {
                         Text("Use your browser to sign in once. The reader can then download books over Wi-Fi without this Mac.")
+                        if entry.id == "google-drive" {
+                            Text("Google grants read access to all Drive files. Create one Cobalt folder at the top of My Drive. Cobalt looks for books there and in its subfolders.")
+                        }
                         if readers.count > 1 {
                             Picker("Reader", selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
                                 ForEach(readers) { reader in
@@ -188,5 +191,5 @@ struct ConnectSheet: View {
 }
 
 extension StoreEntry {
-    var usesBrowserSignIn: Bool { id == "dropbox" }
+    var usesBrowserSignIn: Bool { id == "dropbox" || id == "google-drive" }
 }

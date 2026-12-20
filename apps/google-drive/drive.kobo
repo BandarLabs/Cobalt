@@ -1,0 +1,4 @@
+wait-for Google Drive
+expect kobo connect google-drive
+clean
+shot google-drive-setup

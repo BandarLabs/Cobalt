@@ -1,0 +1,27 @@
+{
+  "id": "google-drive",
+  "display_name": "Google Drive",
+  "short_label": "Drive",
+  "summary": "Save books from the Cobalt folder in My Drive for offline reading.",
+  "page_description": "Download a title or sync the folder over Wi-Fi. Open saved copies offline in Books. An independent client for Google Drive.",
+  "version": "0.1.0",
+  "release_notes": "Connect once in your browser, then refresh and download on the reader.",
+  "glyph": "books",
+  "capabilities": [
+    "network"
+  ],
+  "setup": {
+    "steps": [
+      {
+        "text": "Create one folder named Cobalt at the top of My Drive. Add your books there."
+      },
+      {
+        "text": "Google grants read access to all Drive files. Cobalt looks for books in that folder and its subfolders. Keep your reader awake during sign-in.",
+        "command": "kobo connect google-drive"
+      },
+      {
+        "text": "Open Google Drive on your reader and tap Refresh."
+      }
+    ]
+  }
+}
