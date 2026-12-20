@@ -458,6 +458,8 @@ def run_app(app, kobo, out, environment, timeout, bare=False, route_override=Non
         if seed_root is not None and Path(seed_root).is_dir():
             shutil.copytree(seed_root, state, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns('*.sock'))
+        if app == 'browser' and route and 'tap-id samples' in route.read_text():
+            env['KOBO_BROWSER_SAMPLES'] = '1'
         if app == 'fanshelf':
             env['FANSHELF_DEMO'] = '1'
         if app == 'backgammon':

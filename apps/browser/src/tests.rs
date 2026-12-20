@@ -165,6 +165,26 @@ fn form_control_screen_fits_on_three_profiles_and_sizes() {
 }
 
 #[test]
+fn the_reader_start_page_and_saved_places_have_no_walkthroughs() {
+    let start = format!("{:?}", Browser::start_screen(false).build());
+    for name in ["Bookmarks", "History", "Downloads"] {
+        assert!(start.contains(name));
+    }
+    assert!(!start.contains("Sample pages"));
+    let mut library = Library::default();
+    let real = Url::parse("https://example.com/samples.browse.invalid").unwrap();
+    let fixture = Url::parse("https://samples.browse.invalid/article.html#pages").unwrap();
+    for url in [real.clone(), fixture] {
+        library.visit(url.clone(), "Article");
+        library.toggle(url, "Article");
+    }
+    remove_sample_places(&mut library);
+    assert_eq!(library.recent, library.bookmarks);
+    assert_eq!(library.recent.len(), 1);
+    assert_eq!(library.recent[0].url, real);
+}
+
+#[test]
 fn samples_action_opens_the_sample_index() {
     let runner = runner(TextScale::Default);
     assert_eq!(title(&runner), "Browse: sample pages");
