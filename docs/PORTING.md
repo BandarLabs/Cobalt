@@ -181,12 +181,14 @@ The owner-run tools, synthetic tap, touch probe, guardian and smoke run, use
 `attended_write_profile`, which sets aside only the firmware branch. They write
 beneath the stock reader, so the branch has no say in where a tap or a frame
 lands. A reader Kobo moves from 4.45 to 4.46 keeps working with them, while a
-different kernel or a 5.x firmware still refuses.
+different kernel or a firmware generation other than 4.x is refused.
 
 When the owner accepts the untested-device notice, Cobalt waives two things
 only: an unmeasured firmware branch, and a panel no one has watched take a
 write. A device code, serial prefix or kernel that disagrees with the profile
-is never waived, and firmware 5.x is always refused.
+is never waived. Standard sessions require 4.x. The separate
+[Qt 6 tab trial](../tools/cobalt-tab/README.md) checks exact builds against
+a fresh probe and a previous hardware observation before taking the screen.
 
 The bounded `kobo smoke-display` operation is the only exception while evidence
 is being gathered. The HAL owns its fixed regions, waveform choices,

@@ -17,6 +17,7 @@ rustbus = { version = "0.19.3", optional = true }
 nix = { version = "0.26", default-features = false, features = ["socket"], optional = true }
 
 [features]
+qt6-pilot = ["device-write"]
 default = []
 device-write = ["kobo-abi/device-write", "dep:rustbus", "dep:nix"]
 

@@ -36,6 +36,16 @@ use std::time::{Duration, Instant};
 /// The supplicant that owns the wireless association.
 pub const SUPPLICANT_EXECUTABLE: &str = "/bin/wpa_supplicant";
 
+/// Keep the original path even in an all-features build on 4.x.
+#[must_use]
+pub fn supplicant_executable() -> &'static str {
+    if cfg!(feature = "qt6-pilot") && !Path::new(SUPPLICANT_EXECUTABLE).is_file() {
+        "/usr/sbin/wpa_supplicant"
+    } else {
+        SUPPLICANT_EXECUTABLE
+    }
+}
+
 /// The DHCP client that owns the address and the default route.
 pub const DHCP_EXECUTABLE: &str = "/sbin/dhcpcd";
 
@@ -238,7 +248,7 @@ impl Connection {
     pub fn capture() -> Self {
         let mut daemons = Vec::new();
         let mut uncertain = Vec::new();
-        for executable in [SUPPLICANT_EXECUTABLE, DHCP_EXECUTABLE] {
+        for executable in [supplicant_executable(), DHCP_EXECUTABLE] {
             match Reader::find_running(executable) {
                 Ok(daemon) => daemons.push(daemon),
                 Err(ReaderError::NotRunning) => {}

@@ -132,7 +132,27 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(feature = "qt6-pilot")]
+mod tab_pilot;
+
 fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    #[cfg(feature = "qt6-pilot")]
+    if arguments == ["--qt6-pilot"] {
+        return tab_pilot::launch();
+    }
+    #[cfg(feature = "qt6-pilot")]
+    if arguments.len() == 2 && arguments[0] == "--restart-from" {
+        let state = Path::new(&arguments[1]);
+        if state.join("tab-pilot").is_file() {
+            // A trial has no release transaction to settle. Recovery must
+            // work even if the user partition disappeared during the crash.
+            return restart_reader(state);
+        }
+    }
+    run_command(arguments)
+}
+
+fn run_command(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     if arguments.is_empty() {
         print_safety_state();
         return Ok(());
@@ -719,7 +739,8 @@ fn restart_reader(state: &Path) -> Result<(), Box<dyn Error>> {
     } else {
         Ok(())
     };
-    let mut reboot_instead = false;
+    // A trial requires a reboot even if recovery cannot reopen the panel.
+    let mut reboot_instead = cfg!(feature = "qt6-pilot") && state.join("tab-pilot").is_file();
     match kobo_hal::probe_device() {
         // Recovery undoes what a session changed, and an owner can run a
         // session on a profile that is not yet write-ready, so the hardware
@@ -728,7 +749,7 @@ fn restart_reader(state: &Path) -> Result<(), Box<dyn Error>> {
             .or_else(|blockers| kobo_profile::claimed_profile(&snapshot).ok_or(blockers))
         {
             Ok(profile) => {
-                reboot_instead = profile.hand_back == kobo_profile::HandBack::Reboot;
+                reboot_instead |= profile.hand_back == kobo_profile::HandBack::Reboot;
                 light_recovery = kobo_hal::frontlight::Frontlight::recover(state)
                     .map_err(|error| format!("front light recovery failed: {error}"))
                     .map(|restored| {
@@ -742,9 +763,9 @@ fn restart_reader(state: &Path) -> Result<(), Box<dyn Error>> {
                 }
                 let mut executables = profile.leftover_radio_daemons.to_vec();
                 if profile.reap_nickel_supplicant
-                    && !executables.contains(&kobo_hal::network::SUPPLICANT_EXECUTABLE)
+                    && !executables.contains(&kobo_hal::network::supplicant_executable())
                 {
-                    executables.push(kobo_hal::network::SUPPLICANT_EXECUTABLE);
+                    executables.push(kobo_hal::network::supplicant_executable());
                 }
                 device::reap_leftover_radio_daemons(&executables);
             }

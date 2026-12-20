@@ -291,6 +291,8 @@ enum WritePolicy {
     /// rather than here, so that what an owner may agree to is written down
     /// beside the reasons rather than beside the framebuffer.
     OwnerAccepted,
+    #[cfg(feature = "qt6-pilot")]
+    TabPilot,
 }
 
 pub use kobo_profile::Standing;
@@ -327,6 +329,45 @@ fn resolve_profile(
     let profile = kobo_profile::provisional::profile_from_probe(snapshot, touch_transform)
         .map_err(|error| DisplayError::ProfileRejected(vec![error]))?;
     Ok((profile, Standing::Unmeasured))
+}
+
+#[cfg(feature = "qt6-pilot")]
+fn pilot_profile(
+    live: &DeviceSnapshot,
+    previous: &kobo_profile::observation::Observation,
+) -> Result<&'static DeviceProfile, DisplayError> {
+    if previous.origin != kobo_profile::observation::Origin::DeviceProbe
+        || previous.snapshot != *live
+    {
+        return Err(DisplayError::ProfileRejected(vec![
+            "the diagnostic differs from the live reader".into(),
+        ]));
+    }
+    let profile = kobo_profile::claimed_profile(live).ok_or_else(|| {
+        DisplayError::ProfileRejected(vec!["no matching tab pilot hardware".into()])
+    })?;
+    // The plugin, USB installer and runtime use the same exact tuples.
+    let firmware = live
+        .identity
+        .firmware_version
+        .as_deref()
+        .unwrap_or_default();
+    let target = format!(
+        "TARGET({},{},{firmware},6)",
+        profile.serial_prefix, profile.device_code
+    );
+    if !include_str!("../../../tools/cobalt-tab/targets.inc")
+        .lines()
+        .any(|row| row == target)
+        || profile.hand_back != kobo_profile::HandBack::Reboot
+        || !profile.write_ready
+        || live.identity.kernel_release.as_deref() != Some(profile.kernel_release)
+    {
+        return Err(DisplayError::ProfileRejected(vec![
+            "unsupported tab pilot target".into(),
+        ]));
+    }
+    Ok(profile)
 }
 
 impl DisplaySession {
@@ -387,6 +428,25 @@ impl DisplaySession {
         Ok((session, standing))
     }
 
+    /// The previous observation can veto a launch, never supply live measurements.
+    ///
+    /// # Errors
+    /// Refuses a different probe, unsupported build, or any hardware mismatch.
+    #[cfg(feature = "qt6-pilot")]
+    pub fn open_tab_pilot(
+        unlock: Option<&str>,
+        previous: &kobo_profile::observation::Observation,
+    ) -> Result<(Self, Standing), DisplayError> {
+        if unlock != Some(OWNER_UNLOCK_PHRASE) {
+            return Err(DisplayError::UnlockMissing);
+        }
+        let live = probe_device().map_err(DisplayError::Probe)?;
+        let profile = pilot_profile(&live, previous)?;
+        let session =
+            Self::open_verified(profile, live, Path::new("/dev/fb0"), WritePolicy::TabPilot)?;
+        Ok((session, Standing::UntestedFirmware))
+    }
+
     fn open_for_attended_validation() -> Result<Self, DisplayError> {
         let snapshot = probe_device().map_err(DisplayError::Probe)?;
         let profile = kobo_profile::identify_profile(&snapshot).ok_or_else(|| {
@@ -415,6 +475,11 @@ impl DisplaySession {
         let mut blockers = report.write_blockers;
         match policy {
             WritePolicy::ReadyOnly => {}
+            // The pilot requires an exact build, kernel, identity and panel match.
+            #[cfg(feature = "qt6-pilot")]
+            WritePolicy::TabPilot => {
+                blockers.retain(|b| !b.starts_with(kobo_profile::FIRMWARE_GENERATION_BLOCKER));
+            }
             WritePolicy::Attended => blockers = profile.attended_write_blockers(&snapshot),
             WritePolicy::AttendedCandidateValidation => {
                 blockers = profile.attended_write_blockers(&snapshot);
@@ -1405,6 +1470,61 @@ mod tests {
             .adopt_touch_calibration(kobo_profile::calibration::ALL_MAPPINGS[0])
             .is_err());
         assert!(std::ptr::eq(display.profile(), adopted));
+    }
+
+    #[cfg(feature = "qt6-pilot")]
+    #[test]
+    fn tab_requires_both_a_matching_report_and_live_hardware() {
+        use kobo_profile::observation::{Observation, Origin};
+        for profile in [
+            &CLARA_BW_391,
+            &kobo_profile::CLARA_COLOUR_393,
+            &kobo_profile::LIBRA_COLOUR_390,
+        ] {
+            let prefix = format!("TARGET({},{},", profile.serial_prefix, profile.device_code);
+            let builds: Vec<_> = include_str!("../../../tools/cobalt-tab/targets.inc")
+                .lines()
+                .filter_map(|line| line.strip_prefix(&prefix)?.strip_suffix(",6)"))
+                .collect();
+            assert_eq!(builds.len(), 3);
+            for fw in builds {
+                let live = snapshot_for(
+                    profile,
+                    IdentitySnapshot {
+                        serial_prefix: Some(profile.serial_prefix.into()),
+                        firmware_version: Some(fw.into()),
+                        kernel_release: Some(profile.kernel_release.into()),
+                        device_code: Some(profile.device_code),
+                    },
+                );
+                let mut report = Observation::probe(live.clone(), 1);
+                assert_eq!(super::pilot_profile(&live, &report).unwrap().id, profile.id);
+                assert!(!profile.unwaivable_write_blockers(&live).is_empty());
+                report.origin = Origin::SyntheticFixture;
+                assert!(super::pilot_profile(&live, &report).is_err());
+                let mut changed = live.clone();
+                changed.identity.firmware_version = Some("6.99.0".into());
+                assert!(
+                    super::pilot_profile(&changed, &Observation::probe(changed.clone(), 1))
+                        .is_err()
+                );
+                changed = live.clone();
+                changed.identity.kernel_release = Some("4.9.78".into());
+                assert!(
+                    super::pilot_profile(&changed, &Observation::probe(changed.clone(), 1))
+                        .is_err()
+                );
+                changed = live.clone();
+                changed.touch = None;
+                assert!(
+                    super::pilot_profile(&changed, &Observation::probe(changed.clone(), 1))
+                        .is_err()
+                );
+                assert!(super::pilot_profile(&live, &Observation::probe(changed, 1)).is_err());
+            }
+        }
+        let old = matched_snapshot();
+        assert!(super::pilot_profile(&old, &Observation::probe(old.clone(), 1)).is_err());
     }
 
     fn matched_snapshot() -> DeviceSnapshot {

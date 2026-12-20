@@ -42,6 +42,14 @@ const PING: &str = "com.kobo.watchdog.Sickel.Ping";
 const DBUS_SEND: &str = "/bin/dbus-send";
 const DBUS_MONITOR: &str = "/bin/dbus-monitor";
 
+fn bus_tool(legacy: &'static str, modern: &'static str) -> &'static str {
+    if cfg!(feature = "qt6-pilot") && !std::path::Path::new(legacy).is_file() {
+        modern
+    } else {
+        legacy
+    }
+}
+
 #[derive(Debug)]
 pub enum SupervisorError {
     /// The reader's environment carried no session bus address, so there is no
@@ -348,7 +356,7 @@ impl fmt::Display for ResumedAfter {
 /// never produce two pings under one name. The reader holds one connection for
 /// its lifetime, so all of its pings share a name.
 fn wait_for_heartbeat(session_bus: &str, wait: Duration) -> ResumedAfter {
-    let child = Command::new(DBUS_MONITOR)
+    let child = Command::new(bus_tool(DBUS_MONITOR, "/usr/bin/dbus-monitor"))
         .arg("--session")
         .arg(format!(
             "type='method_call',interface='{SERVICE}',member='Ping'"
@@ -441,7 +449,7 @@ pub fn resume_with(session_bus: Option<&OsStr>) -> Result<(), SupervisorError> {
 }
 
 fn call(session_bus: &str, method: &str) -> Result<(), String> {
-    let output = Command::new(DBUS_SEND)
+    let output = Command::new(bus_tool(DBUS_SEND, "/usr/bin/dbus-send"))
         .arg("--session")
         // Without this `dbus-send` marks the message as expecting no reply and
         // exits zero the moment it has been written to the socket. Every way

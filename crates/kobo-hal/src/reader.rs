@@ -65,6 +65,9 @@ pub struct StatusDrain {
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
+/// An open, nonblocking firmware FIFO. Reserving it does not consume events.
+pub struct ReservedStatus(fs::File);
+
 impl StatusDrain {
     /// Starts reading the firmware's pipe, or returns `None` where there is
     /// none to read.
@@ -74,21 +77,36 @@ impl StatusDrain {
     }
 
     fn start_at(path: &Path) -> Option<Self> {
-        use std::io::Read as _;
+        Self::drain(Self::reserve(path)?)
+    }
+
+    /// Hold the FIFO across the reader's exit without consuming its events.
+    #[must_use]
+    pub fn reserve(path: &Path) -> Option<ReservedStatus> {
         use std::os::unix::fs::FileTypeExt as _;
         // Only ever a pipe. A file of that name would be read to its end and
         // nothing would be gained, and it is not this module's to empty.
-        if !fs::metadata(path).ok()?.file_type().is_fifo() {
+        if !fs::symlink_metadata(path).ok()?.file_type().is_fifo() {
             return None;
         }
         // For writing as well as reading: the open then never waits for a
         // writer, and the pipe never reads as closed between two of them.
-        let mut pipe = fs::OpenOptions::new()
+        let pipe = fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(path)
             .ok()?;
+        if !pipe.metadata().ok()?.file_type().is_fifo() {
+            return None;
+        }
         kobo_abi::set_nonblocking(&pipe).ok()?;
+        Some(ReservedStatus(pipe))
+    }
+
+    /// Start consuming reports only after the reader has stopped.
+    #[must_use]
+    pub fn drain(ReservedStatus(mut pipe): ReservedStatus) -> Option<Self> {
+        use std::io::Read as _;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopping = std::sync::Arc::clone(&stop);
         let worker = std::thread::Builder::new()
@@ -958,7 +976,11 @@ mod tests {
             .status()
             .expect("mkfifo to run")
             .success());
-        let drain = StatusDrain::start_at(&pipe).expect("a pipe to read");
+        let redirect = folder.join("redirect");
+        std::os::unix::fs::symlink(&pipe, &redirect).expect("link to the pipe");
+        assert!(StatusDrain::reserve(&redirect).is_none());
+        let reserved = StatusDrain::reserve(&pipe).expect("reserve before stopping");
+        let drain = StatusDrain::drain(reserved).expect("a pipe to read");
         // Far more than a pipe holds, the way a long session's reports are:
         // each open and each write returns only because something reads.
         let (done, finished) = std::sync::mpsc::channel();
