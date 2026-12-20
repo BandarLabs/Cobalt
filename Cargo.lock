@@ -1199,6 +1199,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-cloud-ui"
+version = "0.3.78"
+dependencies = [
+ "kobo-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "kobo-comic"
 version = "0.3.78"
 dependencies = [
@@ -1269,6 +1277,14 @@ dependencies = [
  "kobo-sdk",
  "kobo-state",
  "kobo-ui",
+]
+
+[[package]]
+name = "kobo-dropbox"
+version = "0.3.78"
+dependencies = [
+ "kobo-cloud-ui",
+ "kobo-sdk",
 ]
 
 [[package]]
@@ -2110,6 +2126,7 @@ dependencies = [
  "p256",
  "ring",
  "rustls",
+ "serde_json",
  "webpki-roots",
 ]
 

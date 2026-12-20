@@ -5173,7 +5173,11 @@ fn simulated_tasks(name: &str, declared: &kobo_policy::Declared) -> TaskRunner {
     let app = name.to_owned();
     runner
         .with_fetch(Arc::new(kobo_net::fetch_from_controlled))
-        .with_post(Arc::new(kobo_net::post_controlled))
+        .with_post(kobod::cloud::poster(
+            name,
+            &simulated_secrets_root(),
+            &simulated_library_root(),
+        ))
         .with_updates(Arc::new(kobo_net::write_controlled))
         .with_line_streams(Arc::new(kobo_net::LineStreams::default()))
         .with_credential_policy(Arc::new(

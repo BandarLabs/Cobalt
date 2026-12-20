@@ -1043,7 +1043,7 @@ fn serve_application(
     let tasks = std::sync::Arc::new(std::sync::Mutex::new(
         TaskRunner::simulated(&app_data_root)
             .with_fetch(std::sync::Arc::new(kobo_net::fetch_from_controlled))
-            .with_post(std::sync::Arc::new(kobo_net::post_controlled))
+            .with_post(kobod::cloud::poster(name, &secrets, &app_data_root))
             .with_line_streams(std::sync::Arc::new(kobo_net::LineStreams::default()))
             .with_app_secrets(&secrets, name)
             .with_credential_policy(std::sync::Arc::new(

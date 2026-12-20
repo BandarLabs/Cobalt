@@ -25,6 +25,7 @@ mod clip;
 mod clip_delivery;
 mod clip_host;
 mod clip_install;
+mod cloud;
 mod connect;
 mod console;
 mod deck;

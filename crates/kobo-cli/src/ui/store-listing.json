@@ -9,6 +9,7 @@
         "brief",
         "browser",
         "calibre-web",
+        "dropbox",
         "fanshelf",
         "gutenbird",
         "hn",
@@ -309,6 +310,14 @@
       {
         "name": "draft/copy-ready.png",
         "caption": "A copy ready for your computer",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "dropbox": [
+      {
+        "name": "dropbox.png",
+        "caption": "Connecting Dropbox to Cobalt from a computer in the reader simulator.",
         "width": 1072,
         "height": 1448
       }

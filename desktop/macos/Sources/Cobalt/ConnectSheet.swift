@@ -25,7 +25,40 @@ struct ConnectSheet: View {
         // Read through a timeline so the count of seconds moves while the
         // command is running and nothing else is changing.
         TimelineView(.periodic(from: .now, by: 1)) { _ in
-            if let desk, let entry, let form = entry.account {
+            if let desk, let entry, entry.usesBrowserSignIn {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Connect \(entry.title)").font(.headline)
+                    if let job = desk.job, job.running {
+                        Text("Complete sign-in in your browser. Keep your reader awake.")
+                        running(job)
+                    } else if let job = desk.job, job.ok == true {
+                        done(job)
+                    } else {
+                        Text("Use your browser to sign in once. The reader can then download books over Wi-Fi without this Mac.")
+                        if readers.count > 1 {
+                            Picker("Reader", selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
+                                ForEach(readers) { reader in
+                                    Text(reader.name).tag(reader.name)
+                                }
+                            }
+                        }
+                        if nobody { Notice("Set up your reader first.") }
+                        if let job = desk.job, job.failed { Notice(job.whyFailed, kind: .caution) }
+                        if !desk.problem.isEmpty { Notice(desk.problem, kind: .caution) }
+                        HStack {
+                            Button("Cancel", role: .cancel) { store.closeConnect() }
+                            Spacer()
+                            Button("Continue in Browser") {
+                                Task { await store.connect(server: "", username: "", token: "") }
+                            }
+                            .disabled(desk.starting || nobody || store.send.info == nil)
+                            .keyboardShortcut(.defaultAction)
+                        }
+                    }
+                }
+                .padding(Metrics.margin)
+                .frame(width: 460)
+            } else if let desk, let entry, let form = entry.account {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(heading(desk, entry, form))
                         .font(.headline)
@@ -152,4 +185,8 @@ struct ConnectSheet: View {
         guard ready(form), store.connecting?.starting != true else { return }
         Task { await store.connect(server: server, username: username, token: token) }
     }
+}
+
+extension StoreEntry {
+    var usesBrowserSignIn: Bool { id == "dropbox" }
 }

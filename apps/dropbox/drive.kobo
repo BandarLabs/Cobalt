@@ -1,0 +1,4 @@
+wait-for Dropbox
+expect kobo connect dropbox
+clean
+shot dropbox-setup

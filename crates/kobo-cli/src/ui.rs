@@ -410,7 +410,7 @@ fn open_window(window: &Path, handed: &str) -> Option<Child> {
 /// through a shell, so nothing in it is interpreted on the way. On Windows
 /// that rules out `start`, which is a shell built-in and would have its
 /// argument parsed by `cmd`.
-fn open_in_browser(address: &str) -> Result<(), String> {
+pub(crate) fn open_in_browser(address: &str) -> Result<(), String> {
     let mut command = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(windows) {

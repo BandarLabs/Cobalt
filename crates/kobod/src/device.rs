@@ -10271,7 +10271,11 @@ fn start_application(
                 .collect(),
         )
         .with_fetch(Arc::new(kobo_net::fetch_from_controlled))
-        .with_post(Arc::new(kobo_net::post_controlled))
+        .with_post(kobod::cloud::poster(
+            &name,
+            Path::new(SECRETS),
+            Path::new(LIBRARY),
+        ))
         .with_updates(Arc::new(kobo_net::write_controlled))
         .with_line_streams(Arc::new(kobo_net::LineStreams::default()))
         .with_app_secrets(SECRETS, &name)
