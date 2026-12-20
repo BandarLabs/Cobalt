@@ -2503,7 +2503,7 @@ impl KoboApp for Feeds {
     /// The feed icon is orange, and has been since Firefox introduced it in
     /// 2004.
     fn accent(&self) -> Option<kobo_sdk::Accent> {
-        Some(kobo_sdk::Accent::Orange)
+        Some(kobo_sdk::Accent::Cobalt)
     }
 
     fn on_start(&mut self, context: &mut Context) {

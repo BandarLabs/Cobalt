@@ -813,14 +813,14 @@ impl Frame {
             })
             .map_err(|_| "A photo could not be read and was skipped.".to_owned())?;
         let (width, height) = (picture.width(), picture.height());
-        let colour = picture.colour().map(<[u8]>::to_vec);
+        let (grey, colour) = picture.into_planes();
         Ok(Prepared {
             id: id.to_owned(),
             fit,
             digest,
             width,
             height,
-            grey: picture.into_grey(),
+            grey,
             colour,
         })
     }
@@ -1459,6 +1459,25 @@ fn matted(
     (width, height): (u32, u32),
     mat: u32,
 ) -> Result<kobo_image::Picture, kobo_image::ImageError> {
+    // Full-size Libra Colour RGB exceeds the picture transfer limit.
+    // Fit the canvas before resampling so the photo is scaled only once.
+    let limit = (kobo_sdk::MAX_PICTURE_BYTES / 3) as u64;
+    let (width, height, mat) =
+        if picture.colour().is_some() && u64::from(width) * u64::from(height) > limit {
+            let w = (limit * u64::from(width) / u64::from(height))
+                .isqrt()
+                .max(1);
+            let h = (limit * u64::from(height) / u64::from(width))
+                .isqrt()
+                .max(1);
+            (
+                u32::try_from(w).unwrap_or(width),
+                u32::try_from(h).unwrap_or(height),
+                u32::try_from(u64::from(mat) * w / u64::from(width)).unwrap_or(mat),
+            )
+        } else {
+            (width, height, mat)
+        };
     let mat = mat.min(width / 4).min(height / 4);
     let (inner_width, inner_height) = (width - 2 * mat, height - 2 * mat);
     let inner = if fit == FitChoice::Pad {
@@ -1990,6 +2009,25 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(!labels.contains(&"Opening this photograph"));
         assert!(labels.contains(&"No photograph can be opened"));
+    }
+
+    #[test]
+    fn full_screen_photos_reach_both_colour_readers_in_rgb() {
+        let red = [204, 51, 17];
+        let png = kobo_image::encode_png_rgb(32, 24, &red.repeat(32 * 24)).unwrap();
+        for (width, height) in [(1072, 1448), (1264, 1680), (1680, 1264)] {
+            let mut runner = opened_on(&["photo-aaaaaaaaaaaaaaaa"]).showing_colour(true);
+            runner.app_mut().panel_width = width;
+            runner.app_mut().panel_height = height;
+            let commands = runner.store_result(shelf_read("photo-aaaaaaaaaaaaaaaa.png", &png));
+            assert!(runner.app().picture.is_some());
+            assert!(commands.iter().any(|command| matches!(command,
+                Command::PutPicture { format: kobo_sdk::PictureFormat::Rgb, pixels, width: w, height: h, .. }
+                if pixels.len() <= kobo_sdk::MAX_PICTURE_BYTES
+                    && *w >= width * 98 / 100 && *h >= height * 98 / 100
+                    && pixels.chunks_exact(3).any(|pixel| pixel == red)
+            )));
+        }
     }
 
     #[test]

@@ -302,14 +302,13 @@ impl PanelPreview {
                             (target, surface.rgb_at(index).unwrap_or([target; 3]))
                         }
                     };
-                    // An LCD cannot reproduce electrophoretic residue. Retaining
-                    // one sixteenth of the previous displayed value makes stale
-                    // edges visible without claiming hardware-measured physics.
-                    *visible = retain(target, *visible);
+                    // A cleaning waveform clears this region even when the
+                    // update doesn't cover the whole panel.
+                    *visible = settle(update.waveform, target, *visible);
                     if let Some(rgb) = &mut self.visible_rgb {
                         for (channel, target) in target_rgb.iter().enumerate() {
                             if let Some(shown) = rgb.get_mut(index * 3 + channel) {
-                                *shown = retain(*target, *shown);
+                                *shown = settle(update.waveform, *target, *shown);
                             }
                         }
                     }
@@ -350,6 +349,17 @@ impl PanelPreview {
         self.desired.as_ref()
     }
 
+    /// Quantise the view, never the history. Otherwise a small residual
+    /// tone can get stuck at the first step above ink on later updates.
+    pub fn grey_frame(&self, ideal: bool) -> Vec<u8> {
+        let source = self.frame(ideal);
+        if ideal {
+            source.to_vec()
+        } else {
+            source.iter().copied().map(kaleido::level).collect()
+        }
+    }
+
     pub fn frame(&self, ideal: bool) -> &[u8] {
         if ideal {
             &self.ideal
@@ -365,9 +375,15 @@ struct Pending {
     transition: FrameTransition,
 }
 
-/// One sixteenth of what was there before, kept under what is drawn now.
-fn retain(target: u8, shown: u8) -> u8 {
-    u8::try_from((u16::from(target) * 15 + u16::from(shown)) / 16).unwrap_or(target)
+/// Model one sixteenth residue on fast updates. The colour path uses
+/// GC16 with colour flags, so it cleans the same way as greyscale GC16.
+fn settle(waveform: PanelWaveform, target: u8, shown: u8) -> u8 {
+    match waveform {
+        PanelWaveform::Gc16 | PanelWaveform::Colour => target,
+        PanelWaveform::Du | PanelWaveform::Gl16 => {
+            u8::try_from((u16::from(target) * 15 + u16::from(shown)) / 16).unwrap_or(target)
+        }
+    }
 }
 
 /// A frame's colour plane, or its grey plane in every channel when it has
@@ -382,6 +398,45 @@ fn surface_rgb(surface: &Surface) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grey_preview_has_sixteen_steps_without_rounding_the_source() {
+        let mut panel = PanelPreview::new();
+        let mut surface = Surface::new(PROFILE.width as usize, PROFILE.height as usize);
+        for value in 0..=255u8 {
+            surface.pixels[usize::from(value)] = value;
+        }
+        panel.update(&surface);
+        let shown = panel.grey_frame(false);
+        for value in 0..=255u8 {
+            assert_eq!(
+                shown[usize::from(value)],
+                u8::try_from((u16::from(value) + 8) / 17).unwrap() * 17
+            );
+        }
+        assert_eq!(panel.grey_frame(true), surface.pixels);
+        assert_eq!(panel.frame(false), surface.pixels);
+    }
+
+    #[test]
+    fn local_cleaning_removes_residue_only_inside_its_region() {
+        let mut panel = PanelPreview::new();
+        let mut surface = Surface::new(PROFILE.width as usize, PROFILE.height as usize);
+        panel.update(&surface);
+        let far = surface.pixels.len() - 1;
+        surface.pixels[0] = 0;
+        surface.pixels[far] = 0;
+        panel.update(&surface);
+        let ghost = panel.visible[far];
+        assert!(ghost > 0);
+        surface.pixels[0] = 255;
+        panel.clean_next();
+        panel.update(&surface);
+        assert!(!panel.last.as_ref().unwrap().full);
+        assert_eq!(panel.visible[0], 255);
+        assert_eq!(panel.visible[far], ghost);
+        assert_eq!(settle(PanelWaveform::Colour, 68, 255), 68);
+    }
+
     #[test]
     fn synthetic_delay_keeps_panel_busy_and_replays_failure_recovery() {
         let mut panel = PanelPreview::new();

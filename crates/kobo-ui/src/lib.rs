@@ -19,7 +19,7 @@ mod notice;
 mod restart;
 pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
 pub use notice::notice_rect;
-pub use restart::draw_restart;
+pub use restart::{draw_restart, draw_restart_with_appearance};
 pub use wallpaper::{
     draw_chosen, draw_chosen_noted, draw_sleeping, draw_sleeping_noted, ChosenPicture, DeskData,
     LogoPlace, NewsEdition, Place as DeskPlace, SleepMoment, SleepScene, Weather as DeskWeather,
@@ -15227,9 +15227,22 @@ fn row_text_width_beside(metrics: &DisplayMetrics, area: ProseArea, lead: i32) -
 /// is.
 #[must_use]
 pub fn typographic_cover(title: &str, author: Option<&str>, width: u32, height: u32) -> Vec<u8> {
+    typographic_cover_on(title, author, width, height, None).pixels
+}
+
+/// Set the title and author directly on a coloured cover so antialiased
+/// letter edges blend with the paper behind them. None keeps the grey frame.
+#[must_use]
+pub fn typographic_cover_on(
+    title: &str,
+    author: Option<&str>,
+    width: u32,
+    height: u32,
+    background: Option<[u8; 3]>,
+) -> Surface {
     let (Ok(pixel_width), Ok(pixel_height)) = (usize::try_from(width), usize::try_from(height))
     else {
-        return Vec::new();
+        return Surface::new(0, 0);
     };
     let mut surface = Surface::new(pixel_width, pixel_height);
     let bounds = Rect {
@@ -15238,43 +15251,68 @@ pub fn typographic_cover(title: &str, author: Option<&str>, width: u32, height: 
         width: i32::try_from(width).unwrap_or(i32::MAX),
         height: i32::try_from(height).unwrap_or(i32::MAX),
     };
-    surface.clear(tone::SURFACE);
-    // A frame, so the cover has an edge of its own against the paper. Without
-    // it a pale cover and the page it sits on are the same thing.
     let rule = max(1, bounds.width / 100);
-    for edge in [
-        Rect {
-            width: bounds.width,
-            height: rule,
-            ..bounds
-        },
-        Rect {
-            y: bounds.height - rule,
-            height: rule,
-            ..bounds
-        },
-        Rect {
-            width: rule,
-            ..bounds
-        },
-        Rect {
-            x: bounds.width - rule,
-            width: rule,
-            ..bounds
-        },
-    ] {
-        surface.fill_rect(edge, tone::RULE);
+    if let Some(rgb) = background {
+        surface.fill_rect_paint(bounds, Paint::Colour(rgb));
+    } else {
+        surface.clear(tone::SURFACE);
+        // A frame, so the cover has an edge of its own against the paper. Without
+        // it a pale cover and the page it sits on are the same thing.
+        for edge in [
+            Rect {
+                width: bounds.width,
+                height: rule,
+                ..bounds
+            },
+            Rect {
+                y: bounds.height - rule,
+                height: rule,
+                ..bounds
+            },
+            Rect {
+                width: rule,
+                ..bounds
+            },
+            Rect {
+                x: bounds.width - rule,
+                width: rule,
+                ..bounds
+            },
+        ] {
+            surface.fill_rect(edge, tone::RULE);
+        }
     }
-    let inset = max(rule * 3, bounds.width / 10);
+    let mut inset = max(rule * 3, bounds.width / 10);
     let measure = bounds.width - inset * 2;
     if measure <= 0 {
-        return surface.pixels;
+        return surface;
     }
-    let mut lines = wrap_text_in(title, measure, FontSize::Body, Face::Reading);
+    // On a narrow colour jacket, use a smaller title and borrow a little
+    // of the margin before splitting a word. Keep the byline aligned.
+    let mut title_size = FontSize::Body;
+    if background.is_some() {
+        let fits = |size, width| {
+            title
+                .split_whitespace()
+                .all(|word| measure_text_in(word, size, Face::Reading).0 <= width)
+        };
+        if !fits(title_size, measure) {
+            inset = max(rule * 3, bounds.width / 18);
+            title_size = FontSize::Note;
+            if !fits(title_size, bounds.width - 2 * inset) {
+                title_size = FontSize::Caption;
+                if !fits(title_size, bounds.width - 2 * inset) {
+                    inset = rule * 3;
+                }
+            }
+        }
+    }
+    let measure = bounds.width - 2 * inset;
+    let mut lines = wrap_text_in(title, measure, title_size, Face::Reading);
     // Truncated rather than allowed to run off the bottom edge, and truncated
     // with an ellipsis so it is plainly a shortened title rather than a book
     // whose name happens to stop mid-word.
-    let room = ((bounds.height - inset * 2) / FontSize::Body.line_height_in(Face::Reading)).max(1);
+    let room = ((bounds.height - inset * 2) / title_size.line_height_in(Face::Reading)).max(1);
     let room = usize::try_from(room).unwrap_or(1);
     let author_line = author.map(|author| one_line(author, measure, FontSize::Caption));
     let room = room
@@ -15283,10 +15321,10 @@ pub fn typographic_cover(title: &str, author: Option<&str>, width: u32, height: 
     if lines.len() > room {
         lines.truncate(room);
         if let Some(last) = lines.last_mut() {
-            *last = one_line(&format!("{last}…"), measure, FontSize::Body);
+            *last = one_line(&format!("{last}…"), measure, title_size);
         }
     }
-    let text_height = lines.len() as i32 * FontSize::Body.line_height_in(Face::Reading);
+    let text_height = lines.len() as i32 * title_size.line_height_in(Face::Reading);
     let block = text_height
         + author_line
             .as_ref()
@@ -15297,7 +15335,7 @@ pub fn typographic_cover(title: &str, author: Option<&str>, width: u32, height: 
         &lines,
         inset,
         y,
-        FontSize::Body,
+        title_size,
         Face::Reading,
         tone::INK,
         bounds,
@@ -15310,11 +15348,15 @@ pub fn typographic_cover(title: &str, author: Option<&str>, width: u32, height: 
             inset,
             y,
             FontSize::Caption,
-            tone::MUTED,
+            if background.is_some() {
+                34
+            } else {
+                tone::MUTED
+            },
             bounds,
         );
     }
-    surface.pixels
+    surface
 }
 
 /// A boxed page of a document's first lines, with the format named inside
@@ -21157,7 +21199,13 @@ fn paint_layout(
                 );
             }
             LayoutKind::SplashGlyph(glyph) => {
-                draw_vector(surface, &vector::shapes(glyph), node.rect, clip, tone::INK);
+                draw_vector(
+                    surface,
+                    &vector::shapes(glyph),
+                    node.rect,
+                    clip,
+                    palette.app_mark(),
+                );
             }
             LayoutKind::SplashTitle => draw_centered(
                 surface,
@@ -21321,7 +21369,10 @@ fn paint_layout(
                 draw_glyph_icon(surface, Glyph::BlackDraughtsKing, node.rect, clip);
                 draw_vector(surface, &vector::king_inlay(), node.rect, clip, tone::PAPER);
             }
-            LayoutKind::TileGlyph(glyph) | LayoutKind::InlineGlyph(glyph, false) => {
+            LayoutKind::TileGlyph(glyph) => {
+                draw_glyph_icon_painted(surface, glyph, node.rect, clip, palette.app_mark());
+            }
+            LayoutKind::InlineGlyph(glyph, false) => {
                 draw_glyph_icon(surface, glyph, node.rect, clip);
             }
             LayoutKind::InlineGlyph(glyph, true) => {
@@ -21707,9 +21758,26 @@ fn paint_layout(
                             height: line,
                         },
                         clip,
-                        tone::INK,
+                        if level == BannerLevel::Attention {
+                            palette.banner_edge()
+                        } else {
+                            Paint::Grey(tone::INK)
+                        },
                     );
                     text_x = text_x.saturating_add(notice_column(metrics));
+                } else if level == BannerLevel::Attention && palette.colour() {
+                    // If the triangle would cost another line, use the margin.
+                    let width = metrics.rule_thickness() * 3;
+                    fill_clipped(
+                        surface,
+                        Rect {
+                            x: text_x - metrics.space(Space::Small),
+                            width,
+                            ..node.rect
+                        },
+                        palette.banner_edge(),
+                        clip,
+                    );
                 }
                 draw_lines(
                     surface,
@@ -22689,10 +22757,20 @@ fn draw_row_lead(
 }
 
 fn draw_glyph_icon(surface: &mut Surface, glyph: Glyph, rect: Rect, clip: Rect) {
+    draw_glyph_icon_painted(surface, glyph, rect, clip, Paint::Grey(tone::INK));
+}
+
+fn draw_glyph_icon_painted(
+    surface: &mut Surface,
+    glyph: Glyph,
+    rect: Rect,
+    clip: Rect,
+    paint: Paint,
+) {
     if let Some(ground) = vector::piece_ground(glyph) {
         draw_vector(surface, &ground, rect, clip, tone::PAPER);
     }
-    draw_vector(surface, &vector::shapes(glyph), rect, clip, tone::INK);
+    draw_vector(surface, &vector::shapes(glyph), rect, clip, paint);
     if vector::chess_side(glyph) == Some(true) {
         draw_vector(
             surface,
@@ -22719,14 +22797,18 @@ fn draw_glyph_icon_in(surface: &mut Surface, glyph: Glyph, rect: Rect, clip: Rec
 /// the renderer already picks a sixteen-level waveform when it sees grey, so a
 /// stepped diagonal costs exactly as much to draw as a smooth one and looks
 /// worse. This is the same reasoning that antialiases text.
-/// Rasterises art that is authored wider than tall.
-///
-fn draw_vector(surface: &mut Surface, shapes: &[vector::Shape], rect: Rect, clip: Rect, tone: u8) {
+fn draw_vector(
+    surface: &mut Surface,
+    shapes: &[vector::Shape],
+    rect: Rect,
+    clip: Rect,
+    paint: impl Into<Paint>,
+) {
     let size = min(rect.width, rect.height);
     if size <= 0 {
         return;
     }
-    blit_vector(surface, shapes, size, rect, clip, tone);
+    blit_vector(surface, shapes, size, rect, clip, paint.into());
 }
 
 /// Renders the design box at `size` and centres it on `rect`.
@@ -22736,7 +22818,7 @@ fn blit_vector(
     size: i32,
     rect: Rect,
     clip: Rect,
-    tone: u8,
+    paint: Paint,
 ) {
     let coverage = vector::render(shapes, size);
     let origin_x = rect.x + (rect.width - size) / 2;
@@ -22751,7 +22833,10 @@ fn blit_vector(
             if x < clip.x || y < clip.y || x >= clip.x + clip.width || y >= clip.y + clip.height {
                 continue;
             }
-            surface.blend(x, y, tone, alpha);
+            match paint {
+                Paint::Grey(tone) => surface.blend(x, y, tone, alpha),
+                Paint::Colour(colour) => surface.blend_colour(x, y, colour, alpha),
+            }
         }
     }
 }

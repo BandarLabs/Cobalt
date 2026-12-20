@@ -2455,10 +2455,9 @@ fn how_long(span: Duration) -> String {
     }
 }
 
-/// The blue the splash is painted in on a colour panel: the platform's own
-/// accent, defined once in the UI crate so the first frame a reader sees and
-/// the bar over every platform screen are the same colour.
-const COBALT_BLUE: [u8; 3] = kobo_ui::Accent::Cobalt.shades().tint;
+/// The mark carries white letters, so it takes the same deep blue as a
+/// primary control. The light logo tint is intended for dark ink.
+const COBALT_BLUE: [u8; 3] = kobo_ui::Accent::Cobalt.shades().strong;
 const LOGO_WIDTH: i32 = 264;
 const LOGO_HEIGHT: i32 = 111;
 
@@ -2699,7 +2698,7 @@ fn announce_reboot(display: &DisplaySession, whole_screen: Rect) -> Result<(), S
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
-    kobo_ui::draw_restart(&mut surface, scheme_now(), true);
+    kobo_ui::draw_restart_with_appearance(&mut surface, scheme_now(), true, appearance_of(display));
     // A fresh planner, so its idea of what is already on the panel is blank and
     // the whole notice is drawn rather than diffed against the session's last
     // frame.

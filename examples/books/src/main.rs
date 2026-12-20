@@ -43,10 +43,10 @@ use kobo_read::Outcome;
 use kobo_sdk::clock::Clock as _;
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::{
-    action_id, document_preview, typographic_cover, ActionId, BandAlign, BannerLevel, Context,
-    DeviceRequest, DeviceResult, Glyph, KoboApp, LibraryEntry, PictureHandle, Position, Screen,
-    ScreenBuilder, SlotWidth, Space, StoreResult, Task, TaskId, TaskOutcome, Tile, TilePicture,
-    TileShape, MAX_STORE_VALUE,
+    action_id, document_preview, ActionId, BandAlign, BannerLevel, Context, DeviceRequest,
+    DeviceResult, Glyph, KoboApp, LibraryEntry, PictureHandle, Position, Screen, ScreenBuilder,
+    SlotWidth, Space, StoreResult, Task, TaskId, TaskOutcome, Tile, TilePicture, TileShape,
+    MAX_STORE_VALUE,
 };
 use ranges::{Arrival, Assembly, Fault};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1974,7 +1974,7 @@ impl Books {
             return self.place(context, handle, key, || thumb);
         }
         if document.kind.is_packaged() || !document.on_card {
-            let thumb = self.lettered(&document, width, height);
+            let thumb = self.lettered(&document, width, height, context.panel_shows_colour());
             let key = format!(
                 "lettered:{}:{}:{}",
                 document.id,
@@ -2018,13 +2018,30 @@ impl Books {
                     key.push_str(&format!(":c{}", document.id));
                     Some(thumb.clone())
                 }
+                None if place > 0
+                    && context.panel_shows_colour()
+                    && (document.kind.is_packaged() || !document.on_card) =>
+                {
+                    key.push_str(&format!(":b{}", document.id));
+                    Some(covers::board(&document.id))
+                }
                 None if place > 0 => {
                     key.push_str(":b");
                     None
                 }
                 None if document.kind.is_packaged() || !document.on_card => {
-                    key.push_str(&format!(":l{}:{}", document.id, document.title));
-                    Some(self.lettered(&document, cover_width, cover_height))
+                    key.push_str(&format!(
+                        ":l{}:{}:{}",
+                        document.id,
+                        document.title,
+                        document.author.as_deref().unwrap_or_default()
+                    ));
+                    Some(self.lettered(
+                        &document,
+                        cover_width,
+                        cover_height,
+                        context.panel_shows_colour(),
+                    ))
                 }
                 None => {
                     key.push_str(&format!(":p{}", document.id));
@@ -2053,7 +2070,7 @@ impl Books {
     ///
     /// Drawn again when the book's name changes, which it does once the book
     /// has been read: the first lettering is of the file's name.
-    fn lettered(&mut self, document: &Document, width: u32, height: u32) -> Thumb {
+    fn lettered(&mut self, document: &Document, width: u32, height: u32, colour: bool) -> Thumb {
         let name = format!(
             "{}\n{}",
             document.title,
@@ -2063,17 +2080,27 @@ impl Books {
             .lettered
             .get(&document.id)
             .is_none_or(|(lettered, thumb)| {
-                *lettered != name || thumb.width != width || thumb.height != height
+                *lettered != name
+                    || thumb.width != width
+                    || thumb.height != height
+                    || thumb.colour.is_some() != colour
             });
         if stale {
             if self.lettered.len() >= HELD_COVERS {
                 self.lettered.clear();
             }
+            let cover = kobo_ui::typographic_cover_on(
+                &document.title,
+                document.author.as_deref(),
+                width,
+                height,
+                colour.then(|| covers::paper(&document.id)),
+            );
             let thumb = Thumb {
                 width,
                 height,
-                colour: None,
-                grey: typographic_cover(&document.title, document.author.as_deref(), width, height),
+                colour: cover.chroma,
+                grey: cover.pixels,
             };
             self.lettered.insert(document.id.clone(), (name, thumb));
         }
@@ -4345,6 +4372,30 @@ mod tests {
         assert!(text.contains("The Open Sea"), "{text}");
         assert!(text.contains("Notes on a Rainy Afternoon"), "{text}");
         assert!(text.contains("Timetable"), "{text}");
+    }
+
+    #[test]
+    fn a_generated_jacket_keeps_its_paper_when_the_book_supplies_its_title() {
+        let mut books = Books::empty();
+        let mut doc = fixtures()
+            .into_iter()
+            .find(|doc| doc.kind == Kind::Epub)
+            .unwrap();
+        let first = books.lettered(&doc, 240, 360, true);
+        doc.title = "River".into();
+        let second = books.lettered(&doc, 240, 360, true);
+        assert_ne!(first.grey, second.grey);
+        for thumb in [first, second] {
+            let rgb = thumb.colour.unwrap();
+            assert_eq!(&rgb[..3], &covers::paper(&doc.id));
+            assert!(rgb.chunks_exact(3).any(|pixel| pixel == [0; 3]));
+        }
+        let mono = books.lettered(&doc, 240, 360, false);
+        assert!(mono.colour.is_none());
+        assert_eq!(
+            mono.grey,
+            kobo_sdk::typographic_cover(&doc.title, doc.author.as_deref(), 240, 360)
+        );
     }
 
     #[test]

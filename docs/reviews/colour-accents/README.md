@@ -1,4 +1,10 @@
-# Colour accents, as the simulator shows them
+# Colour accents
+
+See the [current colour review](current.md) for the launcher, launch and
+restart screens, notice colours and panel previews. The original captures
+below show an earlier design with tinted top bars.
+
+## Original simulator captures
 
 Captures from the simulator sweeps that accompanied the colour accents change,
 for reviewing the palette against the grey design it is laid over. Taken with
