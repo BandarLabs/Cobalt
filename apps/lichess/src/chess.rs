@@ -134,7 +134,13 @@ pub fn promotion_choices(fen: &str, from: &str, to: &str) -> Vec<char> {
 
 /// Standard openings cost no search. These few replies are hand-picked and
 /// apply only to a fresh board. All later searches include the game history.
-pub fn computer_move(initial: &str, moves: &[String], fen: &str, skill: u8) -> Option<String> {
+pub fn computer_move(
+    initial: &str,
+    moves: &[String],
+    fen: &str,
+    skill: u8,
+    before_search: impl FnOnce(),
+) -> Option<String> {
     let pos = position(fen)?;
     let legal_moves = pos.legal_moves();
     if legal_moves.len() <= 1 {
@@ -154,6 +160,7 @@ pub fn computer_move(initial: &str, moves: &[String], fen: &str, skill: u8) -> O
             return Some(reply.to_owned());
         }
     }
+    before_search();
     // An interrupted search must not strand an offline game on Kobo's turn.
     kobo_stockfish::search_with_skill(&position(initial)?, moves, skill)
         .map(|(reply, _)| reply)
@@ -266,7 +273,7 @@ fn move_for(fen: &str, uci: &str) -> Option<shakmaty::Move> {
 mod tests {
     #[test]
     fn unavailable_engine_history_still_returns_a_legal_move() {
-        let reply = computer_move(START, &["e2e5".into()], START, 0).unwrap();
+        let reply = computer_move(START, &["e2e5".into()], START, 0, || {}).unwrap();
         assert!(legal(START, &reply));
         for skill in [0, 10, 20] {
             let reply = computer_move(
@@ -274,6 +281,7 @@ mod tests {
                 &["g2g3".into()],
                 &replay(START, &["g2g3".into()]).unwrap().fen,
                 skill,
+                || {},
             )
             .unwrap();
             assert!(legal(&replay(START, &["g2g3".into()]).unwrap().fen, &reply));
@@ -366,16 +374,24 @@ mod tests {
     fn computer_uses_the_opening_then_finds_mate_after_an_unusual_line() {
         let (after, _) = play(START, "e2e4").unwrap();
         assert_eq!(
-            computer_move(START, &["e2e4".to_owned()], &after, 20).as_deref(),
+            computer_move(START, &["e2e4".to_owned()], &after, 20, || panic!(
+                "book move searched"
+            ))
+            .as_deref(),
             Some("c7c5")
         );
         let moves = ["f2f3", "e7e5", "g2g4"].map(str::to_owned);
         let pos = replay(START, &moves).unwrap();
         assert_eq!(
-            computer_move(START, &moves, &pos.fen, 20).as_deref(),
+            computer_move(START, &moves, &pos.fen, 20, || {}).as_deref(),
             Some("d8h4")
         );
-        assert!(computer_move(START, &[], "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1", 20).is_none());
+        assert!(
+            computer_move(START, &[], "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1", 20, || panic!(
+                "mate searched"
+            ))
+            .is_none()
+        );
         assert_eq!(
             terminal("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1"),
             Some(("mate", Some('w')))

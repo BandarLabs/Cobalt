@@ -3278,6 +3278,17 @@ pub trait KoboApp {
     fn on_start(&mut self, context: &mut Context);
     fn on_action(&mut self, context: &mut Context, action: ActionId);
 
+    /// Like [`Self::on_action`], with the same immediate screen delivery and
+    /// restrictions as [`Self::on_device_result_with_progress`].
+    fn on_action_with_progress(
+        &mut self,
+        context: &mut Context,
+        action: ActionId,
+        _progress: &mut dyn FnMut(Screen),
+    ) {
+        self.on_action(context, action);
+    }
+
     /// The application's colour, for readers whose panel can show one.
     ///
     /// Given, as each screen is sent, to every screen that has not chosen for
@@ -3616,6 +3627,15 @@ impl<A: KoboApp> AppRunner<A> {
     }
 
     pub fn action(&mut self, action: ActionId) -> Vec<Command> {
+        self.action_with_progress(action, &mut |_| {})
+    }
+
+    /// Delivers an action and forwards intermediate screens immediately.
+    pub fn action_with_progress(
+        &mut self,
+        action: ActionId,
+        progress: &mut dyn FnMut(Screen),
+    ) -> Vec<Command> {
         // Answered here rather than passed on, so that no application has to
         // know the name of the settings application or that it is the thing
         // that owns the radio. An application that never offers the control
@@ -3629,7 +3649,12 @@ impl<A: KoboApp> AppRunner<A> {
         if action == action_id(JOIN_WIFI) {
             return self.dispatch(|_, context| context.launch(NETWORK_SETTINGS_APP));
         }
-        self.dispatch(|app, context| app.on_action(context, action))
+        self.dispatch_with_display(|app, context, displayed| {
+            app.on_action_with_progress(context, action, &mut |screen| {
+                *displayed = None;
+                progress(screen);
+            });
+        })
     }
 
     pub fn text_hold(&mut self, action: ActionId, hit: TextHit) -> Vec<Command> {
@@ -4203,9 +4228,16 @@ impl Client {
         runner: &mut AppRunner<A>,
         result: DeviceResult,
     ) -> Result<Vec<Command>, ClientError> {
+        self.deliver_with_progress(|progress| runner.device_result_with_progress(result, progress))
+    }
+
+    fn deliver_with_progress(
+        &mut self,
+        dispatch: impl FnOnce(&mut dyn FnMut(Screen)) -> Vec<Command>,
+    ) -> Result<Vec<Command>, ClientError> {
         let mut sent = Ok(());
         let mut last: Option<std::time::Instant> = None;
-        let commands = runner.device_result_with_progress(result, &mut |screen| {
+        let commands = dispatch(&mut |screen| {
             // Deliver the first available page immediately. Bound subsequent
             // refreshes so they cannot accumulate ahead of the panel.
             if sent.is_ok()
@@ -4594,6 +4626,34 @@ mod tests {
                 Command::Device(DeviceRequest::DisconnectAppLink),
             ]
         );
+    }
+
+    #[test]
+    fn action_progress_allows_returning_to_the_original_screen() {
+        struct Example;
+        impl KoboApp for Example {
+            fn on_start(&mut self, context: &mut Context) {
+                context.set_screen(ScreenBuilder::new("ready").build());
+            }
+            fn on_action(&mut self, context: &mut Context, _: ActionId) {
+                self.on_start(context);
+            }
+            fn on_action_with_progress(
+                &mut self,
+                context: &mut Context,
+                action: ActionId,
+                progress: &mut dyn FnMut(Screen),
+            ) {
+                progress(ScreenBuilder::new("working").build());
+                self.on_action(context, action);
+            }
+        }
+        let mut runner = AppRunner::new(Example);
+        let original = runner.start();
+        let mut screens = Vec::new();
+        let final_commands = runner.action_with_progress(ActionId(1), &mut |s| screens.push(s));
+        assert_eq!(screens, [ScreenBuilder::new("working").build()]);
+        assert_eq!(final_commands, original);
     }
 
     #[test]
@@ -6251,7 +6311,8 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
     loop {
         let commands = match client.next_event()? {
             ClientEvent::OpenUrl(url) => runner.open_url(&url),
-            ClientEvent::Action(action) => runner.action(action),
+            ClientEvent::Action(action) => client
+                .deliver_with_progress(|progress| runner.action_with_progress(action, progress))?,
             ClientEvent::TextHold { action, hit } => runner.text_hold(action, hit),
             ClientEvent::Device(result) => client.deliver_device(&mut runner, result)?,
             ClientEvent::Task { task, outcome } => runner.task_outcome(task, outcome),
