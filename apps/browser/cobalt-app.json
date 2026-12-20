@@ -4,8 +4,8 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through articles. Switch between Reader and Page view, fill in simple forms, or save a book. A paired computer can render JavaScript pages and optionally handle interactive maps and forms.",
-  "version": "0.1.16",
-  "release_notes": "Browse opens Bing or your saved homepage. Reader skips decorative switch images on search results.",
+  "version": "0.1.17",
+  "release_notes": "Allow more time for JavaScript searches and keep the query editable if the connection drops.",
   "glyph": "reader",
   "capabilities": [
     "network"

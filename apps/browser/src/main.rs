@@ -2410,8 +2410,14 @@ impl Browser {
         };
         let starting = live.starting();
         if live.reply(context, task, outcome).is_none() {
+            let query = live.pending_query.take();
             let preview = self.downloads.previewing_pdf;
             self.end_live(context);
+            if let Some(query) = query {
+                // Keep a failed Bing search editable. Only the reader can
+                // choose to submit again through the native address bar.
+                self.address.open_with(query);
+            }
             self.downloads.preview_failed = preview;
             self.companion.help = starting && !preview;
         } else {
