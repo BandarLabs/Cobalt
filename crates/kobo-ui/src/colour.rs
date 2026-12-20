@@ -237,6 +237,14 @@ const fn shades(tint: [u8; 3], strong: [u8; 3]) -> Shades {
     Shades { tint, strong }
 }
 
+const fn wash(colour: [u8; 3]) -> [u8; 3] {
+    assert!(
+        on_panel(colour),
+        "a wash must be one of the panel's 4096 colours"
+    );
+    colour
+}
+
 impl Accent {
     /// Every accent, in wire order, so a test can hold a rule over all of them.
     pub const ALL: [Self; 9] = [
@@ -311,6 +319,31 @@ impl Accent {
             Self::Blue => shades([0x88, 0xBB, 0xFF], [0x11, 0x33, 0x88]),
             Self::Purple => shades([0xBB, 0x99, 0xEE], [0x44, 0x22, 0x88]),
             Self::Brown => shades([0xDD, 0xBB, 0x99], [0x55, 0x33, 0x11]),
+        }
+    }
+
+    /// The accent's lightest shade: the wash behind words a reader marked.
+    ///
+    /// A third shade rather than the tint, because the tint was made for a
+    /// bar with a few heavy words on it and a highlight lies behind body type
+    /// for lines at a time. Each wash is about as light as the grey one a
+    /// greyscale panel draws, so marked words read as easily in colour as
+    /// they do in grey, and far enough from its neighbours in hue that two
+    /// highlights on one page are told apart after the filter has flattened
+    /// them. On a dark screen the frame's reversal turns each into a deep
+    /// shade of the same hue under paper-coloured type.
+    #[must_use]
+    pub const fn wash(self) -> [u8; 3] {
+        match self {
+            Self::Cobalt => wash([0xBB, 0xCC, 0xEE]),
+            Self::Red => wash([0xFF, 0xBB, 0xBB]),
+            Self::Orange => wash([0xFF, 0xCC, 0x99]),
+            Self::Amber => wash([0xFF, 0xEE, 0x88]),
+            Self::Green => wash([0xBB, 0xEE, 0xBB]),
+            Self::Teal => wash([0xAA, 0xEE, 0xEE]),
+            Self::Blue => wash([0xBB, 0xDD, 0xFF]),
+            Self::Purple => wash([0xDD, 0xCC, 0xFF]),
+            Self::Brown => wash([0xEE, 0xDD, 0xCC]),
         }
     }
 }
@@ -499,6 +532,21 @@ impl Palette {
             Paint::Colour(self.shades().tint)
         } else {
             Paint::Grey(tone::SURFACE)
+        }
+    }
+
+    /// The wash behind words the reader marked.
+    ///
+    /// The quiet surface grey on a greyscale panel, whatever the highlight
+    /// asked for, which is the wash every highlight had before one could name
+    /// a colour. On a colour panel a highlight that names an accent takes that
+    /// accent's wash, and one that names none stays grey: the colour is the
+    /// highlight's own, never the screen's, so two on one page can differ.
+    #[must_use]
+    pub const fn highlight(self, tint: Option<Accent>) -> Paint {
+        match tint {
+            Some(accent) if self.colour() => Paint::Colour(accent.wash()),
+            _ => Paint::Grey(tone::SURFACE),
         }
     }
 
