@@ -9807,17 +9807,31 @@ fn notice_mark(app: &str) -> kobo_ui::Glyph {
     }
 }
 
-/// Asks the application just brought forward to open one library document,
-/// such as the article a notice announced. Only Books is asked, because only
-/// Books ships with this runtime and so is certain to read the message.
+/// Only the two library readers accept document notices. Audiobooks gets
+/// the same file ID as `ListAudio` and checks it against its current shelf.
+fn notice_document(app: &str, protocol: u8, document: String) -> Option<Message> {
+    if protocol < kobo_protocol::NOTICES_VERSION {
+        return None;
+    }
+    match app {
+        "books" => {}
+        "audiobook"
+            if document.starts_with("0/Audiobooks/")
+                && kobo_policy::audio_library::Kind::from_name(&document).is_some() => {}
+        _ => return None,
+    }
+    Some(Message::OpenDocument { id: document })
+}
+
 fn open_document(apps: &mut [Hosted], id: u64, document: String) -> Result<(), String> {
     let Some(index) = index_of(apps, id) else {
         return Ok(());
     };
-    if apps[index].name != "books" || apps[index].protocol < kobo_protocol::NOTICES_VERSION {
-        return Ok(());
+    let app = &mut apps[index];
+    if let Some(message) = notice_document(&app.name, app.protocol, document) {
+        app.send(message)?;
     }
-    apps[index].send(Message::OpenDocument { id: document })
+    Ok(())
 }
 
 /// Keeps platform replacement and app installation behind distinct built-in
