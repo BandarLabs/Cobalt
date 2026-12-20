@@ -970,6 +970,7 @@ impl Books {
                         "No books yet",
                         "Plug the reader into a computer and copy EPUB, Markdown, HTML or text files onto it. They appear here the next time you open Books.",
                     )
+                    .button("shelf-audio", "Audio")
                     .build(),
             );
         }
@@ -1227,7 +1228,11 @@ impl Books {
                     Some(SORT),
                     format!("Sort: {}", self.order(pile).label()),
                 ),
-                (SlotWidth::Natural, None, total),
+                if pile == Shelf::Library && self.library.query.is_empty() {
+                    (SlotWidth::Natural, Some("shelf-audio"), "Audio".to_owned())
+                } else {
+                    (SlotWidth::Natural, None, total)
+                },
             ]
             .map(|(width, action, text)| {
                 (width, move |slot: ScreenBuilder| match action {
@@ -3573,6 +3578,10 @@ impl KoboApp for Books {
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if action == action_id("shelf-audio") {
+            context.launch("audiobook");
+            return;
+        }
         if self.stats_action(context, action) {
             return;
         }
@@ -6202,6 +6211,15 @@ mod tests {
         }
         assert_eq!(runner.app().record, super::Record::Kept);
         assert_eq!(runner.app().described, described);
+    }
+
+    #[test]
+    fn audio_launches_the_audiobook_library() {
+        let mut runner = on_a_named_shelf(None);
+        assert_eq!(
+            runner.action(action_id("shelf-audio")),
+            vec![kobo_sdk::Command::Launch("audiobook".into())]
+        );
     }
 
     /// Books on a card of four books, three of them read for their names

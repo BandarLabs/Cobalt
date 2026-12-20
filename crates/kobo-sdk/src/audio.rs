@@ -1164,6 +1164,10 @@ impl AudioPlayer {
     pub fn press(&mut self, context: &mut Context, action: ActionId) -> bool {
         self.slept = false;
         if action == ActionId::BACK && self.view != View::Player {
+            if self.view == View::Bluetooth {
+                self.pending_bluetooth = None;
+                self.autoplay = PlayIntent::Manual;
+            }
             self.view = View::Player;
             self.trouble = None;
             return true;
@@ -1387,6 +1391,11 @@ impl AudioPlayer {
 
     fn press_bluetooth(&mut self, context: &mut Context, action: ActionId) -> bool {
         if action == action_id(BLUETOOTH_TOGGLE) {
+            if self.bluetooth_enabled == Switch::On {
+                self.pause(context);
+                self.pending_bluetooth = None;
+                self.autoplay = PlayIntent::Manual;
+            }
             context
                 .device()
                 .set_bluetooth(self.bluetooth_enabled == Switch::Off);
@@ -1430,6 +1439,7 @@ impl AudioPlayer {
                 self.view = View::Player;
                 self.begin_audio(context);
             } else {
+                self.pause(context);
                 context.device().disconnect_bluetooth(device.address);
             }
         } else if device.paired {
@@ -1639,6 +1649,18 @@ impl AudioPlayer {
         }
     }
 
+    fn update_outputs(&mut self, devices: &[BluetoothDevice], active: bool) {
+        self.devices.clear();
+        self.devices.extend_from_slice(devices);
+        if !active {
+            for device in &mut self.devices {
+                device.connected = false;
+            }
+        }
+        self.devices
+            .sort_by_key(|device| (!device.connected, !device.paired));
+    }
+
     fn bluetooth_result(
         &mut self,
         context: &mut Context,
@@ -1653,6 +1675,24 @@ impl AudioPlayer {
             || matches!(result, DeviceResult::Failed(_) | DeviceResult::Denied(_))
         {
             self.scanning = false;
+        }
+        if let DeviceRequest::PairBluetooth { address } = request {
+            if !matches!(&self.pending_bluetooth, Some(PendingBluetooth::Connect(wanted)) if wanted == address)
+            {
+                return;
+            }
+            self.pending_bluetooth = None;
+            if matches!(result, DeviceResult::Done) {
+                context.device().connect_bluetooth(address.clone());
+                return;
+            }
+        }
+        if matches!(
+            request,
+            DeviceRequest::PairBluetooth { .. } | DeviceRequest::ConnectBluetooth { .. }
+        ) && matches!(result, DeviceResult::Failed(_) | DeviceResult::Denied(_))
+        {
+            self.autoplay = PlayIntent::Manual;
         }
         match result {
             DeviceResult::Bluetooth {
@@ -1672,14 +1712,18 @@ impl AudioPlayer {
                 // later reading that happens to report false must not withdraw
                 // a warning the reader has already been given.
                 self.restart_on_exit |= *restart_on_exit;
-                self.devices.clone_from(devices);
+                self.update_outputs(devices, *enabled && *available);
                 self.page = self.page.min(self.device_pages(context).len() - 1);
                 self.trouble = None;
 
-                if matches!(request, DeviceRequest::PairBluetooth { .. }) {
-                    if let Some(PendingBluetooth::Connect(address)) = self.pending_bluetooth.take()
+                if let DeviceRequest::PairBluetooth { address } = request {
+                    if *enabled
+                        && *available
+                        && !self
+                            .audio_devices()
+                            .any(|d| d.address == *address && d.connected)
                     {
-                        context.device().connect_bluetooth(address);
+                        context.device().connect_bluetooth(address.clone());
                         return;
                     }
                 }
@@ -1697,12 +1741,7 @@ impl AudioPlayer {
                 }
             }
             DeviceResult::Done => {
-                if matches!(request, DeviceRequest::PairBluetooth { .. }) {
-                    if let Some(PendingBluetooth::Connect(address)) = self.pending_bluetooth.take()
-                    {
-                        context.device().connect_bluetooth(address);
-                    }
-                } else if matches!(
+                if matches!(
                     request,
                     DeviceRequest::ConnectBluetooth { .. }
                         | DeviceRequest::DisconnectBluetooth { .. }

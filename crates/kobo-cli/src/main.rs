@@ -928,7 +928,12 @@ fn send_to_books(
     let path = Path::new(file);
     let file = original_pdf.unwrap_or(file);
     let (destination, reader_label, target_label) = books_destination(&target.resolve()?, later)?;
-    console::Console::progress(&format!("preparing {file} for Books"));
+    let destination_name = if kobo_policy::audio_library::Kind::from_name(file).is_some() {
+        "Audiobooks"
+    } else {
+        "Books"
+    };
+    console::Console::progress(&format!("preparing {file} for {destination_name}"));
     let sha = if path.is_dir() {
         None
     } else {
@@ -941,7 +946,7 @@ fn send_to_books(
         .is_some_and(|sha| ledger.find("books", &target_label, sha).is_some())
     {
         println!(
-            "{file} is unchanged since it was sent to Books on {reader_label}, so there is \
+            "{file} is unchanged since it was sent to {destination_name} on {reader_label}, so there is \
              nothing to send."
         );
         return Ok(());
