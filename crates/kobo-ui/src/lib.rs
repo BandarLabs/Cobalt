@@ -1054,7 +1054,7 @@ pub use colour::{
     PANEL_LEVEL,
 };
 pub use scheme::Scheme;
-pub use sweep::{nearest_word, washed_spans, TextSweep, Wash};
+pub use sweep::{nearest_word, washed_spans, SelectionHandles, TextSweep, Wash};
 
 /// Grayscale values used by the built-in monochrome design system.
 ///
@@ -1628,7 +1628,11 @@ pub fn top_bar_touch(
 ) -> Option<TopBarState> {
     // The same condition the drawing side uses, so the band is only ever
     // claimed on a screen whose bar really is at the top of the panel.
-    if !screen.auto_hide_top_bar || chrome.status.is_some() || bar_holds_open_panel(screen) {
+    if !screen.auto_hide_top_bar
+        || chrome.status.is_some()
+        || bar_holds_open_panel(screen)
+        || (screen.sweep && screen.overlay.is_some())
+    {
         return None;
     }
     let within_band = y >= 0 && y < metrics.top_bar_height();
@@ -1953,6 +1957,10 @@ pub enum Side {
     Up,
     /// The caret is underneath, so the anchor is below it.
     Down,
+    /// The menu sits to the right of the selection.
+    Left,
+    /// The menu sits to the left of the selection.
+    Right,
 }
 
 /// Something drawn over a screen, which the screen keeps underneath.
@@ -3085,6 +3093,16 @@ impl Screen {
         // popover hanging off a top-bar control has to cover to be readable --
         // and so hit testing, which walks the list backwards, reaches it first.
         if let Some(overlay) = &self.overlay {
+            // A selection uses an inline link for its geometry. Only suppress
+            // the underline on that anchor, never on a publisher's links.
+            if let (true, OverlayKind::Popover { anchor }) = (layout.sweep, overlay.kind) {
+                for node in &mut layout.nodes {
+                    if node.kind == LayoutKind::InlineLink(anchor) {
+                        node.kind = LayoutKind::QuietLink(anchor);
+                    }
+                }
+            }
+            layout.selection_handles = SelectionHandles::for_menu(&layout, overlay, metrics);
             layout_overlay(
                 overlay,
                 metrics,
@@ -3309,7 +3327,7 @@ fn layout_overlay(
             inner,
             metrics,
             prose,
-            browser,
+            browser || layout.selection_handles.is_some(),
         )
     } else {
         None
@@ -3380,13 +3398,16 @@ fn layout_overlay(
             // panel on a Clara hung from the top margin, covered its own
             // anchor, and drew a caret at the far bottom corner pointing down
             // at the page. A mark pointing at nothing is worse than no mark.
-            let below = target.y + target.height + caret;
+            let clearance = layout
+                .selection_handles
+                .map_or(0, SelectionHandles::clearance);
+            let below = target.y + target.height + caret + clearance;
             let room_below = metrics.height - margin - below;
-            let room_above = target.y - caret - margin;
+            let room_above = target.y - caret - margin - clearance;
             let y = if height <= room_below || room_below >= room_above {
                 below
             } else {
-                max(margin, target.y - caret - height)
+                max(margin, target.y - caret - height - clearance)
             };
             let y = y.clamp(margin, max(margin, metrics.height - margin - height));
             let side = if y >= target.y + target.height {
@@ -3396,14 +3417,50 @@ fn layout_overlay(
             } else {
                 None
             };
-            let side = side.map(|side| (side, target));
+            let facing = layout.selection_handles.map_or(target, |handles| {
+                let at = if side == Some(Side::Down) {
+                    handles.first
+                } else {
+                    handles.last
+                };
+                layout.text_hits[at].0
+            });
+            let side = side.map(|side| (side, facing));
             // Centred on the anchor, then pulled back inside the margins. The
             // caret stays with the anchor rather than with the box, which is
             // what makes an edge-anchored popover still point at the right
             // control.
-            let wanted = target.x + (target.width - width) / 2;
-            let x = wanted.clamp(margin, max(margin, metrics.width - margin - width));
-            (x, y, side)
+            let wanted = facing.x + (facing.width - width) / 2;
+            let rightmost = max(margin, metrics.width - margin - width);
+            let x = wanted.clamp(margin, rightmost);
+            let after = target.x + target.width + clearance + caret;
+            let before = target.x - clearance - caret - width;
+            if layout.selection_handles.is_some() && (after <= rightmost || before >= margin) {
+                let y = (target.y + (target.height - height) / 2)
+                    .clamp(margin, max(margin, metrics.height - margin - height));
+                if after <= rightmost {
+                    (after, y, Some((Side::Left, target)))
+                } else {
+                    (before, y, Some((Side::Right, target)))
+                }
+            } else if let Some(handles) = layout.selection_handles.filter(|_| side.is_none()) {
+                // A near-page-long passage leaves no room above or below.
+                // Tuck the menu opposite the handle it would otherwise cover.
+                let near = if room_below >= room_above {
+                    handles.last
+                } else {
+                    handles.first
+                };
+                let word = layout.text_hits[near].0;
+                let x = if word.x + word.width / 2 < metrics.width / 2 {
+                    rightmost
+                } else {
+                    margin
+                };
+                (x, y, None)
+            } else {
+                (x, y, side)
+            }
         }
     };
 
@@ -3458,17 +3515,20 @@ fn layout_overlay(
         // Clamped so the caret cannot leave the box it belongs to, which is
         // what happens when a popover is pushed back inside the margin and its
         // anchor is right at the edge.
-        let centre = target.x + target.width / 2;
-        let caret_x = centre.clamp(x + padding, x + width - padding - caret);
-        let caret_y = if side == Side::Up {
-            y - caret
-        } else {
-            y + height
+        let cx = (target.x + target.width / 2)
+            .clamp(x + padding, (x + width - padding - caret).max(x + padding));
+        let cy = (target.y + target.height / 2)
+            .clamp(y + padding, (y + height - padding - caret).max(y + padding));
+        let (caret_x, caret_y) = match side {
+            Side::Up => (cx - caret / 2, y - caret),
+            Side::Down => (cx - caret / 2, y + height),
+            Side::Left => (x - caret, cy - caret / 2),
+            Side::Right => (x + width, cy - caret / 2),
         };
         layout.nodes.push(LayoutNode {
             id: overlay.id,
             rect: Rect {
-                x: caret_x - caret / 2,
+                x: caret_x,
                 y: caret_y,
                 width: caret,
                 height: caret,
@@ -7367,6 +7427,8 @@ pub struct Layout {
     /// so selectable prose does not spend the bounded semantic-node budget on
     /// every word in a novel.
     pub text_hits: Vec<(Rect, TextHit)>,
+    /// Draggable ends of an explicitly adjustable selection.
+    pub selection_handles: Option<SelectionHandles>,
     /// The face this screen's prose was wrapped in, and must be drawn in.
     ///
     /// Kept on the layout rather than on each node because it is a property of
@@ -19407,11 +19469,12 @@ fn paint_layout(
             continue;
         }
         match node.kind {
-            // Nothing. Written out rather than left to the catch-all so that
-            // adding a dim later is a deliberate act and not an oversight: on
-            // this panel, shading the whole screen costs a full refresh in and
-            // a full refresh out.
-            LayoutKind::Scrim { .. } => {}
+            // Above the page text and below the menu, with no dimming.
+            LayoutKind::Scrim { .. } => {
+                if let Some(handles) = layout.selection_handles {
+                    handles.draw(surface, metrics, clip, &layout.text_hits);
+                }
+            }
             // Nothing either. A band is the extent of its columns, not a
             // surface: giving it a fill or a border would put a box around
             // every cover-and-metadata pair on the panel.
@@ -20724,7 +20787,7 @@ fn paint_layout(
                     if style.highlighted {
                         fill_clipped(
                             surface,
-                            node.rect,
+                            sweep::highlight_band(node.rect, prose),
                             scheme::highlight(palette.highlight(style.tint)),
                             clip,
                         );
@@ -20765,7 +20828,7 @@ fn paint_layout(
                     if presentation.highlighted {
                         fill_clipped(
                             surface,
-                            node.rect,
+                            sweep::highlight_band(node.rect, prose),
                             scheme::highlight(palette.highlight(presentation.tint)),
                             clip,
                         );
@@ -22911,8 +22974,8 @@ fn draw_caret(surface: &mut Surface, rect: Rect, side: Side, clip: Rect) {
         // A point at the end away from the box, the full width where it meets
         // it, so the triangle grows out of the popover towards the control.
         let along = match side {
-            Side::Up => height - 1 - row,
-            Side::Down => row,
+            Side::Up | Side::Left => height - 1 - row,
+            Side::Down | Side::Right => row,
         };
         let half = (width * (height - along) / (2 * height)).max(0);
         if half == 0 {
@@ -22920,11 +22983,20 @@ fn draw_caret(surface: &mut Surface, rect: Rect, side: Side, clip: Rect) {
         }
         fill_clipped(
             surface,
-            Rect {
-                x: centre - half,
-                y: rect.y + row,
-                width: half * 2,
-                height: 1,
+            if matches!(side, Side::Left | Side::Right) {
+                Rect {
+                    x: rect.x + row,
+                    y: rect.y + height / 2 - half,
+                    width: 1,
+                    height: half * 2,
+                }
+            } else {
+                Rect {
+                    x: centre - half,
+                    y: rect.y + row,
+                    width: half * 2,
+                    height: 1,
+                }
             },
             tone::INK,
             clip,

@@ -1103,9 +1103,9 @@ pub enum Message {
     },
     /// The run of words a held finger was drawn across, from where the first
     /// begins to where the last ends, in the coordinates the screen gave its
-    /// text. Sent only to a screen that asked for sweeps, and only for more
-    /// than one word: a hold that never left its word is still a
-    /// [`Self::TextHold`]. Exists from [`SWEEP_VERSION`].
+    /// text. Sent only to a screen that asked for sweeps. Adjusting a handle
+    /// can leave just one word. An initial hold that never left its word is
+    /// still a [`Self::TextHold`]. Exists from [`SWEEP_VERSION`].
     TextSweep {
         action: ActionId,
         sweep: kobo_ui::TextSweep,

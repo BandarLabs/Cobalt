@@ -87,7 +87,7 @@ pub struct TextRange {
 
 pub type AnnotationId = u64;
 
-/// Owner-authored marginalia attached to an immutable logical text range.
+/// Owner-authored marginalia attached to a logical text range.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Annotation {
     pub id: AnnotationId,
@@ -667,6 +667,8 @@ pub mod action {
     /// The words picked out on the page, which the menu over them hangs
     /// from. Tapping them again leaves the menu where it is.
     pub const SELECTED: &str = "reader-selected";
+    pub const WORD_MENU: &str = "reader-word-menu";
+    pub const WORD_FULL: &str = "reader-word-full";
     /// Ask the dictionaries about a single selected word.
     pub const SELECTED_LOOKUP: &str = "reader-selected-lookup";
     /// Looks for the words picked out everywhere else in the book.
@@ -1012,9 +1014,8 @@ impl Reader {
                 )
             })
         });
-        decorate_annotation_ranges(
+        locate_pieces(
             &self.document,
-            &self.memory.annotations,
             &mut batch.pages[first..],
             &mut batch.offsets,
         );
@@ -1090,7 +1091,7 @@ impl Reader {
         operation: AnnotationId,
         range: TextRange,
         note: Option<&str>,
-        panel: &DisplayMetrics,
+        _panel: &DisplayMetrics,
     ) -> Result<&Annotation, AnnotationFault> {
         if self.memory.annotations.contains_key(&operation) {
             return Ok(&self.memory.annotations[&operation]);
@@ -1112,7 +1113,6 @@ impl Reader {
                 note,
             },
         );
-        self.repaginate(panel);
         Ok(&self.memory.annotations[&operation])
     }
 
@@ -1144,19 +1144,19 @@ impl Reader {
     /// sweeps are offered, the first of a run the finger is drawn across. Held
     /// anywhere else, it opens the list of this page's paragraphs, except
     /// where sweeps are offered: there the run drawn across the page is the
-    /// way to mark, and a hold that found no words does nothing. No caret is
-    /// dropped into the text: on E Ink a handle redraws a third of a second
-    /// behind the finger, and a word is as fine as either end of a highlight
-    /// needs to be.
+    /// way to mark, and a hold that found no words does nothing.
     fn marking_by_hand(&self, screen: ScreenBuilder) -> ScreenBuilder {
         if self.markable().is_empty() {
             return screen;
         }
-        // Washed while it is drawn in the colour it will be kept in, so a
-        // colour panel does not change it again when the finger lifts.
         if self.offers_sweeps {
+            let action = if self.adjustable() {
+                action::SELECTED
+            } else {
+                action::HOLD
+            };
             return screen
-                .hold(action::HOLD)
+                .hold(action)
                 .sweep(self.next_annotation().map(highlight_tint));
         }
         screen.hold(action::MARKING)
@@ -1200,14 +1200,13 @@ impl Reader {
     pub fn remove_annotation(
         &mut self,
         id: AnnotationId,
-        panel: &DisplayMetrics,
+        _panel: &DisplayMetrics,
     ) -> Result<Annotation, AnnotationFault> {
         let annotation = self
             .memory
             .annotations
             .remove(&id)
             .ok_or(AnnotationFault::NotFound)?;
-        self.repaginate(panel);
         Ok(annotation)
     }
 
@@ -2031,6 +2030,8 @@ impl Reader {
             | action::WORD_NOTE
             | action::WORD_BACK
             | action::WORD_NEXT
+            | action::WORD_MENU
+            | action::WORD_FULL
             | action::SELECTED
             | action::SELECTED_FIND => self.word_action(name, panel),
             action::FIND | action::FIND_AGAIN => self.find_action(name, panel),
@@ -2140,6 +2141,8 @@ impl Reader {
             action::WORD_HIGHLIGHT.into(),
             action::WORD_CLEAR.into(),
             action::WORD_NOTE.into(),
+            action::WORD_MENU.into(),
+            action::WORD_FULL.into(),
             action::WORD_BACK.into(),
             action::WORD_NEXT.into(),
             action::SELECTED.into(),
@@ -2214,6 +2217,15 @@ impl Reader {
     #[must_use]
     pub fn screen(&self, title: &str) -> Screen {
         match self.chrome {
+            Chrome::Word if self.inline_definition() => {
+                let definition = self.book_screen(title);
+                // Match the page behind the popover, which has no status band.
+                return if fits_with(&definition, &self.panel, &kobo_ui::Chrome::with_back(true)) {
+                    definition
+                } else {
+                    self.word_screen(title)
+                };
+            }
             Chrome::Word => return self.word_screen(title),
             Chrome::Note => return self.note_screen(title),
             Chrome::Find => return self.find_screen(title),
@@ -2455,6 +2467,7 @@ impl Reader {
             Chrome::Selected => {
                 screen.popover(action::SELECTED, |panel| self.selection_menu(panel))
             }
+            Chrome::Word => screen.popover(action::SELECTED, |panel| self.definition_menu(panel)),
             _ => screen.popover(action::CONTROLS, |panel| self.controls_panel(panel)),
         }
         .build()
@@ -3149,20 +3162,22 @@ impl List {
 /// the panel, so nothing else reports it, and a definition that stops in the
 /// middle of a clause was drawn that way before this asked.
 fn shows_whole(screen: &Screen, panel: &DisplayMetrics) -> bool {
-    kobo_ui::with_text_scale(panel.text_scale, || {
-        screen.diagnostics(panel, &kobo_ui::Chrome::measuring(true))
-    })
-    .issues
-    .iter()
-    .all(|issue| {
-        !matches!(
-            issue.kind,
-            kobo_ui::LayoutIssueKind::ContentOverflow { .. }
-                | kobo_ui::LayoutIssueKind::InteractiveOffscreen
-                | kobo_ui::LayoutIssueKind::Clipped
-                | kobo_ui::LayoutIssueKind::TextOverflow
-        )
-    })
+    fits_with(screen, panel, &kobo_ui::Chrome::measuring(true))
+}
+
+fn fits_with(screen: &Screen, panel: &DisplayMetrics, chrome: &kobo_ui::Chrome) -> bool {
+    kobo_ui::with_text_scale(panel.text_scale, || screen.diagnostics(panel, chrome))
+        .issues
+        .iter()
+        .all(|issue| {
+            !matches!(
+                issue.kind,
+                kobo_ui::LayoutIssueKind::ContentOverflow { .. }
+                    | kobo_ui::LayoutIssueKind::InteractiveOffscreen
+                    | kobo_ui::LayoutIssueKind::Clipped
+                    | kobo_ui::LayoutIssueKind::TextOverflow
+            )
+        })
 }
 
 /// The panel a list action opens, and none for Back to the book.
@@ -3523,6 +3538,62 @@ impl Reader {
         )
     }
 
+    // An annotation changes ink only. Keep the measured pages and any ongoing
+    // pagination intact, and apply the current ranges when drawing this page.
+    fn marked_spans(&self, piece: &Piece, offset: u32) -> Vec<kobo_ui::RichTextSpan> {
+        if self.memory.annotations.is_empty() {
+            return piece.spans.clone();
+        }
+        let start = index_of(offset);
+        let runs = if piece.text.contains('\n') {
+            self.document
+                .blocks
+                .get(index_of(piece.block))
+                .and_then(Block::text)
+                .and_then(|source| runs_in_source(source, start, &piece.text, Some(start)))
+                .unwrap_or_default()
+        } else {
+            vec![Run {
+                within: 0,
+                source: start,
+                length: piece.text.len(),
+            }]
+        };
+        let mut washes = Vec::new();
+        for annotation in self.memory.annotations.values() {
+            let range = annotation.range;
+            if piece.block < range.start.block || piece.block > range.end.block {
+                continue;
+            }
+            let from = if piece.block == range.start.block {
+                index_of(range.start.offset)
+            } else {
+                0
+            };
+            let to = if piece.block == range.end.block {
+                index_of(range.end.offset)
+            } else {
+                usize::MAX
+            };
+            for run in &runs {
+                let start = from.max(run.source);
+                let end = to.min(run.source + run.length);
+                if start < end {
+                    washes.push(kobo_ui::Wash {
+                        start: run.within + (start - run.source),
+                        end: run.within + (end - run.source),
+                        tint: Some(highlight_tint(annotation.id)),
+                    });
+                }
+            }
+        }
+        if washes.is_empty() {
+            piece.spans.clone()
+        } else {
+            kobo_ui::washed_spans(&piece.spans, &piece.text, &washes)
+        }
+    }
+
     /// One paragraph of the book, with whatever is set into it.
     fn prose(&self, screen: kobo_sdk::ScreenBuilder, piece: &Piece) -> kobo_sdk::ScreenBuilder {
         let formulae = self.formulae_in(piece);
@@ -3530,7 +3601,7 @@ impl Reader {
             let (spans, links) = self.showing_selection(
                 piece,
                 offset,
-                self.spans_showing_found(piece, offset),
+                self.spans_showing_found(piece, offset, self.marked_spans(piece, offset)),
                 self.links_in(piece),
             );
             screen
@@ -4287,9 +4358,8 @@ fn runs_in_source(source: &str, from: usize, text: &str, lines: Option<usize>) -
     Some(runs)
 }
 
-fn decorate_annotation_ranges(
+fn locate_pieces(
     document: &Document,
-    annotations: &BTreeMap<AnnotationId, Annotation>,
     pages: &mut [Vec<Piece>],
     cursors: &mut BTreeMap<Locator, usize>,
 ) {
@@ -4325,38 +4395,6 @@ fn decorate_annotation_ranges(
         let (piece_from, piece_to) = (first.source, last.source + last.length);
         *cursor = piece_to;
         piece.source_offset = u32::try_from(piece_from).ok();
-        let mut washes = Vec::new();
-        for annotation in annotations.values() {
-            if piece.block < annotation.range.start.block
-                || piece.block > annotation.range.end.block
-            {
-                continue;
-            }
-            let from = if piece.block == annotation.range.start.block {
-                usize::try_from(annotation.range.start.offset).unwrap_or(usize::MAX)
-            } else {
-                0
-            };
-            let to = if piece.block == annotation.range.end.block {
-                usize::try_from(annotation.range.end.offset).unwrap_or(0)
-            } else {
-                source.len()
-            };
-            for run in &runs {
-                let start = from.max(run.source);
-                let end = to.min(run.source + run.length);
-                if start < end {
-                    washes.push(kobo_ui::Wash {
-                        start: run.within + (start - run.source),
-                        end: run.within + (end - run.source),
-                        tint: Some(highlight_tint(annotation.id)),
-                    });
-                }
-            }
-        }
-        if !washes.is_empty() {
-            piece.spans = kobo_ui::washed_spans(&piece.spans, &piece.text, &washes);
-        }
     }
 }
 
@@ -8623,14 +8661,17 @@ mod tests {
         let memory = Memory::decode(b"ann 1 0 2 0 7 \nnext-ann 2\n");
         assert_eq!(memory.annotations.len(), 1);
         let reader = Reader::open(document, memory, &panel());
-        for span in reader.pages.iter().flatten().flat_map(|piece| &piece.spans) {
-            let text = &reader
-                .pages
-                .iter()
-                .flatten()
-                .find(|piece| !piece.text.is_empty())
-                .expect("a drawn piece")
-                .text;
+        let screen = reader.screen("Book");
+        let (text, spans) = screen
+            .nodes
+            .iter()
+            .find_map(|node| match node {
+                kobo_sdk::Node::RichText { text, spans, .. } => Some((text, spans)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!spans.is_empty());
+        for span in spans {
             assert!(text.is_char_boundary(span.start), "start {}", span.start);
             assert!(text.is_char_boundary(span.end), "end {}", span.end);
         }

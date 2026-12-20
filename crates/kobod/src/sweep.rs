@@ -36,6 +36,10 @@ struct Drawn {
     action: ActionId,
     anchor: usize,
     head: usize,
+    /// Vertical finger offset when dragging an existing handle.
+    handle: Option<i32>,
+    /// Ignore contact noise until the finger actually starts to travel.
+    origin: Option<(i32, i32)>,
 }
 
 impl Drawn {
@@ -55,7 +59,7 @@ pub enum Lifted {
     /// The finger never left the word it was held on, or came back to it:
     /// the held word the application has always been told about.
     Word { action: ActionId, hit: TextHit },
-    /// More than one word.
+    /// A run or a handle adjustment, which can shrink to one word.
     Run { action: ActionId, sweep: TextSweep },
 }
 
@@ -115,10 +119,36 @@ impl Sweeper {
             action,
             anchor: word,
             head: word,
+            handle: None,
+            origin: Some((x, y)),
         };
         let run = drawn.run()?;
         self.drawn = Some(drawn);
         Some(run)
+    }
+
+    /// A handle can be dragged immediately, without a second long press.
+    /// Its opposite end stays fixed even when the finger crosses it.
+    pub fn grab(&mut self, layout: &Layout, x: i32, y: i32) -> Option<TextSweep> {
+        let (anchor, head, dy) = layout.selection_handle(x, y)?;
+        let drawn = Drawn {
+            words: layout.text_hits.clone(),
+            action: layout.selection_handles?.action,
+            anchor,
+            head,
+            handle: Some(dy),
+            origin: Some((x, y)),
+        };
+        let run = drawn.run()?;
+        self.resting = None;
+        self.drawn = Some(drawn);
+        Some(run)
+    }
+
+    #[must_use]
+    pub fn handle_action(&self) -> Option<ActionId> {
+        let drawn = self.drawn.as_ref()?;
+        drawn.handle.map(|_| drawn.action)
     }
 
     /// Whether a sweep is under way, and so owns the finger until it lifts.
@@ -135,6 +165,16 @@ impl Sweeper {
         // Over the words kept from when the sweep began, not the page as it
         // is drawn now: that one has the wash on it, and a run cut in two by
         // a wash is not promised to wrap where the whole one did.
+        if let Some((from_x, from_y)) = drawn.origin {
+            // A handle's target extends past its word. Lifting without a
+            // drag must not select the neighbour under the fingertip.
+            let slop = drawn.words.get(drawn.head)?.0.height.unsigned_abs() / 6;
+            if x.abs_diff(from_x).max(y.abs_diff(from_y)) <= slop {
+                return None;
+            }
+            drawn.origin = None;
+        }
+        let y = y.saturating_add(drawn.handle.unwrap_or_default());
         let head = kobo_ui::nearest_word(&drawn.words, x, y)?;
         if head == drawn.head {
             return None;
@@ -156,8 +196,17 @@ impl Sweeper {
             let (_, word) = drawn.words.get(index)?;
             layout.text_hits.iter().position(|(_, hit)| hit == word)
         };
-        let action = layout.hold.filter(|_| layout.sweep)?;
+        let action = if drawn.handle.is_some() {
+            layout.selection_handles?.action
+        } else {
+            layout.hold.filter(|_| layout.sweep)?
+        };
+        if action != drawn.action {
+            return None;
+        }
         let next = Drawn {
+            handle: drawn.handle,
+            origin: drawn.origin,
             anchor: find(drawn.anchor)?,
             head: find(drawn.head)?,
             words: layout.text_hits.clone(),
@@ -209,7 +258,7 @@ impl Sweeper {
     pub fn lifted(&mut self) -> Option<Lifted> {
         self.resting = None;
         let drawn = self.drawn.take()?;
-        if drawn.anchor == drawn.head {
+        if drawn.handle.is_none() && drawn.anchor == drawn.head {
             let (_, hit) = *drawn.words.get(drawn.anchor)?;
             return Some(Lifted::Word {
                 action: drawn.action,
