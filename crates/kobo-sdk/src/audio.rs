@@ -161,6 +161,7 @@ enum LoadState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PlayIntent {
     Manual,
+    IfConnected,
     Autoplay,
 }
 
@@ -424,6 +425,16 @@ impl AudioPlayer {
         context.device().read_bluetooth();
     }
 
+    /// Open a local book immediately. Read its duration, chapters and cover
+    /// even without an output. Only start listening automatically if a
+    /// speaker or headphones are already connected.
+    pub fn open_book(&mut self, context: &mut Context) {
+        self.autoplay = PlayIntent::IfConnected;
+        self.playback = AudioPlaybackState::Loading;
+        context.device().load_audio(self.source.clone());
+        context.device().read_bluetooth();
+    }
+
     #[must_use]
     pub const fn is_playing(&self) -> bool {
         matches!(self.playback, AudioPlaybackState::Playing)
@@ -644,6 +655,11 @@ impl AudioPlayer {
         if let Some(chapter) = self.chapter_fact() {
             facts.push(("Chapter", chapter));
         }
+        if facts.is_empty() && shape.cover && !shape.one_row {
+            if let Some(detail) = self.detail().filter(|d| !d.format.is_empty()) {
+                facts.push(("Audio", detail.format.clone()));
+            }
+        }
         if let Some(sleep) = self.sleep_fact() {
             facts.push(("Sleep", sleep));
         }
@@ -778,6 +794,8 @@ impl AudioPlayer {
         };
         let position = if self.playback == AudioPlaybackState::Loading {
             "Loading\u{2026}".to_owned()
+        } else if self.duration_ms == 0 {
+            "Duration unavailable".to_owned()
         } else {
             format!("{} of {}", clock(self.position_ms), clock(self.duration_ms))
         };
@@ -1472,6 +1490,9 @@ impl AudioPlayer {
 
     fn begin_audio(&mut self, context: &mut Context) {
         self.view = View::Player;
+        if self.playback == AudioPlaybackState::Loading {
+            return;
+        }
         if self.loaded == LoadState::Loaded {
             // Picking a paused book up again a little before where it
             // stopped is how a listener finds the thread. A short pause
@@ -1589,7 +1610,10 @@ impl AudioPlayer {
                         return;
                     }
                 }
-                if self.autoplay == PlayIntent::Autoplay && *state == AudioPlaybackState::Ready {
+                if self.autoplay == PlayIntent::Autoplay
+                    && self.view != View::Bluetooth
+                    && *state == AudioPlaybackState::Ready
+                {
                     context.device().play_audio();
                 } else if poll_worthy(*state) {
                     if *state == AudioPlaybackState::Playing {
@@ -1659,6 +1683,35 @@ impl AudioPlayer {
         }
         self.devices
             .sort_by_key(|device| (!device.connected, !device.paired));
+        if self.autoplay == PlayIntent::IfConnected {
+            self.autoplay = if self.connected_output().is_some() {
+                PlayIntent::Autoplay
+            } else {
+                PlayIntent::Manual
+            };
+        }
+    }
+
+    /// Ignore a late reply to a cancelled pairing. Some backends report
+    /// completion alone, others include a fresh device list.
+    fn pairing_handled(
+        &mut self,
+        context: &mut Context,
+        request: &DeviceRequest,
+        result: &DeviceResult,
+    ) -> bool {
+        if let DeviceRequest::PairBluetooth { address } = request {
+            if !matches!(&self.pending_bluetooth, Some(PendingBluetooth::Connect(wanted)) if wanted == address)
+            {
+                return true;
+            }
+            self.pending_bluetooth = None;
+            if matches!(result, DeviceResult::Done) {
+                context.device().connect_bluetooth(address.clone());
+                return true;
+            }
+        }
+        false
     }
 
     fn bluetooth_result(
@@ -1667,6 +1720,11 @@ impl AudioPlayer {
         request: &DeviceRequest,
         result: &DeviceResult,
     ) {
+        if self.autoplay == PlayIntent::IfConnected
+            && !matches!(result, DeviceResult::Bluetooth { .. })
+        {
+            self.autoplay = PlayIntent::Manual;
+        }
         let first_reading = !self.bluetooth_known;
         self.bluetooth_known = true;
         // The reading after a scan's wait is what it found; a failure ends
@@ -1676,16 +1734,8 @@ impl AudioPlayer {
         {
             self.scanning = false;
         }
-        if let DeviceRequest::PairBluetooth { address } = request {
-            if !matches!(&self.pending_bluetooth, Some(PendingBluetooth::Connect(wanted)) if wanted == address)
-            {
-                return;
-            }
-            self.pending_bluetooth = None;
-            if matches!(result, DeviceResult::Done) {
-                context.device().connect_bluetooth(address.clone());
-                return;
-            }
+        if self.pairing_handled(context, request, result) {
+            return;
         }
         if matches!(
             request,
