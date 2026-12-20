@@ -929,7 +929,10 @@ impl BookView {
 
     fn lookup(context: &mut Context, reader: &mut Reader, word: &str) -> Outcome {
         // A refused request has no answer on its way.
-        if !context.device().lookup_word(word.to_owned(), None::<String>) {
+        if !context
+            .device()
+            .lookup_word(word.to_owned(), None::<String>)
+        {
             reader.define(word, Vec::new());
         }
         Outcome::Repaint
