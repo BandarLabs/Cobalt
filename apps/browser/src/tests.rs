@@ -5808,7 +5808,7 @@ fn back_preserves_a_short_last_screen_below_the_scroll_limit() {
 }
 
 #[test]
-fn javascript_menu_keeps_query_urls_local_and_retries_the_failed_page() {
+fn javascript_menu_sends_an_address_with_a_query_to_the_paired_computer() {
     let mut r = runner(TextScale::Default);
     let m = r.context().metrics();
     let button = |r: &AppRunner<Browser>, name: &str| {
@@ -5833,15 +5833,43 @@ fn javascript_menu_keeps_query_urls_local_and_retries_the_failed_page() {
     r.action(action_id("browser-more"));
     button(&r, "render-js");
     let commands = r.action(action_id("render-js"));
-    assert!(r.app().companion.help && r.app().pending.is_none());
-    assert!(!commands.iter().any(|c| matches!(
+    assert!(!r.app().companion.help);
+    assert_eq!(
+        r.app().pending.as_ref().unwrap().url,
+        Url::parse("https://example.org/watch?v=private").unwrap()
+    );
+    assert!(commands.iter().any(|c| matches!(
         c,
         kobo_sdk::Command::Spawn {
             work: Task::Post { .. },
             ..
         }
     )));
-    r.action(action_id("dismiss-js"));
+}
+
+#[test]
+fn javascript_menu_retries_a_page_that_failed_to_load() {
+    let mut r = runner(TextScale::Default);
+    let m = r.context().metrics();
+    let button = |r: &AppRunner<Browser>, name: &str| {
+        let l = r
+            .app()
+            .screen(&m)
+            .build()
+            .layout_with(&m, &Chrome::measuring(true));
+        let id = action_id(name);
+        let rect = l
+            .rect_of_action(id)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(
+            l.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+            Some(id)
+        );
+    };
+    local_page(&mut r, "https://example.org/index");
+    r.app_mut().companion.configure(Some(
+        format!("{}\n192.168.1.9:9331", "x".repeat(44)).as_bytes(),
+    ));
     let url = Url::parse("https://example.org/story").unwrap();
     r.app_mut().view = View::Failed(url.clone(), Failure::Refused);
     button(&r, "browser-more");
@@ -5928,21 +5956,30 @@ fn live_post(commands: &[kobo_sdk::Command]) -> Option<(TaskId, kobo_json::Value
 
 #[test]
 fn only_interactive_pairing_opens_maps_and_never_replays_input() {
+    interactive_maps("https://www.google.com", "https://www.google.com");
+    interactive_maps("https://www.google.com:8443", "https://www.google.com:8443");
+    interactive_maps("https://www.google.com:8443", "https://www.google.com:9443");
+}
+
+fn interactive_maps(origin: &str, frame_origin: &str) {
     let mut r = runner(TextScale::Default);
     let pairing = format!("{}\n192.168.1.9:9331\nmac.tail.ts.net:9331", "x".repeat(44));
-    let url = "https://www.google.com/maps";
+    let address = format!("{origin}/maps");
+    let url = address.as_str();
     let maps = Url::parse(url).unwrap();
     r.app_mut().companion.configure(Some(pairing.as_bytes()));
     assert!(!r.app().companion.can_interact(&maps));
     r.app_mut()
         .companion
         .configure(Some(format!("{pairing}\nlive").as_bytes()));
-    for other in [
-        "https://www.google.com/maps?q=test",
-        "https://www.google.com/maps#private",
-    ] {
-        assert!(!r.app().companion.can_interact(&Url::parse(other).unwrap()));
-    }
+    assert!(r
+        .app()
+        .companion
+        .can_interact(&Url::parse("https://www.google.com/maps?q=test").unwrap()));
+    assert!(!r
+        .app()
+        .companion
+        .can_interact(&Url::parse("https://www.google.com/maps#private").unwrap()));
     let local = r.open_url(url);
     assert!(live_post(&local).is_none());
     let document = pending_task(&r);
@@ -5956,7 +5993,7 @@ fn only_interactive_pairing_opens_maps_and_never_replays_input() {
     let h = request.get("height").unwrap().as_i64().unwrap();
     let frame = |rev, value: &str| {
         let meta = format!(
-            r#"{{"origin":"https://www.google.com","session":"0123456789abcdef0123456789abcdef","revision":{rev},"width":{w},"height":{h},"value":{value},"search":true}}"#
+            r#"{{"origin":"{frame_origin}","session":"0123456789abcdef0123456789abcdef","revision":{rev},"width":{w},"height":{h},"value":{value},"search":true}}"#
         );
         let packed = vec![0x0f; usize::try_from(w * h / 2).unwrap()];
         let mut bytes = u32::try_from(meta.len()).unwrap().to_le_bytes().to_vec();
@@ -5974,16 +6011,20 @@ fn only_interactive_pairing_opens_maps_and_never_replays_input() {
     };
     let displayed = r.task_outcome(job, frame(1, "null"));
     acknowledge(&mut r, &displayed);
-    let layout = displayed
-        .iter()
-        .find_map(|c| match c {
-            kobo_sdk::Command::SetScreen(s) => {
-                Some(s.layout_with(&kobo_ui::CLARA_BW_METRICS, &Chrome::measuring(true)))
-            }
-            _ => None,
-        })
-        .unwrap();
-    let point = layout.rect_of_action(ActionId::PICTURE_POINT).unwrap();
+    let layout = displayed.iter().find_map(|command| match command {
+        kobo_sdk::Command::SetScreen(screen) => {
+            Some(screen.layout_with(&kobo_ui::CLARA_BW_METRICS, &Chrome::measuring(true)))
+        }
+        _ => None,
+    });
+    let point = layout
+        .as_ref()
+        .and_then(|layout| layout.rect_of_action(ActionId::PICTURE_POINT));
+    if origin != frame_origin {
+        assert!(point.is_none());
+        return;
+    }
+    let (layout, point) = (layout.unwrap(), point.unwrap());
     let tap = layout.hit_test(318, point.y + 48).unwrap();
     let (click, body) = live_post(&r.action(tap)).unwrap();
     assert_eq!(body.get("x").unwrap().as_i64(), Some(318));
@@ -6223,7 +6264,6 @@ fn pdf_preview_is_explicit_and_preserves_the_download_prompt() {
     );
     r.action(action_id("download-cancel"));
     for denied in [
-        "https://example.org/manual.pdf?key=secret",
         "https://example.org/file.txt",
         "https://example.org/file.pdf#private",
     ] {

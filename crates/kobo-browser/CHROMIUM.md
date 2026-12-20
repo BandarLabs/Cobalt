@@ -33,9 +33,11 @@ The first explicit Browse pairing change retires the shared credential for
 all readers. Pair each reader again to give it a separate credential.
 Pairing again with the same reader name or address replaces its previous grant.
 
-The reader sends the HTTPS page URL over paired TLS. Paths can include
-private information. Pages with queries, local names, IP literals or
-nonstandard ports stay on the reader. Fragments are stripped before sharing.
+The reader sends the whole HTTPS page URL, query and port included, over
+paired TLS to the computer it was paired with. Local names and IP literals
+stay on the reader. Fragments are stripped before sharing. The helper's
+browser connects only to public addresses, on any port, so a page's scripts
+cannot reach the computer's home network.
 The helper uses a separate random token, one temporary browser profile per request,
 a public IPv4 HTTPS proxy,
 one render at a time and a 512 KiB snapshot limit. A redirect to another
