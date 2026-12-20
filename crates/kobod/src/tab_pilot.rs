@@ -76,10 +76,7 @@ pub(super) fn prepare(reader: &Reader) -> Result<Option<ReservedStatus>, String>
 mod tests {
     #[test]
     fn select_only_one_event_pipe() {
-        assert_eq!(
-            super::fifo("5.0.0").unwrap(),
-            "/tmp/nickel-hardware-status"
-        );
+        assert_eq!(super::fifo("5.0.0").unwrap(), super::HARDWARE_STATUS);
         assert_eq!(super::fifo("6.0.0").unwrap(), "/run/kobo/udev/fifo");
         assert!(super::fifo("4.0.0").is_err());
     }
