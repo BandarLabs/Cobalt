@@ -978,15 +978,22 @@ pub(super) fn draw(
                     p.headline(title, (297, 352, 406, 185), 42);
                 }
                 p.center(title, 990, 58, INK);
-                let percent = (u64::from(*page) * 100 / u64::from((*pages).max(1))).min(100);
-                p.rect(75, 1044, 850, 18, [204; 3]);
-                p.rect(75, 1044, (percent * 850 / 100) as i32, 18, TEAL);
-                p.label(
-                    &format!("Page {page} of {pages}     {percent}%"),
-                    1133,
-                    33,
-                    INK,
-                );
+                // Books keeps page zero for a book it has opened but not yet
+                // counted the pages of. There is no page to name then, and
+                // "Page 0 of 1" would be a number the reader never showed,
+                // so the bar and the page line are left out and the title
+                // and cover stand alone.
+                if *page > 0 {
+                    let percent = (u64::from(*page) * 100 / u64::from((*pages).max(1))).min(100);
+                    p.rect(75, 1044, 850, 18, [204; 3]);
+                    p.rect(75, 1044, (percent * 850 / 100) as i32, 18, TEAL);
+                    p.label(
+                        &format!("Page {page} of {pages}     {percent}%"),
+                        1133,
+                        33,
+                        INK,
+                    );
+                }
                 if !data.highlight.is_empty() {
                     p.paragraph(&format!("“{}”", data.highlight), 1211, 30, 2, TEAL);
                 }
@@ -1086,6 +1093,25 @@ mod tests {
             assert!(local != draw(SleepScene::MoonsPaper, &DeskData::default()));
             assert!(local != draw(scene, &DeskData::preview(scene)));
         }
+    }
+
+    #[test]
+    fn a_book_whose_pages_are_not_counted_yet_sleeps_without_a_page_line() {
+        let at = SleepMoment {
+            unix: 1_798_741_800,
+            offset_minutes: 330,
+        };
+        let draw = |page: u32, pages: u32| {
+            let mut data = DeskData::preview(SleepScene::Reading);
+            data.book = Some(("A Letter Home".into(), page, pages));
+            let mut panel = Surface::new(400, 540);
+            SleepScene::Reading.draw_with(&mut panel, false, at, None, &data);
+            panel.pixels
+        };
+        // With no line, a count that is not a page count changes nothing.
+        assert!(draw(0, 1) == draw(0, 1000));
+        assert!(draw(0, 1) != draw(12, 40));
+        assert!(draw(12, 40) != draw(12, 41));
     }
 
     #[test]
