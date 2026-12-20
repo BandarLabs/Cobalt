@@ -104,12 +104,6 @@ pub(crate) fn browse_is_off(directory: &Path) -> bool {
     directory.join(BROWSE_OFF).is_file()
 }
 
-/// The identity Browse grants for a saved reader are kept under, as `init
-/// --reader` names it.
-fn browse_identity(nickname: &str) -> String {
-    format!("reader:{nickname}")
-}
-
 /// Notes that the owner stopped the helper, so it stays stopped.
 pub(crate) fn hold() {
     if let Ok(directory) = super::config() {
@@ -213,13 +207,11 @@ enum Browse {
 }
 
 impl Browse {
-    /// What `directory` says about the saved reader `nickname`.
-    fn in_directory(directory: &Path, nickname: Option<&str>) -> Self {
+    /// What the grant directory says about the saved reader.
+    fn in_directory(directory: &Path, reader: Option<&super::BrowseReader>) -> Self {
         if browse_is_off(directory) {
             Self::Off
-        } else if nickname
-            .is_some_and(|name| super::browse_grant(directory, &browse_identity(name)).is_some())
-        {
+        } else if reader.is_some_and(|reader| reader.mode(directory).is_some()) {
             Self::Granted
         } else {
             Self::Wanted
@@ -273,7 +265,7 @@ impl Facts {
                 .ok()
         };
         let set_up = directory.join("ca-cert.pem").is_file() && directory.join("pairing").is_file();
-        let reader = paired_reader().map(|reader| reader.nickname);
+        let reader = paired_reader();
         let paired = kobo_stream::pairing_state()
             .map(|state| state.paired)
             .unwrap_or_default();
@@ -288,8 +280,11 @@ impl Facts {
             });
         Self {
             tailnet,
-            browse: Browse::in_directory(&directory, reader.as_deref()),
-            reader,
+            browse: Browse::in_directory(
+                &directory,
+                reader.as_ref().map(super::BrowseReader::saved).as_ref(),
+            ),
+            reader: reader.map(|reader| reader.nickname),
             setup: match (set_up, directory.join(HOLD).is_file()) {
                 (false, _) => Setup::Missing,
                 (true, false) => Setup::Kept,
@@ -810,30 +805,21 @@ fn repair(hosts: &[String], facts: &Facts) -> Result<bool, String> {
     // Browse dials the same helper, so its record moves with the rest,
     // keeping whether it was paired for live tabs.
     let root = super::config()?;
-    let identity = browse_identity(&reader.nickname);
+    let identity = super::BrowseReader::saved(&reader);
     let browse = if facts.browse == Browse::Off {
         None
     } else {
-        let live = super::browse_grant(&root, &identity).unwrap_or(true);
-        Some(super::BrowseGrant::mint(
-            &root,
-            &identity,
-            live,
-            &minted.computers,
-            false,
-        )?)
+        let live = identity.mode(&root).unwrap_or(true);
+        Some(identity.mint(&root, live, &minted.computers, false)?)
     };
     let mut apps = pairing.apps.clone();
     apps.extend(browse.iter().map(|grant| grant.pairing.clone()));
-    if let Err(error) = super::deliver(&answer.address, &pairing.roots, &apps) {
-        if let Some(grant) = &browse {
-            grant.withdraw();
-        }
-        return Err(crate::console::display(&error).to_owned());
-    }
-    if let Some(grant) = &browse {
-        grant.settle(&root)?;
-    }
+    super::finish_browse(
+        &root,
+        browse,
+        super::deliver(&answer.address, &pairing.roots, &apps),
+    )
+    .map_err(|error| crate::console::display(&error).to_owned())?;
     let _ = kobo_stream::record_paired_hosts(&minted.computers);
     remember_paired_reader(&answer.address, Some(&reader.nickname));
     Ok(true)
@@ -850,7 +836,7 @@ fn pair_browse_saved() -> Result<Option<bool>, String> {
     let Ok(answer) = crate::targets::look_now(&reader.nickname) else {
         return Ok(None);
     };
-    let changed = super::pair_browse(&answer.address, &browse_identity(&reader.nickname), true)?;
+    let changed = super::pair_browse(&answer.address, &super::BrowseReader::saved(&reader))?;
     remember_paired_reader(&answer.address, Some(&reader.nickname));
     Ok(Some(changed))
 }
@@ -951,13 +937,10 @@ pub(crate) fn keep_until(
 
 /// `kobo sidekick keep`.
 ///
-/// It watches the send queue too, as `kobo queue watch` does, so that one
-/// command does everything the reader needs from this computer: on Windows,
-/// where there is no login item, it is the one thing to keep running. A
-/// watcher already at work, such as the queue's own login item, is left to
-/// it: the second watcher stands aside while the first one's note is fresh.
+/// On macOS and Linux only the queue service owns background sending.
+/// Windows has no login service, so the foreground command does both.
 pub(crate) fn command(once: bool) {
-    if !once {
+    if cfg!(windows) && !once {
         std::thread::spawn(|| {
             crate::queue::watch_until(|| false, |line| println!("{line}"), false);
         });
@@ -1386,15 +1369,27 @@ mod tests {
         let root = scratch("granted");
         let grant = crate::sidekick::BrowseGrant::mint(
             &root,
-            &browse_identity("Clara"),
+            "reader:Clara",
             true,
             &words(&["192.168.1.40"]),
             false,
         )
         .expect("grant");
         grant.settle(&root).expect("settle");
-        assert_eq!(Browse::in_directory(&root, Some("Clara")), Browse::Granted);
-        assert_eq!(Browse::in_directory(&root, Some("Libra")), Browse::Wanted);
+        assert_eq!(
+            Browse::in_directory(
+                &root,
+                Some(&crate::sidekick::BrowseReader::new("reader:Clara".into()))
+            ),
+            Browse::Granted
+        );
+        assert_eq!(
+            Browse::in_directory(
+                &root,
+                Some(&crate::sidekick::BrowseReader::new("reader:Libra".into()))
+            ),
+            Browse::Wanted
+        );
         fs::remove_dir_all(root).expect("clean up");
     }
 
@@ -1403,7 +1398,10 @@ mod tests {
         let root = scratch("off");
         turn_browse_off(&root).expect("off");
         assert!(browse_is_off(&root));
-        let browse = Browse::in_directory(&root, Some("Clara"));
+        let browse = Browse::in_directory(
+            &root,
+            Some(&crate::sidekick::BrowseReader::new("reader:Clara".into())),
+        );
         assert_eq!(browse, Browse::Off);
         let now = Instant::now();
         for facts in [Facts::default(), kept("192.168.1.40")] {
@@ -1420,7 +1418,13 @@ mod tests {
         turn_browse_off(&root).expect("off again");
         turn_browse_on(&root).expect("on");
         turn_browse_on(&root).expect("on again");
-        assert_eq!(Browse::in_directory(&root, Some("Clara")), Browse::Wanted);
+        assert_eq!(
+            Browse::in_directory(
+                &root,
+                Some(&crate::sidekick::BrowseReader::new("reader:Clara".into()))
+            ),
+            Browse::Wanted
+        );
         fs::remove_dir_all(root).expect("clean up");
     }
 

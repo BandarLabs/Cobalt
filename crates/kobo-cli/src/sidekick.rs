@@ -391,7 +391,7 @@ fn browse_on(target: &super::targets::TargetArgs) -> Result<(), String> {
         Ok(Some(Destination::Simulator)) => return init(&["--sim".to_owned()]),
         Ok(Some(Destination::Reader(host, name))) => {
             let reader = browser_reader(Some(&Destination::Reader(host.clone(), name.clone())))?;
-            pair_browse(&host, &reader, true).inspect(|_| {
+            pair_browse(&host, &reader).inspect(|_| {
                 keep::remember_paired_reader(&host, name.as_deref());
             })
         }
@@ -437,13 +437,120 @@ fn browse_status() -> Result<(), String> {
     Ok(())
 }
 
-fn browser_reader(destination: Option<&Destination>) -> Result<String, String> {
+/// Saved readers keep one identity across address and nickname changes.
+/// Old grants remain usable until a replacement reaches the reader.
+struct BrowseReader {
+    id: String,
+    former: Vec<String>,
+}
+
+impl BrowseReader {
+    fn new(id: String) -> Self {
+        Self {
+            id,
+            former: Vec::new(),
+        }
+    }
+
+    fn saved(reader: &crate::readers::SavedReader) -> Self {
+        let mut former = vec![format!("reader:{}", reader.nickname)];
+        former.extend(
+            reader
+                .addresses
+                .iter()
+                .map(|address| format!("host:{address}")),
+        );
+        if let Some(address) = reader.tailscale {
+            former.push(format!("host:{address}"));
+        }
+        Self {
+            id: format!("serial:{}", reader.serial),
+            former,
+        }
+    }
+
+    fn at(store: &crate::readers::Store, host: &str, name: Option<&str>) -> Self {
+        let reader = match name {
+            Some(name) => store.find(name),
+            None => store.readers.iter().find(|reader| {
+                reader.tunnel_at(host) || reader.addresses.iter().any(|a| a == host)
+            }),
+        };
+        reader.map_or_else(
+            || Self::new(name.map_or_else(|| format!("host:{host}"), |n| format!("reader:{n}"))),
+            Self::saved,
+        )
+    }
+
+    fn mode(&self, root: &Path) -> Option<bool> {
+        // If old records disagree, never silently widen a snapshot grant.
+        std::iter::once(&self.id)
+            .chain(&self.former)
+            .filter_map(|name| browse_grant(root, name))
+            .min()
+    }
+
+    fn mint(
+        &self,
+        root: &Path,
+        live: bool,
+        computers: &[String],
+        simulator: bool,
+    ) -> Result<BrowseGrant, String> {
+        let mut grant = BrowseGrant::mint(root, &self.id, live, computers, simulator)?;
+        grant.former.clone_from(&self.former);
+        Ok(grant)
+    }
+}
+
+fn browser_reader(destination: Option<&Destination>) -> Result<BrowseReader, String> {
     match destination {
-        Some(Destination::Simulator) => Ok("simulator".to_owned()),
-        Some(Destination::Reader(_, Some(name))) => Ok(format!("reader:{name}")),
-        Some(Destination::Reader(host, None)) => Ok(format!("host:{host}")),
+        Some(Destination::Simulator) => Ok(BrowseReader::new("simulator".into())),
+        Some(Destination::Reader(host, name)) => {
+            let store = crate::readers::Store::load(&crate::readers::store_path())?;
+            Ok(BrowseReader::at(&store, host, name.as_deref()))
+        }
         None => Err("Choose a saved reader, --device or --sim to pair Browse.".into()),
     }
+}
+
+/// Prepare the record to send, keeping the current grant until delivery.
+fn prepare_browse(
+    root: &Path,
+    destination: Option<&Destination>,
+    browser: Option<(bool, bool)>,
+    computers: &[String],
+    pairing: &mut Pairing,
+) -> Result<((bool, bool), Option<BrowseGrant>), String> {
+    match browser {
+        Some((false, _)) => {
+            keep::turn_browse_off(root)?;
+            revoke_browser(root, None, None)?;
+        }
+        Some((true, _)) => keep::turn_browse_on(root)?,
+        None => {}
+    }
+    let mut browse = browse_choice(browser, keep::browse_is_off(root));
+    let simulator = matches!(destination, Some(Destination::Simulator));
+    let mut grant = None;
+    if destination.is_some() || browser.is_some_and(|(enable, _)| enable) {
+        let reader = browser_reader(destination)?;
+        if browse.0 {
+            if browser.is_none() {
+                browse.1 = reader.mode(root).unwrap_or(browse.1);
+            }
+            let pending = reader.mint(root, browse.1, computers, simulator)?;
+            pairing.apps.push(pending.pairing.clone());
+            grant = Some(pending);
+        } else {
+            pairing.apps.push(AppPairing {
+                app: "browser",
+                key: "chromium",
+                value: None,
+            });
+        }
+    }
+    Ok((browse, grant))
 }
 
 /// Mints the helper's identity and Paperterm's, then pairs the reader.
@@ -480,23 +587,13 @@ fn init(arguments: &[String]) -> Result<(), String> {
     } = mint(&helper, &hosts, prefer_tailnet, simulator)?;
     let mut pairing = Pairing::gather(&computers)?;
     let root = config()?;
-    match browser {
-        Some((false, _)) => {
-            keep::turn_browse_off(&root)?;
-            revoke_browser(&root, None, None)?;
-        }
-        Some((true, _)) => keep::turn_browse_on(&root)?,
-        None => {}
-    }
-    let browse = browse_choice(browser, keep::browse_is_off(&root));
-    // With no reader there is nowhere to write Browse's record, which is
-    // only worth saying when Browse was asked for by name.
-    if destination.is_some() || browser.is_some_and(|(enable, _)| enable) {
-        let reader = browser_reader(destination.as_ref())?;
-        pairing.apps.push(browser_pairing(
-            &root, &reader, browse.0, browse.1, &computers, simulator,
-        )?);
-    }
+    let (browse, grant) = prepare_browse(
+        &root,
+        destination.as_ref(),
+        browser,
+        &computers,
+        &mut pairing,
+    )?;
     let Some(destination) = destination else {
         println!(
             "No reader is saved on this computer, so nothing was written to one.\n\
@@ -511,20 +608,21 @@ fn init(arguments: &[String]) -> Result<(), String> {
     };
     let restart = match &destination {
         Destination::Simulator => {
-            pairing.write_simulator()?;
+            finish_browse(&root, grant, pairing.write_simulator())?;
             println!(
                 "Paired Sidekick, Deck, Books and Paperterm in the simulator with this computer."
             );
             false
         }
         Destination::Reader(host, name) => {
-            let changed = deliver(host, &pairing.roots, &pairing.apps).map_err(|error| {
-                format!(
-                    "{error}\n\nThis computer is ready. Run kobo sidekick init again once the \
+            let changed = finish_browse(&root, grant, deliver(host, &pairing.roots, &pairing.apps))
+                .map_err(|error| {
+                    format!(
+                        "{error}\n\nThis computer is ready. Run kobo sidekick init again once the \
                      reader is awake, or enter these on the reader:\n\n{}",
-                    pairing.by_hand()
-                )
-            })?;
+                        pairing.by_hand()
+                    )
+                })?;
             println!(
                 "Paired Sidekick, Deck, Books and Paperterm on {host} with this computer at {}.\n\
                  There is nothing to type on the reader.",
@@ -802,10 +900,11 @@ pub(crate) fn browse_grant(root: &Path, reader: &str) -> Option<bool> {
         .ok()?
         .filter_map(Result::ok)
         .filter_map(|entry| fs::read_to_string(entry.path()).ok())
-        .find_map(|grant| {
+        .filter_map(|grant| {
             let (mode, id) = grant.split_once('\n')?;
             (id.trim() == identity).then_some(mode == "live")
         })
+        .min()
 }
 
 /// A Browse grant written on this computer and not yet known to hold.
@@ -818,6 +917,7 @@ pub(crate) fn browse_grant(root: &Path, reader: &str) -> Option<bool> {
 pub(crate) struct BrowseGrant {
     pub(crate) pairing: AppPairing,
     identity: String,
+    former: Vec<String>,
     file: PathBuf,
 }
 
@@ -869,13 +969,22 @@ impl BrowseGrant {
                 value: Some(lines.join("\n")),
             },
             identity,
+            former: Vec::new(),
             file,
         })
     }
 
     /// The reader has the new record: its earlier grants go.
     pub(crate) fn settle(&self, root: &Path) -> Result<(), String> {
-        revoke_browser(root, Some(&self.identity), Some(&self.file))
+        revoke_browser(root, Some(&self.identity), Some(&self.file))?;
+        for alias in &self.former {
+            revoke_browser(
+                root,
+                Some(&crate::sha256::hex_digest(alias.as_bytes())),
+                Some(&self.file),
+            )?;
+        }
+        Ok(())
     }
 
     /// The reader never got the new record: the new grant goes.
@@ -884,24 +993,20 @@ impl BrowseGrant {
     }
 }
 
-fn browser_pairing(
+/// Rotate only after delivery. A failed transfer leaves the old token usable.
+fn finish_browse<T>(
     root: &Path,
-    reader: &str,
-    enable: bool,
-    live: bool,
-    computers: &[String],
-    simulator: bool,
-) -> Result<AppPairing, String> {
-    let identity = crate::sha256::hex_digest(reader.as_bytes());
-    revoke_browser(root, Some(&identity), None)?;
-    if !enable {
-        return Ok(AppPairing {
-            app: "browser",
-            key: "chromium",
-            value: None,
-        });
+    grant: Option<BrowseGrant>,
+    result: Result<T, String>,
+) -> Result<T, String> {
+    if let Some(grant) = grant {
+        if result.is_ok() {
+            grant.settle(root)?;
+        } else {
+            grant.withdraw();
+        }
     }
-    Ok(BrowseGrant::mint(root, reader, live, computers, simulator)?.pairing)
+    result
 }
 
 /// Pairs Browse on the reader at `address`, as `init` with no flag does,
@@ -913,7 +1018,7 @@ fn browser_pairing(
 /// apps' pairings stay exactly as they were. On a computer never set up,
 /// everything `init` mints is minted and written, so the keeper can pair a
 /// saved reader nobody ran `init` for.
-pub(crate) fn pair_browse(address: &str, reader: &str, live: bool) -> Result<bool, String> {
+fn pair_browse(address: &str, reader: &BrowseReader) -> Result<bool, String> {
     let root = config()?;
     let paired = kobo_stream::pairing_state()
         .map(|state| state.paired)
@@ -929,26 +1034,18 @@ pub(crate) fn pair_browse(address: &str, reader: &str, live: bool) -> Result<boo
         (minted.computers, true)
     };
     let pairing = Pairing::gather(&computers)?;
-    let grant = BrowseGrant::mint(&root, reader, live, &computers, false)?;
+    let grant = reader.mint(&root, reader.mode(&root).unwrap_or(true), &computers, false)?;
     let mut apps = if fresh {
         pairing.apps.clone()
     } else {
         Vec::new()
     };
     apps.push(grant.pairing.clone());
-    match deliver(address, &pairing.roots, &apps) {
-        Ok(changed) => {
-            grant.settle(&root)?;
-            if fresh {
-                let _ = kobo_stream::record_paired_hosts(&computers);
-            }
-            Ok(changed)
-        }
-        Err(error) => {
-            grant.withdraw();
-            Err(error)
-        }
+    let changed = finish_browse(&root, Some(grant), deliver(address, &pairing.roots, &apps))?;
+    if fresh {
+        let _ = kobo_stream::record_paired_hosts(&computers);
     }
+    Ok(changed)
 }
 
 impl AppPairing {
@@ -1677,13 +1774,9 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("browser-token"), "legacy").unwrap();
         let grant = |reader, live| {
-            let value = super::browser_pairing(&dir, reader, true, live, &[], true)
-                .unwrap()
-                .value
-                .unwrap();
-            dir.join("browser-pairings").join(crate::sha256::hex_digest(
-                value.lines().next().unwrap().as_bytes(),
-            ))
+            let grant = super::BrowseGrant::mint(&dir, reader, live, &[], true).unwrap();
+            grant.settle(&dir).unwrap();
+            grant.file
         };
         let old = grant("one", true);
         assert!(!dir.join("browser-token").exists());
@@ -1693,7 +1786,7 @@ mod tests {
         assert!(std::fs::read_to_string(&next)
             .unwrap()
             .starts_with("snapshot\n"));
-        super::browser_pairing(&dir, "one", false, false, &[], true).unwrap();
+        super::revoke_browser(&dir, Some(&crate::sha256::hex_digest(b"one")), None).unwrap();
         assert!(!next.exists());
         assert!(other.exists());
         super::revoke_browser(&dir, None, None).unwrap();
@@ -1772,6 +1865,33 @@ mod tests {
     #[test]
     fn pairing_again_leaves_browse_off_once_the_owner_turned_it_off() {
         assert_eq!(super::browse_choice(None, true), (false, false));
+    }
+
+    #[test]
+    fn a_snapshot_grant_survives_a_failed_delivery_and_moves_with_the_saved_reader() {
+        let root = scratch("snapshot-move");
+        let host = "192.168.1.40";
+        let mut store = crate::readers::Store::default();
+        store.remember("serial1", host, Some("Clara"));
+        let old =
+            super::BrowseGrant::mint(&root, &format!("host:{host}"), false, &[], true).unwrap();
+        let by_address = super::BrowseReader::at(&store, host, None);
+        let by_name = super::BrowseReader::at(&store, host, Some("Clara"));
+        assert_eq!(by_address.id, by_name.id);
+        assert_eq!(by_name.mode(&root), Some(false));
+        let pending = by_name.mint(&root, true, &[], true).unwrap();
+        let path = pending.file.clone();
+        assert!(super::finish_browse::<()>(&root, Some(pending), Err("offline".into())).is_err());
+        assert!(!path.exists());
+        assert!(old.file.exists());
+        let next = by_address.mint(&root, false, &[], true).unwrap();
+        super::finish_browse(&root, Some(next), Ok(())).unwrap();
+        assert!(!old.file.exists());
+        store.readers[0].addresses = vec!["192.168.2.60".into()];
+        store.readers[0].nickname = "Library".into();
+        let moved = super::BrowseReader::at(&store, "192.168.2.60", None);
+        assert_eq!(moved.mode(&root), Some(false));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

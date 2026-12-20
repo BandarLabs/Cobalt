@@ -1027,7 +1027,7 @@ pub const QUEUE: Service = Service {
 };
 
 /// The Sidekick keeper: the helper Browse, Sync and Deck reach kept
-/// running, the reader kept paired, and the queue watched, from login.
+/// running and the reader kept paired. The queue has its own service.
 pub const SIDEKICK: Service = Service {
     label: "io.github.bandarlabs.cobalt.sidekick",
     unit: "cobalt-sidekick.service",
