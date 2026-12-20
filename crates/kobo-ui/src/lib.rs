@@ -9317,6 +9317,9 @@ fn layout_node(
                     }
                 }
             }
+            // Keep one logical range for both halves of a hyphenated word.
+            // The rectangles remain on their own lines.
+            let mut words = text.unicode_word_indices().peekable();
             for (line_index, &(from, to)) in ranges.iter().take(visible_lines).enumerate() {
                 if layout.nodes.len() >= rich_text_limit {
                     break;
@@ -9584,9 +9587,26 @@ fn layout_node(
                             from.saturating_add(relative)
                         };
                         let end = from.saturating_add(relative).saturating_add(word.len());
-                        let (Ok(start_offset), Ok(end_offset)) =
-                            (u32::try_from(start), u32::try_from(end))
-                        else {
+                        let mut selection_range = (start, end);
+                        if presentation.wrapping.language().is_some()
+                            && (relative == 0 || end == to)
+                        {
+                            while words
+                                .peek()
+                                .is_some_and(|(at, word)| at + word.len() <= start)
+                            {
+                                words.next();
+                            }
+                            if let Some(&(at, whole)) = words.peek() {
+                                if at <= start && end <= at + whole.len() {
+                                    selection_range = (at, at + whole.len());
+                                }
+                            }
+                        }
+                        let (Ok(start_offset), Ok(end_offset)) = (
+                            u32::try_from(selection_range.0),
+                            u32::try_from(selection_range.1),
+                        ) else {
                             continue;
                         };
                         let left = joined.map_or_else(|| x_at(start.max(from)), |rect| rect.x);

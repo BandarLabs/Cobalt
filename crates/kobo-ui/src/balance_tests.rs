@@ -114,7 +114,10 @@ fn a_word_broken_at_the_end_of_a_line_is_drawn_with_its_hyphen() {
             spans: Vec::new(),
             links: Vec::new(),
             presentation: presentation(Wrapping::Hyphenated(Hyphenation::UsEnglish)),
-            selection: None,
+            selection: Some(TextSelection {
+                context: 42,
+                offset: 0,
+            }),
             formulae: Vec::new(),
         }],
     );
@@ -137,6 +140,20 @@ fn a_word_broken_at_the_end_of_a_line_is_drawn_with_its_hyphen() {
         let before = line.trim_end_matches('-');
         assert!(before.ends_with(char::is_alphabetic), "{line:?}");
     }
+    let text = PROSE.repeat(2);
+    let mut splits = 0;
+    for pair in layout.text_hits.windows(2) {
+        let [(first, left), (second, right)] = pair else {
+            unreachable!()
+        };
+        if first.y != second.y && left.start == right.start {
+            assert_eq!(left.end, right.end);
+            splits += 1;
+        }
+        assert!(!text[..left.start as usize].ends_with(char::is_alphabetic));
+        assert!(!text[left.end as usize..].starts_with(char::is_alphabetic));
+    }
+    assert_eq!(splits, broken.len());
     assert!(!broken.is_empty() || drawn.len() < 4, "{drawn:?}");
 }
 
