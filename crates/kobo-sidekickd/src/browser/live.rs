@@ -1,8 +1,7 @@
 //! One isolated Chrome profile per live reader. A command consumes exactly
 //! one displayed revision. Never retry input after an ambiguous failure.
 use super::{
-    destination, respond_json, Command, CommandGroup, Duration, Mutex, Read, Request, Stdio, Write,
-    LIMIT,
+    destination, respond_json, CommandGroup, Duration, Mutex, Read, Request, Stdio, Write, LIMIT,
 };
 use kobo_json::{parse, Value};
 use std::sync::mpsc::{sync_channel, Receiver};
@@ -30,22 +29,21 @@ fn read_frame(stream: &mut impl Read) -> Option<Vec<u8>> {
 
 impl Tab {
     fn launch() -> Option<Self> {
-        let mut process =
-            Command::new(std::env::var_os("KOBO_NODE").unwrap_or_else(|| "node".into()))
-                .args([
-                    "-e",
-                    concat!(
-                        include_str!("../render.cjs"),
-                        "\n",
-                        include_str!("../live.cjs")
-                    ),
-                ])
-                .env("KOBO_LIVE", "1")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .group_spawn()
-                .ok()?;
+        let mut process = super::renderer()?
+            .args([
+                "-e",
+                concat!(
+                    include_str!("../render.cjs"),
+                    "\n",
+                    include_str!("../live.cjs")
+                ),
+            ])
+            .env("KOBO_LIVE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .group_spawn()
+            .ok()?;
         let mut output = process.inner().stdout.take()?;
         let (sender, frames) = sync_channel(1);
         std::thread::spawn(move || {

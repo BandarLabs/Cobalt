@@ -14,6 +14,29 @@ public struct SidekickStatus: Decodable, Sendable {
     public let running: Bool
     public let watching: Bool?
     public let managed: Bool
+    /// Absent from an older `kobo`, which neither pairs Browse by default
+    /// nor says what rendering needs.
+    public let browse: Browse?
+
+    /// Whether Browse renders web pages through this Mac, and the programs
+    /// it renders with, each nil when it was not found.
+    public struct Browse: Decodable, Sendable {
+        public let on: Bool
+        public let node: String?
+        public let chromium: String?
+
+        /// What rendering still needs on this Mac, in a few words, or nil
+        /// when nothing is missing or rendering is off.
+        public var needs: String? {
+            guard on else { return nil }
+            switch (node == nil, chromium == nil) {
+            case (true, true): return "Needs Node.js and Google Chrome"
+            case (true, false): return "Needs Node.js"
+            case (false, true): return "Needs Google Chrome"
+            case (false, false): return nil
+            }
+        }
+    }
 }
 
 struct SidekickReply: Decodable, Sendable {
