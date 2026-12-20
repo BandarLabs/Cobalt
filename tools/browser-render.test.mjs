@@ -145,6 +145,8 @@ test("inline editing uses the visible input interior in device pixels", () => {
     getBoundingClientRect: () => ({ x: 60, y: 12, right: 304, bottom: 38 }),
   };
   assert.deepEqual(live.inputRect(input, 2, view), { x: 124, y: 26, width: 480, height: 48 });
+  assert.deepEqual(live.inputRect({ ...input, currentCSSZoom: 0.5 }, 2, view),
+    { x: 122, y: 25, width: 240, height: 24 });
   assert.equal(live.inputRect({ ...input, tagName: "TEXTAREA" }, 2, view), null);
   assert.equal(live.inputRect(input, 2, { ...view, innerWidth: 280 }), null);
 });
@@ -179,4 +181,36 @@ test("only a solid background counts as an empty live frame", () => {
   const screen = Buffer.alloc(1000, 0xff);
   screen[999] = 0x0f;
   assert.equal(live.blankFrame(screen), false);
+});
+
+test("desktop pages fit the reader once and zoom out to the same width", () => {
+  const root = { style: {}, scrollWidth: 1164 };
+  const view = {
+    document: { documentElement: root, scrollingElement: root },
+    innerWidth: 536, scrollX: 0, scrollY: 0,
+    getComputedStyle: () => ({ zoom: root.style.zoom || "1" }),
+    scrollTo: ({ left, top }) => assert.deepEqual([left, top], [0, 0]),
+  };
+  live.fitDocument(view);
+  const fit = 536 / 1164;
+  assert.equal(Number(root.style.zoom), fit);
+  live.zoomDocument(0, 0, true, view);
+  live.fitDocument(view);
+  assert.equal(Number(root.style.zoom), fit + 0.25);
+  live.zoomDocument(0, 0, false, view);
+  assert.ok(Math.abs(Number(root.style.zoom) - fit) < 0.0001);
+  for (const width of [536, 538, 4000]) {
+    root.style = {};
+    root.scrollWidth = width;
+    live.fitDocument(view);
+    assert.equal(root.style.zoom, undefined);
+  }
+});
+
+test("a search header alone is not a painted results page", () => {
+  const frame = Buffer.alloc(12000, 255);
+  frame.fill(0, 100, 1500);
+  assert.equal(live.emptyResults(frame), true);
+  frame.fill(0, 6200, 6300);
+  assert.equal(live.emptyResults(frame), false);
 });
