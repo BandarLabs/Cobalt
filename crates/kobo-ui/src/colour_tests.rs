@@ -156,15 +156,15 @@ fn banners_take_the_platforms_colours_whatever_the_applications_accent_is() {
         );
         assert_eq!(
             palette.banner(BannerLevel::Success),
-            Paint::Colour(Accent::Green.shades().tint)
+            Paint::Colour(Accent::Green.wash())
         );
         assert_eq!(
             palette.banner(BannerLevel::Error),
-            Paint::Colour(Accent::Red.shades().tint)
+            Paint::Colour(Accent::Red.wash())
         );
         assert_eq!(
             palette.banner(BannerLevel::Attention),
-            Paint::Colour(Accent::Amber.shades().tint)
+            Paint::Grey(tone::PAPER)
         );
         assert_eq!(
             palette.banner_edge(),
@@ -621,13 +621,16 @@ fn a_banner_keeps_its_mark_and_outline_so_colour_is_never_the_only_signal() {
         let grey = paint(&screen, Appearance::Grey);
         let colour = paint(&screen, Appearance::Colour);
         let field = Palette::new(Appearance::Colour, None).banner(level);
-        let Paint::Colour(tint) = field else {
-            panic!("{level:?} has no colour field");
-        };
-        assert!(
-            count_colour(&colour, tint) > 0,
-            "{level:?} field is not tinted"
-        );
+        if level == BannerLevel::Attention {
+            assert_eq!(field, Paint::Grey(tone::PAPER));
+            assert!(count_colour(&colour, Accent::Amber.shades().strong) > 0);
+            assert_eq!(count_colour(&colour, Accent::Amber.wash()), 0);
+        } else {
+            let Paint::Colour(tint) = field else {
+                panic!("{level:?} has no colour field");
+            };
+            assert!(count_colour(&colour, tint) > 0);
+        }
         // Every pixel that is ink on the grey panel is still a mark on the
         // colour one: the glyph, the rule and the words stay ink, and the
         // attention banner's edge becomes the strong shade of its own field.
@@ -659,12 +662,7 @@ fn text_is_never_painted_in_a_colour_of_its_own() {
     let screen = kitchen_sink(Some(Accent::Amber));
     let surface = paint(&screen, Appearance::Colour);
     let chroma = surface.chroma.as_ref().expect("a colour frame");
-    let allowed: Vec<[u8; 3]> = [
-        Accent::Amber.shades().tint,
-        Accent::Amber.shades().strong,
-        Accent::Green.shades().tint,
-    ]
-    .into();
+    let allowed: Vec<[u8; 3]> = [Accent::Amber.shades().strong, Accent::Green.wash()].into();
     for pixel in chroma.chunks_exact(3) {
         let colour = [pixel[0], pixel[1], pixel[2]];
         if colour[0] == colour[1] && colour[1] == colour[2] {
@@ -911,7 +909,7 @@ fn a_refused_field_is_tinted_red_under_its_note_and_an_accepted_one_is_not() {
     };
     let refused = paint(&field(Some("Not an address")), Appearance::Colour);
     assert!(
-        count_colour(&refused, Accent::Red.shades().tint) > 0,
+        count_colour(&refused, Accent::Red.wash()) > 0,
         "no red field"
     );
     let accepted = paint(&field(None), Appearance::Colour);
@@ -919,4 +917,83 @@ fn a_refused_field_is_tinted_red_under_its_note_and_an_accepted_one_is_not() {
     assert!(paint(&field(Some("Not an address")), Appearance::Grey)
         .chroma
         .is_none());
+}
+
+#[test]
+fn app_marks_carry_the_accent_from_tile_to_splash_but_labels_stay_in_ink() {
+    for node in [
+        Node::TileGrid {
+            shape: TileShape::Square,
+            id: NodeId(1),
+            tiles: vec![Tile::new(ActionId(1), "Books".to_owned(), Glyph::Book)],
+        },
+        Node::Splash {
+            id: NodeId(1),
+            glyph: Some(Glyph::Book),
+            title: "Books".into(),
+            summary: "Opening your library".into(),
+        },
+    ] {
+        let plain = Screen::new(1, vec![node]);
+        assert!(paint(&plain, Appearance::Colour).chroma.is_none());
+        let screen = plain.with_accent(Some(Accent::Cobalt));
+        let mark = rect_of(&screen, |kind| {
+            matches!(kind, LayoutKind::TileGlyph(_) | LayoutKind::SplashGlyph(_))
+        });
+        let colour = paint(&screen, Appearance::Colour);
+        let grey = paint(&screen, Appearance::Grey);
+        assert!(grey.chroma.is_none());
+        assert!(count_colour(&colour, Accent::Cobalt.shades().strong) > 0);
+        for (i, &pixel) in grey.pixels.iter().enumerate() {
+            if !mark.contains((i % grey.width) as i32, (i / grey.width) as i32) {
+                assert_eq!(colour.rgb_at(i), Some([pixel; 3]));
+            }
+        }
+    }
+}
+
+#[test]
+fn notices_carry_text_in_both_schemes() {
+    let palette = Palette::new(Appearance::Colour, None);
+    for field in [
+        palette.banner(BannerLevel::Success),
+        palette.banner(BannerLevel::Attention),
+        palette.banner(BannerLevel::Error),
+        palette.field_error(),
+    ] {
+        let mut sample = Surface::new(1, 1);
+        let pixel = Rect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+        sample.fill_rect_paint(pixel, field);
+        assert!(contrast(sample.rgb_at(0).unwrap(), INK) >= 10.0);
+        sample.reverse(pixel, &[]);
+        assert!(contrast(sample.rgb_at(0).unwrap(), PAPER) >= 4.5);
+    }
+}
+
+#[test]
+fn restart_keeps_blue_at_the_edges_and_the_message_neutral() {
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let mut grey = Surface::new(1072, 1448);
+        draw_restart(&mut grey, scheme, true);
+        assert!(grey.chroma.is_none());
+        let mut colour = Surface::new(grey.width, grey.height);
+        draw_restart_with_appearance(&mut colour, scheme, true, Appearance::Colour);
+        assert!(colour.has_colour());
+        for (i, &pixel) in grey.pixels.iter().enumerate() {
+            let [r, g, b] = colour.rgb_at(i).unwrap();
+            assert_eq!(colour.pixels[i], luma([r, g, b]));
+            if (500..948).contains(&(i / grey.width)) {
+                assert_eq!([r, g, b], [pixel; 3]);
+            } else if r != b {
+                assert!(b > r);
+            }
+        }
+        draw_restart_with_appearance(&mut colour, scheme, false, Appearance::Colour);
+        assert!(colour.chroma.is_none());
+    }
 }

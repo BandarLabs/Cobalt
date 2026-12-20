@@ -1,6 +1,6 @@
 # Frame
 
-Turn a Kobo into a low-power black-and-white photo frame.
+Turn a Kobo into a low-power photo frame.
 
 <table>
 <tr>
