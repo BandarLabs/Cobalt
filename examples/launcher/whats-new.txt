@@ -11,6 +11,6 @@
 0.3.78
 Highlights: hold a word, drag across a passage, then adjust either end or add a note.
 Books: choose justified or left-aligned text, with hyphenation in English.
+Keyboards: confirm Bluetooth pairing on your reader and find nearby keyboards first in Draft.
 Browse: load pages and save articles to Books through your paired computer.
-On this day: see more photographs and who took them.
 Chess: see your move while Stockfish thinks.
