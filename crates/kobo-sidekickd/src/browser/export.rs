@@ -18,13 +18,13 @@
 //! The same grant and the same address rule as rendering apply: turning
 //! Browse rendering off revokes the grant, and with it this route. Chrome is
 //! held to public addresses on every connection by the renderer's proxy;
-//! the clipper's own download of the page is held to them here, before it
-//! starts.
+//! the clipper checks the resolved sockets of the page, every redirect and
+//! each picture before dialing.
 
 use crate::http::{respond_json, Request};
 use command_group::CommandGroup;
 use std::io::Write;
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -51,7 +51,7 @@ pub fn route(request: &Request, stream: &mut impl Write) {
     let root = crate::state::state_directory().ok();
     route_with(root.as_deref(), request, stream, |url, colour| {
         let _permit = EXPORT.try_lock().ok()?;
-        resolves_publicly(url).then(|| make(url, colour)).flatten()
+        make(url, colour)
     });
 }
 
@@ -100,53 +100,6 @@ fn public_name(url: &str) -> bool {
     host.contains('.') && !host.ends_with('.') && host.parse::<IpAddr>().is_err()
 }
 
-/// Whether the page's host resolves, and only to addresses the renderer's
-/// proxy would dial.
-fn resolves_publicly(url: &str) -> bool {
-    let Ok(address) = kobo_net::parse(url) else {
-        return false;
-    };
-    let Ok(found) = (address.host.as_str(), 443).to_socket_addrs() else {
-        return false;
-    };
-    let found: Vec<IpAddr> = found.map(|socket| socket.ip()).collect();
-    !found.is_empty() && found.into_iter().all(public)
-}
-
-/// The renderer's list of addresses that are not on the public internet:
-/// this computer, the home network, the tailnet, and the reserved ranges.
-fn public(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(v4) => {
-            let [a, b, c, _] = v4.octets();
-            !(a == 0
-                || a == 10
-                || (a == 100 && (64..128).contains(&b))
-                || a == 127
-                || (a == 169 && b == 254)
-                || (a == 172 && (16..32).contains(&b))
-                || (a == 192 && b == 0 && (c == 0 || c == 2))
-                || (a == 192 && b == 88 && c == 99)
-                || (a == 192 && b == 168)
-                || (a == 198 && (18..20).contains(&b))
-                || (a == 198 && b == 51 && c == 100)
-                || (a == 203 && b == 0 && c == 113)
-                || a >= 224)
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return public(IpAddr::V4(v4));
-            }
-            let first = v6.segments()[0];
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || first & 0xfe00 == 0xfc00
-                || first & 0xffc0 == 0xfe80)
-        }
-    }
-}
-
 /// The book of the page at `url`, made by the companion.
 fn make(url: &str, colour: bool) -> Option<Vec<u8>> {
     let out = std::env::temp_dir().join(format!(
@@ -172,6 +125,7 @@ fn make(url: &str, colour: bool) -> Option<Vec<u8>> {
 fn clip_command(companion: &Path, url: &str, out: &Path, colour: bool) -> Command {
     let mut command = Command::new(companion);
     command
+        .env_remove("KOBO_PAGE_READER")
         .args(["clip", "for-browse", url, "--out"])
         .arg(out)
         .stdin(Stdio::null())
@@ -186,9 +140,8 @@ fn clip_command(companion: &Path, url: &str, out: &Path, colour: bool) -> Comman
 /// This helper, as the program `kobo clip` loads a page with, when there is
 /// Node and a browser for it to drive.
 ///
-/// The clipper otherwise loads a page only on a Mac, through the Cobalt
-/// app, so on Linux and Windows a page that needs scripts made no book.
-/// Where Chrome cannot run, the clipper is left to what it would do anyway.
+/// Export permits only this helper's proxy-backed browser. Without it the
+/// clipper can still use its public-only HTTPS transport.
 fn chrome_page_reader() -> Option<PathBuf> {
     kobo_abi::programs::node()?;
     if std::env::var_os("KOBO_CHROMIUM").is_none() {
@@ -329,31 +282,6 @@ mod tests {
             assert!(head_of(&wire).starts_with("HTTP/1.1 404"));
         }
         std::fs::remove_dir_all(root).expect("clean up");
-    }
-
-    #[test]
-    fn only_public_addresses_are_ones_the_clipper_may_download_from() {
-        for address in ["93.184.215.14", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"] {
-            assert!(public(address.parse().expect("an address")), "{address}");
-        }
-        for address in [
-            "0.0.0.0",
-            "10.0.0.2",
-            "100.100.100.100",
-            "127.0.0.1",
-            "169.254.169.254",
-            "172.31.1.2",
-            "192.168.1.3",
-            "198.18.0.1",
-            "224.0.0.1",
-            "255.255.255.255",
-            "::1",
-            "fd7a:115c:a1e0::1",
-            "fe80::1",
-            "::ffff:192.168.1.3",
-        ] {
-            assert!(!public(address.parse().expect("an address")), "{address}");
-        }
     }
 
     #[test]

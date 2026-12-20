@@ -241,7 +241,7 @@ fn for_browse(arguments: &[String]) -> Result<(), String> {
         max_book_bytes: READER_BOOK_BYTES,
         ..request.options
     };
-    let clipping = make(&request.source, &options)?;
+    let clipping = make_with(&request.source, &options, true)?;
     fs::write(out, &clipping.epub).map_err(|error| format!("{}: {error}", out.display()))
 }
 
@@ -291,37 +291,53 @@ pub(crate) fn make(
     source: &Source,
     options: &kobo_article::Options,
 ) -> Result<kobo_article::Clipping, String> {
-    let fetch = kobo_article::Web;
+    make_with(source, options, false)
+}
+
+fn make_with(
+    source: &Source,
+    options: &kobo_article::Options,
+    for_browse: bool,
+) -> Result<kobo_article::Clipping, String> {
+    let fetch: &dyn kobo_article::Fetch = if for_browse {
+        &kobo_article::PublicWeb
+    } else {
+        &kobo_article::Web
+    };
     match source {
         Source::File { path, url } => {
             let bytes = read_page(path)?;
             let html = kobo_article::page_text(&bytes).map_err(|refusal| refusal.to_string())?;
-            kobo_article::clip(&html, url, &fetch, options)
+            kobo_article::clip(&html, url, fetch, options)
         }
-        Source::Html { html, url } => kobo_article::clip_rendered(html, url, &fetch, options),
-        Source::Selection { html, url } => kobo_article::clip_selection(html, url, &fetch, options),
+        Source::Html { html, url } => kobo_article::clip_rendered(html, url, fetch, options),
+        Source::Selection { html, url } => kobo_article::clip_selection(html, url, fetch, options),
         Source::Address(address) => {
             eprintln!("Fetching {address}");
             // Read against wherever the address redirected to, so the page's
             // pictures and links resolve as they did in the browser.
-            match kobo_article::clip_address(address, &fetch, options) {
-                Err(refusal) if a_browser_may_help(&refusal) => match page_in_a_browser(address) {
-                    None => Err(refusal),
-                    Some(Err(why)) => {
-                        eprintln!("The page could not be loaded as a browser would: {why}");
-                        Err(refusal)
+            match kobo_article::clip_address(address, fetch, options) {
+                Err(refusal) if a_browser_may_help(&refusal) => {
+                    match page_in_a_browser(address, for_browse) {
+                        None => Err(refusal),
+                        Some(Err(why)) => {
+                            eprintln!("The page could not be loaded as a browser would: {why}");
+                            Err(refusal)
+                        }
+                        Some(Ok((html, page))) => {
+                            kobo_article::clip_rendered(&html, &page, fetch, options)
+                        }
                     }
-                    Some(Ok((html, page))) => {
-                        kobo_article::clip_rendered(&html, &page, &fetch, options)
+                }
+                Ok(downloaded) if is_thin(&downloaded) => {
+                    match page_in_a_browser(address, for_browse) {
+                        Some(Ok((html, page))) => Ok(fuller(
+                            downloaded,
+                            kobo_article::clip_rendered(&html, &page, fetch, options).ok(),
+                        )),
+                        _ => Ok(downloaded),
                     }
-                },
-                Ok(downloaded) if is_thin(&downloaded) => match page_in_a_browser(address) {
-                    Some(Ok((html, page))) => Ok(fuller(
-                        downloaded,
-                        kobo_article::clip_rendered(&html, &page, &fetch, options).ok(),
-                    )),
-                    _ => Ok(downloaded),
-                },
+                }
                 answer => answer,
             }
         }
@@ -392,8 +408,8 @@ const BROWSER_SECONDS: u64 = 45;
 /// On a Mac that is the Cobalt app installed beside this program, which
 /// loads the page in `WebKit` with nothing shown and nothing kept. Elsewhere,
 /// or with no app, there is none, and the download's own answer stands.
-fn page_in_a_browser(address: &str) -> Option<Result<(String, String), String>> {
-    let reader = page_reader()?;
+fn page_in_a_browser(address: &str, for_browse: bool) -> Option<Result<(String, String), String>> {
+    let reader = page_reader(for_browse)?;
     eprintln!("Loading it the way a browser would");
     let out = std::env::temp_dir().join(format!("kobo-page-{}.html", std::process::id()));
     let _ = fs::remove_file(&out);
@@ -444,11 +460,12 @@ fn is_missing(status: u16) -> bool {
 }
 
 /// The program that loads a page as a browser would, when there is one.
-fn page_reader() -> Option<PathBuf> {
+fn page_reader(for_browse: bool) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("KOBO_PAGE_READER") {
         return Some(PathBuf::from(path));
     }
-    if !cfg!(target_os = "macos") {
+    // Only Sidekick supplies a browser with a public-only proxy.
+    if for_browse || !cfg!(target_os = "macos") {
         return None;
     }
     let program = std::env::current_exe().ok()?.canonicalize().ok()?;

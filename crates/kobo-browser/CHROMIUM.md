@@ -60,9 +60,9 @@ Browse waits up to a minute over both addresses, trying the second only
 when the first does not answer. When the computer is off, answers without
 a book, or runs out of time, Browse makes the book on the reader as before
 and says nothing about the computer. The helper makes one book at a time,
-gives each 45 seconds, and refuses a page whose name resolves to a private
-address before the download starts. Pictures in the page are fetched by
-the clipper, as with any `kobo clip`.
+gives each 45 seconds and checks the destination addresses before every
+connection, including redirects and pictures. Only the helper’s proxied
+Chrome can render a page for export.
 
 ## Interactive tabs
 
