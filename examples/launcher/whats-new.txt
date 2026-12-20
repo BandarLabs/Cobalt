@@ -8,9 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.78
-Highlights: hold a word, drag across a passage, then adjust either end or add a note.
-Books: choose justified or left-aligned text, with hyphenation in English.
-Keyboards: confirm Bluetooth pairing on your reader and find nearby keyboards first in Draft.
-Browse: load pages and save articles to Books through your paired computer.
-Chess: see your move while Stockfish thinks.
+0.3.79
+Books: recognise books without covers by the same colour on shelves and in stacks.
+Frame: show colour photos on Libra Colour with the latest Frame update.
+Updates: find the close button at the bottom when an update is ready.
+Colour: see blue accents as apps open and while Cobalt restarts.
