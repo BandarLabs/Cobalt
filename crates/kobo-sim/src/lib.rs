@@ -1743,8 +1743,28 @@ impl AppState {
     fn sweep_event(&mut self, event: kobo_hal::TouchEvent, millis: u64) -> Swept {
         use kobo_hal::TouchEvent;
         match event {
-            TouchEvent::Down { x, y } => self.sweeper.landed(x, y, millis),
-            TouchEvent::Move { x, y } if self.sweeper.is_drawing() => {
+            TouchEvent::Down { x, y } => {
+                self.sweeper.landed(x, y, millis);
+                if self.screen.overlay.is_some()
+                    && self.screen.sweep
+                    && self.switcher.is_none()
+                    && self.typing.is_none()
+                {
+                    let physical = profile_metrics();
+                    if let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) {
+                        let (x, y) = kobo_ui::logical_point(self.orientation, physical.width, x, y);
+                        let layout = self
+                            .screen
+                            .layout_with(&physical.oriented(self.orientation), &self.chrome);
+                        if let Some(run) = self.sweeper.grab(&layout, x, y) {
+                            self.wash = Some(run);
+                            self.commit_frame();
+                            return Swept::Taken(None);
+                        }
+                    }
+                }
+            }
+            TouchEvent::Move { x, y } | TouchEvent::Up { x, y } if self.sweeper.is_drawing() => {
                 let physical = profile_metrics();
                 if let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) {
                     let (x, y) = kobo_ui::logical_point(self.orientation, physical.width, x, y);
@@ -1754,10 +1774,9 @@ impl AppState {
                         self.commit_frame();
                     }
                 }
-                return Swept::Taken(None);
-            }
-            TouchEvent::Move { x, y } => self.sweeper.moved(x, y),
-            TouchEvent::Up { .. } if self.sweeper.is_drawing() => {
+                if matches!(event, TouchEvent::Move { .. }) {
+                    return Swept::Taken(None);
+                }
                 return Swept::Taken(self.sweeper.lifted().map(|lifted| match lifted {
                     kobod::sweep::Lifted::Word { action, hit } => Message::TextHold {
                         action,
@@ -1770,6 +1789,7 @@ impl AppState {
                     }
                 }));
             }
+            TouchEvent::Move { x, y } => self.sweeper.moved(x, y),
             TouchEvent::Up { .. } => {
                 self.sweeper.lifted();
             }
@@ -1849,15 +1869,13 @@ impl AppState {
         let layout = self
             .screen
             .layout_with(&physical.oriented(self.orientation), &self.chrome);
-        if held {
-            if let Some((action, hit)) = layout.hold.zip(layout.hit_text(x, y)) {
-                return Some(Message::TextHold {
-                    action,
-                    context: hit.context,
-                    start: hit.start,
-                    end: hit.end,
-                });
-            }
+        if let Some((action, hit)) = layout.text_gesture(x, y, held) {
+            return Some(Message::TextHold {
+                action,
+                context: hit.context,
+                start: hit.start,
+                end: hit.end,
+            });
         }
         let action = if held {
             layout.hit_hold(x, y).or_else(|| layout.hit_test(x, y))
@@ -2307,7 +2325,11 @@ impl AppState {
         let swept;
         let screen = match self.wash {
             Some(sweep) => {
-                swept = self.screen.clone().swept(sweep);
+                let mut page = self.screen.clone();
+                if let Some(action) = self.sweeper.handle_action() {
+                    page.lift_selection_menu(action);
+                }
+                swept = page.swept(sweep);
                 &swept
             }
             None => &self.screen,
@@ -2962,8 +2984,9 @@ impl AppSession {
             state.time.change(command)?;
             state.record(format!("clock: {command}"));
             state.update_chrome();
-            state.commit_frame();
             let now = state.time.now()?.monotonic_millis;
+            state.ripen(now);
+            state.commit_frame();
             let due_wake = match state.scheduled_wake {
                 Some(due) if due <= now => {
                     state.scheduled_wake = None;

@@ -630,7 +630,7 @@ impl Books {
             // Books passes on the answers a copy of the reader's notes waits
             // for, in `on_save` and `on_shelf`, so the notes may offer one.
             pdf: None,
-            book: BookView::new().keeping_copies(),
+            book: BookView::new().keeping_copies().sweeping(),
             open_title: None,
             opening_header: None,
             opening_preview: None,
@@ -3488,9 +3488,7 @@ impl KoboApp for Books {
         }
     }
 
-    /// A finger held on a word of the open book looks the word up, and from
-    /// there it can be highlighted or given a note. The shared reader owns
-    /// all of that; Books only hands the hold over.
+    /// Pick out the word and offer the reader's selection menu.
     fn on_text_hold(&mut self, context: &mut Context, action: ActionId, hit: kobo_sdk::TextHit) {
         if matches!(self.view, View::Reading) {
             if let Some(outcome) = self.book.hold(context, action, hit) {
@@ -3499,6 +3497,26 @@ impl KoboApp for Books {
             }
         }
         self.on_action(context, action);
+    }
+
+    /// A finger held on a word and drawn on across the page highlights the
+    /// words it was drawn over. The runtime washed them as the finger moved;
+    /// the shared reader keeps them.
+    fn on_text_sweep(
+        &mut self,
+        context: &mut Context,
+        action: ActionId,
+        sweep: kobo_sdk::TextSweep,
+    ) {
+        if matches!(self.view, View::Reading) {
+            if let Some(outcome) = self.book.sweep(context, action, sweep) {
+                self.after_reader(context, outcome);
+                return;
+            }
+        }
+        // Not the page it was drawn on any more: draw what is up now, which
+        // takes the wash off.
+        self.show(context);
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
@@ -4621,10 +4639,70 @@ mod tests {
     }
 
     #[test]
+    fn adjusting_a_passage_keeps_its_note_and_restores_the_menu_even_without_a_change() {
+        use kobo_read::action;
+        let mut runner = started_with(None, None);
+        let page = shown(runner.action(action_id("book-0")));
+        runner.device_result(DeviceResult::Frontlight { percent: 20 });
+        let layout = page.layout_with(&CLARA_BW_METRICS, &Chrome::with_back(true));
+        let run = layout.sweep_between(1, 4).unwrap();
+        let menu = shown(runner.text_sweep(action_id(action::HOLD), run));
+        let handles = menu
+            .layout_for(&CLARA_BW_METRICS)
+            .selection_handles
+            .unwrap();
+        assert_eq!(handles.action, action_id(action::SELECTED));
+        let restored = shown(runner.text_sweep(handles.action, run));
+        assert_eq!(menu, restored);
+        let passage = {
+            let reader = runner.app().book.reader().unwrap();
+            reader.text_in(reader.annotations()[0].range).unwrap()
+        };
+        let editing = runner.action(action_id(action::WORD_NOTE));
+        assert!(editing.iter().any(|command| matches!(command,
+            Command::Device(DeviceRequest::TypeText { hint, .. }) if hint.contains(&passage))));
+        runner.type_text("Revisit this passage");
+        let id = runner.app().book.reader().unwrap().annotations()[0].id;
+        let menu = shown(runner.text_hold(action_id(action::HOLD), layout.text_hits[2].1));
+        assert!(words(&menu).contains("Edit note"));
+        let longer = layout.sweep_between(1, 6).unwrap();
+        runner.text_sweep(handles.action, longer);
+        // The initial save is still in flight. Its acknowledgement releases
+        // the current range and note together.
+        let changed = runner.store_result(StoreResult::Saved {
+            key: READING.into(),
+        });
+        let record = saved(&changed, READING).expect("the latest selection was written");
+        let memory = runner.app().book.memory().unwrap();
+        assert_eq!(memory.annotations.len(), 1);
+        let mark = &memory.annotations[&id];
+        assert_eq!(mark.range.end.offset, longer.end.offset);
+        assert_eq!(mark.note.as_deref(), Some("Revisit this passage"));
+        let editing = runner.action(action_id(action::WORD_NOTE));
+        assert!(editing.iter().any(|command| matches!(command,
+            Command::Device(DeviceRequest::TypeText { initial, .. }) if initial == "Revisit this passage")));
+        runner.cancel_text();
+        assert_eq!(
+            runner.app().book.memory().unwrap().annotations[&id]
+                .note
+                .as_deref(),
+            Some("Revisit this passage")
+        );
+        let mut reopened = started_with(Some(record), None);
+        reopened.action(action_id("book-0"));
+        assert_eq!(
+            &reopened.app().book.memory().unwrap().annotations[&id],
+            &runner.app().book.memory().unwrap().annotations[&id]
+        );
+    }
+
+    #[test]
     fn holding_a_word_in_a_book_looks_it_up_and_a_highlight_made_there_is_kept_with_the_place() {
         let mut runner = started_with(None, None);
         let page = shown(runner.action(action_id("book-0")));
-        let commands = runner.text_hold(action_id(kobo_read::action::MARKING), a_word_on(&page));
+        let menu = shown(runner.text_hold(action_id(kobo_read::action::HOLD), a_word_on(&page)));
+        assert!(menu.validate(&CLARA_BW_METRICS).is_empty());
+        let commands = runner.action(action_id(kobo_read::action::SELECTED_LOOKUP));
         let asked = commands
             .iter()
             .find_map(|command| match command {
@@ -4651,9 +4729,15 @@ mod tests {
             }],
         });
         let definition = shown(defined);
+        assert!(definition.overlay.is_some());
         assert!(words(&definition).contains("What the word means."));
         assert!(definition.validate(&CLARA_BW_METRICS).is_empty());
 
+        let menu = shown(runner.action(action_id(kobo_read::action::WORD_MENU)));
+        assert!(menu
+            .layout_for(&CLARA_BW_METRICS)
+            .selection_handles
+            .is_some());
         let kept = runner.action(action_id(kobo_read::action::WORD_HIGHLIGHT));
         assert!(
             saved(&kept, READING).is_some(),

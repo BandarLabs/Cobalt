@@ -197,3 +197,115 @@ fn a_finger_that_slides_before_its_hold_is_due_sweeps_nothing() {
         Message::TextSweep { .. } | Message::TextHold { .. }
     )));
 }
+
+#[test]
+fn tapping_a_kept_highlight_reopens_it_but_a_search_hit_does_not() {
+    let mut state = reading(true);
+    let run = TextSweep {
+        start: TextSelection {
+            context: 0,
+            offset: 11,
+        },
+        end: TextSelection {
+            context: 0,
+            offset: 15,
+        },
+    };
+    state.set_screen(page(true).swept(run));
+    let at = word(&state, 0, 11);
+    down(&mut state, at);
+    assert_eq!(
+        up(&mut state),
+        [Message::TextHold {
+            action: HOLD,
+            context: 0,
+            start: 11,
+            end: 15
+        }]
+    );
+    state.set_screen(page(true).with_sweep(None).swept(run));
+    down(&mut state, at);
+    assert!(up(&mut state).is_empty());
+}
+
+#[test]
+fn a_handle_moves_without_waiting_and_even_one_word_is_an_adjustment() {
+    let mut state = reading(true);
+    let mut screen = page(true);
+    let Node::RichText { links, .. } = &mut screen.nodes[0] else {
+        unreachable!()
+    };
+    links.push(kobo_ui::TextLink {
+        start: 11,
+        end: 24,
+        action: HOLD,
+    });
+    screen.overlay = Some(Box::new(kobo_ui::Overlay::popover(
+        NodeId(5),
+        HOLD,
+        vec![Node::Button {
+            id: NodeId(6),
+            label: "Add note".into(),
+            action: ActionId(8),
+            state: kobo_ui::ControlState::Enabled,
+            emphasis: kobo_ui::Emphasis::Normal,
+        }],
+    )));
+    state.set_screen(screen);
+    let layout = state.screen.layout_with(&profile_metrics(), &state.chrome);
+    let handles = layout.selection_handles.unwrap();
+    let (first, start) = layout.text_hits[handles.first];
+    let (last, end) = layout.text_hits[handles.last];
+    assert_eq!((start.start, end.end), (11, 24));
+    let point = |x: i32, y: i32| (u32::try_from(x).unwrap(), u32::try_from(y).unwrap());
+    for (x, y, to, hit) in [
+        (last.x + last.width, last.y + last.height, first, start),
+        (first.x, first.y, last, end),
+    ] {
+        assert!(down(&mut state, point(x, y)).is_empty());
+        assert!(state.sweeper.is_drawing());
+        let (_, _, dy) = layout.selection_handle(x, y).unwrap();
+        moved(
+            &mut state,
+            point(to.x + to.width / 2, to.y + to.height / 2 - dy),
+        );
+        assert_eq!(state.wash, Some(TextSweep::of(hit)));
+        assert_eq!(
+            up(&mut state),
+            [Message::TextSweep {
+                action: HOLD,
+                sweep: TextSweep::of(hit)
+            }]
+        );
+    }
+    let button = layout.rect_of_action(ActionId(8)).unwrap();
+    down(
+        &mut state,
+        point(button.x + button.width / 2, button.y + button.height / 2),
+    );
+    assert_eq!(
+        up(&mut state),
+        [Message::Action {
+            action: ActionId(8)
+        }]
+    );
+}
+
+#[test]
+fn the_last_word_can_arrive_in_the_release_report() {
+    let mut state = reading(true);
+    let start = word(&state, 0, 11);
+    down(&mut state, start);
+    pass(&mut state, 500);
+    let at = now(&state);
+    state.ripen(at);
+    assert_eq!(state.wash.unwrap().end.offset, 15);
+    let (x, y) = word(&state, 1, 7);
+    let (x, y) = POSE.display_to_touch(x, y).unwrap();
+    let sent = replay(&mut state, &format!("3 53 {x};3 54 {y};3 57 -1;0 0 0"));
+    assert!(
+        matches!(&sent[..], [Message::TextSweep{action:HOLD,sweep}]
+        if sweep.start.offset==11 && sweep.end.context==1 && sweep.end.offset==10),
+        "{sent:?}"
+    );
+}

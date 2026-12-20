@@ -237,18 +237,19 @@ impl Reader {
         &self,
         piece: &Piece,
         piece_from: u32,
+        spans: Vec<kobo_ui::RichTextSpan>,
     ) -> Vec<kobo_ui::RichTextSpan> {
         let Some((_, from, to)) = self.found.filter(|(block, ..)| *block == piece.block) else {
-            return piece.spans.clone();
+            return spans;
         };
         let start = usize::try_from(piece_from).unwrap_or(usize::MAX);
         let end = start.saturating_add(piece.text.len());
         let from = usize::try_from(from).unwrap_or(usize::MAX).max(start);
         let to = usize::try_from(to).unwrap_or(0).min(end);
         if from >= to {
-            return piece.spans.clone();
+            return spans;
         }
-        highlighted_spans(&piece.spans, &piece.text, &[(from - start, to - start)])
+        highlighted_spans(&spans, &piece.text, &[(from - start, to - start)])
     }
 
     /// The field the words to find are typed into.

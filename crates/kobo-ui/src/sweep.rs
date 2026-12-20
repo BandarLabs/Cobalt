@@ -1,21 +1,9 @@
 //! A held word drawn out across more words.
 //!
-//! A hold names one word, whole, and for a long time that was as fine as
-//! marking went: a phrase has two ends, and the argument was that a finger
-//! cannot place them on a panel that repaints a third of a second behind it.
-//! Readers place them anyway, on every other reader they own, and the way
-//! they do it needs no caret and no handles. The finger rests on a word until
-//! the word takes a wash, then moves, and the wash follows it a word at a
-//! time. Both ends are words, so neither has to be placed more finely than a
-//! finger can point, and a wash that arrives late is still plainly under the
-//! finger when it arrives.
-//!
-//! The runtime draws it, because an application hears about a finger once,
-//! when it has gone. What it draws is the application's own screen with the
-//! swept words marked the way the application marks a highlight, through
-//! [`washed_spans`], which the reading library uses for the highlights it
-//! keeps. A sweep the application then keeps is therefore the frame already
-//! on the panel, and the lift costs no second refresh on a greyscale reader.
+//! The runtime tracks the finger against the page as laid out on contact.
+//! The device inverts the changing lines for fast E Ink feedback. The
+//! simulator and saved annotations use [`washed_spans`]. Both send logical
+//! word boundaries so the application can keep the range through reflow.
 
 use std::collections::BTreeSet;
 
@@ -313,5 +301,197 @@ impl Layout {
                 offset: last.end,
             },
         })
+    }
+}
+
+/// A menu anchored to selected prose can opt into adjustment by using its
+/// anchor as the sweep action. Other popovers still suppress all gestures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SelectionHandles {
+    pub action: crate::ActionId,
+    pub first: usize,
+    pub last: usize,
+    // Each knob has a larger, invisible finger target.
+    knobs: [(i32, i32); 2],
+    radius: i32,
+    reach: i32,
+}
+
+impl SelectionHandles {
+    pub(crate) fn for_menu(
+        layout: &Layout,
+        overlay: &crate::Overlay,
+        metrics: &crate::DisplayMetrics,
+    ) -> Option<Self> {
+        let crate::OverlayKind::Popover { anchor } = overlay.kind else {
+            return None;
+        };
+        if !layout.sweep || layout.hold != Some(anchor) {
+            return None;
+        }
+        let mut lines = layout.nodes.iter().filter_map(|node| match node.kind {
+            crate::LayoutKind::InlineLink(id) | crate::LayoutKind::QuietLink(id)
+                if id == anchor =>
+            {
+                Some(node.rect)
+            }
+            _ => None,
+        });
+        let start = lines.next()?;
+        let end = lines.next_back().unwrap_or(start);
+        let inside = |r: Rect, line: Rect| line.contains(r.x + r.width / 2, r.y + r.height / 2);
+        let first = layout
+            .text_hits
+            .iter()
+            .position(|(r, _)| inside(*r, start))?;
+        let last = layout
+            .text_hits
+            .iter()
+            .rposition(|(r, _)| inside(*r, end))?;
+        if first > last {
+            return None;
+        }
+        let radius = metrics.tenth_mm(10).max(3);
+        let reach = metrics.touch_target_default() / 2;
+        Some(Self {
+            action: anchor,
+            first,
+            last,
+            radius,
+            reach,
+            knobs: [
+                (start.x, start.y - radius / 2),
+                (end.x + end.width, end.y + end.height + radius / 2),
+            ],
+        })
+    }
+
+    pub(crate) fn clearance(self) -> i32 {
+        self.reach + self.radius
+    }
+
+    pub(crate) fn draw(
+        self,
+        surface: &mut crate::Surface,
+        metrics: &crate::DisplayMetrics,
+        clip: Rect,
+        words: &[(Rect, TextHit)],
+    ) {
+        let r = self.radius;
+        let stroke = metrics.rule_thickness().max(2);
+        for ((x, y), at) in self.knobs.into_iter().zip([self.first, self.last]) {
+            let line = words[at].0;
+            crate::fill_clipped(
+                surface,
+                Rect {
+                    x: x - stroke / 2,
+                    y: line.y,
+                    width: stroke,
+                    height: line.height,
+                },
+                crate::tone::INK,
+                clip,
+            );
+            crate::fill_rounded_clipped(
+                surface,
+                Rect {
+                    x: x - r,
+                    y: y - r,
+                    width: 2 * r,
+                    height: 2 * r,
+                },
+                r,
+                crate::tone::INK,
+                clip,
+            );
+        }
+    }
+}
+
+impl Layout {
+    /// Fixed word, moving word and vertical distance from the finger to its
+    /// line. The menu wins wherever it covers a handle's touch target.
+    #[must_use]
+    pub fn selection_handle(&self, x: i32, y: i32) -> Option<(usize, usize, i32)> {
+        let handles = self.selection_handles?;
+        if self
+            .nodes
+            .iter()
+            .any(|n| n.kind == crate::LayoutKind::Overlay && n.rect.contains(x, y))
+        {
+            return None;
+        }
+        let (index, _) = handles
+            .knobs
+            .iter()
+            .enumerate()
+            .map(|(i, &(cx, cy))| (i, x.abs_diff(cx).max(y.abs_diff(cy))))
+            .min_by_key(|&(_, d)| d)
+            .filter(|&(_, d)| d <= handles.reach.unsigned_abs())?;
+        let (fixed, moving) = if index == 0 {
+            (handles.last, handles.first)
+        } else {
+            (handles.first, handles.last)
+        };
+        let line = self.text_hits.get(moving)?.0;
+        Some((fixed, moving, line.y + line.height / 2 - y))
+    }
+}
+
+impl Screen {
+    /// Clean backing page while one of the two handles is in the reader's
+    /// hand. Leave unrelated marks, publisher styles and links in place.
+    pub fn lift_selection_menu(&mut self, action: crate::ActionId) {
+        self.overlay = None;
+        for node in &mut self.nodes {
+            let Node::RichText { links, spans, .. } = node else {
+                continue;
+            };
+            links.retain(|link| {
+                if link.action != action {
+                    return true;
+                }
+                for span in spans
+                    .iter_mut()
+                    .filter(|s| s.start >= link.start && s.end <= link.end)
+                {
+                    span.presentation.highlighted = false;
+                    span.presentation.tint = None;
+                }
+                false
+            });
+        }
+    }
+}
+
+/// Leave a sliver of leading between consecutive highlighted lines.
+pub(crate) fn highlight_band(rect: Rect, prose: crate::Face) -> Rect {
+    if prose != crate::Face::Reading {
+        return rect;
+    }
+    let inset = rect.height / 12;
+    Rect {
+        y: rect.y + inset,
+        height: rect.height - 2 * inset,
+        ..rect
+    }
+}
+
+impl Layout {
+    /// A short tap can reopen a saved mark on a sweep-enabled page. A grey
+    /// search match has no tint and continues to behave like ordinary prose.
+    #[must_use]
+    pub fn text_gesture(&self, x: i32, y: i32, held: bool) -> Option<(crate::ActionId, TextHit)> {
+        let action = self.hold?;
+        let marked = |node: &crate::LayoutNode| match node.kind {
+            crate::LayoutKind::RichText(style) | crate::LayoutKind::JustifiedText(style, _) => {
+                style.highlighted && style.tint.is_some() && node.rect.contains(x, y)
+            }
+            _ => false,
+        };
+        if !held && (!self.sweep || !self.nodes.iter().any(marked)) {
+            return None;
+        }
+        Some((action, self.hit_text(x, y)?))
     }
 }
