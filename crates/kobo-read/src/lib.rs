@@ -984,7 +984,7 @@ impl Reader {
             area,
             batch: Batch::default(),
             resume: None,
-            back: 0,
+            back: false,
         };
         if index_of(self.memory.at) >= self.document.blocks.len() {
             self.memory.at =
@@ -1046,8 +1046,11 @@ impl Reader {
         capped
     }
 
-    /// Advances the book-wide layout without turning the visible page.
-    /// Returns true when the exact page count first becomes available.
+    /// Advances the book-wide layout.
+    ///
+    /// Returns true when the screen is worth drawing again: the exact page
+    /// count has first become available, or a turn back that was waiting on
+    /// the layout has landed. Nothing else here turns the visible page.
     pub fn advance_layout(&mut self) -> bool {
         self.advance_by(12)
     }
@@ -1063,8 +1066,8 @@ impl Reader {
         if job.batch.flow.is_none() {
             self.pages = job.batch.pages;
             self.finish_pages(capped);
-            if job.back != 0 {
-                self.page = self.page.saturating_sub(job.back);
+            if job.back {
+                self.page = self.page.saturating_sub(1);
                 self.remember_position();
             }
             return true;
@@ -1072,9 +1075,50 @@ impl Reader {
         if job.resume.is_none() {
             self.pages = std::mem::take(&mut job.batch.pages);
             self.picture_index.take();
+            self.layout = Some(job);
+            return false;
         }
+        let landed = self.land_waiting_turn(&mut job);
         self.layout = Some(job);
-        false
+        landed
+    }
+
+    /// Turns back from a resumed page as soon as the book-wide layout knows
+    /// the page before it, rather than when it reaches the end of the book.
+    ///
+    /// A resumed book opens on a window laid out from the saved line, and that
+    /// window has no page before its first. A turn back from there waits for
+    /// the layout from the start of the book, and it used to wait for the
+    /// whole of it: on the reader a long novel left at its last chapters took
+    /// that long to answer a single Back, with the page unchanged the while.
+    /// The page before is known once the layout has passed the page being
+    /// read, so the window is given up for the pages counted so far there and
+    /// then, and the layout carries on behind them as it does for a book
+    /// opened at its start.
+    ///
+    /// Passed means a whole page laid out after the one holding the place:
+    /// until then the place could still fall on a later page, a paragraph
+    /// running on past what has been laid out.
+    fn land_waiting_turn(&mut self, job: &mut LayoutJob) -> bool {
+        if !job.back || job.resume.is_none() {
+            return false;
+        }
+        let pages = &job.batch.pages;
+        let (block, within) = (self.memory.at, self.memory.within);
+        let page = page_holding_place_in(pages, block, within);
+        let found = pages
+            .get(page)
+            .is_some_and(|on| on.iter().any(|piece| piece.block == block));
+        if !found || page + 1 >= pages.len() {
+            return false;
+        }
+        self.pages = std::mem::take(&mut job.batch.pages);
+        job.resume = None;
+        self.page = page.saturating_sub(1);
+        job.back = false;
+        self.picture_index.take();
+        self.remember_position();
+        true
     }
 
     /// Resolves the exact total for a jump that needs the whole book.
@@ -1303,15 +1347,7 @@ impl Reader {
     /// re-download of a shorter edition, say) falls back to the nearest
     /// earlier one.
     fn page_holding(&self, block: Locator) -> usize {
-        self.pages
-            .iter()
-            .position(|page| page.iter().any(|piece| piece.block == block))
-            .or_else(|| {
-                self.pages
-                    .iter()
-                    .rposition(|page| page.iter().any(|piece| piece.block <= block))
-            })
-            .unwrap_or(0)
+        page_holding_in(&self.pages, block)
     }
 
     /// The page a remembered place is on: the last page on which `block` has
@@ -1322,23 +1358,7 @@ impl Reader {
     /// top, so the reader neither goes back to the paragraph's start nor
     /// skips past those words.
     fn page_holding_place(&self, block: Locator, within: u32) -> usize {
-        let first = self.page_holding(block);
-        if within == 0 {
-            return first;
-        }
-        self.pages
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take_while(|(_, page)| page.iter().any(|piece| piece.block == block))
-            .filter(|(_, page)| {
-                page.iter().any(|piece| {
-                    piece.block == block && piece.source_offset.is_some_and(|from| from <= within)
-                })
-            })
-            .map(|(index, _)| index)
-            .last()
-            .unwrap_or(first)
+        page_holding_place_in(&self.pages, block, within)
     }
 
     /// The block at the top of the current page, which is what gets kept.
@@ -1374,7 +1394,7 @@ impl Reader {
     /// Turns forward. Returns whether anything moved.
     pub fn forward(&mut self) -> bool {
         if let Some(job) = &mut self.layout {
-            job.back = 0;
+            job.back = false;
         }
         self.extend_window();
         if self.page + 1 >= self.pages.len() {
@@ -1395,7 +1415,12 @@ impl Reader {
             // A resume window starts at the saved line. Only the canonical
             // layout knows the preceding page. Queue the turn and let the
             // existing continuation finish it between input events.
-            job.back = job.back.saturating_add(1);
+            //
+            // One turn, however many presses. Nothing on the panel answers a
+            // press until the turn lands, so a second one is the first asked
+            // again, and counting each used to carry the reader back as many
+            // pages as they had pressed while waiting.
+            job.back = true;
             self.found = None;
             self.advance_by(3);
             return true;
@@ -1477,8 +1502,11 @@ impl Reader {
         self.set_chrome(Chrome::Hidden, panel);
     }
 
-    /// The page Back would return to, counted from one, if there is one.
+    /// The page Back would return to, once the book has been counted.
     fn way_back(&self) -> Option<usize> {
+        if self.layout_pending() {
+            return None;
+        }
         let (block, within) = *self.navigation.last()?;
         Some(self.page_holding_place(block, within) + 1)
     }
@@ -2042,11 +2070,24 @@ impl Reader {
     /// state and answers its own names, and the one list of every name the
     /// reader knows had grown past what could be read in a sitting.
     fn act_beyond_the_page(&mut self, name: &str, panel: &DisplayMetrics) -> Option<Outcome> {
-        if matches!(
-            name,
-            action::GO_TO | action::HIGHLIGHTS | action::LINKS | action::FIND
-        ) {
-            self.complete_layout();
+        // Nothing here finishes the layout of the book. Find, Saved and Links
+        // used to, in this one callback, and on the reader a long novel
+        // resumed near its end took that callback the whole of its layout to
+        // answer, with the book frozen until it had. They open at once now and
+        // leave out the page numbers they cannot know yet, as Contents does;
+        // the layout carries on between taps and the next repaint after it
+        // ends puts the numbers in.
+        //
+        // Go to is different: a page number and a count of pages is all that
+        // screen is, so it waits for them, as the controls already do by not
+        // offering it until the book is counted. A tap that reaches it anyway,
+        // from a screen drawn before the counting began, is answered with the
+        // controls as they are now.
+        if self.layout_pending() && is_go_to(name) {
+            if self.chrome == Chrome::GoTo {
+                self.set_chrome(Chrome::Controls, panel);
+            }
+            return Some(Outcome::Repaint);
         }
         Some(match name {
             action::WORD_HIGHLIGHT
@@ -2565,6 +2606,9 @@ impl Reader {
         // out where they are.
         let panel = match self.way_back() {
             Some(page) => panel.inline_action(action::RETURN, format!("Back to page {page}")),
+            None if !self.navigation.is_empty() => {
+                panel.inline_action(action::RETURN, "Back to previous location")
+            }
             None => panel,
         };
         let panel = panel
@@ -2651,12 +2695,17 @@ impl Reader {
             .links_here()
             .into_iter()
             .map(|(text, name)| {
-                let page = target_of(&name).map(|block| self.page_holding(block) + 1);
+                let target = target_of(&name);
                 let mut entry = Entry::new(None, name, &text);
-                if let Some(page) = page {
-                    entry.trailing = format!("Page {page}");
-                } else {
-                    entry.icon = Some(Glyph::Globe);
+                match target {
+                    // A page counted while the book is still being laid out
+                    // is a page of the stretch laid out so far, not of the
+                    // book. Said as nothing until the count is real.
+                    Some(block) if !self.layout_pending() => {
+                        entry.trailing = format!("Page {}", self.page_holding(block) + 1);
+                    }
+                    Some(_) => {}
+                    None => entry.icon = Some(Glyph::Globe),
                 }
                 entry
             })
@@ -2850,7 +2899,8 @@ impl Reader {
                 &text,
             );
             entry.icon = Some(Glyph::Bookmark);
-            if let Some(page) = self.bookmark_page(block) {
+            // As in the contents: no page until the pages are all counted.
+            if let Some(page) = self.bookmark_page(block).filter(|_| !self.layout_pending()) {
                 entry.trailing = format!("Page {}", page + 1);
             }
             entries.push(entry);
@@ -3234,6 +3284,60 @@ pub fn target_of(name: &str) -> Option<Locator> {
         .and_then(|rest| rest.parse().ok())
 }
 
+/// [`Reader::page_holding`], over any run of pages.
+///
+/// Apart from the reader so the pages a layout is still counting can be
+/// asked the same question as the pages on show.
+fn page_holding_in(pages: &[Vec<Piece>], block: Locator) -> usize {
+    pages
+        .iter()
+        .position(|page| page.iter().any(|piece| piece.block == block))
+        .or_else(|| {
+            pages
+                .iter()
+                .rposition(|page| page.iter().any(|piece| piece.block <= block))
+        })
+        .unwrap_or(0)
+}
+
+/// [`Reader::page_holding_place`], over any run of pages.
+fn page_holding_place_in(pages: &[Vec<Piece>], block: Locator, within: u32) -> usize {
+    let first = page_holding_in(pages, block);
+    if within == 0 {
+        return first;
+    }
+    pages
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take_while(|(_, page)| page.iter().any(|piece| piece.block == block))
+        .filter(|(_, page)| {
+            page.iter().any(|piece| {
+                piece.block == block && piece.source_offset.is_some_and(|from| from <= within)
+            })
+        })
+        .map(|(index, _)| index)
+        .last()
+        .unwrap_or(first)
+}
+
+/// Whether an action belongs to the go-to screen: opening it, or one of the
+/// controls on it.
+///
+/// Named one by one rather than by a shared prefix, because `reader-go-` is
+/// also how a tapped mark names the block it goes to, and those taps are
+/// nothing to do with this screen.
+fn is_go_to(name: &str) -> bool {
+    matches!(
+        name,
+        action::GO_TO
+            | action::GO_TO_LESS
+            | action::GO_TO_MORE
+            | action::GO_TO_GO
+            | action::GO_TO_DELETE
+    ) || name.starts_with(action::GO_TO_DIGIT)
+}
+
 /// The opening of a paragraph, for a list that has to fit on one row.
 fn first_words(text: &str) -> String {
     opening(text, 60)
@@ -3432,6 +3536,12 @@ impl Reader {
     ) {
         self.pictures = pictures;
         self.panel = *panel;
+        // The go-to screen is nothing but the page count, and the count it
+        // was opened on is about to stop being true. It gives way to the
+        // controls, which leave Go to out until the book is counted again.
+        if self.chrome == Chrome::GoTo {
+            self.set_chrome(Chrome::Controls, panel);
+        }
         self.start_layout();
     }
 
@@ -4740,7 +4850,9 @@ struct LayoutJob {
     // Only needed on resume. The local window stays interactive while the
     // canonical pagination advances independently from the start.
     resume: Option<Batch>,
-    back: usize,
+    /// Whether a turn back from the first page of the resume window is
+    /// waiting for the layout to reach the page before it.
+    back: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -6054,6 +6166,211 @@ mod tests {
         r.go_to(700, &panel());
         assert!(r.layout_pending());
         assert_eq!(r.top(), 700);
+    }
+
+    /// A long book opened near its end, with the layout from its start still
+    /// to do, and a bookmark and a link on the page it opens at.
+    fn resumed_long_book() -> Reader {
+        let mut document = book(1000);
+        document.links.push(kobo_doc::Link {
+            block: 600,
+            text: "Paragraph number 599".into(),
+            target: "far-on".into(),
+        });
+        document.anchors.insert("far-on".into(), 900);
+        let mut memory = Memory {
+            at: 600,
+            ..Memory::default()
+        };
+        memory.bookmarks.insert(600);
+        let reader = Reader::open_incremental(document, memory, &panel(), BTreeMap::new());
+        assert!(reader.layout_pending());
+        reader
+    }
+
+    #[test]
+    fn a_link_keeps_the_return_location_without_guessing_its_page() {
+        let mut r = resumed_long_book();
+        r.act(action::LINKS, &panel());
+        r.act(&format!("{}900", action::LINK), &panel());
+        assert_eq!(r.top(), 900);
+        assert!(r.layout_pending());
+        assert_eq!(r.way_back(), None);
+        assert_eq!(r.navigation.last().unwrap().0, 600);
+        r.complete_layout();
+        let page = r.way_back().unwrap();
+        assert!(page > 1);
+        assert!(r.return_from_link(&panel()));
+        assert_eq!(r.page_number(), page);
+    }
+
+    #[test]
+    fn find_saved_and_links_open_at_once_while_a_long_book_is_still_being_laid_out() {
+        for (name, chrome) in [
+            (action::FIND, Chrome::Find),
+            (action::HIGHLIGHTS, Chrome::Highlights),
+            (action::LINKS, Chrome::Links),
+        ] {
+            let mut r = resumed_long_book();
+            assert_eq!(r.act(name, &panel()), Outcome::Repaint);
+            assert_eq!(r.chrome(), chrome, "{name} did not open");
+            assert!(
+                r.layout_pending(),
+                "{name} laid out the rest of the book before it answered"
+            );
+            assert_eq!(r.top(), 600, "{name} moved the page under it");
+        }
+    }
+
+    #[test]
+    fn saved_and_links_name_no_page_until_the_pages_are_counted_and_then_the_right_one() {
+        let mut r = resumed_long_book();
+        let bookmark = |r: &Reader| {
+            r.marks_list()
+                .entries
+                .into_iter()
+                .find(|entry| entry.action.starts_with(action::PLACE))
+                .expect("the bookmark is listed")
+                .trailing
+        };
+        let link = |r: &Reader| {
+            r.links_list()
+                .entries
+                .into_iter()
+                .find(|entry| entry.action.starts_with(action::LINK))
+                .expect("the link is listed")
+                .trailing
+        };
+        // Counted from the stretch laid out so far, both would have said a
+        // page in the single digits of a book hundreds of pages long.
+        assert_eq!(bookmark(&r), "");
+        assert_eq!(link(&r), "");
+        while r.layout_pending() {
+            r.advance_layout();
+        }
+        let reference = Reader::open(r.document().clone(), r.memory().clone(), &panel());
+        assert_eq!(r.pages, reference.pages);
+        assert_eq!(
+            bookmark(&r),
+            format!("Page {}", reference.page_holding(600) + 1)
+        );
+        assert_eq!(
+            link(&r),
+            format!("Page {}", reference.page_holding(900) + 1)
+        );
+    }
+
+    #[test]
+    fn a_search_lists_its_chapters_at_once_and_its_pages_once_the_book_is_counted() {
+        let mut document = book(1000);
+        document.contents = vec![kobo_doc::Contents {
+            title: "Chapter I".into(),
+            block: 0,
+            depth: 0,
+        }];
+        let memory = Memory {
+            at: 600,
+            ..Memory::default()
+        };
+        let mut r = Reader::open_incremental(document, memory, &panel(), BTreeMap::new());
+        r.act(action::FIND, &panel());
+        r.begin_search("Paragraph number 950.", &panel());
+        while r.is_searching() {
+            r.search_on(std::time::Duration::ZERO, &panel());
+        }
+        assert!(r.layout_pending());
+        let summary = |r: &Reader| r.found_list().entries[0].summary.clone();
+        assert_eq!(summary(&r), "Chapter I");
+        while r.layout_pending() {
+            r.advance_layout();
+        }
+        assert_eq!(
+            summary(&r),
+            format!("Page {} \u{b7} Chapter I", r.page_holding(951) + 1)
+        );
+    }
+
+    #[test]
+    fn go_to_waits_for_the_page_count_without_counting_the_book_in_the_input_handler() {
+        let mut r = resumed_long_book();
+        r.act(action::CONTROLS, &panel());
+        // A tap from a screen drawn before the counting began.
+        assert_eq!(r.act(action::GO_TO, &panel()), Outcome::Repaint);
+        assert!(r.layout_pending());
+        assert_eq!(r.chrome(), Chrome::Controls);
+        // Each key of the screen is answered the same way, and none of them
+        // is taken for a tap on a mark that goes to a block.
+        let digit = format!("{}7", action::GO_TO_DIGIT);
+        for name in [action::GO_TO_GO, action::GO_TO_MORE, digit.as_str()] {
+            assert_eq!(r.act(name, &panel()), Outcome::Repaint, "{name}");
+            assert_eq!(r.top(), 600, "{name} went somewhere");
+        }
+        assert!(r.layout_pending());
+        while r.layout_pending() {
+            r.advance_layout();
+        }
+        r.act(action::GO_TO, &panel());
+        assert_eq!(r.chrome(), Chrome::GoTo, "once counted, Go to opens");
+    }
+
+    #[test]
+    fn the_go_to_screen_gives_way_when_late_pictures_mean_the_book_is_counted_again() {
+        let mut r = Reader::open(book(200), Memory::default(), &panel());
+        r.act(action::GO_TO, &panel());
+        assert_eq!(r.chrome(), Chrome::GoTo);
+        r.set_pictures_incremental(BTreeMap::new(), &panel());
+        assert!(r.layout_pending());
+        assert_eq!(r.chrome(), Chrome::Controls);
+    }
+
+    #[test]
+    fn a_turn_back_from_a_resumed_page_lands_once_the_layout_passes_that_page() {
+        let memory = Memory {
+            at: 600,
+            ..Memory::default()
+        };
+        let mut r = Reader::open_incremental(book(1000), memory.clone(), &panel(), BTreeMap::new());
+        let mut reference = Reader::open(book(1000), memory, &panel());
+        assert!(reference.backward());
+        assert!(r.backward());
+        let mut passes = 0;
+        while !r.advance_layout() {
+            passes += 1;
+            assert!(passes < 10_000, "the turn never landed");
+        }
+        assert!(
+            r.layout_pending(),
+            "the turn waited for the end of the book rather than for its own page"
+        );
+        assert_eq!(r.page(), reference.page());
+        assert_eq!(r.page_number(), reference.page_number());
+        // Back again is an ordinary turn now, among pages already counted.
+        assert!(r.backward());
+        assert!(reference.backward());
+        assert_eq!(r.page(), reference.page());
+        while r.layout_pending() {
+            r.advance_layout();
+        }
+        assert_eq!(r.page(), reference.page());
+        assert_eq!(r.pages, reference.pages);
+    }
+
+    #[test]
+    fn back_pressed_again_while_a_turn_back_waits_asks_for_one_page_not_several() {
+        let memory = Memory {
+            at: 600,
+            ..Memory::default()
+        };
+        let mut r = Reader::open_incremental(book(1000), memory.clone(), &panel(), BTreeMap::new());
+        for _ in 0..4 {
+            assert!(r.backward());
+        }
+        let mut reference = Reader::open(book(1000), memory, &panel());
+        assert!(reference.backward());
+        while r.layout_pending() {
+            r.advance_layout();
+        }
+        assert_eq!(r.page_number(), reference.page_number());
     }
 
     #[test]

@@ -995,11 +995,13 @@ impl BookView {
     pub fn woke(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> Step {
         if self.layout_task == Some(task) {
             self.layout_task = None;
-            let finished = self.reader.as_mut().is_some_and(Reader::advance_layout);
+            let changed = self.reader.as_mut().is_some_and(Reader::advance_layout);
             self.schedule_layout(context);
-            // A resumed window may need to settle at a chapter boundary.
-            // Identical screens are deduplicated by the runtime.
-            return if finished { Step::Repaint } else { Step::Quiet };
+            // The book counted at last, or a turn back that was waiting on
+            // the count has landed. A resumed window may need to settle at a
+            // chapter boundary. Identical screens are deduplicated by the
+            // runtime.
+            return if changed { Step::Repaint } else { Step::Quiet };
         }
         // A full queue at open can postpone the initial continuation.
         self.schedule_layout(context);
