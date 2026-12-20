@@ -129,6 +129,9 @@ impl Books {
         if places.len() > 5 {
             return None;
         }
+        if places.len() < 5 {
+            places.push(("shelf-audio", "Audio", Glyph::Headphones));
+        }
         let base = screen.nav_bar_marked(0, places);
         let attempt = |app: &mut Self, context: &mut Context, indices: &[usize]| {
             let mut page = base.clone();

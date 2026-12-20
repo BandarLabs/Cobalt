@@ -1847,7 +1847,15 @@ fn receive_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     };
     let mut answer = json!({ "upload": upload.id, "name": upload.name, "bytes": bytes });
     match detect::choose(&detect::candidates(&upload.folder.join(&upload.name)), None) {
-        Ok(companion) => answer["app"] = companion_json(companion),
+        Ok(companion) => {
+            answer["app"] = companion_json(companion);
+            if companion == Companion::Books
+                && kobo_policy::audio_library::Kind::from_name(&upload.name).is_some()
+            {
+                answer["app"]["title"] = json!("Audiobooks");
+                answer["app"]["purpose"] = json!("audio files to listen to");
+            }
+        }
         Err(detect::ChooseError::Ambiguous(offered)) => {
             answer["choices"] = offered.into_iter().map(companion_json).collect();
         }
