@@ -190,10 +190,15 @@ for scale in ["default", "170"]:
                   "clean", "shot untimed-white-undo")
             assert outlined(layout()) == set(), "Undo left the old move outlined"
 
-            # Leave the short opening book and exercise the embedded engine.
-            drive("tap-id square-f2", "tap-id square-f4", "wait 400",
-                  "wait-for White · Your move · Casual", "clean", "shot stockfish-reply")
-            assert len(outlined(layout())) == 2
+            # The thinking board can be too brief to sample. Count both
+            # paints from the selection until control returns to the player.
+            drive("tap-id square-f2", "wait-for f2 →")
+            before = layout()["paints"]
+            drive("tap-id square-f4", "wait-for White · Your move · Casual · ",
+                  "clean", "shot stockfish-reply")
+            replied = layout()
+            assert replied["paints"] == before + 2, "expected the player's move and then the reply"
+            assert len(outlined(replied)) == 2
 
             for endpoint in ["layout", "diagnostics"]:
                 with urllib.request.urlopen(
@@ -219,7 +224,7 @@ for scale in ["default", "170"]:
                         status="pass",
                         checks=[
                             "setup offers side, clock and engine licences",
-                            "Stockfish replies outside the opening book",
+                            "the player's move and the Stockfish reply paint separately",
                             "playing Black turns the board and the computer opens",
                             "clocked game shows both clocks and keeps repainting",
                             "resign offers New game back to setup",

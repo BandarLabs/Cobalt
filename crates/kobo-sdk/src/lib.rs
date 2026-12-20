@@ -3280,6 +3280,17 @@ pub trait KoboApp {
     fn on_start(&mut self, context: &mut Context);
     fn on_action(&mut self, context: &mut Context, action: ActionId);
 
+    /// Like [`Self::on_action`], with the same immediate screen delivery and
+    /// restrictions as [`Self::on_device_result_with_progress`].
+    fn on_action_with_progress(
+        &mut self,
+        context: &mut Context,
+        action: ActionId,
+        _progress: &mut dyn FnMut(Screen),
+    ) {
+        self.on_action(context, action);
+    }
+
     /// The application's colour, for readers whose panel can show one.
     ///
     /// Given, as each screen is sent, to every screen that has not chosen for
@@ -3630,6 +3641,15 @@ impl<A: KoboApp> AppRunner<A> {
     }
 
     pub fn action(&mut self, action: ActionId) -> Vec<Command> {
+        self.action_with_progress(action, &mut |_| {})
+    }
+
+    /// Delivers an action and forwards intermediate screens immediately.
+    pub fn action_with_progress(
+        &mut self,
+        action: ActionId,
+        progress: &mut dyn FnMut(Screen),
+    ) -> Vec<Command> {
         // Answered here rather than passed on, so that no application has to
         // know the name of the settings application or that it is the thing
         // that owns the radio. An application that never offers the control
@@ -3643,7 +3663,12 @@ impl<A: KoboApp> AppRunner<A> {
         if action == action_id(JOIN_WIFI) {
             return self.dispatch(|_, context| context.launch(NETWORK_SETTINGS_APP));
         }
-        self.dispatch(|app, context| app.on_action(context, action))
+        self.dispatch_with_display(|app, context, displayed| {
+            app.on_action_with_progress(context, action, &mut |screen| {
+                *displayed = None;
+                progress(screen);
+            });
+        })
     }
 
     pub fn text_hold(&mut self, action: ActionId, hit: TextHit) -> Vec<Command> {
@@ -4228,9 +4253,16 @@ impl Client {
         runner: &mut AppRunner<A>,
         result: DeviceResult,
     ) -> Result<Vec<Command>, ClientError> {
+        self.deliver_with_progress(|progress| runner.device_result_with_progress(result, progress))
+    }
+
+    fn deliver_with_progress(
+        &mut self,
+        dispatch: impl FnOnce(&mut dyn FnMut(Screen)) -> Vec<Command>,
+    ) -> Result<Vec<Command>, ClientError> {
         let mut sent = Ok(());
         let mut last: Option<std::time::Instant> = None;
-        let commands = runner.device_result_with_progress(result, &mut |screen| {
+        let commands = dispatch(&mut |screen| {
             // Deliver the first available page immediately. Bound subsequent
             // refreshes so they cannot accumulate ahead of the panel.
             if sent.is_ok()
@@ -4620,6 +4652,34 @@ mod tests {
                 Command::Device(DeviceRequest::DisconnectAppLink),
             ]
         );
+    }
+
+    #[test]
+    fn action_progress_allows_returning_to_the_original_screen() {
+        struct Example;
+        impl KoboApp for Example {
+            fn on_start(&mut self, context: &mut Context) {
+                context.set_screen(ScreenBuilder::new("ready").build());
+            }
+            fn on_action(&mut self, context: &mut Context, _: ActionId) {
+                self.on_start(context);
+            }
+            fn on_action_with_progress(
+                &mut self,
+                context: &mut Context,
+                action: ActionId,
+                progress: &mut dyn FnMut(Screen),
+            ) {
+                progress(ScreenBuilder::new("working").build());
+                self.on_action(context, action);
+            }
+        }
+        let mut runner = AppRunner::new(Example);
+        let original = runner.start();
+        let mut screens = Vec::new();
+        let final_commands = runner.action_with_progress(ActionId(1), &mut |s| screens.push(s));
+        assert_eq!(screens, [ScreenBuilder::new("working").build()]);
+        assert_eq!(final_commands, original);
     }
 
     #[test]
@@ -6220,67 +6280,23 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
     // A test harness needs the application to settle and leave rather than wait
     // for a touch that will never come.
     let oneshot = std::env::var_os("KOBO_SIM_ONESHOT").is_some();
-    if oneshot {
-        while runner.outstanding_answers() > 0 {
-            match client.next_event()? {
-                ClientEvent::Device(result) => {
-                    let commands = client.deliver_device(&mut runner, result)?;
-                    client.send_commands(commands)?;
-                }
-                ClientEvent::Task { task, outcome } => {
-                    client.send_commands(runner.task_outcome(task, outcome))?;
-                }
-                ClientEvent::Store(result) => {
-                    client.send_commands(runner.store_result(result))?;
-                }
-                ClientEvent::ScheduledWake(occurrence) => {
-                    client.send_commands(runner.deliver_scheduled_wake(occurrence))?;
-                }
-                ClientEvent::PrepareSuspend(generation) => {
-                    client.send_commands(runner.prepare_suspend(generation))?;
-                }
-                ClientEvent::Resume(generation, reason) => {
-                    client.send_commands(runner.resume_from_suspend(generation, reason))?;
-                }
-                ClientEvent::Lifecycle(state) => {
-                    client.send_commands(runner.lifecycle(state))?;
-                }
-                ClientEvent::Shell(event) => {
-                    client.send_commands(runner.shell_event(event))?;
-                }
-                ClientEvent::CoverChanged(present) => {
-                    client.send_commands(runner.cover_changed(present))?;
-                }
-                ClientEvent::PageTurn(forward) => {
-                    client.send_commands(runner.page_turn(forward))?;
-                }
-                ClientEvent::Key(press) => {
-                    client.send_commands(runner.key(press))?;
-                }
-                ClientEvent::Held(orientation) => {
-                    client.send_commands(runner.held(orientation))?;
-                }
-                ClientEvent::Notices(list) => {
-                    client.send_commands(runner.notices(list))?;
-                }
-                ClientEvent::OpenDocument(id) => {
-                    client.send_commands(runner.open_document(id))?;
-                }
-                ClientEvent::OpenUrl(url) => client.send_commands(runner.open_url(&url))?,
+    while !oneshot || runner.outstanding_answers() > 0 {
+        let event = client.next_event()?;
+        if oneshot
+            && matches!(
+                event,
                 ClientEvent::Action(_)
-                | ClientEvent::TextHold { .. }
-                | ClientEvent::TextSweep { .. }
-                | ClientEvent::Exit => break,
-            }
+                    | ClientEvent::TextHold { .. }
+                    | ClientEvent::TextSweep { .. }
+                    | ClientEvent::Exit
+            )
+        {
+            break;
         }
-        client.send_commands([Command::Exit])?;
-        return Ok(());
-    }
-
-    loop {
-        let commands = match client.next_event()? {
+        let commands = match event {
             ClientEvent::OpenUrl(url) => runner.open_url(&url),
-            ClientEvent::Action(action) => runner.action(action),
+            ClientEvent::Action(action) => client
+                .deliver_with_progress(|progress| runner.action_with_progress(action, progress))?,
             ClientEvent::TextHold { action, hit } => runner.text_hold(action, hit),
             ClientEvent::TextSweep { action, sweep } => runner.text_sweep(action, sweep),
             ClientEvent::Device(result) => client.deliver_device(&mut runner, result)?,
@@ -6306,14 +6322,16 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
                 return Ok(());
             }
         };
-        let leaving = commands
-            .iter()
-            .any(|command| matches!(command, Command::Exit));
+        let leaving = !oneshot
+            && commands
+                .iter()
+                .any(|command| matches!(command, Command::Exit));
         client.send_commands(commands)?;
         if leaving {
             return Ok(());
         }
     }
+    client.send_commands([Command::Exit])
 }
 
 /// The screen as the runtime will see it: a screen that left its colour to
