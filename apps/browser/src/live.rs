@@ -498,7 +498,7 @@ impl Session {
         if id.len() != 32
             || !id.bytes().all(|b| b.is_ascii_hexdigit())
             || (self.revision != 0 && self.id != id)
-            || meta.get("origin")?.as_str()? != format!("https://{}", self.url.host())
+            || meta.get("origin")?.as_str()? != self.url.origin()
             || meta.get("revision")?.as_i64()? != i64::from(rev)
             || meta.get("width")?.as_i64()? != i64::from(w)
             || meta.get("height")?.as_i64()? != i64::from(h)

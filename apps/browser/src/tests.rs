@@ -5956,9 +5956,16 @@ fn live_post(commands: &[kobo_sdk::Command]) -> Option<(TaskId, kobo_json::Value
 
 #[test]
 fn only_interactive_pairing_opens_maps_and_never_replays_input() {
+    interactive_maps("https://www.google.com", "https://www.google.com");
+    interactive_maps("https://www.google.com:8443", "https://www.google.com:8443");
+    interactive_maps("https://www.google.com:8443", "https://www.google.com:9443");
+}
+
+fn interactive_maps(origin: &str, frame_origin: &str) {
     let mut r = runner(TextScale::Default);
     let pairing = format!("{}\n192.168.1.9:9331\nmac.tail.ts.net:9331", "x".repeat(44));
-    let url = "https://www.google.com/maps";
+    let address = format!("{origin}/maps");
+    let url = address.as_str();
     let maps = Url::parse(url).unwrap();
     r.app_mut().companion.configure(Some(pairing.as_bytes()));
     assert!(!r.app().companion.can_interact(&maps));
@@ -5986,7 +5993,7 @@ fn only_interactive_pairing_opens_maps_and_never_replays_input() {
     let h = request.get("height").unwrap().as_i64().unwrap();
     let frame = |rev, value: &str| {
         let meta = format!(
-            r#"{{"origin":"https://www.google.com","session":"0123456789abcdef0123456789abcdef","revision":{rev},"width":{w},"height":{h},"value":{value},"search":true}}"#
+            r#"{{"origin":"{frame_origin}","session":"0123456789abcdef0123456789abcdef","revision":{rev},"width":{w},"height":{h},"value":{value},"search":true}}"#
         );
         let packed = vec![0x0f; usize::try_from(w * h / 2).unwrap()];
         let mut bytes = u32::try_from(meta.len()).unwrap().to_le_bytes().to_vec();
@@ -6004,16 +6011,20 @@ fn only_interactive_pairing_opens_maps_and_never_replays_input() {
     };
     let displayed = r.task_outcome(job, frame(1, "null"));
     acknowledge(&mut r, &displayed);
-    let layout = displayed
-        .iter()
-        .find_map(|c| match c {
-            kobo_sdk::Command::SetScreen(s) => {
-                Some(s.layout_with(&kobo_ui::CLARA_BW_METRICS, &Chrome::measuring(true)))
-            }
-            _ => None,
-        })
-        .unwrap();
-    let point = layout.rect_of_action(ActionId::PICTURE_POINT).unwrap();
+    let layout = displayed.iter().find_map(|command| match command {
+        kobo_sdk::Command::SetScreen(screen) => {
+            Some(screen.layout_with(&kobo_ui::CLARA_BW_METRICS, &Chrome::measuring(true)))
+        }
+        _ => None,
+    });
+    let point = layout
+        .as_ref()
+        .and_then(|layout| layout.rect_of_action(ActionId::PICTURE_POINT));
+    if origin != frame_origin {
+        assert!(point.is_none());
+        return;
+    }
+    let (layout, point) = (layout.unwrap(), point.unwrap());
     let tap = layout.hit_test(318, point.y + 48).unwrap();
     let (click, body) = live_post(&r.action(tap)).unwrap();
     assert_eq!(body.get("x").unwrap().as_i64(), Some(318));
