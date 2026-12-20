@@ -12,9 +12,13 @@ kobo-audio = { path = "../kobo-audio" }
 kobo-profile = { path = "../kobo-profile" }
 kobo-protocol = { path = "../kobo-protocol" }
 
+[target.'cfg(unix)'.dependencies]
+rustbus = { version = "0.19.3", optional = true }
+nix = { version = "0.26", default-features = false, features = ["socket"], optional = true }
+
 [features]
 default = []
-device-write = ["kobo-abi/device-write"]
+device-write = ["kobo-abi/device-write", "dep:rustbus", "dep:nix"]
 
 [lints]
 workspace = true
