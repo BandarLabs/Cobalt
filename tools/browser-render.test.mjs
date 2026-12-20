@@ -214,3 +214,19 @@ test("a search header alone is not a painted results page", () => {
   frame.fill(0, 6200, 6300);
   assert.equal(live.emptyResults(frame), false);
 });
+
+test("a late stylesheet can widen a fitted page without overriding manual zoom", () => {
+  const root = { style: {}, scrollWidth: 768 };
+  const view = {
+    document: { documentElement: root, scrollingElement: root }, innerWidth: 536,
+    getComputedStyle: () => ({ zoom: root.style.zoom || "1" }),
+  };
+  live.fitDocument(view);
+  root.scrollWidth = 812;
+  live.fitDocument(view);
+  const adjusted = 536 / 768 * 536 / 812;
+  assert.equal(Number(root.style.zoom), adjusted);
+  view.cobaltManualZoom = true;
+  live.fitDocument(view);
+  assert.equal(Number(root.style.zoom), adjusted);
+});
