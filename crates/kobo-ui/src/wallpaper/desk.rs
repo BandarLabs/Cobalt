@@ -1099,28 +1099,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn incomplete_paper_uses_the_same_local_edition_without_moons_or_partial_news() {
-        let scene = SleepScene::Newspaper;
-        let mut partial = DeskData::preview(scene);
-        partial.sources.pop();
-        for colour in [false, true] {
-            let at = SleepMoment {
-                unix: 1_798_741_800,
-                offset_minutes: 330,
-            };
-            let draw = |scene: SleepScene, data: &DeskData| {
-                let mut panel = Surface::new(400, 540);
-                scene.draw_with(&mut panel, colour, at, None, data);
-                (panel.pixels, panel.chroma)
-            };
-            let local = draw(scene, &DeskData::default());
-            assert!(local == draw(scene, &partial));
-            assert!(local != draw(SleepScene::MoonsPaper, &DeskData::default()));
-            assert!(local != draw(scene, &DeskData::preview(scene)));
-        }
-    }
-
-    #[test]
     fn the_history_credit_keeps_its_licence_and_shortens_only_a_long_author_to_fit() {
         // One unit per letter, so where each cut falls can be read off the
         // expected lines. The real face is measured in the drawing itself.
@@ -1147,6 +1125,28 @@ mod tests {
             history_credit("Anyone", "", fits),
             "Wikimedia Commons     Wikipedia CC BY-SA 4.0"
         );
+    }
+
+    #[test]
+    fn incomplete_paper_uses_the_same_local_edition_without_moons_or_partial_news() {
+        let scene = SleepScene::Newspaper;
+        let mut partial = DeskData::preview(scene);
+        partial.sources.pop();
+        for colour in [false, true] {
+            let at = SleepMoment {
+                unix: 1_798_741_800,
+                offset_minutes: 330,
+            };
+            let draw = |scene: SleepScene, data: &DeskData| {
+                let mut panel = Surface::new(400, 540);
+                scene.draw_with(&mut panel, colour, at, None, data);
+                (panel.pixels, panel.chroma)
+            };
+            let local = draw(scene, &DeskData::default());
+            assert!(local == draw(scene, &partial));
+            assert!(local != draw(SleepScene::MoonsPaper, &DeskData::default()));
+            assert!(local != draw(scene, &DeskData::preview(scene)));
+        }
     }
 
     #[test]
