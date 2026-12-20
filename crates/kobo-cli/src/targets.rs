@@ -236,6 +236,33 @@ impl TargetArgs {
     }
 }
 
+/// A large copy over SSH plus the userspace tunnel can saturate a reader.
+/// Try one known address on this LAN before normal discovery. The same
+/// host key and serial checks apply even when the lease looks familiar.
+pub(crate) fn resolve_backup(name: &str) -> Result<String, String> {
+    let store = crate::readers::Store::load(&crate::readers::store_path())?;
+    let direct = store
+        .find(name)
+        .filter(|reader| reader.tailscale.is_some())
+        .and_then(|reader| {
+            crate::reader_keys::kept(&reader.serial)?;
+            backup_on_lan(reader, &crate::connect::local_subnet()?, probe_if_answering)
+        });
+    direct.map_or_else(|| resolve_nickname(name), Ok)
+}
+
+fn backup_on_lan(
+    reader: &crate::readers::SavedReader,
+    subnet: &str,
+    probe: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    let address = reader.addresses.iter().find(|host| {
+        crate::readers::is_home_lease(host)
+            && host.rsplit_once('.').is_some_and(|(net, _)| net == subnet)
+    })?;
+    (probe(address).as_deref() == Some(reader.serial.as_str())).then(|| address.clone())
+}
+
 /// Turns a saved reader's name into its network address.
 ///
 /// Resolution goes through the saved-reader store and accepts an address
@@ -936,6 +963,23 @@ mod tests {
                 paired: true,
             }],
         }
+    }
+
+    #[test]
+    fn backup_only_uses_a_verified_saved_address_on_this_lan() {
+        let mut reader = one_saved_reader().readers.remove(0);
+        reader.addresses.insert(0, "192.168.10.9".into());
+        let local = backup_on_lan(&reader, "192.168.1", |host| {
+            assert_eq!(host, "192.168.1.23");
+            Some(reader.serial.clone())
+        });
+        assert_eq!(local.as_deref(), Some("192.168.1.23"));
+        assert_eq!(
+            backup_on_lan(&reader, "192.168.1", |_| Some("other".into())),
+            None
+        );
+        assert_eq!(backup_on_lan(&reader, "192.168.1", |_| None), None);
+        assert_eq!(backup_on_lan(&reader, "10.0.0", |_| panic!("away")), None);
     }
 
     #[test]

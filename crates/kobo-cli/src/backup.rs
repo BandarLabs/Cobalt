@@ -1555,7 +1555,10 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             _ => return Err(crate::console::usage(USAGE)),
         }
     }
-    let source = reader_source(&target, volume.as_deref())?;
+    let source = connect(
+        select_reader(&target, volume.as_deref())?,
+        crate::targets::resolve_backup,
+    )?;
     let seconds = now();
     let (serial, place) = match &source {
         Source::Volume(reader) => (reader.serial.clone(), reader.volume.display().to_string()),
@@ -1703,7 +1706,7 @@ fn last_command(arguments: &[String]) -> Result<(), String> {
     };
     let serial = match select_reader(&target, volume.as_deref())? {
         Selection::Remote(crate::targets::Target::Nickname(name)) => saved_serial(&name)?,
-        other => match connect(other)? {
+        other => match connect(other, crate::targets::resolve_nickname)? {
             Source::Volume(reader) => reader.serial,
             Source::Remote { serial, .. } => serial,
         },
@@ -1791,10 +1794,16 @@ pub(crate) fn reader_source(
     target: &crate::targets::TargetArgs,
     volume: Option<&Path>,
 ) -> Result<Source, String> {
-    connect(select_reader(target, volume)?)
+    connect(
+        select_reader(target, volume)?,
+        crate::targets::resolve_nickname,
+    )
 }
 
-fn connect(selection: Selection) -> Result<Source, String> {
+fn connect(
+    selection: Selection,
+    resolve: fn(&str) -> Result<String, String>,
+) -> Result<Source, String> {
     use crate::targets::Target;
     let named = match selection {
         Selection::Volume(reader) => return Ok(Source::Volume(reader)),
@@ -1807,7 +1816,7 @@ fn connect(selection: Selection) -> Result<Source, String> {
             ))
         }
         Target::Address(address) => (address, None),
-        Target::Nickname(name) => (crate::targets::resolve_nickname(&name)?, Some(name)),
+        Target::Nickname(name) => (resolve(&name)?, Some(name)),
     };
     if !crate::valid_device_host(&address) {
         return Err("device host contains unsupported characters".to_owned());
