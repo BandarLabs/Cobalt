@@ -252,10 +252,14 @@ async function page(child, url) {
 
 async function render(url) {
   if (url.protocol !== "https:" || url.username || url.password || url.hash) throw Error();
-  return withBrowser(child => page(child, url), ARTICLE ? 15000 : 8000);
+  const run = child => page(child, url);
+  if (ARTICLE) return withBrowser(run, 15000);
+  // Sidekick answered, but Chrome ran out of time. An empty snapshot lets
+  // Browse keep the local page without trying the same computer twice.
+  return withBrowser(run, 8000, () => "");
 }
 
-async function withBrowser(run, timeout) {
+async function withBrowser(run, timeout, onTimeout = () => { throw Error(); }) {
   // The helper passes the browser it found as KOBO_CHROMIUM. This list is
   // the same one, for a renderer started some other way. Any Chromium-based
   // browser drives the same way, so Edge and Brave serve as well as Chrome.
@@ -290,7 +294,8 @@ async function withBrowser(run, timeout) {
     ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
     const closed = once(child, "close");
     try {
-      return await Promise.race([run(child), pause(timeout, null, { ref: false }).then(() => { throw Error(); }), closed.then(() => { throw Error(); })]);
+      const deadline = pause(timeout, null, { ref: false }).then(onTimeout);
+      return await Promise.race([run(child), deadline, closed.then(() => { throw Error(); })]);
     } finally {
       child.kill();
       await closed;
