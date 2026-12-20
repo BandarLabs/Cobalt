@@ -310,6 +310,17 @@ impl Reader {
         Outcome::Repaint
     }
 
+    /// Open the word screen only after the reader chooses Look up.
+    pub fn lookup_selection(&mut self, panel: &DisplayMetrics) -> Option<String> {
+        let held = self.word.as_ref()?;
+        if self.chrome != Chrome::Selected || held.word.contains(char::is_whitespace) {
+            return None;
+        }
+        let word = held.word.clone();
+        self.set_chrome(Chrome::Word, panel);
+        Some(word)
+    }
+
     /// What can be done with the words picked out.
     ///
     /// Highlight first, because it is what most picking out is for, and it
@@ -326,8 +337,13 @@ impl Reader {
         } else {
             panel.button(action::WORD_HIGHLIGHT, "Highlight")
         };
+        let panel = panel.button(action::WORD_NOTE, "Add note");
+        let panel = if held.word.contains(char::is_whitespace) {
+            panel
+        } else {
+            panel.button(action::SELECTED_LOOKUP, "Look up")
+        };
         panel
-            .button(action::WORD_NOTE, "Add note")
             .button(action::SELECTED_FIND, "Search in book")
             .button(web_search(&held.word), "Search the web")
     }
@@ -982,6 +998,7 @@ mod tests {
                 "Search the web"
             ]
         );
+        assert!(reader.lookup_selection(&panel()).is_none());
         assert_eq!(reader.act(action::WORD_CLEAR, &panel()), Outcome::Save);
         assert!(reader.annotations().is_empty());
         assert_eq!(reader.chrome, Chrome::Hidden);
@@ -994,7 +1011,13 @@ mod tests {
         assert!(reader.annotations().is_empty());
         assert_eq!(
             menu(&reader),
-            ["Highlight", "Add note", "Search in book", "Search the web"]
+            [
+                "Highlight",
+                "Add note",
+                "Look up",
+                "Search in book",
+                "Search the web"
+            ]
         );
         assert_eq!(reader.act(action::WORD_HIGHLIGHT, &panel()), Outcome::Save);
         assert_eq!(reader.annotations().len(), 1);

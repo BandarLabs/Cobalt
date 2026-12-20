@@ -763,6 +763,11 @@ impl BookView {
         if let Some(outcome) = self.copy_action(context, action) {
             return Some(outcome);
         }
+        if action == kobo_sdk::action_id(kobo_read::action::SELECTED_LOOKUP) {
+            let reader = self.reader.as_mut()?;
+            let word = reader.lookup_selection(&metrics)?;
+            return Some(Self::lookup(context, reader, word));
+        }
         let outcome = match self.reader.as_mut()?.act_on(action, &metrics) {
             Outcome::Elsewhere => return None,
             handled => handled,
@@ -894,16 +899,18 @@ impl BookView {
             }
         } else if action == kobo_sdk::action_id(kobo_read::action::MARKING) {
             if let Some(word) = reader.hold(hit, &metrics) {
-                // A word the runtime will not take a question about has no
-                // answer on its way, and a screen left saying it is looking
-                // would say so for ever.
-                if !context.device().lookup_word(word.clone(), None::<String>) {
-                    reader.define(&word, Vec::new());
-                }
-                return Some(Outcome::Repaint);
+                return Some(Self::lookup(context, reader, word));
             }
         }
         self.act(context, action)
+    }
+
+    fn lookup(context: &mut Context, reader: &mut Reader, word: String) -> Outcome {
+        // A refused request has no answer on its way.
+        if !context.device().lookup_word(word.clone(), None::<String>) {
+            reader.define(&word, Vec::new());
+        }
+        Outcome::Repaint
     }
 
     /// Takes a run of words a held finger was drawn across, keeps it as a

@@ -667,6 +667,8 @@ pub mod action {
     /// The words picked out on the page, which the menu over them hangs
     /// from. Tapping them again leaves the menu where it is.
     pub const SELECTED: &str = "reader-selected";
+    /// Ask the dictionaries about a single selected word.
+    pub const SELECTED_LOOKUP: &str = "reader-selected-lookup";
     /// Looks for the words picked out everywhere else in the book.
     pub const SELECTED_FIND: &str = "reader-selected-find";
     /// Opens the search of this book: the places last found if there are

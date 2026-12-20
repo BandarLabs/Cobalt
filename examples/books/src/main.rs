@@ -4644,7 +4644,9 @@ mod tests {
     fn holding_a_word_in_a_book_looks_it_up_and_a_highlight_made_there_is_kept_with_the_place() {
         let mut runner = started_with(None, None);
         let page = shown(runner.action(action_id("book-0")));
-        let commands = runner.text_hold(action_id(kobo_read::action::MARKING), a_word_on(&page));
+        let menu = shown(runner.text_hold(action_id(kobo_read::action::HOLD), a_word_on(&page)));
+        assert!(menu.validate(&CLARA_BW_METRICS).is_empty());
+        let commands = runner.action(action_id(kobo_read::action::SELECTED_LOOKUP));
         let asked = commands
             .iter()
             .find_map(|command| match command {
