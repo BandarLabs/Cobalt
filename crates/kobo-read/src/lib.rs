@@ -1389,8 +1389,11 @@ impl Reader {
         self.set_chrome(Chrome::Hidden, panel);
     }
 
-    /// The page Back would return to, counted from one, if there is one.
+    /// The page Back would return to, once the book has been counted.
     fn way_back(&self) -> Option<usize> {
+        if self.layout_pending() {
+            return None;
+        }
         let (block, within) = *self.navigation.last()?;
         Some(self.page_holding_place(block, within) + 1)
     }
@@ -2461,6 +2464,9 @@ impl Reader {
         // out where they are.
         let panel = match self.way_back() {
             Some(page) => panel.inline_action(action::RETURN, format!("Back to page {page}")),
+            None if !self.navigation.is_empty() => {
+                panel.inline_action(action::RETURN, "Back to previous location")
+            }
             None => panel,
         };
         let panel = panel
@@ -6052,6 +6058,22 @@ mod tests {
         let reader = Reader::open_incremental(document, memory, &panel(), BTreeMap::new());
         assert!(reader.layout_pending());
         reader
+    }
+
+    #[test]
+    fn a_link_keeps_the_return_location_without_guessing_its_page() {
+        let mut r = resumed_long_book();
+        r.act(action::LINKS, &panel());
+        r.act(&format!("{}900", action::LINK), &panel());
+        assert_eq!(r.top(), 900);
+        assert!(r.layout_pending());
+        assert_eq!(r.way_back(), None);
+        assert_eq!(r.navigation.last().unwrap().0, 600);
+        r.complete_layout();
+        let page = r.way_back().unwrap();
+        assert!(page > 1);
+        assert!(r.return_from_link(&panel()));
+        assert_eq!(r.page_number(), page);
     }
 
     #[test]
