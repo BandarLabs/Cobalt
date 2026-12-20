@@ -4,8 +4,7 @@ Read web pages the way you read a book: laid out in pages, turned with a tap.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/index.png" alt="The sample pages"><br>The sample pages</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/article.png" alt="An article laid out in pages"><br>An article laid out in pages</td>
+<td colspan="2" valign="top"><img width="300" src="screenshots/article.png" alt="An article laid out in pages"><br>An article laid out in pages</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/links.png" alt="Every link on a page, in a list"><br>Every link on a page, in a list</td>
@@ -14,6 +13,8 @@ Read web pages the way you read a book: laid out in pages, turned with a tap.
 </table>
 
 ## Reading and navigation
+
+The start page has search, Bookmarks, History and Downloads.
 
 Install **Browse** from the App Store on Cobalt 0.3.75 or later. Open it
 from Cobalt or follow an HTTP or HTTPS link from an app that

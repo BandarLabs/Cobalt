@@ -1,0 +1,8 @@
+wait-for Search the web
+expect Bookmarks
+expect History
+expect Downloads
+expect-missing Sample pages
+expect-missing Available offline
+clean
+shot browse-home

@@ -73,6 +73,16 @@ const PAGES_AHEAD: usize = 32;
 /// pages start in Reader and can still be switched to Page view manually.
 const AUTO_PAGE_BYTES: usize = 128 * 1024;
 
+// Keep the walkthrough fixtures out of the reader binary. Even on a
+// computer they are only for tests and scripted simulator runs.
+fn samples_enabled() -> bool {
+    cfg!(test) || (!cfg!(target_arch = "arm") && std::env::var_os("KOBO_BROWSER_SAMPLES").is_some())
+}
+
+#[cfg(all(target_arch = "arm", not(test)))]
+const PAGES: &[(&str, &str)] = &[];
+
+#[cfg(any(not(target_arch = "arm"), test))]
 const PAGES: &[(&str, &str)] = &[
     ("index.html", include_str!("../pages/index.html")),
     ("article.html", include_str!("../pages/article.html")),
@@ -81,7 +91,21 @@ const PAGES: &[(&str, &str)] = &[
     ("images.html", include_str!("../pages/images.html")),
 ];
 
+fn sample_address(url: &Url) -> bool {
+    url.host() == "samples.browse.invalid"
+}
+
+fn remove_sample_places(library: &mut Library) {
+    library.recent.retain(|place| !sample_address(&place.url));
+    library
+        .bookmarks
+        .retain(|place| !sample_address(&place.url));
+}
+
 fn sample(url: &Url) -> Option<&'static str> {
+    if !samples_enabled() {
+        return None;
+    }
     let home = Url::parse(SAMPLES).ok()?;
     if url.origin() != home.origin() {
         return None;
@@ -872,13 +896,17 @@ impl Browser {
                     self.home_page = value
                         .as_deref()
                         .and_then(|v| std::str::from_utf8(v).ok())
-                        .and_then(|v| Url::parse(v).ok());
+                        .and_then(|v| Url::parse(v).ok())
+                        .filter(|url| samples_enabled() || !sample_address(url));
                 }
                 return;
             }
             if key == "browser-library" && self.library_state == LibraryState::Loading {
                 let mut library = value.as_deref().map(Library::decode).unwrap_or_default();
-                // The sample can arrive before the startup store load. Keep
+                if !samples_enabled() {
+                    remove_sample_places(&mut library);
+                }
+                // A page can arrive before the startup store load. Keep
                 // visits made in this process ahead of older stored visits.
                 let pending_changes =
                     !self.library.recent.is_empty() || !self.library.bookmarks.is_empty();
@@ -3305,8 +3333,8 @@ impl Browser {
         )
     }
 
-    fn start_screen() -> ScreenBuilder {
-        ScreenBuilder::new("browser-start")
+    fn start_screen(samples: bool) -> ScreenBuilder {
+        let screen = ScreenBuilder::new("browser-start")
             .top_bar("Browse")
             .top_bar_glyph("browser-close", "Close browser", Glyph::Close)
             .field("address", "", "Search the web or enter an address")
@@ -3316,10 +3344,17 @@ impl Browser {
                 ("bookmarks", "Bookmarks", "", Glyph::Bookmark),
                 ("recent", "History", "", Glyph::Clock),
                 ("downloads", "Downloads", "", Glyph::Download),
-            ])
-            .fill()
-            .divider()
-            .rows([("samples", "Sample pages", "Available offline", Glyph::Note)])
+            ]);
+        if samples {
+            screen.fill().divider().rows([(
+                "samples",
+                "Sample pages",
+                "Available offline",
+                Glyph::Note,
+            )])
+        } else {
+            screen
+        }
     }
 
     fn screen(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
@@ -3705,7 +3740,7 @@ impl Browser {
                     .field_kind(kobo_sdk::FieldKind::Address)
                     .secondary("Search the web or enter a website address")
             }
-            (View::Start, _) => Self::start_screen(),
+            (View::Start, _) => Self::start_screen(samples_enabled()),
             (View::Loading(url), _) => ScreenBuilder::new("browser-loading")
                 .reading(true)
                 .top_bar(url.host())
@@ -4114,7 +4149,7 @@ impl KoboApp for Browser {
             self.show(context);
             return;
         }
-        if action == action_id("samples") {
+        if action == action_id("samples") && samples_enabled() {
             if let Ok(url) = Url::parse(SAMPLES) {
                 self.open(context, &url);
             }
