@@ -60,7 +60,7 @@ pub use kobo_ui::{
     OverlayKind, ParagraphAlignment, ParagraphPresentation, Percent, PictureFormat, PictureHandle,
     PictureLink, ProseArea, RichTextSpan, Row, RowLead, RowState, Screen, ScreenAccent, SlotWidth,
     Space, Surface, TableRow, TerminalColour, TerminalLook, TerminalRun, TerminalStyle, TextHit,
-    TextPresentation, TextSelection, Tile, TilePicture, TileShape, TileState, TopBar,
+    TextPresentation, TextSelection, TextSweep, Tile, TilePicture, TileShape, TileState, TopBar,
     TransferFailure, CLARA_BW_METRICS, MAX_BAND_SLOTS, MAX_CELLS, MAX_CHIPS, MAX_CHOICE_OPTIONS,
     MAX_COLUMNS, MAX_INLINE_FORMULAE, MAX_PICTURE_LINKS, MAX_QUOTE_DEPTH, MAX_ROWS, MAX_TABS,
     MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, TILE_BADGE_LIMIT,
@@ -506,6 +506,8 @@ pub struct ScreenBuilder {
     /// until they arrive, so the order of the calls does not matter.
     turn_extras: (Option<(u16, u16)>, Option<ActionId>),
     hold: Option<ActionId>,
+    sweep: bool,
+    sweep_tint: Option<Accent>,
     pinch: Option<kobo_ui::PinchActions>,
     owns_back: bool,
     text_scale: Option<kobo_ui::TextScale>,
@@ -3309,6 +3311,17 @@ pub trait KoboApp {
         self.on_action(context, action);
     }
 
+    /// Receives the run of words a held finger was drawn across, on a screen
+    /// that asked for sweeps with [`ScreenBuilder::sweep`].
+    ///
+    /// The runtime has already washed those words and leaves them washed
+    /// until this application draws again, so an application that keeps the
+    /// run as a highlight draws the same page and one that does not draws it
+    /// clean. Does nothing by default, and unlike a held word does not fall
+    /// back to the hold's action: a run of words is not a request for the
+    /// screen a hold on empty paper opens.
+    fn on_text_sweep(&mut self, _context: &mut Context, _action: ActionId, _sweep: TextSweep) {}
+
     fn on_resume(&mut self, _context: &mut Context) {}
 
     /// Save work before sleep. The SDK waits for the resulting acknowledgements.
@@ -3659,6 +3672,10 @@ impl<A: KoboApp> AppRunner<A> {
 
     pub fn text_hold(&mut self, action: ActionId, hit: TextHit) -> Vec<Command> {
         self.dispatch(|app, context| app.on_text_hold(context, action, hit))
+    }
+
+    pub fn text_sweep(&mut self, action: ActionId, sweep: TextSweep) -> Vec<Command> {
+        self.dispatch(|app, context| app.on_text_sweep(context, action, sweep))
     }
 
     pub fn resume(&mut self) -> Vec<Command> {
@@ -4077,6 +4094,10 @@ pub enum ClientEvent {
         action: ActionId,
         hit: TextHit,
     },
+    TextSweep {
+        action: ActionId,
+        sweep: TextSweep,
+    },
     Device(DeviceResult),
     Task {
         task: TaskId,
@@ -4374,6 +4395,7 @@ impl Client {
                     end,
                 },
             }),
+            Message::TextSweep { action, sweep } => Ok(ClientEvent::TextSweep { action, sweep }),
             Message::DeviceResult(result) => Ok(ClientEvent::Device(result)),
             Message::TaskOutcome { task, outcome } => Ok(ClientEvent::Task { task, outcome }),
             Message::StoreResult(result) => Ok(ClientEvent::Store(result)),
@@ -6301,7 +6323,10 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
                     client.send_commands(runner.open_document(id))?;
                 }
                 ClientEvent::OpenUrl(url) => client.send_commands(runner.open_url(&url))?,
-                ClientEvent::Action(_) | ClientEvent::TextHold { .. } | ClientEvent::Exit => break,
+                ClientEvent::Action(_)
+                | ClientEvent::TextHold { .. }
+                | ClientEvent::TextSweep { .. }
+                | ClientEvent::Exit => break,
             }
         }
         client.send_commands([Command::Exit])?;
@@ -6314,6 +6339,7 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
             ClientEvent::Action(action) => client
                 .deliver_with_progress(|progress| runner.action_with_progress(action, progress))?,
             ClientEvent::TextHold { action, hit } => runner.text_hold(action, hit),
+            ClientEvent::TextSweep { action, sweep } => runner.text_sweep(action, sweep),
             ClientEvent::Device(result) => client.deliver_device(&mut runner, result)?,
             ClientEvent::Task { task, outcome } => runner.task_outcome(task, outcome),
             ClientEvent::Store(result) => runner.store_result(result),

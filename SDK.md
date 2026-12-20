@@ -260,6 +260,9 @@ pub trait KoboApp {
     fn accent(&self) -> Option<Accent> { None }
     // Defaults to on_action, for apps that have not opted into word selection.
     fn on_text_hold(&mut self, context: &mut Context, action: ActionId, hit: TextHit) {}
+    // Only for a screen built with .sweep(tint): the words a held finger was
+    // drawn across. The runtime washed them as the finger moved.
+    fn on_text_sweep(&mut self, context: &mut Context, action: ActionId, sweep: TextSweep) {}
     fn on_resume(&mut self, context: &mut Context) {}
     // Defaults to on_background.
     fn on_suspend(&mut self, context: &mut Context) {}
