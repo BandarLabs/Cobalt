@@ -1,8 +1,14 @@
+# sweep: offline
+wait-for www.bing.com
+expect-missing Sample pages
+expect-missing Available offline
+shot browse-home
+wait-for-id browser-more
+tap-id browser-more
+tap-id home
 wait-for Search the web
 expect Bookmarks
 expect History
 expect Downloads
-expect-missing Sample pages
-expect-missing Available offline
 clean
-shot browse-home
+shot browse-offline

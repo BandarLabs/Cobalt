@@ -533,6 +533,18 @@ impl Converter<'_> {
         {
             return true;
         }
+        // Bing hides the empty query's clear button and alternate sign-in
+        // label in its external stylesheet, which Reader does not fetch.
+        if self.base.host() == "www.bing.com"
+            && self.base.path() == "/"
+            && self.attr(handle, "class").is_some_and(|classes| {
+                classes
+                    .split_ascii_whitespace()
+                    .any(|class| matches!(class, "hidden" | "b_hide"))
+            })
+        {
+            return true;
+        }
         self.styles.hidden(self.nodes, handle)
             || self.attr(handle, "style").is_some_and(|style| {
                 let compact: String = style
@@ -1569,6 +1581,18 @@ impl Converter<'_> {
     }
 
     fn image(&mut self, handle: Handle, link: Option<usize>) -> Option<ImageRef> {
+        // Decorative CSS sprites (such as a whole strip of switch states)
+        // have no standalone content in Reader. Preserve links and captions.
+        if link.is_none()
+            && self
+                .attr(handle, "alt")
+                .is_none_or(|alt| alt.trim().is_empty())
+            && self.attr(handle, "role").is_some_and(|role| {
+                role.eq_ignore_ascii_case("presentation") || role.eq_ignore_ascii_case("none")
+            })
+        {
+            return None;
+        }
         // A lazy-loading placeholder can precede the actual no-script image.
         if self.attr(handle, "class").is_some_and(|classes| {
             classes

@@ -608,7 +608,7 @@ fn the_address_field_searches_for_words() {
     assert!(!runner.app().address.is_open());
     assert_eq!(
         runner.app().view,
-        View::Loading(Url::parse("https://html.duckduckgo.com/html/?q=e+ink").expect("url"))
+        View::Loading(Url::parse("https://www.bing.com/search?q=e+ink").expect("url"))
     );
 }
 
@@ -1849,12 +1849,12 @@ fn start_search_submits_words_and_library_returns_to_start() {
     }
     assert_eq!(
         runner.app().pending.as_ref().unwrap().url.to_string(),
-        "https://html.duckduckgo.com/html/?q=e+ink"
+        "https://www.bing.com/search?q=e+ink"
     );
     runner.action(action_id("edit-address"));
     assert_eq!(
         runner.app().address.text(),
-        "https://html.duckduckgo.com/html/?q=e+ink"
+        "https://www.bing.com/search?q=e+ink"
     );
 }
 
@@ -7534,4 +7534,71 @@ fn raw_tex_uses_the_existing_typesetter_without_losing_the_export_source() {
         r"<title>Examples</title><p>Costs $5 to $10</p><pre>\[x+y\]</pre>",
     );
     assert!(r.app().loaded.as_ref().unwrap().paint_source().is_some());
+}
+
+#[test]
+fn launch_opens_the_saved_home_or_bing_unless_a_link_arrives_first() {
+    for (saved, incoming, expected) in [
+        (None, None, "https://www.bing.com/"),
+        (
+            Some("https://example.org/home"),
+            None,
+            "https://example.org/home",
+        ),
+        (
+            None,
+            Some("https://example.org/article"),
+            "https://example.org/article",
+        ),
+    ] {
+        let mut runner = AppRunner::with_metrics(
+            Browser {
+                opening_home: true,
+                ..Browser::default()
+            },
+            kobo_ui::CLARA_BW_METRICS,
+        );
+        runner.start();
+        if let Some(url) = incoming {
+            runner.open_url(url);
+        }
+        runner.store_result(StoreResult::Loaded {
+            key: "browser-home".into(),
+            value: saved.map(|url| url.as_bytes().to_vec()),
+        });
+        assert_eq!(
+            runner.app().pending.as_ref().unwrap().url.to_string(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn reader_skips_decorative_sprite_sheets_but_keeps_content() {
+    let doc = kobo_web_document::parse_document(
+        br#"<p>Search</p><img role="presentation" src="/switch.png"><img role="none" alt="Chart" src="/chart.png"><img src="/photo.jpg">"#,
+        &Url::parse("https://example.org/").unwrap(),
+        &kobo_web_document::Limits::default(),
+    );
+    assert_eq!(doc.images().len(), 2);
+    assert_eq!(doc.images()[0].alt, "Chart");
+}
+
+#[test]
+fn bing_home_omits_hidden_controls_without_affecting_other_pages() {
+    for (url, hidden) in [
+        ("https://www.bing.com/?a=1", true),
+        ("https://example.org/", false),
+    ] {
+        let doc = kobo_web_document::parse_document(
+            br#"<div class="clear hidden">Clear</div><span>Sign in</span><div class="b_hide">Sign in</div>"#,
+            &Url::parse(url).unwrap(),
+            &kobo_web_document::Limits::default(),
+        );
+        assert_eq!(doc.visible_text().contains("Clear"), !hidden);
+        assert_eq!(
+            doc.visible_text().matches("Sign in").count(),
+            if hidden { 1 } else { 2 }
+        );
+    }
 }
