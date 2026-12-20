@@ -2444,6 +2444,27 @@ impl Browser {
         self.companion.help = true;
     }
 
+    /// Takes a task that belongs to Export to Reader on the paired
+    /// computer, and hands back any other.
+    fn export_task(
+        &mut self,
+        context: &mut Context,
+        task: TaskId,
+        outcome: TaskOutcome,
+    ) -> Option<TaskOutcome> {
+        match self.companion.exported(context, task, outcome) {
+            renderer::Exported::Elsewhere(outcome) => return Some(outcome),
+            renderer::Exported::Waiting => {}
+            renderer::Exported::Arrived(book) => {
+                let colour = self.pictures.colour();
+                self.downloads
+                    .article_arrived(context, self.loaded.as_ref(), book, colour);
+                self.show(context);
+            }
+        }
+        None
+    }
+
     fn pdf_source(&self) -> Option<&Url> {
         self.downloads
             .pdf_source()
@@ -3332,22 +3353,28 @@ impl Browser {
         }
         screen.dialog("Render with JavaScript", "dismiss-js", |panel| {
             if self.render_target().is_none() {
-                let reason=match &self.view {
-                    View::Failed(_,Failure::Denied)=>"Network access for Browse is turned off in Settings.",
-                    View::Page if self.loaded.as_ref().is_some_and(|p|p.url.query().is_some())=>"This address contains a query. Browse keeps search terms and other URL parameters on the reader.",
-                    View::Failed(url,_) if url.query().is_some()=>"This address contains a query. Browse keeps search terms and other URL parameters on the reader.",
-                    _=>"Sidekick can only render public HTTPS pages without a query or a custom port.",
+                let reason = match &self.view {
+                    View::Failed(_, Failure::Denied) => {
+                        "Network access for Browse is turned off in Settings."
+                    }
+                    _ => "Sidekick can only render public HTTPS pages.",
                 };
-                panel.text(reason).button("dismiss-js","Got it")
+                panel.text(reason).button("dismiss-js", "Got it")
             } else if self.companion.paired() {
-                panel.text(self.companion.failure.unwrap_or("Check Wi-Fi and start Sidekick on your computer."))
-                    .buttons([("dismiss-js","Dismiss"),("retry-js","Try again")])
+                panel
+                    .text(
+                        self.companion
+                            .failure
+                            .unwrap_or("Check Wi-Fi and start Sidekick on your computer."),
+                    )
+                    .buttons([("dismiss-js", "Dismiss"), ("retry-js", "Try again")])
             } else {
-                panel.text("On your computer, run these commands, then reopen Browse.")
+                panel
+                    .text("On your computer, run these commands, then reopen Browse.")
                     .secondary("kobo sidekick init --browser-live")
                     .secondary("kobo sidekick run")
                     .secondary("Requires Node.js and Chrome or Chromium.")
-                    .button("dismiss-js","Got it")
+                    .button("dismiss-js", "Got it")
             }
         })
     }
@@ -3970,8 +3997,18 @@ impl KoboApp for Browser {
             if self.menu_open && matches!(self.view, View::Page) && self.pending.is_none() {
                 self.menu_open = false;
                 if let Some(page) = &self.loaded {
-                    self.downloads
-                        .export_article(context, page, self.pictures.colour());
+                    let colour = self.pictures.colour();
+                    // The paired computer makes the book when it can: it
+                    // runs the page's scripts and holds what the reader
+                    // cannot. Until it answers, the article shows as saving.
+                    if self.companion.can_export(&page.url) && self.downloads.await_article(page) {
+                        if !self.companion.export(context, &page.url, colour) {
+                            self.downloads
+                                .article_arrived(context, Some(page), None, colour);
+                        }
+                    } else {
+                        self.downloads.export_article(context, page, colour);
+                    }
                 }
                 self.show(context);
             }
@@ -4326,6 +4363,9 @@ impl KoboApp for Browser {
             }
             return;
         }
+        let Some(outcome) = self.export_task(context, task, outcome) else {
+            return;
+        };
         if let Some(pending) = &mut self.pending {
             match self.companion.reply(context, &pending.url, task, &outcome) {
                 renderer::Reply::Ignore | renderer::Reply::Rendered => {}

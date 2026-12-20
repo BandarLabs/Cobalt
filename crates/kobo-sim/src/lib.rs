@@ -1203,6 +1203,12 @@ fn is_picture_message(message: &Message) -> bool {
     )
 }
 
+/// Whether a sweep took a finger's event, and what it sends if it did.
+enum Swept {
+    Taken(Option<Message>),
+    Passed,
+}
+
 #[derive(Debug)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -1210,6 +1216,12 @@ fn is_picture_message(message: &Message) -> bool {
 )]
 struct AppState {
     screen: Screen,
+    /// A held word being drawn out across more words, as the runtime
+    /// follows it.
+    sweeper: kobod::sweep::Sweeper,
+    /// The run washed over the screen on the panel, until the application
+    /// draws again.
+    wash: Option<kobo_ui::TextSweep>,
     /// The screen as the application drew it, before the shell added its way
     /// back. Kept so the bar can be taken off and put back without asking the
     /// application to draw anything.
@@ -1368,6 +1380,8 @@ impl AppState {
         let clock_snapshot = time.now().expect("host clock must be in 1970..9999");
         Self {
             screen: Screen::new(0, Vec::new()),
+            sweeper: kobod::sweep::Sweeper::default(),
+            wash: None,
             drawn_screen: Screen::new(0, Vec::new()),
             top_bar: kobo_ui::TopBarState::Hidden,
             app_name: "app".into(),
@@ -1684,11 +1698,109 @@ impl AppState {
 
     /// What a replayed gesture sends the application: one message for each
     /// of its events that means something.
-    fn touched(&mut self, events: Vec<(kobo_hal::TouchEvent, bool)>) -> Vec<Message> {
+    fn touched(&mut self, events: Vec<(kobo_hal::TouchEvent, bool)>, millis: u64) -> Vec<Message> {
         events
             .into_iter()
-            .filter_map(|(event, held)| self.input_event(event, held))
+            .filter_map(|(event, held)| {
+                self.ripen(millis);
+                match self.sweep_event(event, millis) {
+                    Swept::Taken(message) => message,
+                    Swept::Passed => self.input_event(event, held),
+                }
+            })
             .collect()
+    }
+
+    /// Begins a sweep if a resting finger's hold has come due, as the
+    /// runtime does at the moment it comes due. A replayed step happens all
+    /// at once, so the moment is the start of the next step that touches.
+    fn ripen(&mut self, millis: u64) {
+        let Some((x, y)) = self.sweeper.ripe(millis) else {
+            return;
+        };
+        if self.switcher.is_some() || self.typing.is_some() {
+            self.sweeper.dropped();
+            return;
+        }
+        let physical = profile_metrics();
+        let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
+            self.sweeper.dropped();
+            return;
+        };
+        let (x, y) = kobo_ui::logical_point(self.orientation, physical.width, x, y);
+        let layout = self
+            .screen
+            .layout_with(&physical.oriented(self.orientation), &self.chrome);
+        if let Some(sweep) = self.sweeper.begin(&layout, x, y) {
+            self.record(format!("sweep: {sweep:?}"));
+            self.wash = Some(sweep);
+            self.commit_frame();
+        }
+    }
+
+    /// What a sweep under way makes of a finger's event: the runtime's rules,
+    /// in [`kobod::sweep::Sweeper`], with the panel drawn as it would be.
+    fn sweep_event(&mut self, event: kobo_hal::TouchEvent, millis: u64) -> Swept {
+        use kobo_hal::TouchEvent;
+        match event {
+            TouchEvent::Down { x, y } => {
+                self.sweeper.landed(x, y, millis);
+                if self.screen.overlay.is_some()
+                    && self.screen.sweep
+                    && self.switcher.is_none()
+                    && self.typing.is_none()
+                {
+                    let physical = profile_metrics();
+                    if let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) {
+                        let (x, y) = kobo_ui::logical_point(self.orientation, physical.width, x, y);
+                        let layout = self
+                            .screen
+                            .layout_with(&physical.oriented(self.orientation), &self.chrome);
+                        if let Some(run) = self.sweeper.grab(&layout, x, y) {
+                            self.wash = Some(run);
+                            self.commit_frame();
+                            return Swept::Taken(None);
+                        }
+                    }
+                }
+            }
+            TouchEvent::Move { x, y } | TouchEvent::Up { x, y } if self.sweeper.is_drawing() => {
+                let physical = profile_metrics();
+                if let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) {
+                    let (x, y) = kobo_ui::logical_point(self.orientation, physical.width, x, y);
+                    if let Some(sweep) = self.sweeper.reached(x, y) {
+                        self.record(format!("sweep: {sweep:?}"));
+                        self.wash = Some(sweep);
+                        self.commit_frame();
+                    }
+                }
+                if matches!(event, TouchEvent::Move { .. }) {
+                    return Swept::Taken(None);
+                }
+                return Swept::Taken(self.sweeper.lifted().map(|lifted| match lifted {
+                    kobod::sweep::Lifted::Word { action, hit } => Message::TextHold {
+                        action,
+                        context: hit.context,
+                        start: hit.start,
+                        end: hit.end,
+                    },
+                    kobod::sweep::Lifted::Run { action, sweep } => {
+                        Message::TextSweep { action, sweep }
+                    }
+                }));
+            }
+            TouchEvent::Move { x, y } => self.sweeper.moved(x, y),
+            TouchEvent::Up { .. } => {
+                self.sweeper.lifted();
+            }
+            TouchEvent::Cancel | TouchEvent::Pinch { .. } => {
+                if self.sweeper.dropped() {
+                    self.wash = None;
+                    self.commit_frame();
+                }
+            }
+        }
+        Swept::Passed
     }
 
     fn input_event(&mut self, event: kobo_hal::TouchEvent, held: bool) -> Option<Message> {
@@ -1757,15 +1869,13 @@ impl AppState {
         let layout = self
             .screen
             .layout_with(&physical.oriented(self.orientation), &self.chrome);
-        if held {
-            if let Some((action, hit)) = layout.hold.zip(layout.hit_text(x, y)) {
-                return Some(Message::TextHold {
-                    action,
-                    context: hit.context,
-                    start: hit.start,
-                    end: hit.end,
-                });
-            }
+        if let Some((action, hit)) = layout.text_gesture(x, y, held) {
+            return Some(Message::TextHold {
+                action,
+                context: hit.context,
+                start: hit.start,
+                end: hit.end,
+            });
         }
         let action = if held {
             layout.hit_hold(x, y).or_else(|| layout.hit_test(x, y))
@@ -2185,6 +2295,16 @@ impl AppState {
         }
         self.drawn_screen = screen.clone();
         self.screen = screen;
+        // The wash stays only if a finger is still drawing it and its words
+        // are on the new screen; see [`kobod::sweep::Sweeper::redrawn`].
+        self.wash = if self.sweeper.is_drawing() {
+            let layout = self
+                .screen
+                .layout_with(&profile_metrics().oriented(self.orientation), &self.chrome);
+            self.sweeper.redrawn(&layout)
+        } else {
+            None
+        };
         self.redrawn =
             self.listing() || (self.runtime_navigation && self.lifecycle == Lifecycle::Background);
         self.update_chrome();
@@ -2202,8 +2322,20 @@ impl AppState {
             return;
         }
         let mut surface = Surface::new(PROFILE.width as usize, PROFILE.height as usize);
+        let swept;
+        let screen = match self.wash {
+            Some(sweep) => {
+                let mut page = self.screen.clone();
+                if let Some(action) = self.sweeper.handle_action() {
+                    page.lift_selection_menu(action);
+                }
+                swept = page.swept(sweep);
+                &swept
+            }
+            None => &self.screen,
+        };
         kobo_ui::render_oriented(
-            &self.screen,
+            screen,
             &profile_metrics(),
             &self.chrome,
             self.shown_pictures(),
@@ -2580,14 +2712,14 @@ impl AppSession {
             match kind {
                 "touch" => {
                     let events = state.input.touch(source, &POSE, millis)?;
-                    messages.extend(state.touched(events));
+                    messages.extend(state.touched(events, millis));
                 }
                 "fixture-tap" => {
                     if !source.is_empty() {
                         return Err(io::Error::other("fixture-tap takes no arguments"));
                     }
                     let events = state.input.fixture_tap(&POSE, millis)?;
-                    messages.extend(state.touched(events));
+                    messages.extend(state.touched(events, millis));
                 }
                 "tap" => {
                     let (x, y) = parse_touch(source.as_bytes())
@@ -2598,7 +2730,7 @@ impl AppSession {
                         &POSE,
                         millis,
                     )?;
-                    messages.extend(state.touched(events));
+                    messages.extend(state.touched(events, millis));
                 }
                 "gpio" | "page" => {
                     let (turn, turned) = state.pressed(kind, source)?;
@@ -2852,8 +2984,9 @@ impl AppSession {
             state.time.change(command)?;
             state.record(format!("clock: {command}"));
             state.update_chrome();
-            state.commit_frame();
             let now = state.time.now()?.monotonic_millis;
+            state.ripen(now);
+            state.commit_frame();
             let due_wake = match state.scheduled_wake {
                 Some(due) if due <= now => {
                     state.scheduled_wake = None;
@@ -7625,6 +7758,8 @@ mod text_entry_tests;
 #[cfg(test)]
 mod key_tests;
 
+#[cfg(test)]
+mod sweep_tests;
 #[cfg(test)]
 mod switcher_tests;
 

@@ -24,6 +24,8 @@ impl ScreenBuilder {
             page_turns: None,
             turn_extras: (None, None),
             hold: None,
+            sweep: false,
+            sweep_tint: None,
             pinch: None,
             owns_back: false,
             text_scale: None,
@@ -1535,6 +1537,33 @@ impl ScreenBuilder {
     #[must_use]
     pub fn hold(mut self, action: impl AsRef<str>) -> Self {
         self.hold = Some(self.register(action.as_ref()));
+        self
+    }
+
+    /// Lets a hold on a word of selectable text be drawn out across more
+    /// words, the way a passage is marked on a phone.
+    ///
+    /// The runtime washes the held word as soon as the hold is one, follows
+    /// the finger a word at a time, and on the lift calls
+    /// [`KoboApp::on_text_sweep`](crate::KoboApp::on_text_sweep) with the run
+    /// from the first word to the last, under the action given to
+    /// [`Self::hold`]. A hold that never leaves its word is still
+    /// [`KoboApp::on_text_hold`](crate::KoboApp::on_text_hold), as is a tap
+    /// on a tinted highlight. To make a selection adjustable, give its text
+    /// link, popover anchor and hold the same action. Dragging either handle
+    /// sends a sweep under that action, even when reduced to a single word.
+    ///
+    /// `tint` is the colour the highlight will be if the application keeps
+    /// it, so the words are washed in it while the finger draws them; `None`
+    /// is grey. A greyscale reader draws grey whatever is named.
+    ///
+    /// Ask only from an application that takes the sweep: one that does not
+    /// would show a reader their words marked and then forget them. Does
+    /// nothing without [`Self::hold`]. Requires protocol 21.
+    #[must_use]
+    pub const fn sweep(mut self, tint: Option<Accent>) -> Self {
+        self.sweep = true;
+        self.sweep_tint = tint;
         self
     }
 
@@ -3535,11 +3564,14 @@ impl ScreenBuilder {
             bottom_action: self.bottom_action,
             page_turns: self.page_turns,
             hold: self.hold,
+            sweep: self.sweep,
+            sweep_tint: self.sweep_tint,
             pinch: self.pinch,
             owns_back: self.owns_back,
             text_scale: self.text_scale,
             overlay: self.overlay,
             reading: self.reading,
+            book_margins: false,
             // Applications built with this SDK emit the current protocol and
             // measure in the current edition. Only the decoder chooses another.
             typography: kobo_ui::Typography::CURRENT,

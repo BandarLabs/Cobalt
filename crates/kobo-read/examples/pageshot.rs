@@ -54,7 +54,11 @@ fn main() {
     );
 
     let started = Instant::now();
-    let mut reader = Reader::open(document, Memory::default(), &metrics);
+    let memory = Memory {
+        scale: metrics.text_scale,
+        ..Memory::default()
+    };
+    let mut reader = Reader::open(document, memory, &metrics);
     reader.set_pictures(tiles, &metrics);
     println!(
         "{} pages counted in {} ms",
@@ -71,7 +75,7 @@ fn main() {
         if !wanted.contains(&page) {
             continue;
         }
-        let screen = reader.screen("paper");
+        let screen = reader.screen(reader.document().title.as_deref().unwrap_or("paper"));
         let mut surface = Surface::new(
             usize::try_from(metrics.width).unwrap(),
             usize::try_from(metrics.height).unwrap(),

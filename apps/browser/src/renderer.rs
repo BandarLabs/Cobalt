@@ -9,6 +9,7 @@ pub struct Companion {
     renderer: Option<Renderer>,
     interactive: bool,
     active: Option<Attempt>,
+    exporting: Option<Export>,
     monochrome: bool,
     pub help: bool,
     pub failure: Option<&'static str>,
@@ -20,6 +21,31 @@ struct Attempt {
     task: TaskId,
     timer: TaskId,
     index: usize,
+}
+
+/// An Export to Reader the paired computer is making a book for.
+struct Export {
+    attempt: Attempt,
+    url: Url,
+    colour: bool,
+}
+
+/// How long Browse waits for the computer's book, over both addresses,
+/// before it makes the book itself. The computer stops at 45 seconds.
+const EXPORT_SECONDS: u32 = 60;
+
+/// The largest book the computer may send: the most the runtime hands an
+/// app from one request, and the most Browse keeps for an article.
+const EXPORT_BYTES: u32 = 4 * 1024 * 1024;
+
+/// What a finished task meant for an export.
+pub enum Exported {
+    /// Not an export's task; the outcome is handed back untouched.
+    Elsewhere(TaskOutcome),
+    /// The first address failed and the other is being tried.
+    Waiting,
+    /// The computer's book, or nothing, and Browse makes its own.
+    Arrived(Option<Vec<u8>>),
 }
 
 pub enum Reply {
@@ -62,6 +88,109 @@ impl Companion {
             })
             .collect();
         crate::live::Session::new(url, routes, token.to_owned(), metrics)
+    }
+
+    /// Whether Export to Reader may ask the computer for this page's book.
+    /// The same pages as rendering, by the same rule.
+    pub fn can_export(&self, url: &Url) -> bool {
+        self.paired() && Renderer::eligible(url) && self.exporting.is_none()
+    }
+
+    /// Asks the paired computer for the book of `url`. False when no
+    /// request could be sent, and Browse makes the book itself.
+    pub fn export(&mut self, context: &mut Context, url: &Url, colour: bool) -> bool {
+        self.can_export(url)
+            && self
+                .post_export(context, &url.without_fragment(), colour, 0, None)
+                .is_some()
+    }
+
+    fn post_export(
+        &mut self,
+        context: &mut Context,
+        url: &Url,
+        colour: bool,
+        index: usize,
+        deadline: Option<TaskId>,
+    ) -> Option<TaskId> {
+        let (endpoint, token, page) = self.renderer.as_ref()?.request(url, index)?;
+        let endpoint = format!("{}/export", endpoint.strip_suffix("/render")?);
+        let body = kobo_json::ObjectBuilder::new()
+            .set("token", token)
+            .set("url", page.as_str())
+            .set("colour", colour)
+            .build()
+            .to_json();
+        let timer = match deadline {
+            Some(timer) => timer,
+            None => context.spawn(Task::Sleep {
+                seconds: EXPORT_SECONDS,
+            })?,
+        };
+        let Some(task) = context.spawn(Task::Post {
+            url: endpoint,
+            body,
+            content_type: "application/json".into(),
+            max_bytes: EXPORT_BYTES,
+            headers: Vec::new(),
+            credential: None,
+        }) else {
+            if deadline.is_none() {
+                context.cancel(timer);
+            }
+            return None;
+        };
+        self.exporting = Some(Export {
+            attempt: Attempt { task, timer, index },
+            url: url.clone(),
+            colour,
+        });
+        Some(task)
+    }
+
+    /// Reads a finished task as an export's, taking the outcome so a book
+    /// is never copied.
+    ///
+    /// Only an address that did not answer is worth the other one. A
+    /// computer that answered without a book has already tried, and would
+    /// only try again over the second address while the reader waits.
+    pub fn exported(
+        &mut self,
+        context: &mut Context,
+        id: TaskId,
+        outcome: TaskOutcome,
+    ) -> Exported {
+        let Some(export) = self
+            .exporting
+            .take_if(|e| id == e.attempt.task || id == e.attempt.timer)
+        else {
+            return Exported::Elsewhere(outcome);
+        };
+        let Attempt { task, timer, index } = export.attempt;
+        if id == timer {
+            context.cancel(task);
+            return Exported::Arrived(None);
+        }
+        match outcome {
+            TaskOutcome::Completed(book) => {
+                context.cancel(timer);
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.prefer(index);
+                }
+                Exported::Arrived(Some(book))
+            }
+            TaskOutcome::Failed(TaskError::Unreachable | TaskError::TimedOut)
+                if self
+                    .post_export(context, &export.url, export.colour, index + 1, Some(timer))
+                    .is_some() =>
+            {
+                Exported::Waiting
+            }
+            _ => {
+                context.cancel(timer);
+                Exported::Arrived(None)
+            }
+        }
     }
 
     pub fn cancel(&mut self, context: &mut Context) {

@@ -237,18 +237,19 @@ impl Reader {
         &self,
         piece: &Piece,
         piece_from: u32,
+        spans: Vec<kobo_ui::RichTextSpan>,
     ) -> Vec<kobo_ui::RichTextSpan> {
         let Some((_, from, to)) = self.found.filter(|(block, ..)| *block == piece.block) else {
-            return piece.spans.clone();
+            return spans;
         };
         let start = usize::try_from(piece_from).unwrap_or(usize::MAX);
         let end = start.saturating_add(piece.text.len());
         let from = usize::try_from(from).unwrap_or(usize::MAX).max(start);
         let to = usize::try_from(to).unwrap_or(0).min(end);
         if from >= to {
-            return piece.spans.clone();
+            return spans;
         }
-        highlighted_spans(&piece.spans, &piece.text, &[(from - start, to - start)])
+        highlighted_spans(&spans, &piece.text, &[(from - start, to - start)])
     }
 
     /// The field the words to find are typed into.
@@ -319,16 +320,25 @@ impl Reader {
 
     /// Where a place is, said the way a reader would look for it: the page,
     /// and the chapter when the book names its chapters.
+    ///
+    /// The page is left out while the book is still being laid out. The
+    /// search reads blocks and never needed the pages, so it runs and lists
+    /// at once; a page counted from the stretch laid out so far would name a
+    /// page the reader could not then find, and the chapter alone is true.
     fn whereabouts(&self, block: Locator, within: u32) -> String {
-        let page = self.page_holding_place(block, within) + 1;
         let at = usize::try_from(block).unwrap_or(usize::MAX);
-        match self
+        let chapter = self
             .document
             .contents
             .iter()
             .rfind(|entry| entry.block <= at)
-        {
-            Some(chapter) => format!("Page {page} \u{b7} {}", chapter.title.trim()),
+            .map(|chapter| chapter.title.trim());
+        if self.layout_pending() {
+            return chapter.unwrap_or_default().to_owned();
+        }
+        let page = self.page_holding_place(block, within) + 1;
+        match chapter {
+            Some(chapter) => format!("Page {page} \u{b7} {chapter}"),
             None => format!("Page {page}"),
         }
     }

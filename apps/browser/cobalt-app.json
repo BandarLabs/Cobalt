@@ -4,8 +4,8 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through articles. Switch between Reader and Page view, fill in simple forms, or save a book. A paired computer can render JavaScript pages and optionally handle interactive maps and forms.",
-  "version": "0.1.12",
-  "release_notes": "Browse displays static GIFs and opens image-heavy articles in Reader when the illustrations exceed the Page view memory budget.",
+  "version": "0.1.14",
+  "release_notes": "A paired computer can make an EPUB from a public page, including pages that need JavaScript, queries or nonstandard ports.",
   "glyph": "reader",
   "capabilities": [
     "network"

@@ -150,51 +150,259 @@ fn rss_title(item: &str) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
-/// Ask Commons about a single file. Never use an article thumbnail as
-/// evidence of permission, or accept a third-party image host.
-fn historical_photo(get: &Get<'_>, event: &Value) -> Option<Vec<u8>> {
-    let name = event.get("pages")?.as_array()?.iter().find_map(|page| {
-        let url = page.get("originalimage")?.get("source")?.as_str()?;
-        let path = url
-            .split('?')
-            .next()?
-            .strip_prefix("https://upload.wikimedia.org/wikipedia/commons/")?;
-        let file = path.rsplit('/').next()?;
-        (file.len() <= 240
-            && file
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-._()%".contains(&b))
-            && std::path::Path::new(file)
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("jpg")))
-        .then_some(file)
-    })?;
-    let item = json(get,&format!("https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=extmetadata%7Curl&iiurlwidth=800&iiextmetadatafilter=LicenseShortName&titles=File%3A{name}"))?;
-    let info = item
-        .get("query")?
-        .get("pages")?
-        .index(0)?
-        .get("imageinfo")?
-        .index(0)?;
-    let license = info
-        .get("extmetadata")?
-        .get("LicenseShortName")?
-        .get("value")?
-        .as_str()?;
-    if !matches!(license, "Public domain" | "CC0") {
+/// Both hosts Wikipedia serves Commons pictures from. Anything else is a
+/// third-party or non-free local upload and is never asked about.
+const COMMONS: [&str; 2] = [
+    "https://upload.wikimedia.org/wikipedia/commons/",
+    "https://thumb.wikimedia.org/wikipedia/commons/",
+];
+/// Enough pictures to cover every event seen so far, and a bound on the
+/// length of the one Commons request that asks about all of them.
+const MOST_PICTURES: usize = 8;
+/// Longer credits are cut here and then shortened to the line on screen.
+const LONGEST_ARTIST: usize = 80;
+
+/// A Commons photograph with the credit its licence asks for.
+#[derive(Debug, PartialEq)]
+struct Credited {
+    image: Vec<u8>,
+    /// Empty only for a public-domain or CC0 picture with no usable name.
+    artist: String,
+    licence: String,
+}
+
+/// The Commons file name behind an article picture, still percent-encoded
+/// as it is in the address. An original sits at `a/ab/Name.jpg` and a
+/// scaled copy at `thumb/a/ab/Name.jpg/960px-Name.jpg`; both name the same
+/// file, so both are looked up rather than skipping half the pictures.
+fn commons_file(url: &str) -> Option<&str> {
+    let url = url.split('?').next()?;
+    let path = COMMONS.iter().find_map(|host| url.strip_prefix(host))?;
+    let parts = path.split('/').collect::<Vec<_>>();
+    let (["thumb", shard, folder, file, _] | [shard, folder, file]) = parts.as_slice() else {
+        return None;
+    };
+    let hex = |s: &str| s.bytes().all(|b| b.is_ascii_hexdigit());
+    (shard.len() == 1
+        && folder.len() == 2
+        && folder.starts_with(shard)
+        && hex(folder)
+        && file.len() <= 240
+        && file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._()%".contains(&b))
+        && std::path::Path::new(file)
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("jpg") || x.eq_ignore_ascii_case("jpeg")))
+    .then_some(file)
+}
+
+/// The page title Commons answers with for a file named in an address.
+fn commons_title(file: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(file.len());
+    let mut rest = file.as_bytes();
+    while let Some((&b, tail)) = rest.split_first() {
+        if b == b'%' {
+            let hex = std::str::from_utf8(tail.get(..2)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            rest = &tail[2..];
+        } else {
+            bytes.push(b);
+            rest = tail;
+        }
+    }
+    Some(format!(
+        "File:{}",
+        String::from_utf8(bytes).ok()?.replace('_', " ")
+    ))
+}
+
+/// Whether the reader may grey, crop and dither the picture on a product
+/// that is sold, and whether the licence asks for the author's name.
+/// Only the exact Commons short names of public domain, CC0, CC BY and
+/// CC BY-SA pass, with or without a version's jurisdiction such as `nl` or
+/// `igo`. Non-commercial, no-derivatives, GFDL-only and anything
+/// unrecognised are refused rather than guessed at.
+fn needs_attribution(licence: &str) -> Option<bool> {
+    if matches!(licence, "Public domain" | "CC0" | "CC0 1.0") {
+        return Some(false);
+    }
+    let words = licence.split(' ').collect::<Vec<_>>();
+    let (["CC", kind, version] | ["CC", kind, version, _]) = words.as_slice() else {
+        return None;
+    };
+    let version_ok =
+        matches!(version.as_bytes(), [a, b'.', b] if a.is_ascii_digit() && b.is_ascii_digit());
+    let place_ok = words.get(3).is_none_or(|place| {
+        (2..=3).contains(&place.len()) && place.bytes().all(|b| b.is_ascii_lowercase())
+    });
+    (matches!(*kind, "BY" | "BY-SA") && version_ok && place_ok).then_some(true)
+}
+
+/// Commons gives the author as a fragment of HTML, often a link to a user
+/// page, sometimes with a hidden copy of the same words for screen readers.
+/// Keep the visible words only, as one line of plain text.
+fn plain_text(html: &str) -> String {
+    let mut visible = String::new();
+    // One entry per open element: whether it hides what it holds.
+    let mut hidden: Vec<bool> = Vec::new();
+    let mut rest = html;
+    loop {
+        let (words, tag) = match rest.split_once('<') {
+            Some((words, tail)) => (words, Some(tail)),
+            None => (rest, None),
+        };
+        if !hidden.contains(&true) {
+            visible.push_str(words);
+            visible.push(' ');
+        }
+        let Some((tag, tail)) = tag.and_then(|tail| tail.split_once('>')) else {
+            break;
+        };
+        rest = tail;
+        let name = tag
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .find(|s| !s.is_empty())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if tag.starts_with('/') {
+            hidden.pop();
+        } else if !tag.ends_with('/')
+            && !tag.starts_with('!')
+            && !matches!(name.as_str(), "br" | "img" | "hr" | "wbr" | "meta" | "link")
+        {
+            let style = tag.replace(char::is_whitespace, "").to_ascii_lowercase();
+            hidden.push(style.contains("display:none"));
+        }
+    }
+    let text = short(&decode_entities(&visible), LONGEST_ARTIST + 1);
+    if text.chars().count() > LONGEST_ARTIST {
+        let cut: String = text.chars().take(LONGEST_ARTIST).collect();
+        return format!("{}…", cut.trim_end());
+    }
+    text
+}
+
+fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some((before, tail)) = rest.split_once('&') {
+        out.push_str(before);
+        let entity = tail
+            .split_once(';')
+            .filter(|(name, _)| name.len() <= 8)
+            .and_then(|(name, after)| {
+                let c = match name {
+                    "amp" => '&',
+                    "lt" => '<',
+                    "gt" => '>',
+                    "quot" => '"',
+                    "apos" => '\'',
+                    "nbsp" => ' ',
+                    _ => {
+                        let code = name.strip_prefix('#')?;
+                        let code = match code.strip_prefix(['x', 'X']) {
+                            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                            None => code.parse().ok()?,
+                        };
+                        char::from_u32(code).filter(|c| !c.is_control())?
+                    }
+                };
+                Some((c, after))
+            });
+        if let Some((c, after)) = entity {
+            out.push(c);
+            rest = after;
+        } else {
+            out.push('&');
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A name that says nobody is known, often followed by a note on where
+/// the picture came from, gives no attribution to show. A name the panel
+/// cannot draw would show as boxes, which credits nobody either.
+fn usable_artist(artist: &str) -> bool {
+    let plain = artist.to_lowercase();
+    let first = plain
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|word| !word.is_empty());
+    first.is_some_and(|word| !matches!(word, "unknown" | "anonymous" | "author" | "unidentified"))
+        && kobo_ui::undrawable_in(&artist.to_uppercase(), kobo_ui::Face::Text).is_none()
+}
+
+/// Every Commons picture of the event, asked about in one request because
+/// Commons limits how often it may be asked. The first one whose licence
+/// allows a sold reader to show it altered, with its author where the
+/// licence wants one, is the event's picture. Never use an article
+/// thumbnail as evidence of permission, or accept a third-party image host.
+fn historical_photo(get: &Get<'_>, event: &Value) -> Option<Credited> {
+    let mut files = Vec::new();
+    for page in event.get("pages")?.as_array()? {
+        let file = page
+            .get("originalimage")
+            .and_then(|image| image.get("source")?.as_str())
+            .and_then(commons_file);
+        if let Some(file) = file.filter(|file| !files.contains(file)) {
+            files.push(file);
+        }
+    }
+    files.truncate(MOST_PICTURES);
+    if files.is_empty() {
         return None;
     }
-    let url = info.get("thumburl")?.as_str()?.split('?').next()?;
-    if ![
-        "https://upload.wikimedia.org/wikipedia/commons/thumb/",
-        "https://thumb.wikimedia.org/wikipedia/commons/thumb/",
-    ]
-    .iter()
-    .any(|prefix| url.starts_with(prefix))
-    {
-        return None;
-    }
-    photo(get, url)
+    let titles = files
+        .iter()
+        .map(|file| format!("File%3A{file}"))
+        .collect::<Vec<_>>()
+        .join("%7C");
+    let item = json(get, &format!("https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=extmetadata%7Curl&iiurlwidth=800&iiextmetadatafilter=LicenseShortName%7CArtist&titles={titles}"))?;
+    let query = item.get("query")?;
+    let pages = query.get("pages")?.as_array()?;
+    let normalized = query
+        .get("normalized")
+        .and_then(Value::as_array)
+        .unwrap_or_default();
+    files.iter().find_map(|file| {
+        let asked = commons_title(file)?;
+        // Commons answers with its own spelling of each title and says
+        // which spelling it made of each one asked for.
+        let title = normalized
+            .iter()
+            .find(|n| {
+                n.get("from").and_then(Value::as_str) == Some(asked.replace(' ', "_").as_str())
+            })
+            .and_then(|n| n.get("to")?.as_str())
+            .unwrap_or(&asked);
+        let page = pages
+            .iter()
+            .find(|page| page.get("title").and_then(Value::as_str) == Some(title))?;
+        let info = page.get("imageinfo")?.index(0)?;
+        let meta = info.get("extmetadata")?;
+        let value = |key| meta.get(key)?.get("value")?.as_str();
+        let licence = value("LicenseShortName")?;
+        let attribution = needs_attribution(licence)?;
+        let artist = value("Artist").map(plain_text).unwrap_or_default();
+        let artist = if usable_artist(&artist) {
+            artist
+        } else if attribution {
+            return None;
+        } else {
+            String::new()
+        };
+        let url = info.get("thumburl")?.as_str()?.split('?').next()?;
+        if !COMMONS.iter().any(|prefix| url.starts_with(prefix)) {
+            return None;
+        }
+        Some(Credited {
+            image: photo(get, url)?,
+            artist,
+            licence: licence.to_owned(),
+        })
+    })
 }
 
 fn history(get: &Get<'_>, now: SleepMoment, day: usize, data: &mut DeskData) -> Option<()> {
@@ -217,7 +425,11 @@ fn history(get: &Get<'_>, now: SleepMoment, day: usize, data: &mut DeskData) -> 
             380,
         ),
     ));
-    data.image = historical_photo(get, event);
+    if let Some(photo) = historical_photo(get, event) {
+        data.image = Some(photo.image);
+        data.credit = photo.artist;
+        data.licence = photo.licence;
+    }
     Some(())
 }
 
@@ -635,14 +847,311 @@ mod tests {
             assert!(Request::new(scene, NOW, false, None).is_none());
         }
     }
-    #[test]
-    fn an_article_image_requires_explicit_public_domain_metadata() {
-        let event = kobo_json::parse(r#"{"pages":[{"originalimage":{"source":"https://upload.wikimedia.org/wikipedia/commons/1/12/Painting.jpg"}}]}"#).unwrap();
+    const PICTURE: &[u8] = include_bytes!("../../../kobo-ui/src/wallpaper/plates/436575.jpg");
+
+    /// An event whose pages carry these article pictures, in this order.
+    fn event_json(sources: &[&str]) -> String {
+        let pages = sources
+            .iter()
+            .map(|source| format!(r#"{{"originalimage":{{"source":"{source}?utm_source=x"}}}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(r#"{{"year":1983,"text":"An event.","pages":[{pages}]}}"#)
+    }
+    fn event(sources: &[&str]) -> Value {
+        kobo_json::parse(&event_json(sources)).unwrap()
+    }
+
+    /// A Commons reply about files given as (title, licence, author as a
+    /// JSON string of HTML), listed in an order of its own as Commons does.
+    fn commons(files: &[(&str, &str, &str)]) -> String {
+        let normalized = files
+            .iter()
+            .map(|(title, _, _)| {
+                format!(
+                    r#"{{"from":"File:{}","to":"File:{title}"}}"#,
+                    title.replace(' ', "_")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let pages = files
+            .iter()
+            .rev()
+            .map(|(title, licence, artist)| {
+                let file = title.replace(' ', "_");
+                let artist = if artist.is_empty() {
+                    String::new()
+                } else {
+                    format!(r#","Artist":{{"value":{artist}}}"#)
+                };
+                format!(
+                    r#"{{"title":"File:{title}","imageinfo":[{{"thumburl":"https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/{file}/960px-{file}?utm_source=x","extmetadata":{{"LicenseShortName":{{"value":"{licence}"}}{artist}}}}}]}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(r#"{{"query":{{"normalized":[{normalized}],"pages":[{pages}]}}}}"#)
+    }
+
+    /// Looks the event's pictures up against a canned Commons reply and
+    /// says which picture was fetched, with its credit, and how many times
+    /// Commons was asked.
+    fn choose(event: &Value, reply: &str) -> (Option<(String, String)>, Vec<String>, usize) {
+        let asked = std::cell::RefCell::new(Vec::new());
         let get = |url: &str, _| {
-            assert!(url.starts_with("https://commons.wikimedia.org/w/api.php?"));
-            Some(br#"{"query":{"pages":[{"imageinfo":[{"extmetadata":{"LicenseShortName":{"value":"CC BY"}},"thumburl":"https://thumb.wikimedia.org/wikipedia/commons/thumb/1/12/Painting.jpg"}]}]}}"#.to_vec())
+            asked.borrow_mut().push(url.to_owned());
+            if url.starts_with("https://commons.wikimedia.org/w/api.php?") {
+                Some(reply.as_bytes().to_vec())
+            } else {
+                assert!(url.starts_with("https://thumb.wikimedia.org/wikipedia/commons/thumb/"));
+                Some(PICTURE.to_vec())
+            }
         };
-        assert!(historical_photo(&get, &event).is_none());
+        let chosen = historical_photo(&get, event).map(|photo| {
+            assert_eq!(photo.image, PICTURE);
+            (photo.artist, photo.licence)
+        });
+        let asked = asked.into_inner();
+        let lookups = asked
+            .iter()
+            .filter(|url| url.starts_with("https://commons.wikimedia.org/"))
+            .count();
+        let fetched = asked
+            .into_iter()
+            .filter(|url| !url.starts_with("https://commons.wikimedia.org/"))
+            .collect();
+        (chosen, fetched, lookups)
+    }
+
+    #[test]
+    fn a_cc_by_photograph_is_shown_with_its_author_after_a_single_commons_request() {
+        let event =
+            event(&["https://upload.wikimedia.org/wikipedia/commons/c/ce/Trophy_photo.jpg"]);
+        let reply = commons(&[(
+            "Trophy photo.jpg",
+            "CC BY 2.0",
+            r#""<a href=\"//commons.wikimedia.org/wiki/User:Vujcic\" title=\"User:Vujcic\">Djuradj Vujcic</a>""#,
+        )]);
+        let (chosen, fetched, lookups) = choose(&event, &reply);
+        assert_eq!(chosen, Some(("Djuradj Vujcic".into(), "CC BY 2.0".into())));
+        assert_eq!(
+            fetched,
+            ["https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/Trophy_photo.jpg/960px-Trophy_photo.jpg"]
+        );
+        assert_eq!(lookups, 1);
+    }
+
+    #[test]
+    fn the_next_picture_of_the_same_event_is_used_when_the_first_ones_are_gfdl_or_non_commercial() {
+        let event = event(&[
+            "https://upload.wikimedia.org/wikipedia/commons/1/12/Free_documentation.jpg",
+            "https://upload.wikimedia.org/wikipedia/commons/3/34/Not_for_sale.jpg",
+            "https://upload.wikimedia.org/wikipedia/commons/5/56/Share_alike.jpg",
+            "https://upload.wikimedia.org/wikipedia/commons/7/78/Also_fine.jpg",
+        ]);
+        let reply = commons(&[
+            ("Free documentation.jpg", "GFDL", r#""A. Author""#),
+            ("Not for sale.jpg", "CC BY-NC-SA 2.0", r#""B. Author""#),
+            ("Share alike.jpg", "CC BY-SA 3.0 nl", r#""C. Author""#),
+            ("Also fine.jpg", "Public domain", r#""D. Author""#),
+        ]);
+        let (chosen, fetched, lookups) = choose(&event, &reply);
+        assert_eq!(chosen, Some(("C. Author".into(), "CC BY-SA 3.0 nl".into())));
+        assert_eq!(fetched.len(), 1);
+        assert!(fetched[0].ends_with("/960px-Share_alike.jpg"));
+        assert_eq!(lookups, 1);
+    }
+
+    #[test]
+    fn a_jpeg_and_a_scaled_copy_on_the_thumbnail_host_are_both_asked_about_in_one_request() {
+        assert_eq!(
+            commons_file("https://upload.wikimedia.org/wikipedia/commons/4/49/Gaia_spacecraft.jpeg?utm_source=x"),
+            Some("Gaia_spacecraft.jpeg")
+        );
+        assert_eq!(
+            commons_file("https://thumb.wikimedia.org/wikipedia/commons/thumb/4/44/Ankara_from_bus_station.jpg/3840px-Ankara_from_bus_station.jpg"),
+            Some("Ankara_from_bus_station.jpg")
+        );
+        for refused in [
+            "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/99/Logo.svg/250px-Logo.svg.png",
+            "https://upload.wikimedia.org/wikipedia/en/1/18/Film_poster.jpg",
+            "https://upload.wikimedia.org/wikipedia/commons/4/49/Folder/Deeper.jpg",
+            "https://upload.wikimedia.org/wikipedia/commons/4/5x/Wrong_folder.jpg",
+            "https://example.org/wikipedia/commons/4/49/Elsewhere.jpg",
+            "https://upload.wikimedia.org/wikipedia/commons/4/49/Quote%22d&x=.jpg",
+        ] {
+            assert_eq!(commons_file(refused), None, "{refused}");
+        }
+        let event = event(&[
+            "https://upload.wikimedia.org/wikipedia/commons/4/49/Gaia_spacecraft.jpeg",
+            "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/44/Ankara_from_bus_station.jpg/3840px-Ankara_from_bus_station.jpg",
+            "https://upload.wikimedia.org/wikipedia/commons/4/49/Gaia_spacecraft.jpeg",
+        ]);
+        let reply = commons(&[
+            (
+                "Gaia spacecraft.jpeg",
+                "CC BY-SA 3.0 igo",
+                r#""European Space Agency""#,
+            ),
+            (
+                "Ankara from bus station.jpg",
+                "CC BY-SA 4.0",
+                r#""Boubacar Amadou Cisse""#,
+            ),
+        ]);
+        let asked = std::cell::RefCell::new(String::new());
+        let get = |url: &str, _| {
+            if url.starts_with("https://commons.wikimedia.org/") {
+                *asked.borrow_mut() = url.to_owned();
+                Some(reply.as_bytes().to_vec())
+            } else {
+                Some(PICTURE.to_vec())
+            }
+        };
+        let photo = historical_photo(&get, &event).unwrap();
+        assert_eq!(
+            (photo.artist.as_str(), photo.licence.as_str()),
+            ("European Space Agency", "CC BY-SA 3.0 igo")
+        );
+        assert!(asked
+            .into_inner()
+            .ends_with("&titles=File%3AGaia_spacecraft.jpeg%7CFile%3AAnkara_from_bus_station.jpg"));
+    }
+
+    #[test]
+    fn an_author_given_as_html_is_shown_as_plain_text_without_its_hidden_copy() {
+        assert_eq!(
+            plain_text(
+                r#"<bdi><a href="x" title="w:en:John Leech"><span title="Illustrator (1817–1864)">John Leech</span></a></bdi>"#
+            ),
+            "John Leech"
+        );
+        assert_eq!(
+            plain_text(
+                r#"<a rel="nofollow" href="x">Tomoaki INABA</a> from Brussels,&nbsp;Belgium"#
+            ),
+            "Tomoaki INABA from Brussels, Belgium"
+        );
+        assert_eq!(
+            plain_text(r#"Unknown author<span style="display: none;">Unknown author</span>"#),
+            "Unknown author"
+        );
+        assert_eq!(
+            plain_text("Ben &amp; Jerry&#39;s &#x4E;ame<br/>  team"),
+            "Ben & Jerry's Name team"
+        );
+        assert_eq!(plain_text("Broken &bogus; <b>tag"), "Broken &bogus; tag");
+        let long = plain_text(&"Name ".repeat(40));
+        assert_eq!(long.chars().count(), LONGEST_ARTIST);
+        assert!(long.ends_with("Name…"));
+    }
+
+    #[test]
+    fn a_cc_by_picture_with_no_named_author_is_skipped_but_public_domain_needs_no_name() {
+        let event = event(&[
+            "https://upload.wikimedia.org/wikipedia/commons/1/12/Nameless.jpg",
+            "https://upload.wikimedia.org/wikipedia/commons/3/34/Unknown.jpg",
+            "https://upload.wikimedia.org/wikipedia/commons/5/56/Old_print.jpg",
+        ]);
+        let reply = commons(&[
+            ("Nameless.jpg", "CC BY 4.0", ""),
+            (
+                "Unknown.jpg",
+                "CC BY-SA 3.0 nl",
+                r#""Unknown author<span style=\"display: none;\">Unknown author</span>""#,
+            ),
+            ("Old print.jpg", "Public domain", r#""Anonymous""#),
+        ]);
+        let (chosen, fetched, _) = choose(&event, &reply);
+        assert_eq!(chosen, Some((String::new(), "Public domain".into())));
+        assert!(fetched[0].ends_with("/960px-Old_print.jpg"));
+        for nobody in [
+            "",
+            " … ",
+            "Unknown (Photograph taken for the Evening Post)",
+            "Author unknown",
+            "anonymous",
+        ] {
+            assert!(!usable_artist(nobody), "{nobody}");
+        }
+        for somebody in [
+            "Djuradj Vujcic",
+            "US Air Force",
+            "C arango",
+            "inbusiness.kz",
+        ] {
+            assert!(usable_artist(somebody), "{somebody}");
+        }
+    }
+
+    #[test]
+    fn only_public_domain_cc0_cc_by_and_cc_by_sa_may_be_shown_altered_on_a_sold_reader() {
+        for (licence, attribution) in [
+            ("Public domain", false),
+            ("CC0", false),
+            ("CC BY 2.0", true),
+            ("CC BY 4.0", true),
+            ("CC BY-SA 2.5", true),
+            ("CC BY-SA 3.0 nl", true),
+            ("CC BY-SA 3.0 igo", true),
+        ] {
+            assert_eq!(needs_attribution(licence), Some(attribution), "{licence}");
+        }
+        for licence in [
+            "CC BY-NC 2.0",
+            "CC BY-NC-SA 4.0",
+            "CC BY-ND 4.0",
+            "CC BY-NC-ND 3.0",
+            "GFDL",
+            "GFDL 1.2",
+            "CC BY",
+            "CC BY-SA 3.0 Netherlands",
+            "CC BY 4.0 nl extra",
+            "cc by 4.0",
+            "Attribution",
+            "Copyrighted free use",
+            "",
+        ] {
+            assert_eq!(needs_attribution(licence), None, "{licence}");
+        }
+        let event = event(&[
+            "https://upload.wikimedia.org/wikipedia/commons/1/12/A.jpg",
+            "https://upload.wikimedia.org/wikipedia/commons/3/34/B.jpg",
+            "https://upload.wikimedia.org/wikipedia/commons/5/56/C.jpg",
+        ]);
+        let reply = commons(&[
+            ("A.jpg", "CC BY-NC 2.0", r#""Ann""#),
+            ("B.jpg", "CC BY-ND 4.0", r#""Bea""#),
+            ("C.jpg", "GFDL", r#""Cy""#),
+        ]);
+        let (chosen, fetched, lookups) = choose(&event, &reply);
+        assert_eq!((chosen, fetched.len(), lookups), (None, 0, 1));
+    }
+
+    #[test]
+    fn the_day_s_event_carries_its_photograph_s_author_and_licence() {
+        let feed = format!(
+            r#"{{"selected":[{}]}}"#,
+            event_json(&["https://upload.wikimedia.org/wikipedia/commons/c/ce/Trophy_photo.jpg"])
+        );
+        let reply = commons(&[("Trophy photo.jpg", "CC BY 2.0", r#""Djuradj Vujcic""#)]);
+        let data = update(Scene::History, NOW, None, &|url, _| {
+            Some(if url.starts_with("https://api.wikimedia.org/") {
+                feed.as_bytes().to_vec()
+            } else if url.starts_with("https://commons.wikimedia.org/") {
+                reply.as_bytes().to_vec()
+            } else {
+                PICTURE.to_vec()
+            })
+        })
+        .unwrap();
+        assert_eq!(data.history, Some(("1983".into(), "An event.".into())));
+        assert!(data.image.is_some());
+        assert_eq!(
+            (data.credit.as_str(), data.licence.as_str()),
+            ("Djuradj Vujcic", "CC BY 2.0")
+        );
     }
 
     #[test]

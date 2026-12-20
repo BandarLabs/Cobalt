@@ -19,6 +19,24 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+mod agent;
+
+/// A request for the owner, never sent to an application or the trace.
+pub enum Pairing<'a> {
+    /// Check for cancellation while waiting for the radio.
+    Waiting,
+    /// Type the displayed code on the accessory.
+    Type(&'a str),
+    /// Verify a number on a device that can show one.
+    Compare(&'a str),
+    /// The accessory displays a number or has a printed PIN.
+    Enter {
+        digits: &'a mut String,
+        limit: usize,
+    },
+}
+
 const MTK_BUS: &str = "com.kobo.mtk.bluedroid";
 const BLUEZ_BUS: &str = "org.bluez";
 const ADAPTER: &str = "/org/bluez/hci0";
@@ -250,7 +268,14 @@ impl Bluetooth {
                     .dbus_property(ADAPTER, "org.bluez.Adapter1", "Powered")
                     .is_ok_and(|value| value.contains("boolean true"));
                 let devices = if enabled {
-                    self.managed_devices().unwrap_or_default()
+                    let mut devices = self.managed_devices().unwrap_or_default();
+                    for device in &mut devices {
+                        if *mtk && device.connected && device.kind == BluetoothDeviceKind::Keyboard
+                        {
+                            device.connected = crate::keys::bluetooth_keyboard(&device.address);
+                        }
+                    }
+                    devices
                 } else {
                     Vec::new()
                 };
@@ -446,15 +471,19 @@ impl Bluetooth {
         }
     }
 
-    #[must_use]
-    pub fn pair(&self, address: &str) -> DeviceResult {
+    /// Pair on behalf of the foreground application. Returning false from
+    /// the prompt declines the request and releases the pairing agent.
+    pub fn pair(
+        &self,
+        address: &str,
+        mut ask: impl FnMut(&str, Pairing<'_>) -> bool,
+    ) -> DeviceResult {
         if !valid_address(address) {
             return DeviceResult::Failed(DeviceError::InvalidInput);
         }
-        // The radio cannot look for devices and talk to one at once. A scan
-        // is normally ended by the read that follows it, but an application
-        // that scans and then pairs without reading leaves it running under
-        // the pairing.
+        if matches!(self.backend, Backend::Dbus { mtk: true, .. }) && !self.mtk.met() {
+            return DeviceResult::Failed(DeviceError::Unreachable);
+        }
         self.settle_scan();
         match &self.backend {
             Backend::Dbus { mtk, .. } => {
@@ -462,26 +491,61 @@ impl Bluetooth {
                     MTK_USED.store(true, Ordering::SeqCst);
                 }
                 let path = device_path(address);
-                let paired = self
-                    .dbus_property(&path, "org.bluez.Device1", "Paired")
-                    .is_ok_and(|value| value.contains("boolean true"));
-                // Trust must come first: this firmware's stack refuses
-                // Device1.Pair on an untrusted device ("device must be
-                // trusted before pairing"), the reverse of stock BlueZ's
-                // pair-then-trust order.
-                let result = self.set_trusted(&path, true).and_then(|_| {
-                    if paired {
-                        Ok(String::new())
-                    } else {
-                        self.dbus_call(&path, &["org.bluez.Device1.Pair"])
+                let flag = |name| {
+                    self.dbus_property(&path, "org.bluez.Device1", name)
+                        .map(|s| s.contains("boolean true"))
+                };
+                let result = (|| {
+                    if flag("Paired")? && (!mtk || flag("ServicesResolved")?) {
+                        return self.set_trusted(&path, true).map(|_| ());
                     }
-                });
-                result.map_or_else(DeviceResult::Failed, |_| self.state())
+                    // MediaTek requires trust before pairing. Restore its
+                    // previous value when pairing is declined or times out.
+                    let temporary = *mtk && !flag("Trusted")?;
+                    if temporary {
+                        self.set_trusted(&path, true)?;
+                    }
+                    #[cfg(unix)]
+                    let result = {
+                        let name = self
+                            .dbus_property(&path, "org.bluez.Device1", "Name")
+                            .ok()
+                            .and_then(|s| {
+                                s.lines()
+                                    .find_map(|line| dbus_string(line.trim()).map(str::to_owned))
+                            })
+                            .unwrap_or_default();
+                        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let label = if name.is_empty() {
+                            address.to_owned()
+                        } else {
+                            clip(&name, 48)
+                        };
+                        agent::pair(*mtk, &path, |prompt| ask(&label, prompt))
+                    };
+                    #[cfg(not(unix))]
+                    let result = Err(DeviceError::Backend);
+                    if result.is_err() && temporary {
+                        let _ = self.set_trusted(&path, false);
+                    }
+                    result?;
+                    if !mtk {
+                        self.set_trusted(&path, true)?;
+                    }
+                    Ok(())
+                })();
+                result.map_or_else(DeviceResult::Failed, |()| self.state())
             }
-            Backend::Bluetoothctl(_) => self
-                .ctl(&["--agent", "NoInputNoOutput", "pair", address])
-                .and_then(|_| self.ctl(&["trust", address]))
-                .map_or_else(DeviceResult::Failed, |_| self.state()),
+            Backend::Bluetoothctl(_) => {
+                #[cfg(unix)]
+                let result =
+                    agent::pair(false, &device_path(address), |prompt| ask(address, prompt));
+                #[cfg(not(unix))]
+                let result: Result<(), DeviceError> = Err(DeviceError::Backend);
+                result
+                    .and_then(|()| self.ctl(&["trust", address]))
+                    .map_or_else(DeviceResult::Failed, |_| self.state())
+            }
         }
     }
 
@@ -535,14 +599,48 @@ impl Bluetooth {
                 }
                 let path = device_path(address);
                 let wanted_connected = ctl_method == "connect";
-                let already_in_state = self
-                    .dbus_property(&path, "org.bluez.Device1", "Connected")
-                    .is_ok_and(|value| value.contains("boolean true") == wanted_connected);
-                if already_in_state {
-                    return self.state();
+                let connected = || {
+                    self.dbus_property(&path, "org.bluez.Device1", "Connected")
+                        .is_ok_and(|value| value.contains("boolean true"))
+                };
+                let keyboard = *mtk
+                    && wanted_connected
+                    && self.managed_devices().is_ok_and(|devices| {
+                        devices.iter().any(|d| {
+                            d.address.eq_ignore_ascii_case(address)
+                                && d.kind == BluetoothDeviceKind::Keyboard
+                        })
+                    });
+                if connected() == wanted_connected {
+                    if !keyboard || crate::keys::bluetooth_keyboard(address) {
+                        return self.state();
+                    }
+                    // Pair leaves a temporary link for about four seconds.
+                    // Connect during that window returns AlreadyConnected
+                    // without ever opening the keyboard profile.
+                    let until = Instant::now() + Duration::from_secs(7);
+                    while Instant::now() < until && connected() {
+                        if crate::keys::bluetooth_keyboard(address) {
+                            return self.state();
+                        }
+                        thread::sleep(Duration::from_millis(250));
+                    }
                 }
-                self.dbus_call(&path, &[dbus_method])
-                    .map_or_else(DeviceResult::Failed, |_| self.state())
+                if let Err(error) = self.dbus_call(&path, &[dbus_method]) {
+                    if !keyboard || !crate::keys::bluetooth_keyboard(address) {
+                        return DeviceResult::Failed(error);
+                    }
+                }
+                if keyboard {
+                    let until = Instant::now() + Duration::from_secs(6);
+                    while !crate::keys::bluetooth_keyboard(address) {
+                        if Instant::now() >= until {
+                            return DeviceResult::Failed(DeviceError::TimedOut);
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                }
+                self.state()
             }
             Backend::Bluetoothctl(_) => self
                 .ctl(&[ctl_method, address])
@@ -646,7 +744,7 @@ impl Bluetooth {
             .arg("org.freedesktop.DBus.ObjectManager.GetManagedObjects");
         run_output(command, COMMAND_TIMEOUT)
             .and_then(|output| listing_text(&output))
-            .map(|output| parse_managed_devices(&output))
+            .map(|output| parse_listing(&output, *bus == MTK_BUS))
     }
 
     fn ctl(&self, arguments: &[&str]) -> Result<String, DeviceError> {
@@ -877,11 +975,17 @@ struct ManagedDevice {
     icon: String,
     class: Option<u32>,
     paired: bool,
+    resolved: Option<bool>,
     connected: bool,
     rssi: i16,
 }
 
+#[cfg(test)]
 fn parse_managed_devices(output: &str) -> Vec<BluetoothDevice> {
+    parse_listing(output, false)
+}
+
+fn parse_listing(output: &str, mtk: bool) -> Vec<BluetoothDevice> {
     let mut parsed = Vec::new();
     let mut current: Option<ManagedDevice> = None;
     let mut wanted = "";
@@ -892,7 +996,7 @@ fn parse_managed_devices(output: &str) -> Vec<BluetoothDevice> {
             .and_then(|value| value.strip_suffix('"'))
         {
             if let Some(device) = current.take() {
-                push_managed(&mut parsed, device);
+                push_managed(&mut parsed, device, mtk);
             }
             current = path.contains("/dev_").then(|| ManagedDevice {
                 path: path.to_owned(),
@@ -912,6 +1016,7 @@ fn parse_managed_devices(output: &str) -> Vec<BluetoothDevice> {
             "Icon",
             "Class",
             "Paired",
+            "ServicesResolved",
             "Connected",
             "RSSI",
         ] {
@@ -932,6 +1037,7 @@ fn parse_managed_devices(output: &str) -> Vec<BluetoothDevice> {
         } else if let Some(value) = boolean_variant(line) {
             match wanted {
                 "Paired" => device.paired = value,
+                "ServicesResolved" => device.resolved = Some(value),
                 "Connected" => device.connected = value,
                 _ => {}
             }
@@ -949,7 +1055,7 @@ fn parse_managed_devices(output: &str) -> Vec<BluetoothDevice> {
         }
     }
     if let Some(device) = current {
-        push_managed(&mut parsed, device);
+        push_managed(&mut parsed, device, mtk);
     }
     // Connected first, then paired, then by signal: the devices the reader
     // already uses must survive the cap however crowded the room is.
@@ -966,7 +1072,13 @@ fn parse_managed_devices(output: &str) -> Vec<BluetoothDevice> {
     parsed.into_iter().map(|(device, _)| device).collect()
 }
 
-fn push_managed(parsed: &mut Vec<(BluetoothDevice, i16)>, mut device: ManagedDevice) {
+fn push_managed(parsed: &mut Vec<(BluetoothDevice, i16)>, mut device: ManagedDevice, mtk: bool) {
+    // MediaTek announces both flags before the code is even shown.
+    // Stock BlueZ also clears ServicesResolved on a disconnected bond.
+    if mtk && device.connected && device.resolved == Some(false) {
+        device.paired = false;
+        device.connected = false;
+    }
     if device.address.is_empty() {
         device.address = address_from_path(&device.path).unwrap_or_default();
     }
@@ -1141,8 +1253,8 @@ fn clip(value: &str, bytes: usize) -> String {
 mod tests {
     use super::{
         adapter_present, classify, device_path, mtk_service_installed, parse_ctl_devices,
-        parse_managed_devices, property, select_backend, Backend, Bluetooth, MtkPrerequisites,
-        MTK_BUS,
+        parse_listing, parse_managed_devices, property, select_backend, Backend, Bluetooth,
+        MtkPrerequisites, MTK_BUS,
     };
     use kobo_protocol::{BluetoothDeviceKind, DeviceError, DeviceResult};
     use std::fs;
@@ -1514,6 +1626,23 @@ exit 0
             classify("input-mouse", "", None),
             BluetoothDeviceKind::Input
         );
+    }
+
+    #[test]
+    fn a_temporary_mtk_link_is_not_a_bond() {
+        let sample = r#"object path "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
+    string "Name"
+    variant string "Magic Keyboard"
+    string "Paired"
+    variant boolean true
+    string "Connected"
+    variant boolean true
+    string "ServicesResolved"
+    variant boolean false"#;
+        let mtk = &parse_listing(sample, true)[0];
+        assert!(!mtk.connected && !mtk.paired);
+        let bluez = &parse_listing(sample, false)[0];
+        assert!(bluez.paired);
     }
 
     #[test]

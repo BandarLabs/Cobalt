@@ -2746,6 +2746,7 @@ pub mod sandbox {
 #[cfg(unix)]
 pub mod cable;
 pub mod entropy;
+pub mod programs;
 
 pub mod swap;
 

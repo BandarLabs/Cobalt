@@ -33,15 +33,36 @@ The first explicit Browse pairing change retires the shared credential for
 all readers. Pair each reader again to give it a separate credential.
 Pairing again with the same reader name or address replaces its previous grant.
 
-The reader sends the HTTPS page URL over paired TLS. Paths can include
-private information. Pages with queries, local names, IP literals or
-nonstandard ports stay on the reader. Fragments are stripped before sharing.
+The reader sends the whole HTTPS page URL, query and port included, over
+paired TLS to the computer it was paired with. Local names and IP literals
+stay on the reader. Fragments are stripped before sharing. The helper's
+browser connects only to public addresses, on any port, so a page's scripts
+cannot reach the computer's home network.
 The helper uses a separate random token, one temporary browser profile per request,
 a public IPv4 HTTPS proxy,
 one render at a time and a 512 KiB snapshot limit. A redirect to another
 origin falls back to direct browsing. The helper never receives the
 reader's cookies, credentials or POST bodies. Like native pages, a returned
 snapshot may be cached by the reader.
+
+## Export to Reader through the computer
+
+With any Browse pairing, **Export to Reader** asks the computer for the
+book first, at `POST /browser/export` on the same listener, with the same
+token and the same address rule. The helper runs `kobo clip`, which
+downloads the page and loads it in Chrome when the download is not enough,
+then makes the book with the clipper `kobo clip` and the send queue use.
+The book, at most 4 MiB, comes back in the answer and Browse saves it as
+it saves its own. Every Browse grant allows it; `kobo sidekick browser off`
+revokes the grant and with it this route.
+
+Browse waits up to a minute over both addresses, trying the second only
+when the first does not answer. When the computer is off, answers without
+a book, or runs out of time, Browse makes the book on the reader as before
+and says nothing about the computer. The helper makes one book at a time,
+gives each 45 seconds and checks the destination addresses before every
+connection, including redirects and pictures. Only the helper’s proxied
+Chrome can render a page for export.
 
 ## Interactive tabs
 

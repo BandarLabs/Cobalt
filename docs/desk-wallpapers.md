@@ -120,9 +120,11 @@ Switching wallpapers stops those requests.
 The daily print uses The Met’s Open Access collection. Space archive
 uses NASA’s Image of the Day, Astronomy rotates curated NASA images,
 and Earth from space dates the latest available EPIC photograph.
-On this day uses Wikipedia and only displays Commons images marked
-public domain or CC0. No API keys are
-needed. See [credits and terms](../licenses/WALLPAPERS.md#desk-editions),
+On this day uses Wikipedia. Its picture is the first Commons image of
+the day's event marked public domain, CC0, CC BY or CC BY-SA, and the
+screen names its author and licence. Non-commercial, no-derivatives,
+GFDL-only and unrecognised licences are never shown; then the event
+appears as text. No API keys are needed. See [credits and terms](../licenses/WALLPAPERS.md#desk-editions),
 including the personal, non-commercial limit on free weather requests.
 
 Wi-Fi must already be enabled and connected for a feed to refresh.

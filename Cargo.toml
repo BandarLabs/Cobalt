@@ -147,3 +147,7 @@ strip = "symbols"
 # reading a book and being killed for the memory. See vendor/fontdue/COBALT-CHANGES.md.
 [patch.crates-io]
 fontdue = { path = "vendor/fontdue" }
+# The article extractor, with one check made safe on text in any script:
+# Browse runs it on pages from anywhere when exporting to the reader. See
+# vendor/dom_smoothie/COBALT-CHANGES.md.
+dom_smoothie = { path = "vendor/dom_smoothie" }
