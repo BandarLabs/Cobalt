@@ -395,6 +395,10 @@ struct StackEntry {
 }
 
 impl StackEntry {
+    fn has_results(&self) -> bool {
+        !self.feed.publications.is_empty() || !self.feed.navigation.is_empty()
+    }
+
     // A regular mixed feed uses navigation for browsing categories. On
     // search shelves the links are themselves results, often one per book.
     fn navigation_pages(&self) -> usize {
@@ -2179,6 +2183,12 @@ impl Gutenbird {
         self.begin_search(context, catalog, query, true);
     }
 
+    fn leave_federated_search(&mut self, context: &mut Context) {
+        if self.federating {
+            self.abandon_feed(context);
+        }
+    }
+
     /// Stops asking catalogs that have not been sent yet. A request already
     /// in flight is left to finish and still lands on the shelf; only the
     /// queue behind it is cleared, which is why the queue is held here
@@ -2219,7 +2229,10 @@ impl Gutenbird {
                 },
             );
         }
-        if self.awaiting_feed() && !self.reloading() {
+        // A slow catalog must not hide matches already returned by another.
+        let partial_results =
+            self.federating && self.stack.last().is_some_and(StackEntry::has_results);
+        if self.awaiting_feed() && !self.reloading() && !partial_results {
             let metrics = context.metrics();
             for rows in (0..=SKELETON_ROWS).rev() {
                 let candidate = screen
@@ -2246,7 +2259,7 @@ impl Gutenbird {
                 .primary_button("catalogs", "Choose a catalog")
                 .build();
         };
-        if entry.feed.publications.is_empty() && entry.feed.navigation.is_empty() {
+        if !entry.has_results() {
             if let Some(failure) = self.trouble {
                 return self.failed_shelf(bare, failure);
             }
@@ -4849,6 +4862,7 @@ impl KoboApp for Gutenbird {
             return;
         }
         if action == action_id("search") {
+            self.leave_federated_search(context);
             self.problem = None;
             self.go(View::Search);
             self.show(context);
@@ -4949,7 +4963,9 @@ impl KoboApp for Gutenbird {
             for (index, navigation) in entry.feed.navigation.iter().enumerate() {
                 if action == action_id(&format!("nav-{index}")) {
                     let href = navigation.href.clone();
-                    if let Some(&catalog) = entry.navigation_sources.get(index) {
+                    let source = entry.navigation_sources.get(index).copied();
+                    self.leave_federated_search(context);
+                    if let Some(catalog) = source {
                         self.spawn_feed(context, href, FeedPurpose::Push { catalog });
                     } else {
                         self.follow(context, href);
@@ -4960,6 +4976,7 @@ impl KoboApp for Gutenbird {
             for index in 0..entry.feed.publications.len() {
                 if action == action_id(&format!("book-{index}")) {
                     let publication = entry.feed.publications[index].clone();
+                    self.leave_federated_search(context);
                     self.open_publication(context, publication);
                     return;
                 }
@@ -7011,6 +7028,42 @@ Please read this before you distribute or use this work.\n";
             runner.app().task.is_some(),
             "the second catalog was not asked yet"
         );
+        let shelf = runner.app().shelf_screen(&Context::default());
+        assert!(screen_text(&shelf).join(" ").contains("From A"));
+        let late = runner.app().task.as_ref().unwrap().0;
+        runner.action(action_id("book-0"));
+        assert_eq!(runner.app().view, View::Details);
+        assert!(!runner.app().federating);
+        assert!(runner.app().task.is_none());
+        runner.task_outcome(late, TaskOutcome::Completed(answer.as_bytes().to_vec()));
+        assert_eq!(runner.app().view, View::Details);
+        assert_eq!(
+            runner.app().stack.last().unwrap().feed.publications.len(),
+            1
+        );
+    }
+
+    #[test]
+    fn an_early_author_result_opens_while_another_catalog_is_still_searching() {
+        let mut app = Gutenbird::default();
+        known_search(&mut app.catalogs[0], "https://a.example/search{?query}");
+        app.search_all = true;
+        app.view = View::Search;
+        let mut runner = AppRunner::new(app);
+        runner.action(action_id("query"));
+        runner.type_text("austen");
+        let first = runner.app().task.as_ref().unwrap().0;
+        let answer = br#"{"navigation":[{"title":"Jane Austen","href":"https://a.example/2"}]}"#;
+        runner.task_outcome(first, TaskOutcome::Completed(answer.to_vec()));
+        let late = runner.app().task.as_ref().unwrap().0;
+        let shelf = runner.app().shelf_screen(&Context::default());
+        assert!(screen_text(&shelf).join(" ").contains("Jane Austen"));
+        runner.action(action_id("nav-0"));
+        assert!(!runner.app().federating);
+        let next = runner.app().task.as_ref().unwrap().0;
+        assert_ne!(next, late);
+        runner.task_outcome(late, TaskOutcome::Completed(answer.to_vec()));
+        assert_eq!(runner.app().task.as_ref().unwrap().0, next);
     }
 
     #[test]
