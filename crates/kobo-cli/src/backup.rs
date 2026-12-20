@@ -1109,6 +1109,11 @@ fn links_note(links: &[String]) -> Vec<String> {
     )]
 }
 
+/// Only the backup shell and its children yield to foreground apps. Older
+/// readers may lack either utility, and stdout belongs to the archive.
+const BACKUP_PRIORITY: &str = "renice 10 -p \"$$\" >/dev/null 2>&1 || :\n\
+                               ionice -c 3 -p \"$$\" >/dev/null 2>&1 || :\n";
+
 /// The script that tells this computer what is under the reader's `apps`
 /// and what its Store has cached, so the copy can be decided here.
 ///
@@ -1118,7 +1123,7 @@ fn links_note(links: &[String]) -> Vec<String> {
 /// newline. Folders and what is in them are one line each.
 fn listing_script() -> String {
     format!(
-        "cd /mnt/onboard/{} 2>/dev/null || {{ echo 'kobo-backup: no-cobalt' >&2; exit 3; }}\n\
+        "{BACKUP_PRIORITY}cd /mnt/onboard/{} 2>/dev/null || {{ echo 'kobo-backup: no-cobalt' >&2; exit 3; }}\n\
          send() {{ printf 'file\\t%s\\t%s\\n' \"$1\" \"$(wc -c < \"$1\" | tr -d ' ')\"; cat \"$1\"; printf '\\n'; }}\n\
          if [ -d apps ] && [ ! -L apps ]; then\n\
          ls -A apps | while IFS= read -r entry; do\n\
@@ -1219,7 +1224,7 @@ pub(crate) fn shell_word(text: &str) -> String {
 fn copy_script(paths: &[String]) -> String {
     let words: Vec<String> = paths.iter().map(|path| shell_word(path)).collect();
     format!(
-        "cd /mnt/onboard/{} 2>/dev/null || {{ echo 'kobo-backup: no-cobalt' >&2; exit 3; }}\n\
+        "{BACKUP_PRIORITY}cd /mnt/onboard/{} 2>/dev/null || {{ echo 'kobo-backup: no-cobalt' >&2; exit 3; }}\n\
          set --\n\
          for path in {}; do [ -e \"$path\" ] && [ ! -L \"$path\" ] && set -- \"$@\" \"$path\"; done\n\
          [ $# -gt 0 ] || {{ echo 'kobo-backup: no-owner-data' >&2; exit 4; }}\n\
@@ -1685,8 +1690,6 @@ fn announce(source: &Source, backup: &Backup) -> Result<(), String> {
     }
 }
 
-/// Picks the reader from the command line: a volume, a target, the one
-/// plugged in, or the saved one, in that order. Repair picks the same way.
 /// `kobo backup last`: the newest backup of a reader, from this computer's
 /// backup folders. A saved reader is known by the serial saved with it, so
 /// nothing is asked of the reader.
@@ -1698,10 +1701,12 @@ fn last_command(arguments: &[String]) -> Result<(), String> {
         [flag, path] if flag == "--volume" => Some(PathBuf::from(path)),
         _ => return Err(crate::console::usage(USAGE)),
     };
-    let source = reader_source(&target, volume.as_deref())?;
-    let serial = match &source {
-        Source::Volume(reader) => reader.serial.clone(),
-        Source::Remote { serial, .. } => serial.clone(),
+    let serial = match select_reader(&target, volume.as_deref())? {
+        Selection::Remote(crate::targets::Target::Nickname(name)) => saved_serial(&name)?,
+        other => match connect(other)? {
+            Source::Volume(reader) => reader.serial,
+            Source::Remote { serial, .. } => serial,
+        },
     };
     let found = latest(&root()?, &serial);
     if as_json {
@@ -1727,10 +1732,24 @@ fn last_command(arguments: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn reader_source(
+enum Selection {
+    Volume(setup::Mounted),
+    Remote(crate::targets::Target),
+}
+
+fn saved_serial(name: &str) -> Result<String, String> {
+    crate::readers::Store::load(&crate::readers::store_path())?
+        .find(name)
+        .map(|reader| reader.serial.clone())
+        .ok_or_else(|| crate::console::target(format!("No reader is saved as \"{name}\".")))
+}
+
+/// Picks the reader from the command line: a volume, a target, the one
+/// plugged in, or the saved one, in that order. Repair picks the same way.
+fn select_reader(
     target: &crate::targets::TargetArgs,
     volume: Option<&Path>,
-) -> Result<Source, String> {
+) -> Result<Selection, String> {
     use crate::targets::{DefaultReader, Target};
     if let Some(volume) = volume {
         if !target.is_empty() {
@@ -1739,7 +1758,7 @@ pub(crate) fn reader_source(
             ));
         }
         return setup::read_reader(volume)
-            .map(Source::Volume)
+            .map(Selection::Volume)
             .ok_or_else(|| {
                 format!(
                     "{} is not a mounted reader: no {}/version naming a Kobo serial",
@@ -1751,7 +1770,7 @@ pub(crate) fn reader_source(
     let named = if target.is_empty() {
         let mut mounted = setup::mounted_readers();
         match mounted.len() {
-            1 => return Ok(Source::Volume(mounted.remove(0))),
+            1 => return Ok(Selection::Volume(mounted.remove(0))),
             0 => match crate::targets::configured()? {
                 DefaultReader::Address(address) => Target::Address(address),
                 DefaultReader::Nickname(name) => Target::Nickname(name),
@@ -1764,6 +1783,22 @@ pub(crate) fn reader_source(
         }
     } else {
         target.resolve()?
+    };
+    Ok(Selection::Remote(named))
+}
+
+pub(crate) fn reader_source(
+    target: &crate::targets::TargetArgs,
+    volume: Option<&Path>,
+) -> Result<Source, String> {
+    connect(select_reader(target, volume)?)
+}
+
+fn connect(selection: Selection) -> Result<Source, String> {
+    use crate::targets::Target;
+    let named = match selection {
+        Selection::Volume(reader) => return Ok(Source::Volume(reader)),
+        Selection::Remote(named) => named,
     };
     let (address, saved) = match named {
         Target::Simulator => {
@@ -1778,12 +1813,7 @@ pub(crate) fn reader_source(
         return Err("device host contains unsupported characters".to_owned());
     }
     let serial = saved
-        .and_then(|name| {
-            crate::readers::Store::load(&crate::readers::store_path())
-                .ok()?
-                .find(&name)
-                .map(|reader| reader.serial.clone())
-        })
+        .and_then(|name| saved_serial(&name).ok())
         .or_else(|| crate::identify_device(&address).map(|identity| identity.serial))
         .filter(|serial| !serial.is_empty())
         .unwrap_or_else(|| address.clone());
