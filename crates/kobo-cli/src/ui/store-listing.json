@@ -11,6 +11,7 @@
         "calibre-web",
         "dropbox",
         "fanshelf",
+        "google-drive",
         "gutenbird",
         "hn",
         "linkwarden",
@@ -448,6 +449,14 @@
       {
         "name": "gallery/buttons.png",
         "caption": "Primary, secondary and disabled actions",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "google-drive": [
+      {
+        "name": "google-drive.png",
+        "caption": "Connecting Google Drive to Cobalt from a computer in the reader simulator.",
         "width": 1072,
         "height": 1448
       }

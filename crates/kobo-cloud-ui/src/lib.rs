@@ -253,6 +253,13 @@ impl KoboApp for Inbox {
                     "Reconnect your account to continue."
                 }
             }
+            TaskOutcome::Failed(TaskError::NotFound)
+                if self.app == "google-drive" && request == Request::Refresh =>
+            {
+                self.rows.clear();
+                self.total = 0;
+                "Keep exactly one folder named Cobalt at the top of My Drive."
+            }
             TaskOutcome::Failed(TaskError::Offline) => "Join Wi-Fi and try again.",
             TaskOutcome::Failed(TaskError::TooLarge) => "This folder or book is too large.",
             TaskOutcome::Failed(TaskError::Denied) => "Check free space and the file format.",

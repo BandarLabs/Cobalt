@@ -73,6 +73,7 @@ members = [
     "apps/browser",
     "apps/calibre-web",
     "apps/dropbox",
+    "apps/google-drive",
     "apps/crossword",
     "apps/draft",
     "apps/deck",

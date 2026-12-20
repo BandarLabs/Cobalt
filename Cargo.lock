@@ -1372,6 +1372,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-google-drive"
+version = "0.3.78"
+dependencies = [
+ "kobo-cloud-ui",
+ "kobo-sdk",
+]
+
+[[package]]
 name = "kobo-grimoire"
 version = "0.3.78"
 dependencies = [

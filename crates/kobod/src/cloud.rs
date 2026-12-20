@@ -1,5 +1,6 @@
 //! Book imports run outside the app. A verified app may select an index from
 //! its own listing. It cannot supply a URL, remote ID, token or local path.
+mod drive;
 mod dropbox;
 use kobo_protocol::TaskError as Error;
 use ring::rand::SecureRandom as _;
@@ -21,25 +22,30 @@ const MAX_LIST: usize = 2000;
 #[derive(Clone, Copy)]
 enum Provider {
     Dropbox,
+    Drive,
 }
 impl Provider {
     fn folder(self) -> &'static str {
         match self {
             Self::Dropbox => "Dropbox",
+            Self::Drive => "Google Drive",
         }
     }
     fn token_url(self) -> &'static str {
         match self {
+            Self::Drive => "https://oauth2.googleapis.com/token",
             Self::Dropbox => "https://api.dropboxapi.com/oauth2/token",
         }
     }
     fn list(self, auth: &str, cancel: &AtomicBool) -> Result<Vec<Book>> {
         match self {
+            Self::Drive => drive::list(auth, cancel),
             Self::Dropbox => dropbox::list(auth, cancel),
         }
     }
     fn bytes(self, book: &Book, auth: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
         match self {
+            Self::Drive => drive::download(book, auth, cancel),
             Self::Dropbox => dropbox::download(book, auth, cancel),
         }
     }
@@ -298,6 +304,7 @@ impl Session {
 pub fn poster(app: &str, root: &Path, library: &Path) -> Arc<kobo_policy::tasks::Poster> {
     let provider = match app {
         "dropbox" => Provider::Dropbox,
+        "google-drive" => Provider::Drive,
         _ => return Arc::new(kobo_net::post_controlled),
     };
     let session = Mutex::new(Session {
