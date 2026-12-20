@@ -193,9 +193,6 @@ struct Writing {
     shown: usize,
     /// The last page as it was last set, so drawing it again costs nothing.
     last: Page,
-    /// The count at the foot of the page. It moves when a paragraph ends
-    /// and when a page is turned, never under a sentence being typed.
-    counted: usize,
     /// How many pieces of this draft the store has been given.
     staged: usize,
     /// Whether the list of drafts has been saved with this draft in it.
@@ -379,7 +376,6 @@ impl Draft {
         paragraphs.push(&last);
         writing.last = writing.pages.lay_out(&paragraphs, &setter);
         writing.shown = writing.pages.count() - 1;
-        writing.counted = writing.words.words();
     }
 
     /// Follows a key at the end of the draft: sets the last pages again,
@@ -399,9 +395,6 @@ impl Draft {
         // A key pressed while reading back is a key pressed to write, so
         // the page being written comes back.
         writing.shown = writing.pages.count() - 1;
-        if edit == Edit::Paragraph || reading_back {
-            writing.counted = writing.words.words();
-        }
         if edit == Edit::Paragraph || (edit == Edit::Typed && word_ended) {
             self.save_point(context, edit == Edit::Paragraph);
         }
@@ -494,7 +487,6 @@ impl Draft {
             pages: Pages::default(),
             shown: 0,
             last: Page::new(),
-            counted: 0,
             staged,
             listed,
         });
@@ -984,7 +976,7 @@ impl Draft {
             screen = screen.rich_text(hint, dimmed(hint), ParagraphPresentation::PLAIN);
         }
         let line = if at_the_end {
-            word_count(writing.counted)
+            word_count(writing.words.words())
         } else {
             format!("Page {} of {pages}", writing.shown + 1)
         };
@@ -1015,7 +1007,6 @@ impl Draft {
             return;
         }
         writing.shown = to;
-        writing.counted = writing.words.words();
         self.show(context);
     }
 

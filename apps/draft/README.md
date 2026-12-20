@@ -26,8 +26,7 @@ Write on a quiet page with a Bluetooth keyboard or the keys on the panel.
 - When a page fills, the next word starts a new one. Tap the left or right of
   the page, or press Page Up and Page Down, to read back. The next key you
   type returns to the page being written.
-- The word count at the foot of the page updates when a paragraph ends, not
-  while you type.
+- The word count at the foot of the page updates as you type and erase.
 - A draft is named by its first words, so there is nothing to name or save.
   **Rename** in a draft's menu on the list gives it a name of your own,
   which stays when the first line changes.

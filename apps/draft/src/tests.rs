@@ -315,7 +315,7 @@ fn a_connected_keyboard_writes_on_the_page_and_puts_the_drawn_keys_away() {
     reader.keys("Nobody looked up");
     assert_eq!(reader.prose(), [format!("Nobody looked up{CARET}")]);
     assert!(!reader.has_keys(), "the keys gave their room to the page");
-    assert!(reader.says("0 words"), "the count waits for the paragraph");
+    assert!(reader.says("3 words"));
     reader.keys(".\n");
     assert!(reader.says("3 words"));
     reader.keys("She had meant to leave a note.");
@@ -341,6 +341,21 @@ fn a_connected_keyboard_writes_on_the_page_and_puts_the_drawn_keys_away() {
 }
 
 #[test]
+fn the_footer_counts_from_the_first_letter_until_the_word_is_erased() {
+    let mut reader = Reader::new();
+    reader.keys("One.\nT");
+    assert!(reader.says("2 words"));
+    reader.keys("wo  ");
+    assert!(reader.says("2 words"));
+    reader.key(KeyPress::plain(Key::Character('a')));
+    assert!(reader.says("3 words"));
+    reader.key(KeyPress::plain(Key::Backspace));
+    assert!(reader.says("2 words"));
+    reader.key(KeyPress::plain(Key::Backspace));
+    assert!(reader.says("2 words"));
+}
+
+#[test]
 fn the_keys_on_the_panel_write_the_same_page_and_stay_where_they_are() {
     let mut reader = Reader::new();
     // q, shift then w, space, the key that rubs out, and Enter.
@@ -356,6 +371,7 @@ fn the_keys_on_the_panel_write_the_same_page_and_stay_where_they_are() {
     reader.assert_fits("typed on the panel");
     reader.tap(KEYS);
     assert!(!reader.has_keys());
+    assert!(reader.says("1 word"));
     assert!(reader.says("Show keys"));
     reader.tap(KEYS);
     assert!(reader.has_keys());
