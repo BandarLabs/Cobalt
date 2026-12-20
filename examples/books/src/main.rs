@@ -630,7 +630,7 @@ impl Books {
             // Books passes on the answers a copy of the reader's notes waits
             // for, in `on_save` and `on_shelf`, so the notes may offer one.
             pdf: None,
-            book: BookView::new().keeping_copies(),
+            book: BookView::new().keeping_copies().sweeping(),
             open_title: None,
             opening_header: None,
             opening_preview: None,
@@ -3515,6 +3515,26 @@ impl KoboApp for Books {
         self.on_action(context, action);
     }
 
+    /// A finger held on a word and drawn on across the page highlights the
+    /// words it was drawn over. The runtime washed them as the finger moved;
+    /// the shared reader keeps them.
+    fn on_text_sweep(
+        &mut self,
+        context: &mut Context,
+        action: ActionId,
+        sweep: kobo_sdk::TextSweep,
+    ) {
+        if matches!(self.view, View::Reading) {
+            if let Some(outcome) = self.book.sweep(context, action, sweep) {
+                self.after_reader(context, outcome);
+                return;
+            }
+        }
+        // Not the page it was drawn on any more: draw what is up now, which
+        // takes the wash off.
+        self.show(context);
+    }
+
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
         if self.stats_action(context, action) {
             return;
@@ -4669,7 +4689,9 @@ mod tests {
     fn holding_a_word_in_a_book_looks_it_up_and_a_highlight_made_there_is_kept_with_the_place() {
         let mut runner = started_with(None, None);
         let page = shown(runner.action(action_id("book-0")));
-        let commands = runner.text_hold(action_id(kobo_read::action::MARKING), a_word_on(&page));
+        let menu = shown(runner.text_hold(action_id(kobo_read::action::HOLD), a_word_on(&page)));
+        assert!(menu.validate(&CLARA_BW_METRICS).is_empty());
+        let commands = runner.action(action_id(kobo_read::action::SELECTED_LOOKUP));
         let asked = commands
             .iter()
             .find_map(|command| match command {
