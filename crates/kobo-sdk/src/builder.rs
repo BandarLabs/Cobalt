@@ -3570,6 +3570,7 @@ impl ScreenBuilder {
             text_scale: self.text_scale,
             overlay: self.overlay,
             reading: self.reading,
+            book_margins: false,
             // Applications built with this SDK emit the current protocol and
             // measure in the current edition. Only the decoder chooses another.
             typography: kobo_ui::Typography::CURRENT,

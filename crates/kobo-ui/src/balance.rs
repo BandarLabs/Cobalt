@@ -80,6 +80,7 @@ pub(super) fn ranges(
     spans: &[RichTextSpan],
     line_height: i32,
     language: Option<Hyphenation>,
+    continues: bool,
 ) -> Option<Vec<(usize, usize)>> {
     if text.is_empty() || from >= text.len() || !text.is_char_boundary(from) {
         return Some(Vec::new());
@@ -146,6 +147,7 @@ pub(super) fn ranges(
             &measure,
             hyphen_width,
             space_width,
+            continues && stretch_end == text.len() && visible_end == stretch_end,
         )?;
         lines.extend(chosen);
         start = stretch_end;
@@ -181,6 +183,7 @@ fn choose(
     measure: &dyn Fn(usize, usize) -> i32,
     hyphen_width: i32,
     space_width: i32,
+    continues: bool,
 ) -> Option<Vec<(usize, usize)>> {
     // The width from the stretch's start to every place a line can start or
     // end, measured a piece at a time.
@@ -214,7 +217,7 @@ fn choose(
     cost[0] = Some(0);
     for to in 1..=count {
         let end = breaks[to - 1];
-        let last = to == count;
+        let last = to == count && !continues;
         for from in (0..to).rev() {
             let line_start = if from == 0 {
                 start

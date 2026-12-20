@@ -103,17 +103,15 @@ impl Progress {
 
     /// How the lines of prose end, as last chosen in this application.
     #[must_use]
-    pub fn line_ends(&self) -> LineEnds {
+    pub fn line_ends(&self) -> Option<LineEnds> {
         self.records
             .get(LINE_ENDS)
-            .map_or(LineEnds::AsPublished, |record| {
-                LineEnds::from_wire(record.at)
-            })
+            .map(|record| LineEnds::from_wire(record.at))
     }
 
     /// Notes a choice of line ends, written with the next record kept.
     pub fn choose_line_ends(&mut self, ends: LineEnds) {
-        if !self.loaded || ends == self.line_ends() {
+        if !self.loaded || Some(ends) == self.line_ends() {
             return;
         }
         self.records.insert(
@@ -402,7 +400,7 @@ mod tests {
             key: KEY.into(),
             value: None,
         });
-        assert_eq!(progress.line_ends(), LineEnds::AsPublished);
+        assert_eq!(progress.line_ends(), None);
         progress.choose_line_ends(LineEnds::Ragged);
         progress.keep(&mut context, "a".repeat(64), Memory::default());
         let written = encode(&progress.records);
@@ -411,7 +409,7 @@ mod tests {
             key: KEY.into(),
             value: Some(written.clone()),
         });
-        assert_eq!(reopened.line_ends(), LineEnds::Ragged);
+        assert_eq!(reopened.line_ends(), Some(LineEnds::Ragged));
         // Every record in it is one an older version reads back and writes
         // out unchanged, which is what it checks before trusting the file.
         let records = decode(&written).expect("the file is readable");

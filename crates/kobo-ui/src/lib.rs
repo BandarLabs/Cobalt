@@ -859,6 +859,13 @@ impl DisplayMetrics {
         inset.max((self.width - self.readable_width()) / 2)
     }
 
+    // Keep a little paper between the text and bezel. On wide screens
+    // centre the same capped measure as the other reading views.
+    fn book_margin(&self) -> i32 {
+        self.tenth_mm(45)
+            .max((self.width - self.readable_width()) / 2)
+    }
+
     /// A rule has to be thick enough to read as a line. One pixel is about
     /// 0.08 millimetres at 300 pixels per inch, which disappears.
     #[must_use]
@@ -2265,6 +2272,8 @@ pub struct Screen {
     /// the interface face is chosen so that a label glanced at once cannot be
     /// misread, which is a different job and a different answer.
     pub reading: bool,
+    /// Use the narrower, equal margins of a reflowable book. Protocol 21.
+    pub book_margins: bool,
     /// The type and spacing the application measured this screen against.
     /// Runtime-local compatibility state, decided from the protocol version a
     /// frame arrived in, never wire data. See [`Typography`].
@@ -2500,6 +2509,7 @@ impl Screen {
             page_turns: None,
             owns_back: false,
             reading: false,
+            book_margins: false,
             typography: Typography::CURRENT,
             reading_font: None,
             text_scale: None,
@@ -2839,7 +2849,11 @@ impl Screen {
         let centred = matches!(self.nodes.first(), Some(Node::Flex { .. }))
             && matches!(self.nodes.last(), Some(Node::Flex { .. }));
         let margin = if !centred && self.page_turns.is_some_and(|turns| turns.menu.is_some()) {
-            metrics.page_gutter(prose)
+            if self.book_margins && prose == Face::Reading {
+                metrics.book_margin()
+            } else {
+                metrics.page_gutter(prose)
+            }
         } else {
             margin
         };
@@ -4903,6 +4917,9 @@ pub struct ParagraphPresentation {
     pub monospaced: bool,
     /// How the lines are broken. See [`Wrapping`].
     pub wrapping: Wrapping,
+    /// The paragraph runs onto the next page, so its last visible line
+    /// can still be justified. Protocol 21.
+    pub continues: bool,
 }
 
 impl ParagraphPresentation {
@@ -4920,6 +4937,7 @@ impl ParagraphPresentation {
         initial_lines: 0,
         monospaced: false,
         wrapping: Wrapping::LineByLine,
+        continues: false,
     };
 }
 
@@ -8493,10 +8511,53 @@ fn justification(line: &str, spare: i32, face: Face) -> i32 {
     }
     let gaps = line.matches(' ').count() as i32;
     let gap_width = measure_text_in(" ", FontSize::Body, face).0;
-    if gaps >= 3 && spare <= gaps.saturating_mul(gap_width) {
+    // A nearly full line with a few long words also benefits from a
+    // small adjustment. Keep very loose lines ragged to avoid rivers.
+    let stretch = if gaps >= 3 {
+        gap_width + gap_width / 2
+    } else {
+        gap_width / 2
+    };
+    if spare <= gaps.saturating_mul(stretch) {
         spare
     } else {
         0
+    }
+}
+
+// Divide the spare pixels across the entire line, even when emphasis
+// or a highlight splits it into several runs. Use the widths actually
+// painted and move the corresponding link and selection targets with them.
+fn justify_runs(
+    line: &str,
+    from: usize,
+    spare: i32,
+    face: Face,
+    runs: &mut [PlacedRun],
+    nodes: &mut [LayoutNode],
+) {
+    if runs
+        .iter()
+        .any(|run| run.styled.is_none_or(|style| style.code))
+    {
+        return;
+    }
+    let extra = justification(line, spare, face);
+    if extra == 0 {
+        return;
+    }
+    let mut shift = 0;
+    for (run, node) in runs.iter_mut().zip(nodes) {
+        let until = word_shift(line, run.end - from, extra);
+        run.extra = until - shift;
+        run.x += shift;
+        run.width += run.extra;
+        node.rect.x = run.x;
+        node.rect.width = run.width;
+        if let (Some(style), true) = (run.styled, run.extra > 0) {
+            node.kind = LayoutKind::JustifiedText(style, run.extra);
+        }
+        shift = until;
     }
 }
 
@@ -8670,6 +8731,7 @@ fn rich_text_lines(
             spans,
             line_height,
             presentation.wrapping.language(),
+            presentation.continues && presentation.alignment == ParagraphAlignment::Justify,
         ) {
             return (ranges, initial);
         }
@@ -9317,6 +9379,9 @@ fn layout_node(
                     }
                 }
             }
+            // Keep one logical range for both halves of a hyphenated word.
+            // The rectangles remain on their own lines.
+            let mut words = text.unicode_word_indices().peekable();
             for (line_index, &(from, to)) in ranges.iter().take(visible_lines).enumerate() {
                 if layout.nodes.len() >= rich_text_limit {
                     break;
@@ -9368,6 +9433,7 @@ fn layout_node(
                 // run boundary when it measures the whole line is not on the
                 // panel, and a target measured over the whole line drifted off
                 // its word by that much for every run before it.
+                let first_node = layout.nodes.len();
                 let mut placed: Vec<PlacedRun> = Vec::new();
                 while cursor < to {
                     // Every slice below is by byte, and a paper is full of
@@ -9478,23 +9544,7 @@ fn layout_node(
                     }
                     let run_face = if styled.code { Face::Mono } else { prose };
                     let run = &text[cursor..end];
-                    // Keep mixed runs and formulae in their natural positions.
-                    // A justified line is still one node regardless of word count.
-                    let extra = if presentation.alignment == ParagraphAlignment::Justify
-                        && !styled.code
-                        && cursor == from
-                        && end == to
-                        && line_index + 1 < ranges.len()
-                        && !text[to..ranges[line_index + 1].0]
-                            .chars()
-                            .any(is_line_separator)
-                    {
-                        justification(run, available.saturating_sub(line_width), prose)
-                    } else {
-                        0
-                    };
-                    let run_width =
-                        measure_run_in(run, FontSize::Body, run_face, styled).saturating_add(extra);
+                    let run_width = measure_run_in(run, FontSize::Body, run_face, styled);
                     layout.nodes.push(LayoutNode {
                         id: *id,
                         rect: Rect {
@@ -9503,15 +9553,11 @@ fn layout_node(
                             width: run_width,
                             height: line_height,
                         },
-                        kind: if extra == 0 {
-                            LayoutKind::RichText(styled)
-                        } else {
-                            LayoutKind::JustifiedText(styled, extra)
-                        },
+                        kind: LayoutKind::RichText(styled),
                         text_lines: vec![run.to_owned()],
                     });
                     placed.push(PlacedRun {
-                        extra,
+                        extra: 0,
                         start: cursor,
                         end,
                         x: run_x,
@@ -9520,6 +9566,22 @@ fn layout_node(
                     });
                     run_x = run_x.saturating_add(run_width);
                     cursor = end;
+                }
+                let flows_on = ranges
+                    .get(line_index + 1)
+                    .map_or(presentation.continues, |&(next, _)| {
+                        !text[to..next].chars().any(is_line_separator)
+                    });
+                if presentation.alignment == ParagraphAlignment::Justify && flows_on {
+                    let used = run_x.saturating_sub(line_x).saturating_add(hyphen);
+                    justify_runs(
+                        line,
+                        from,
+                        available.saturating_sub(used),
+                        prose,
+                        &mut placed,
+                        &mut layout.nodes[first_node..],
+                    );
                 }
                 if hyphen > 0 {
                     if let Some(node) = layout.nodes.last_mut().filter(|node| {
@@ -9584,9 +9646,26 @@ fn layout_node(
                             from.saturating_add(relative)
                         };
                         let end = from.saturating_add(relative).saturating_add(word.len());
-                        let (Ok(start_offset), Ok(end_offset)) =
-                            (u32::try_from(start), u32::try_from(end))
-                        else {
+                        let mut selection_range = (start, end);
+                        if presentation.wrapping.language().is_some()
+                            && (relative == 0 || end == to)
+                        {
+                            while words
+                                .peek()
+                                .is_some_and(|(at, word)| at + word.len() <= start)
+                            {
+                                words.next();
+                            }
+                            if let Some(&(at, whole)) = words.peek() {
+                                if at <= start && end <= at + whole.len() {
+                                    selection_range = (at, at + whole.len());
+                                }
+                            }
+                        }
+                        let (Ok(start_offset), Ok(end_offset)) = (
+                            u32::try_from(selection_range.0),
+                            u32::try_from(selection_range.1),
+                        ) else {
                             continue;
                         };
                         let left = joined.map_or_else(|| x_at(start.max(from)), |rect| rect.x);
@@ -14734,6 +14813,14 @@ impl DisplayMetrics {
     pub fn book_page_area(&self, top_bar: bool) -> ProseArea {
         let mut area = self.prose_area_in(top_bar, false, Face::Reading);
         area.width = (self.width - 2 * self.page_gutter(Face::Reading)).max(0);
+        area
+    }
+
+    /// The column used to paginate an EPUB with [`Screen::book_margins`].
+    #[must_use]
+    pub fn epub_page_area(&self, top_bar: bool) -> ProseArea {
+        let mut area = self.book_page_area(top_bar);
+        area.width = (self.width - 2 * self.book_margin()).max(0);
         area
     }
 

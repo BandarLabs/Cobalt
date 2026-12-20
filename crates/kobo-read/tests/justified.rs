@@ -41,6 +41,7 @@ fn book() -> Document {
         }
     }
     Document {
+        is_epub: true,
         language: Some("en-US".into()),
         blocks,
         rich,
@@ -78,7 +79,7 @@ fn every_page_of_a_justified_hyphenated_book_is_drawn_whole_at_every_size_of_typ
         let mut reader = kobo_ui::with_text_scale(metrics.text_scale, || {
             Reader::open(book(), memory, &metrics)
         });
-        reader.set_line_ends(LineEnds::Justified);
+        assert_eq!(reader.line_ends(), LineEnds::Justified);
         for page in 1..=reader.page_count() {
             let screen = reader.screen("A book");
             let lost = lost(&screen, &metrics);
@@ -88,8 +89,18 @@ fn every_page_of_a_justified_hyphenated_book_is_drawn_whole_at_every_size_of_typ
                 reading.percent(),
                 reader.page_count()
             );
-            hyphens += screen
-                .layout_for(&metrics)
+            let layout = screen.layout_for(&metrics);
+            assert!(screen.book_margins);
+            for (_, hit) in &layout.text_hits {
+                let block = usize::try_from(hit.context).unwrap();
+                if let Block::Paragraph(text) = &reader.document().blocks[block] {
+                    let before = &text[..hit.start as usize];
+                    let after = &text[hit.end as usize..];
+                    assert!(!before.ends_with(char::is_alphabetic), "{hit:?}");
+                    assert!(!after.starts_with(char::is_alphabetic), "{hit:?}");
+                }
+            }
+            hyphens += layout
                 .nodes
                 .iter()
                 .filter(|node| {

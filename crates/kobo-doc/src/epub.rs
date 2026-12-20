@@ -117,6 +117,7 @@ fn rename_formulae(
 /// The package's metadata outranks anything found inside a chapter, because
 /// the `<title>` of chapter four is "Chapter Four".
 fn name_the_book(builder: &mut Builder, package: &Package) {
+    builder.document.is_epub = true;
     if let Some(title) = &package.title {
         builder.set_title(title);
     }
@@ -189,6 +190,8 @@ fn offer_opening(
             && !first.truncated)
     {
         let mut preview = Builder::keeping_line_breaks();
+        preview.document.is_epub = first.is_epub;
+        preview.document.language.clone_from(&first.language);
         preview.document.blocks = blocks.to_vec();
         preview.document.rich = first
             .rich
@@ -2599,6 +2602,8 @@ mod tests {
         let mut stages = Vec::new();
         let complete = super::parse_with_opening(&bytes, |stage| match stage {
             super::Opening::Excerpt(first) => {
+                assert!(first.is_epub);
+                assert_eq!(first.language, document.language);
                 assert_eq!(first.blocks.len(), 1);
                 assert_eq!(first.blocks[0].text(), Some("First."));
                 stages.push(0);

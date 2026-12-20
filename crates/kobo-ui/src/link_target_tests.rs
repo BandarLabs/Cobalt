@@ -183,3 +183,67 @@ fn justified_words_and_links_follow_the_same_expanded_spaces() {
         .iter()
         .any(|n| matches!(n.kind, LayoutKind::RichText(_)) && !n.text_lines.is_empty()));
 }
+
+#[test]
+fn a_continued_line_shares_space_across_highlights_and_keeps_the_last_word_tappable() {
+    let handle = kerning();
+    let text = "word ".repeat(18) + "word";
+    let line = |continues| {
+        let mut screen = Screen::new(
+            1,
+            vec![Node::RichText {
+                id: NodeId(1),
+                text: text.clone(),
+                spans: vec![RichTextSpan {
+                    start: 5,
+                    end: 14,
+                    presentation: TextPresentation {
+                        highlighted: true,
+                        ..TextPresentation::default()
+                    },
+                }],
+                links: vec![TextLink {
+                    action: ActionId(11),
+                    start: 90,
+                    end: 94,
+                }],
+                presentation: ParagraphPresentation {
+                    alignment: ParagraphAlignment::Justify,
+                    wrapping: Wrapping::WholeParagraph,
+                    continues,
+                    ..ParagraphPresentation::PLAIN
+                },
+                selection: Some(TextSelection {
+                    context: 1,
+                    offset: 0,
+                }),
+                formulae: Vec::new(),
+            }],
+        )
+        .with_reading(true)
+        .with_reading_font(Some(handle));
+        screen.book_margins = true;
+        screen.page_turns = Some(PageTurns {
+            previous: ActionId(1),
+            next: ActionId(2),
+            menu: Some(ActionId(3)),
+            position: None,
+        });
+        let layout = screen.layout_for(&CLARA_BW_METRICS);
+        let link = layout
+            .nodes
+            .iter()
+            .find(|n| n.kind == LayoutKind::InlineLink(ActionId(11)))
+            .unwrap();
+        let hit = layout
+            .text_hits
+            .iter()
+            .find(|(_, hit)| hit.start == 90)
+            .unwrap();
+        assert_eq!(link.rect, hit.0);
+        link.rect.x + link.rect.width
+    };
+    assert_eq!(line(false), 53 + 940);
+    assert_eq!(line(true), 1072 - 53);
+    drop_book_typesetter(handle);
+}

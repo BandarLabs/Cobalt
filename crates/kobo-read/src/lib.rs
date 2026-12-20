@@ -832,7 +832,11 @@ impl Reader {
             web_source: None,
             word: None,
             note: kobo_sdk::keyboard::TextEntry::new(),
-            line_ends: LineEnds::default(),
+            line_ends: if document.is_epub {
+                LineEnds::Justified
+            } else {
+                LineEnds::AsPublished
+            },
             hyphenation: lines::hyphenation_for(document.language.as_deref()),
             document,
             memory,
@@ -878,7 +882,11 @@ impl Reader {
         // line at its foot for the place as well, and the room for that line
         // comes off the page here, before a word of the book is set.
         // The bar follows the interface size even when the book has its own size.
-        let mut area = panel.book_page_area(!self.memory.full_page);
+        let mut area = if self.document.is_epub {
+            panel.epub_page_area(!self.memory.full_page)
+        } else {
+            panel.book_page_area(!self.memory.full_page)
+        };
         self.foot = self.foot_room(panel, area);
         self.foot_width = area.width;
         area.height = area.height.saturating_sub(self.foot).max(1);
@@ -2134,9 +2142,12 @@ impl Reader {
             Chrome::Found if self.is_searching() => return self.searching_screen(title),
             _ => {}
         }
-        match self.list() {
-            Some(list) => list.screen(title, self.list_page, &self.paging_of(&list, &self.panel)),
-            None => self.book_screen(title),
+        if let Some(list) = self.list() {
+            list.screen(title, self.list_page, &self.paging_of(&list, &self.panel))
+        } else {
+            let mut screen = self.book_screen(title);
+            screen.book_margins = self.document.is_epub;
+            screen
         }
     }
 
@@ -3449,12 +3460,17 @@ impl Reader {
     /// One paragraph of the book, with whatever is set into it.
     fn prose(&self, screen: kobo_sdk::ScreenBuilder, piece: &Piece) -> kobo_sdk::ScreenBuilder {
         let formulae = self.formulae_in(piece);
+        let presentation = if piece.kind == Kind::Body {
+            self.typeset(piece.presentation)
+        } else {
+            piece.presentation
+        };
         if let Some(offset) = piece.source_offset {
             screen
                 .selectable_rich_text_linking(
                     piece.text.clone(),
                     self.spans_showing_found(piece, offset),
-                    self.typeset(piece.presentation),
+                    presentation,
                     u64::from(piece.block),
                     offset,
                     self.links_in(piece),
@@ -3472,7 +3488,7 @@ impl Reader {
                 .rich_text_linking(
                     piece.text.clone(),
                     piece.spans.clone(),
-                    self.typeset(piece.presentation),
+                    presentation,
                     self.links_in(piece),
                 )
                 .with_formulae(formulae)
@@ -5828,6 +5844,7 @@ fn fragment_presentation(
     }
     if !last {
         presentation.margin_after_em = 0;
+        presentation.continues = true;
     }
     presentation
 }
@@ -8881,9 +8898,11 @@ mod tests {
         let middle = fragment_presentation(whole, false, false);
         assert_eq!(middle.margin_before_em, 0);
         assert_eq!(middle.first_line_indent_em, 0);
+        assert!(first.continues && middle.continues);
         assert_eq!(middle.margin_after_em, 0);
 
         let last = fragment_presentation(whole, false, true);
+        assert!(!last.continues);
         assert_eq!(last.margin_before_em, 0);
         assert_eq!(last.first_line_indent_em, 0);
         assert_eq!(last.margin_after_em, 50);

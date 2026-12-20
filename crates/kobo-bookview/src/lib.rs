@@ -262,7 +262,7 @@ pub struct BookView {
     /// Whether the application has said it forwards what a copy needs.
     copies: bool,
     /// How the lines of prose end, which every book opened here is given.
-    line_ends: kobo_read::LineEnds,
+    line_ends: Option<kobo_read::LineEnds>,
     /// The copy of the reader's notes being made for a computer, while its
     /// screen is up.
     copy: Option<kobo_sdk::exports::Export>,
@@ -423,7 +423,9 @@ impl BookView {
             Reader::open_with_pictures(document, memory, &metrics, self.reserved.clone())
         };
         reader.offer_copy(self.copies);
-        reader.set_line_ends(self.line_ends);
+        if let Some(ends) = self.line_ends {
+            reader.set_line_ends(ends);
+        }
         self.reader = Some(reader);
         // Give the runtime the first page before decoding pictures or
         // measuring the remaining chapters.
@@ -697,12 +699,12 @@ impl BookView {
     pub fn line_ends(&self) -> kobo_read::LineEnds {
         self.reader
             .as_ref()
-            .map_or(self.line_ends, Reader::line_ends)
+            .map_or_else(|| self.line_ends.unwrap_or_default(), Reader::line_ends)
     }
 
     /// Gives every book opened here, and the one open now, these line ends.
     pub fn set_line_ends(&mut self, ends: kobo_read::LineEnds) {
-        self.line_ends = ends;
+        self.line_ends = Some(ends);
         if let Some(reader) = &mut self.reader {
             reader.set_line_ends(ends);
         }

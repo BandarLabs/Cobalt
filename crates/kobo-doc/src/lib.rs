@@ -496,6 +496,8 @@ impl Block {
 /// Something to read, and what is known about it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Document {
+    /// Reflowable EPUB pages use book margins and default to justified prose.
+    pub is_epub: bool,
     /// From the file itself, never from its name. A title guessed from a
     /// filename is wrong often enough to be worse than nothing.
     pub title: Option<String>,

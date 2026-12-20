@@ -1818,7 +1818,9 @@ impl Books {
     /// it was on its way can have their places reset now.
     fn reading_loaded(&mut self, context: &mut Context, result: StoreResult) {
         self.progress.load(result);
-        self.book.set_line_ends(self.progress.line_ends());
+        if let Some(ends) = self.progress.line_ends() {
+            self.book.set_line_ends(ends);
+        }
         self.restart_renewed(context);
         self.show(context);
     }
@@ -2723,12 +2725,15 @@ impl Books {
                     .title
                     .as_deref()
                     .map_or_else(|| document.title.clone(), drawable);
-                let first = kobo_read::Reader::open_incremental(
+                let mut first = kobo_read::Reader::open_incremental(
                     excerpt,
                     memory.clone(),
                     &context.metrics(),
                     pictures,
                 );
+                if let Some(ends) = self.progress.line_ends() {
+                    first.set_line_ends(ends);
+                }
                 // A partial last page could still pick up the next spine item.
                 if cover || first.page_count() > 1 {
                     let screen = first.screen(&title).with_own_back(true);
@@ -2810,7 +2815,6 @@ impl Books {
         } else {
             return;
         };
-        self.progress.choose_line_ends(self.book.line_ends());
         self.progress.keep(context, id.clone(), memory);
         if self.progress.failed {
             self.progress.retry(context);
@@ -2835,7 +2839,15 @@ impl Books {
         if !matches!(self.view, View::Reading) {
             return false;
         }
+        // Only a choice in the type panel overrides the format default.
+        // Opening a text file or turning a PDF page must not change EPUBs.
+        let before = self.book.line_ends();
         if let Some(outcome) = self.book.act(context, action) {
+            let ends = self.book.line_ends();
+            if ends != before {
+                self.book.set_line_ends(ends);
+                self.progress.choose_line_ends(ends);
+            }
             self.after_reader(context, outcome);
             return true;
         }
@@ -4516,6 +4528,37 @@ mod tests {
             "the EPUB tap left the shelf on the panel"
         );
         assert!(screen.validate(&CLARA_BW_METRICS).is_empty());
+    }
+
+    #[test]
+    fn epub_justification_is_the_default_until_the_reader_chooses_a_setting() {
+        use kobo_read::{action, LineEnds};
+        let mut runner = AppRunner::new(Books::seeded());
+        runner.start();
+        answer_start(&mut runner, None, None, None);
+        open(&mut runner, Kind::Text);
+        assert_eq!(runner.app().book.line_ends(), LineEnds::AsPublished);
+        runner.action(ActionId::BACK);
+        assert!(runner.app().progress.line_ends().is_none());
+        let screen = open(&mut runner, Kind::Epub);
+        assert!(screen.book_margins);
+        assert_eq!(runner.app().book.line_ends(), LineEnds::Justified);
+        for (choice, ends) in [
+            (action::LINES_PUBLISHED, LineEnds::AsPublished),
+            (action::LINES_RAGGED, LineEnds::Ragged),
+            (action::LINES_JUSTIFIED, LineEnds::Justified),
+        ] {
+            runner.action(action_id(action::CONTROLS));
+            runner.action(action_id(choice));
+            assert_eq!(runner.app().progress.line_ends(), Some(ends));
+            runner.action(ActionId::BACK);
+            if runner.app().book.is_open() {
+                runner.action(ActionId::BACK);
+            }
+            assert!(!runner.app().book.is_open());
+            open(&mut runner, Kind::Epub);
+            assert_eq!(runner.app().book.line_ends(), ends);
+        }
     }
 
     #[test]
