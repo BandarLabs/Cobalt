@@ -1,0 +1,13 @@
+wait-idle
+shot portrait
+clean
+device orientation landscape
+wait-idle
+shot landscape
+clean
+expect-state /device#/orientation "landscape"
+device orientation portrait
+wait-idle
+expect-state /device#/orientation "portrait"
+clean
+shot restored

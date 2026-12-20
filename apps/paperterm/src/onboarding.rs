@@ -2,24 +2,19 @@
 use kobo_sdk::keyboard::Keyboard;
 use kobo_sdk::{FieldKind, Screen, ScreenBuilder, Space};
 
-/// Where the computer has to be for a session to reach this Kobo.
-///
-/// This used to say "on the same network", which stopped being the whole
-/// truth when the reader could join its owner's tailnet: a computer at home
-/// and a reader in a cafe are on different networks and Paperterm works.
-const REACHABLE: &str =
-    "The computer runs the session. Keep it awake, on the same Wi-Fi or on your tailnet.";
-
 pub(super) fn welcome(error: Option<&str>) -> Screen {
-    ScreenBuilder::new("paperterm-welcome")
-        .top_bar("Paperterm")
-        .heading("Terminal sessions")
-        .text("Read a terminal session on your Kobo. Type from either device when keyboard access is enabled.")
+    let mut screen = ScreenBuilder::new("paperterm-welcome").top_bar("Paperterm");
+    if let Some(reason) = error {
+        screen = screen.banner(kobo_sdk::BannerLevel::Error, reason);
+    }
+    screen
+        .heading_at_level(2, "Terminal sessions")
+        .text("Connect over Wi-Fi or your tailnet to use a computer’s terminal on this reader.")
         .primary_button("setup", "Connect a computer")
         .button("preview", "Try a preview")
-        .secondary(error.unwrap_or(REACHABLE))
         .build()
 }
+
 // These three pages are the same recipe as `kobo stream` with no arguments,
 // the README and the Store steps, in the same order. They used to be three
 // recipes that disagreed: one trusted the computer by hand, one started a
@@ -33,7 +28,7 @@ pub(super) fn setup() -> Screen {
         .secondary(
             "It finds this Kobo and pairs Paperterm on it, so there is nothing to type here.",
         )
-        .buttons([("welcome", "Back"), ("trust", "Next")])
+        .action_pair(("welcome", "Back"), ("trust", "Next"))
         .build()
 }
 /// The one step the computer cannot take for the owner: the runtime reads
@@ -44,7 +39,7 @@ pub(super) fn trust() -> Screen {
         .top_bar("Connect a computer")
         .heading("2. Reopen Cobalt once")
         .text("After the first pairing, close Cobalt and open it again so this Kobo trusts the computer.")
-        .buttons([("setup", "Back"), ("start", "Next")])
+        .action_pair(("setup", "Back"), ("start", "Next"))
         .build()
 }
 pub(super) fn start() -> Screen {
@@ -54,7 +49,7 @@ pub(super) fn start() -> Screen {
         .text("Run this and leave the terminal open:")
         .command("kobo stream terminal")
         .secondary("Keep the computer awake. If kobo stream init could not reach this Kobo, enter the address and code it printed.")
-        .buttons([("trust", "Back"), ("enter-address", "Enter address")])
+        .action_pair(("trust", "Back"), ("enter-address", "Enter address"))
         .build()
 }
 pub(super) fn preview() -> Screen {

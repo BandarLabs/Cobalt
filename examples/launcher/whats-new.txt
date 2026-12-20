@@ -8,8 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.73
-Dark screen: choose Light, Dark or Auto in Settings, Light, and every app follows.
-Sleep wallpaper: Moons draws the month and its moon phases each time the reader sleeps.
-Notifications: the bar says 100+ new once the list is full.
-Hacker News: articles leave out comments and menus, and say when a story is a PDF.
+0.3.78
+Highlights: hold a word, drag across a passage, then adjust either end or add a note.
+Books: choose justified or left-aligned text, with hyphenation in English.
+Keyboards: confirm Bluetooth pairing on your reader and find nearby keyboards first in Draft.
+Browse: load pages and save articles to Books through your paired computer.
+Chess: see your move while Stockfish thinks.

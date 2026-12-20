@@ -43,3 +43,7 @@ pedantic = "warn"
 
 [workspace]
 resolver = "2"
+
+# This standalone workspace also builds kobo-text's lazy glyph loader.
+[patch.crates-io]
+fontdue = { path = "../../vendor/fontdue" }

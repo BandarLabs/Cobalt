@@ -1,0 +1,23 @@
+# sweep: --seed-root examples/settings/fixtures/storage
+# Only aggregate byte counts and names are needed to exercise the real UI.
+wait-for Settings
+tap-paged Storage
+wait-for Apps by size
+expect 9.62 GB free
+expect 3.8 GB used of 13.40 GB
+expect Apps and data
+expect Other files
+expect Audiobooks
+shot storage
+tap Audiobooks
+wait-for Documents and data
+expect Previous version
+expect 6.5 MB
+shot storage-app
+tap-id 4294967295
+wait-for Apps by size
+tap-id storage-refresh
+wait-for Audiobooks
+tap-id 4294967295
+wait-for Settings
+expect 9.62 GB free

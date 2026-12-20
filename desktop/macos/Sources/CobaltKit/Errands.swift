@@ -92,15 +92,15 @@ public struct ErrandScene: Equatable, Sendable {
             case .update:
                 return ErrandScene(
                     phase: .asking,
-                    heading: "Update Cobalt on this computer",
-                    points: ["The kobo command and this app are replaced together.", "Nothing on a reader changes."],
+                    heading: "Update Cobalt on this Mac",
+                    points: ["Updates both the Mac app and the kobo command.", "Your Kobo stays on its current version."],
                     verb: "Update"
                 )
             case .check:
                 return ErrandScene(
                     phase: .asking,
-                    heading: "Check the reader",
-                    points: ["It is asked to answer over Wi-Fi, for up to 20 seconds.", "Nothing on it is changed."],
+                    heading: "Check the Wi-Fi connection",
+                    points: ["Checks the Wi-Fi connection for up to 20 seconds.", "No settings will change."],
                     verb: "Check"
                 )
             }
@@ -113,7 +113,7 @@ public struct ErrandScene: Equatable, Sendable {
             return scene
         }
         if job.failed {
-            var scene = ErrandScene(phase: .failed, heading: errand == .update ? "The update did not finish." : "The reader was not reached.")
+            var scene = ErrandScene(phase: .failed, heading: errand == .update ? "Update failed" : "Couldn’t reach your Kobo.")
             scene.reason = job.whyFailed
             scene.said = said
             return scene

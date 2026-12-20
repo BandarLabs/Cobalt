@@ -89,16 +89,24 @@ fn a_table_stacks_only_when_the_least_widths_do_not_fit() {
 use super::*;
 
 #[test]
-fn reading_quotes_validate_in_their_reading_face_and_scale() {
+fn reading_text_and_quotes_validate_in_their_reading_face_and_scale() {
     let screen = Screen::new(
         1,
-        vec![Node::Quote {
-            id: NodeId(1),
-            depth: 1,
-            role: QuoteRole::Body,
-            text: "A good walk leaves room to notice small details along the river. ".repeat(3),
-            fold: None,
-        }],
+        vec![
+            Node::Text {
+                id: NodeId(2),
+                text: "{c_1(TX−N) = c_1(TX)−c_1(N); c_2(TX−N)+c_1(N)c_1(TX−N) = c_2(TX)−c_2(N)}"
+                    .into(),
+                links: vec![],
+            },
+            Node::Quote {
+                id: NodeId(1),
+                depth: 1,
+                role: QuoteRole::Body,
+                text: "A good walk leaves room to notice small details along the river. ".repeat(3),
+                fold: None,
+            },
+        ],
     )
     .with_reading(true)
     .with_text_scale(Some(TextScale::Default));
@@ -109,7 +117,7 @@ fn reading_quotes_validate_in_their_reading_face_and_scale() {
     let _environment = environment::TextEnvironment::enter(&screen, &metrics);
     let layout = screen.layout_with(&metrics, &Chrome::default());
     let mut issues = Vec::new();
-    validate_layout_nodes(&layout, &metrics, &mut issues);
+    validate_layout_nodes(&layout, &metrics, &Chrome::default(), &mut issues);
     assert!(issues.is_empty(), "{issues:?}");
 }
 
@@ -512,6 +520,43 @@ fn validation_reports_truncation_and_clamps_grid_targets() {
 /// size it was handed over, and the words underneath it are not drawn
 /// twice.
 #[test]
+fn reading_fractions_keep_their_aspect_ratio_inside_one_line() {
+    let formula = InlineFormula {
+        start: 0,
+        end: 1,
+        handle: PictureHandle(3),
+        source: (180, 120),
+    };
+    assert_eq!(inline_formula_size(&formula, 64, Face::Reading), (96, 64));
+    assert_eq!(
+        inline_formula_size(&formula, 128, Face::Reading),
+        (180, 120)
+    );
+}
+
+#[test]
+fn reading_margins_and_shelf_columns_fit_the_effective_panel_scale() {
+    let clara = DisplayMetrics::for_panel(1072, 1448, 300, TextScale::Default);
+    let libra = DisplayMetrics::for_panel(1264, 1680, 300, TextScale::Default);
+    assert_eq!(clara.page_gutter(Face::Reading), 71);
+    assert_eq!(clara.epub_page_area(false).width, 1072 - 2 * 53);
+    let wide = DisplayMetrics::for_panel(1680, 1264, 300, TextScale::Default);
+    assert!((wide.epub_page_area(false).width - wide.readable_width()).abs() <= 1);
+    assert_eq!(clara.book_page_area(false).width, 1072 - 2 * 71);
+    assert_eq!(
+        clara.prose_area_in(false, false, Face::Reading).width,
+        clara.readable_width()
+    );
+    for (panel, expected) in [(clara, 3), (libra, 4)] {
+        assert_eq!(panel.grid_columns(TileShape::Portrait), expected);
+        assert_eq!(
+            panel.grid_columns_for_width(TileShape::Portrait, panel.content_width()),
+            expected
+        );
+    }
+}
+
+#[test]
 fn a_formula_in_a_sentence_is_drawn_in_place_of_the_words_it_stands_for() {
     let text = "the constant K_G is small.";
     let start = text.find("K_G").expect("the formula's words");
@@ -752,6 +797,7 @@ fn a_picture_asked_for_without_a_frame_lays_out_without_one() {
                 max_height_tenths_mm: 100,
                 framed,
                 bleed: false,
+                links: Vec::new(),
             }],
         )
         .layout()
@@ -788,6 +834,7 @@ fn large_pictures_fit_remaining_space_without_hiding_controls() {
                         max_height_tenths_mm: 5000,
                         framed: false,
                         bleed: false,
+                        links: Vec::new(),
                     },
                     Node::Grid {
                         id: NodeId(2),
@@ -850,6 +897,7 @@ fn validation_can_distinguish_a_missing_picture_from_layout() {
             max_height_tenths_mm: 100,
             framed: true,
             bleed: false,
+            links: Vec::new(),
         }],
     );
     let diagnostics = screen.diagnostics_with_pictures(
@@ -1008,6 +1056,30 @@ fn button_hit_testing_respects_touch_target() {
 }
 
 #[test]
+fn outlining_preserves_the_target_and_disabled_state() {
+    let button = |state, emphasis| {
+        Screen::new(
+            7,
+            vec![Node::Button {
+                id: NodeId(1),
+                action: ActionId(2),
+                label: "Keep".into(),
+                state,
+                emphasis,
+            }],
+        )
+    };
+    let plain = button(ControlState::Enabled, Emphasis::Normal);
+    let outlined = button(ControlState::Enabled, Emphasis::Outlined);
+    let disabled = button(ControlState::Disabled, Emphasis::Outlined);
+    let rect = plain.layout().nodes[0].rect;
+    assert_eq!(outlined.layout().nodes[0].rect, rect);
+    assert_eq!(disabled.layout().nodes[0].rect, rect);
+    assert_eq!(outlined.hit_test(rect.x + 1, rect.y + 1), Some(ActionId(2)));
+    assert_eq!(disabled.hit_test(rect.x + 1, rect.y + 1), None);
+}
+
+#[test]
 fn a_disabled_button_is_visible_but_not_tappable() {
     let screen = Screen::new(
         7,
@@ -1091,9 +1163,8 @@ fn dirty_render_leaves_other_pixels_untouched() {
     };
     let mut surface = Surface::new(300, 300);
     surface.clear(77);
-    // On the button's left edge, halfway down it: the corners are rounded
-    // now, so a point near one is outside the shape and would prove
-    // nothing either way.
+    // Repaint just one pixel of the line under the action. The adjacent
+    // pixels on the same line must retain their original value.
     let rect = screen
         .layout_for(&metrics)
         .nodes
@@ -1101,7 +1172,9 @@ fn dirty_render_leaves_other_pixels_untouched() {
         .find(|node| matches!(node.kind, LayoutKind::Button(..)))
         .expect("a button")
         .rect;
-    let (x, y) = (rect.x, rect.y + rect.height / 2);
+    let line = FontSize::Body.line_height();
+    let x = rect.x + rect.width / 2;
+    let y = rect.y + (rect.height - line) / 2 + line - 1;
     render_with(
         &screen,
         &metrics,
@@ -1117,6 +1190,8 @@ fn dirty_render_leaves_other_pixels_untouched() {
     let at =
         |x: i32, y: i32| surface.pixels[usize::try_from(y * metrics.width + x).expect("inside")];
     assert_eq!(at(x, y), tone::INK);
+    assert_eq!(at(x - 1, y), 77);
+    assert_eq!(at(x + 1, y), 77);
     assert_eq!(at(0, 0), 77);
 }
 
@@ -1577,4 +1652,26 @@ fn a_paragraph_made_of_links_is_drawn_as_words_and_still_answers_every_tap() {
         .nodes
         .iter()
         .any(|node| node.kind == LayoutKind::InlineLink(crate_word.action)));
+}
+
+#[test]
+fn short_actions_keep_a_finger_target_without_spanning_the_panel() {
+    for emphasis in [Emphasis::Inline, Emphasis::CompactPrimary] {
+        let screen = Screen::new(
+            1,
+            vec![Node::Button {
+                id: NodeId(1),
+                action: ActionId(2),
+                label: "Go".into(),
+                state: ControlState::Enabled,
+                emphasis,
+            }],
+        );
+        let rect = screen.layout().nodes[0].rect;
+        let minimum = CLARA_BW_METRICS.touch_target_minimum();
+        assert!(rect.width >= minimum && rect.height >= minimum);
+        assert!(rect.width < CLARA_BW_METRICS.width / 2);
+        assert_eq!(screen.hit_test(rect.x + 1, rect.y + 1), Some(ActionId(2)));
+        assert_eq!(screen.hit_test(rect.x + rect.width + 1, rect.y + 1), None);
+    }
 }

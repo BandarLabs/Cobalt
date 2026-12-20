@@ -43,9 +43,15 @@ wait-for Added
 type mike
 tap Add
 wait-for Added
+type november
+tap Add
+wait-for Added
+type oscar
+tap Add
+wait-for Added
 tap Back
 # The list turns to the page the last item landed on.
-wait-for mike
+wait-for oscar
 expect 3 of 3
 expect-missing alpha
 clean
@@ -55,7 +61,7 @@ wait-for 2 of 3
 tap-id previous
 wait-for alpha
 expect 1 of 3
-expect-missing mike
+expect-missing oscar
 clean
 shot todo-long-first-page
 tap-id next
@@ -68,10 +74,10 @@ tap Select
 wait-for Select items
 expect alpha
 tap Select all
-wait-for 13 selected
+wait-for 15 selected
 tap-id select-next
 tap-id select-next
-wait-for mike
+wait-for oscar
 tap-id select-previous
 tap-id select-previous
 wait-for alpha
@@ -82,7 +88,7 @@ wait-for Edit list
 expect alpha
 tap-id edit-next
 tap-id edit-next
-wait-for mike
+wait-for oscar
 clean
 shot todo-long-edit-last-page
 tap-id edit-previous

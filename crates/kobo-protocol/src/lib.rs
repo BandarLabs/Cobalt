@@ -71,6 +71,10 @@ pub const MAGIC: [u8; 4] = *b"KOBO";
 /// already carried; see [`ACCENT_VERSION`]. Version 16 remains readable and is
 /// written exactly as it was. Version 17 is also the quiet type and spacing,
 /// and the command role of a quoted paragraph; see [`QUIET_TYPE_VERSION`].
+/// Version 21 lets a held word be drawn out across more words, reports the
+/// run on a new message tag, and gives a highlighted run one more byte for
+/// the colour of its wash; see [`SWEEP_VERSION`]. Version 20 remains readable
+/// and is written exactly as it was.
 ///
 /// A colour picture travels the same way: a grey picture still uses the tags it
 /// always did, byte for byte, and a colour one uses tags of its own that an
@@ -378,7 +382,41 @@ pub const MIN_WARMTH_STEPS: u8 = 2;
 /// of them.
 pub const MAX_WARMTH_STEPS: u8 = 101;
 
-pub const VERSION: u8 = 18;
+/// The protocol whose nav bar may be a browser's transport row.
+///
+/// A bar's style rides in the presence byte: 1 for a bar of destinations, 2 for
+/// a bar of verbs, and now 3 for a transport row, which draws each destination
+/// as its mark in an equal slot. A reader older than this refuses a 3 with an
+/// invalid-value error at the point it reads it, rather than carrying a bar it
+/// cannot draw or failing somewhere later with the frame half-read.
+pub const BROWSER_BAR_VERSION: u8 = 19;
+
+/// Bit one of the hold flag carries two opt-in zoom actions. Screens
+/// without gestures keep the original flag and length on every version.
+pub const PINCH_VERSION: u8 = 19;
+
+/// Page requests sent only to a runtime with a PDF worker.
+pub const PDF_VERSION: u8 = 20;
+
+/// The protocol in which a held word can be drawn out into a run of words,
+/// and a highlight can name its colour.
+///
+/// Three things, which are one feature. Bit two of the hold flag says a
+/// screen's holds may be swept; a screen that leaves it clear keeps the flag
+/// it always had, and an older runtime refuses the bit where it reads it
+/// rather than leaving a finger's drag unanswered. [`Message::TextSweep`]
+/// tells the application which words were swept, on a tag of its own that a
+/// runtime sends only to a screen that asked. And bit seven of a run's style
+/// byte, which was the byte's last, says one more byte follows naming the
+/// accent whose wash the highlight is drawn in; a run without a colour is
+/// written exactly as it was.
+///
+/// Bits four and five of a paragraph's alignment byte choose how its lines
+/// break (see [`kobo_ui::Wrapping`]). Bit six marks a paragraph that continues
+/// on the next page. A reading flag of two selects the narrower EPUB margins.
+/// Earlier versions keep their original alignment byte and reading flag.
+pub const SWEEP_VERSION: u8 = 21;
+pub const VERSION: u8 = 21;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -391,6 +429,7 @@ pub mod durability;
 mod keys;
 mod notices;
 mod pencil;
+pub mod printed;
 
 pub use keys::{Key, KeyModifiers, KeyPress};
 
@@ -430,7 +469,7 @@ const PRE_FOLIO_VERSIONS: [u8; 2] = [DICTIONARY_VERSION, LEGACY_VERSION];
 /// application can still be speaking it. A test holds it to the release
 /// registry's `tools/protocol-minimums.json`, so removing one is a visible
 /// decision rather than a side effect.
-pub const ACCEPTED_VERSIONS: [u8; 9] = [
+pub const ACCEPTED_VERSIONS: [u8; 12] = [
     DICTIONARY_VERSION,
     LEGACY_VERSION,
     FOLIO_VERSION,
@@ -441,6 +480,10 @@ pub const ACCEPTED_VERSIONS: [u8; 9] = [
     PICTURE_BLEED_VERSION,
     CONTROLS_VERSION,
     QUIET_TYPE_VERSION,
+    // Keep older installed applications working across runtime updates.
+    TERMINAL_STYLE_VERSION,
+    PINCH_VERSION,
+    PDF_VERSION,
     VERSION,
 ];
 
@@ -835,6 +878,17 @@ pub enum Task {
         headers: Vec<Header>,
         max_bytes: u32,
     },
+    /// One PDF crop from a library ID or a published app shelf key.
+    /// Pane zero fits the whole page. Panes 1–4 follow the two columns.
+    PdfPage {
+        id: String,
+        shelf: bool,
+        page: u32,
+        width: u16,
+        height: u16,
+        pane: u8,
+        colour: bool,
+    },
     /// Reads a file from the application's own directory.
     ReadFile { path: String },
     /// Waits, without holding a wake lock.
@@ -883,6 +937,27 @@ impl Task {
                     && headers.len() <= MAX_HEADERS
                     && headers.iter().all(Header::is_well_formed)
                     && credential.as_ref().is_none_or(Credential::is_well_formed)
+            }
+            Self::PdfPage {
+                id,
+                shelf,
+                page,
+                width,
+                height,
+                pane,
+                colour,
+            } => {
+                (if *shelf {
+                    is_valid_key(id)
+                } else {
+                    valid_library_id(id)
+                }) && id.to_ascii_lowercase().ends_with(".pdf")
+                    && *page < 1_000_000
+                    && *pane <= 4
+                    && (1..=4096).contains(width)
+                    && (1..=4096).contains(height)
+                    && u32::from(*width) * u32::from(*height) * if *colour { 3 } else { 1 }
+                        <= MAX_TASK_BYTES_U32 - 16
             }
             Self::ReadFile { path } => path.len() <= MAX_STRING_LEN,
             Self::Sleep { .. } => true,
@@ -1031,6 +1106,15 @@ pub enum Message {
         start: u32,
         end: u32,
     },
+    /// The run of words a held finger was drawn across, from where the first
+    /// begins to where the last ends, in the coordinates the screen gave its
+    /// text. Sent only to a screen that asked for sweeps. Adjusting a handle
+    /// can leave just one word. An initial hold that never left its word is
+    /// still a [`Self::TextHold`]. Exists from [`SWEEP_VERSION`].
+    TextSweep {
+        action: ActionId,
+        sweep: kobo_ui::TextSweep,
+    },
     Log {
         level: LogLevel,
         message: String,
@@ -1038,6 +1122,8 @@ pub enum Message {
     Exit,
     /// An application asking the runtime to hand the panel to another one.
     ///
+    /// An HTTP(S) URL names the designated browser. From protocol 19 the
+    /// host can forward this same message to that browser after activation.
     /// The name is an identity, not a path. Resolving it is the runtime's job,
     /// because an application that could name a path could start anything on
     /// the device; naming an entry in a catalogue it does not control is the
@@ -2377,12 +2463,12 @@ pub struct LibraryEntry {
 impl LibraryEntry {
     /// Whether the built-in reader can page this.
     ///
-    /// PDF nothing here parses, and a Kepub is EPUB with the stock reader's
+    /// A Kepub is EPUB with the stock reader's
     /// own spans threaded through the markup: opening one as plain EPUB shows
     /// the spans rather than the book.
     #[must_use]
     pub const fn is_readable(&self) -> bool {
-        self.on_card && self.kind != 5 && self.kind != 6
+        self.on_card && self.kind != 6
     }
 }
 
@@ -2853,6 +2939,13 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
             push_u32(&mut payload, *start);
             push_u32(&mut payload, *end);
         }
+        Message::TextSweep { action, sweep } => {
+            push_u32(&mut payload, action.0);
+            push_u64(&mut payload, sweep.start.context);
+            push_u32(&mut payload, sweep.start.offset);
+            push_u64(&mut payload, sweep.end.context);
+            push_u32(&mut payload, sweep.end.offset);
+        }
         Message::Log { level, message } => {
             payload.push(*level as u8);
             push_string(&mut payload, message)?;
@@ -3009,81 +3102,104 @@ fn take_credential(reader: &mut Reader<'_>) -> Result<Option<Credential>, Protoc
     Ok(credential)
 }
 
+fn encode_work(payload: &mut Vec<u8>, work: &Task) -> Result<(), ProtocolError> {
+    match work {
+        Task::Fetch {
+            url,
+            offset,
+            max_bytes,
+            credential,
+            headers,
+        } => {
+            payload.push(0);
+            push_string(payload, url)?;
+            push_u32(payload, *offset);
+            push_u32(payload, *max_bytes);
+            push_credential(payload, credential.as_ref())?;
+            payload.push(
+                u8::try_from(headers.len())
+                    .map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
+            );
+            for header in headers {
+                push_string(payload, &header.name)?;
+                push_string(payload, &header.value)?;
+            }
+        }
+        Task::PdfPage {
+            id,
+            shelf,
+            page,
+            width,
+            height,
+            pane,
+            colour,
+        } => {
+            payload.push(5);
+            push_string(payload, id)?;
+            payload.push(u8::from(*shelf));
+            push_u32(payload, *page);
+            push_u16(payload, *width);
+            push_u16(payload, *height);
+            payload.push(*pane);
+            payload.push(u8::from(*colour));
+        }
+        Task::ReadFile { path } => {
+            payload.push(1);
+            push_string(payload, path)?;
+        }
+        Task::Sleep { seconds } => {
+            payload.push(2);
+            push_u32(payload, *seconds);
+        }
+        Task::Post {
+            url,
+            body,
+            content_type,
+            credential,
+            headers,
+            max_bytes,
+        }
+        | Task::Update {
+            url,
+            body,
+            content_type,
+            credential,
+            headers,
+            max_bytes,
+            ..
+        } => {
+            if let Task::Update { method, .. } = work {
+                payload.push(4);
+                payload.push(match method {
+                    UpdateMethod::Put => 0,
+                    UpdateMethod::Patch => 1,
+                });
+            } else {
+                payload.push(3);
+            }
+            push_string(payload, url)?;
+            push_long_string(payload, body)?;
+            push_string(payload, content_type)?;
+            push_credential(payload, credential.as_ref())?;
+            payload.push(
+                u8::try_from(headers.len())
+                    .map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
+            );
+            for header in headers {
+                push_string(payload, &header.name)?;
+                push_string(payload, &header.value)?;
+            }
+            push_u32(payload, *max_bytes);
+        }
+    }
+    Ok(())
+}
+
 fn encode_task_message(payload: &mut Vec<u8>, message: &Message) -> Result<(), ProtocolError> {
     match message {
         Message::Spawn { task, work } => {
             push_u32(payload, task.0);
-            match work {
-                Task::Fetch {
-                    url,
-                    offset,
-                    max_bytes,
-                    credential,
-                    headers,
-                } => {
-                    payload.push(0);
-                    push_string(payload, url)?;
-                    push_u32(payload, *offset);
-                    push_u32(payload, *max_bytes);
-                    push_credential(payload, credential.as_ref())?;
-                    payload.push(
-                        u8::try_from(headers.len())
-                            .map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
-                    );
-                    for header in headers {
-                        push_string(payload, &header.name)?;
-                        push_string(payload, &header.value)?;
-                    }
-                }
-                Task::ReadFile { path } => {
-                    payload.push(1);
-                    push_string(payload, path)?;
-                }
-                Task::Sleep { seconds } => {
-                    payload.push(2);
-                    push_u32(payload, *seconds);
-                }
-                Task::Post {
-                    url,
-                    body,
-                    content_type,
-                    credential,
-                    headers,
-                    max_bytes,
-                }
-                | Task::Update {
-                    url,
-                    body,
-                    content_type,
-                    credential,
-                    headers,
-                    max_bytes,
-                    ..
-                } => {
-                    if let Task::Update { method, .. } = work {
-                        payload.push(4);
-                        payload.push(match method {
-                            UpdateMethod::Put => 0,
-                            UpdateMethod::Patch => 1,
-                        });
-                    } else {
-                        payload.push(3);
-                    }
-                    push_string(payload, url)?;
-                    push_long_string(payload, body)?;
-                    push_string(payload, content_type)?;
-                    push_credential(payload, credential.as_ref())?;
-                    payload.push(
-                        u8::try_from(headers.len())
-                            .map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
-                    );
-                    for header in headers {
-                        push_string(payload, &header.name)?;
-                        push_string(payload, &header.value)?;
-                    }
-                    push_u32(payload, *max_bytes);
-                }
-            }
+            encode_work(payload, work)?;
         }
         Message::Cancel { task } => push_u32(payload, task.0),
         Message::TaskOutcome { task, outcome } => {
@@ -3386,6 +3502,12 @@ fn encoded_task_len(work: &Task) -> Result<usize, ProtocolError> {
         Task::ReadFile { path } => {
             add_encoded_len(&mut length, encoded_string_len(path)?)?;
         }
+        Task::PdfPage { id, .. } => {
+            if !work.is_sendable() {
+                return Err(ProtocolError::InvalidValue("PDF page"));
+            }
+            add_encoded_len(&mut length, encoded_string_len(id)? + 11)?;
+        }
         Task::Sleep { .. } => add_encoded_len(&mut length, 4)?,
         Task::Post {
             url,
@@ -3466,6 +3588,16 @@ fn begin_picture_layout(
     Ok((begin_picture_tag(format), 12))
 }
 
+fn task_layout(work: &Task, version: u8) -> Result<(u8, usize), ProtocolError> {
+    if matches!(work, Task::PdfPage { .. }) && version < PDF_VERSION {
+        return Err(ProtocolError::UnsupportedVersion(version));
+    }
+    if matches!(work, Task::Update { .. }) && version < UPDATE_TASK_VERSION {
+        return Err(ProtocolError::UnsupportedVersion(version));
+    }
+    Ok((9, encoded_task_len(work)?))
+}
+
 fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
     match message {
         Message::Hello { name } => Ok((1, encoded_string_len(name)?)),
@@ -3476,12 +3608,7 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
         }
         Message::SetOrientation(_) => orientation_layout(version),
         Message::Action { .. } => Ok((4, 4)),
-        Message::TextHold { start, end, .. } => {
-            if start >= end {
-                return Err(ProtocolError::InvalidValue("text hold range"));
-            }
-            Ok((26, 20))
-        }
+        Message::TextHold { .. } | Message::TextSweep { .. } => text_layout(message, version),
         Message::Log { message, .. } => {
             let mut length = 1;
             add_encoded_len(&mut length, encoded_string_len(message)?)?;
@@ -3495,12 +3622,7 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
         }
         Message::DeviceRequest(request) => Ok((7, device_request_len(request, version)?)),
         Message::DeviceResult(result) => Ok((8, device_result_len(result, version)?)),
-        Message::Spawn { work, .. } => {
-            if matches!(work, Task::Update { .. }) && version < UPDATE_TASK_VERSION {
-                return Err(ProtocolError::UnsupportedVersion(version));
-            }
-            Ok((9, encoded_task_len(work)?))
-        }
+        Message::Spawn { work, .. } => task_layout(work, version),
         Message::Cancel { .. } => Ok((10, 4)),
         Message::TaskOutcome { outcome, .. } => Ok((11, task_outcome_len(outcome)?)),
         Message::StoreRequest(request) => Ok((13, store_request_len(request)?)),
@@ -3566,6 +3688,27 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
         | Message::WatchOrientation { .. }
         | Message::Held { .. }
         | Message::TurnSideways { .. } => asked_for_layout(message, version),
+    }
+}
+
+/// The tag and length of the messages naming words under a held finger: the
+/// one word it rested on, or the run it was drawn across, which exists only
+/// from [`SWEEP_VERSION`].
+fn text_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
+    match message {
+        Message::TextSweep { sweep, .. } => {
+            if version < SWEEP_VERSION {
+                return Err(ProtocolError::UnsupportedVersion(version));
+            }
+            if !sweep.is_valid() {
+                return Err(ProtocolError::InvalidValue("text sweep range"));
+            }
+            Ok((48, 28))
+        }
+        Message::TextHold { start, end, .. } if start >= end => {
+            Err(ProtocolError::InvalidValue("text hold range"))
+        }
+        _ => Ok((26, 20)),
     }
 }
 
@@ -3981,6 +4124,26 @@ fn is_hex_digest(digest: &str) -> bool {
         && digest
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Only the host chooses the handler. Never treat a URL as a program name.
+pub const WEB_BROWSER: &str = "browser";
+
+/// Recognise a bounded web destination. The browser parses the full URL
+/// before navigating. Refuse credentials and ambiguous authorities here.
+#[must_use]
+pub fn is_web_url(target: &str) -> bool {
+    let Some((scheme, rest)) = target.split_once("://") else {
+        return false;
+    };
+    if target.len() > 4096
+        || !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        || target.contains(|ch: char| ch.is_control() || ch.is_whitespace() || ch == '\\')
+    {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty() && !authority.starts_with(':') && !authority.contains('@')
 }
 
 /// Whether an identity can select only one application-owned directory.
@@ -5494,6 +5657,22 @@ fn encoded_screen_len(
     if screen.hold.is_some() {
         add_encoded_len(&mut length, 4)?;
     }
+    if let Some(actions) = screen.pinch {
+        if version < PINCH_VERSION
+            || actions.zoom_in.is_reserved()
+            || actions.zoom_out.is_reserved()
+        {
+            return Err(ProtocolError::InvalidValue("pinch actions"));
+        }
+        add_encoded_len(&mut length, 8)?;
+    }
+    // A bit in the flag byte already counted, and the wash's colour after it.
+    if screen.sweep {
+        if version < SWEEP_VERSION {
+            return Err(ProtocolError::InvalidValue("sweep flag"));
+        }
+        add_encoded_len(&mut length, 1)?;
+    }
     // One flag byte for first refusal on the runtime's Back control, one for a
     // text size this screen asks for in place of the reader's own, and one for
     // whether its text is a book rather than an interface, and one for an
@@ -5554,6 +5733,25 @@ fn encoded_screen_len(
     Ok(length)
 }
 
+fn picture_link_bytes(
+    links: &[kobo_ui::PictureLink],
+    source: (u32, u32),
+    version: u8,
+) -> Result<usize, ProtocolError> {
+    if links.is_empty() {
+        return Ok(0);
+    }
+    if version < BROWSER_BAR_VERSION
+        || links.len() > kobo_ui::MAX_PICTURE_LINKS
+        || links
+            .iter()
+            .any(|link| link.action.is_reserved() || !link.fits(source))
+    {
+        return Err(ProtocolError::InvalidValue("picture links"));
+    }
+    Ok(1 + 20 * links.len())
+}
+
 // One exhaustive match over every node kind. Splitting it would only move
 // arms out of reach of the compiler's exhaustiveness check, which is the one
 // thing making it impossible to add a node and forget the wire format. The
@@ -5609,6 +5807,14 @@ fn encoded_node_len(
             let mut length = 5;
             add_encoded_len(&mut length, encoded_string_len(text)?)?;
             add_encoded_len(&mut length, 2 + spans.len() * 9 + 9 + 1 + 1)?;
+            // One more byte for each highlight that names its colour.
+            add_encoded_len(
+                &mut length,
+                spans
+                    .iter()
+                    .filter(|span| highlight_tint(span.presentation, version).is_some())
+                    .count(),
+            )?;
             if version >= FINE_TYPE_VERSION {
                 // The block indent and the initial's line count.
                 add_encoded_len(&mut length, 3)?;
@@ -5869,7 +6075,7 @@ fn encoded_node_len(
             return Err(ProtocolError::InvalidValue("protocol 12 page rail"));
         }
         Node::PageRail { .. } => 9,
-        Node::Picture { .. } => 20,
+        Node::Picture { links, source, .. } => 20 + picture_link_bytes(links, *source, version)?,
         Node::Table { rows, weights, .. } => {
             if rows.len() > u8::MAX as usize || weights.len() > u8::MAX as usize {
                 return Err(ProtocolError::TooManyNodes);
@@ -6189,6 +6395,22 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                 end,
             }
         }
+        48 if version >= SWEEP_VERSION => {
+            let action = ActionId(reader.u32()?);
+            let start = kobo_ui::TextSelection {
+                context: reader.u64()?,
+                offset: reader.u32()?,
+            };
+            let end = kobo_ui::TextSelection {
+                context: reader.u64()?,
+                offset: reader.u32()?,
+            };
+            let sweep = kobo_ui::TextSweep { start, end };
+            if !sweep.is_valid() {
+                return Err(ProtocolError::InvalidValue("text sweep range"));
+            }
+            Message::TextSweep { action, sweep }
+        }
         5 => Message::Log {
             level: LogLevel::try_from(reader.u8()?)?,
             message: reader.string()?,
@@ -6232,6 +6454,21 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                         credential,
                         headers,
                     }
+                }
+                5 if version >= PDF_VERSION => {
+                    let work = Task::PdfPage {
+                        id: reader.string()?,
+                        shelf: read_boolean(&mut reader, "PDF shelf")?,
+                        page: reader.u32()?,
+                        width: reader.u16()?,
+                        height: reader.u16()?,
+                        pane: reader.u8()?,
+                        colour: read_boolean(&mut reader, "PDF colour")?,
+                    };
+                    if !work.is_sendable() {
+                        return Err(ProtocolError::InvalidValue("PDF page"));
+                    }
+                    work
                 }
                 1 => Task::ReadFile {
                     path: reader.string()?,
@@ -6727,6 +6964,12 @@ fn encode_screen(
             output.push(match nav_bar.style {
                 BarStyle::Navigation => 1,
                 BarStyle::Actions => 2,
+                BarStyle::BrowserCompact => {
+                    if version < BROWSER_BAR_VERSION {
+                        return Err(ProtocolError::InvalidValue("nav bar style"));
+                    }
+                    3
+                }
             });
             push_u32(output, nav_bar.id.0);
             let len = u8::try_from(nav_bar.destinations.len())
@@ -6792,18 +7035,32 @@ fn encode_screen(
             }
         }
     }
-    match screen.hold {
-        None => output.push(0),
-        Some(hold) => {
-            output.push(1);
-            push_u32(output, hold.0);
-        }
+    output.push(
+        u8::from(screen.hold.is_some())
+            | (u8::from(screen.pinch.is_some()) << 1)
+            | (u8::from(screen.sweep) << 2),
+    );
+    if let Some(hold) = screen.hold {
+        push_u32(output, hold.0);
+    }
+    if let Some(actions) = screen.pinch {
+        push_u32(output, actions.zoom_in.0);
+        push_u32(output, actions.zoom_out.0);
+    }
+    if screen.sweep {
+        output.push(screen.sweep_tint.map_or(0, kobo_ui::Accent::wire_value));
     }
     output.push(u8::from(screen.owns_back));
     // Zero means inherit, so a screen that says nothing keeps the reader's own
     // setting and the byte costs nothing to leave alone.
     output.push(screen.text_scale.map_or(0, |scale| scale.wire_value() + 1));
-    output.push(u8::from(screen.reading));
+    output.push(
+        if screen.reading && screen.book_margins && version >= SWEEP_VERSION {
+            2
+        } else {
+            u8::from(screen.reading)
+        },
+    );
     match screen.reading_font {
         None => output.push(0),
         Some(handle) => {
@@ -6933,6 +7190,21 @@ fn text_presentation_byte(style: kobo_ui::TextPresentation) -> u8 {
         | (u8::from(style.muted) << 6)
 }
 
+/// The accent a run's highlight is washed in, when the frame can say so.
+///
+/// Only a highlighted run has a wash to colour, and only a runtime from
+/// [`SWEEP_VERSION`] reads the byte that names it. Anything older is sent the
+/// run as it always was and draws the grey wash it always drew: a colour is
+/// not worth refusing a page of a book over.
+fn highlight_tint(style: kobo_ui::TextPresentation, version: u8) -> Option<kobo_ui::Accent> {
+    style
+        .tint
+        .filter(|_| style.highlighted && version >= SWEEP_VERSION)
+}
+
+/// Bit seven of a run's style byte: one more byte follows, naming the tint.
+const TINTED: u8 = 0x80;
+
 fn text_presentation_from_byte(value: u8) -> Result<kobo_ui::TextPresentation, ProtocolError> {
     if value & !0x7f != 0 {
         return Err(ProtocolError::InvalidValue("rich text style"));
@@ -6945,6 +7217,16 @@ fn text_presentation_from_byte(value: u8) -> Result<kobo_ui::TextPresentation, P
         subscript: value & 16 != 0,
         highlighted: value & 32 != 0,
         muted: value & 64 != 0,
+        // The wire carries one style byte and the byte is full: the run's ink,
+        // its authored wash and its fixed-advance request have no bit here.
+        // (A highlight's tint is the exception, and is read by the caller
+        // from the byte after this one.) They stay at
+        // their defaults, which is how every run already decodes, so a
+        // document that travelled the protocol renders exactly as it did
+        // before those fields existed. The browser builds its nodes in process
+        // and is not affected; giving ink a wire representation is a protocol
+        // version change and is not part of this addition.
+        ..kobo_ui::TextPresentation::default()
     })
 }
 
@@ -7017,14 +7299,33 @@ fn encode_node(
                     output,
                     u32::try_from(span.end).map_err(|_| ProtocolError::FrameTooLarge)?,
                 );
-                output.push(text_presentation_byte(span.presentation));
+                let tint = highlight_tint(span.presentation, version);
+                output.push(
+                    text_presentation_byte(span.presentation)
+                        | if tint.is_some() { TINTED } else { 0 },
+                );
+                if let Some(tint) = tint {
+                    output.push(tint.wire_value());
+                }
             }
-            output.push(match presentation.alignment {
+            let alignment = match presentation.alignment {
                 kobo_ui::ParagraphAlignment::Start => 0,
                 kobo_ui::ParagraphAlignment::Center => 1,
                 kobo_ui::ParagraphAlignment::End => 2,
                 kobo_ui::ParagraphAlignment::Justify => 3,
-            });
+            };
+            let wrapping = if version >= SWEEP_VERSION {
+                match presentation.wrapping {
+                    kobo_ui::Wrapping::LineByLine => 0,
+                    kobo_ui::Wrapping::WholeParagraph => 1,
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish) => 2,
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish) => 3,
+                }
+            } else {
+                0
+            };
+            let continues = presentation.continues && version >= SWEEP_VERSION;
+            output.push(alignment | (wrapping << 4) | (u8::from(continues) << 6));
             push_u16(output, presentation.line_height_percent);
             push_u16(output, presentation.margin_before_em);
             push_u16(output, presentation.margin_after_em);
@@ -7155,6 +7456,9 @@ fn encode_node(
             output.push(match emphasis {
                 kobo_ui::Emphasis::Normal => 0,
                 kobo_ui::Emphasis::Primary => 1,
+                kobo_ui::Emphasis::Inline => 2,
+                kobo_ui::Emphasis::CompactPrimary => 3,
+                kobo_ui::Emphasis::Outlined => 4,
             });
             push_string(output, label)?;
         }
@@ -7471,18 +7775,28 @@ fn encode_node(
             max_height_tenths_mm,
             framed,
             bleed,
+            links,
         } => {
+            picture_link_bytes(links, *source, version)?;
             output.push(17);
             push_u32(output, id.0);
             push_u32(output, handle.0);
             push_u32(output, source.0);
             push_u32(output, source.1);
             push_u16(output, *max_height_tenths_mm);
-            // Bit one beside the frame's bit zero, so a picture that does not
-            // bleed encodes the byte it always did and no published payload
-            // changes shape. Only protocol 15 may set it.
+            // Older pictures keep the same byte layout. Only linked pictures carry a count.
             let bleeds = *bleed && version >= PICTURE_BLEED_VERSION;
-            output.push(u8::from(*framed) | (u8::from(bleeds) << 1));
+            output.push(
+                u8::from(*framed) | (u8::from(bleeds) << 1) | (u8::from(!links.is_empty()) << 2),
+            );
+            if !links.is_empty() {
+                output.push(u8::try_from(links.len()).map_err(|_| ProtocolError::TooManyNodes)?);
+                for link in links {
+                    for value in [link.action.0, link.x, link.y, link.width, link.height] {
+                        push_u32(output, value);
+                    }
+                }
+            }
         }
         Node::Table { id, rows, weights } => {
             output.push(30);
@@ -8304,11 +8618,16 @@ fn decode_screen(
     };
     let nav_bar = match reader.u8()? {
         0 => None,
-        style @ (1 | 2) => {
-            let style = if style == 1 {
-                BarStyle::Navigation
-            } else {
-                BarStyle::Actions
+        style @ 1..=3 => {
+            let style = match style {
+                1 => BarStyle::Navigation,
+                2 => BarStyle::Actions,
+                _ => {
+                    if version < BROWSER_BAR_VERSION {
+                        return Err(ProtocolError::InvalidValue("nav bar style"));
+                    }
+                    BarStyle::BrowserCompact
+                }
             };
             let bar_id = NodeId(reader.u32()?);
             let len = usize::from(reader.u8()?);
@@ -8371,10 +8690,35 @@ fn decode_screen(
             _ => return Err(ProtocolError::InvalidValue("page position flag")),
         }),
     };
-    let hold = match reader.u8()? {
-        0 => None,
-        1 => Some(ActionId(reader.u32()?)),
-        _ => return Err(ProtocolError::InvalidValue("hold flag")),
+    let gestures = reader.u8()?;
+    if gestures > 7
+        || (gestures & 2 != 0 && version < PINCH_VERSION)
+        || (gestures & 4 != 0 && version < SWEEP_VERSION)
+    {
+        return Err(ProtocolError::InvalidValue("hold flag"));
+    }
+    let sweep = gestures & 4 != 0;
+    let hold = if gestures & 1 != 0 {
+        Some(ActionId(reader.u32()?))
+    } else {
+        None
+    };
+    let pinch = if gestures & 2 != 0 {
+        let zoom_in = ActionId(reader.u32()?);
+        let zoom_out = ActionId(reader.u32()?);
+        if zoom_in.is_reserved() || zoom_out.is_reserved() {
+            return Err(ProtocolError::InvalidValue("pinch actions"));
+        }
+        Some(kobo_ui::PinchActions { zoom_in, zoom_out })
+    } else {
+        None
+    };
+    // Zero is grey, and so is a colour this build has no name for, as it is
+    // for a screen's accent: a wash is not worth refusing a page over.
+    let sweep_tint = if sweep {
+        kobo_ui::Accent::from_wire(reader.u8()?)
+    } else {
+        None
     };
     let owns_back = match reader.u8()? {
         0 => false,
@@ -8387,9 +8731,10 @@ fn decode_screen(
             Some(TextScale::from_wire(value - 1).ok_or(ProtocolError::InvalidValue("text scale"))?)
         }
     };
-    let reading = match reader.u8()? {
-        0 => false,
-        1 => true,
+    let (reading, book_margins) = match reader.u8()? {
+        0 => (false, false),
+        1 => (true, false),
+        2 if version >= SWEEP_VERSION => (true, true),
         _ => return Err(ProtocolError::InvalidValue("reading flag")),
     };
     let reading_font = match reader.u8()? {
@@ -8461,9 +8806,13 @@ fn decode_screen(
     }
     screen.page_turns = page_turns;
     screen.hold = hold;
+    screen.sweep = sweep;
+    screen.sweep_tint = sweep_tint;
+    screen.pinch = pinch;
     screen.owns_back = owns_back;
     screen.text_scale = text_scale;
     screen.reading = reading;
+    screen.book_margins = book_margins;
     screen.auto_hide_top_bar = auto_hide_top_bar;
     screen.reading_font = reading_font;
     screen.typography = if version < FOLIO_VERSION {
@@ -8534,7 +8883,22 @@ fn decode_node(
             for _ in 0..span_count {
                 let start = reader.u32()? as usize;
                 let end = reader.u32()? as usize;
-                let style = text_presentation_from_byte(reader.u8()?)?;
+                let byte = reader.u8()?;
+                let mut style = text_presentation_from_byte(byte & !TINTED)?;
+                if byte & TINTED != 0 {
+                    // The bit was refused outright before it meant anything,
+                    // and on a run with nothing to colour it still is. The
+                    // byte it announces must name an accent: unlike a
+                    // screen's, which an unknown value turns grey, this one
+                    // is only ever written when there is a colour to write.
+                    if version < SWEEP_VERSION || !style.highlighted {
+                        return Err(ProtocolError::InvalidValue("rich text style"));
+                    }
+                    style.tint = Some(
+                        kobo_ui::Accent::from_wire(reader.u8()?)
+                            .ok_or(ProtocolError::InvalidValue("highlight tint"))?,
+                    );
+                }
                 if start >= end
                     || end > text.len()
                     || !text.is_char_boundary(start)
@@ -8548,15 +8912,27 @@ fn decode_node(
                     presentation: style,
                 });
             }
-            let alignment = match reader.u8()? {
+            let byte = reader.u8()?;
+            let alignment = match byte & 0x0f {
                 0 => kobo_ui::ParagraphAlignment::Start,
                 1 => kobo_ui::ParagraphAlignment::Center,
                 2 => kobo_ui::ParagraphAlignment::End,
                 3 => kobo_ui::ParagraphAlignment::Justify,
                 _ => return Err(ProtocolError::InvalidValue("paragraph alignment")),
             };
+            let continues = version >= SWEEP_VERSION && byte & 0x40 != 0;
+            let wrapping_byte = if continues { byte & !0x40 } else { byte };
+            let wrapping = match (wrapping_byte >> 4, version >= SWEEP_VERSION) {
+                (0, _) => kobo_ui::Wrapping::LineByLine,
+                (1, true) => kobo_ui::Wrapping::WholeParagraph,
+                (2, true) => kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish),
+                (3, true) => kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish),
+                _ => return Err(ProtocolError::InvalidValue("paragraph alignment")),
+            };
             let presentation = kobo_ui::ParagraphPresentation {
                 alignment,
+                wrapping,
+                continues,
                 line_height_percent: reader.u16()?.clamp(80, 250),
                 margin_before_em: reader.u16()?.min(2_000),
                 margin_after_em: reader.u16()?.min(2_000),
@@ -8681,6 +9057,9 @@ fn decode_node(
             // fill every control on a screen by accident.
             emphasis: match reader.u8()? {
                 1 => kobo_ui::Emphasis::Primary,
+                2 => kobo_ui::Emphasis::Inline,
+                3 => kobo_ui::Emphasis::CompactPrimary,
+                4 => kobo_ui::Emphasis::Outlined,
                 _ => kobo_ui::Emphasis::Normal,
             },
             label: reader.string()?,
@@ -8962,11 +9341,32 @@ fn decode_node(
             let source = (reader.u32()?, reader.u32()?);
             let max_height_tenths_mm = reader.u16()?;
             let flags = reader.u8()?;
-            if flags & !0b11 != 0 || (flags & 0b10 != 0 && version < PICTURE_BLEED_VERSION) {
+            if flags & !0b111 != 0
+                || (flags & 4 != 0 && version < BROWSER_BAR_VERSION)
+                || (flags & 0b10 != 0 && version < PICTURE_BLEED_VERSION)
+            {
                 return Err(ProtocolError::InvalidValue("picture flags"));
+            }
+            let mut links = Vec::new();
+            if flags & 4 != 0 {
+                let count = usize::from(reader.u8()?);
+                if !(1..=kobo_ui::MAX_PICTURE_LINKS).contains(&count) {
+                    return Err(ProtocolError::InvalidValue("picture link count"));
+                }
+                for _ in 0..count {
+                    links.push(kobo_ui::PictureLink {
+                        action: ActionId(reader.u32()?),
+                        x: reader.u32()?,
+                        y: reader.u32()?,
+                        width: reader.u32()?,
+                        height: reader.u32()?,
+                    });
+                }
+                picture_link_bytes(&links, source, version)?;
             }
             Ok(Node::Picture {
                 id,
+                links,
                 handle,
                 source,
                 max_height_tenths_mm,
@@ -9033,7 +9433,14 @@ fn decode_node(
                 for _ in 0..cells {
                     row.push(reader.string()?);
                 }
-                rows.push(kobo_ui::TableRow { header, cells: row });
+                // A cell's runs have no representation in this version, so a
+                // decoded row draws its cells as plain text -- the same
+                // rendering it had before spans existed.
+                rows.push(kobo_ui::TableRow {
+                    header,
+                    cells: row,
+                    spans: Vec::new(),
+                });
             }
             Ok(Node::Table { id, rows, weights })
         }
@@ -9766,3 +10173,5 @@ mod terminal_look_tests;
 
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod sweep_wire_tests;

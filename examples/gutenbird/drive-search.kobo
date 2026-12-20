@@ -15,8 +15,7 @@ wait-for-id kb.enter
 type austen
 tap-id kb.enter
 wait-for every catalog
-# Every catalog answers in its own time over the live network.
-wait-idle 30000
+# Gutenberg's matches must be usable while the other catalogs are still busy.
 wait-for Jane Austen
 clean
 shot gutenbird-search-every
@@ -62,6 +61,8 @@ wait-for Recent searches
 expect Every catalog in the list
 tap-id recent-0
 wait-for every catalog
-wait-idle 30000
 wait-for Jane Austen
 expect every catalog
+tap Pride and Prejudice
+wait-for-id read
+clean

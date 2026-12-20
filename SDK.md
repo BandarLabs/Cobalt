@@ -260,6 +260,9 @@ pub trait KoboApp {
     fn accent(&self) -> Option<Accent> { None }
     // Defaults to on_action, for apps that have not opted into word selection.
     fn on_text_hold(&mut self, context: &mut Context, action: ActionId, hit: TextHit) {}
+    // Only for a screen built with .sweep(tint): the words a held finger was
+    // drawn across. The runtime washed them as the finger moved.
+    fn on_text_sweep(&mut self, context: &mut Context, action: ActionId, sweep: TextSweep) {}
     fn on_resume(&mut self, context: &mut Context) {}
     // Defaults to on_background.
     fn on_suspend(&mut self, context: &mut Context) {}
@@ -286,6 +289,13 @@ pub trait KoboApp {
 Only the first two are required. Event callbacks receive a `&mut Context` to
 request effects. `can_suspend` only reports whether required state is durable;
 it cannot start work.
+
+On protocol 21, use `hold(action).sweep(tint)` to let a reader hold a word
+and drag across the page. A single word comes back through `on_text_hold`,
+as does a tap on a saved highlight. To let the reader adjust either end,
+give the selected text link, its popover anchor and the screen's hold the
+same action. A handle drag returns the new range through `on_text_sweep`,
+even when the reader shrinks it to one word.
 
 `fn main` is `kobo_sdk::run("name", app)`, which reads the socket path from
 `KOBO_SOCKET`. Use `run_on` to name a socket yourself.
@@ -357,10 +367,10 @@ the actual E Ink renderer and is the quickest visual reference.
 
 | Method | What it is |
 |---|---|
-| `button(name, label)` | A full-width action. |
+| `button(name, label)` | A text action with a fine underline and a full-width tap target. |
 | `primary_button(name, label)` | The single filled, primary action on a screen. |
 | `buttons([(name, label), ...])` | Two or three secondary actions on one line. |
-| `disabled_button(name, label)` | A visible, outlined action that yields nothing and absorbs its tap. |
+| `disabled_button(name, label)` | A muted label without an underline. It absorbs taps without triggering an action. |
 | `button_with_state(name, label, state)` | A button with explicit semantic enabled state. |
 | `field(name, value, placeholder)` | A tappable field showing its current value; the app routes it to a keyboard screen. |
 | `field_clear(name)` | Adds a clear control to the field just declared when it has a value. |
@@ -715,7 +725,7 @@ the panel. In debug builds `set_screen` refuses a screen carrying a character
 the face cannot draw, so an application's own tests fail rather than the panel.
 
 A disabled button is state as well. Use `disabled_button` or
-`button_with_state`; the renderer gives it an outlined, muted treatment and the
+`button_with_state`; the renderer dims the label and removes its underline. The
 layout engine returns no action for it. It still consumes the tap that lands on
 it, so a greyed-out control on a paginated screen cannot turn the page instead
 of doing nothing.
@@ -2314,10 +2324,11 @@ move hints and for accepting only acknowledged game state.
 
 ### Poems
 
-`kobo_sdk::verse` sets a poem the way a printed book of verse does: the lines
-keep their own ragged ends and stand together as a block centred on the page
-by its longest line, the title in italic with the poet beneath it, and the
-first letter set down into the opening lines. Measure the poem once with
+`kobo_sdk::verse` centres the poem as a block by its longest line, preserving
+the poet's line breaks and indentation. The title is bold and the poet's name
+appears beneath it in italic. Pass `opens` only for the first stanza. It gets
+a two-line drop cap when at least two lines are present on that page.
+Measure the poem once with
 `VerseSetting::measure(context, scale, stanzas)` and pass that setting to
 `verse_head`, each `stanza` and `verse_note`, so every page of the poem stands
 in the same place. Needs protocol 18.

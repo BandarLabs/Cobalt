@@ -4,8 +4,8 @@
   "short_label": "Pub Quiz",
   "summary": "Play offline solo or pass-around trivia rounds.",
   "page_description": "Offline trivia rounds for one reader or a table passing one Kobo between players.",
-  "version": "0.1.22",
-  "release_notes": "Downloaded questions show Greek letters and symbols correctly, and the new question count is exact.",
+  "version": "0.1.24",
+  "release_notes": "Choose solo play from an outlined control.",
   "glyph": "question",
   "capabilities": [
     "network"

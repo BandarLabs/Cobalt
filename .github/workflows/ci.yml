@@ -138,7 +138,7 @@ jobs:
         with:
           toolchain: 1.85.1
           components: clippy, rustfmt
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
       - run: cargo fmt --all -- --check
@@ -188,7 +188,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.85.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
       # Every package install here retries a mirror that drops the
@@ -211,6 +211,12 @@ jobs:
           # The list is one word per package, split on purpose.
           # shellcheck disable=SC2086
           cargo test --locked $TEST_ARGS --all-targets --all-features
+      # The vendored rasteriser is patched in rather than a workspace member,
+      # so the workspace run above never builds its tests. Its lazy cache is
+      # the reason it is vendored, so it is tested here with its own lockfile,
+      # the same way the standalone importer is.
+      - name: Test the vendored rasteriser's bounded cache
+        run: cargo test --locked --manifest-path vendor/fontdue/Cargo.toml --features std
 
   host:
     needs: [plan, host-checks, host-tests]
@@ -342,7 +348,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.85.1
@@ -424,16 +430,17 @@ jobs:
         with:
           toolchain: 1.85.1
           targets: armv7-unknown-linux-musleabihf
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
-      - name: Install the ring C cross-compiler
-        timeout-minutes: 10
-        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes gcc-arm-linux-gnueabihf
       - uses: ./.github/actions/device-cc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
+      - uses: ./.github/actions/stockfish-cxx
+        with:
+          allow-ci-fallback: 'true'
+        if: needs.plan.outputs.device_check == 'true' && (contains(needs.plan.outputs.test_args, 'kobo-lichess') || contains(needs.plan.outputs.test_args, 'kobo-stockfish') || contains(needs.plan.outputs.test_args, '--workspace'))
       - name: Check the workspace for the device
         if: needs.plan.outputs.device_check == 'true'
         env:
@@ -577,17 +584,18 @@ jobs:
         with:
           toolchain: 1.85.1
           targets: armv7-unknown-linux-musleabihf
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
-      - name: Install the ring C cross-compiler
-        timeout-minutes: 10
-        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes gcc-arm-linux-gnueabihf
       - uses: ./.github/actions/device-cc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
       - run: node tools/collect-app-registry.mjs --out generated-app-registry.json
+      - uses: ./.github/actions/stockfish-cxx
+        with:
+          allow-ci-fallback: 'true'
+        if: contains(matrix.packages, 'kobo-lichess')
       - name: Build each app as it is published
         env:
           CC_armv7_unknown_linux_musleabihf: armv7-musl-cc

@@ -564,26 +564,65 @@ pub fn shapes(glyph: Glyph) -> Vec<Shape> {
     if let Some(shapes) = drawn_shapes(glyph) {
         return shapes;
     }
-    let width = if matches!(
-        glyph,
-        Glyph::ChessBlackKing
-            | Glyph::ChessBlackQueen
-            | Glyph::ChessBlackRook
-            | Glyph::ChessBlackBishop
-            | Glyph::ChessBlackKnight
-            | Glyph::ChessBlackPawn
-    ) {
-        WEIGHT * 2
-    } else {
-        WEIGHT
-    };
+    if let Some(black) = chess_side(glyph) {
+        // Both sides have the same silhouette. The white interior is painted
+        // separately so the square never shows through a white piece.
+        let mut shapes = if black { chess_fill(glyph) } else { Vec::new() };
+        shapes.extend(tabler::outline(glyph).iter().map(|commands| Shape::Stroke {
+            path: Path::from_commands(commands),
+            width: 46,
+        }));
+        return shapes;
+    }
     tabler::outline(glyph)
         .iter()
         .map(|commands| Shape::Stroke {
             path: Path::from_commands(commands),
-            width,
+            width: WEIGHT,
         })
         .collect()
+}
+
+/// True for a black chessman, false for white. Other icons are monochrome.
+pub(crate) fn chess_side(glyph: Glyph) -> Option<bool> {
+    match glyph {
+        Glyph::ChessBlackKing
+        | Glyph::ChessBlackQueen
+        | Glyph::ChessBlackRook
+        | Glyph::ChessBlackBishop
+        | Glyph::ChessBlackKnight
+        | Glyph::ChessBlackPawn => Some(true),
+        Glyph::ChessWhiteKing
+        | Glyph::ChessWhiteQueen
+        | Glyph::ChessWhiteRook
+        | Glyph::ChessWhiteBishop
+        | Glyph::ChessWhiteKnight
+        | Glyph::ChessWhitePawn => Some(false),
+        _ => None,
+    }
+}
+
+fn chess_fill(glyph: Glyph) -> Vec<Shape> {
+    tabler::outline(glyph)
+        .iter()
+        .map(|commands| Shape::Fill(Path::from_commands(commands)))
+        .collect()
+}
+
+/// A few cuts in solid ink keep the rook and bishop recognisable at board size.
+pub(crate) fn chess_inlay(glyph: Glyph) -> Vec<Shape> {
+    let cut = |x, y, u, v| Shape::Stroke {
+        path: Path::line(x, y, u, v),
+        width: 33,
+    };
+    let mut cuts = vec![cut(345, 667, 655, 667)];
+    match glyph {
+        Glyph::ChessBlackBishop => cuts.push(cut(625, 333, 500, 458)),
+        Glyph::ChessBlackRook => cuts.extend([cut(417, 165, 417, 250), cut(583, 165, 583, 250)]),
+        Glyph::ChessBlackKnight => cuts.push(Shape::Fill(Path::circle(467, 315, 28))),
+        _ => {}
+    }
+    cuts
 }
 
 /// A glyph's "on" form: its outline filled as well as stroked.
@@ -846,6 +885,9 @@ fn game_piece_shapes(glyph: Glyph) -> Option<Vec<Shape>> {
 /// one beneath it.
 #[must_use]
 pub fn piece_ground(glyph: Glyph) -> Option<Vec<Shape>> {
+    if chess_side(glyph) == Some(false) {
+        return Some(chess_fill(glyph));
+    }
     matches!(
         glyph,
         Glyph::WhiteDisc | Glyph::WhiteDraughtsMan | Glyph::WhiteDraughtsKing
@@ -1080,6 +1122,43 @@ pub fn wifi(strength: Signal) -> Vec<Shape> {
     shapes
 }
 
+/// A history arrow has a shaft to distinguish it from the page chevron.
+/// The magnifier on the browser toolbar adjusts scale.
+pub(super) fn browser_mark(glyph: Glyph) -> Vec<Shape> {
+    let stroke = |path| Shape::Stroke {
+        path,
+        width: WEIGHT,
+    };
+    match glyph {
+        Glyph::Previous | Glyph::Next => {
+            let (tip, shoulder, end) = if glyph == Glyph::Previous {
+                (135, 435, 865)
+            } else {
+                (865, 565, 135)
+            };
+            vec![
+                stroke(Path::line(tip, 500, end, 500)),
+                stroke(
+                    Path::new()
+                        .move_to(shoulder, 200)
+                        .line_to(tip, 500)
+                        .line_to(shoulder, 800),
+                ),
+            ]
+        }
+        Glyph::Search => vec![
+            stroke(Path::circle(420, 420, 295)),
+            stroke(Path::line(633, 633, 880, 880)),
+            stroke(Path::line(295, 420, 545, 420)),
+            stroke(Path::line(420, 295, 420, 545)),
+        ],
+        Glyph::More => [205, 500, 795]
+            .map(|x| Shape::Fill(Path::circle(x, 500, 66)))
+            .to_vec(),
+        _ => shapes(glyph),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{back_arrow, render, shapes, Path, Shape, UNITS};
@@ -1122,6 +1201,11 @@ mod tests {
             (Glyph::ChessWhiteKnight, Glyph::ChessBlackKnight),
             (Glyph::ChessWhitePawn, Glyph::ChessBlackPawn),
         ] {
+            let centre = |glyph| render(&shapes(glyph), 96).at(48, 54);
+            assert_eq!(centre(black), 255, "{black:?} must be solid");
+            assert_eq!(centre(white), 0, "{white:?} must be open inside");
+            let ground = super::piece_ground(white).unwrap();
+            assert_eq!(render(&ground, 96).at(48, 54), 255);
             assert!(inked(black, 96) > inked(white, 96));
         }
     }

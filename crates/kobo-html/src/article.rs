@@ -261,6 +261,19 @@ pub fn main_content(html: &str) -> String {
     out
 }
 
+/// The online reader and offline saver must agree on which objects
+/// represent static figures. Never fetch a generic embedded document.
+#[must_use]
+pub fn picture_source<'a>(name: &str, inside: &'a str) -> Option<&'a str> {
+    match name {
+        "img" => attribute(inside, "src"),
+        "object" if attribute(inside, "type")?.eq_ignore_ascii_case("image/svg+xml") => {
+            attribute(inside, "data")
+        }
+        _ => None,
+    }
+}
+
 /// The address of every picture the markup shows, in the order it shows them,
 /// spelled the way the reader will ask for them.
 ///
@@ -272,10 +285,10 @@ pub fn main_content(html: &str) -> String {
 pub fn picture_sources(html: &str) -> Vec<String> {
     let (tags, _) = scan(html);
     tags.iter()
-        .filter(|tag| !tag.closing && tag.name == "img")
+        .filter(|tag| !tag.closing && matches!(tag.name.as_str(), "img" | "object"))
         .filter_map(|tag| {
             let inside = &html[tag.start + 1..tag.end - 1];
-            attribute(inside, "src")
+            picture_source(&tag.name, inside)
                 .filter(|source| !source.is_empty())
                 .map(crate::decode_entities)
         })

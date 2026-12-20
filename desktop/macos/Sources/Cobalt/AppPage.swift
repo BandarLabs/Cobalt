@@ -89,7 +89,7 @@ private struct Found: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 Text(entry.title)
-                    .font(.largeTitle.weight(.bold))
+                    .font(Faces.reader(26))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 if !entry.summary.isEmpty {
@@ -103,12 +103,12 @@ private struct Found: View {
                 HStack(spacing: 10) {
                     switch offer {
                     case .get:
-                        Button("Get") { install() }
+                        Button("Install") { install() }
                             .buttonStyle(.borderedProminent)
                             .pill()
                             .controlSize(.large)
                             .disabled(store.appsBusy || locked)
-                            .accessibilityLabel("Get \(entry.title)")
+                            .accessibilityLabel("Install \(entry.title)")
                     case .update:
                         Button("Update") { install() }
                             .buttonStyle(.borderedProminent)
@@ -121,7 +121,16 @@ private struct Found: View {
                             .symbolRenderingMode(.hierarchical)
                             .foregroundStyle(.secondary)
                     case .none:
-                        EmptyView()
+                        if store.appsTarget == nil {
+                            Button(store.saved.isEmpty ? "Set Up Reader" : "Connect Reader") {
+                                store.place = .reader
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    if entry.isInstalled, store.toolsMatchStore, let tool = PanelApp(rawValue: entry.id), store.panelApps.contains(tool) {
+                        Button("Open Tool") { store.panel = tool }
+                            .accessibilityLabel("Open \(entry.title) in Reader Tools")
                     }
                     if entry.isInstalled, store.appsTarget != nil {
                         Menu {
@@ -146,7 +155,7 @@ private struct Found: View {
                     Label(obstacle, systemImage: "info.circle")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, offer == .none && !entry.isInstalled ? 0 : 8)
+                        .padding(.top, 8)
                 }
                 Text(StoreWords.facts(entry))
                     .font(.callout)
@@ -197,11 +206,17 @@ private struct Found: View {
                         Marked("\(index + 1).") {
                             VStack(alignment: .leading, spacing: 5) {
                                 Prose(step.text)
-                                if let command = step.command, entry.account != nil, command.hasPrefix("kobo connect ") {
+                                if let command = step.command, entry.account != nil,
+                                   command.hasPrefix("kobo connect ") || (command.hasPrefix("kobo secret set ") && command.contains(" --app ")) {
                                     // The step that was a command to copy is
                                     // a form here, which runs that command.
                                     Button("Connect…") { store.openConnect(app: entry.id) }
                                         .accessibilityLabel("Connect \(entry.title) to its account")
+                                } else if step.command == "kobo setup" {
+                                    Button("Set Up Reader") { store.place = .reader }
+                                } else if let command = step.command, entry.isInstalled, store.toolsMatchStore,
+                                          let tool = PanelApp.setupTool(command), store.readerTools.contains(tool) {
+                                    Button("Open \(tool.title)") { store.panel = tool }
                                 } else if let command = step.command, !command.isEmpty {
                                     CodeLine(command)
                                 }

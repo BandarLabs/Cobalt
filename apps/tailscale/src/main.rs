@@ -586,7 +586,7 @@ impl Tailscale {
 
     fn sign_out_screen() -> Screen {
         about_builder()
-            .confirm(
+            .confirm_loss(
                 "Sign out of your tailnet",
                 "This reader forgets its key and Tailscale is switched off. To use it again you approve the reader again.",
                 ("sign-out-confirmed", "Sign out"),

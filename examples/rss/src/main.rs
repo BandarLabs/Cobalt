@@ -1200,6 +1200,7 @@ impl Feeds {
         }
         let memory = self.progress.memory(&page.id);
         if self.reader.open_html(context, cut, &page.link, memory) {
+            self.reader.set_web_source(&page.link);
             self.keep_position(context);
         } else {
             self.open_from_feed(context);
@@ -2008,6 +2009,7 @@ impl Feeds {
             self.illustrations.open(context, &mut self.reader, &origin);
             self.illustrated_feed = self.open_feed_url().map(str::to_owned);
         }
+        self.reader.set_web_source(&item.link);
         self.keep_position(context);
     }
 
@@ -2066,31 +2068,19 @@ impl Feeds {
         self.illustrations.failed && self.illustrated_feed.as_deref() == self.open_feed_url()
     }
 
-    fn article_notice(&self) -> Option<String> {
-        let unread = self
-            .items
-            .iter()
-            .filter_map(|item| self.article_was_read(item))
-            .filter(|read| !read)
-            .count();
-        let reading_count = format!(
-            "{unread} unread of {} {}.",
-            self.items.len(),
-            if self.items.len() == 1 {
-                "article"
-            } else {
-                "articles"
-            }
-        );
+    fn article_notice(&self, read: &[Option<bool>]) -> Option<String> {
+        let unread = read.iter().filter(|status| **status == Some(false)).count();
+        let noun = if read.len() == 1 {
+            "article"
+        } else {
+            "articles"
+        };
+        let reading_count = format!("{unread} unread of {} {noun}.", read.len());
         let mut notices = Vec::new();
         if self.feed_save_failed() {
             notices.push("Saved articles could not be read or updated. Try saving again.");
         }
-        if self
-            .items
-            .first()
-            .is_some_and(|item| self.article_was_read(item).is_some())
-        {
+        if read.first().is_some_and(Option::is_some) {
             notices.push(reading_count.as_str());
         }
         if self.subscription_save.failed {
@@ -2179,7 +2169,14 @@ impl Feeds {
     }
 
     fn articles(&self, context: &Context) -> Screen {
-        let notice = self.article_notice();
+        // Each lookup hashes the article body. Share it between the count and rows.
+        let read: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| self.article_was_read(item))
+            .collect();
+        let mixed = read.contains(&Some(true)) && read.contains(&Some(false));
+        let notice = self.article_notice(&read);
         let mut screen = self.article_header(context, notice.as_deref());
         if self.items.is_empty()
             && (self.awaiting(Awaiting::Feed)
@@ -2228,22 +2225,19 @@ impl Feeds {
         let now = status::now();
         let rows: Vec<(String, String)> = matches
             .iter()
-            .map(|index| &self.items[*index])
-            .map(|item| {
+            .map(|&index| {
+                let item = &self.items[index];
+                let mut summary = byline(item, now);
+                if mixed && read[index] == Some(false) {
+                    if summary.is_empty() {
+                        summary.push_str("Unread");
+                    } else {
+                        summary.insert_str(0, "Unread · ");
+                    }
+                }
                 (
                     context.clamped_row(&item.title, 2, true),
-                    context.one_line_row(
-                        &format!(
-                            "{}{}",
-                            if self.article_was_read(item) == Some(false) {
-                                "Unread · "
-                            } else {
-                                ""
-                            },
-                            byline(item, now)
-                        ),
-                        true,
-                    ),
+                    context.one_line_row(&summary, true),
                 )
             })
             .collect();
@@ -4526,13 +4520,13 @@ mod tests {
         // Progress is never answered here, and its notice would stand in
         // front of this one.
         runner.app_mut().progress.failed = false;
-        let notice = runner.app_mut().article_notice().unwrap_or_default();
+        let notice = runner.app_mut().article_notice(&[]).unwrap_or_default();
         assert!(notice.contains(FAILED), "the feed it failed in: {notice:?}");
 
         let app = runner.app_mut();
         app.open = Some(1);
         app.items.clear();
-        let notice = app.article_notice().unwrap_or_default();
+        let notice = app.article_notice(&[]).unwrap_or_default();
         assert!(!notice.contains(FAILED), "another feed said it: {notice:?}");
     }
 
@@ -4890,6 +4884,40 @@ mod tests {
     }
 
     #[test]
+    fn unread_labels_distinguish_articles_only_in_a_mixed_feed() {
+        let mut app = Feeds {
+            loaded: true,
+            view: View::Items,
+            open: Some(0),
+            subscriptions: following(),
+            items: ["First", "Second"]
+                .map(|title| super::feed::Item {
+                    title: title.into(),
+                    body: "Short article".into(),
+                    author: "Editor".into(),
+                    ..Default::default()
+                })
+                .to_vec(),
+            ..Feeds::default()
+        };
+        app.progress.load(kobo_sdk::StoreResult::Loaded {
+            key: super::progress::KEY.into(),
+            value: None,
+        });
+        let mut runner = AppRunner::new(app);
+        let list = runner.app().articles(&runner.context());
+        assert!(format!("{list:?}").contains("2 unread of 2 articles."));
+        let rows = rows_of(&list);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.summary == "Editor"));
+        runner.action(action_id("item-0"));
+        runner.action(kobo_sdk::ActionId::BACK);
+        let rows = rows_of(&runner.app().articles(&runner.context()));
+        assert_eq!(rows[0].summary, "Editor");
+        assert_eq!(rows[1].summary, "Unread · Editor");
+    }
+
+    #[test]
     fn opening_an_article_persists_read_status_and_new_content_is_unread() {
         let mut items = super::feed::parse(ATOM.as_bytes()).unwrap().items;
         // With no link there is no page to wait for, so the item opens at
@@ -5049,6 +5077,31 @@ mod tests {
         runner.action(kobo_sdk::ActionId::BACK);
         assert_eq!(runner.app_mut().view, View::Items);
         assert_eq!(runner.app_mut().matching_items(), vec![0, 1]);
+    }
+
+    #[test]
+    fn a_relative_link_in_a_feed_opens_in_browse() {
+        let mut runner = AppRunner::new(Feeds {
+            loaded: true,
+            view: View::Items,
+            open: Some(0),
+            subscriptions: following(),
+            items: vec![super::feed::Item {
+                title: "The night sky".into(),
+                link: "https://example.com/story/".into(),
+                html: r#"<p>See the <a href="../sky#west">sky chart</a>.</p>"#.to_owned()
+                    + &format!("<p>{}</p>", "It was a long watch. ".repeat(60)),
+                body: "It was a long watch. ".repeat(60),
+                ..super::feed::Item::default()
+            }],
+            ..Feeds::default()
+        });
+        runner.action(action_id("item-0"));
+        let url = "https://example.com/sky#west";
+        assert_eq!(
+            runner.action(action_id(url)),
+            vec![kobo_sdk::Command::Launch(url.into())]
+        );
     }
 
     #[test]

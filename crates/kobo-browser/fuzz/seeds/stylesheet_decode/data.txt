@@ -1,0 +1,1 @@
+data:text/css,body%7Bcolor:red%7D

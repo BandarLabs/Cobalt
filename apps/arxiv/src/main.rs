@@ -127,11 +127,18 @@ const MAX_KEPT: usize = 96;
 
 /// The ceiling on one paper's full text.
 ///
-/// A rendered paper is mostly markup, and the ones that overrun this are
-/// review articles with four hundred references. Truncation is reported on the
-/// page rather than hidden, because a paper that simply stops is otherwise
-/// indistinguishable from one that ended.
-const FULL_TEXT_BYTES: u32 = 768 * 1024;
+/// `MathML` repeats each expression in several forms. Even a paper with
+/// few illustrations can exceed a megabyte. Allow a full transport packet
+/// and keep the existing incomplete-article warning for longer responses.
+const FULL_TEXT_BYTES: u32 = 4 * 1024 * 1024;
+
+// Bound both the download and the number of markup tokens the reader must
+// allocate. A dense table or MathML document can fit millions of tiny tags.
+fn within_render_budget(bytes: &[u8]) -> bool {
+    const MAX_TAGS: usize = 100_000;
+    bytes.len() <= FULL_TEXT_BYTES as usize
+        && bytes.iter().filter(|&&b| b == b'<').nth(MAX_TAGS).is_none()
+}
 
 /// The headings arXiv's subjects are offered under, in arXiv's own order.
 ///
@@ -1385,7 +1392,7 @@ impl Arxiv {
                 "This paper is too long to open completely, so only the beginning is shown.",
             );
         } else if self.formulae_as_text {
-            screen=screen.banner(BannerLevel::Info,"Some formulas in the full text are shown as text. This paper has more mathematics than the reader can draw.");
+            screen = screen.banner(BannerLevel::Info, "Some equations are shown in plain text.");
         }
         screen
     }
@@ -1732,6 +1739,25 @@ impl Arxiv {
         )
     }
 
+    // A date filter cannot recover a missing listing. Offer a way to
+    // reconnect alongside Retry when the reader is offline.
+    fn listing_failure(&self, screen: ScreenBuilder) -> Screen {
+        if self.listing_offline {
+            let failure = kobo_sdk::Failure::of(TaskError::Offline);
+            screen
+                .standard_state(failure.state, failure.advice)
+                .action_pair(
+                    (RETRY_LISTING, "Try again"),
+                    (kobo_sdk::JOIN_WIFI, "Join Wi-Fi"),
+                )
+        } else {
+            screen
+                .error_state(self.trouble.clone().unwrap_or_default())
+                .primary_button(RETRY_LISTING, "Try again")
+        }
+        .build()
+    }
+
     fn listing(&self, context: &Context) -> Screen {
         let title = self
             .query
@@ -1740,21 +1766,7 @@ impl Arxiv {
         let mut screen = ScreenBuilder::new("arxiv-listing").top_bar(title);
         let failed = self.papers.is_empty() && self.trouble.is_some();
         if failed && !self.waiting_for(Awaiting::Listing) {
-            // A listing that never arrived is not a listing with nothing in
-            // it, so it is drawn as the failure it is, with the way out of
-            // it. Off the network that is Join Wi-Fi beside Try again: the
-            // banner here used to say "Join Wi-Fi and try again" and offer
-            // only Try again, which fails the same way on a reader with no
-            // network. The date window is not offered either, since no date
-            // range brings a listing back that the network never sent.
-            return if self.listing_offline {
-                screen.failure_state(kobo_sdk::Failure::of(TaskError::Offline), RETRY_LISTING)
-            } else {
-                screen
-                    .error_state(self.trouble.clone().unwrap_or_default())
-                    .primary_button(RETRY_LISTING, "Try again")
-            }
-            .build();
+            return self.listing_failure(screen);
         }
         if let Some(trouble) = &self.trouble {
             screen = screen.banner(BannerLevel::Attention, trouble.clone());
@@ -2061,6 +2073,12 @@ impl Arxiv {
     }
 
     fn took_full_text(&mut self, context: &mut Context, bytes: &[u8]) {
+        if !within_render_budget(bytes) {
+            self.from_legacy = false;
+            self.trouble =
+                Some("This paper is too complex to display. Try the PDF instead.".into());
+            return;
+        }
         let Ok(html) = std::str::from_utf8(bytes) else {
             self.trouble = Some("That rendering was not text.".to_owned());
             return;
@@ -2100,6 +2118,7 @@ impl Arxiv {
                 Some("arXiv has no readable rendering of this paper, only a PDF.".to_owned());
             return;
         }
+        self.book.set_web_source(&origin);
         self.formulae_as_text = self.book.formulae_as_text();
         // A rendering cut off at the byte ceiling has no closing tag, which is
         // the honest signal: the fetched bytes are markup, and a paper can sit
@@ -3287,7 +3306,11 @@ impl Arxiv {
     fn took_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
         // The reader's own sleep, which is what carries a figure from bytes to
         // pixels a half-step at a time.
-        match self.book.woke(context, task, &outcome) {
+        let step = self.book.woke(context, task, &outcome);
+        if self.view == View::FullText {
+            self.formulae_as_text = self.book.formulae_as_text();
+        }
+        match step {
             Step::Elsewhere => {}
             Step::Quiet => return,
             Step::Repaint => {
@@ -4134,6 +4157,15 @@ mod tests {
 
     /// A paper cut off at the byte ceiling has no closing tag, and what did
     /// arrive is still the paper.
+    #[test]
+    fn dense_markup_is_rejected_before_parsing_a_download_or_cached_paper() {
+        assert!(!super::within_render_budget(&b"<i>".repeat(100_001)));
+        let mut plain = vec![b'a'; super::FULL_TEXT_BYTES as usize];
+        assert!(super::within_render_budget(&plain));
+        plain.push(b'a');
+        assert!(!super::within_render_budget(&plain));
+    }
+
     #[test]
     fn a_rendering_cut_off_before_its_closing_tag_is_still_the_paper() {
         let cut = &RENDERED[..RENDERED.find("The first sentence.").unwrap() + 10];

@@ -3,10 +3,11 @@
   "display_name": "Hacker News",
   "short_label": "Hacker News",
   "summary": "Read Top, New, Ask, and Show stories with complete comment threads.",
-  "version": "1.0.24",
+  "version": "1.0.26",
+  "minimum_cobalt_version": "0.3.77",
   "glyph": "news",
   "capabilities": [
     "network"
   ],
-  "release_notes": "Articles open without the site's comment section, menus and tags. A page that used to stop after its first lines opens whole. A story that links to a PDF says so."
+  "release_notes": "Tap the domain to open the original in Browse, or the headline for comments."
 }

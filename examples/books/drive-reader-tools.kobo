@@ -7,13 +7,18 @@ tap River
 wait-for Marker 1
 tap-id reader-controls
 wait-for Page 1 of
-tap-id reader-bookmark
+expect Mark text
+expect Saved
+expect Find
+expect Show bar
+tap Bookmark
 wait-for Bookmarked
 shot books-bookmarked
-tap-id reader-marking
+tap Mark text
 wait-for Tap a paragraph to mark it
 tap Marker 2
-wait-for Marked: Marker 2
+wait-for Marked
+expect Marker 2
 shot books-marking
 tap Back to the book
 wait-idle
@@ -21,7 +26,7 @@ page next
 page next
 tap-id reader-controls
 wait-for Page 3 of
-tap-id reader-highlights
+tap Saved
 wait-for Marked passages
 expect Bookmarks
 expect Marker 2
@@ -53,14 +58,14 @@ expect-missing 20%
 expect-missing Aa
 expect-missing Page 1 of
 tap-id reader-controls
-tap-id reader-full-page
+tap Show bar
 wait-idle
 expect Aa
 expect-missing 100%
 expect Page 1 of
 shot books-bar-kept
 tap-id reader-controls
-tap-id reader-full-page
+tap Full page
 wait-idle
 expect-missing Aa
 expect-missing Page 1 of

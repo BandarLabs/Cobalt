@@ -1,13 +1,7 @@
 //! The month and its moons: a calendar a sleeping reader can be read from.
 //!
-//! The month the reader fell asleep in is set out week by week, and over
-//! each day is the moon as it stands that evening. The days of the four
-//! named phases carry the time the phase falls. Nothing on the page comes
-//! from a network or an account, and nothing on it is about the hour: a
-//! month of moons drawn on the third is as true on the twentieth, so a
-//! reader left asleep on a shelf is still showing a calendar and not a
-//! stopped clock. The day it fell asleep is ringed, and the foot says that
-//! is what the ring means.
+//! The ring marks the local date of this refresh. A missed day is skipped,
+//! including when a reader has slept into a new month.
 
 use super::moon::{lit_at, phases_between, Lit};
 use super::scene::{

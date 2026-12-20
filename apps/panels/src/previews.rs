@@ -10,7 +10,8 @@ const WIDTH: u32 = 160;
 const HEIGHT: u32 = 240;
 const MAX_PICTURES: usize = 32;
 const FIRST_HANDLE: u32 = 100;
-const MAGIC: &[u8] = b"PCV1";
+const GREY: &[u8] = b"PCV1";
+const RGB: &[u8] = b"PCV2";
 
 #[derive(Clone, Copy)]
 enum Position {
@@ -38,30 +39,44 @@ fn cache_name(key: &str) -> String {
 
 pub(super) fn encode(picture: &kobo_image::Picture) -> Option<Vec<u8>> {
     let picture = picture.fit(WIDTH, HEIGHT).ok()?;
-    let mut bytes = MAGIC.to_vec();
+    let mut bytes = if picture.colour().is_some() {
+        RGB
+    } else {
+        GREY
+    }
+    .to_vec();
     bytes.extend_from_slice(&u16::try_from(picture.width()).ok()?.to_le_bytes());
     bytes.extend_from_slice(&u16::try_from(picture.height()).ok()?.to_le_bytes());
-    bytes.extend_from_slice(picture.grey());
+    bytes.extend_from_slice(picture.colour().unwrap_or_else(|| picture.grey()));
     Some(bytes)
 }
 
-fn decode(bytes: &[u8]) -> Option<(u32, u32, &[u8])> {
-    if bytes.get(..4)? != MAGIC {
-        return None;
-    }
+fn decode(bytes: &[u8]) -> Option<kobo_image::Picture> {
+    let depth = match bytes.get(..4)? {
+        GREY => 1,
+        RGB => 3,
+        _ => return None,
+    };
     let width = u32::from(u16::from_le_bytes(bytes.get(4..6)?.try_into().ok()?));
     let height = u32::from(u16::from_le_bytes(bytes.get(6..8)?.try_into().ok()?));
     if !(1..=WIDTH).contains(&width)
         || !(1..=HEIGHT).contains(&height)
-        || bytes.len() != 8 + usize::try_from(width * height).ok()?
+        || bytes.len() != 8 + depth * usize::try_from(width * height).ok()?
     {
         return None;
     }
-    Some((width, height, &bytes[8..]))
+    if depth == 3 {
+        kobo_image::Picture::from_rgb(width, height, bytes[8..].to_vec()).ok()
+    } else {
+        kobo_image::Picture::from_grey(width, height, bytes[8..].to_vec()).ok()
+    }
 }
 
-pub(super) fn from_comic(bytes: &[u8], comic: &kobo_comic::Comic) -> Option<Vec<u8>> {
-    encode(&kobo_comic::page(bytes, comic, comic.metadata.cover.unwrap_or(0)).ok()?)
+pub(super) fn from_comic(bytes: &[u8], comic: &kobo_comic::Comic, colour: bool) -> Option<Vec<u8>> {
+    encode(
+        &kobo_comic::page_with_colour(bytes, comic, comic.metadata.cover.unwrap_or(0), colour)
+            .ok()?,
+    )
 }
 
 impl Previews {
@@ -88,7 +103,7 @@ impl Previews {
         }
     }
     fn put(&mut self, context: &mut Context, key: &str, bytes: &[u8]) {
-        let Some((width, height, grey)) = decode(bytes) else {
+        let Some(preview) = decode(bytes) else {
             return;
         };
         if let Some((handle, _)) = self.pictures.remove(key) {
@@ -106,7 +121,9 @@ impl Previews {
             .map(PictureHandle)
             .find(|handle| self.pictures.values().all(|(used, _)| used != handle))
             .expect("free preview handle");
-        if let Some(picture) = context.put_picture(handle, width, height, grey.to_vec()) {
+        let (width, height) = (preview.width(), preview.height());
+        let (grey, colour) = preview.into_planes();
+        if let Some(picture) = context.put_picture_shown(handle, width, height, grey, colour) {
             self.pictures.insert(key.into(), (handle, picture));
         }
     }
@@ -234,8 +251,18 @@ mod tests {
     }
     fn cover() -> Vec<u8> {
         let bytes = include_bytes!("../assets/a-small-garden.cbz");
-        from_comic(bytes, &kobo_comic::inspect(bytes).unwrap()).unwrap()
+        from_comic(bytes, &kobo_comic::inspect(bytes).unwrap(), false).unwrap()
     }
+    #[test]
+    fn cached_covers_keep_colour_and_still_read_old_grey_previews() {
+        let rgb = [206, 45, 21, 20, 172, 243];
+        let source = kobo_image::Picture::from_rgb(2, 1, rgb.to_vec()).unwrap();
+        let bytes = encode(&source).unwrap();
+        assert_eq!(decode(&bytes).unwrap().colour(), Some(rgb.as_slice()));
+        assert!(decode(&bytes[..bytes.len() - 1]).is_none());
+        assert!(decode(&cover()).unwrap().colour().is_none());
+    }
+
     #[test]
     fn corrupt_and_oversized_cached_covers_never_allocate_a_picture() {
         let valid = cover();

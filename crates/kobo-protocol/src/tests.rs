@@ -1799,6 +1799,60 @@ fn a_block_indent_and_an_initial_travel_from_protocol_eighteen() {
     assert_eq!((quiet.start_indent_em, quiet.initial_lines), (0, 0));
 }
 
+fn wrapped_paragraph(wrapping: kobo_ui::Wrapping) -> Screen {
+    Screen::new(
+        5,
+        vec![Node::RichText {
+            id: kobo_ui::NodeId(1),
+            text: "It was the best of times, it was the worst of times".to_owned(),
+            spans: Vec::new(),
+            links: Vec::new(),
+            presentation: kobo_ui::ParagraphPresentation {
+                alignment: kobo_ui::ParagraphAlignment::Justify,
+                wrapping,
+                ..kobo_ui::ParagraphPresentation::default()
+            },
+            selection: None,
+            formulae: Vec::new(),
+        }],
+    )
+}
+
+/// How a book's lines are broken reaches a runtime that breaks them that
+/// way, alongside the alignment it shares a byte with, and an older runtime
+/// is sent the alignment it has always read.
+#[test]
+fn how_a_paragraph_is_wrapped_travels_from_protocol_twenty_one() {
+    for wrapping in [
+        kobo_ui::Wrapping::LineByLine,
+        kobo_ui::Wrapping::WholeParagraph,
+        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish),
+        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish),
+    ] {
+        let sent = paragraph_of(&decoded_at(SWEEP_VERSION, wrapped_paragraph(wrapping)));
+        assert_eq!(sent.wrapping, wrapping);
+        assert_eq!(sent.alignment, kobo_ui::ParagraphAlignment::Justify);
+        let older = paragraph_of(&decoded_at(PDF_VERSION, wrapped_paragraph(wrapping)));
+        assert_eq!(older.wrapping, kobo_ui::Wrapping::LineByLine);
+        assert_eq!(older.alignment, kobo_ui::ParagraphAlignment::Justify);
+    }
+}
+
+#[test]
+fn epub_margins_and_continued_lines_travel_only_with_protocol_twenty_one() {
+    let mut screen = wrapped_paragraph(kobo_ui::Wrapping::WholeParagraph).with_reading(true);
+    screen.book_margins = true;
+    if let Node::RichText { presentation, .. } = &mut screen.nodes[0] {
+        presentation.continues = true;
+    }
+    let current = decoded_at(SWEEP_VERSION, screen.clone());
+    assert!(current.reading && current.book_margins);
+    assert!(paragraph_of(&current).continues);
+    let older = decoded_at(PDF_VERSION, screen);
+    assert!(older.reading && !older.book_margins);
+    assert!(!paragraph_of(&older).continues);
+}
+
 #[test]
 fn a_muted_run_keeps_its_tone_on_the_wire_alongside_every_other_style() {
     let every = kobo_ui::TextPresentation {
@@ -1809,6 +1863,7 @@ fn a_muted_run_keeps_its_tone_on_the_wire_alongside_every_other_style() {
         subscript: true,
         highlighted: true,
         muted: true,
+        ..kobo_ui::TextPresentation::default()
     };
     for style in [
         every,
@@ -2103,4 +2158,51 @@ fn a_notice_without_a_title_or_with_a_runaway_one_is_refused_at_both_ends() {
         };
         assert!(encode(&frame).is_err());
     }
+}
+
+#[test]
+fn compact_actions_keep_their_emphasis_on_the_wire() {
+    for emphasis in [
+        kobo_ui::Emphasis::Inline,
+        kobo_ui::Emphasis::CompactPrimary,
+        kobo_ui::Emphasis::Outlined,
+    ] {
+        let frame = Frame {
+            version: VERSION,
+            request_id: 42,
+            message: Message::SetScreen(Screen::new(
+                7,
+                vec![Node::Button {
+                    id: NodeId(1),
+                    action: kobo_ui::ActionId(2),
+                    label: "Check".into(),
+                    state: kobo_ui::ControlState::Enabled,
+                    emphasis,
+                }],
+            )),
+        };
+        assert_eq!(decode(&encode(&frame).unwrap()).unwrap(), frame);
+    }
+}
+
+#[test]
+fn pinch_actions_round_trip_with_or_without_a_hold() {
+    let plain = Screen::new(1, Vec::new()).with_pinch_zoom(ActionId(41), ActionId(42));
+    for screen in [plain.clone(), plain.clone().with_hold(ActionId(43))] {
+        let mut frame = Frame {
+            version: PINCH_VERSION,
+            request_id: 1,
+            message: Message::SetScreen(screen),
+        };
+        let bytes = encode(&frame).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), frame);
+        frame.version = PINCH_VERSION - 1;
+        assert!(encode(&frame).is_err());
+    }
+    let frame = Frame {
+        version: PINCH_VERSION,
+        request_id: 1,
+        message: Message::SetScreen(plain.with_pinch_zoom(ActionId::BACK, ActionId(42))),
+    };
+    assert!(encode(&frame).is_err());
 }

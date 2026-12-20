@@ -115,3 +115,135 @@ fn a_word_held_to_select_it_is_found_where_its_letters_were_drawn() {
     assert_eq!(rect.x, first.rect.x);
     assert_eq!(rect.x + rect.width, plain.rect.x + plain.rect.width);
 }
+
+#[test]
+fn only_the_first_line_loses_its_indent_and_the_last_line_stays_ragged() {
+    let handle = kerning();
+    with_reading_font(Some(handle), || {
+        let words = "one two three four five six seven";
+        let lines = wrap_indented_text(words, &[], 150, 60, FontSize::Body, Face::Reading, &[], 30);
+        assert_eq!(lines, ["one two", "three four five", "six seven"]);
+    });
+    drop_book_typesetter(handle);
+    assert_eq!(justification("no room", 20, Face::Reading), 0);
+    assert_eq!(justification("one two three four", 900, Face::Reading), 0);
+}
+
+#[test]
+fn justified_words_and_links_follow_the_same_expanded_spaces() {
+    let handle = kerning();
+    let words = "word ".repeat(28);
+    let screen = Screen::new(
+        1,
+        vec![Node::RichText {
+            id: NodeId(1),
+            text: words,
+            spans: Vec::new(),
+            formulae: Vec::new(),
+            links: vec![TextLink {
+                action: ActionId(11),
+                start: 40,
+                end: 44,
+            }],
+            presentation: ParagraphPresentation {
+                alignment: ParagraphAlignment::Justify,
+                ..ParagraphPresentation::PLAIN
+            },
+            selection: Some(TextSelection {
+                context: 1,
+                offset: 0,
+            }),
+        }],
+    )
+    .with_reading(true)
+    .with_reading_font(Some(handle))
+    .with_typography(Typography::Fine);
+    let layout = screen.layout_with(&CLARA_BW_METRICS, &Chrome::with_back(false));
+    drop_book_typesetter(handle);
+    let justified = layout
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, LayoutKind::JustifiedText(..)))
+        .unwrap();
+    let link = layout
+        .nodes
+        .iter()
+        .find(|n| n.kind == LayoutKind::InlineLink(ActionId(11)))
+        .unwrap();
+    let hit = layout
+        .text_hits
+        .iter()
+        .find(|(_, hit)| hit.start == 40)
+        .unwrap();
+    assert!(link.rect.x > justified.rect.x + 400);
+    assert_eq!(link.rect.x, hit.0.x);
+    assert_eq!(link.rect.width, 40);
+    assert!(layout
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, LayoutKind::RichText(_)) && !n.text_lines.is_empty()));
+}
+
+#[test]
+fn a_continued_line_shares_space_across_highlights_and_keeps_the_last_word_tappable() {
+    let handle = kerning();
+    let text = "word ".repeat(18) + "word";
+    let line = |continues| {
+        let mut screen = Screen::new(
+            1,
+            vec![Node::RichText {
+                id: NodeId(1),
+                text: text.clone(),
+                spans: vec![RichTextSpan {
+                    start: 5,
+                    end: 14,
+                    presentation: TextPresentation {
+                        highlighted: true,
+                        ..TextPresentation::default()
+                    },
+                }],
+                links: vec![TextLink {
+                    action: ActionId(11),
+                    start: 90,
+                    end: 94,
+                }],
+                presentation: ParagraphPresentation {
+                    alignment: ParagraphAlignment::Justify,
+                    wrapping: Wrapping::WholeParagraph,
+                    continues,
+                    ..ParagraphPresentation::PLAIN
+                },
+                selection: Some(TextSelection {
+                    context: 1,
+                    offset: 0,
+                }),
+                formulae: Vec::new(),
+            }],
+        )
+        .with_reading(true)
+        .with_reading_font(Some(handle));
+        screen.book_margins = true;
+        screen.page_turns = Some(PageTurns {
+            previous: ActionId(1),
+            next: ActionId(2),
+            menu: Some(ActionId(3)),
+            position: None,
+        });
+        let layout = screen.layout_for(&CLARA_BW_METRICS);
+        let link = layout
+            .nodes
+            .iter()
+            .find(|n| n.kind == LayoutKind::InlineLink(ActionId(11)))
+            .unwrap();
+        let hit = layout
+            .text_hits
+            .iter()
+            .find(|(_, hit)| hit.start == 90)
+            .unwrap();
+        assert_eq!(link.rect, hit.0);
+        link.rect.x + link.rect.width
+    };
+    assert_eq!(line(false), 53 + 940);
+    assert_eq!(line(true), 1072 - 53);
+    drop_book_typesetter(handle);
+}

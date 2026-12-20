@@ -59,6 +59,7 @@ struct Collected {
     username: Option<String>,
     password_env: Option<String>,
     password_file: Option<String>,
+    stdin: bool,
     target: Option<Target>,
     reader: Option<String>,
 }
@@ -68,6 +69,10 @@ fn collect(arguments: &[String], readers: bool) -> Result<Collected, String> {
     let mut rest = arguments;
     while let Some((flag, tail)) = rest.split_first() {
         let (value, tail) = match flag.as_str() {
+            "--stdin" if readers && !found.stdin => {
+                found.stdin = true;
+                (None, tail)
+            }
             "--sim" => {
                 if found.target.is_some() || found.reader.is_some() {
                     return Err(USAGE.to_owned());
@@ -150,7 +155,16 @@ pub(crate) fn connect(arguments: &[String]) -> Result<(), String> {
     if super::wants_help(arguments) && !arguments.is_empty() {
         return super::print_command_help(USAGE);
     }
+    // The Mac sends both secrets through one private pipe. Neither belongs
+    // in the process list, a temporary file or an error message.
     let found = collect(arguments, true)?;
+    if found.stdin
+        && (found.client_secret_file.is_some()
+            || found.password_file.is_some()
+            || found.password_env.is_some())
+    {
+        return Err(USAGE.to_owned());
+    }
     let destination = super::account::destination(
         found.target.map(|target| match target {
             Target::Sim => super::account::Destination::Sim,
@@ -179,6 +193,18 @@ pub(crate) fn connect(arguments: &[String]) -> Result<(), String> {
         "--client-id ID",
         found.client_id,
     )?;
+    if found.stdin {
+        let username = found.username.ok_or_else(|| missing("--username NAME"))?;
+        let (client_secret, password) = read_sign_in(std::io::stdin().lock())?;
+        return sign_in(Options {
+            server,
+            client_id,
+            client_secret,
+            username,
+            password,
+            target,
+        });
+    }
     let client_secret = match found.client_secret_file {
         Some(file) => secret_file(&file, "client secret")?,
         None if interactive => super::account::hidden("API client secret: ")?
@@ -203,6 +229,16 @@ pub(crate) fn connect(arguments: &[String]) -> Result<(), String> {
         password,
         target,
     })
+}
+
+fn read_sign_in(input: impl std::io::Read) -> Result<(String, String), String> {
+    let invalid = "Enter your Wallabag client secret and password.";
+    let pair: (String, String) =
+        serde_json::from_reader(input.take(32_768)).map_err(|_| invalid)?;
+    if pair.0.is_empty() || pair.1.is_empty() || pair.0.len() > 4096 || pair.1.len() > 4096 {
+        return Err(invalid.into());
+    }
+    Ok(pair)
 }
 
 fn login(arguments: &[String]) -> Result<(), String> {
@@ -375,6 +411,23 @@ fn remote(host: &str, script: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn private_input_preserves_spaces_and_never_echoes_bad_input() {
+        assert_eq!(
+            super::read_sign_in(&br#"["secret"," pass "]"#[..])
+                .unwrap()
+                .1,
+            " pass "
+        );
+        let words = ["--sim", "--stdin"].map(str::to_owned);
+        assert!(super::collect(&words, true).unwrap().stdin);
+        assert!(super::collect(&words, false).is_err());
+        assert!(super::collect(&["--stdin".into(), "--stdin".into()], true).is_err());
+        assert!(!super::read_sign_in(&b"private"[..])
+            .unwrap_err()
+            .contains("private"));
+    }
+
     #[test]
     fn flag_like_hosts_fail_before_input_or_network() {
         let base = [

@@ -137,7 +137,7 @@ pub(super) fn run_json(program: &Path, line: &[String]) -> Result<Value, Respons
         .args(line)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|error| failed(&format!("Could not run the kobo command: {error}")))?;
+        .map_err(|error| failed(&format!("Couldn’t start the Cobalt helper. {error}")))?;
     if !output.status.success() {
         return Err(command_failed(&output));
     }
@@ -148,7 +148,9 @@ pub(super) fn run_json(program: &Path, line: &[String]) -> Result<Value, Respons
         .find(|line| line.trim_start().starts_with('{'));
     let value: Value = last
         .and_then(|line| serde_json::from_str(line).ok())
-        .ok_or_else(|| failed("The kobo command did not answer in JSON."))?;
+        .ok_or_else(|| {
+            failed("Cobalt couldn’t read the helper’s response. Check for updates and try again.")
+        })?;
     Ok(match value.get("data") {
         Some(data) if value.get("command").is_some() => data.clone(),
         _ => value,
@@ -156,12 +158,12 @@ pub(super) fn run_json(program: &Path, line: &[String]) -> Result<Value, Respons
 }
 
 /// Runs a change and waits for it, answering what it said.
-fn run_change(program: &Path, line: &[String]) -> Result<String, Response> {
+pub(super) fn run_change(program: &Path, line: &[String]) -> Result<String, Response> {
     let output = std::process::Command::new(program)
         .args(line)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|error| failed(&format!("Could not run the kobo command: {error}")))?;
+        .map_err(|error| failed(&format!("Couldn’t start the Cobalt helper. {error}")))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {
@@ -253,6 +255,10 @@ fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), S
     };
     let wrong = || format!("That is not a value for {what}.");
     let line = match what {
+        "sleep.appearance" => {
+            let mode = kobod::appearance::Choice::from_word(value).ok_or_else(wrong)?;
+            words(&["appearance", mode.word()])
+        }
         "sleep.stay" => words(&["sleep", "stay", on_off(value).ok_or_else(wrong)?]),
         "sleep.after" => {
             let minutes = ["5", "15", "30", "60"]
@@ -260,6 +266,12 @@ fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), S
                 .find(|minutes| *minutes == value)
                 .ok_or_else(wrong)?;
             words(&["sleep", "after", minutes])
+        }
+        "wallpaper.edition" if kobo_ui::NewsEdition::parse(value).is_some() => {
+            words(&["wallpaper", "edition", value])
+        }
+        "wallpaper.mode" if matches!(value, "auto" | "battery") => {
+            words(&["wallpaper", "mode", value])
         }
         "wallpaper.choose" => words(&["wallpaper", "choose", plain_name(value).ok_or_else(wrong)?]),
         "wallpaper.rm" => words(&["wallpaper", "rm", plain_name(value).ok_or_else(wrong)?]),
@@ -275,6 +287,9 @@ fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), S
             let which = what.trim_start_matches("updates.");
             words(&["updates", which, on_off(value).ok_or_else(wrong)?])
         }
+        // A check asked of the Cobalt open on the reader. It takes no
+        // value: there is one thing to ask.
+        "updates.now" if value.is_empty() => words(&["updates", "now"]),
         "updates.channel" => {
             let channel = ["stable", "beta"]
                 .into_iter()
@@ -913,6 +928,19 @@ mod tests {
         assert_eq!(line("sleep.stay", "true").unwrap(), "sleep stay on");
         assert_eq!(line("sleep.after", "30").unwrap(), "sleep after 30");
         assert!(line("sleep.after", "7").is_err());
+        for mode in ["light", "dark", "auto"] {
+            assert_eq!(
+                line("sleep.appearance", mode).unwrap(),
+                format!("appearance {mode}")
+            );
+            assert_eq!(change_line("sleep.appearance", mode).unwrap().1, "sleep");
+        }
+        assert!(line("sleep.appearance", "unknown").is_err());
+        assert_eq!(
+            line("wallpaper.edition", "IN:top,science").unwrap(),
+            "wallpaper edition IN:top,science"
+        );
+        assert!(line("wallpaper.edition", "IN:top,--sim").is_err());
         assert_eq!(line("wallpaper.logo", "top").unwrap(), "wallpaper logo top");
         assert_eq!(
             line("wallpaper.choose", "picture-harbour.jpg").unwrap(),
@@ -933,6 +961,9 @@ mod tests {
             "updates channel beta"
         );
         assert_eq!(line("updates.apps", "off").unwrap(), "updates apps off");
+        // One thing to ask, so it takes no value and refuses one.
+        assert_eq!(line("updates.now", "").unwrap(), "updates now");
+        assert!(line("updates.now", "--volume").is_err());
         assert_eq!(
             line("timezone.set", "Asia/Calcutta").unwrap(),
             "timezone set Asia/Kolkata"

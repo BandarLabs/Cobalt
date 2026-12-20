@@ -297,6 +297,7 @@ const SORTS: [(&str, &str); 2] = [("sort-newest", "Newest"), ("sort-title", "Tit
 /// stay silent: saying no by being drawn unavailable is their whole point.
 const SPECIMENS: &[(&str, &str)] = &[
     ("button-primary", "You pressed Download."),
+    ("button-skip", "You pressed Skip."),
     ("button-one", "You pressed Keep."),
     ("button-two", "You pressed Discard."),
     ("button-second", "You pressed Keep both."),
@@ -517,7 +518,7 @@ impl Gallery {
             (Tab::Text, 2) => &[
                 Part {
                     draw: Gallery::marks_page,
-                    calls: "heading_at_level, byline, folding_byline",
+                    calls: "heading_at_level, coloured_heading_at_level, coloured_quote, folding_byline",
                 },
                 Part {
                     draw: Gallery::quoted_page,
@@ -525,7 +526,7 @@ impl Gallery {
                 },
                 Part {
                     draw: Gallery::linked_text_page,
-                    calls: "rich_text, text_linking, rich_text_linking, hold",
+                    calls: "rich_text, text_linking, rich_text_linking, text_with_web_links, hold",
                 },
             ],
             (Tab::Text, _) => &[
@@ -615,7 +616,7 @@ impl Gallery {
             (Tab::Input, 0) => &[
                 Part {
                     draw: Gallery::buttons_page,
-                    calls: "primary_button, buttons, button_with_state, disabled_button",
+                    calls: "action_pair, choices, outlined_button, disabled_button",
                 },
                 Part {
                     draw: Gallery::stepper_page,
@@ -662,10 +663,16 @@ impl Gallery {
                 draw: Gallery::overlay_page,
                 calls: "top_bar_overflow, row_overflow, rows_with_menu, modal",
             }],
-            (Tab::States, 0) => &[Part {
-                draw: Gallery::nothing_page,
-                calls: "empty_state",
-            }],
+            (Tab::States, 0) => &[
+                Part {
+                    draw: Gallery::nothing_page,
+                    calls: "empty_state",
+                },
+                Part {
+                    draw: |_, screen| screen.loading_page("Opening the shelf", Some((3, 8))),
+                    calls: "loading_page",
+                },
+            ],
             (Tab::States, 1) => &[Part {
                 draw: Gallery::offline_page,
                 calls: "failure_state",
@@ -914,7 +921,7 @@ impl Gallery {
                 // never reaches the end would leave the last two steps of the
                 // job unreachable. The same admission the transfer page
                 // makes with its "Pretend it fails" button.
-                .button("flow-finish", "Let it finish"),
+                .primary_button("flow-finish", "Let it finish"),
             Step::Arrived => screen
                 .banner(BannerLevel::Info, "Mrs Dalloway is on this device.")
                 .section("Ready")
@@ -1013,8 +1020,20 @@ impl Gallery {
     /// The marks a document makes: heading levels, bylines, quoted roles, a
     /// table and text that carries links.
     fn marks_page(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        let ink = TextPresentation {
+            foreground: Some([32, 80, 152]),
+            ..TextPresentation::default()
+        };
         let screen = screen
-            .heading_at_level(2, "A second-level heading")
+            .coloured_heading_at_level(
+                2,
+                "A second-level heading",
+                vec![RichTextSpan {
+                    start: 2,
+                    end: "A second-level".len(),
+                    presentation: ink,
+                }],
+            )
             .heading_at_level(3, "and a third under it")
             .byline(0, "Set by the byline, which is who said this and when")
             .folding_byline(
@@ -1030,7 +1049,15 @@ impl Gallery {
             );
         if self.replies_open {
             screen
-                .quote(1, "The first reply.")
+                .coloured_quote(
+                    1,
+                    "The first reply.",
+                    vec![RichTextSpan {
+                        start: 4,
+                        end: "The first".len(),
+                        presentation: ink,
+                    }],
+                )
                 .quote(1, "The second.")
                 .quote(
                     1,
@@ -1052,14 +1079,17 @@ impl Gallery {
                     TableRow {
                         header: true,
                         cells: vec!["Size".into(), "Space it takes".into()],
+                        spans: Vec::new(),
                     },
                     TableRow {
                         header: false,
                         cells: vec!["Tiny".into(), "2½ by 2½ ft".into()],
+                        spans: Vec::new(),
                     },
                     TableRow {
                         header: false,
                         cells: vec!["Small".into(), "5 by 5 ft".into()],
+                        spans: Vec::new(),
                     },
                 ],
                 // Empty rather than a pair of ratios: the weights are the
@@ -1110,7 +1140,7 @@ impl Gallery {
                 "Plain text can carry a link to somewhere else in the same document.",
                 [("link-target", 31, 40)],
             )
-            .spacer(Space::Small)
+            .text_with_web_links("Open https://example.org in Browse.")
             // A hold is not drawn; it is the gesture that opens the marking
             // list in the reader, and it is named here so the route can use it.
             .hold("hold-here")
@@ -1300,13 +1330,13 @@ impl Gallery {
     /// Every way the toolkit offers a verb, including the ones that say no.
     fn buttons_page(_: &Self, screen: ScreenBuilder) -> ScreenBuilder {
         screen
-            .section("One dominant verb, and the rest")
-            .primary_button("button-primary", "Download")
+            .section("Primary action and alternatives")
+            .action_pair(("button-skip", "Skip"), ("button-primary", "Download"))
             // The same verb, refused: a control that cannot act says so by
             // being drawn as unavailable rather than by doing nothing.
             .primary_button_with_state("button-primary-off", "Download", ControlState::Disabled)
-            .buttons([("button-one", "Keep"), ("button-two", "Discard")])
-            .button_with_state("button-second", "Keep both", ControlState::Enabled)
+            .choices([("button-one", "Keep"), ("button-two", "Discard")])
+            .outlined_button("button-second", "Keep both")
             .disabled_button("button-off", "Nothing to save")
     }
 
@@ -1543,7 +1573,7 @@ impl Gallery {
             screen
         };
         screen
-            .button("folio-button", "Content-width action")
+            .inline_action("folio-button", "Content-width action")
             .page_rail(0, 3)
     }
 
@@ -1700,7 +1730,7 @@ impl Gallery {
             )
             // A control whose state is the point of it is drawn filled when on.
             .control_on("control-bookmark", self.bookmarked)
-            .button("open-confirm", "Delete this shelf")
+            .button_with_state("open-confirm", "Delete this shelf", ControlState::Enabled)
             .compose(|screen| {
                 // A confirmation is an overlay, so it is drawn only while it
                 // is being asked. Built unconditionally it is a modal on the
@@ -1708,7 +1738,7 @@ impl Gallery {
                 // everything else -- which is how this page spent an
                 // afternoon appearing to have a dead tab bar.
                 if self.floating == Some(Floating::Confirm) {
-                    screen.confirm(
+                    screen.confirm_loss(
                         "Delete this shelf?",
                         "The books stay on the device. Only the shelf goes.",
                         ("confirm-yes", "Delete shelf"),
@@ -1827,11 +1857,17 @@ impl Gallery {
                     "Version 1.4",
                     Glyph::Book,
                 ),
-                ("store-moths", "Moths", "Installed", Glyph::Book),
+                (
+                    "store-moths",
+                    "Moths",
+                    "Installed · example.org",
+                    Glyph::Book,
+                ),
             ])
             .row_button("store-birds", "store-birds-update", "Update")
             .row_badge("store-birds", 3)
             .row_menu("store-moths", "store-moths-page")
+            .row_source("store-moths", "https://example.org/", "example.org")
     }
 
     /// A checklist, which is a row whose value is whether it is done.
@@ -2118,7 +2154,7 @@ impl Gallery {
                 RowLead::from(Glyph::Rss),
                 "menu-one-more",
             )])
-            .button("open-sheet", "Open a modal");
+            .outlined_button_with_state("open-sheet", "Open a modal", ControlState::Enabled);
         if self.floating == Some(Floating::Sheet) {
             screen.dialog("Details", "sheet-close", |sheet| {
                 sheet
@@ -2178,7 +2214,8 @@ impl Gallery {
         if !self.loading && self.outcome.is_none() {
             // Nothing has been asked for yet, which is a splash rather than a
             // section with an empty line under it.
-            return Self::splash_demonstration(screen).button("start-fetch", "Start a request");
+            return Self::splash_demonstration(screen)
+                .compact_primary("start-fetch", "Start a request");
         }
         let screen = screen.section("Work with no bytes at all");
         if self.loading {
@@ -2188,7 +2225,7 @@ impl Gallery {
         } else {
             screen
                 .secondary(self.outcome.as_deref().unwrap_or("Idle."))
-                .button("start-fetch", "Start a request")
+                .compact_primary("start-fetch", "Start a request")
         }
     }
 
@@ -3654,7 +3691,13 @@ mod tests {
         const BUILDER: &str = include_str!("../../../crates/kobo-sdk/src/builder.rs");
         // Not controls: they build, inspect or arrange, and there is nothing
         // for an eye to check.
-        const NOT_DRAWN: [(&str, &str); 13] = [
+        const NOT_DRAWN: [(&str, &str); 19] = [
+            ("pinch_zoom", "binds two-finger gestures to existing actions without drawing a control"),
+            ("picture_links", "adds invisible hit regions to the picture already shown"),
+            ("browser_scrollbar", "uses the compact browser bar's page controls in place of the gallery tabs"),
+            ("compact_browser_bar", "a protocol 19 navigation bar that replaces the gallery tabs and cannot open on older supported runtimes"),
+            ("loading_browser_bar", "the same browser bar with Stop while Browse loads a page"),
+            ("recovery_browser_bar", "the same browser bar with recovery actions after a failed load"),
             ("new", "starts a screen"),
             ("build", "ends one"),
             (

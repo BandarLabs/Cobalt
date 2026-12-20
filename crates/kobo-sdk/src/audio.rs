@@ -647,7 +647,9 @@ impl AudioPlayer {
         if let Some(sleep) = self.sleep_fact() {
             facts.push(("Sleep", sleep));
         }
-        facts.push(("Output", output.to_owned()));
+        if self.secondary_action.is_some() || !shape.cover {
+            facts.push(("Output", output.to_owned()));
+        }
         let controls_shown = self.audio_available != Availability::Unavailable;
         if controls_shown && shape.one_row {
             facts.push(("Volume", format!("{}%", self.volume)));
@@ -673,7 +675,16 @@ impl AudioPlayer {
         let hero = |screen: ScreenBuilder| {
             screen.hero(
                 self.cover.filter(|_| shape.cover),
-                26,
+                if self.trouble.is_some()
+                    || self.slept
+                    || self.playback == AudioPlaybackState::Finished
+                {
+                    26
+                } else if !self.chapters().is_empty() && !shape.side_by_side {
+                    28
+                } else {
+                    33
+                },
                 &title,
                 byline,
                 facts,
@@ -696,7 +707,14 @@ impl AudioPlayer {
                 ],
             )
         } else {
-            transport(hero(screen))
+            let overview = hero(screen);
+            transport(
+                if shape.cover && self.cover.is_some() && self.trouble.is_none() && !self.slept {
+                    overview.spacer(crate::Space::Medium)
+                } else {
+                    overview
+                },
+            )
         };
         // Marked, because these are the two verbs a player screen offers and
         // both have a picture everyone already reads. The words stay: they are
@@ -710,7 +728,14 @@ impl AudioPlayer {
                 ),
                 (name.clone(), label.clone(), Some(*glyph)),
             ]),
-            None => screen.bottom_action_marked(OUTPUT, "Bluetooth audio output", Glyph::Bluetooth),
+            None if !shape.cover => {
+                screen.bottom_action_marked(OUTPUT, "Bluetooth audio output", Glyph::Bluetooth)
+            }
+            None => {
+                screen
+                    .fill()
+                    .rows([(OUTPUT, "Bluetooth audio output", output, Glyph::Bluetooth)])
+            }
         };
         screen.build()
     }
@@ -816,7 +841,7 @@ impl AudioPlayer {
         // Three words rather than three rows: the chapter is a fact in the
         // hero, the speed is on its own button, and the sleep timer says
         // when it is set. What these open is where the details live.
-        screen.buttons([
+        screen.choices([
             (CHAPTERS, "Chapters".to_owned()),
             (SPEED, speed_label(self.speed_percent)),
             (SLEEP, "Sleep".to_owned()),

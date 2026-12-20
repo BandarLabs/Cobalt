@@ -1249,3 +1249,14 @@ fn a_book_that_will_not_decode_says_what_to_do_instead_of_offering_a_player() {
     app.listed(&context, &entries, false);
     assert!(!format!("{:?}", app.screen(&context)).contains("Now playing"));
 }
+
+#[test]
+fn player_artwork_keeps_its_colour_only_on_colour_panels() {
+    let rgb = [208, 32, 76].repeat(120 * 150);
+    let png = kobo_image::encode_png_rgb(120, 150, &rgb).unwrap();
+    let colour = super::cover_picture(&png, true).unwrap();
+    assert_eq!(colour.colour(), Some(rgb.as_slice()));
+    let bw = super::cover_picture(&png, false).unwrap();
+    assert!(bw.colour().is_none());
+    assert_eq!(bw.grey(), colour.grey());
+}

@@ -13,24 +13,35 @@ use std::fmt::Write as _;
 
 use kobo_image::Picture;
 
-/// A cover drawn to a tile's size, in the panel's greys.
+/// A tile-sized cover. Only colour readers keep an RGB plane.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Thumb {
     pub width: u32,
     pub height: u32,
     pub grey: Vec<u8>,
+    pub colour: Option<Vec<u8>>,
 }
 
 impl Thumb {
+    fn from_picture(picture: Picture) -> Self {
+        let (width, height) = (picture.width(), picture.height());
+        let (grey, colour) = picture.into_planes();
+        Self {
+            width,
+            height,
+            grey,
+            colour,
+        }
+    }
+
     /// The same picture at another size, cropped to fill it.
     fn scaled(&self, width: u32, height: u32) -> Option<Self> {
-        let picture = Picture::from_grey(self.width, self.height, self.grey.clone()).ok()?;
-        let fitted = picture.cover(width, height).ok()?;
-        Some(Self {
-            width: fitted.width(),
-            height: fitted.height(),
-            grey: fitted.into_grey(),
-        })
+        let picture = match &self.colour {
+            Some(rgb) => Picture::from_rgb(self.width, self.height, rgb.clone()),
+            None => Picture::from_grey(self.width, self.height, self.grey.clone()),
+        }
+        .ok()?;
+        Some(Self::from_picture(picture.cover(width, height).ok()?))
     }
 }
 
@@ -43,35 +54,40 @@ const MIN_COVER_PX: u32 = 96;
 
 /// Draws a book's own cover picture to fill a tile.
 #[must_use]
-pub fn thumbnail(cover: &[u8], width: u32, height: u32) -> Option<Thumb> {
-    let picture = kobo_image::decode(cover).ok()?;
+pub fn thumbnail(cover: &[u8], width: u32, height: u32, colour: bool) -> Option<Thumb> {
+    let picture = kobo_image::decode_for_panel(cover, colour).ok()?;
     if picture.width() < MIN_COVER_PX || picture.height() < MIN_COVER_PX {
         return None;
     }
     let mut fitted = picture.cover(width, height).ok()?;
-    fitted.dither(kobo_image::PANEL_GREYS);
-    Some(Thumb {
-        width: fitted.width(),
-        height: fitted.height(),
-        grey: fitted.into_grey(),
-    })
+    if !colour {
+        fitted.dither(kobo_image::PANEL_GREYS);
+    }
+    Some(Thumb::from_picture(fitted))
 }
 
 /// A kept cover, as the store holds it.
 #[must_use]
 pub fn to_png(thumb: &Thumb) -> Option<Vec<u8>> {
-    kobo_image::encode_png_grey(thumb.width, thumb.height, &thumb.grey).ok()
+    match &thumb.colour {
+        Some(rgb) => kobo_image::encode_png_rgb(thumb.width, thumb.height, rgb),
+        None => kobo_image::encode_png_grey(thumb.width, thumb.height, &thumb.grey),
+    }
+    .ok()
 }
 
-/// A kept cover read back.
+/// A kept cover read back. Older releases wrote greyscale PNGs on every
+/// panel. Treat them as a cache miss on colour readers so the next read
+/// replaces them in place. Even monochrome artwork is saved as RGB there.
 #[must_use]
-pub fn from_png(bytes: &[u8]) -> Option<Thumb> {
-    let picture = kobo_image::decode(bytes).ok()?;
-    Some(Thumb {
-        width: picture.width(),
-        height: picture.height(),
-        grey: picture.into_grey(),
-    })
+pub fn from_png(bytes: &[u8], colour: bool) -> Option<Thumb> {
+    // PNG IHDR colour type: 0 is greyscale, 2 is truecolour.
+    if colour && bytes.get(25) != Some(&2) {
+        return None;
+    }
+    Some(Thumb::from_picture(
+        kobo_image::decode_for_panel(bytes, colour).ok()?,
+    ))
 }
 
 /// The store key a book's cover is kept under.
@@ -99,9 +115,19 @@ pub fn key(id: &str, bytes: u32, listed: &str) -> String {
 /// board. A lettered cover there showed the middle of its title, cut off by
 /// the book in front, as a stray fragment of a word.
 #[must_use]
-pub fn stack(covers: &[Option<&Thumb>], width: u32, height: u32) -> Vec<u8> {
-    let (canvas_width, canvas_height) = (width as usize, height as usize);
-    let mut canvas = vec![0xFF_u8; canvas_width * canvas_height];
+pub fn stack(covers: &[Option<&Thumb>], width: u32, height: u32) -> Thumb {
+    let pixels = width as usize * height as usize;
+    let mut canvas = Thumb {
+        width,
+        height,
+        grey: vec![0xFF; pixels],
+        colour: covers
+            .iter()
+            .take(3)
+            .flatten()
+            .any(|t| t.colour.is_some())
+            .then(|| vec![0xFF; 3 * pixels]),
+    };
     let count = u32::try_from(covers.len().min(3)).unwrap_or(3);
     if count == 0 || width == 0 || height == 0 {
         return canvas;
@@ -131,6 +157,7 @@ pub fn stack(covers: &[Option<&Thumb>], width: u32, height: u32) -> Vec<u8> {
             None => Some(Thumb {
                 width: cover_width,
                 height: cover_height,
+                colour: None,
                 grey: vec![BOARD; (cover_width * cover_height) as usize],
             }),
         };
@@ -139,14 +166,7 @@ pub fn stack(covers: &[Option<&Thumb>], width: u32, height: u32) -> Vec<u8> {
         };
         let x = left + step * place;
         let y = bottom.saturating_sub(cover_height);
-        paint(
-            &mut canvas,
-            canvas_width,
-            canvas_height,
-            &scaled,
-            x as usize,
-            y as usize,
-        );
+        paint(&mut canvas, &scaled, x as usize, y as usize);
     }
     canvas
 }
@@ -155,17 +175,21 @@ pub fn stack(covers: &[Option<&Thumb>], width: u32, height: u32) -> Vec<u8> {
 const BOARD: u8 = 0xD8;
 
 /// Copies one cover onto the canvas with its gap and its edge.
-fn paint(canvas: &mut [u8], width: usize, height: usize, cover: &Thumb, x: usize, y: usize) {
+fn paint(canvas: &mut Thumb, cover: &Thumb, x: usize, y: usize) {
     const GAP: usize = 3;
     const EDGE: u8 = 0x30;
+    let (width, height) = (canvas.width as usize, canvas.height as usize);
     let (cover_width, cover_height) = (cover.width as usize, cover.height as usize);
     let left = x.saturating_sub(GAP);
     let top = y.saturating_sub(GAP);
     let right = (x + cover_width + GAP).min(width);
     let bottom = (y + cover_height + GAP).min(height);
     for row in top..bottom {
-        for column in left..right {
-            canvas[row * width + column] = 0xFF;
+        let start = row * width + left;
+        let end = row * width + right;
+        canvas.grey[start..end].fill(0xFF);
+        if let Some(rgb) = &mut canvas.colour {
+            rgb[start * 3..end * 3].fill(0xFF);
         }
     }
     for row in 0..cover_height {
@@ -180,11 +204,19 @@ fn paint(canvas: &mut [u8], width: usize, height: usize, cover: &Thumb, x: usize
             }
             let edge =
                 row == 0 || column == 0 || row + 1 == cover_height || column + 1 == cover_width;
-            canvas[canvas_row * width + canvas_column] = if edge {
-                EDGE
-            } else {
-                cover.grey[row * cover_width + column]
-            };
+            let source = row * cover_width + column;
+            let target = canvas_row * width + canvas_column;
+            let grey = if edge { EDGE } else { cover.grey[source] };
+            canvas.grey[target] = grey;
+            if let Some(rgb) = &mut canvas.colour {
+                let pixel = &mut rgb[target * 3..target * 3 + 3];
+                match &cover.colour {
+                    Some(colour) if !edge => {
+                        pixel.copy_from_slice(&colour[source * 3..source * 3 + 3]);
+                    }
+                    _ => pixel.fill(grey),
+                }
+            }
         }
     }
 }
@@ -361,6 +393,26 @@ pub struct Recent {
 }
 
 impl Recent {
+    /// A book that has arrived on the card and has not been opened: it has a
+    /// place among the recent ones and no page.
+    ///
+    /// Kept as a page count of nothing rather than as a field of its own, so
+    /// the record on the card is the one it always was.
+    #[must_use]
+    pub fn arrived(id: String) -> Self {
+        Self {
+            id,
+            page: 0,
+            pages: 0,
+        }
+    }
+
+    /// Whether the owner has had this book open. See [`Self::arrived`].
+    #[must_use]
+    pub const fn opened(&self) -> bool {
+        self.pages > 0
+    }
+
     /// How far in, as a whole percentage. A book is not finished until its
     /// last page, so the rounding is down.
     #[must_use]
@@ -369,6 +421,24 @@ impl Recent {
         let page = u64::from(self.page.min(self.pages));
         u8::try_from(page * 100 / pages).unwrap_or(100)
     }
+}
+
+/// Cuts the recent books down to the newest `opened` that were opened and
+/// the newest `arrived` that have only arrived.
+///
+/// Counted apart, so that books copied over in a batch never push out one
+/// the owner was reading.
+pub fn trim_recent(recent: &mut Vec<Recent>, opened: usize, arrived: usize) {
+    let (mut were_opened, mut have_arrived) = (0, 0);
+    recent.retain(|book| {
+        let count = if book.opened() {
+            &mut were_opened
+        } else {
+            &mut have_arrived
+        };
+        *count += 1;
+        *count <= if book.opened() { opened } else { arrived }
+    });
 }
 
 /// The books opened most recently, newest first, as bytes.
@@ -403,6 +473,31 @@ mod tests {
         Described, Recent, Thumb,
     };
     use std::collections::BTreeMap;
+
+    #[test]
+    fn trimming_counts_opened_and_arrived_books_apart_and_keeps_the_newest_of_each() {
+        let opened = |id: &str| Recent {
+            id: id.to_owned(),
+            page: 3,
+            pages: 90,
+        };
+        let mut recent = vec![
+            Recent::arrived("new-1".to_owned()),
+            opened("read-1"),
+            Recent::arrived("new-2".to_owned()),
+            Recent::arrived("new-3".to_owned()),
+            opened("read-2"),
+            opened("read-3"),
+        ];
+        super::trim_recent(&mut recent, 2, 2);
+        let ids: Vec<&str> = recent.iter().map(|book| book.id.as_str()).collect();
+        assert_eq!(ids, ["new-1", "read-1", "new-2", "read-2"]);
+        assert!(!recent[0].opened());
+        assert!(recent[1].opened());
+        // And an arrived book reads back from the card as one.
+        let back = decode_recent(&encode_recent(&recent));
+        assert_eq!(back, recent);
+    }
 
     #[test]
     fn what_was_learned_about_a_book_survives_the_store() {
@@ -472,20 +567,47 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_cover_survives_the_cache_and_a_mixed_stack() {
+        let ink = [184, 32, 72];
+        let source = kobo_image::encode_png_rgb(120, 180, &ink.repeat(120 * 180)).unwrap();
+        let colour = super::thumbnail(&source, 60, 90, true).unwrap();
+        let grey = super::thumbnail(&source, 60, 90, false).unwrap();
+        assert!(grey.colour.is_none());
+        let legacy = super::to_png(&grey).unwrap();
+        assert_eq!(super::from_png(&legacy, false), Some(grey.clone()));
+        assert!(super::from_png(&legacy, true).is_none());
+        let kept = super::to_png(&colour).unwrap();
+        let restored = super::from_png(&kept, true).unwrap();
+        assert_eq!(
+            restored.colour.as_deref(),
+            Some(ink.repeat(60 * 90).as_slice())
+        );
+        let pile = stack(&[Some(&grey), Some(&restored), None], 240, 160);
+        let rgb = pile.colour.unwrap();
+        assert_eq!(rgb.len(), 240 * 160 * 3);
+        assert!(rgb.chunks_exact(3).any(|pixel| pixel == ink));
+        assert!(rgb.chunks_exact(3).any(|pixel| pixel == [grey.grey[0]; 3]));
+        assert!(rgb.chunks_exact(3).any(|pixel| pixel == [super::BOARD; 3]));
+    }
+
+    #[test]
     fn a_pile_of_covers_shows_each_one_and_keeps_the_first_on_top() {
         let dark = Thumb {
             width: 60,
             height: 90,
+            colour: None,
             grey: vec![0x00; 60 * 90],
         };
         let light = Thumb {
             width: 60,
             height: 90,
+            colour: None,
             grey: vec![0xA0; 60 * 90],
         };
         let canvas = stack(&[Some(&dark), Some(&light), Some(&light)], 240, 160);
-        assert_eq!(canvas.len(), 240 * 160);
-        let row = &canvas[100 * 240..101 * 240];
+        assert!(canvas.colour.is_none());
+        assert_eq!(canvas.grey.len(), 240 * 160);
+        let row = &canvas.grey[100 * 240..101 * 240];
         let first_dark = row.iter().position(|pixel| *pixel == 0x00);
         let first_light = row.iter().position(|pixel| *pixel == 0xA0);
         assert!(

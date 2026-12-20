@@ -16,7 +16,7 @@ const MAX_IMPORTED: usize = 24;
 const MAX_NAME: usize = 48;
 const USAGE: &str = concat!(
     "usage:
-  kobo nonograms preview IMAGE --out DIRECTORY
+  kobo nonograms preview IMAGE --out DIRECTORY [--json]
   kobo nonograms push IMAGE --name NAME --size N [--add IMAGE --name NAME --size N]... ",
     "[",
     crate::targets::target_flags!(),
@@ -386,6 +386,12 @@ struct Analysis {
 }
 
 fn preview_command(arguments: &[String]) -> Result<(), String> {
+    let json = arguments.last().is_some_and(|arg| arg == "--json");
+    let arguments = if json {
+        &arguments[..arguments.len() - 1]
+    } else {
+        arguments
+    };
     let [_, input, flag, output] = arguments else {
         return Err(USAGE.to_owned());
     };
@@ -417,6 +423,16 @@ fn preview_command(arguments: &[String]) -> Result<(), String> {
     if let Err(error) = write_preview(output, &png, &accepted, &refused) {
         let _ = fs::remove_dir_all(output);
         return Err(error);
+    }
+    if json {
+        crate::console::Console::print_json(
+            "nonograms preview",
+            &serde_json::json!({
+                "sizes": accepted.iter().map(|a| a.side).collect::<Vec<_>>(),
+                "grids": accepted.iter().map(|a| &a.answer).collect::<Vec<_>>()
+            }),
+        );
+        return Ok(());
     }
     println!(
         "Previewed {} fair sizes from 5 × 5 through 25 × 25. Open {}.",

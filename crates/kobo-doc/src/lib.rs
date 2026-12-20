@@ -37,6 +37,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod address;
 pub mod epub;
 pub mod html;
 /// Finding the article inside a web page, for a reader that opens pages
@@ -317,30 +318,15 @@ pub struct InlineStyle {
 /// illustration to size it that way, and the name is how.
 pub const FORMULA_PICTURE_PREFIX: &str = "formula:";
 
+/// Locally embedded diagrams never name network resources.
+pub const DIAGRAM_PREFIX: &str = "diagram:";
+
 /// The pixels to the em a formula's picture was drawn at.
 pub const FORMULA_PICTURE_EM: u32 = 48;
 
-/// The most formulae one document will be given pictures.
-///
-/// This used to be sixty-four, and sixty-four was chosen when the parser drew
-/// every formula itself: the count was really a time budget wearing a
-/// count's clothes, because typesetting is 4.7 ms apiece on a Clara BW and
-/// the parser spends that inside a lifecycle callback the runtime allows 250
-/// ms in total. Sixty-four was as many as could be afforded there, and a
-/// paper's sixty-fifth formula onwards was read as text no matter how long
-/// the reader sat with it.
-///
-/// Drawing now happens a few at a time in the picture pipeline, off the
-/// callback, so the question is no longer what fits in an open but what fits
-/// in memory. Measured over a 163-page paper carrying 231 formulae: every one
-/// of them together is 764 KB of panel grey, a mean of 3.4 KB each, against
-/// the 8 MB the runtime will hold. Five hundred and twelve is about 1.7 MB of
-/// that, comfortably clear of the plates a paper's figures also want, and
-/// more mathematics than any paper reached while this was being measured.
-///
-/// Past this many a formula is still read as the line of text it has always
-/// fallen back to, which is a worse-looking page rather than a lost one.
-pub const MAX_FORMULA_PICTURES: usize = 512;
+/// Maximum distinct expressions named in a document. The reader keeps
+/// their sources separately from the bounded cache of decoded pixels.
+pub const MAX_FORMULA_PICTURES: usize = 2_048;
 
 /// The same, for the renderer, which measures type in fractions of a pixel.
 #[cfg(feature = "raster")]
@@ -510,10 +496,16 @@ impl Block {
 /// Something to read, and what is known about it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Document {
+    /// Reflowable EPUB pages use book margins and default to justified prose.
+    pub is_epub: bool,
     /// From the file itself, never from its name. A title guessed from a
     /// filename is wrong often enough to be worse than nothing.
     pub title: Option<String>,
     pub author: Option<String>,
+    /// The language the book says its text is in, as a tag such as `en-GB`,
+    /// when it says. Read for the breaking of long words, which follows a
+    /// language's own rules and is wrong when applied to any other.
+    pub language: Option<String>,
     pub blocks: Vec<Block>,
     /// Whether something was left out because a limit was reached.
     ///
@@ -572,6 +564,9 @@ pub struct Document {
     ///
     /// [`images`]: Document::images
     pub formulae: BTreeMap<String, String>,
+    /// TeX reconstructed from presentation `MathML` for expressions whose
+    /// author macros may not be available on the reader.
+    pub presented_formulae: BTreeMap<String, String>,
     /// Outline fonts embedded by the publisher, keyed by their resolved
     /// archive name.
     ///
@@ -939,6 +934,13 @@ impl Builder {
         let title = collapse(title);
         if !title.is_empty() && self.document.title.is_none() {
             self.document.title = Some(title);
+        }
+    }
+
+    pub(crate) fn set_language(&mut self, language: &str) {
+        let language = language.trim();
+        if !language.is_empty() && self.document.language.is_none() {
+            self.document.language = Some(language.to_owned());
         }
     }
 

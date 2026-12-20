@@ -1061,9 +1061,7 @@ fn a_page_that_is_not_an_article_is_refused_in_a_sentence() {
         &options(),
     )
     .expect_err("a sign-in form is not an article");
-    assert!(refusal
-        .to_string()
-        .starts_with("No article was found on this page."));
+    assert!(refusal.to_string().starts_with("No article found."));
 }
 
 fn refused(html: &str, page: &str) -> String {
@@ -1072,8 +1070,7 @@ fn refused(html: &str, page: &str) -> String {
         .to_string()
 }
 
-const NOT_AN_ARTICLE: &str = "No article was found on this page. It may be a home page, a list \
-                              of links, or a page that only fills itself in with scripts.";
+const NOT_AN_ARTICLE: &str = "No article found. Check that the link opens the article itself.";
 
 #[test]
 fn a_section_front_is_refused_rather_than_saved_as_whichever_teaser_scored_best() {
@@ -1217,7 +1214,7 @@ fn a_saved_page_with_an_address_that_is_not_a_web_address_is_refused() {
     .expect_err("not a web address");
     assert_eq!(
         refusal.to_string(),
-        "file:///tmp/page.html is not a web address. Give one starting with https://."
+        "Invalid article link \"file:///tmp/page.html\". Use a full address starting with http:// or https://."
     );
 }
 

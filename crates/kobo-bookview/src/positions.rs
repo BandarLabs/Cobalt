@@ -5,7 +5,7 @@
 //! and it has to be honest: a position counts as saved only once the store has
 //! acknowledged the write that carried it, and a failed write keeps the file a
 //! reader already has rather than replacing it with a shorter one.
-use kobo_read::Memory;
+use kobo_read::{LineEnds, Memory};
 use kobo_sdk::{Context, StoreResult};
 use kobo_ui::TextScale;
 use std::collections::BTreeMap;
@@ -24,6 +24,13 @@ const MAX_ARTICLES: usize = 1000;
 /// added reads the record as an article nobody ever opens, so the file stays
 /// readable in both directions.
 const SIZE: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// Where the reader's choice of line ends is kept, the same way and for the
+/// same reason as the text size: one more record in the file under an
+/// identity no book can have, the choice written as the record's place. A
+/// version of the application from before this reads it as a book nobody
+/// ever opens, and writes it back as it found it.
+const LINE_ENDS: &str = "0000000000000000000000000000000000000000000000000000000000000001";
 
 #[derive(Default)]
 pub struct Progress {
@@ -92,6 +99,28 @@ impl Progress {
             .get(SIZE)
             .map(|record| record.scale)
             .unwrap_or_default()
+    }
+
+    /// How the lines of prose end, as last chosen in this application.
+    #[must_use]
+    pub fn line_ends(&self) -> Option<LineEnds> {
+        self.records
+            .get(LINE_ENDS)
+            .map(|record| LineEnds::from_wire(record.at))
+    }
+
+    /// Notes a choice of line ends, written with the next record kept.
+    pub fn choose_line_ends(&mut self, ends: LineEnds) {
+        if !self.loaded || Some(ends) == self.line_ends() {
+            return;
+        }
+        self.records.insert(
+            LINE_ENDS.to_owned(),
+            Memory {
+                at: ends.wire_value(),
+                ..Memory::default()
+            },
+        );
     }
 
     pub fn keep(&mut self, context: &mut Context, id: String, memory: Memory) {
@@ -361,6 +390,33 @@ mod tests {
         });
         assert_eq!(reopened.memory(&"c".repeat(64)).scale, larger);
         assert_eq!(reopened.memory(&"a".repeat(64)).scale, larger);
+    }
+
+    #[test]
+    fn the_line_ends_chosen_survive_a_restart_in_a_file_an_older_version_still_reads() {
+        let mut progress = super::Progress::default();
+        let mut context = kobo_sdk::Context::default();
+        progress.load(StoreResult::Loaded {
+            key: KEY.into(),
+            value: None,
+        });
+        assert_eq!(progress.line_ends(), None);
+        progress.choose_line_ends(LineEnds::Ragged);
+        progress.keep(&mut context, "a".repeat(64), Memory::default());
+        let written = encode(&progress.records);
+        let mut reopened = super::Progress::default();
+        reopened.load(StoreResult::Loaded {
+            key: KEY.into(),
+            value: Some(written.clone()),
+        });
+        assert_eq!(reopened.line_ends(), Some(LineEnds::Ragged));
+        // Every record in it is one an older version reads back and writes
+        // out unchanged, which is what it checks before trusting the file.
+        let records = decode(&written).expect("the file is readable");
+        for (id, record) in &records {
+            assert_eq!(Memory::decode(&record.encode()), *record, "record {id}");
+        }
+        assert_eq!(encode(&records), written);
     }
 
     #[test]

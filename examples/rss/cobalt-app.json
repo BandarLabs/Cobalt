@@ -3,7 +3,7 @@
   "display_name": "Feeds",
   "short_label": "Feeds",
   "summary": "Follow feeds, search saved articles and read offline with images.",
-  "version": "1.0.26",
+  "version": "1.0.28",
   "glyph": "rss",
   "capabilities": [
     "network"
@@ -27,5 +27,5 @@
       }
     ]
   },
-  "release_notes": "Pictures fit the page with their captions under them, lists and subheads are set as the article sets them, and Go to page has a number pad."
+  "release_notes": "Feeds marks individual unread articles only when the list also contains articles you’ve read."
 }

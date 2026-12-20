@@ -26,3 +26,27 @@ if (video && control && play) {
   video.addEventListener("play", label);
   video.addEventListener("pause", label);
 }
+
+// Keep the controls in sync with swipes, keyboard scrolling and window resizes.
+const strip = document.querySelector("#mac-screens");
+const nav = document.querySelector(".window-nav");
+if (strip && nav && strip.children.length > 1) {
+  const [previous, next] = nav.querySelectorAll("button");
+  const position = nav.querySelector("span");
+  const slides = strip.children;
+  const step = () => slides[1].offsetLeft - slides[0].offsetLeft;
+  const index = () => Math.max(0, Math.min(slides.length - 1, Math.round(strip.scrollLeft / step())));
+  const update = () => {
+    const current = index();
+    previous.disabled = current === 0;
+    next.disabled = current === slides.length - 1;
+    const label = `${current + 1} of ${slides.length}`;
+    if (position.textContent !== label) position.textContent = label;
+  };
+  previous.addEventListener("click", () => strip.scrollTo((index() - 1) * step(), 0));
+  next.addEventListener("click", () => strip.scrollTo((index() + 1) * step(), 0));
+  strip.addEventListener("scroll", update, { passive: true });
+  window.addEventListener("resize", update);
+  update();
+  nav.hidden = false;
+}

@@ -58,11 +58,15 @@ public struct SavedAnswer: Decodable, Equatable, Sendable {
     public var saved: [SavedLink]
 }
 
-/// Where a saved reader answered on Wi-Fi, or that it did not.
+/// Where a saved reader answered, on Wi-Fi or down its cable, or that it
+/// did not.
 public struct FoundReader: Decodable, Equatable, Sendable {
     public var name: String
     /// The address it answers from now; none when it was not found.
     public var address: String?
+    /// How it answered: "wifi", "tailscale" or "cable". None when it was not found, and
+    /// from a kobo command too old to say, which only ever looked on Wi-Fi.
+    public var via: String?
     /// The address it was saved at before, when it has moved.
     public var movedFrom: String?
     /// Its battery, read in the login that found it. None when it was not

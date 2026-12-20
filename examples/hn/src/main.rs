@@ -218,6 +218,21 @@ impl Tab {
         TABS[self.index()].1
     }
 
+    // The active tab already identifies these submissions. Keep the full
+    // headline in mixed feeds, saved stories and the discussion itself.
+    fn headline(self, title: &str) -> &str {
+        let prefix = match self {
+            Self::Show => "Show HN:",
+            Self::Ask => "Ask HN:",
+            _ => return title,
+        };
+        title
+            .strip_prefix(prefix)
+            .map(str::trim_start)
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(title)
+    }
+
     const fn action(self) -> &'static str {
         TABS[self.index()].0
     }
@@ -514,9 +529,16 @@ impl Hn {
         // in the top bar, next to the controls that change it, and a caption
         // repeating it at the foot of the panel was a second answer to a
         // question that had been answered once.
-        let turning = screen
+        let mut turning = screen
             .rows_with_trailing(rows)
             .page_turns("list-back", "list-next");
+        for &index in indices {
+            if let Some(story) = self.stories.get(index) {
+                if let (Some(site), Some(url)) = (&story.site, &story.link) {
+                    turning = turning.row_source(format!("story-{index}"), url, site);
+                }
+            }
+        }
         self.with_tabs(turning).build()
     }
 
@@ -743,9 +765,8 @@ impl Hn {
             // No bar, which is what the loaded thread has too: nothing under
             // the reader's finger moves when the comments land. The headline
             // is up while they come, where the loaded page will have it.
-            return screen
-                .heading(story.title.clone())
-                .secondary(story_line(story, self.now))
+            return self
+                .story_heading(screen, story)
                 .activity("Fetching the comments", None)
                 .skeleton(self.skeleton.max(1))
                 .build();
@@ -805,6 +826,19 @@ impl Hn {
         turning.build()
     }
 
+    // Keep the feed for scanning. The source already names the destination
+    // here, including while comments load and when a story is opened offline.
+    fn story_heading(&self, screen: ScreenBuilder, story: &Story) -> ScreenBuilder {
+        let screen = screen.heading(story.title.clone());
+        let line = story_line(story, self.now);
+        match (&story.site, &story.link) {
+            (Some(site), Some(url)) if !site.is_empty() && kobo_sdk::is_web_url(url) => screen
+                .section_with_value(site, line)
+                .section_link(url, site),
+            _ => screen.secondary(line),
+        }
+    }
+
     /// The block of facts that stands above the first page of a discussion.
     ///
     /// Built as a screen of its own so it can be measured exactly as it will
@@ -823,9 +857,7 @@ impl Hn {
     /// first page and measured as the block that page is paged under, so the
     /// banner and its action line are room the paragraphs never had.
     fn above_the_discussion(&self, screen: ScreenBuilder, story: &Story) -> ScreenBuilder {
-        let screen = screen
-            .heading(story.title.clone())
-            .secondary(story_line(story, self.now));
+        let screen = self.story_heading(screen, story);
         match self.discussion_problem() {
             Some(problem) => screen.problem_banner_with(&problem, THREAD_RETRY, None),
             None => screen,
@@ -1376,6 +1408,7 @@ impl Hn {
             self.say_in_thread(context, "This article arrived empty.".to_owned());
             return;
         }
+        self.book.set_web_source(&link);
         self.view = View::Reading;
         self.problem = None;
         self.show(context);
@@ -1682,7 +1715,12 @@ impl Hn {
             .stories
             .iter()
             .map(|story| {
-                context.clamped_row_beside(&story.title, &model::score(story), TITLE_LINES, true)
+                context.clamped_row_beside(
+                    self.tab.headline(&story.title),
+                    &model::score(story),
+                    TITLE_LINES,
+                    true,
+                )
             })
             .collect();
         // Measured with what the row says, "Read, saved" and all. Measured
@@ -2319,12 +2357,9 @@ fn unix_now() -> i64 {
 /// headline and the discussion as a form to be read before the comments,
 /// four rows tall for four short facts. Each fact says what it is in its own
 /// words ("412 points", "96 comments"), so a line of them needs no labels.
-/// The site is left out of a self-post, which has none.
+/// The site is a separate tap target beside this text on a linked story.
 fn story_line(story: &Story, now: i64) -> String {
     let mut parts = Vec::new();
-    if let Some(site) = &story.site {
-        parts.push(site.clone());
-    }
     if story.job {
         parts.push("Job posting".to_owned());
     } else {
@@ -3601,7 +3636,8 @@ mod tests {
         assert!(screen
             .nodes
             .iter()
-            .any(|node| matches!(node, kobo_sdk::Node::Secondary { text, .. } if *text == line)));
+            .any(|node| matches!(node, kobo_sdk::Node::Section { title, value: Some(value), link: Some(source), .. }
+                if *value == line && *title == source.label && Some(title) == story.site.as_ref())));
         assert_ne!(
             screen.top_bar.as_ref().map(|bar| bar.title.clone()),
             Some(title),
@@ -3677,6 +3713,7 @@ mod tests {
         let mut application = a_thread_of(&[0]);
         application.stories[0].link = None;
         application.view = View::Thread;
+        assert!(application.thread().web_links.is_empty());
         let mut runner = AppRunner::new(application);
         let commands = runner.action(action_id("read-article"));
         assert!(asked(&commands).is_none(), "it went looking for an article");
@@ -4084,6 +4121,155 @@ mod tests {
             "an article is read up to {asked} bytes and kept up to {}",
             kobo_bookview::offline::PAGE_BYTES
         );
+    }
+
+    #[test]
+    fn only_the_matching_tab_can_omit_the_submission_prefix() {
+        let title = "Show HN: A small reader";
+        assert_eq!(Tab::Show.headline(title), "A small reader");
+        assert_eq!(Tab::Ask.headline("Ask HN:  Why?"), "Why?");
+        assert_eq!(Tab::Show.headline("Show HN:"), "Show HN:");
+        for tab in [Tab::Top, Tab::New, Tab::Saved, Tab::Ask] {
+            assert_eq!(tab.headline(title), title);
+        }
+    }
+
+    #[test]
+    fn tapping_the_feed_domain_preserves_the_page_and_the_headline_opens_comments() {
+        let mut runner = loaded();
+        let index = runner
+            .app()
+            .stories
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, story)| story.link.is_some())
+            .unwrap()
+            .0;
+        runner.app_mut().pages = vec![vec![0], vec![index]];
+        runner.action(action_id("list-next"));
+        let url = runner.app().stories[index].link.clone().unwrap();
+        let screen = runner.app().list();
+        let layout = screen.layout_with(&CLARA_BW_METRICS, &Chrome::measuring(true));
+        let action = action_id(&url);
+        assert!(layout
+            .nodes
+            .iter()
+            .any(|node| node.kind == LayoutKind::QuietLink(action)));
+        let domain = layout.rect_of_action(action).unwrap();
+        let tap = layout
+            .hit_test(domain.x + domain.width / 2, domain.y + domain.height / 2)
+            .unwrap();
+        assert_eq!(runner.action(tap), vec![Command::Launch(url)]);
+        assert_eq!(runner.app().view, View::List);
+        assert_eq!(runner.app().page, 1);
+        let title = layout
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, LayoutKind::RowTitle))
+            .unwrap()
+            .rect;
+        runner.action(
+            layout
+                .hit_test(title.x + 1, title.y + title.height / 2)
+                .unwrap(),
+        );
+        assert_eq!(runner.app().open, Some(index));
+        assert_eq!(runner.app().view, View::Thread);
+    }
+
+    #[test]
+    fn a_wrapped_source_keeps_its_target_and_leaves_the_byline_alone() {
+        let site = "very-long-subdomain-for-testing.a-second-long-subdomain.example.org";
+        let url = format!("https://{site}/entry");
+        let action = action_id(&url);
+        let screen = kobo_sdk::ScreenBuilder::new("source")
+            .rows([(
+                "story",
+                "Headline",
+                format!("Read · {site} · 4 comments"),
+                1_u16,
+            )])
+            .row_source("story", &url, site)
+            .build();
+        let metrics = kobo_sdk::DisplayMetrics {
+            width: 600,
+            ..CLARA_BW_METRICS
+        };
+        let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+        let links: Vec<_> = layout
+            .nodes
+            .iter()
+            .filter(|node| node.kind == LayoutKind::QuietLink(action))
+            .collect();
+        assert!(links.len() >= 2);
+        for node in links {
+            let rect = node.rect;
+            assert_eq!(
+                layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+                Some(action)
+            );
+        }
+        let summary = layout
+            .nodes
+            .iter()
+            .find(|node| node.kind == LayoutKind::RowSummary)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            layout.hit_test(summary.x + 1, summary.y + 1),
+            Some(action_id("story"))
+        );
+    }
+
+    #[test]
+    fn the_source_opens_from_the_discussion_without_displacing_feed_scores() {
+        let (mut runner, index) = opened_thread();
+        let story = &runner.app().stories[index];
+        let url = story.link.clone().unwrap();
+        let score = model::score(story);
+        let feed = runner.app().list();
+        let feed_layout = feed.layout_with(&CLARA_BW_METRICS, &Chrome::measuring(true));
+        assert!(!feed_layout
+            .nodes
+            .iter()
+            .any(|node| matches!(node.kind, LayoutKind::RowButton(_))));
+        assert!(feed.nodes.iter().any(|node| matches!(node,
+            kobo_ui::Node::Rows { rows, .. } if rows.iter().any(|row|
+                row.action == action_id(&format!("story-{index}"))
+                    && row.trailing.as_ref() == Some(&score))
+        )));
+        let screen = runner.app().thread();
+        let action = action_id(&url);
+        let layout = screen.layout_with(&CLARA_BW_METRICS, &Chrome::with_back(true));
+        assert!(layout
+            .nodes
+            .iter()
+            .any(|node| node.kind == LayoutKind::QuietLink(action)));
+        let rect = layout.rect_of_action(action).unwrap();
+        assert_eq!(
+            layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+            Some(action)
+        );
+        assert_eq!(runner.action(action), vec![Command::Launch(url)]);
+        assert_eq!(runner.app().view, View::Thread);
+        assert_eq!(runner.app().open, Some(index));
+        assert_eq!(runner.app().thread_page, 0);
+    }
+
+    #[test]
+    fn an_article_hands_its_original_address_to_browse() {
+        let mut device = Device::default();
+        let mut runner = loaded_on(&mut device);
+        let (_, link) = open_linked(&mut runner, &mut device);
+        let commands = runner.action(action_id("read-article"));
+        let commands = device.settle(&mut runner, commands);
+        let page = fetch_for(&commands, &link).unwrap();
+        runner.task_outcome(page, TaskOutcome::Completed(ARTICLE.into()));
+        runner.action(action_id(kobo_read::action::CONTROLS));
+        runner.action(action_id(kobo_read::action::LINKS));
+        assert_eq!(runner.action(action_id(&link)), vec![Command::Launch(link)]);
+        assert_eq!(runner.app().view, View::Reading);
     }
 
     #[test]

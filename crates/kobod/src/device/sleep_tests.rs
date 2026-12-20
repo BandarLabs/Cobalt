@@ -3,7 +3,7 @@ use kobo_hal::touch::TouchEvent;
 use kobo_protocol::{Frame, Message, UpdateChannel};
 use std::io::Read;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn told_to_prepare() -> Frame {
     Frame {
@@ -64,6 +64,7 @@ fn looking_for_input_spends_touches_and_keeps_everything_else_for_the_loop() {
                 channel: UpdateChannel::Stable,
                 apps: vec!["later".to_owned()],
                 platform: None,
+                asked: false,
             },
             updated: Some("notes".to_owned()),
         })
@@ -110,4 +111,120 @@ fn a_quick_answer_waits_behind_a_slow_one_and_they_go_out_in_the_order_asked() {
     );
     // And the next answer goes straight out again.
     assert_eq!(held.now(6, quick()), Some(quick()));
+}
+
+#[test]
+fn a_check_that_is_asked_for_is_made_at_once_and_one_that_is_not_waits_until_it_is_due() {
+    // Asked on the third look: the wait ends there, long before it is due.
+    let mut looks = 0;
+    let started = Instant::now();
+    let asked = super::wait_for_a_check(
+        started + Duration::from_secs(3600),
+        Duration::from_millis(2),
+        || {
+            looks += 1;
+            looks == 3
+        },
+    );
+    assert!(asked);
+    assert_eq!(looks, 3);
+    assert!(started.elapsed() < Duration::from_secs(30));
+
+    // Never asked: the wait ends when the check is due, and says so.
+    let due = Instant::now() + Duration::from_millis(30);
+    let asked = super::wait_for_a_check(due, Duration::from_millis(2), || false);
+    assert!(!asked);
+    assert!(Instant::now() >= due);
+}
+
+#[test]
+fn a_queued_cover_pulse_reaches_the_app_without_requesting_sleep() {
+    use kobo_hal::cover::Magnet::{Absent, Present};
+
+    let mut cover = super::CoverSleep::default();
+    let now = Instant::now();
+    let mut edges = Vec::new();
+    let opened = cover
+        .observe([Present, Absent].into_iter(), now, |message| {
+            let Message::CoverChanged { magnet_present } = message else {
+                panic!("expected a cover change");
+            };
+            edges.push(magnet_present);
+            Ok(())
+        })
+        .unwrap();
+    assert!(opened);
+    assert_eq!(edges, [true, false]);
+    assert_eq!(cover.ready(now + super::STATUS_POLL), None);
+    assert_eq!(cover.wait(now), super::STATUS_POLL);
+}
+
+#[test]
+fn only_a_steady_close_can_request_sleep_and_a_refusal_does_not_spin() {
+    use super::{CoverSleep, COVER_SETTLE, STATUS_POLL};
+    use kobo_hal::cover::Magnet::{Absent, Present};
+
+    let mut cover = CoverSleep::default();
+    let now = Instant::now();
+    let almost = COVER_SETTLE - Duration::from_millis(1);
+    assert!(!cover
+        .observe([Present].into_iter(), now, |_| Ok(()))
+        .unwrap());
+    assert_eq!(cover.wait(now), COVER_SETTLE);
+    assert_eq!(cover.ready(now + almost), None);
+    assert_eq!(cover.wait(now + almost), Duration::from_millis(1));
+    let again = now + almost;
+    assert!(cover
+        .observe([Absent, Present].into_iter(), again, |_| Ok(()))
+        .unwrap());
+    assert_eq!(cover.ready(now + COVER_SETTLE), None);
+    assert_eq!(cover.ready(again + COVER_SETTLE), Some(again));
+    assert_eq!(cover.wait(again + COVER_SETTLE), STATUS_POLL);
+    assert_eq!(cover.ready(again + STATUS_POLL), Some(again));
+    cover.clear();
+    assert_eq!(cover.ready(again + STATUS_POLL), None);
+}
+
+#[test]
+fn reopening_during_a_save_cancels_entry_before_the_wallpaper() {
+    use kobo_hal::cover::Magnet::{Absent, Present};
+    use kobod::power::{Conditions, Effect, Power, SleepReason, State, WakeReason};
+
+    let mut cover = super::CoverSleep::default();
+    let now = Instant::now();
+    cover
+        .observe([Present].into_iter(), now, |_| Ok(()))
+        .unwrap();
+    assert!(cover.ready(now + super::COVER_SETTLE).is_some());
+    let conditions = Conditions {
+        charging: false,
+        usb_attached: false,
+        terminal_open: false,
+        keep_awake_until: 0,
+        input_quiet: true,
+        tasks_idle: true,
+        panel_idle: true,
+    };
+    let mut power = Power::default();
+    assert_eq!(
+        power.begin(&[7], 0, SleepReason::Cover, conditions),
+        Ok(Effect::Prepare { generation: 1 })
+    );
+    cover.clear();
+    power.acknowledge(7, 1, true);
+    if cover
+        .observe([Absent].into_iter(), now + super::STATUS_POLL, |_| Ok(()))
+        .unwrap()
+    {
+        assert_eq!(
+            power.wake(WakeReason::Cover),
+            Some(Effect::Resume {
+                generation: 1,
+                reason: WakeReason::Cover
+            })
+        );
+    }
+    assert_eq!(power.poll(25, conditions, true), None);
+    assert_eq!(power.state(), State::Awake);
+    assert_eq!(cover.ready(now + super::STATUS_POLL), None);
 }

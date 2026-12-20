@@ -142,6 +142,8 @@ const CANNOT_STAY: &str = "cannot-stay";
 /// The copy of this runtime that supervises a reader kept connected, and
 /// the note beside it of which build it was copied from.
 const KEPT_RUNTIME: &str = "kobod";
+/// What the runtime's program is called wherever it is started from.
+const RUNTIME_PROGRAM: &str = "kobod";
 const KEPT_RUNTIME_FROM: &str = "kobod.from";
 
 /// The most a status answer may be. A tailnet large enough to pass this is
@@ -1578,6 +1580,12 @@ fn prepare_to_stay(layout: &Layout, runtime: &Path) -> Result<(), String> {
 /// supervisor keeps checking that the claim still names it, and leaves.
 fn claim(layout: &Layout, token: &str) -> Result<(), End> {
     prepare_home(layout).map_err(End::Later)?;
+    // Checking a stale claim and replacing it must be one operation. Lock
+    // the stable home directory since the pid file itself can be renamed.
+    // Keep the hard-link check for supervisors from older installations.
+    let home =
+        File::open(&layout.home).map_err(|e| End::Later(format!("open Tailscale home: {e}")))?;
+    kobo_abi::lock_exclusive(&home).map_err(|e| End::Later(format!("lock Tailscale home: {e}")))?;
     let pid_file = layout.home.join(SUPERVISOR_PID);
     // Names nobody else can be using, this claim's own word in each, so two
     // claimants never write through the same temporary name.
@@ -1594,6 +1602,7 @@ fn claim(layout: &Layout, token: &str) -> Result<(), End> {
     let settled = settle_claim(layout, &pid_file, &own, &aside);
     let _ignored = fs::remove_file(&own);
     settled?;
+    drop(home);
     sweep_in(layout);
     forget_stop_request_in(layout);
     Ok(())
@@ -1808,6 +1817,9 @@ enum Exposure {
 ///   It accepts only the computers the owner paired.
 /// * The daemon's own listener on the tailnet address, recognised the same
 ///   way, which exists only once the tunnel does.
+/// * The runtime's printer, on the printer's port and held by the runtime.
+///   It is open on every address the reader has and serves none of them but
+///   the room's: see [`is_the_printer`].
 ///
 /// Anything else refuses the join and names the port, and so does not being
 /// able to read the list. A reader this cannot see into is not one it puts
@@ -1840,6 +1852,9 @@ fn exposure(layout: &Layout, daemon: Option<u32>) -> Exposure {
         if matches!(listener.port, 21 | 23) {
             return Exposure::DebugServices;
         }
+        if is_the_printer(layout, listener) {
+            continue;
+        }
         match ssh.get_or_insert_with(|| ssh_door(layout)) {
             SshDoor::Closed(ports) if ports.contains(&listener.port) => {
                 // That answer came from a fresh server reading the file. A
@@ -1860,6 +1875,34 @@ fn exposure(layout: &Layout, daemon: Option<u32>) -> Exposure {
         }
     }
     Exposure::Acceptable
+}
+
+/// Whether `listener` is the printer the runtime offers the owner's own
+/// network: the printer's port, held by a process started as the runtime.
+///
+/// That listener is bound to every address, the tailnet's included once
+/// there is one, because the reader's address on Wi-Fi changes and a socket
+/// bound to last week's is no use. What keeps it off the tailnet is the
+/// listener itself, which closes unread any connection that does not have a
+/// home or office address at both ends, and a tailnet's addresses are not
+/// those. See `kobod::print::server`.
+///
+/// The runtime on any other port is not known here, and neither is anything
+/// else on this one.
+fn is_the_printer(layout: &Layout, listener: Listener) -> bool {
+    listener.port == kobod::print::PORT
+        && listener
+            .inode
+            .and_then(|inode| holder_of(layout, inode))
+            .is_some_and(|holder| {
+                fs::read(layout.proc.join(holder.to_string()).join("cmdline")).is_ok_and(|line| {
+                    line.split(|byte| *byte == 0)
+                        .next()
+                        .and_then(|program| std::str::from_utf8(program).ok())
+                        .and_then(|program| Path::new(program).file_name())
+                        .is_some_and(|name| name == RUNTIME_PROGRAM)
+                })
+            })
 }
 
 /// A TCP socket something is listening on, at an address other machines can

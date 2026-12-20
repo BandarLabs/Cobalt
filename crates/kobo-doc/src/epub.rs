@@ -85,6 +85,7 @@ fn rename_formulae(
     part: &mut Document,
     chapter: usize,
     sources: &mut BTreeMap<String, String>,
+    alternatives: &mut BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     let mut renamed = BTreeMap::new();
     for (formula, latex) in std::mem::take(&mut part.formulae) {
@@ -93,6 +94,9 @@ fn rename_formulae(
             crate::FORMULA_PICTURE_PREFIX,
             formula.trim_start_matches(crate::FORMULA_PICTURE_PREFIX)
         );
+        if let Some(alt) = part.presented_formulae.remove(&formula) {
+            alternatives.insert(book_wide.clone(), alt);
+        }
         renamed.insert(formula, book_wide.clone());
         sources.insert(book_wide, latex);
     }
@@ -113,11 +117,15 @@ fn rename_formulae(
 /// The package's metadata outranks anything found inside a chapter, because
 /// the `<title>` of chapter four is "Chapter Four".
 fn name_the_book(builder: &mut Builder, package: &Package) {
+    builder.document.is_epub = true;
     if let Some(title) = &package.title {
         builder.set_title(title);
     }
     if let Some(author) = &package.author {
         builder.set_author(author);
+    }
+    if let Some(language) = &package.language {
+        builder.set_language(language);
     }
 }
 
@@ -128,6 +136,122 @@ fn name_the_book(builder: &mut Builder, package: &Package) {
 /// [`Fault::Archive`] when the bytes are not a readable zip, and
 /// [`Fault::NotABook`] when they are but no readable text could be found.
 pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
+    parse_spine(bytes, None)
+}
+
+/// A milestone while reading the EPUB spine.
+pub enum Opening {
+    /// A bounded sample from the first nonempty spine item.
+    Excerpt(Box<Document>),
+    /// Percentage of spine entries visited, before the final page is ready.
+    Progress(u8),
+}
+
+/// Exposes a bounded opening excerpt before reading the remaining spine.
+/// A picture is offered only for an isolated, identified cover. The caller
+/// may display its cached thumbnail until the full image is decoded.
+///
+/// # Errors
+/// Returns the same archive and package faults as [`parse`].
+pub fn parse_with_opening(
+    bytes: &[u8],
+    mut opening: impl FnMut(Opening),
+) -> Result<Document, Fault> {
+    parse_spine(bytes, Some(&mut opening))
+}
+
+fn offer_opening(
+    first: &Document,
+    package: &Package,
+    base: &str,
+    has_formulae: bool,
+    offer: &mut dyn FnMut(Opening),
+) {
+    let blocks = &first.blocks[..first.blocks.len().min(32)];
+    let cover = match blocks {
+        [Block::Picture { name, .. }] => {
+            let named = package.cover_image.as_ref().or(package.cover_meta.as_ref());
+            named.map_or_else(
+                || name.to_ascii_lowercase().contains("cover"),
+                |id| {
+                    let href = package
+                        .manifest
+                        .get(id)
+                        .map_or(id.as_str(), |item| &item.href);
+                    resolve(base, href) == *name
+                },
+            )
+        }
+        _ => false,
+    };
+    if cover
+        || (!blocks.iter().any(|b| matches!(b, Block::Picture { .. }))
+            && !has_formulae
+            && !first.truncated)
+    {
+        let mut preview = Builder::keeping_line_breaks();
+        preview.document.is_epub = first.is_epub;
+        preview.document.language.clone_from(&first.language);
+        preview.document.blocks = blocks.to_vec();
+        preview.document.rich = first
+            .rich
+            .range(..blocks.len())
+            .map(|(i, rich)| (*i, rich.clone()))
+            .collect();
+        preview.document.title.clone_from(&first.title);
+        offer(Opening::Excerpt(Box::new(preview.finish())));
+    }
+}
+
+fn report_progress(
+    opening: &mut Option<&mut dyn FnMut(Opening)>,
+    reported: &mut usize,
+    i: usize,
+    total: usize,
+) {
+    if let Some(report) = opening {
+        let step = (i.saturating_mul(10) / total).min(9);
+        if step > *reported {
+            *reported = step;
+            report(Opening::Progress(u8::try_from(step * 10).unwrap_or(90)));
+        }
+    }
+}
+
+fn append_part(
+    builder: &mut Builder,
+    part: &mut Document,
+    inside: &str,
+    renamed: &BTreeMap<String, String>,
+) -> Vec<usize> {
+    for block in &mut part.blocks {
+        if let Block::Picture { name: source, .. } = block {
+            match renamed.get(source.as_str()) {
+                Some(book_wide) => source.clone_from(book_wide),
+                None => *source = resolve(inside, source),
+            }
+        }
+    }
+    // The builder can merge a leading rule into the spine break, or
+    // discard an empty block. Resolve chapter-local positions against
+    // the blocks actually kept. A removed rule points at the next words.
+    let mut positions = Vec::with_capacity(part.blocks.len());
+    let mut rich = std::mem::take(&mut part.rich);
+    for (part_index, block) in part.blocks.drain(..).enumerate() {
+        positions.push(builder.len());
+        if let Some(styled) = rich.remove(&part_index) {
+            builder.push_rich(block, styled);
+        } else {
+            builder.push(block);
+        }
+    }
+    positions
+}
+
+fn parse_spine(
+    bytes: &[u8],
+    mut opening: Option<&mut dyn FnMut(Opening)>,
+) -> Result<Document, Fault> {
     let archive = Archive::open(bytes)?;
     let package_at = find_package(&archive).ok_or(Fault::NotABook)?;
     let package = read_package(&text_of(&archive.read(&package_at)?));
@@ -149,11 +273,15 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
     // The formulae met while the chapters were read, which are pictures the
     // book refers to without the archive holding a member for any of them.
     let mut formulae: BTreeMap<String, String> = BTreeMap::new();
+    let mut presented_formulae = BTreeMap::new();
     // One allowance for the whole spine: a count applied afresh to every
     // chapter is thirty counts, which is not a limit on how many pictures a
     // book asks for.
     let allowance = crate::html::Allowance::whole();
-    for id in package.reading_order() {
+    let total = package.reading_order().count().clamp(1, MAX_PARTS);
+    let mut reported = 0;
+    for (i, id) in package.reading_order().enumerate() {
+        report_progress(&mut opening, &mut reported, i, total);
         if parts >= MAX_PARTS {
             truncated = true;
             break;
@@ -197,20 +325,15 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
         // book with a broken link should read as.
         let mut part = part;
         let inside = directory_of(&name);
-        let renamed = rename_formulae(&mut part, parts, &mut formulae);
-        for block in &mut part.blocks {
-            if let Block::Picture { name: source, .. } = block {
-                match renamed.get(source.as_str()) {
-                    Some(book_wide) => source.clone_from(book_wide),
-                    None => *source = resolve(&inside, source),
-                }
-            }
-        }
+        let renamed = rename_formulae(&mut part, parts, &mut formulae, &mut presented_formulae);
+        let positions = append_part(&mut builder, &mut part, &inside, &renamed);
         // The names inside this file are only unique within it -- most books
         // number their sections from one in every chapter -- so each is keyed
         // by the file it was written in before it joins the book's own map.
         for (id, at) in part.anchors {
-            anchors.insert(format!("{name}#{id}"), start + at);
+            if let Some(&target) = positions.get(at) {
+                anchors.insert(format!("{name}#{id}"), target);
+            }
         }
         // A link's target was written relative to this file too, and its
         // fragment is the whole point: a footnote marker points at a place
@@ -218,24 +341,21 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
         // fragment, as a note marker usually does, means this same file:
         // joined to the folder like a file name, it named the folder and
         // went nowhere.
-        for mut link in part.links {
-            link.block += start;
-            link.target = match fragment_of(&link.target) {
-                Some(fragment) if link.target.starts_with('#') => format!("{name}#{fragment}"),
-                Some(fragment) => format!("{}#{fragment}", resolve(&inside, &link.target)),
-                None => resolve(&inside, &link.target),
-            };
-            links.push(link);
+        links.extend(
+            part.links
+                .into_iter()
+                .filter_map(|link| chapter_link(link, &name, &inside, &positions)),
+        );
+        if let Some(offer) = opening.as_mut().filter(|_| parts == 0) {
+            offer_opening(
+                &builder.document,
+                &package,
+                &base,
+                !formulae.is_empty(),
+                *offer,
+            );
         }
         starts.push((name, start));
-        let mut rich = part.rich;
-        for (part_index, block) in part.blocks.into_iter().enumerate() {
-            if let Some(styled) = rich.remove(&part_index) {
-                builder.push_rich(block, styled);
-            } else {
-                builder.push(block);
-            }
-        }
         parts += 1;
     }
 
@@ -257,8 +377,24 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
     // The formulae the chapters referred to, which no archive member
     // corresponds to and which nothing has drawn yet.
     document.formulae = formulae;
+    document.presented_formulae = presented_formulae;
     document.truncated |= truncated;
     Ok(document)
+}
+
+fn chapter_link(
+    mut link: crate::Link,
+    name: &str,
+    inside: &str,
+    positions: &[usize],
+) -> Option<crate::Link> {
+    link.block = *positions.get(link.block)?;
+    link.target = match fragment_of(&link.target) {
+        Some(fragment) if link.target.starts_with('#') => format!("{name}#{fragment}"),
+        Some(fragment) => format!("{}#{fragment}", resolve(inside, &link.target)),
+        None => resolve(inside, &link.target),
+    };
+    Some(link)
 }
 
 const MAX_STYLESHEET_BYTES: usize = 256 * 1024;
@@ -965,6 +1101,7 @@ struct Item {
 struct Package {
     title: Option<String>,
     author: Option<String>,
+    language: Option<String>,
     publisher: Option<String>,
     modified: Option<String>,
     manifest: BTreeMap<String, Item>,
@@ -1013,6 +1150,7 @@ fn read_package(xml: &str) -> Package {
     let mut package = Package {
         title: None,
         author: None,
+        language: None,
         publisher: None,
         modified: None,
         manifest: BTreeMap::new(),
@@ -1043,6 +1181,9 @@ fn read_package(xml: &str) -> Package {
             }
             (true, "creator") if in_metadata && package.author.is_none() => {
                 package.author = Some(decode_entities(before));
+            }
+            (true, "language") if in_metadata && package.language.is_none() => {
+                package.language = Some(decode_entities(before));
             }
             (true, "publisher") if in_metadata && package.publisher.is_none() => {
                 package.publisher = Some(decode_entities(before));
@@ -1292,11 +1433,43 @@ pub fn write(
     author: Option<&str>,
     chapters: &[Chapter],
 ) -> Result<Vec<u8>, zip::Fault> {
+    write_book(title, author, chapters, None)
+}
+
+/// A single-page picture book for readers that accept EPUB documents.
+/// The caller supplies a decoded and verified PNG or JPEG in its original encoding.
+///
+/// # Errors
+/// Returns an archive error if the members cannot be represented.
+pub fn write_picture(title: &str, bytes: Vec<u8>, png: bool) -> Result<Vec<u8>, zip::Fault> {
+    let page = Chapter {
+        title: title.into(),
+        body: String::new(),
+    };
+    write_book(title, None, &[page], Some((bytes, png)))
+}
+
+fn write_book(
+    title: &str,
+    author: Option<&str>,
+    chapters: &[Chapter],
+    picture: Option<(Vec<u8>, bool)>,
+) -> Result<Vec<u8>, zip::Fault> {
     let identifier = format!("urn:cobalt:{}", slug(title));
     let mut manifest = String::new();
     let mut spine = String::new();
     let mut nav = String::new();
     let mut files: Vec<(String, Vec<u8>)> = Vec::with_capacity(chapters.len());
+    let image = picture.map(|(bytes, png)| {
+        let kind = if png { "png" } else { "jpeg" };
+        let name = format!("picture.{kind}");
+        let _ = writeln!(
+            manifest,
+            r#"    <item id="picture" href="{name}" media-type="image/{kind}"/>"#
+        );
+        files.push((format!("OEBPS/{name}"), bytes));
+        name
+    });
     for (index, chapter) in chapters.iter().enumerate() {
         let id = format!("ch{}", index + 1);
         let href = format!("{id}.xhtml");
@@ -1315,7 +1488,10 @@ pub fn write(
         );
         files.push((
             format!("OEBPS/{href}"),
-            chapter_xhtml(&chapter.title, &chapter.body).into_bytes(),
+            match &image {
+                Some(name) => format!(r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>{0}</title></head><body><p><img src="{name}" alt="{0}"/></p></body></html>"#, escape(&chapter.title)).into_bytes(),
+                None => chapter_xhtml(&chapter.title, &chapter.body).into_bytes(),
+            },
         ));
     }
 
@@ -1801,6 +1977,27 @@ mod tests {
                 b"<html><body><h1>Chapter Two</h1><p>It got worse.</p></body></html>",
             ),
         ])
+    }
+
+    #[test]
+    fn a_rule_after_the_licence_does_not_shift_chapter_anchors() {
+        let package = opf(
+            r#"<itemref idref="one"/><itemref idref="two"/>"#,
+            r#"<item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>
+               <item id="two" href="two.xhtml" media-type="application/xhtml+xml"/>"#,
+        );
+        let bytes=archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/one.xhtml",b"<p>Cover</p>"),
+            ("OEBPS/two.xhtml",br##"<p>*** START OF THE PROJECT GUTENBERG EBOOK</p><hr/><h1 id="start">Title</h1><p>By <a href="#start">the author</a></p>"##),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(
+            doc.blocks[doc.anchors["OEBPS/two.xhtml#start"]].text(),
+            Some("Title")
+        );
+        assert_eq!(doc.blocks[doc.links[0].block].text(), Some("By the author"));
     }
 
     #[test]
@@ -2402,6 +2599,20 @@ mod tests {
             .filter_map(|block| block.text())
             .collect();
         assert_eq!(words, vec!["First.", "Last."]);
+        let mut stages = Vec::new();
+        let complete = super::parse_with_opening(&bytes, |stage| match stage {
+            super::Opening::Excerpt(first) => {
+                assert!(first.is_epub);
+                assert_eq!(first.language, document.language);
+                assert_eq!(first.blocks.len(), 1);
+                assert_eq!(first.blocks[0].text(), Some("First."));
+                stages.push(0);
+            }
+            super::Opening::Progress(percent) => stages.push(percent),
+        })
+        .unwrap();
+        assert_eq!(stages, [0, 50]);
+        assert_eq!(complete.blocks, document.blocks);
     }
 
     #[test]
@@ -2677,6 +2888,30 @@ mod tests {
             parse(&bytes).expect("a readable book").blocks[0].text(),
             Some("Readable.")
         );
+    }
+
+    #[test]
+    fn the_language_a_book_names_in_its_metadata_is_kept_and_a_book_naming_none_has_none() {
+        let package = opf(
+            r#"<itemref idref="one"/>"#,
+            r#"<item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>"#,
+        )
+        .replace(
+            "<dc:creator>A Person</dc:creator>",
+            "<dc:creator>A Person</dc:creator>\n    <dc:language> en-GB </dc:language>",
+        );
+        let bytes = archive(&[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            (
+                "OEBPS/one.xhtml",
+                b"<html><body><p>Colour.</p></body></html>",
+            ),
+        ]);
+        let book = parse(&bytes).expect("a readable book");
+        assert_eq!(book.language.as_deref(), Some("en-GB"));
+        assert_eq!(parse(&a_book()).expect("a readable book").language, None);
     }
 
     #[test]

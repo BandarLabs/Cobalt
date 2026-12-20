@@ -71,6 +71,22 @@ struct Running {
     handle: Option<thread::JoinHandle<()>>,
     stream: Option<RunningStream>,
     manual_deadline: Option<u64>,
+    /// Refused before anything ran: the result is already queued, and the
+    /// entry only keeps the identifier and the slot until it is drained.
+    settled: bool,
+}
+
+impl Running {
+    /// Work that is under way, with nothing but its cancel flag yet.
+    fn new(cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            cancel,
+            handle: None,
+            stream: None,
+            manual_deadline: None,
+            settled: false,
+        }
+    }
 }
 
 struct RunningStream {
@@ -258,6 +274,7 @@ fn credential_is_authorized(
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct Controls {
+    report_address: bool,
     stream: Option<LineStreamAction>,
     wait_until_cancelled: bool,
     report_rate_limit: bool,
@@ -297,6 +314,12 @@ fn own_headers(headers: &[kobo_protocol::Header]) -> Result<PreparedHeaders<'_>,
                     return Err(TaskError::Denied);
                 }
                 controls.wait_until_cancelled = true;
+            }
+            "x-cobalt-final-url" => {
+                if controls.report_address || header.value != "1" {
+                    return Err(TaskError::Denied);
+                }
+                controls.report_address = true;
             }
             RATE_LIMIT_HEADER => {
                 if controls.report_rate_limit || header.value != "1" {
@@ -346,6 +369,7 @@ pub const MAX_SECRET_BYTES: usize = 4096;
 
 /// Runs application tasks under policy.
 pub struct TaskRunner {
+    pdf_roots: Vec<PathBuf>,
     /// The directory a `ReadFile` task is confined to. Every path is resolved
     /// against this and anything that escapes it is refused.
     root: PathBuf,
@@ -392,6 +416,14 @@ impl std::fmt::Debug for TaskRunner {
     }
 }
 
+fn required_capability(work: &Task) -> Option<Capability> {
+    match work {
+        Task::Fetch { .. } | Task::Post { .. } | Task::Update { .. } => Some(Capability::Network),
+        Task::PdfPage { shelf: false, .. } => Some(Capability::Library),
+        Task::PdfPage { shelf: true, .. } | Task::ReadFile { .. } | Task::Sleep { .. } => None,
+    }
+}
+
 impl TaskRunner {
     /// A runner with no network at all.
     ///
@@ -403,6 +435,7 @@ impl TaskRunner {
         let (sender, receiver) = channel();
         Self {
             root: root.into(),
+            pdf_roots: Vec::new(),
             granted: Vec::new(),
             running: HashMap::new(),
             sender,
@@ -424,6 +457,13 @@ impl TaskRunner {
     #[must_use]
     pub fn with_manual_clock(mut self, clock: Arc<crate::clock::ManualClock>) -> Self {
         self.manual_clock = Some(clock);
+        self
+    }
+
+    /// Restrict PDF requests to the same roots used by the library listing.
+    #[must_use]
+    pub fn with_pdf_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.pdf_roots = roots;
         self
     }
 
@@ -561,17 +601,11 @@ impl TaskRunner {
             return Err(RejectReason::AtCapacity);
         }
 
-        let required = match &work {
-            Task::Fetch { .. } | Task::Post { .. } | Task::Update { .. } => {
-                Some(Capability::Network)
-            }
-            Task::ReadFile { .. } | Task::Sleep { .. } => None,
-        };
-        if let Some(capability) = required {
-            if !self.grants(capability) || fault == Some(TaskError::Denied) {
-                self.finish_without_worker(task, TaskOutcome::Failed(TaskError::Denied));
-                return Ok(());
-            }
+        if required_capability(&work)
+            .is_some_and(|cap| !self.grants(cap) || fault == Some(TaskError::Denied))
+        {
+            self.finish_without_worker(task, TaskOutcome::Failed(TaskError::Denied));
+            return Ok(());
         }
 
         if self.paused {
@@ -589,10 +623,8 @@ impl TaskRunner {
             self.running.insert(
                 task,
                 Running {
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    handle: None,
-                    stream: None,
                     manual_deadline: Some(deadline),
+                    ..Running::new(Arc::new(AtomicBool::new(false)))
                 },
             );
             return Ok(());
@@ -606,6 +638,11 @@ impl TaskRunner {
         let stream_owner = stream.as_ref().map(|stream| stream.owner.clone());
         let sender = self.sender.clone();
         let root = self.root.clone();
+        let pdf_roots = if matches!(work, Task::PdfPage { .. }) {
+            self.pdf_roots.clone()
+        } else {
+            Vec::new()
+        };
         let fetch = self.fetch.clone();
         let post = self.post.clone();
         let updates = self.updates.clone();
@@ -617,25 +654,30 @@ impl TaskRunner {
         let handle = thread::Builder::new()
             .name(format!("kobo-task-{}", task.0))
             .spawn(move || {
-                let outcome = run(
-                    &work,
-                    &root,
-                    Backends {
-                        fetch: fetch.as_deref(),
-                        post: post.as_deref(),
-                        updates: updates.as_deref(),
-                        line_streams: line_streams.as_deref(),
-                        secrets: if fault == Some(TaskError::NoCredential) {
-                            None
-                        } else {
-                            secrets.as_ref()
+                let outcome = if matches!(work, Task::PdfPage { .. }) {
+                    crate::pdf::render(&work, &root, &pdf_roots, &flag)
+                } else {
+                    run(
+                        &work,
+                        &root,
+                        Backends {
+                            fetch: fetch.as_deref(),
+                            post: post.as_deref(),
+                            updates: updates.as_deref(),
+                            line_streams: line_streams.as_deref(),
+                            secrets: if fault == Some(TaskError::NoCredential) {
+                                None
+                            } else {
+                                secrets.as_ref()
+                            },
+                            credentials: credentials.as_deref(),
+                            network_failure: fault
+                                .filter(|error| *error != TaskError::NoCredential),
                         },
-                        credentials: credentials.as_deref(),
-                        network_failure: fault.filter(|error| *error != TaskError::NoCredential),
-                    },
-                    &flag,
-                    stream_owner.as_ref(),
-                );
+                        &flag,
+                        stream_owner.as_ref(),
+                    )
+                };
                 let outcome = if flag.load(Ordering::SeqCst) {
                     TaskOutcome::Cancelled
                 } else {
@@ -652,10 +694,9 @@ impl TaskRunner {
         self.running.insert(
             task,
             Running {
-                cancel,
                 handle: Some(handle),
                 stream,
-                manual_deadline: None,
+                ..Running::new(cancel)
             },
         );
         Ok(())
@@ -667,10 +708,8 @@ impl TaskRunner {
         self.running.insert(
             task,
             Running {
-                cancel: Arc::new(AtomicBool::new(false)),
-                handle: None,
-                stream: None,
-                manual_deadline: None,
+                settled: true,
+                ..Running::new(Arc::new(AtomicBool::new(false)))
             },
         );
         let _ = self.sender.send(Finished { task, outcome });
@@ -715,9 +754,18 @@ impl TaskRunner {
         self.paused = false;
     }
 
+    /// Whether the runner is paused with nothing left that could still do
+    /// anything, which is what a reader waits for before it sleeps.
+    ///
+    /// Work refused while paused does not count. It never ran and its result
+    /// is already queued; the entry only keeps its identifier until the next
+    /// drain. An application that starts a timer again each time its last one
+    /// is cancelled, as a screen that scans on a clock does, would otherwise
+    /// always have one such entry waiting, and the reader never slept: the
+    /// power button seemed to do nothing for as long as that screen was up.
     #[must_use]
     pub fn is_quiescent(&self) -> bool {
-        self.paused && self.running.is_empty()
+        self.paused && self.running.values().all(|running| running.settled)
     }
 
     /// Collects any tasks that have finished, without blocking.
@@ -970,6 +1018,7 @@ fn run(
             }
             TaskOutcome::Completed(Vec::new())
         }
+        Task::PdfPage { .. } => TaskOutcome::Failed(TaskError::Denied),
         Task::ReadFile { path } => match resolve(root, path) {
             None => TaskOutcome::Failed(TaskError::Denied),
             Some(path) => match std::fs::File::open(&path) {
@@ -1070,7 +1119,13 @@ fn run_fetch(
         Err(error) => return TaskOutcome::Failed(error),
     };
     let (extra, controls) = (prepared.forwarded, prepared.controls);
-    if controls.wait_until_cancelled {
+    if controls.wait_until_cancelled
+        || (controls.report_address
+            && (offset != 0
+                || wanted.is_some()
+                || controls.stream.is_some()
+                || controls.report_rate_limit))
+    {
         return TaskOutcome::Failed(TaskError::Denied);
     }
     if let Some(action) = controls.stream {
@@ -1097,6 +1152,7 @@ fn run_fetch(
                     None,
                     &extra,
                     RequestOptions {
+                        report_address: controls.report_address,
                         report_rate_limit: controls.report_rate_limit,
                         wait_until_cancelled: false,
                     },
@@ -1145,6 +1201,7 @@ fn run_fetch(
                 .map(|(name, value)| (name.as_str(), value.as_str())),
             &extra,
             RequestOptions {
+                report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
                 wait_until_cancelled: false,
             },
@@ -1181,6 +1238,7 @@ fn run_fetch(
             .map(|(name, value)| (name.as_str(), value.as_str())),
         &extra,
         RequestOptions {
+            report_address: controls.report_address,
             report_rate_limit: controls.report_rate_limit,
             wait_until_cancelled: false,
         },
@@ -1216,7 +1274,8 @@ fn run_body(
         Err(error) => return TaskOutcome::Failed(error),
     };
     let (extra, controls) = (prepared.forwarded, prepared.controls);
-    if controls.stream.is_some()
+    if controls.report_address
+        || controls.stream.is_some()
         || (controls.wait_until_cancelled && (wanted.is_none() || method != WriteMethod::Post))
     {
         return TaskOutcome::Failed(TaskError::Denied);
@@ -1251,6 +1310,7 @@ fn run_body(
             &extra,
             max_bytes.min(MAX_TASK_BYTES_U32),
             RequestOptions {
+                report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
                 wait_until_cancelled: controls.wait_until_cancelled,
             },
@@ -1268,6 +1328,7 @@ fn run_body(
             &extra,
             max_bytes.min(MAX_TASK_BYTES_U32),
             RequestOptions {
+                report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
                 wait_until_cancelled: controls.wait_until_cancelled,
             },
@@ -1354,6 +1415,17 @@ mod tests {
             }
         }
         finished
+    }
+
+    #[test]
+    fn the_final_address_option_never_reaches_the_site() {
+        let header = Header::new("X-Cobalt-Final-URL", "1");
+        let fields = [header.clone(), Header::new("Accept", "text/html")];
+        let prepared = own_headers(&fields).unwrap();
+        assert!(prepared.controls.report_address);
+        assert_eq!(prepared.forwarded, [("Accept", "text/html")]);
+        assert!(own_headers(&[header.clone(), header]).is_err());
+        assert!(own_headers(&[Header::new("X-Cobalt-Final-URL", "0")]).is_err());
     }
 
     fn fault_fetch() -> Task {
@@ -1572,7 +1644,8 @@ mod tests {
         runner
             .submit(TaskId(2), Task::Sleep { seconds: 300 })
             .unwrap();
-        assert!(!runner.is_quiescent());
+        // Refused at once, so it never ran and holds nothing up.
+        assert!(runner.is_quiescent());
         assert_eq!(
             runner.submit(TaskId(2), Task::Sleep { seconds: 0 }),
             Err(RejectReason::DuplicateId)
@@ -1589,6 +1662,56 @@ mod tests {
             runner.drain()[0].outcome,
             TaskOutcome::Completed(Vec::new())
         );
+    }
+
+    #[test]
+    fn an_application_that_restarts_its_timer_on_every_cancellation_still_lets_the_reader_sleep() {
+        let clock = Arc::new(
+            crate::clock::ManualClock::new(crate::clock::Snapshot {
+                unix_millis: 0,
+                monotonic_millis: 0,
+                utc_offset_minutes: 0,
+            })
+            .unwrap(),
+        );
+        let mut runner = TaskRunner::simulated(".").with_manual_clock(clock);
+        runner
+            .submit(TaskId(1), Task::Sleep { seconds: 5 })
+            .unwrap();
+        runner.pause();
+        // Each round the application hears its timer was cancelled and
+        // starts another before the runtime looks again, so a refused timer
+        // is waiting every time the reader asks whether it may sleep.
+        for next in 2..20 {
+            for finished in runner.drain() {
+                assert_eq!(finished.outcome, TaskOutcome::Cancelled);
+            }
+            runner
+                .submit(TaskId(next), Task::Sleep { seconds: 5 })
+                .unwrap();
+            assert_eq!(runner.in_flight(), 1, "the refused timer keeps its slot");
+            assert!(runner.is_quiescent(), "round {next}");
+        }
+    }
+
+    #[test]
+    fn work_that_was_running_when_the_runner_paused_holds_sleep_until_it_reports() {
+        let clock = Arc::new(
+            crate::clock::ManualClock::new(crate::clock::Snapshot {
+                unix_millis: 0,
+                monotonic_millis: 0,
+                utc_offset_minutes: 0,
+            })
+            .unwrap(),
+        );
+        let mut runner = TaskRunner::simulated(".").with_manual_clock(clock);
+        runner
+            .submit(TaskId(1), Task::Sleep { seconds: 300 })
+            .unwrap();
+        runner.pause();
+        assert!(!runner.is_quiescent());
+        assert_eq!(runner.drain()[0].outcome, TaskOutcome::Cancelled);
+        assert!(runner.is_quiescent());
     }
 
     #[test]
@@ -1977,6 +2100,15 @@ mod tests {
         assert_eq!(runner.in_flight(), 0);
         release.send(()).expect("release server");
         server.join().expect("blocking server");
+    }
+
+    #[test]
+    fn final_address_control_never_reaches_a_web_server() {
+        let control = kobo_protocol::Header::new("X-Cobalt-Final-URL", "1");
+        let headers = super::own_headers(std::slice::from_ref(&control)).unwrap();
+        assert!(headers.controls.report_address);
+        assert!(headers.forwarded.is_empty());
+        assert!(super::own_headers(&[control.clone(), control]).is_err());
     }
 
     #[test]

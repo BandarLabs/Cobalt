@@ -76,6 +76,100 @@ pub fn set_nonblocking(fd: &impl AsRawFd) -> io::Result<()> {
     Ok(())
 }
 
+/// Opens a UDP socket on `port` of every IPv4 address, in a way that lets
+/// another program hold the same port.
+///
+/// The standard library binds a port for one holder. The port local name
+/// lookups use is shared by design: every program that answers or asks on it
+/// binds it, and each gets its own copy of what arrives for the group. On a
+/// reader nothing else holds it, but a computer running the same code for a
+/// test already has a system service on it, and a reader may gain one.
+///
+/// The socket is closed in any program started afterwards, as the standard
+/// library's own sockets are.
+///
+/// # Errors
+///
+/// Returns the operating system's error when the socket cannot be made,
+/// marked as shared, or bound.
+#[cfg(unix)]
+pub fn shared_udp_port(port: u16) -> io::Result<std::net::UdpSocket> {
+    use std::os::fd::FromRawFd;
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let kind = libc::SOCK_DGRAM | libc::SOCK_CLOEXEC;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let kind = libc::SOCK_DGRAM;
+    // SAFETY: socket takes three integers and returns a new descriptor or -1.
+    let descriptor = unsafe { libc::socket(libc::AF_INET, kind, 0) };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor is new and owned by nothing else, so the socket
+    // made from it is its only owner and closes it when dropped.
+    let socket = unsafe { std::net::UdpSocket::from_raw_fd(descriptor) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        // SAFETY: F_SETFD takes an integer flag on the live descriptor.
+        if unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    // Linux shares a datagram port among holders that all ask for address
+    // reuse. The BSD family, macOS included, wants port reuse said as well;
+    // on Linux that second option means something else, spreading unicast
+    // datagrams among the holders, so it is left alone there.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let options = [libc::SO_REUSEADDR];
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let options = [libc::SO_REUSEADDR, libc::SO_REUSEPORT];
+    let on: c_int = 1;
+    for option in options {
+        // SAFETY: the option value is a live c_int and its size is given, and
+        // the call keeps neither after it returns.
+        let set = unsafe {
+            libc::setsockopt(
+                descriptor,
+                libc::SOL_SOCKET,
+                option,
+                std::ptr::from_ref(&on).cast(),
+                libc::socklen_t::try_from(std::mem::size_of::<c_int>()).unwrap_or(4),
+            )
+        };
+        if set < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    // SAFETY: an all-zero sockaddr_in is a valid value: every field is an
+    // integer, and zero is the wildcard address.
+    let mut address: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+    address.sin_family = libc::sa_family_t::try_from(libc::AF_INET).unwrap_or(2);
+    address.sin_port = port.to_be();
+    let length = libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr_in>())
+        .map_err(|_| io::Error::other("the socket address does not fit its length"))?;
+    // SAFETY: the address is a live sockaddr_in of the length given, and bind
+    // reads it without keeping it.
+    if unsafe { libc::bind(descriptor, std::ptr::from_ref(&address).cast(), length) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(socket)
+}
+
+/// Binds the port the ordinary way where there is no shared-port option to
+/// ask for.
+///
+/// Only a reader answers on the local network, and a reader runs Linux.
+/// This exists so the runtime still builds, tests and lints on a Windows
+/// computer, where `kobo build --device` compiles it.
+///
+/// # Errors
+///
+/// Returns the operating system's error when the port cannot be bound.
+#[cfg(not(unix))]
+pub fn shared_udp_port(port: u16) -> io::Result<std::net::UdpSocket> {
+    std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
+}
+
 /// Waits until this open file holds the exclusive advisory lock on what it
 /// names, and keeps it until the file is closed.
 ///
@@ -148,6 +242,51 @@ pub fn home_directory() -> Option<PathBuf> {
     }
 }
 
+#[cfg(all(test, unix))]
+mod shared_port_tests {
+    use super::shared_udp_port;
+    use std::net::{Ipv4Addr, UdpSocket};
+    use std::time::Duration;
+
+    #[test]
+    fn a_shared_port_is_held_by_two_at_once_and_an_ordinary_bind_of_it_is_refused() {
+        // Any free port, chosen by the system, then asked for by number the
+        // way the name lookup port is.
+        let first = shared_udp_port(0).expect("a shared socket");
+        let port = first.local_addr().expect("its address").port();
+        assert_ne!(port, 0);
+        assert!(first
+            .local_addr()
+            .expect("its address")
+            .ip()
+            .is_unspecified());
+
+        let second = shared_udp_port(port).expect("a second holder of the same port");
+        assert_eq!(second.local_addr().expect("its address").port(), port);
+        // Without the sharing, the same bind is refused: the port is held.
+        assert!(UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_err());
+
+        // And it is a working socket: what is sent to the port arrives at a
+        // holder of it. Which of the two is the system's choice for a
+        // datagram sent to one address rather than to a group.
+        for holder in [&first, &second] {
+            holder
+                .set_read_timeout(Some(Duration::from_millis(200)))
+                .expect("a timeout");
+        }
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a sender");
+        sender
+            .send_to(b"asked", (Ipv4Addr::LOCALHOST, port))
+            .expect("sent");
+        let mut heard = [0; 16];
+        let arrived = [&first, &second]
+            .into_iter()
+            .any(|holder| matches!(holder.recv_from(&mut heard), Ok((5, _))));
+        assert!(arrived, "neither holder heard the datagram");
+        assert_eq!(&heard[..5], b"asked");
+    }
+}
+
 #[cfg(test)]
 mod home_tests {
     use std::path::PathBuf;
@@ -192,6 +331,13 @@ mod home_tests {
 #[must_use]
 #[cfg(unix)]
 pub fn free_space(path: &Path) -> Option<u64> {
+    volume_space(path).map(|(_, free)| free)
+}
+
+/// Total and available bytes on the volume containing this path.
+#[must_use]
+#[cfg(unix)]
+pub fn volume_space(path: &Path) -> Option<(u64, u64)> {
     let path = CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut stats = MaybeUninit::<libc::statvfs>::zeroed();
     // SAFETY: `path` is a NUL-terminated C string that outlives the call, and
@@ -213,7 +359,9 @@ pub fn free_space(path: &Path) -> Option<u64> {
     let blocks = u64::try_from(stats.f_bavail).ok()?;
     #[allow(clippy::unnecessary_fallible_conversions, clippy::useless_conversion)]
     let size = u64::try_from(stats.f_frsize).ok()?;
-    blocks.checked_mul(size)
+    #[allow(clippy::unnecessary_fallible_conversions, clippy::useless_conversion)]
+    let total = u64::try_from(stats.f_blocks).ok()?;
+    Some((total.checked_mul(size)?, blocks.checked_mul(size)?))
 }
 
 // `GetDiskFreeSpaceExW` answers the same question as `statvfs` and its
@@ -1220,11 +1368,11 @@ pub mod mxcfb {
 /// firmly as either is kept from the runtime. The application's address space
 /// is capped and it is first in line for the out-of-memory killer, so one that
 /// outgrows the reader fails alone instead of taking the panel with it. A
-/// seccomp filter permits local Unix sockets but refuses network sockets and
-/// prevents descendants from escaping their process group. If seccomp is
-/// unavailable, a private network namespace provides the network boundary
-/// instead. Older ARM vendor kernels that expose neither are supervised by a
-/// userspace syscall filter built from the same table, and the tests hold the
+/// seccomp filter permits local Unix sockets, refuses network sockets and
+/// `bpf`, and prevents descendants from escaping their process group. If
+/// seccomp is unavailable, a private network namespace provides the network
+/// boundary instead. Older ARM vendor kernels that expose neither use a
+/// userspace syscall filter built from the same table. The tests hold the
 /// two to the same verdicts.
 pub mod sandbox {
     #[cfg(target_os = "linux")]
@@ -1351,6 +1499,17 @@ pub mod sandbox {
                 let _ = root;
                 Ok(Self {})
             }
+        }
+
+        /// The single PDF worker must never share an identity with a running app.
+        ///
+        /// # Errors
+        /// Returns an error if the jail path contains a NUL byte.
+        #[cfg(target_os = "linux")]
+        pub fn pdf_worker(root: &Path) -> io::Result<Self> {
+            let mut sandbox = Self::new(root, 0)?;
+            sandbox.identity = IDENTITY_BASE + IDENTITY_SLOTS;
+            Ok(sandbox)
         }
 
         /// Configures `command` to enter this sandbox after fork and before
@@ -1905,6 +2064,39 @@ pub mod sandbox {
         pub k: u32,
     }
 
+    /// Disable unprivileged BPF for the rest of this boot. Only a device
+    /// session calls this, before the first application starts. The per-app
+    /// filter is independent of this optional kernel setting.
+    ///
+    /// # Errors
+    /// Returns an error if a present setting cannot be read or changed.
+    #[cfg(all(target_os = "linux", feature = "device-write"))]
+    pub fn disable_unprivileged_bpf() -> io::Result<()> {
+        disable_bpf_at(Path::new("/proc/sys/kernel/unprivileged_bpf_disabled"))
+    }
+
+    #[cfg(any(test, all(target_os = "linux", feature = "device-write")))]
+    fn disable_bpf_at(path: &Path) -> io::Result<()> {
+        use std::io::Write;
+
+        match std::fs::read_to_string(path) {
+            // Some vendor kernels do not expose this switch.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+            Ok(value) => match value.trim() {
+                "1" => Ok(()),
+                "0" | "2" => std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(path)?
+                    .write_all(b"1\n"),
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unknown unprivileged BPF setting",
+                )),
+            },
+        }
+    }
+
     /// The syscall numbers the network and process boundary refuses.
     ///
     /// Carried as a value because the numbers differ by architecture, and
@@ -1927,6 +2119,7 @@ pub mod sandbox {
         pub vfork: u32,
         pub clone: u32,
         pub clone3: u32,
+        pub bpf: u32,
     }
 
     impl DeniedSyscalls {
@@ -1941,6 +2134,7 @@ pub mod sandbox {
                 self.vfork,
                 self.clone,
                 self.clone3,
+                self.bpf,
                 self.socketcall,
             ]
         }
@@ -1976,7 +2170,7 @@ pub mod sandbox {
     // The program's layout, written out once so that every relative jump is
     // computed from it rather than counted by hand. Dropping or adding an
     // instruction used to silently retarget every jump above it.
-    const UNCONDITIONAL_DENIALS: usize = 9;
+    const UNCONDITIONAL_DENIALS: usize = 10;
     const LOAD_NUMBER: usize = 0;
     const SOCKET: usize = 1;
     const FIRST_UNCONDITIONAL: usize = 2;
@@ -2096,6 +2290,7 @@ pub mod sandbox {
             vfork,
             clone: syscall(libc::SYS_clone),
             clone3: syscall(libc::SYS_clone3),
+            bpf: syscall(libc::SYS_bpf),
         }
     }
 
@@ -2251,6 +2446,7 @@ pub mod sandbox {
             vfork: 190,
             clone: 120,
             clone3: 435,
+            bpf: 386,
         };
         const AF_INET: u32 = 2;
         const AF_INET6: u32 = 10;
@@ -2325,6 +2521,39 @@ pub mod sandbox {
         }
 
         #[test]
+        fn both_boundaries_refuse_bpf_regardless_of_the_command() {
+            let program = boundary_program(&ARM, LOCAL_SOCKET_FAMILY);
+            for command in [0, LOCAL_SOCKET_FAMILY, 5, u32::MAX] {
+                assert_eq!(run(&program, ARM.bpf, command), Some(REFUSE));
+                assert!(refused(&ARM, ARM.bpf, command, LOCAL_SOCKET_FAMILY));
+            }
+        }
+
+        #[test]
+        fn session_bpf_setting_is_optional_and_idempotent() {
+            let dir = std::env::temp_dir().join(format!("kobo-bpf-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join("unprivileged_bpf_disabled");
+            super::disable_bpf_at(&path).unwrap();
+            assert!(!path.exists());
+            for value in ["0\n", "2\n"] {
+                std::fs::write(&path, value).unwrap();
+                super::disable_bpf_at(&path).unwrap();
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), "1\n");
+            }
+            std::fs::write(&path, "1").unwrap();
+            super::disable_bpf_at(&path).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "1");
+            std::fs::write(&path, "unknown").unwrap();
+            assert_eq!(
+                super::disable_bpf_at(&path).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "unknown");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
         fn a_call_the_target_lacks_matches_nothing() {
             let table = DeniedSyscalls {
                 fork: NO_SUCH_SYSCALL,
@@ -2380,6 +2609,11 @@ pub mod sandbox {
             assert_ne!(table.socket, NO_SUCH_SYSCALL);
             assert_ne!(table.clone, NO_SUCH_SYSCALL);
             assert_ne!(table.socket, table.clone);
+            assert_eq!(table.bpf, u32::try_from(libc::SYS_bpf).unwrap());
+            assert_eq!(
+                run(&boundary_program(&table, af_unix), table.bpf, 0),
+                Some(REFUSE)
+            );
         }
 
         #[test]
@@ -2509,7 +2743,12 @@ pub mod sandbox {
 }
 
 /// Signals a child-owned process group rather than only its leader.
+#[cfg(unix)]
+pub mod cable;
 pub mod entropy;
+pub mod programs;
+
+pub mod swap;
 
 pub mod process_group {
     #[cfg(target_os = "linux")]

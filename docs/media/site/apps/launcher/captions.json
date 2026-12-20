@@ -1,5 +1,8 @@
 {
-  "apps.png": "The Apps tab",
-  "books.png": "The Books tab, open on the book being read",
-  "settings.png": "The Settings tab"
+  "apps.png": "Twelve apps on the first page",
+  "books.png": "Continue reading from the Books tab",
+  "reading.png": "A full page of Pride and Prejudice",
+  "controls.png": "The same page with reading controls open",
+  "stats.png": "Reading progress and library totals",
+  "settings.png": "Settings grouped by task"
 }

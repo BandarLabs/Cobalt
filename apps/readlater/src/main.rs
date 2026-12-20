@@ -389,7 +389,7 @@ impl ReadLater {
                         .field_kind(FieldKind::Address)
                         .secondary("Finish Wallabag setup on your computer.");
                     if self.clients_page().is_some() {
-                        page.button("phone", "Use phone")
+                        page.outlined_button("phone", "Use phone")
                     } else {
                         page
                     }
@@ -516,7 +516,7 @@ impl ReadLater {
             let mut page = ScreenBuilder::new("readlater").top_bar("Read Later");
             if let Some((level, note)) = &self.notice {
                 page = page.banner(*level, note);
-                if checked {
+                if checked && matches!(shape, Shape::Compact) {
                     page = page.banner_action("check-again", "Check again");
                 }
             }
@@ -526,7 +526,7 @@ impl ReadLater {
                 Shape::Compact => page.section("Connect Wallabag").secondary(TEXT),
             }
             .command("kobo connect readlater");
-            if !checked {
+            if !checked || !matches!(shape, Shape::Compact) {
                 page = page.primary_button("check-again", "Check again");
             }
             page.build()
@@ -1252,7 +1252,7 @@ fn article_screen(context: &mut Context, entry: &Entry) -> kobo_sdk::Screen {
         );
     if let Some(paragraphs) = pages.get(index) {
         for paragraph in paragraphs {
-            page = page.text(paragraph);
+            page = page.text_with_web_links(paragraph);
         }
     }
     page.build()
@@ -1955,8 +1955,8 @@ mod tests {
         let guide = include_str!("../cobalt-app.json");
         assert!(guide.contains("kobo connect readlater"), "{guide}");
         // Held either way, before a check and after one that found nothing:
-        // the banner that check adds is the tallest thing on the screen, and
-        // Check again moves onto it rather than being offered twice.
+        // In compact layouts Check again moves into the banner. There is
+        // always exactly one way to retry.
         for text_scale in kobo_ui::TextScale::STEPS {
             for orientation in [Orientation::Portrait, Orientation::Landscape] {
                 let metrics = kobo_sdk::DisplayMetrics {
@@ -1998,7 +1998,19 @@ mod tests {
                                 if action.action == action_id("check-again")
                         )
                     });
-                    assert_eq!(on_banner, checked, "{at}");
+                    // In compact layouts the banner carries the single action.
+                    // On larger panels it keeps its position below the command.
+                    let compact = screen
+                        .nodes
+                        .iter()
+                        .any(|n| matches!(n, kobo_ui::Node::Section { .. }));
+                    assert_eq!(on_banner, checked && compact, "{at}");
+                    if !on_banner {
+                        assert!(screen.nodes.iter().any(|node| matches!(node,
+                            kobo_ui::Node::Button { action, emphasis: kobo_ui::Emphasis::Primary, .. }
+                                if *action == action_id("check-again")
+                        )), "{at}");
+                    }
                 }
             }
         }

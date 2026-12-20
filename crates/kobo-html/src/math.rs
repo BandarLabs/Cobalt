@@ -34,6 +34,8 @@
 //! everywhere, so the structure is spelled with `^` and `_` and grouped with
 //! parentheses when the group is longer than a single character.
 
+mod presentation;
+
 /// Sets a formula the way its author's typesetter would have.
 ///
 /// Takes the LaTeX the converter left beside the markup and returns a PNG of
@@ -51,17 +53,49 @@
 #[cfg(feature = "raster")]
 #[must_use]
 pub fn raster(latex: &str, em: f32) -> Option<Vec<u8>> {
+    raster_style(latex, em, false)
+}
+
+/// Use text style for limits and fractions that share a line with prose.
+/// Reject oversize inline rasters before the renderer allocates an RGBA canvas.
+#[cfg(feature = "raster")]
+#[must_use]
+pub fn raster_inline(latex: &str, em: f32) -> Option<Vec<u8>> {
+    raster_style(latex, em, true)
+}
+
+#[cfg(feature = "raster")]
+fn raster_style(latex: &str, em: f32, inline: bool) -> Option<Vec<u8>> {
     use ratex_layout::{layout, to_display_list, LayoutOptions};
     use ratex_render::{render_to_png, RenderOptions};
+    use ratex_types::math_style::MathStyle;
 
-    // A formula set on its own line is displayed, which is what decides
-    // whether a sum's limits sit above it or beside it.
     let options = LayoutOptions {
-        style: ratex_types::math_style::MathStyle::Display,
+        style: if inline {
+            MathStyle::Text
+        } else {
+            MathStyle::Display
+        },
         ..LayoutOptions::default()
     };
-    let tree = ratex_parser::parser::parse(latex).ok()?;
+    let tree = ratex_parser::parser::parse(latex)
+        .or_else(|error| {
+            // LaTeXML leaves an empty optional alignment after array even
+            // where the renderer expects the mandatory column list directly.
+            if !latex.contains(r"\begin{array}[]") {
+                return Err(error);
+            }
+            ratex_parser::parser::parse(&latex.replace(r"\begin{array}[]", r"\begin{array}"))
+        })
+        .ok()?;
     let list = to_display_list(&layout(&tree, &options));
+    if inline
+        && (!(1.0..=64.0).contains(&em)
+            || (list.width + 0.25) * f64::from(em) > 960.0
+            || (list.height + list.depth + 0.25) * f64::from(em) > 160.0)
+    {
+        return None;
+    }
     // A formula is ink on the page like the text around it, so it is drawn on
     // white and left for the picture pipeline to dither with everything else.
     render_to_png(
@@ -83,9 +117,20 @@ pub fn raster(latex: &str, em: f32) -> Option<Vec<u8>> {
 /// anyway: this can leave a formula plain but never blanks one.
 #[must_use]
 pub fn render(element: &str) -> String {
+    linear(element, &parse(inner(element)))
+}
+
+/// The searchable spelling and a typesetting source derived from `MathML`.
+/// The second spelling is only used if the author's TeX fails to draw.
+#[must_use]
+pub fn with_presentation(element: &str) -> (String, Option<String>) {
     let nodes = parse(inner(element));
+    (linear(element, &nodes), presentation::formula(&nodes))
+}
+
+fn linear(element: &str, nodes: &[Node]) -> String {
     let mut out = String::new();
-    for node in &nodes {
+    for node in nodes {
         draw(node, &mut out);
     }
     // Formulae are set into a sentence, so what is returned is joined to the
@@ -110,7 +155,9 @@ pub fn render(element: &str) -> String {
 /// Short on purpose. This is not a LaTeX reader -- it exists for the fragments
 /// `LaTeXML` declines to render, which are lone operators and relations, and a
 /// command missing from here simply leaves the rendering as it was.
-const COMMANDS: [(&str, &str); 16] = [
+const COMMANDS: [(&str, &str); 18] = [
+    ("\\leqslant", "≤"),
+    ("\\geqslant", "≥"),
     ("\\times", "\u{d7}"),
     ("\\sim", "~"),
     ("\\approx", "\u{2248}"),
@@ -157,7 +204,14 @@ fn from_source(element: &str) -> String {
         let tail = &rest[at..];
         let Some((command, replacement)) = COMMANDS
             .iter()
-            .filter(|(command, _)| tail.starts_with(command))
+            .filter(|(command, _)| {
+                tail.strip_prefix(command).is_some_and(|suffix| {
+                    // A control word ends at the first non-letter. Never
+                    // paste an unknown command's suffix onto an operator.
+                    !command.ends_with(|c: char| c.is_ascii_alphabetic())
+                        || !suffix.starts_with(|c: char| c.is_ascii_alphabetic())
+                })
+            })
             // The longest match, so that `\rightarrow` is not read as `\r`.
             .max_by_key(|(command, _)| command.len())
         else {
@@ -491,9 +545,28 @@ fn push_characters(text: &str, out: &mut String) {
         if matches!(character, '\u{2061}'..='\u{2064}' | '\u{200b}' | '\u{feff}') {
             continue;
         }
-        match plain(character) {
-            Some(plain) => out.push(plain),
-            None => out.push(character),
+        // Preserve the operator in the linear fallback when a table cell
+        // or the picture budget rules out typesetting. Several distinct
+        // Unicode sizes of the same operator are absent in the reading face.
+        match character {
+            '⩽' => out.push('≤'),
+            '⩾' => out.push('≥'),
+            '∥' => out.push_str("||"),
+            '∖' => out.push('\\'),
+            '≪' => out.push_str("<<"),
+            '≫' => out.push_str(">>"),
+            '⋙' => out.push_str(">>>"),
+            '⟹' => out.push_str("=>"),
+            '⟺' => out.push_str("<=>"),
+            '⟼' => out.push_str("|->"),
+            '⨁' => out.push('⊕'),
+            '⨂' => out.push('⊗'),
+            '⋀' => out.push('∧'),
+            '⨆' => out.push_str(" sqcup "),
+            '⋮' => out.push_str(" (vertical dots) "),
+            '⋱' => out.push_str(" (diagonal dots) "),
+            '⏟' => out.push_str(" (underbrace) "),
+            _ => out.push(plain(character).unwrap_or(character)),
         }
     }
 }
@@ -573,6 +646,25 @@ fn letterlike(character: char) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::render;
+    #[test]
+    fn control_words_do_not_leave_a_suffix_in_the_equation() {
+        assert_eq!(
+            render(r"<math><mo>⩽</mo><annotation>\leqslant</annotation></math>"),
+            "≤"
+        );
+        assert_eq!(
+            render(r"<math><mo>≥</mo><annotation>\geqother</annotation></math>"),
+            "≥"
+        );
+    }
+
+    #[test]
+    fn linear_notation_keeps_operator_direction_and_norm_bars() {
+        assert_eq!(
+            render("<math><mo>∥</mo><mi>x</mi><mo>∥</mo><mo>⩽</mo><mi>y</mi></math>"),
+            "||x||≤y"
+        );
+    }
 
     /// The defect this module was written for: `LaTeXML` ships the rendered
     /// form and the LaTeX source in the same element, so keeping the text of

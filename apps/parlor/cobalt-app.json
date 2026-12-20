@@ -4,8 +4,8 @@
   "short_label": "Parlor",
   "summary": "Play Reversi, Draughts, Nine Men's Morris and Kalah on one Kobo.",
   "page_description": "Four classic board games against the computer at three levels, which marks its last move on the board, or for two players passing one Kobo. Every move is saved.",
-  "version": "0.1.16",
-  "release_notes": "The board stays still between turns, and a finished round can no longer be undone.",
+  "version": "0.1.17",
+  "release_notes": "Choose how to connect with clearer setup controls.",
   "minimum_cobalt_version": "0.3.34",
   "glyph": "board-pieces",
   "capabilities": []

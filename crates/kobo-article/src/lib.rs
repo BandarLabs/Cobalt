@@ -3,8 +3,8 @@
 //! The owner sees an article in a browser and wants it on the Kobo, read the
 //! way a browser's reader mode shows it: the story, its headings, figures and
 //! captions, and nothing of the menus, share bars, cookie notices,
-//! advertisements and lists of other stories around it. This crate does that
-//! on the owner's computer and hands back an EPUB.
+//! advertisements and lists of other stories around it. Both Send to Kobo
+//! and Browse use this crate to turn the page into an EPUB.
 //!
 //! The work is four steps, each in a module of its own:
 //!
@@ -25,7 +25,7 @@
 //!
 //! This is a host crate. Nothing that runs on the reader depends on it.
 
-pub mod address;
+pub use kobo_doc::address;
 pub mod body;
 pub mod book;
 pub mod extract;
@@ -37,7 +37,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kobo_doc::epub::{Page, Publication, Resource};
 
-pub use web::Web;
+pub use web::{PublicWeb, Web};
 
 /// The reference panel, 1072 by 1448. Pictures are fitted to it and never
 /// enlarged.
@@ -175,38 +175,35 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::BadAddress(address) if address.is_empty() => {
-                out.write_str("The page needs a full web address starting with https://.")
+                out.write_str("Enter a complete article link starting with http:// or https://.")
             }
             Self::BadAddress(address) => write!(
                 out,
-                "{address} is not a web address. Give one starting with https://."
+                "Invalid article link {address:?}. Use a full address starting with http:// or https://."
             ),
             Self::Unreachable(why) => write!(out, "The page could not be fetched: {why}."),
             Self::NotAWebPage(what) => {
                 write!(out, "The address points to {what}, not a web page.")
             }
             Self::NotAnArticle => out.write_str(
-                "No article was found on this page. It may be a home page, a list of links, \
-                 or a page that only fills itself in with scripts.",
+                "No article found. Check that the link opens the article itself.",
             ),
             Self::Blocked => out.write_str(
-                "The site answered with a check for people instead of the page, so it could \
-                 not be read here.",
+                "The site requires human verification before it shows the article.",
             ),
             Self::Paywalled => out.write_str(
-                "This story is behind a paywall, so the page holds too little of it to send.",
+                "The full article is behind a paywall.",
             ),
             Self::MostlyLeftOut => out.write_str(
-                "Most of this page's text is in menus, side notes or forms, which a book \
-                 leaves out, so the article could not be saved whole.",
+                "Most of this page's text is in menus, side notes or forms, so Cobalt can’t extract a complete article.",
             ),
             Self::TooComplex { elements, limit } => write!(
                 out,
-                "The page has {elements} elements, more than the {limit} an article is read from."
+                "The page has {elements} elements. Cobalt can process up to {limit}."
             ),
             Self::PageTooLarge { bytes, limit } => write!(
                 out,
-                "The page is {}, and pages over {} are not clipped.",
+                "This page is {}. The maximum page size is {}.",
                 megabytes(*bytes),
                 megabytes(*limit)
             ),
@@ -1365,7 +1362,7 @@ mod tests {
         let check = "<!DOCTYPE html><html><head><title>Just a moment...</title></head>\
                      <body><div id=\"challenge-platform\"></div></body></html>";
         assert_eq!(fetch_page(PAGE, &Serves(check)), Err(Refusal::Blocked));
-        assert!(Refusal::Blocked.to_string().contains("check for people"));
+        assert!(Refusal::Blocked.to_string().contains("human verification"));
         // An ordinary page is fetched as it was.
         let page = "<html><head><title>Tides</title></head><body><p>The tide.</p></body></html>";
         assert_eq!(
@@ -1607,8 +1604,7 @@ mod tests {
         assert_eq!(refusal, Refusal::MostlyLeftOut);
         assert_eq!(
             refusal.to_string(),
-            "Most of this page's text is in menus, side notes or forms, which a book leaves out, \
-             so the article could not be saved whole."
+            "Most of this page's text is in menus, side notes or forms, so Cobalt can’t extract a complete article."
         );
     }
 

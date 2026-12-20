@@ -427,3 +427,251 @@ fn a_long_destination_name_takes_room_from_short_ones_rather_than_reaching_the_e
         assert_eq!(last.rect.x + last.rect.width, metrics.width, "{scale:?}");
     }
 }
+
+#[test]
+fn home_title_is_measured_as_painted_without_changing_the_bar() {
+    let home = Chrome::with_back(false).with_status(Status::default());
+    let app = Chrome::with_back(true).with_status(Status::default());
+    let screen = Screen::new(1, Vec::new()).with_top_bar(TopBar::new(NodeId(1), "Cobalt"));
+    for (name, metrics) in PANELS {
+        let title = |chrome: &Chrome| {
+            let result = screen.diagnostics(&metrics, chrome);
+            assert!(result.issues.is_empty(), "{name}: {:?}", result.issues);
+            let height = result
+                .layout
+                .nodes
+                .iter()
+                .find(|n| n.kind == LayoutKind::TopBarTitle)
+                .unwrap()
+                .rect
+                .height;
+            (height, result.layout.content.y)
+        };
+        let (small, start) = title(&home);
+        let (regular, other) = title(&app);
+        assert!(small < regular, "{name}");
+        assert_eq!(start, other, "{name}");
+    }
+}
+
+/// A browser's transport row is five marks in equal slots, not five words.
+///
+/// The bar a browser puts at the foot is recognised rather than read: back,
+/// forward, reload, zoom, more. Words do not fit five to a panel at reading
+/// size, and a slot sized to its word leaves the shorter ones wide and the
+/// longer ones cramped, so every slot is the same and every slot draws a mark.
+#[test]
+fn a_browser_transport_bar_draws_marks_in_equal_slots_that_span_the_panel() {
+    for (name, metrics) in PANELS {
+        let mut bar = NavBar::new(
+            NodeId(90),
+            vec![
+                BarAction::new(ActionId(91), "Back").with_glyph(Glyph::Previous),
+                BarAction::new(ActionId(92), "Forward").with_glyph(Glyph::Next),
+                BarAction::new(ActionId(93), "Reload").with_glyph(Glyph::Refresh),
+                BarAction::new(ActionId(94), "Zoom").with_glyph(Glyph::Search),
+                BarAction::new(ActionId(95), "More").with_glyph(Glyph::More),
+            ],
+            None,
+        );
+        bar.style = BarStyle::BrowserCompact;
+        let screen = Screen::new(1, Vec::new()).with_nav_bar(bar);
+        let layout = screen.layout_with(&metrics, &Chrome::default());
+        let slots: Vec<&LayoutNode> = layout
+            .nodes
+            .iter()
+            .filter(|node| matches!(node.kind, LayoutKind::BarGlyph(..)))
+            .collect();
+        assert_eq!(slots.len(), 5, "{name}: every transport control is drawn");
+        // Every slot but the last is the same width; the last absorbs the
+        // division remainder so the row spans the panel exactly.
+        let width = slots[0].rect.width;
+        for slot in &slots[..slots.len() - 1] {
+            assert_eq!(slot.rect.width, width, "{name}: the slots are equal");
+        }
+        let last = slots.last().expect("five slots");
+        assert!(
+            last.rect.width >= width && last.rect.width < width + slots.len() as i32,
+            "{name}: the last slot takes only the remainder, got {} against {width}",
+            last.rect.width
+        );
+        assert_eq!(
+            last.rect.x + last.rect.width,
+            metrics.width,
+            "{name}: the row ends at the panel edge rather than leaving a dead strip"
+        );
+        assert!(
+            matches!(slots[0].kind, LayoutKind::BarGlyph(_, Glyph::Previous)),
+            "{name}: the first slot carries the mark its destination asked for"
+        );
+        assert!(
+            !layout.nodes.iter().any(|node| matches!(
+                node.kind,
+                LayoutKind::NavDestination(..) | LayoutKind::NavDestinationSelected(..)
+            )),
+            "{name}: a transport row marks nothing, because none of it is a place you are"
+        );
+    }
+}
+
+#[test]
+fn browser_address_replaces_the_title_and_stays_tappable_above_content() {
+    for (name, metrics) in PANELS {
+        let field = Node::Field {
+            id: NodeId(2),
+            action: ActionId(3),
+            kind: FieldKind::Address,
+            value: "https://example.org/".repeat(30),
+            placeholder: "Search or enter address".into(),
+            label: None,
+            hint: None,
+            clear: None,
+            error: None,
+        };
+        let mut nav = NavBar::new(NodeId(4), destinations(1), None);
+        nav.style = BarStyle::BrowserCompact;
+        let mut screen = Screen::new(1, vec![field])
+            .with_top_bar(
+                TopBar::new(NodeId(5), "Browse")
+                    .with_action(BarAction::new(ActionId(6), "Reload").with_glyph(Glyph::Refresh)),
+            )
+            .with_nav_bar(nav);
+        let chrome = Chrome::measuring(true);
+        let layout = screen.layout_with(&metrics, &chrome);
+        let rect = layout.rect_of_action(ActionId(3)).expect("address");
+        assert!(rect.y + rect.height <= layout.content.y, "{name}");
+        assert_eq!(
+            layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+            Some(ActionId(3))
+        );
+        assert!(!kinds(&layout).contains(&LayoutKind::TopBarTitle));
+        assert_eq!(layout.flow_height, 0);
+        assert!(
+            !screen
+                .diagnostics(&metrics, &chrome)
+                .issues
+                .iter()
+                .any(|issue| issue.node == Some(NodeId(2))),
+            "{name}"
+        );
+        if let Node::Field { kind, .. } = &mut screen.nodes[0] {
+            *kind = FieldKind::Secret;
+        }
+        let regular = screen.layout_with(&metrics, &chrome);
+        assert!(regular.address_bar.is_none());
+        assert!(kinds(&regular).contains(&LayoutKind::TopBarTitle));
+    }
+}
+
+#[test]
+fn browser_page_turns_share_the_toolbar_only_when_each_target_fits() {
+    let mut bar = NavBar::new(NodeId(90), destinations(5), None);
+    bar.style = BarStyle::BrowserCompact;
+    let mut screen = Screen::new(1, Vec::new())
+        .with_nav_bar(bar)
+        .with_page_turns(ActionId(10), ActionId(20));
+    screen.page_turns = screen.page_turns.map(|turns| turns.with_position(2, 5));
+    for (name, metrics) in PANELS {
+        let minimum = metrics.touch_target_minimum();
+        let top = metrics.height - metrics.top_bar_height();
+        for inline in [true, false] {
+            let mut panel = metrics;
+            if !inline {
+                panel.width = 7 * minimum;
+            }
+            let layout = screen.layout_with(&panel, &Chrome::measuring(true));
+            assert_eq!(
+                layout.content.y + layout.content.height == top,
+                inline,
+                "{name}"
+            );
+            let mut previous = 0;
+            for id in [1, 2, 3, 10, 20, 4, 5].map(ActionId) {
+                let rect = layout.rect_of_action(id).expect("browser control");
+                assert!(
+                    rect.width >= minimum && rect.height >= minimum,
+                    "{name} {id:?} {rect:?}"
+                );
+                assert_eq!(
+                    layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+                    Some(id),
+                    "{name}"
+                );
+                if !inline && matches!(id, ActionId(10 | 20)) {
+                    assert!(rect.y + rect.height <= top);
+                } else {
+                    assert!(
+                        rect.x >= previous && rect.y == top,
+                        "{name} {id:?} {rect:?}"
+                    );
+                    previous = rect.x + rect.width;
+                }
+            }
+            assert_eq!(previous, panel.width);
+        }
+    }
+}
+
+#[test]
+fn address_keeps_the_host_when_the_path_does_not_fit() {
+    let short = "https://weblog.rogueamoeba.com/";
+    let width = measure_text(&format!("{short}2026…"), FontSize::Body).0;
+    let line = address_line(&format!("{short}2026/12/very-long-path"), width);
+    assert!(line.starts_with(short), "{line}");
+    assert!(line.ends_with('…'));
+    assert!(measure_text(&line, FontSize::Body).0 <= width);
+    let long = format!("https://{}.example.org/path", "host".repeat(30));
+    let line = address_line(&long, width);
+    assert!(line.ends_with(".example.org"), "{line}");
+    assert!(measure_text(&line, FontSize::Body).0 <= width);
+}
+
+#[test]
+fn browser_scrollbar_resolves_releases_without_competing_with_toolbar_or_links() {
+    let mut bar = NavBar::new(NodeId(90), destinations(5), None);
+    bar.style = BarStyle::BrowserCompact;
+    let mut screen = Screen::new(1, Vec::new())
+        .with_nav_bar(bar)
+        .with_page_turns(
+            PageTurns::scroll_up(0),
+            ActionId::from_name(PageTurns::SCROLL_DOWN),
+        );
+    for (name, m) in PANELS {
+        for total in [1, 2, 5, 2000] {
+            screen.page_turns = screen.page_turns.map(|t| t.with_position(1, total));
+            let layout = screen.layout_with(&m, &Chrome::measuring(true));
+            let rail = layout
+                .nodes
+                .iter()
+                .find(|node| matches!(node.kind, LayoutKind::BrowserScroll { .. }));
+            assert!(!layout.nodes.iter().any(|node| matches!(
+                node.kind,
+                LayoutKind::PageNext(_) | LayoutKind::PagePosition
+            )));
+            if total == 1 {
+                assert!(rail.is_none());
+                continue;
+            }
+            let r = rail.expect("multi-screen rail").rect;
+            assert!(r.y + r.height <= m.height - m.top_bar_height(), "{name}");
+            let x = r.x + r.width / 2;
+            let at = |y| {
+                layout
+                    .hit_test(x, y)
+                    .and_then(ActionId::browser_scroll)
+                    .unwrap()
+            };
+            assert_eq!(at(r.y), 0);
+            assert!(
+                at(r.y + r.height / 2).abs_diff(u16::MAX / 2) < 160,
+                "{name}"
+            );
+            assert_eq!(at(r.y + r.height - 1), u16::MAX);
+            assert_eq!(layout.hit_test(x, m.height - 1), Some(ActionId(5)));
+            assert_eq!(
+                layout.hit_test(r.x - 1, r.y),
+                Some(ActionId::from_name(PageTurns::SCROLL_DOWN))
+            );
+        }
+    }
+}

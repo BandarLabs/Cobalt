@@ -276,3 +276,29 @@ fn a_listing_of_one_document_too_many_is_refused_at_both_ends() {
         Err(ProtocolError::InvalidValue("library listing"))
     );
 }
+
+#[test]
+fn pdf_page_tasks_require_a_bounded_raster_and_a_new_runtime() {
+    let work = Task::PdfPage {
+        id: "0/Atlas.pdf".into(),
+        shelf: false,
+        page: 2,
+        width: 1072,
+        height: 1448,
+        pane: 4,
+        colour: false,
+    };
+    assert!(work.is_sendable());
+    let request = Message::Spawn {
+        task: TaskId(3),
+        work: work.clone(),
+    };
+    let current = frame(VERSION, request.clone());
+    assert_eq!(decode(&encode(&current).unwrap()).unwrap(), current);
+    assert!(encode(&frame(PDF_VERSION - 1, request)).is_err());
+    let mut invalid = work;
+    if let Task::PdfPage { colour, .. } = &mut invalid {
+        *colour = true;
+    }
+    assert!(!invalid.is_sendable());
+}
