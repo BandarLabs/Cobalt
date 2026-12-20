@@ -24,6 +24,7 @@ pub(super) struct Session {
     pan: bool,
     menu: bool,
     search: bool,
+    pub(super) pending_query: Option<String>,
     preview: Option<TilePicture>,
     inline: Option<InlinePreview>,
     address: String,
@@ -184,6 +185,7 @@ impl Session {
             pan: false,
             menu: false,
             search: false,
+            pending_query: None,
             preview: None,
             inline: None,
             address: url.to_string(),
@@ -312,7 +314,11 @@ impl Session {
 
     fn send(&mut self, ctx: &mut Context, op: &str, params: ObjectBuilder) -> Option<()> {
         let timer = ctx.spawn(Task::Sleep {
-            seconds: if op == "start" { 14 } else { 7 },
+            seconds: if matches!(op, "start" | "submit") {
+                14
+            } else {
+                7
+            },
         })?;
         let Some(job) = ctx.spawn(self.request(op, params)) else {
             ctx.cancel(timer);
@@ -377,6 +383,9 @@ impl Session {
         } else {
             return Some(());
         };
+        if self.search && op == "submit" && self.url.origin() == "https://www.bing.com" {
+            self.pending_query = Some(text.clone());
+        }
         self.send(ctx, op, ObjectBuilder::new().set("text", text))
     }
 
@@ -535,6 +544,7 @@ impl Session {
             };
         }
         ctx.put_picture(HANDLE, w, h, pixels)?;
+        self.pending_query = None;
         self.id = id.into();
         self.revision = rev;
         self.download = meta

@@ -84,9 +84,11 @@ function fitDocument(view = window) {
   const { document: doc, innerWidth: width } = view;
   const root = doc.documentElement;
   const content = doc.scrollingElement?.scrollWidth;
-  if (content > width + 2 && content <= width * 3 && !root.style.zoom &&
-      Number(view.getComputedStyle(root).zoom) === 1) {
-    view.cobaltFit = width / content;
+  const zoom = Number(view.getComputedStyle(root).zoom);
+  if (view.cobaltManualZoom || (!view.cobaltFit && (root.style.zoom || zoom !== 1))) return;
+  if (view.cobaltFit && Math.abs(zoom - view.cobaltFit) > 0.001) return;
+  if (content > width + 2 && content <= width * 3 * zoom) {
+    view.cobaltFit = zoom * width / content;
     root.style.zoom = String(view.cobaltFit);
   }
 }
@@ -106,6 +108,7 @@ function zoomDocument(x, y, zoomIn, view = window) {
   const ratio = after / before;
   const left = (view.scrollX + x) * ratio - x;
   const top = (view.scrollY + y) * ratio - y;
+  view.cobaltManualZoom = true;
   root.style.zoom = String(after);
   view.scrollTo({ left, top, behavior: "instant" });
 }
@@ -381,11 +384,14 @@ async function liveTab(child, start, commands) {
       ["start", "submit", "tap", "back", "forward"].includes(op);
     const url = new URL(doc.href);
     const searchPage = arriving && url.hostname === "www.bing.com" && url.pathname === "/search";
-    if (arriving) await doc.evaluate(`(${fitDocument})()`);
-    // Bound retries inside the reader's seven-second input deadline.
-    const deadline = Date.now() + 3500;
+
+    // Recheck layout after late styles arrive. Never replay the input.
+    const deadline = Date.now() + (op === "submit" ? 5500 : 3500);
     let pixels;
     for (let attempt = 0; ; attempt++) {
+      if (arriving || (op === "refresh" && !pdf && !isMap)) {
+        await doc.evaluate(`(${fitDocument})()`);
+      }
       const { data } = await tab("Page.captureScreenshot", { format: "png", fromSurface: true });
       const encoded = await doc.evaluate(
         "(" + eink.toString() + ")(" + JSON.stringify(data) + "," + w + "," + h + ")",
@@ -448,7 +454,16 @@ async function liveTab(child, start, commands) {
     if (next.done) return;
     const r = JSON.parse(next.value);
     if (r.op === "close" || !(await command(r))) return;
-    await writeFrame(await frame(r.op));
+    let result;
+    try {
+      result = await frame(r.op);
+    } catch (error) {
+      // Navigation may replace the isolated world between Enter and
+      // capture. Retry only on a new same-origin document.
+      if (r.op !== "submit" || (await world()).contextId === previous.contextId) throw error;
+      result = await frame(r.op);
+    }
+    await writeFrame(result);
   }
 }
 
