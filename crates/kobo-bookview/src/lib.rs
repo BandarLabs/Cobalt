@@ -766,7 +766,7 @@ impl BookView {
         if action == kobo_sdk::action_id(kobo_read::action::SELECTED_LOOKUP) {
             let reader = self.reader.as_mut()?;
             let word = reader.lookup_selection(&metrics)?;
-            return Some(Self::lookup(context, reader, word));
+            return Some(Self::lookup(context, reader, &word));
         }
         let outcome = match self.reader.as_mut()?.act_on(action, &metrics) {
             Outcome::Elsewhere => return None,
@@ -899,16 +899,16 @@ impl BookView {
             }
         } else if action == kobo_sdk::action_id(kobo_read::action::MARKING) {
             if let Some(word) = reader.hold(hit, &metrics) {
-                return Some(Self::lookup(context, reader, word));
+                return Some(Self::lookup(context, reader, &word));
             }
         }
         self.act(context, action)
     }
 
-    fn lookup(context: &mut Context, reader: &mut Reader, word: String) -> Outcome {
+    fn lookup(context: &mut Context, reader: &mut Reader, word: &str) -> Outcome {
         // A refused request has no answer on its way.
-        if !context.device().lookup_word(word.clone(), None::<String>) {
-            reader.define(&word, Vec::new());
+        if !context.device().lookup_word(word.to_owned(), None::<String>) {
+            reader.define(word, Vec::new());
         }
         Outcome::Repaint
     }
