@@ -3353,22 +3353,28 @@ impl Browser {
         }
         screen.dialog("Render with JavaScript", "dismiss-js", |panel| {
             if self.render_target().is_none() {
-                let reason=match &self.view {
-                    View::Failed(_,Failure::Denied)=>"Network access for Browse is turned off in Settings.",
-                    View::Page if self.loaded.as_ref().is_some_and(|p|p.url.query().is_some())=>"This address contains a query. Browse keeps search terms and other URL parameters on the reader.",
-                    View::Failed(url,_) if url.query().is_some()=>"This address contains a query. Browse keeps search terms and other URL parameters on the reader.",
-                    _=>"Sidekick can only render public HTTPS pages without a query or a custom port.",
+                let reason = match &self.view {
+                    View::Failed(_, Failure::Denied) => {
+                        "Network access for Browse is turned off in Settings."
+                    }
+                    _ => "Sidekick can only render public HTTPS pages.",
                 };
-                panel.text(reason).button("dismiss-js","Got it")
+                panel.text(reason).button("dismiss-js", "Got it")
             } else if self.companion.paired() {
-                panel.text(self.companion.failure.unwrap_or("Check Wi-Fi and start Sidekick on your computer."))
-                    .buttons([("dismiss-js","Dismiss"),("retry-js","Try again")])
+                panel
+                    .text(
+                        self.companion
+                            .failure
+                            .unwrap_or("Check Wi-Fi and start Sidekick on your computer."),
+                    )
+                    .buttons([("dismiss-js", "Dismiss"), ("retry-js", "Try again")])
             } else {
-                panel.text("On your computer, run these commands, then reopen Browse.")
+                panel
+                    .text("On your computer, run these commands, then reopen Browse.")
                     .secondary("kobo sidekick init --browser-live")
                     .secondary("kobo sidekick run")
                     .secondary("Requires Node.js and Chrome or Chromium.")
-                    .button("dismiss-js","Got it")
+                    .button("dismiss-js", "Got it")
             }
         })
     }

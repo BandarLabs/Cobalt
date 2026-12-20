@@ -67,8 +67,9 @@ Browse loads pages directly on the reader. Open **…** and choose **Render
 with JavaScript** to send the current public HTTPS address to a paired computer.
 The same menu is available when a site refuses a request. The choice applies
 to this page only. A normal reload uses the reader again.
-The menu explains setup if needed. Addresses with queries, explicit ports
-or private hosts stay local. Snapshot pairing returns a read-only page.
+The menu explains setup if needed. The paired computer receives the address,
+including the query and any explicit port. Private hosts and addresses with
+fragments stay local. Snapshot pairing returns a read-only page.
 [Interactive pairing](../../crates/kobo-browser/CHROMIUM.md) shares taps and
 committed text with Chrome, including for Google Maps. Choose **Read on Kobo**
 to return to the local page.

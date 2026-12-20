@@ -20,9 +20,12 @@ fn destination(request: &Request, token: &str) -> Option<(String, Option<String>
     if json.get("token")?.as_str()? != token {
         return None;
     }
+    // The reader is paired with this computer by its owner, so a query or a
+    // port is theirs to send. Whatever the page then loads is held to public
+    // addresses by the renderer's proxy, not by refusing addresses here.
     let url = json.get("url")?.as_str()?;
-    let address = kobo_net::parse(url).ok()?;
-    if address.port != 443 || url.len() > 4096 || url.contains(['#', '?']) {
+    kobo_net::parse(url).ok()?;
+    if url.len() > 4096 || url.contains('#') {
         return None;
     }
     let dimension = |name| {
@@ -310,12 +313,20 @@ mod tests {
             assert_eq!(destination(&screen, &token).unwrap().1.as_deref(), expected);
         }
         for url in [
+            "https://example.org/?category=science",
+            "https://example.org:8443/",
+        ] {
+            assert_eq!(
+                destination(&request(url), &token),
+                Some((url.into(), None)),
+                "{url}"
+            );
+        }
+        for url in [
             "http://example.org",
             "https://me@example.org",
-            "https://example.org:8443",
             "file:///tmp/page",
             "https://example.org/#secret",
-            "https://example.org/?private=1",
         ] {
             assert!(destination(&request(url), &token).is_none());
         }

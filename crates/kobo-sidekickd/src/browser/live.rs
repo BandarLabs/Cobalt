@@ -173,8 +173,12 @@ mod tests {
         let sanitized = authorized(&valid, &token).unwrap();
         assert!(!sanitized.to_json().contains(&token));
         assert!(authorized(&valid, &"z".repeat(44)).is_none());
+        assert!(authorized(
+            &request(r#""url":"https://example.org/?category=science""#),
+            &token
+        )
+        .is_some());
         for fields in [
-            r#""url":"https://example.org/?private""#,
             r#""url":"http://example.org/""#,
             r#""url":"https://example.org/","op":"close""#,
             r#""url":"https://example.org/","width":2"#,

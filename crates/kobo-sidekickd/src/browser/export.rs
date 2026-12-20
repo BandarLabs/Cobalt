@@ -256,7 +256,7 @@ mod tests {
         let mut wire = Vec::new();
         route_with(
             Some(&root),
-            &export(&token, "https://example.org/story", true),
+            &export(&token, "https://example.org:8443/story?q=books", true),
             &mut wire,
             |url, colour| {
                 asked.set(Some((url.to_owned(), colour)));
@@ -265,7 +265,7 @@ mod tests {
         );
         assert_eq!(
             asked.take(),
-            Some(("https://example.org/story".to_owned(), true))
+            Some(("https://example.org:8443/story?q=books".to_owned(), true))
         );
         assert!(head_of(&wire).starts_with("HTTP/1.1 200 OK"));
         assert!(head_of(&wire).contains("Content-Type: application/epub+zip"));
@@ -282,7 +282,7 @@ mod tests {
             export(&token, "https://192.168.1.4/admin", false),
             export(&token, "https://[fd7a:115c:a1e0::1]/admin", false),
             export(&token, "https://printer/status", false),
-            export(&token, "https://example.org/search?q=private", false),
+            export(&token, "https://example.org/story#private", false),
             export(&token, "http://example.org/story", false),
         ] {
             let mut wire = Vec::new();
