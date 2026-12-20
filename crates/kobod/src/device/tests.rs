@@ -2331,3 +2331,21 @@ fn only_a_foreground_network_app_can_forward_a_web_address() {
         &kobo_policy::Declared::default()
     ));
 }
+
+#[test]
+fn audio_notice_forwards_the_file_only_to_a_compatible_reader() {
+    use kobo_protocol::{Message, NOTICES_VERSION};
+    let file = "0/Audiobooks/Cobalt duration check.mp3";
+    let notice = |app, version, path: &str| super::notice_document(app, version, path.to_owned());
+    assert!(
+        matches!(notice("audiobook",NOTICES_VERSION,file),Some(Message::OpenDocument{id}) if id==file)
+    );
+    assert!(notice("audiobook", NOTICES_VERSION - 1, file).is_none());
+    assert!(notice("audiobook", NOTICES_VERSION, "0/Books/novel.epub").is_none());
+    assert!(notice("audiobook", NOTICES_VERSION, "0/Audiobooks/novel.epub").is_none());
+    assert!(notice("other", NOTICES_VERSION, file).is_none());
+    assert!(matches!(
+        notice("books", NOTICES_VERSION, "0/Books/novel.epub"),
+        Some(Message::OpenDocument { .. })
+    ));
+}
