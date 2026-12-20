@@ -35,6 +35,7 @@
 //! spread across returns.
 
 mod desk;
+mod pairing;
 use crate::blackbox::{self, say, trace};
 use kobo_frame_plan::{FramePlanner, FrameRegion, FrameTransition, PanelWaveform};
 use kobo_hal::display::{DisplaySession, OWNER_UNLOCK_PHRASE};
@@ -6842,7 +6843,24 @@ fn host_applications(
                                             // the watchdog, which then started
                                             // the reader over this session.
                                             |bluetooth| {
-                                                while_beating(watchdog, || bluetooth.pair(address))
+                                                if id != front {
+                                                    return kobo_protocol::DeviceResult::Denied(
+                                                        kobo_protocol::DenyReason::Busy,
+                                                    );
+                                                }
+                                                while_beating(watchdog, || {
+                                                    pairing::pair(
+                                                        bluetooth,
+                                                        address,
+                                                        &apps[index],
+                                                        display,
+                                                        whole_screen,
+                                                        &surface,
+                                                        &mut panel,
+                                                        &events,
+                                                        &sender,
+                                                    )
+                                                })
                                             },
                                         )
                                     }

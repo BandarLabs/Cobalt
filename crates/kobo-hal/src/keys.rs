@@ -514,6 +514,40 @@ fn keyboards_from(content: &str, word_bits: u32) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The Clara reports a Bluetooth address in reverse byte order in UHID's
+/// Uniq field. Match the actual typing node, even with two keyboards nearby.
+#[cfg(feature = "device-write")]
+pub(crate) fn bluetooth_keyboard(address: &str) -> bool {
+    std::fs::read_to_string(DEVICES)
+        .is_ok_and(|devices| keyboard_present(&devices, address, usize::BITS))
+}
+
+#[cfg(feature = "device-write")]
+fn keyboard_present(devices: &str, address: &str, bits: u32) -> bool {
+    let reversed = address.rsplit(':').collect::<Vec<_>>().join(":");
+    devices.split("\n\n").any(|block| {
+        block.lines().any(|line| {
+            line.strip_prefix("U: Uniq=").is_some_and(|id| {
+                id.eq_ignore_ascii_case(address) || id.eq_ignore_ascii_case(&reversed)
+            })
+        }) && !keyboards_from(block, bits).is_empty()
+    })
+}
+
+#[cfg(all(test, feature = "device-write"))]
+#[test]
+fn the_clara_keyboard_belongs_to_the_selected_device() {
+    let node = "U: Uniq=FF:EE:DD:CC:BB:AA\nH: Handlers=sysrq leds event3 perfmgr \nB: KEY=7 1 0 0 800 e080ffdf 1cfffff ffffffff fffffffe";
+    assert!(keyboard_present(node, "aa:bb:cc:dd:ee:ff", 32));
+    assert!(keyboard_present(node, "ff:ee:dd:cc:bb:aa", 32));
+    assert!(!keyboard_present(node, "00:bb:cc:dd:ee:ff", 32));
+    assert!(!keyboard_present(
+        &node.replace("event3", ""),
+        "aa:bb:cc:dd:ee:ff",
+        32
+    ));
+}
+
 /// Every keyboard connected right now, and every one that connects later.
 ///
 /// Opened once for the session and never closed: the watcher thread ends

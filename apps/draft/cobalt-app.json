@@ -4,9 +4,9 @@
   "short_label": "Draft",
   "summary": "Write on a quiet page with a Bluetooth keyboard or the keys on the panel.",
   "page_description": "A page to write on with a Bluetooth keyboard or the keys on the panel, upright or sideways. Drafts are kept as you type and copy to your computer as plain text.",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "minimum_cobalt_version": "0.3.56",
-  "release_notes": "Confirm a discard before losing your draft.",
+  "release_notes": "See the word count change as you type and erase. Bluetooth scans now list nearby keyboards first.",
   "glyph": "note",
   "capabilities": [
     "bluetooth-control"
