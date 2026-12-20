@@ -49,9 +49,17 @@ Write on a quiet page with a Bluetooth keyboard or the keys on the panel.
 
 ## Keyboards
 
-Any Bluetooth keyboard the reader can pair with works. **Bluetooth keyboard**
-in the menu turns Bluetooth on, finds keyboards, and pairs and connects one.
-A keyboard that has gone to sleep is reconnected from the same screen.
+Open **Bluetooth keyboard** in the menu. Put the keyboard in pairing mode,
+turn Bluetooth on and tap the keyboard’s name. If Bluetooth is already on,
+tap **Rescan** and give the reader a few seconds to find it.
+
+Follow the prompt on the reader. If it asks you to type a code, type every
+digit on the keyboard, including any leading zeros, then press Return. If
+it asks you to confirm, check the device name and any code on the other
+device before tapping **Pair**. Some keyboards connect without a code.
+
+Wait for **Connected** before returning to the page. If the keyboard goes
+to sleep, wake it and tap its name on the same screen to reconnect.
 
 | Key | What it does |
 | --- | --- |

@@ -26,7 +26,7 @@ use kobo_sdk::keyboard::{Keyboard, Pressed, TextEntry, Typing};
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, Context, DeviceRequest, DeviceResult, Glyph, Key, KeyPress,
     KoboApp, LandscapeTurn, Orientation, ParagraphPresentation, Position, RichTextSpan, Screen,
-    ScreenBuilder, StoreResult, TextPresentation, TextScale,
+    ScreenBuilder, StoreResult, TaskId, TaskOutcome, TextPresentation, TextScale,
 };
 use kobo_state::record::{self, Schema};
 use manuscript::{Edit, Manuscript};
@@ -1386,6 +1386,12 @@ impl KoboApp for Draft {
             self.show(context);
         } else {
             self.turn_to(context, sideways);
+        }
+    }
+
+    fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        if self.keyboards.on_task(context, task, &outcome) && self.view == View::Keyboards {
+            self.show(context);
         }
     }
 
