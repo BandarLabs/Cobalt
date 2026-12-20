@@ -37,7 +37,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kobo_doc::epub::{Page, Publication, Resource};
 
-pub use web::Web;
+pub use web::{PublicWeb, Web};
 
 /// The reference panel, 1072 by 1448. Pictures are fitted to it and never
 /// enlarged.
