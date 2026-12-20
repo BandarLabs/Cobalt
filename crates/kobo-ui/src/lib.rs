@@ -1043,6 +1043,7 @@ pub const MAX_ACTION_BAR_ACTIONS: usize = 3;
 mod colour;
 mod environment;
 mod scheme;
+mod sweep;
 mod terminal_cells;
 pub mod vector;
 
@@ -1053,6 +1054,7 @@ pub use colour::{
     PANEL_LEVEL,
 };
 pub use scheme::Scheme;
+pub use sweep::{nearest_word, washed_spans, TextSweep, Wash};
 
 /// Grayscale values used by the built-in monochrome design system.
 ///
@@ -2287,14 +2289,30 @@ pub struct Screen {
     ///
     /// A tap and a hold are different intents on the same pixels, and a reading
     /// page has nothing but pixels: there is no control to press without
-    /// covering the words. Held, rather than dragged out with two handles,
-    /// because selecting a range by dragging on E Ink means chasing a caret
-    /// that redraws a third of a second behind the finger.
+    /// covering the words. Held, rather than dragged out with two handles:
+    /// a caret placed by hand on E Ink redraws a third of a second behind the
+    /// finger. A screen that wants more than the one word asks for
+    /// [`Self::sweep`], which needs no caret.
     ///
     /// Like the page turns, this is a property of the screen and is whatever is
     /// left once every real control has been hit-tested, so holding a button
     /// still presses the button and holding under an overlay does nothing.
     pub hold: Option<ActionId>,
+    /// Whether a hold on a word may be drawn out across more words.
+    ///
+    /// Off, a held word is reported when the finger lifts and nothing is
+    /// drawn before then. On, the runtime washes the word as soon as the hold
+    /// is one, follows the finger across the words it is drawn over, and
+    /// reports the whole run when it lifts; see [`TextSweep`]. The runtime
+    /// draws it because only the runtime can: an application hears about a
+    /// finger once, when it has gone. Asks nothing of a screen without
+    /// [`Self::hold`] or without selectable text.
+    pub sweep: bool,
+    /// The colour a sweep is washed in while the finger draws it: the colour
+    /// the highlight it becomes will have, so a colour panel does not repaint
+    /// the run when the finger lifts. `None` is grey, as on a greyscale panel
+    /// whatever is named here. Means nothing without [`Self::sweep`].
+    pub sweep_tint: Option<Accent>,
     /// Explicit two-finger bindings for this screen only.
     pub pinch: Option<PinchActions>,
 
@@ -2481,6 +2499,8 @@ impl Screen {
             reading_font: None,
             text_scale: None,
             hold: None,
+            sweep: false,
+            sweep_tint: None,
             pinch: None,
             overlay: None,
             accent: ScreenAccent::Plain,
@@ -2503,6 +2523,15 @@ impl Screen {
     #[must_use]
     pub const fn with_accent(mut self, accent: Option<Accent>) -> Self {
         self.accent = ScreenAccent::decided(accent);
+        self
+    }
+
+    /// Lets a hold on a word be drawn out across more words. See
+    /// [`Self::sweep`]; it asks nothing without [`Self::hold`].
+    #[must_use]
+    pub const fn with_sweep(mut self, tint: Option<Accent>) -> Self {
+        self.sweep = true;
+        self.sweep_tint = tint;
         self
     }
 
@@ -2962,6 +2991,7 @@ impl Screen {
             None => PagingState::None,
         };
         layout.hold = self.hold;
+        layout.sweep = self.sweep && self.hold.is_some();
         layout.pinch = self.pinch;
         if let Some(turns) = self
             .page_turns
@@ -3070,6 +3100,7 @@ impl Screen {
             // that whatever reads this can tell "covered" from "never asked".
             layout.page_turns = PagingState::SuppressedByOverlay;
             layout.hold = None;
+            layout.sweep = false;
             layout.pinch = None;
             layout.context_actions.clear();
         }
@@ -3302,11 +3333,25 @@ fn layout_overlay(
             (x, y, None)
         }
         OverlayKind::Popover { anchor } => {
+            // Everything that acts on the anchor, taken together. A control
+            // is one rectangle, but words picked out on a page are a rectangle
+            // a line, and a menu hung from the first of them covered the rest
+            // of the words it was about.
             let target = layout
                 .nodes
                 .iter()
-                .find(|node| node.kind.acts_on() == Some(anchor))
-                .map(|node| node.rect);
+                .filter(|node| node.kind.acts_on() == Some(anchor))
+                .map(|node| node.rect)
+                .reduce(|all, rect| {
+                    let x = min(all.x, rect.x);
+                    let y = min(all.y, rect.y);
+                    Rect {
+                        x,
+                        y,
+                        width: max(all.x + all.width, rect.x + rect.width) - x,
+                        height: max(all.y + all.height, rect.y + rect.height) - y,
+                    }
+                });
             let Some(target) = target else {
                 // An anchor that is not on the screen is an application bug,
                 // and the least surprising thing to do with a popover that has
@@ -4618,6 +4663,12 @@ pub struct TextPresentation {
     /// A reader annotation behind this exact run, rendered as a light ink
     /// wash that remains distinct from selection focus in grayscale.
     pub highlighted: bool,
+    /// The colour of that annotation's wash on a colour panel: `None` is the
+    /// grey every highlight has always been, and a greyscale panel draws that
+    /// grey whatever is named here. An accent rather than authored RGB, so a
+    /// highlight can only ever be one of the washes checked to keep ink
+    /// readable on them. Means nothing on a run that is not highlighted.
+    pub tint: Option<Accent>,
     /// Set in the muted tone: words that stand in for something not yet
     /// there, such as the prompt in an empty field. Drawn the colour of a
     /// placeholder everywhere else in the interface, so "Type here" is not
@@ -7306,6 +7357,8 @@ pub struct Layout {
     pub page_turns: PagingState,
     /// Set when the screen asked to hear about a held finger.
     pub hold: Option<ActionId>,
+    /// Set when a held word may be drawn out across more words.
+    pub sweep: bool,
     /// Explicit two-finger bindings for this screen only.
     pub pinch: Option<PinchActions>,
     /// Secondary actions reached by holding their owning row or tile.
@@ -20669,7 +20722,12 @@ fn paint_layout(
             LayoutKind::JustifiedText(style, extra) => {
                 if let Some(text) = node.text_lines.first() {
                     if style.highlighted {
-                        fill_clipped(surface, node.rect, tone::SURFACE, clip);
+                        fill_clipped(
+                            surface,
+                            node.rect,
+                            scheme::highlight(palette.highlight(style.tint)),
+                            clip,
+                        );
                     }
                     let mut start = 0;
                     for word in text.split(' ') {
@@ -20705,7 +20763,12 @@ fn paint_layout(
             LayoutKind::RichText(presentation) => {
                 if let Some(text) = node.text_lines.first() {
                     if presentation.highlighted {
-                        fill_clipped(surface, node.rect, tone::SURFACE, clip);
+                        fill_clipped(
+                            surface,
+                            node.rect,
+                            scheme::highlight(palette.highlight(presentation.tint)),
+                            clip,
+                        );
                     }
                     // The wash goes down before the glyphs, so an authored
                     // background sits behind the words rather than over them,
@@ -24384,6 +24447,8 @@ mod colour_orientation_tests;
 
 #[cfg(test)]
 mod colour_tests;
+#[cfg(test)]
+mod sweep_tests;
 #[cfg(test)]
 mod terminal_cells_tests;
 #[cfg(test)]
