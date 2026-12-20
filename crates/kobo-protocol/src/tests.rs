@@ -1839,6 +1839,21 @@ fn how_a_paragraph_is_wrapped_travels_from_protocol_twenty_one() {
 }
 
 #[test]
+fn epub_margins_and_continued_lines_travel_only_with_protocol_twenty_one() {
+    let mut screen = wrapped_paragraph(kobo_ui::Wrapping::WholeParagraph).with_reading(true);
+    screen.book_margins = true;
+    if let Node::RichText { presentation, .. } = &mut screen.nodes[0] {
+        presentation.continues = true;
+    }
+    let current = decoded_at(SWEEP_VERSION, screen.clone());
+    assert!(current.reading && current.book_margins);
+    assert!(paragraph_of(&current).continues);
+    let older = decoded_at(PDF_VERSION, screen);
+    assert!(older.reading && !older.book_margins);
+    assert!(!paragraph_of(&older).continues);
+}
+
+#[test]
 fn a_muted_run_keeps_its_tone_on_the_wire_alongside_every_other_style() {
     let every = kobo_ui::TextPresentation {
         strong: true,

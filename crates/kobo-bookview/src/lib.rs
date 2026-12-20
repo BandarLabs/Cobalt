@@ -265,6 +265,8 @@ pub struct BookView {
     searching: Option<TaskId>,
     /// Whether the application has said it forwards what a copy needs.
     copies: bool,
+    /// How the lines of prose end, which every book opened here is given.
+    line_ends: Option<kobo_read::LineEnds>,
     /// Whether the application has said it forwards sweeps.
     sweeps: bool,
     /// The copy of the reader's notes being made for a computer, while its
@@ -443,6 +445,9 @@ impl BookView {
             Reader::open_with_pictures(document, memory, &metrics, self.reserved.clone())
         };
         reader.offer_copy(self.copies);
+        if let Some(ends) = self.line_ends {
+            reader.set_line_ends(ends);
+        }
         reader.offer_sweeps(self.sweeps);
         self.reader = Some(reader);
         // Give the runtime the first page before decoding pictures or
@@ -709,6 +714,23 @@ impl BookView {
     #[must_use]
     pub fn memory(&self) -> Option<&Memory> {
         self.reader.as_ref().map(Reader::memory)
+    }
+
+    /// How the lines of prose end, as last chosen in the open book or given
+    /// to this view.
+    #[must_use]
+    pub fn line_ends(&self) -> kobo_read::LineEnds {
+        self.reader
+            .as_ref()
+            .map_or_else(|| self.line_ends.unwrap_or_default(), Reader::line_ends)
+    }
+
+    /// Gives every book opened here, and the one open now, these line ends.
+    pub fn set_line_ends(&mut self, ends: kobo_read::LineEnds) {
+        self.line_ends = Some(ends);
+        if let Some(reader) = &mut self.reader {
+            reader.set_line_ends(ends);
+        }
     }
 
     /// How many plates are still waiting to become pixels.

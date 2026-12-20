@@ -539,6 +539,9 @@ fn reading_margins_and_shelf_columns_fit_the_effective_panel_scale() {
     let clara = DisplayMetrics::for_panel(1072, 1448, 300, TextScale::Default);
     let libra = DisplayMetrics::for_panel(1264, 1680, 300, TextScale::Default);
     assert_eq!(clara.page_gutter(Face::Reading), 71);
+    assert_eq!(clara.epub_page_area(false).width, 1072 - 2 * 53);
+    let wide = DisplayMetrics::for_panel(1680, 1264, 300, TextScale::Default);
+    assert!((wide.epub_page_area(false).width - wide.readable_width()).abs() <= 1);
     assert_eq!(clara.book_page_area(false).width, 1072 - 2 * 71);
     assert_eq!(
         clara.prose_area_in(false, false, Face::Reading).width,

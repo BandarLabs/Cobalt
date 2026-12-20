@@ -59,8 +59,10 @@ use unicode_segmentation::UnicodeSegmentation;
 mod copy;
 mod find;
 mod goto;
+mod lines;
 mod place;
 mod word;
+pub use lines::{hyphenation_for, LineEnds};
 
 /// Where something is in a book, independent of how the book is set.
 ///
@@ -660,6 +662,14 @@ pub mod action {
     pub const WORD_BACK: &str = "reader-word-back";
     /// Turns on to the definition after the one showing.
     pub const WORD_NEXT: &str = "reader-word-next";
+    /// What every choice of line ends begins with.
+    pub const LINES: &str = "reader-lines-";
+    /// Prose set justified or ragged as the book set it.
+    pub const LINES_PUBLISHED: &str = "reader-lines-published";
+    /// Every paragraph of prose justified.
+    pub const LINES_JUSTIFIED: &str = "reader-lines-justified";
+    /// Every paragraph of prose ragged at the end edge.
+    pub const LINES_RAGGED: &str = "reader-lines-ragged";
     /// A finger held on the page where sweeps are offered. On words it picks
     /// them out; anywhere else it does nothing, because a reader holding a
     /// heading or the margin has not asked for a screen of paragraphs.
@@ -816,6 +826,10 @@ pub struct Reader {
     word: Option<word::Held>,
     /// The field a note on that word is typed into.
     note: kobo_sdk::keyboard::TextEntry,
+    /// How the lines of prose end, which the reader chooses for every book.
+    line_ends: LineEnds,
+    /// The patterns this book's language is hyphenated with, if any.
+    hyphenation: Option<kobo_ui::Hyphenation>,
 }
 
 impl Reader {
@@ -878,6 +892,12 @@ impl Reader {
             web_source: None,
             word: None,
             note: kobo_sdk::keyboard::TextEntry::new(),
+            line_ends: if document.is_epub {
+                LineEnds::Justified
+            } else {
+                LineEnds::AsPublished
+            },
+            hyphenation: lines::hyphenation_for(document.language.as_deref()),
             document,
             memory,
             pages: Vec::new(),
@@ -922,7 +942,11 @@ impl Reader {
         // line at its foot for the place as well, and the room for that line
         // comes off the page here, before a word of the book is set.
         // The bar follows the interface size even when the book has its own size.
-        let mut area = panel.book_page_area(!self.memory.full_page);
+        let mut area = if self.document.is_epub {
+            panel.epub_page_area(!self.memory.full_page)
+        } else {
+            panel.book_page_area(!self.memory.full_page)
+        };
         self.foot = self.foot_room(panel, area);
         self.foot_width = area.width;
         area.height = area.height.saturating_sub(self.foot).max(1);
@@ -2049,6 +2073,7 @@ impl Reader {
                 }
             }
             _ if name.starts_with(action::FOUND) => self.go_to_found(name, panel),
+            _ if name.starts_with(action::LINES) => self.line_action(name, panel),
             _ => return None,
         })
     }
@@ -2145,6 +2170,9 @@ impl Reader {
             action::WORD_FULL.into(),
             action::WORD_BACK.into(),
             action::WORD_NEXT.into(),
+            action::LINES_PUBLISHED.into(),
+            action::LINES_JUSTIFIED.into(),
+            action::LINES_RAGGED.into(),
             action::SELECTED.into(),
             action::SELECTED_FIND.into(),
             action::HOLD.into(),
@@ -2233,9 +2261,12 @@ impl Reader {
             Chrome::Found if self.is_searching() => return self.searching_screen(title),
             _ => {}
         }
-        match self.list() {
-            Some(list) => list.screen(title, self.list_page, &self.paging_of(&list, &self.panel)),
-            None => self.book_screen(title),
+        if let Some(list) = self.list() {
+            list.screen(title, self.list_page, &self.paging_of(&list, &self.panel))
+        } else {
+            let mut screen = self.book_screen(title);
+            screen.book_margins = self.document.is_epub;
+            screen
         }
     }
 
@@ -2549,6 +2580,7 @@ impl Reader {
                 u8::try_from(scale.step().saturating_mul(100) / (TextScale::STEPS.len() - 1))
                     .unwrap_or(100),
             );
+        let panel = self.line_choices(panel);
 
         // Keep the names short enough to read alongside one another. The
         // shelf gives the icon and its name the same touch target.
@@ -3597,6 +3629,11 @@ impl Reader {
     /// One paragraph of the book, with whatever is set into it.
     fn prose(&self, screen: kobo_sdk::ScreenBuilder, piece: &Piece) -> kobo_sdk::ScreenBuilder {
         let formulae = self.formulae_in(piece);
+        let presentation = if piece.kind == Kind::Body {
+            self.typeset(piece.presentation)
+        } else {
+            piece.presentation
+        };
         if let Some(offset) = piece.source_offset {
             let (spans, links) = self.showing_selection(
                 piece,
@@ -3608,7 +3645,7 @@ impl Reader {
                 .selectable_rich_text_linking(
                     piece.text.clone(),
                     spans,
-                    piece.presentation,
+                    presentation,
                     u64::from(piece.block),
                     offset,
                     links,
@@ -3626,7 +3663,7 @@ impl Reader {
                 .rich_text_linking(
                     piece.text.clone(),
                     piece.spans.clone(),
-                    piece.presentation,
+                    presentation,
                     self.links_in(piece),
                 )
                 .with_formulae(formulae)
@@ -5897,6 +5934,7 @@ fn fragment_presentation(
     }
     if !last {
         presentation.margin_after_em = 0;
+        presentation.continues = true;
     }
     presentation
 }
@@ -7417,6 +7455,45 @@ mod tests {
         reader.act(action::FULL_PAGE, &panel());
         assert!(reader.memory().full_page);
         assert!(reader.screen("Pride and Prejudice").auto_hide_top_bar);
+    }
+
+    #[test]
+    fn the_type_panel_covers_only_the_intersecting_line_of_a_long_paragraph() {
+        let metrics = panel();
+        let document = Document {
+            blocks: vec![Block::Paragraph(
+                "The road winds along the river. ".repeat(150),
+            )],
+            is_epub: true,
+            ..Document::default()
+        };
+        let mut reader = Reader::open(document, Memory::default(), &metrics);
+        reader.act(action::CONTROLS, &metrics);
+        let layout = reader
+            .screen("The road")
+            .layout_with(&metrics, &kobo_ui::Chrome::with_back(true));
+        let shelf = layout
+            .nodes
+            .iter()
+            .find(|node| node.kind == kobo_ui::LayoutKind::Overlay)
+            .unwrap()
+            .rect;
+        let lines = layout.nodes.iter().filter(|node| {
+            !node.text_lines.is_empty()
+                && matches!(
+                    node.kind,
+                    kobo_ui::LayoutKind::RichText(_) | kobo_ui::LayoutKind::JustifiedText(..)
+                )
+        });
+        assert!(
+            lines
+                .clone()
+                .any(|line| line.rect.y + line.rect.height <= shelf.y),
+            "{shelf:?}"
+        );
+        assert!(!lines
+            .clone()
+            .any(|line| line.rect.y < shelf.y && line.rect.y + line.rect.height > shelf.y));
     }
 
     #[test]
@@ -8953,9 +9030,11 @@ mod tests {
         let middle = fragment_presentation(whole, false, false);
         assert_eq!(middle.margin_before_em, 0);
         assert_eq!(middle.first_line_indent_em, 0);
+        assert!(first.continues && middle.continues);
         assert_eq!(middle.margin_after_em, 0);
 
         let last = fragment_presentation(whole, false, true);
+        assert!(!last.continues);
         assert_eq!(last.margin_before_em, 0);
         assert_eq!(last.first_line_indent_em, 0);
         assert_eq!(last.margin_after_em, 50);

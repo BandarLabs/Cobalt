@@ -411,12 +411,10 @@ pub const PDF_VERSION: u8 = 20;
 /// accent whose wash the highlight is drawn in; a run without a colour is
 /// written exactly as it was.
 ///
-/// The same release reads the top four bits of a paragraph's alignment byte
-/// as how its lines are broken (see [`kobo_ui::Wrapping`]): a book's prose
-/// with its lines chosen together, and in English hyphenated. Zero there is
-/// the line-at-a-time breaking every earlier paragraph has, so the byte is
-/// unchanged for anything that does not ask, and it is written only to a
-/// runtime that reads it, because an older one refuses the value.
+/// Bits four and five of a paragraph's alignment byte choose how its lines
+/// break (see [`kobo_ui::Wrapping`]). Bit six marks a paragraph that continues
+/// on the next page. A reading flag of two selects the narrower EPUB margins.
+/// Earlier versions keep their original alignment byte and reading flag.
 pub const SWEEP_VERSION: u8 = 21;
 pub const VERSION: u8 = 21;
 /// Version introducing server-bound account records.
@@ -7056,7 +7054,13 @@ fn encode_screen(
     // Zero means inherit, so a screen that says nothing keeps the reader's own
     // setting and the byte costs nothing to leave alone.
     output.push(screen.text_scale.map_or(0, |scale| scale.wire_value() + 1));
-    output.push(u8::from(screen.reading));
+    output.push(
+        if screen.reading && screen.book_margins && version >= SWEEP_VERSION {
+            2
+        } else {
+            u8::from(screen.reading)
+        },
+    );
     match screen.reading_font {
         None => output.push(0),
         Some(handle) => {
@@ -7320,7 +7324,8 @@ fn encode_node(
             } else {
                 0
             };
-            output.push(alignment | (wrapping << 4));
+            let continues = presentation.continues && version >= SWEEP_VERSION;
+            output.push(alignment | (wrapping << 4) | (u8::from(continues) << 6));
             push_u16(output, presentation.line_height_percent);
             push_u16(output, presentation.margin_before_em);
             push_u16(output, presentation.margin_after_em);
@@ -8726,9 +8731,10 @@ fn decode_screen(
             Some(TextScale::from_wire(value - 1).ok_or(ProtocolError::InvalidValue("text scale"))?)
         }
     };
-    let reading = match reader.u8()? {
-        0 => false,
-        1 => true,
+    let (reading, book_margins) = match reader.u8()? {
+        0 => (false, false),
+        1 => (true, false),
+        2 if version >= SWEEP_VERSION => (true, true),
         _ => return Err(ProtocolError::InvalidValue("reading flag")),
     };
     let reading_font = match reader.u8()? {
@@ -8806,6 +8812,7 @@ fn decode_screen(
     screen.owns_back = owns_back;
     screen.text_scale = text_scale;
     screen.reading = reading;
+    screen.book_margins = book_margins;
     screen.auto_hide_top_bar = auto_hide_top_bar;
     screen.reading_font = reading_font;
     screen.typography = if version < FOLIO_VERSION {
@@ -8913,7 +8920,9 @@ fn decode_node(
                 3 => kobo_ui::ParagraphAlignment::Justify,
                 _ => return Err(ProtocolError::InvalidValue("paragraph alignment")),
             };
-            let wrapping = match (byte >> 4, version >= SWEEP_VERSION) {
+            let continues = version >= SWEEP_VERSION && byte & 0x40 != 0;
+            let wrapping_byte = if continues { byte & !0x40 } else { byte };
+            let wrapping = match (wrapping_byte >> 4, version >= SWEEP_VERSION) {
                 (0, _) => kobo_ui::Wrapping::LineByLine,
                 (1, true) => kobo_ui::Wrapping::WholeParagraph,
                 (2, true) => kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish),
@@ -8923,6 +8932,7 @@ fn decode_node(
             let presentation = kobo_ui::ParagraphPresentation {
                 alignment,
                 wrapping,
+                continues,
                 line_height_percent: reader.u16()?.clamp(80, 250),
                 margin_before_em: reader.u16()?.min(2_000),
                 margin_after_em: reader.u16()?.min(2_000),
