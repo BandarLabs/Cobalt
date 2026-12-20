@@ -427,8 +427,6 @@ impl Launcher {
                 entry.title,
                 format!("{} {}", entry.summary, entry.needs),
             )
-            // A normal recovery action is content-width; the persistent
-            // bottom band is reserved for destinations, not this one verb.
             .button("back", "Back")
             .build()
     }
@@ -436,8 +434,11 @@ impl Launcher {
     fn leaving() -> kobo_sdk::Screen {
         ScreenBuilder::new("launcher-leaving")
             .top_bar("Returning")
-            .heading("Returning to the Kobo reader")
-            .text("The reader takes about half a minute to start and rescan.")
+            .splash(
+                Some(Glyph::Reader),
+                "Returning to the Kobo reader",
+                "The reader takes about half a minute to start and rescan.",
+            )
             .build()
     }
 
@@ -1388,6 +1389,19 @@ mod tests {
                 mark.rect.y > metrics.height / 8,
                 "{name}: the splash was drawn against the top of the panel"
             );
+        }
+    }
+
+    #[test]
+    fn returning_to_the_reader_centres_the_wait_message() {
+        for (name, metrics) in panels() {
+            let layout = Launcher::leaving().layout_with(&metrics, &Chrome::measuring(false));
+            let title = layout
+                .nodes
+                .iter()
+                .find(|node| matches!(node.kind, LayoutKind::SplashTitle))
+                .expect("centred return message");
+            assert!(title.rect.y > metrics.height / 4, "{name}");
         }
     }
 

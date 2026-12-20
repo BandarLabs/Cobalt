@@ -1144,7 +1144,7 @@ impl Books {
                         "No matching books",
                         "Try another filter or show all books.",
                     )
-                    .compact_primary("reset-shelf", "Show all books")
+                    .primary_button("reset-shelf", "Show all books")
             } else if matches!(pile, Shelf::Library | Shelf::KoboReader)
                 && !self.library.query.is_empty()
             {
@@ -6539,6 +6539,11 @@ mod tests {
         runner.action(action_id(super::SEARCH));
         let empty = shown(runner.type_text("Cloud"));
         assert!(words(&empty).contains("No matching books"));
+        let reset = empty
+            .layout_with(&CLARA_BW_METRICS, &kobo_sdk::Chrome::measuring(true))
+            .rect_of_action(action_id("reset-shelf"))
+            .expect("Show all books");
+        assert_eq!(reset.width, CLARA_BW_METRICS.control_width());
         assert_eq!(
             titles(&shown(runner.action(action_id("reset-shelf")))).len(),
             2
