@@ -3293,7 +3293,8 @@ pub trait KoboApp {
         None
     }
 
-    /// Receives a held word in stable application text coordinates.
+    /// Receives a held word in stable application text coordinates. A tap
+    /// on a tinted highlight on a sweep-enabled page also picks out a word.
     /// Applications that have not opted into selection retain the historical
     /// hold action behavior.
     fn on_text_hold(&mut self, context: &mut Context, action: ActionId, _hit: TextHit) {
@@ -3650,6 +3651,9 @@ impl<A: KoboApp> AppRunner<A> {
     }
 
     pub fn text_sweep(&mut self, action: ActionId, sweep: TextSweep) -> Vec<Command> {
+        // The runtime has drawn over this screen. Even an unchanged range
+        // needs its menu and handles restored when the finger lifts.
+        self.forget_displayed();
         self.dispatch(|app, context| app.on_text_sweep(context, action, sweep))
     }
 

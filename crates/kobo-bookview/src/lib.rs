@@ -907,7 +907,10 @@ impl BookView {
 
     fn lookup(context: &mut Context, reader: &mut Reader, word: &str) -> Outcome {
         // A refused request has no answer on its way.
-        if !context.device().lookup_word(word.to_owned(), None::<String>) {
+        if !context
+            .device()
+            .lookup_word(word.to_owned(), None::<String>)
+        {
             reader.define(word, Vec::new());
         }
         Outcome::Repaint
@@ -925,11 +928,13 @@ impl BookView {
         action: kobo_ui::ActionId,
         sweep: kobo_ui::TextSweep,
     ) -> Option<Outcome> {
-        if action != kobo_sdk::action_id(kobo_read::action::HOLD) {
-            return None;
-        }
         let metrics = context.metrics();
-        Some(self.reader.as_mut()?.sweep(sweep, &metrics))
+        let reader = self.reader.as_mut()?;
+        if action == kobo_sdk::action_id(kobo_read::action::SELECTED) {
+            return Some(reader.adjust_selection(sweep, &metrics));
+        }
+        (action == kobo_sdk::action_id(kobo_read::action::HOLD))
+            .then(|| reader.sweep(sweep, &metrics))
     }
 
     /// Takes the runtime's answer to a word this view asked about.

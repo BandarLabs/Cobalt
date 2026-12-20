@@ -54,6 +54,19 @@ fn held_range(hit: TextHit) -> Option<TextRange> {
     })
 }
 
+fn swept_range(sweep: kobo_ui::TextSweep) -> Option<TextRange> {
+    let position = |at: kobo_ui::TextSelection| {
+        Some(TextPosition {
+            block: Locator::try_from(at.context).ok()?,
+            offset: at.offset,
+        })
+    };
+    Some(TextRange {
+        start: position(sweep.start)?,
+        end: position(sweep.end)?,
+    })
+}
+
 /// The browser's search page for `words`, encoded as a form would send them.
 fn web_search(words: &str) -> String {
     use std::fmt::Write as _;
@@ -87,11 +100,16 @@ const MAX_WEB_QUERY_BYTES: usize = 200;
 pub(crate) struct Held {
     range: TextRange,
     word: String,
+    /// The specific word held, even inside a longer saved passage.
+    lookup: Option<String>,
+    inline: bool,
     /// What the dictionaries said. `None` until they have answered, which is
     /// a different thing from their having nothing to say.
     entries: Option<Vec<DictionaryEntry>>,
     /// Which of several definitions is on screen.
     showing: usize,
+    /// Removing a noted highlight needs a second tap.
+    confirming: bool,
     /// The highlight a note is being typed for.
     noting: Option<AnnotationId>,
 }
@@ -110,8 +128,11 @@ impl Reader {
         self.word = Some(Held {
             range,
             word: word.clone(),
+            lookup: Some(word.clone()),
+            inline: false,
             entries: None,
             showing: 0,
+            confirming: false,
             noting: None,
         });
         self.set_chrome(Chrome::Word, panel);
@@ -125,7 +146,11 @@ impl Reader {
     /// drawing it over the page somebody went back to would take that page
     /// away again.
     pub fn define(&mut self, word: &str, entries: Vec<DictionaryEntry>) -> bool {
-        let Some(held) = self.word.as_mut().filter(|held| held.word == word) else {
+        let Some(held) = self
+            .word
+            .as_mut()
+            .filter(|held| held.lookup.as_deref() == Some(word))
+        else {
             return false;
         };
         if self.chrome != Chrome::Word {
@@ -166,6 +191,19 @@ impl Reader {
             return Outcome::Elsewhere;
         };
         match name {
+            action::WORD_FULL => {
+                if let Some(held) = self.word.as_mut() {
+                    held.inline = false;
+                }
+                Outcome::Repaint
+            }
+            action::WORD_MENU => {
+                if let Some(held) = self.word.as_mut() {
+                    held.confirming = false;
+                }
+                self.set_chrome(Chrome::Selected, panel);
+                Outcome::Repaint
+            }
             action::WORD_BACK | action::WORD_NEXT => {
                 let last = held
                     .entries
@@ -183,6 +221,16 @@ impl Reader {
             }
             action::WORD_CLEAR => {
                 if let Some(id) = self.kept(held.range) {
+                    if self.offers_sweeps
+                        && !held.confirming
+                        && self.memory.annotations[&id].note.is_some()
+                    {
+                        if let Some(held) = self.word.as_mut() {
+                            held.confirming = true;
+                        }
+                        self.set_chrome(Chrome::Selected, panel);
+                        return Outcome::Repaint;
+                    }
                     let _ = self.remove_annotation(id, panel);
                 }
                 self.set_chrome(Chrome::Hidden, panel);
@@ -206,9 +254,7 @@ impl Reader {
                 let Some(id) = self.keep(held.range, panel) else {
                     return self.refuse_highlight(panel);
                 };
-                // The highlight is made before the first key is pressed, so a
-                // reader who backs out of the keyboard has still marked the
-                // word, which is what the field tells them will happen.
+                // Dismissing the keyboard keeps the highlight and any previous note.
                 let written = self
                     .memory
                     .annotations
@@ -235,16 +281,16 @@ impl Reader {
     /// laid over itself. A run that names no text here, which a page that
     /// changed under the finger can send, is dropped and the page drawn clean.
     pub fn sweep(&mut self, sweep: kobo_ui::TextSweep, panel: &DisplayMetrics) -> Outcome {
-        let position = |at: kobo_ui::TextSelection| {
-            Some(TextPosition {
-                block: u32::try_from(at.context).ok()?,
-                offset: at.offset,
-            })
-        };
-        let (Some(start), Some(end)) = (position(sweep.start), position(sweep.end)) else {
+        let Some(range) = swept_range(sweep) else {
             return Outcome::Repaint;
         };
-        let range = TextRange { start, end };
+        if self
+            .text_in(range)
+            .is_none_or(|text| text.trim().is_empty())
+        {
+            self.set_chrome(Chrome::Hidden, panel);
+            return Outcome::Repaint;
+        }
         if self.kept(range).is_some() {
             return self.select(range, panel);
         }
@@ -261,32 +307,90 @@ impl Reader {
         }
     }
 
+    // A saved passage can span pages after a type size change. Moving a
+    // visible end must never silently discard the part on a different page.
+    pub(crate) fn adjustable(&self) -> bool {
+        let Some(held) = self
+            .word
+            .as_ref()
+            .filter(|held| self.chrome == Chrome::Selected && !held.confirming)
+        else {
+            return false;
+        };
+        let visible = |at: TextPosition| {
+            self.page().iter().any(|piece| {
+                piece.block == at.block
+                    && piece.source_offset.is_some_and(|start| {
+                        at.offset >= start && crate::index_of(at.offset - start) <= piece.text.len()
+                    })
+            })
+        };
+        visible(held.range.start) && visible(held.range.end)
+    }
+
+    /// Moving a handle edits the same annotation. Keep both its identity
+    /// (and colour) and any note, including when reduced to one word.
+    pub fn adjust_selection(
+        &mut self,
+        sweep: kobo_ui::TextSweep,
+        panel: &DisplayMetrics,
+    ) -> Outcome {
+        let Some(previous) = self
+            .word
+            .as_ref()
+            .filter(|_| self.adjustable())
+            .map(|held| held.range)
+        else {
+            return Outcome::Repaint;
+        };
+        let Some(range) = swept_range(sweep) else {
+            return Outcome::Repaint;
+        };
+        if previous == range
+            || self
+                .text_in(range)
+                .is_none_or(|text| text.trim().is_empty())
+        {
+            return Outcome::Repaint;
+        }
+        let Some(id) = self.kept(previous) else {
+            return self.sweep(sweep, panel);
+        };
+        // Do not merge two notes or make one unreachable under an identical mark.
+        if self.kept(range).is_some() {
+            return Outcome::Repaint;
+        }
+        if let Some(annotation) = self.memory.annotations.get_mut(&id) {
+            annotation.range = range;
+        }
+        self.select(range, panel);
+        Outcome::Save
+    }
+
     /// Picks out the one word a finger was held on, as [`Reader::sweep`]
     /// picks out a run. `Elsewhere` when the hold was not on words of the
     /// book, which leaves it to be the plain hold it also is.
     pub fn select_word(&mut self, hit: TextHit, panel: &DisplayMetrics) -> Outcome {
         // A word inside a highlight is a way to that highlight: the menu is
         // for the whole of it, so it can be taken off or noted.
-        let within = held_range(hit).and_then(|word| {
-            self.memory
-                .annotations
-                .values()
-                .find(|kept| kept.range.start <= word.start && word.end <= kept.range.end)
-                .map(|kept| kept.range)
-        });
-        if let Some(range) = within {
-            return self.select(range, panel);
+        let Some(word) = held_range(hit) else {
+            return Outcome::Elsewhere;
+        };
+        let Some(text) = self.text_in(word).filter(|text| !text.trim().is_empty()) else {
+            return Outcome::Elsewhere;
+        };
+        let range = self
+            .memory
+            .annotations
+            .values()
+            .rev()
+            .find(|kept| kept.range.start <= word.start && word.end <= kept.range.end)
+            .map_or(word, |kept| kept.range);
+        let outcome = self.select(range, panel);
+        if let Some(held) = &mut self.word {
+            held.lookup = Some(text);
         }
-        match held_range(hit) {
-            Some(range)
-                if self
-                    .text_in(range)
-                    .is_some_and(|text| !text.trim().is_empty()) =>
-            {
-                self.select(range, panel)
-            }
-            _ => Outcome::Elsewhere,
-        }
+        outcome
     }
 
     fn select(&mut self, range: TextRange, panel: &DisplayMetrics) -> Outcome {
@@ -301,44 +405,97 @@ impl Reader {
         self.set_chrome(Chrome::Hidden, panel);
         self.word = Some(Held {
             range,
+            lookup: (!word.contains(char::is_whitespace)).then(|| word.clone()),
+            inline: false,
             word,
             entries: None,
             showing: 0,
+            confirming: false,
             noting: None,
         });
         self.set_chrome(Chrome::Selected, panel);
         Outcome::Repaint
     }
 
-    /// Open the word screen only after the reader chooses Look up.
+    /// Ask about the word under the finger without losing the passage.
     pub fn lookup_selection(&mut self, panel: &DisplayMetrics) -> Option<String> {
-        let held = self.word.as_ref()?;
-        if self.chrome != Chrome::Selected || held.word.contains(char::is_whitespace) {
+        if self.chrome != Chrome::Selected {
             return None;
         }
-        let word = held.word.clone();
+        let held = self.word.as_mut()?;
+        let word = held.lookup.clone()?;
+        held.inline = true;
         self.set_chrome(Chrome::Word, panel);
         Some(word)
     }
 
+    pub(crate) fn inline_definition(&self) -> bool {
+        self.chrome == Chrome::Word && self.word.as_ref().is_some_and(|held| held.inline)
+    }
+
+    pub(crate) fn definition_menu(&self, panel: ScreenBuilder) -> ScreenBuilder {
+        let Some(held) = &self.word else {
+            return panel;
+        };
+        let word = held.lookup.as_deref().unwrap_or(&held.word);
+        let panel = match &held.entries {
+            None => panel
+                .heading(crate::opening(word, 30))
+                .secondary("Looking up…"),
+            Some(entries) => match entries.get(held.showing) {
+                None => panel
+                    .heading(crate::opening(word, 30))
+                    .text("No definition found.")
+                    .button(action::WORD_FULL, "Add a dictionary"),
+                Some(entry) => {
+                    let panel = panel
+                        .heading(kobo_ui::drawable_in(
+                            &crate::opening(&entry.headword, 30),
+                            Face::Text,
+                        ))
+                        .secondary(kobo_ui::drawable_in(
+                            &crate::opening(&entry.dictionary, 40),
+                            Face::Text,
+                        ))
+                        .text(kobo_ui::drawable_in(
+                            &crate::opening(&entry.definition, 160),
+                            Face::Text,
+                        ));
+                    if entries.len() > 1 || entry.definition.chars().count() > 160 {
+                        panel.button(action::WORD_FULL, "Full entry")
+                    } else {
+                        panel
+                    }
+                }
+            },
+        };
+        panel.button(action::WORD_MENU, "Back to selection")
+    }
+
     /// What can be done with the words picked out.
-    ///
-    /// Highlight first, because it is what most picking out is for, and it
-    /// sits nearest the words so it is one short reach from where the finger
-    /// lifted. Words already highlighted offer to take it off instead of a
-    /// second highlight over the first. The web search goes to the browser's
-    /// own search page, as the address field's would.
     pub(crate) fn selection_menu(&self, panel: ScreenBuilder) -> ScreenBuilder {
         let Some(held) = &self.word else {
             return panel;
         };
+        if held.confirming {
+            return panel
+                .button(action::WORD_MENU, "Keep note")
+                .button(action::WORD_CLEAR, "Delete note and highlight");
+        }
         let panel = if self.kept(held.range).is_some() {
             panel.button(action::WORD_CLEAR, "Remove highlight")
         } else {
             panel.button(action::WORD_HIGHLIGHT, "Highlight")
         };
-        let panel = panel.button(action::WORD_NOTE, "Add note");
-        let panel = if held.word.contains(char::is_whitespace) {
+        let noted = self
+            .kept(held.range)
+            .and_then(|id| self.memory.annotations.get(&id))
+            .is_some_and(|a| a.note.is_some());
+        let panel = panel.button(
+            action::WORD_NOTE,
+            if noted { "Edit note" } else { "Add note" },
+        );
+        let panel = if held.lookup.is_none() {
             panel
         } else {
             panel.button(action::SELECTED_LOOKUP, "Look up")
@@ -365,7 +522,7 @@ impl Reader {
         let Some(held) = self
             .word
             .as_ref()
-            .filter(|_| self.chrome == Chrome::Selected)
+            .filter(|_| self.chrome == Chrome::Selected || self.inline_definition())
         else {
             return (spans, links);
         };
@@ -410,7 +567,7 @@ impl Reader {
             .into_iter()
             .filter(|(_, a, b)| *b <= start || end <= *a)
             .collect();
-        links.push((action::SELECTED.to_owned(), start, end));
+        links.insert(0, (action::SELECTED.to_owned(), start, end));
         (spans, links)
     }
 
@@ -464,14 +621,13 @@ impl Reader {
 
     /// The field a note is typed into.
     pub(crate) fn note_screen(&self, title: &str) -> Screen {
+        let passage = self.word.as_ref().map_or_else(String::new, |held| {
+            let words = held.word.split_whitespace().collect::<Vec<_>>().join(" ");
+            format!("“{}”", crate::opening(&words, 88))
+        });
         ScreenBuilder::new("reader-note")
             .top_bar(kobo_ui::drawable_in(title, Face::Text))
-            .text_entry_with_hint(
-                &self.note,
-                "Your note",
-                "Kept beside the highlighted word. Leave it blank to keep the highlight alone.",
-                "Save note",
-            )
+            .text_entry_with_hint(&self.note, "Your note", &passage, "Save note")
             .build()
     }
 
@@ -496,7 +652,10 @@ impl Reader {
             ScreenBuilder::new("reader-word").top_bar(kobo_ui::drawable_in(title, Face::Text));
         let screen = match &held.entries {
             None => screen
-                .heading(kobo_ui::drawable_in(&held.word, Face::Text))
+                .heading(kobo_ui::drawable_in(
+                    held.lookup.as_deref().unwrap_or(&held.word),
+                    Face::Text,
+                ))
                 .activity("Looking up", None),
             Some(entries) => match entries.get(held.showing.min(entries.len().saturating_sub(1))) {
                 // Whether no dictionary is installed or none of them has the
@@ -506,7 +665,10 @@ impl Reader {
                 // sentence it would be wrapped at its hyphens and nobody
                 // could type it back.
                 None => screen
-                    .heading(kobo_ui::drawable_in(&held.word, Face::Text))
+                    .heading(kobo_ui::drawable_in(
+                        held.lookup.as_deref().unwrap_or(&held.word),
+                        Face::Text,
+                    ))
                     .text("No dictionary on this reader has this word.")
                     .secondary("To add one, run this on your computer with a dictionary file.")
                     .command("kobo dict install FILE"),
@@ -1034,6 +1196,47 @@ mod tests {
             reader.word.as_ref().map(|held| held.word.as_str()),
             Some("The heron stood in")
         );
+    }
+
+    #[test]
+    fn looking_up_one_word_inside_a_noted_passage_leaves_the_note_with_the_passage() {
+        let mut reader = offering_sweeps();
+        reader.sweep(swept((0, 0), (0, 18)), &panel());
+        let id = reader.annotations()[0].id;
+        reader
+            .edit_annotation_note(id, Some("A nesting bird"))
+            .unwrap();
+        reader.act_on(kobo_ui::ActionId::BACK, &panel());
+        reader.select_word(heron(), &panel());
+        assert!(menu(&reader).contains(&"Edit note".to_owned()));
+        assert_eq!(reader.lookup_selection(&panel()).as_deref(), Some("heron"));
+        assert!(reader.define("heron", vec![entry("heron", "A wading bird.")]));
+        assert!(reader.screen("Book").overlay.is_some());
+        reader.act(action::WORD_MENU, &panel());
+        assert!(!reader.define("heron", Vec::new()));
+        assert_eq!(reader.act(action::WORD_CLEAR, &panel()), Outcome::Repaint);
+        assert_eq!(menu(&reader), ["Keep note", "Delete note and highlight"]);
+        reader.act(action::WORD_MENU, &panel());
+        assert_eq!(
+            reader.annotations()[0].note.as_deref(),
+            Some("A nesting bird")
+        );
+        reader.act(action::WORD_CLEAR, &panel());
+        assert_eq!(reader.act(action::WORD_CLEAR, &panel()), Outcome::Save);
+        assert!(reader.annotations().is_empty());
+    }
+
+    #[test]
+    fn resizing_onto_another_highlight_or_an_invalid_range_leaves_both_marks_alone() {
+        let mut reader = offering_sweeps();
+        let other = swept((0, 4), (0, 9));
+        reader.sweep(other, &panel());
+        reader.sweep(swept((0, 4), (1, 7)), &panel());
+        let before = reader.memory().encode();
+        for invalid in [other, swept((0, 4), (9, 0)), swept((1, 6), (0, 1))] {
+            assert_eq!(reader.adjust_selection(invalid, &panel()), Outcome::Repaint);
+            assert_eq!(reader.memory().encode(), before);
+        }
     }
 
     #[test]

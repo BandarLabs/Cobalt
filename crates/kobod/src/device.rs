@@ -5859,21 +5859,6 @@ fn host_applications(
                     let Some(index) = index_of(&apps, front) else {
                         return Ok(finish(&apps, &visited, "nothing is on the panel"));
                     };
-                    let at_home = apps[index].path == home;
-                    let screen = visible(&apps[index]);
-                    // The chrome the frame was drawn with, band and all: the
-                    // band shifts everything below it down by its own height,
-                    // so laying a tap out against chrome without one puts every
-                    // hit rectangle five millimetres off.
-                    let chrome = screen.as_ref().map_or_else(
-                        || Chrome::with_back(!at_home),
-                        |screen| chrome_for(screen, at_home, &mut status, appearance_of(display)),
-                    );
-                    // Laid out the way it was drawn. The retained screen is
-                    // the one the application drew, so the bar the shell adds
-                    // is not on it, and hit testing against that raw screen
-                    // would leave every runtime-added Back untappable.
-                    let screen = screen.map(|screen| shown_screen(&apps[index], screen, &chrome));
                     let orientation = apps[index].orientation;
                     let landscape_turn = apps[index].landscape_turn;
                     // A held word being drawn out owns the finger from the
@@ -5881,7 +5866,11 @@ fn host_applications(
                     // over is pressed, and the lift is no tap.
                     match event {
                         TouchEvent::Down { x, y } => sweeper.landed(x, y, since(gesture_started)),
-                        TouchEvent::Move { x, y } if sweeper.is_drawing() => {
+                        // The controller may send the last position and lift
+                        // in one report, with no intervening Move.
+                        TouchEvent::Move { x, y } | TouchEvent::Up { x, y }
+                            if sweeper.is_drawing() =>
+                        {
                             if let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) {
                                 let physical = crate::device_metrics();
                                 let (x, y) = kobo_ui::logical_point_with_turn(
@@ -5896,16 +5885,11 @@ fn host_applications(
                                     wash_pending = Some(sweep);
                                 }
                             }
-                            continue;
-                        }
-                        TouchEvent::Move { x, y } => sweeper.moved(x, y),
-                        TouchEvent::Up { .. } if sweeper.is_drawing() => {
+                            if matches!(event, TouchEvent::Move { .. }) {
+                                continue;
+                            }
                             holds.observe(event, since(gesture_started));
                             scroll_drag = None;
-                            // What is on the panel stays until the application
-                            // draws: a run it keeps is then the frame already
-                            // shown. The last stretch, if the panel had not
-                            // caught up, arrives with that frame.
                             wash_pending = None;
                             // The run stays inverted on the panel until the
                             // application draws what it makes of it.
@@ -5939,6 +5923,7 @@ fn host_applications(
                             }
                             continue;
                         }
+                        TouchEvent::Move { x, y } => sweeper.moved(x, y),
                         TouchEvent::Up { .. } => {
                             sweeper.lifted();
                         }
@@ -5960,6 +5945,21 @@ fn host_applications(
                             }
                         }
                     }
+                    let at_home = apps[index].path == home;
+                    let screen = visible(&apps[index]);
+                    // The chrome the frame was drawn with, band and all: the
+                    // band shifts everything below it down by its own height,
+                    // so laying a tap out against chrome without one puts every
+                    // hit rectangle five millimetres off.
+                    let chrome = screen.as_ref().map_or_else(
+                        || Chrome::with_back(!at_home),
+                        |screen| chrome_for(screen, at_home, &mut status, appearance_of(display)),
+                    );
+                    // Laid out the way it was drawn. The retained screen is
+                    // the one the application drew, so the bar the shell adds
+                    // is not on it, and hit testing against that raw screen
+                    // would leave every runtime-added Back untappable.
+                    let screen = screen.map(|screen| shown_screen(&apps[index], screen, &chrome));
                     // A control shows that it has been touched, before
                     // anything it does can be seen. Without this the panel is
                     // simply still for as long as the application takes to
@@ -5993,6 +5993,33 @@ fn host_applications(
                                     let metrics = metrics_for(current);
                                     let logical_metrics = metrics.oriented(orientation);
                                     let layout = current.layout_with(&logical_metrics, &chrome);
+                                    if sweeper.grab(&layout, logical_x, logical_y).is_some() {
+                                        let mut page = current.clone();
+                                        page.lift_selection_menu(
+                                            sweeper.handle_action().expect("grabbed a handle"),
+                                        );
+                                        kobo_ui::render_oriented_with_turn(
+                                            &page,
+                                            &metrics,
+                                            &chrome,
+                                            &apps[index].pictures,
+                                            &mut surface,
+                                            None,
+                                            orientation,
+                                            landscape_turn,
+                                        );
+                                        wash_base = Some(surface.clone());
+                                        washed_lines = run_on_panel(&sweeper, &apps, front);
+                                        for line in &washed_lines {
+                                            surface.invert_rounded(*line, 0);
+                                        }
+                                        washed_at = Instant::now();
+                                        wash_pending = None;
+                                        wash_due = None;
+                                        release_due = None;
+                                        panel.paint(display, whole_screen, &surface)?;
+                                        continue;
+                                    }
                                     if let Some(rail) = layout.nodes.iter().find(|n| {
                                         matches!(n.kind, kobo_ui::LayoutKind::BrowserScroll { .. })
                                             && n.rect.contains(logical_x, logical_y)
@@ -6370,7 +6397,7 @@ fn host_applications(
                                 // sweep: the wash goes on the new screen if
                                 // its words are still there, and otherwise
                                 // the sweep is over and so is the gesture.
-                                let screen = if sweeper.is_drawing() {
+                                let mut screen = if sweeper.is_drawing() {
                                     let layout = screen.layout_with(
                                         &metrics_for(&screen).oriented(apps[index].orientation),
                                         &chrome,
@@ -6383,6 +6410,9 @@ fn host_applications(
                                 } else {
                                     screen
                                 };
+                                if let Some(action) = sweeper.handle_action() {
+                                    screen.lift_selection_menu(action);
+                                }
                                 kobo_ui::render_oriented_with_turn(
                                     &screen,
                                     &metrics_for(&screen),
@@ -10901,11 +10931,13 @@ fn draw_run(
             }
         }));
     };
-    for rect in shown.drain(..) {
+    // Whole lines that still belong to the run are already inverted.
+    // Including them in damage makes a long selection slower at every step.
+    for rect in shown.iter().copied().filter(|r| !lines.contains(r)) {
         put_back(surface, base, rect);
         grow(rect);
     }
-    for rect in &lines {
+    for rect in lines.iter().filter(|r| !shown.contains(r)) {
         surface.invert_rounded(*rect, 0);
         grow(*rect);
     }
@@ -10999,20 +11031,28 @@ fn text_hold_for_oriented(
     held: bool,
     orientation: kobo_ui::Orientation,
 ) -> Option<(ActionId, kobo_ui::TextHit)> {
-    if !held {
-        return None;
-    }
     let TouchEvent::Up { x, y } = event else {
         return None;
     };
     let screen = screen?;
     screen.hold?;
+    // Skip the additional text hit test for ordinary page turns.
+    if !held {
+        let has_mark = |node: &kobo_ui::Node| match node {
+            kobo_ui::Node::RichText { spans, .. } => {
+                spans.iter().any(|span| span.presentation.tint.is_some())
+            }
+            _ => false,
+        };
+        if !screen.sweep || screen.overlay.is_some() || !screen.nodes.iter().any(has_mark) {
+            return None;
+        }
+    }
     let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
         return None;
     };
     let layout = screen.layout_with(&metrics_for(screen).oriented(orientation), chrome);
-    let action = layout.hold?;
-    layout.hit_text(x, y).map(|hit| (action, hit))
+    layout.text_gesture(x, y, held)
 }
 
 fn trace_picture_evictions(handle: kobo_ui::PictureHandle, evicted: &[kobo_ui::PictureHandle]) {

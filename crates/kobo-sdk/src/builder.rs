@@ -1548,9 +1548,10 @@ impl ScreenBuilder {
     /// [`KoboApp::on_text_sweep`](crate::KoboApp::on_text_sweep) with the run
     /// from the first word to the last, under the action given to
     /// [`Self::hold`]. A hold that never leaves its word is still
-    /// [`KoboApp::on_text_hold`](crate::KoboApp::on_text_hold). The wash stays
-    /// on the panel until this application draws again, so drawing the same
-    /// words highlighted costs no second refresh on a greyscale reader.
+    /// [`KoboApp::on_text_hold`](crate::KoboApp::on_text_hold), as is a tap
+    /// on a tinted highlight. To make a selection adjustable, give its text
+    /// link, popover anchor and hold the same action. Dragging either handle
+    /// sends a sweep under that action, even when reduced to a single word.
     ///
     /// `tint` is the colour the highlight will be if the application keeps
     /// it, so the words are washed in it while the finger draws them; `None`
