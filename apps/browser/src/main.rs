@@ -325,6 +325,7 @@ struct Browser {
     menu_open: bool,
     zoom_panel: bool,
     home_page: Option<Url>,
+    opening_home: bool,
     zoom: u16,
     scroll_places: std::collections::BTreeMap<String, (u16, u32)>,
     loaded: Option<Loaded>,
@@ -392,6 +393,7 @@ impl Default for Browser {
             menu_open: false,
             zoom_panel: false,
             home_page: None,
+            opening_home: !samples_enabled(),
             zoom: 100,
             scroll_places: BTreeMap::default(),
             loaded: None,
@@ -897,7 +899,13 @@ impl Browser {
                         .as_deref()
                         .and_then(|v| std::str::from_utf8(v).ok())
                         .and_then(|v| Url::parse(v).ok())
-                        .filter(|url| samples_enabled() || !sample_address(url));
+                        .filter(|url| samples_enabled() || !sample_address(url))
+                        .or_else(|| Url::parse("https://www.bing.com/").ok());
+                }
+                if std::mem::take(&mut self.opening_home) {
+                    if let Some(url) = self.home_page.clone() {
+                        self.open(context, &url);
+                    }
                 }
                 return;
             }
@@ -926,6 +934,10 @@ impl Browser {
                 self.show(context);
                 return;
             }
+        }
+        if from == Some("browser-home") && std::mem::take(&mut self.opening_home) {
+            self.show(context);
+            return;
         }
         match self.saved.heard(context, from, result) {
             Heard::Elsewhere | Heard::Handled => {}
@@ -3503,7 +3515,8 @@ impl Browser {
             };
             return menu
                 .button("edit-address", "Edit address")
-                .button("go-home", "Home");
+                .button("go-home", "Home")
+                .button("home", "Bookmarks, history and downloads");
         }
         let menu = menu.button("render-js", "Render with JavaScript");
         let menu = if matches!(self.view, View::Page)
@@ -3740,6 +3753,9 @@ impl Browser {
                     .field_kind(kobo_sdk::FieldKind::Address)
                     .secondary("Search the web or enter a website address")
             }
+            (View::Start, _) if self.opening_home => ScreenBuilder::new("browser-opening")
+                .top_bar("Browse")
+                .loading_page("Opening…", None),
             (View::Start, _) => Self::start_screen(samples_enabled()),
             (View::Loading(url), _) => ScreenBuilder::new("browser-loading")
                 .reading(true)
@@ -3927,6 +3943,7 @@ impl KoboApp for Browser {
     }
 
     fn on_open_url(&mut self, context: &mut Context, target: &str) {
+        self.opening_home = false;
         self.end_live(context);
         self.companion.help = false;
         if let Ok(url) = Url::parse(target) {
@@ -3964,6 +3981,7 @@ impl KoboApp for Browser {
         reason = "keep related view transitions together"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        self.opening_home = false;
         if self.panel_action(context, action) {
             return;
         }
