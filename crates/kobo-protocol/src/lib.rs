@@ -71,6 +71,10 @@ pub const MAGIC: [u8; 4] = *b"KOBO";
 /// already carried; see [`ACCENT_VERSION`]. Version 16 remains readable and is
 /// written exactly as it was. Version 17 is also the quiet type and spacing,
 /// and the command role of a quoted paragraph; see [`QUIET_TYPE_VERSION`].
+/// Version 21 lets a held word be drawn out across more words, reports the
+/// run on a new message tag, and gives a highlighted run one more byte for
+/// the colour of its wash; see [`SWEEP_VERSION`]. Version 20 remains readable
+/// and is written exactly as it was.
 ///
 /// A colour picture travels the same way: a grey picture still uses the tags it
 /// always did, byte for byte, and a colour one uses tags of its own that an
@@ -393,7 +397,26 @@ pub const PINCH_VERSION: u8 = 19;
 
 /// Page requests sent only to a runtime with a PDF worker.
 pub const PDF_VERSION: u8 = 20;
-pub const VERSION: u8 = 20;
+
+/// The protocol in which a held word can be drawn out into a run of words,
+/// and a highlight can name its colour.
+///
+/// Three things, which are one feature. Bit two of the hold flag says a
+/// screen's holds may be swept; a screen that leaves it clear keeps the flag
+/// it always had, and an older runtime refuses the bit where it reads it
+/// rather than leaving a finger's drag unanswered. [`Message::TextSweep`]
+/// tells the application which words were swept, on a tag of its own that a
+/// runtime sends only to a screen that asked. And bit seven of a run's style
+/// byte, which was the byte's last, says one more byte follows naming the
+/// accent whose wash the highlight is drawn in; a run without a colour is
+/// written exactly as it was.
+///
+/// Bits four and five of a paragraph's alignment byte choose how its lines
+/// break (see [`kobo_ui::Wrapping`]). Bit six marks a paragraph that continues
+/// on the next page. A reading flag of two selects the narrower EPUB margins.
+/// Earlier versions keep their original alignment byte and reading flag.
+pub const SWEEP_VERSION: u8 = 21;
+pub const VERSION: u8 = 21;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -446,7 +469,7 @@ const PRE_FOLIO_VERSIONS: [u8; 2] = [DICTIONARY_VERSION, LEGACY_VERSION];
 /// application can still be speaking it. A test holds it to the release
 /// registry's `tools/protocol-minimums.json`, so removing one is a visible
 /// decision rather than a side effect.
-pub const ACCEPTED_VERSIONS: [u8; 11] = [
+pub const ACCEPTED_VERSIONS: [u8; 12] = [
     DICTIONARY_VERSION,
     LEGACY_VERSION,
     FOLIO_VERSION,
@@ -460,6 +483,7 @@ pub const ACCEPTED_VERSIONS: [u8; 11] = [
     // Keep older installed applications working across runtime updates.
     TERMINAL_STYLE_VERSION,
     PINCH_VERSION,
+    PDF_VERSION,
     VERSION,
 ];
 
@@ -1081,6 +1105,15 @@ pub enum Message {
         context: u64,
         start: u32,
         end: u32,
+    },
+    /// The run of words a held finger was drawn across, from where the first
+    /// begins to where the last ends, in the coordinates the screen gave its
+    /// text. Sent only to a screen that asked for sweeps. Adjusting a handle
+    /// can leave just one word. An initial hold that never left its word is
+    /// still a [`Self::TextHold`]. Exists from [`SWEEP_VERSION`].
+    TextSweep {
+        action: ActionId,
+        sweep: kobo_ui::TextSweep,
     },
     Log {
         level: LogLevel,
@@ -2906,6 +2939,13 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
             push_u32(&mut payload, *start);
             push_u32(&mut payload, *end);
         }
+        Message::TextSweep { action, sweep } => {
+            push_u32(&mut payload, action.0);
+            push_u64(&mut payload, sweep.start.context);
+            push_u32(&mut payload, sweep.start.offset);
+            push_u64(&mut payload, sweep.end.context);
+            push_u32(&mut payload, sweep.end.offset);
+        }
         Message::Log { level, message } => {
             payload.push(*level as u8);
             push_string(&mut payload, message)?;
@@ -3568,12 +3608,7 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
         }
         Message::SetOrientation(_) => orientation_layout(version),
         Message::Action { .. } => Ok((4, 4)),
-        Message::TextHold { start, end, .. } => {
-            if start >= end {
-                return Err(ProtocolError::InvalidValue("text hold range"));
-            }
-            Ok((26, 20))
-        }
+        Message::TextHold { .. } | Message::TextSweep { .. } => text_layout(message, version),
         Message::Log { message, .. } => {
             let mut length = 1;
             add_encoded_len(&mut length, encoded_string_len(message)?)?;
@@ -3653,6 +3688,27 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
         | Message::WatchOrientation { .. }
         | Message::Held { .. }
         | Message::TurnSideways { .. } => asked_for_layout(message, version),
+    }
+}
+
+/// The tag and length of the messages naming words under a held finger: the
+/// one word it rested on, or the run it was drawn across, which exists only
+/// from [`SWEEP_VERSION`].
+fn text_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
+    match message {
+        Message::TextSweep { sweep, .. } => {
+            if version < SWEEP_VERSION {
+                return Err(ProtocolError::UnsupportedVersion(version));
+            }
+            if !sweep.is_valid() {
+                return Err(ProtocolError::InvalidValue("text sweep range"));
+            }
+            Ok((48, 28))
+        }
+        Message::TextHold { start, end, .. } if start >= end => {
+            Err(ProtocolError::InvalidValue("text hold range"))
+        }
+        _ => Ok((26, 20)),
     }
 }
 
@@ -5610,6 +5666,13 @@ fn encoded_screen_len(
         }
         add_encoded_len(&mut length, 8)?;
     }
+    // A bit in the flag byte already counted, and the wash's colour after it.
+    if screen.sweep {
+        if version < SWEEP_VERSION {
+            return Err(ProtocolError::InvalidValue("sweep flag"));
+        }
+        add_encoded_len(&mut length, 1)?;
+    }
     // One flag byte for first refusal on the runtime's Back control, one for a
     // text size this screen asks for in place of the reader's own, and one for
     // whether its text is a book rather than an interface, and one for an
@@ -5744,6 +5807,14 @@ fn encoded_node_len(
             let mut length = 5;
             add_encoded_len(&mut length, encoded_string_len(text)?)?;
             add_encoded_len(&mut length, 2 + spans.len() * 9 + 9 + 1 + 1)?;
+            // One more byte for each highlight that names its colour.
+            add_encoded_len(
+                &mut length,
+                spans
+                    .iter()
+                    .filter(|span| highlight_tint(span.presentation, version).is_some())
+                    .count(),
+            )?;
             if version >= FINE_TYPE_VERSION {
                 // The block indent and the initial's line count.
                 add_encoded_len(&mut length, 3)?;
@@ -6323,6 +6394,22 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                 start,
                 end,
             }
+        }
+        48 if version >= SWEEP_VERSION => {
+            let action = ActionId(reader.u32()?);
+            let start = kobo_ui::TextSelection {
+                context: reader.u64()?,
+                offset: reader.u32()?,
+            };
+            let end = kobo_ui::TextSelection {
+                context: reader.u64()?,
+                offset: reader.u32()?,
+            };
+            let sweep = kobo_ui::TextSweep { start, end };
+            if !sweep.is_valid() {
+                return Err(ProtocolError::InvalidValue("text sweep range"));
+            }
+            Message::TextSweep { action, sweep }
         }
         5 => Message::Log {
             level: LogLevel::try_from(reader.u8()?)?,
@@ -6948,7 +7035,11 @@ fn encode_screen(
             }
         }
     }
-    output.push(u8::from(screen.hold.is_some()) | (u8::from(screen.pinch.is_some()) << 1));
+    output.push(
+        u8::from(screen.hold.is_some())
+            | (u8::from(screen.pinch.is_some()) << 1)
+            | (u8::from(screen.sweep) << 2),
+    );
     if let Some(hold) = screen.hold {
         push_u32(output, hold.0);
     }
@@ -6956,11 +7047,20 @@ fn encode_screen(
         push_u32(output, actions.zoom_in.0);
         push_u32(output, actions.zoom_out.0);
     }
+    if screen.sweep {
+        output.push(screen.sweep_tint.map_or(0, kobo_ui::Accent::wire_value));
+    }
     output.push(u8::from(screen.owns_back));
     // Zero means inherit, so a screen that says nothing keeps the reader's own
     // setting and the byte costs nothing to leave alone.
     output.push(screen.text_scale.map_or(0, |scale| scale.wire_value() + 1));
-    output.push(u8::from(screen.reading));
+    output.push(
+        if screen.reading && screen.book_margins && version >= SWEEP_VERSION {
+            2
+        } else {
+            u8::from(screen.reading)
+        },
+    );
     match screen.reading_font {
         None => output.push(0),
         Some(handle) => {
@@ -7090,6 +7190,21 @@ fn text_presentation_byte(style: kobo_ui::TextPresentation) -> u8 {
         | (u8::from(style.muted) << 6)
 }
 
+/// The accent a run's highlight is washed in, when the frame can say so.
+///
+/// Only a highlighted run has a wash to colour, and only a runtime from
+/// [`SWEEP_VERSION`] reads the byte that names it. Anything older is sent the
+/// run as it always was and draws the grey wash it always drew: a colour is
+/// not worth refusing a page of a book over.
+fn highlight_tint(style: kobo_ui::TextPresentation, version: u8) -> Option<kobo_ui::Accent> {
+    style
+        .tint
+        .filter(|_| style.highlighted && version >= SWEEP_VERSION)
+}
+
+/// Bit seven of a run's style byte: one more byte follows, naming the tint.
+const TINTED: u8 = 0x80;
+
 fn text_presentation_from_byte(value: u8) -> Result<kobo_ui::TextPresentation, ProtocolError> {
     if value & !0x7f != 0 {
         return Err(ProtocolError::InvalidValue("rich text style"));
@@ -7103,7 +7218,9 @@ fn text_presentation_from_byte(value: u8) -> Result<kobo_ui::TextPresentation, P
         highlighted: value & 32 != 0,
         muted: value & 64 != 0,
         // The wire carries one style byte and the byte is full: the run's ink,
-        // its wash and its fixed-advance request have no bit here. They stay at
+        // its authored wash and its fixed-advance request have no bit here.
+        // (A highlight's tint is the exception, and is read by the caller
+        // from the byte after this one.) They stay at
         // their defaults, which is how every run already decodes, so a
         // document that travelled the protocol renders exactly as it did
         // before those fields existed. The browser builds its nodes in process
@@ -7182,14 +7299,33 @@ fn encode_node(
                     output,
                     u32::try_from(span.end).map_err(|_| ProtocolError::FrameTooLarge)?,
                 );
-                output.push(text_presentation_byte(span.presentation));
+                let tint = highlight_tint(span.presentation, version);
+                output.push(
+                    text_presentation_byte(span.presentation)
+                        | if tint.is_some() { TINTED } else { 0 },
+                );
+                if let Some(tint) = tint {
+                    output.push(tint.wire_value());
+                }
             }
-            output.push(match presentation.alignment {
+            let alignment = match presentation.alignment {
                 kobo_ui::ParagraphAlignment::Start => 0,
                 kobo_ui::ParagraphAlignment::Center => 1,
                 kobo_ui::ParagraphAlignment::End => 2,
                 kobo_ui::ParagraphAlignment::Justify => 3,
-            });
+            };
+            let wrapping = if version >= SWEEP_VERSION {
+                match presentation.wrapping {
+                    kobo_ui::Wrapping::LineByLine => 0,
+                    kobo_ui::Wrapping::WholeParagraph => 1,
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish) => 2,
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish) => 3,
+                }
+            } else {
+                0
+            };
+            let continues = presentation.continues && version >= SWEEP_VERSION;
+            output.push(alignment | (wrapping << 4) | (u8::from(continues) << 6));
             push_u16(output, presentation.line_height_percent);
             push_u16(output, presentation.margin_before_em);
             push_u16(output, presentation.margin_after_em);
@@ -8555,9 +8691,13 @@ fn decode_screen(
         }),
     };
     let gestures = reader.u8()?;
-    if gestures > 3 || (gestures & 2 != 0 && version < PINCH_VERSION) {
+    if gestures > 7
+        || (gestures & 2 != 0 && version < PINCH_VERSION)
+        || (gestures & 4 != 0 && version < SWEEP_VERSION)
+    {
         return Err(ProtocolError::InvalidValue("hold flag"));
     }
+    let sweep = gestures & 4 != 0;
     let hold = if gestures & 1 != 0 {
         Some(ActionId(reader.u32()?))
     } else {
@@ -8573,6 +8713,13 @@ fn decode_screen(
     } else {
         None
     };
+    // Zero is grey, and so is a colour this build has no name for, as it is
+    // for a screen's accent: a wash is not worth refusing a page over.
+    let sweep_tint = if sweep {
+        kobo_ui::Accent::from_wire(reader.u8()?)
+    } else {
+        None
+    };
     let owns_back = match reader.u8()? {
         0 => false,
         1 => true,
@@ -8584,9 +8731,10 @@ fn decode_screen(
             Some(TextScale::from_wire(value - 1).ok_or(ProtocolError::InvalidValue("text scale"))?)
         }
     };
-    let reading = match reader.u8()? {
-        0 => false,
-        1 => true,
+    let (reading, book_margins) = match reader.u8()? {
+        0 => (false, false),
+        1 => (true, false),
+        2 if version >= SWEEP_VERSION => (true, true),
         _ => return Err(ProtocolError::InvalidValue("reading flag")),
     };
     let reading_font = match reader.u8()? {
@@ -8658,10 +8806,13 @@ fn decode_screen(
     }
     screen.page_turns = page_turns;
     screen.hold = hold;
+    screen.sweep = sweep;
+    screen.sweep_tint = sweep_tint;
     screen.pinch = pinch;
     screen.owns_back = owns_back;
     screen.text_scale = text_scale;
     screen.reading = reading;
+    screen.book_margins = book_margins;
     screen.auto_hide_top_bar = auto_hide_top_bar;
     screen.reading_font = reading_font;
     screen.typography = if version < FOLIO_VERSION {
@@ -8732,7 +8883,22 @@ fn decode_node(
             for _ in 0..span_count {
                 let start = reader.u32()? as usize;
                 let end = reader.u32()? as usize;
-                let style = text_presentation_from_byte(reader.u8()?)?;
+                let byte = reader.u8()?;
+                let mut style = text_presentation_from_byte(byte & !TINTED)?;
+                if byte & TINTED != 0 {
+                    // The bit was refused outright before it meant anything,
+                    // and on a run with nothing to colour it still is. The
+                    // byte it announces must name an accent: unlike a
+                    // screen's, which an unknown value turns grey, this one
+                    // is only ever written when there is a colour to write.
+                    if version < SWEEP_VERSION || !style.highlighted {
+                        return Err(ProtocolError::InvalidValue("rich text style"));
+                    }
+                    style.tint = Some(
+                        kobo_ui::Accent::from_wire(reader.u8()?)
+                            .ok_or(ProtocolError::InvalidValue("highlight tint"))?,
+                    );
+                }
                 if start >= end
                     || end > text.len()
                     || !text.is_char_boundary(start)
@@ -8746,15 +8912,27 @@ fn decode_node(
                     presentation: style,
                 });
             }
-            let alignment = match reader.u8()? {
+            let byte = reader.u8()?;
+            let alignment = match byte & 0x0f {
                 0 => kobo_ui::ParagraphAlignment::Start,
                 1 => kobo_ui::ParagraphAlignment::Center,
                 2 => kobo_ui::ParagraphAlignment::End,
                 3 => kobo_ui::ParagraphAlignment::Justify,
                 _ => return Err(ProtocolError::InvalidValue("paragraph alignment")),
             };
+            let continues = version >= SWEEP_VERSION && byte & 0x40 != 0;
+            let wrapping_byte = if continues { byte & !0x40 } else { byte };
+            let wrapping = match (wrapping_byte >> 4, version >= SWEEP_VERSION) {
+                (0, _) => kobo_ui::Wrapping::LineByLine,
+                (1, true) => kobo_ui::Wrapping::WholeParagraph,
+                (2, true) => kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish),
+                (3, true) => kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish),
+                _ => return Err(ProtocolError::InvalidValue("paragraph alignment")),
+            };
             let presentation = kobo_ui::ParagraphPresentation {
                 alignment,
+                wrapping,
+                continues,
                 line_height_percent: reader.u16()?.clamp(80, 250),
                 margin_before_em: reader.u16()?.min(2_000),
                 margin_after_em: reader.u16()?.min(2_000),
@@ -9995,3 +10173,5 @@ mod terminal_look_tests;
 
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod sweep_wire_tests;

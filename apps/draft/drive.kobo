@@ -17,14 +17,15 @@ keys She had meant to leave a note. Instead she stood at the rail and watched th
 key enter
 keys Nobody on the quay looked up. The gulls had the morning to themselves, and the nets lay where the night had left them, stiff with salt.
 key enter
-# The count moves when a paragraph ends, not under the sentence being typed.
+# Each word counts from its first letter.
 expect 82 words
 keys She counted the boats out, as her mother had
-expect 82 words
+expect 91 words
 clean
 shot page
 # A word is taken back whole with Control and the key that rubs out.
 key ctrl+backspace
+expect 90 words
 expect as her mother
 expect-missing mother had
 keys had, and her mother before that.

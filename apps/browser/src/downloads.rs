@@ -638,21 +638,91 @@ enum Deletion {
 
 impl Downloads {
     // Use the same atomic shelf upload and offline reader as EPUB downloads.
-    // Re-exporting the same article replaces the finished book only on the
-    // final acknowledged write. A failed update must never delete that book.
     pub fn export_article(
         &mut self,
         c: &mut kobo_sdk::Context,
         page: &super::Loaded,
         colour: bool,
     ) {
-        if self.visible || self.busy() {
+        if self.show_article(page) {
+            self.save_article(c, &page.url, article(page, colour));
+        }
+    }
+
+    /// Shows the article being saved while the paired computer makes its
+    /// book. False, with nothing changed, when a transfer is already on
+    /// screen.
+    pub fn await_article(&mut self, page: &super::Loaded) -> bool {
+        self.show_article(page)
+    }
+
+    /// The paired computer's answer for the article [`Self::await_article`]
+    /// shows. A whole book is saved as Browse saves its own. Anything else,
+    /// or none, and Browse makes the book from the page, as it would have
+    /// with no computer; the owner is told nothing about the computer.
+    pub fn article_arrived(
+        &mut self,
+        c: &mut kobo_sdk::Context,
+        page: Option<&super::Loaded>,
+        book: Option<Vec<u8>>,
+        colour: bool,
+    ) {
+        let Some(t) = &self.transfer else {
+            return;
+        };
+        if t.article.is_none() || t.phase != Phase::Saving || self.upload.is_some() {
             return;
         }
-        let url = page.url.without_fragment();
-        let mut t = Transfer::with_format(url.clone(), Some(Format::Epub));
+        let url = t.url.clone();
+        let fallback = page.map(|page| page.title.as_str());
+        let made = book
+            .and_then(|bytes| Format::Epub.prepare("", bytes))
+            .and_then(|epub| {
+                // The book's own title names the file, as it does for a book
+                // made here, so exporting the page again replaces it.
+                let title = kobo_doc::epub::names(&epub)
+                    .ok()
+                    .and_then(|about| about.title)
+                    .filter(|title| !title.trim().is_empty())
+                    .or_else(|| fallback.map(str::to_owned))?;
+                Some(Book { title, epub })
+            });
+        let book = match (made, page) {
+            (Some(book), _) => Ok(book),
+            (None, Some(page)) => article(page, colour),
+            (None, None) => Err(UNAVAILABLE.to_owned()),
+        };
+        self.save_article(c, &url, book);
+    }
+
+    fn show_article(&mut self, page: &super::Loaded) -> bool {
+        if self.visible || self.busy() {
+            return false;
+        }
+        let mut t = Transfer::with_format(page.url.without_fragment(), Some(Format::Epub));
         t.article = Some(page.title.clone());
-        match article(page, colour) {
+        t.phase = Phase::Saving;
+        self.transfer = Some(t);
+        self.preview_failed = false;
+        self.open_pdf = false;
+        self.visible = true;
+        self.listing = false;
+        true
+    }
+
+    // Re-exporting the same article replaces the finished book only on the
+    // final acknowledged write. A failed update must never delete that book.
+    fn save_article(
+        &mut self,
+        c: &mut kobo_sdk::Context,
+        address: &Url,
+        book: Result<Book, String>,
+    ) {
+        let Some(t) = &mut self.transfer else {
+            return;
+        };
+        let url = address.without_fragment();
+        match book {
             Ok(book) => {
                 let id = kobo_article::identifier(&url.to_string(), None);
                 let stem: String = book
@@ -677,11 +747,6 @@ impl Downloads {
             }
             Err(reason) => t.fail(&reason),
         }
-        self.transfer = Some(t);
-        self.preview_failed = false;
-        self.open_pdf = false;
-        self.visible = true;
-        self.listing = false;
     }
 
     pub fn offer_binary(&mut self, url: &Url, bytes: &[u8]) -> bool {
@@ -1417,10 +1482,18 @@ impl kobo_article::Fetch for LoadedPictures<'_> {
     }
 }
 
-fn article(page: &super::Loaded, colour: bool) -> Result<kobo_article::Clipping, String> {
-    let bytes = page.page_source.as_deref().ok_or(
-        "The complete page is unavailable. Use Send to Kobo on your computer for this article.",
-    )?;
+/// Said when the page's own source is not there to make a book from.
+const UNAVAILABLE: &str =
+    "The complete page is unavailable. Use Send to Kobo on your computer for this article.";
+
+/// An article made into a book, here or on the paired computer.
+struct Book {
+    title: String,
+    epub: Vec<u8>,
+}
+
+fn article(page: &super::Loaded, colour: bool) -> Result<Book, String> {
+    let bytes = page.page_source.as_deref().ok_or(UNAVAILABLE)?;
     let html = kobo_article::page_text(bytes).map_err(|e| e.to_string())?;
     let options = kobo_article::Options {
         colour,
@@ -1436,5 +1509,9 @@ fn article(page: &super::Loaded, colour: bool) -> Result<kobo_article::Clipping,
         &LoadedPictures(page),
         &options,
     )
+    .map(|clipping| Book {
+        title: clipping.title,
+        epub: clipping.epub,
+    })
     .map_err(|e| e.to_string())
 }

@@ -260,6 +260,9 @@ pub trait KoboApp {
     fn accent(&self) -> Option<Accent> { None }
     // Defaults to on_action, for apps that have not opted into word selection.
     fn on_text_hold(&mut self, context: &mut Context, action: ActionId, hit: TextHit) {}
+    // Only for a screen built with .sweep(tint): the words a held finger was
+    // drawn across. The runtime washed them as the finger moved.
+    fn on_text_sweep(&mut self, context: &mut Context, action: ActionId, sweep: TextSweep) {}
     fn on_resume(&mut self, context: &mut Context) {}
     // Defaults to on_background.
     fn on_suspend(&mut self, context: &mut Context) {}
@@ -286,6 +289,13 @@ pub trait KoboApp {
 Only the first two are required. Event callbacks receive a `&mut Context` to
 request effects. `can_suspend` only reports whether required state is durable;
 it cannot start work.
+
+On protocol 21, use `hold(action).sweep(tint)` to let a reader hold a word
+and drag across the page. A single word comes back through `on_text_hold`,
+as does a tap on a saved highlight. To let the reader adjust either end,
+give the selected text link, its popover anchor and the screen's hold the
+same action. A handle drag returns the new range through `on_text_sweep`,
+even when the reader shrinks it to one word.
 
 `fn main` is `kobo_sdk::run("name", app)`, which reads the socket path from
 `KOBO_SOCKET`. Use `run_on` to name a socket yourself.

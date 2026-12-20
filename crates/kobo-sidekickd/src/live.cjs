@@ -14,9 +14,7 @@ function validateStart(request) {
   const target = new URL(url);
   if (
     target.protocol !== "https:" ||
-    target.search ||
     target.hash ||
-    target.port ||
     target.username ||
     target.password ||
     !target.hostname.includes(".") ||

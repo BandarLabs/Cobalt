@@ -117,11 +117,15 @@ fn rename_formulae(
 /// The package's metadata outranks anything found inside a chapter, because
 /// the `<title>` of chapter four is "Chapter Four".
 fn name_the_book(builder: &mut Builder, package: &Package) {
+    builder.document.is_epub = true;
     if let Some(title) = &package.title {
         builder.set_title(title);
     }
     if let Some(author) = &package.author {
         builder.set_author(author);
+    }
+    if let Some(language) = &package.language {
+        builder.set_language(language);
     }
 }
 
@@ -186,6 +190,8 @@ fn offer_opening(
             && !first.truncated)
     {
         let mut preview = Builder::keeping_line_breaks();
+        preview.document.is_epub = first.is_epub;
+        preview.document.language.clone_from(&first.language);
         preview.document.blocks = blocks.to_vec();
         preview.document.rich = first
             .rich
@@ -1095,6 +1101,7 @@ struct Item {
 struct Package {
     title: Option<String>,
     author: Option<String>,
+    language: Option<String>,
     publisher: Option<String>,
     modified: Option<String>,
     manifest: BTreeMap<String, Item>,
@@ -1143,6 +1150,7 @@ fn read_package(xml: &str) -> Package {
     let mut package = Package {
         title: None,
         author: None,
+        language: None,
         publisher: None,
         modified: None,
         manifest: BTreeMap::new(),
@@ -1173,6 +1181,9 @@ fn read_package(xml: &str) -> Package {
             }
             (true, "creator") if in_metadata && package.author.is_none() => {
                 package.author = Some(decode_entities(before));
+            }
+            (true, "language") if in_metadata && package.language.is_none() => {
+                package.language = Some(decode_entities(before));
             }
             (true, "publisher") if in_metadata && package.publisher.is_none() => {
                 package.publisher = Some(decode_entities(before));
@@ -2591,6 +2602,8 @@ mod tests {
         let mut stages = Vec::new();
         let complete = super::parse_with_opening(&bytes, |stage| match stage {
             super::Opening::Excerpt(first) => {
+                assert!(first.is_epub);
+                assert_eq!(first.language, document.language);
                 assert_eq!(first.blocks.len(), 1);
                 assert_eq!(first.blocks[0].text(), Some("First."));
                 stages.push(0);
@@ -2875,6 +2888,30 @@ mod tests {
             parse(&bytes).expect("a readable book").blocks[0].text(),
             Some("Readable.")
         );
+    }
+
+    #[test]
+    fn the_language_a_book_names_in_its_metadata_is_kept_and_a_book_naming_none_has_none() {
+        let package = opf(
+            r#"<itemref idref="one"/>"#,
+            r#"<item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>"#,
+        )
+        .replace(
+            "<dc:creator>A Person</dc:creator>",
+            "<dc:creator>A Person</dc:creator>\n    <dc:language> en-GB </dc:language>",
+        );
+        let bytes = archive(&[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            (
+                "OEBPS/one.xhtml",
+                b"<html><body><p>Colour.</p></body></html>",
+            ),
+        ]);
+        let book = parse(&bytes).expect("a readable book");
+        assert_eq!(book.language.as_deref(), Some("en-GB"));
+        assert_eq!(parse(&a_book()).expect("a readable book").language, None);
     }
 
     #[test]

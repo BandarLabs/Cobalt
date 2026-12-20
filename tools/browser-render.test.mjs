@@ -13,7 +13,7 @@ test("Chromium cannot dial a reader, another tailnet peer or a local service", a
   const proxy = renderer.proxyServer().listen(0, "127.0.0.1");
   try {
     await once(proxy, "listening");
-    for (const authority of ["localhost:443", "127.0.0.1:443", "[::1]:443", "example.org:80"]) {
+    for (const authority of ["localhost:443", "127.0.0.1:443", "[::1]:443", "localhost:8443", "192.168.1.3:8080", "example.org:0", "example.org:70000"]) {
       const socket = connect(proxy.address().port, "127.0.0.1");
       await once(socket, "connect");
       socket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
@@ -28,7 +28,7 @@ test("Chromium cannot dial a reader, another tailnet peer or a local service", a
 });
 
 test("rendering rejects unsupported URLs before launching a browser", async () => {
-  for (const url of ["file:///tmp/page", "http://example.org/", "https://example.org:9443", "https://user@example.org/", "https://example.org/?private", "https://example.org/#private"]) {
+  for (const url of ["file:///tmp/page", "http://example.org/", "https://user@example.org/", "https://example.org/#private"]) {
     await assert.rejects(renderer.render(new URL(url)));
   }
 });
@@ -47,14 +47,34 @@ test("wait for script shells without discarding short articles or search forms",
   assert.equal(renderer.stillLoading("Welcome", body(false, false)), false);
 });
 
+test("a page for the clipper keeps its lazy pictures and the address it ended at", () => {
+  const html = '<html><body><article><p>Story</p><img data-src="/a.jpg" srcset="/a-2x.jpg 2x"></article><noscript><img src="/b.jpg"></noscript></body></html>';
+  const saved = { document: globalThis.document, location: globalThis.location };
+  globalThis.document = {
+    readyState: "complete", contentType: "text/html",
+    body: { innerText: "Story ".repeat(60), querySelector: () => null },
+    documentElement: { outerHTML: html },
+  };
+  globalThis.location = { href: "https://example.org/story/" };
+  try {
+    assert.deepEqual(renderer.snapshot(renderer.stillLoading, true, 4096),
+      { url: "https://example.org/story/", html });
+    assert.equal(renderer.snapshot(renderer.stillLoading, true, 64), undefined);
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+});
+
 import live from "../crates/kobo-sidekickd/src/live.cjs";
 
 test("interactive tabs accept only public HTTPS starts and bounded even viewports", () => {
   const start = { width: 1072, height: 1172, url: "https://www.google.com/maps" };
   assert.equal(live.validateStart(start).pathname, "/maps");
+  const search = { ...start, url: "https://www.google.com/maps/search/?api=1&query=harbour" };
+  assert.equal(live.validateStart(search).search, "?api=1&query=harbour");
   for (const url of ["http://example.org/", "https://localhost/", "https://127.0.0.1/",
     "https://host.tail.ts.net/", "https://reader.local/", "https://user@example.org/",
-    "https://example.org/?secret", "https://example.org/#fragment", "file:///tmp/test"]) {
+    "https://example.org/#fragment", "file:///tmp/test"]) {
     assert.throws(() => live.validateStart({ ...start, url }));
   }
   for (const width of [0, -10, 1071, 1072.5, 3000, "1072"]) {

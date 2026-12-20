@@ -67,8 +67,9 @@ Browse loads pages directly on the reader. Open **…** and choose **Render
 with JavaScript** to send the current public HTTPS address to a paired computer.
 The same menu is available when a site refuses a request. The choice applies
 to this page only. A normal reload uses the reader again.
-The menu explains setup if needed. Addresses with queries, explicit ports
-or private hosts stay local. Snapshot pairing returns a read-only page.
+The menu explains setup if needed. The paired computer receives the address,
+including the query and any explicit port. Private hosts and addresses with
+fragments stay local. Snapshot pairing returns a read-only page.
 [Interactive pairing](../../crates/kobo-browser/CHROMIUM.md) shares taps and
 committed text with Chrome, including for Google Maps. Choose **Read on Kobo**
 to return to the local page.
@@ -80,7 +81,13 @@ Browse uses the same article extraction and EPUB writer as Send to Kobo.
 Choose **Open in Reader** to start reading or **Done** to keep browsing.
 The copy is available offline in Books and in Browse’s Downloads.
 
-Export runs on the Kobo with the page already open. It includes available
+When Browse is paired with a computer for JavaScript rendering, the
+computer makes the book: it loads the page in Chrome when it needs
+scripts, and holds pages too large for the reader. If the computer does
+not answer within a minute, or has no book for the page, export runs on
+the Kobo as below, with no extra message.
+
+Export on the Kobo uses the page already open. It includes available
 cached pictures and never resubmits a form or needs a paired computer.
 If Browse could not keep the complete source or could not find an article,
 it explains why the page was not saved. For large pages, use Send to Kobo

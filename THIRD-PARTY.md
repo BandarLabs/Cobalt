@@ -17,7 +17,7 @@ cargo metadata --format-version 1 --all-features
 | Selected licence | Crates |
 | --- | --- |
 | Apache-2.0 | dependencies that offer Apache-2.0 as an alternative, including `image`, `jpeg-decoder`, `http`, `rustls`, `libc`, `png`, `flate2`, `ttf-parser`, and their transitive dependencies |
-| MIT | `bytes`, `byteorder-lite`, `derive_more`, `dom_query`, `dom_smoothie`, `extended`, `gjson`, `html-escape`, `memchr`, `new_debug_unreachable`, `nom`, `phf`, `phf_shared`, `precomputed-hash`, `pulldown-cmark`, `pulldown-cmark-escape`, `qrcodegen`, `simd-adler32`, `vt100`, `zip` |
+| MIT | `bytes`, `byteorder-lite`, `derive_more`, `dom_query`, `dom_smoothie`, `extended`, `gjson`, `html-escape`, `memchr`, `memoffset`, `new_debug_unreachable`, `nix`, `nom`, `phf`, `phf_shared`, `precomputed-hash`, `pulldown-cmark`, `pulldown-cmark-escape`, `qrcodegen`, `rustbus`, `simd-adler32`, `vt100`, `zip` |
 | Apache-2.0 and ISC | `ring` |
 | ISC | `rustls-webpki`, `untrusted` |
 | BSD-3-Clause | `rusty-opus`, `subtle` |
@@ -83,16 +83,19 @@ resource limits, remaining release checks and the dependency assessment.
 
 ## Web article dependencies
 
-`kobo clip`, on the owner's computer, finds the article in a web page with
-`dom_smoothie` 0.20.0 (MIT), a reader-mode extractor, and the HTML parser and
-selector engine it is built on: `dom_query` 0.30.0 (MIT), `html5ever` and its
-`markup5ever`, `tendril`, `string_cache` and `web_atoms` crates (MIT or
-Apache-2.0), and `selectors`, `cssparser` and `dtoa-short` (MPL-2.0). The
-MPL-2.0 crates are used unmodified and their source is public, as with
-`symphonia` above. Only the `kobo-article` crate depends on them, and only
-`kobo-cli` depends on that, so no reader or app build links any of them;
-`cargo tree -i dom_smoothie --workspace` shows the one path. Their notices
-are in `licenses/LICENSE-Rust-dependencies.txt`.
+`kobo clip` on the owner's computer, and Browse's Export to Reader on the
+reader, find the article in a web page with `dom_smoothie` 0.20.0 (MIT), a
+reader-mode extractor, and the HTML parser and selector engine it is built on:
+`dom_query` 0.30.0 (MIT), `html5ever` and its `markup5ever`, `tendril`,
+`string_cache` and `web_atoms` crates (MIT or Apache-2.0), and `selectors`,
+`cssparser` and `dtoa-short` (MPL-2.0). The MPL-2.0 crates are used unmodified
+and their source is public, as with `symphonia` above. `dom_smoothie` is built
+from a copy in `vendor/dom_smoothie` with one fix that keeps a page from
+stopping Browse; `vendor/dom_smoothie/COBALT-CHANGES.md` lists it and the
+copy keeps its MIT notice. Only the `kobo-article` crate depends on these
+crates, and `kobo-cli` and the Browse app depend on that, so the Browse
+package on a reader links them; `cargo tree -i dom_smoothie --workspace`
+shows both paths. Their notices are in `licenses/LICENSE-Rust-dependencies.txt`.
 
 ## Bundled content
 
@@ -155,6 +158,23 @@ the artifacts that contain them.
 Both licences permit embedding and redistribution. The OFL forbids selling the font on
 its own and requires the reserved name to be kept, which embedding does not
 touch.
+
+## Hyphenation patterns
+
+The runtime (`kobo-ui`) embeds two English hyphenation pattern files from the
+hyph-utf8 package ([hyphenation.org](http://www.hyphenation.org/tex)), used
+to break long words in books that ask for it. Each file keeps its original
+header with the copyright and licence notice; the notices are also in
+`licenses/LICENSE-Hyphenation-patterns.txt`.
+
+| Patterns | Copyright | Licence | File |
+| --- | --- | --- | --- |
+| US English | Gerard D.C. Kuiken, 1990, 2004, 2005 | Copying and distribution, with or without modification, permitted provided the copyright notice and the notice are preserved | `crates/kobo-ui/src/hyphenation/en-us.txt` |
+| British English | Dominik Wujastyk, Graham Toal, 1992, 1996, 2005, 2016 | MIT | `crates/kobo-ui/src/hyphenation/en-gb.txt` |
+
+Patterns for other languages are not included. Several are under terms that
+need separate review, and those languages fall back to choosing whole-word
+line breaks without hyphens.
 
 ## Flashcards host conversion
 
