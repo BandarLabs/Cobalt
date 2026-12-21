@@ -2,6 +2,17 @@ use super::tests::PANELS;
 use super::*;
 
 #[test]
+fn narrow_jackets_keep_the_last_letter_with_its_word() {
+    let word = "Conversations";
+    let width = measure_text_in(word, FontSize::Body, Face::Reading).0;
+    let (inset, size) = cover_title_style(word, width, width / 100);
+    assert_eq!(
+        wrap_text_in(word, width - 2 * inset, size, Face::Reading),
+        [word]
+    );
+}
+
+#[test]
 fn the_fallback_typesetter_treats_crlf_as_one_separator() {
     // Without a typesetter installed the fallback answers every wrap, and
     // breaking after the carriage return as well as after the line feed

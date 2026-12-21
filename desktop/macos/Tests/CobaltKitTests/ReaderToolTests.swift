@@ -75,6 +75,9 @@ struct ReaderToolTests {
         pad.label = "Edit"
         pad.value = "Text Edit"
         #expect(pad.valid)
+        #expect(pad.icon == "default")
+        pad.icon = "note"
+        #expect(pad.arguments.contains("--icon") && pad.arguments.contains("note"))
         #expect(pad.arguments.contains("--detail"))
         #expect(pad.arguments.contains(""))
         #expect(pad.arguments.suffix(3) == ["--launch", "Text Edit", "--confirm"])
@@ -176,10 +179,12 @@ extension ReaderToolTests {
         var pad = PadDraft(page: "Music", number: 1, key: nil)
         pad.label = "Listen"
         pad.value = "Music"
+        pad.icon = "music"
         _ = try await ToolCommand(pad.arguments + home).run(at: cli)
         let editor = try await ToolCommand(["deck", "show", "--editor"] + home).run(at: cli)
         let layout: DeckLayout = try ToolCommand.decode(editor, for: "deck show")
         let saved = try #require(layout.pages.first?.keys.first)
+        #expect(saved.icon == "music")
         #expect(saved.run == "open -a Music" && saved.confirm)
         let snapshot = folder.appendingPathComponent("snapshot.json")
         _ = try await ToolCommand(["deck", "push", "--out", snapshot.path] + home).run(at: cli)

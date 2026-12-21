@@ -547,6 +547,10 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
     public static func setupTool(_ example: String) -> PanelApp? {
         let words = example.split(separator: " ")
         guard words.count >= 2, words[0] == "kobo" else { return nil }
+        if words[1] == "send", let file = words.dropFirst(2).first,
+           ["apkg", "colpkg"].contains(URL(fileURLWithPath: String(file)).pathExtension.lowercased()) {
+            return .flashcards
+        }
         if words[1] == "connect" { return words.dropFirst(2).first == "readlater" ? .readlater : nil }
         return tool(for: String(words[1]))
     }

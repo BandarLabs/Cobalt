@@ -2424,6 +2424,12 @@ pub struct PageTurns {
 }
 
 impl PageTurns {
+    /// The book reader shares these names with the host so that the visible
+    /// Back button can leave the book even while its controls cover the page.
+    pub const READER_CONTROLS: &'static str = "reader-controls";
+    pub const READER_LIGHT: &'static str = "reader-light";
+    pub const READER_CLOSE: &'static str = "reader-close";
+
     /// A compact browser can opt in without changing the wire format.
     /// Older hosts still deliver these as previous/next. Store the scroll
     /// fraction separately from the page count: Reader builds it lazily.
@@ -3181,6 +3187,14 @@ fn layout_overlay(
         layout.popover_anchor = Some(anchor);
     }
     layout.overlay_exit = Some(match overlay.kind {
+        // A miss still dismisses the panel. Only a deliberate tap on the
+        // top bar's Back button follows the book's navigation history.
+        OverlayKind::Popover { anchor }
+            if reading_menu == Some(ActionId::from_name(PageTurns::READER_CONTROLS))
+                && (docked || anchor == ActionId::from_name(PageTurns::READER_LIGHT)) =>
+        {
+            ActionId::from_name(PageTurns::READER_CLOSE)
+        }
         OverlayKind::Dialog { dismiss } if !overlay.draws_a_cross() => dismiss,
         _ => ActionId::BACK,
     });
@@ -3503,23 +3517,31 @@ fn layout_overlay(
     // Keep tool hit targets fixed. Extend the paper up to the start of a
     // partially covered line without reflowing the book when the menu opens.
     let paper_top = if docked {
-        layout
-            .nodes
-            .iter()
-            // The empty RichText node spans the entire paragraph for hit
-            // testing. Only a line with ink can be cut by the panel.
-            .filter(|n| !n.text_lines.is_empty())
-            .filter(|n| {
-                matches!(
-                    n.kind,
-                    LayoutKind::RichText(_) | LayoutKind::JustifiedText(..)
-                )
-            })
-            .map(|n| n.rect)
-            .filter(|r| r.y < y && r.y + r.height > y)
-            .map(|r| r.y)
-            .min()
-            .unwrap_or(y)
+        // Rich text also emits an empty node spanning the entire paragraph.
+        // Only the painted runs determine which line the shelf cuts through.
+        let mut edge = y;
+        for node in layout.nodes.iter().rev() {
+            let rect = node.rect;
+            if rect.y >= edge {
+                continue;
+            }
+            match node.kind {
+                // Hide a trailing heading with its first line of prose.
+                LayoutKind::Heading(_) => edge = rect.y,
+                LayoutKind::Picture(_) | LayoutKind::TableCell | LayoutKind::Text => break,
+                LayoutKind::Initial { .. } if rect.y + rect.height > edge => edge = rect.y,
+                LayoutKind::RichText(_) | LayoutKind::JustifiedText(..)
+                    if !node.text_lines.is_empty() =>
+                {
+                    if rect.y + rect.height <= edge {
+                        break;
+                    }
+                    edge = rect.y;
+                }
+                _ => {}
+            }
+        }
+        edge
     } else {
         y
     };
@@ -15235,6 +15257,28 @@ pub fn typographic_cover(title: &str, author: Option<&str>, width: u32, height: 
     typographic_cover_on(title, author, width, height, None).pixels
 }
 
+// On narrow jackets, borrow from the margin before reducing the type.
+// The title and byline share the same inset on grey and colour panels.
+fn cover_title_style(title: &str, width: i32, rule: i32) -> (i32, FontSize) {
+    let margin = max(rule * 3, width / 10);
+    let narrow = max(rule * 3, width / 18);
+    for (inset, size) in [
+        (margin, FontSize::Body),
+        (narrow, FontSize::Body),
+        (narrow, FontSize::Note),
+        (narrow, FontSize::Caption),
+    ] {
+        let available = width - 2 * inset;
+        if title
+            .split_whitespace()
+            .all(|word| measure_text_in(word, size, Face::Reading).0 <= available)
+        {
+            return (inset, size);
+        }
+    }
+    (rule * 3, FontSize::Caption)
+}
+
 /// Set the title and author directly on a coloured cover so antialiased
 /// letter edges blend with the paper behind them. None keeps the grey frame.
 #[must_use]
@@ -15287,32 +15331,11 @@ pub fn typographic_cover_on(
             surface.fill_rect(edge, tone::RULE);
         }
     }
-    let mut inset = max(rule * 3, bounds.width / 10);
-    let measure = bounds.width - inset * 2;
+    let (inset, title_size) = cover_title_style(title, bounds.width, rule);
+    let measure = bounds.width - 2 * inset;
     if measure <= 0 {
         return surface;
     }
-    // On a narrow colour jacket, use a smaller title and borrow a little
-    // of the margin before splitting a word. Keep the byline aligned.
-    let mut title_size = FontSize::Body;
-    if background.is_some() {
-        let fits = |size, width| {
-            title
-                .split_whitespace()
-                .all(|word| measure_text_in(word, size, Face::Reading).0 <= width)
-        };
-        if !fits(title_size, measure) {
-            inset = max(rule * 3, bounds.width / 18);
-            title_size = FontSize::Note;
-            if !fits(title_size, bounds.width - 2 * inset) {
-                title_size = FontSize::Caption;
-                if !fits(title_size, bounds.width - 2 * inset) {
-                    inset = rule * 3;
-                }
-            }
-        }
-    }
-    let measure = bounds.width - 2 * inset;
     let mut lines = wrap_text_in(title, measure, title_size, Face::Reading);
     // Truncated rather than allowed to run off the bottom edge, and truncated
     // with an ellipsis so it is plainly a shortened title rather than a book
@@ -17739,6 +17762,7 @@ fn validate_composition(
             Node::Button {
                 id,
                 emphasis: Emphasis::Primary | Emphasis::CompactPrimary,
+                state: ControlState::Enabled,
                 ..
             } => primaries.push(*id),
             Node::Activity {
@@ -17851,10 +17875,7 @@ fn state_written_into(label: &str) -> bool {
     // so "(1996)" standing alone is not a state and "Moby-Dick (annotated
     // edition)" is not either.
     let inside = &rest[open + 1..];
-    !inside.is_empty()
-        && !inside.contains(' ')
-        && !inside.chars().all(|character| character.is_ascii_digit())
-        && !rest[..open].trim().is_empty()
+    !inside.is_empty() && inside.chars().all(char::is_alphabetic) && !rest[..open].trim().is_empty()
 }
 
 /// A control whose words mean "go back".

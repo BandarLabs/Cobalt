@@ -127,7 +127,7 @@ pub fn from_png(bytes: &[u8], colour: bool) -> Option<Thumb> {
 #[must_use]
 pub fn key(id: &str, bytes: u32, listed: &str) -> String {
     let digest = kobo_bookview::positions::identity(&format!("cover:{id}:{bytes}:{listed}"));
-    format!("cover-{}", &digest[..32])
+    kobo_sdk::cache_key(format!("cover-{}", &digest[..32]))
 }
 
 /// A few covers stacked into one picture, the way a pile of books looks.
@@ -393,7 +393,9 @@ pub fn decode_described(bytes: &[u8]) -> BTreeMap<String, Described> {
             let cover = match fields.next()? {
                 "!" => Cover::Missing,
                 "?" => Cover::Unkept,
-                key if key.starts_with("cover-") => Cover::Kept(key.to_owned()),
+                key if key.starts_with("cover-") || key.starts_with("cache.cover-") => {
+                    Cover::Kept(key.to_owned())
+                }
                 _ => return None,
             };
             Some((

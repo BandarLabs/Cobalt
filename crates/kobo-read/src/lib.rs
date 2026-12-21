@@ -615,14 +615,14 @@ pub mod action {
     pub const FORWARD: &str = "reader-forward";
     pub const BACK: &str = "reader-back";
     /// Shows the controls, or puts them away again.
-    pub const CONTROLS: &str = "reader-controls";
+    pub const CONTROLS: &str = kobo_ui::PageTurns::READER_CONTROLS;
     /// Puts away whatever is over the page and goes back to reading.
     pub const BOOK: &str = "reader-book";
     /// Shows the front light on its own, or puts it away again.
-    pub const LIGHT: &str = "reader-light";
+    pub const LIGHT: &str = kobo_ui::PageTurns::READER_LIGHT;
     /// One per type size, suffixed with its step: 0 standard, 2 largest.
     pub const SIZE: &str = "reader-size-";
-    pub const CLOSE: &str = "reader-close";
+    pub const CLOSE: &str = kobo_ui::PageTurns::READER_CLOSE;
     pub const LARGER: &str = "reader-larger";
     pub const SMALLER: &str = "reader-smaller";
     pub const BRIGHTER: &str = "reader-brighter";
@@ -2044,7 +2044,7 @@ impl Reader {
                 self.toggle_bookmark();
                 Outcome::Save
             }
-            action::CLOSE => Outcome::Close,
+            action::CLOSE => self.leave_page(panel),
             other => {
                 if let Some(block) = target_of(other) {
                     if other.starts_with(action::MARK) {
@@ -2138,6 +2138,15 @@ impl Reader {
         };
         self.list_paging = Some(paging);
         Outcome::Repaint
+    }
+
+    fn leave_page(&mut self, panel: &DisplayMetrics) -> Outcome {
+        if self.navigation.is_empty() {
+            return Outcome::Close;
+        }
+        self.set_chrome(Chrome::Hidden, panel);
+        self.return_from_link(panel);
+        Outcome::Save
     }
 
     /// Gives the page the panel, or gives the bar back.
@@ -2548,15 +2557,10 @@ impl Reader {
 
     /// What the light control opens: the front light and nothing else.
     fn light_panel(&self, panel: ScreenBuilder) -> ScreenBuilder {
-        // The level is drawn as well as stepped, because a control that only
-        // says "dimmer" tells somebody in a dark room nothing about where they
-        // already are. The two ends carry a minus and a plus and no words at
-        // all: brightness is the one setting every device on earth draws the
-        // same way, and the reading between them is the label.
         let light = self.memory.light.unwrap_or(0);
         panel
             .stepper(
-                format!("{light}%"),
+                format!("Brightness  {light}%"),
                 action::DIMMER,
                 Glyph::Minus,
                 action::BRIGHTER,
@@ -2587,8 +2591,8 @@ impl Reader {
             Some((page, total)) => {
                 type Slot = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
                 let place: Slot =
-                    Box::new(move |slot| slot.secondary(format!("Page {page} of {total}")));
-                let go: Slot = Box::new(|slot| slot.inline_action(action::GO_TO, "Go to"));
+                    Box::new(move |slot| slot.text(format!("Page {page} of {total}")));
+                let go: Slot = Box::new(|slot| slot.inline_action(action::GO_TO, "Go to page"));
                 panel.band(
                     kobo_ui::BandAlign::Middle,
                     [
@@ -7814,6 +7818,43 @@ mod tests {
     }
 
     #[test]
+    fn controls_keep_complete_lines_of_a_long_paragraph_visible() {
+        use kobo_ui::LayoutKind;
+        let mut reader = Reader::open(
+            Document {
+                blocks: vec![Block::Paragraph("Words that span the page. ".repeat(180))],
+                ..Document::default()
+            },
+            Memory::default(),
+            &panel(),
+        );
+        let before = reader.page_number();
+        reader.act(action::CONTROLS, &panel());
+        let layout = reader
+            .screen("Book")
+            .layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+        let edge = layout
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, LayoutKind::Overlay))
+            .unwrap()
+            .rect
+            .y;
+        assert!(edge > panel().height / 3, "shelf covered the paragraph");
+        for node in &layout.nodes {
+            if matches!(
+                node.kind,
+                LayoutKind::RichText(_) | LayoutKind::JustifiedText(..)
+            ) && !node.text_lines.is_empty()
+                && node.rect.y < edge
+            {
+                assert!(node.rect.y + node.rect.height <= edge);
+            }
+        }
+        assert_eq!(reader.page_number(), before);
+    }
+
+    #[test]
     fn the_controls_panel_carries_every_reading_control() {
         let mut reader = reader(40);
         reader.act(action::CONTROLS, &panel());
@@ -9360,6 +9401,34 @@ mod tests {
     }
 
     #[test]
+    fn visible_back_leaves_the_book_while_a_tap_on_the_page_dismisses_controls() {
+        for opener in [action::CONTROLS, action::LIGHT] {
+            for full_page in [true, false] {
+                let mut reader = reader(40);
+                reader.memory.full_page = full_page;
+                reader.act(opener, &panel());
+                let layout = reader
+                    .screen("Book")
+                    .layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+                let back = layout
+                    .nodes
+                    .iter()
+                    .find(|n| n.kind == kobo_ui::LayoutKind::Back)
+                    .unwrap()
+                    .rect;
+                let miss = layout
+                    .hit_test(panel().width / 2, panel().height / 2)
+                    .unwrap();
+                assert_eq!(reader.clone().act_on(miss, &panel()), Outcome::Repaint);
+                let tap = layout
+                    .hit_test(back.x + back.width / 2, back.y + back.height / 2)
+                    .unwrap();
+                assert_eq!(reader.act_on(tap, &panel()), Outcome::Close);
+            }
+        }
+    }
+
+    #[test]
     fn a_tap_off_an_open_panel_puts_it_away_and_keeps_the_book_open() {
         for opener in [action::CONTROLS, action::LIGHT] {
             let mut reader = reader(40);
@@ -9390,6 +9459,11 @@ mod tests {
         assert_eq!(reader.act("reader-link-30", &panel()), Outcome::Save);
         assert_ne!(reader.top(), origin);
         assert!(reader.screen("Book").owns_back);
+        let mut with_controls = reader.clone();
+        with_controls.act(action::CONTROLS, &panel());
+        assert_eq!(with_controls.act(action::CLOSE, &panel()), Outcome::Save);
+        assert_eq!(with_controls.top(), origin);
+        assert_eq!(with_controls.chrome(), Chrome::Hidden);
         assert_eq!(
             reader.act_on(kobo_ui::ActionId::BACK, &panel()),
             Outcome::Save

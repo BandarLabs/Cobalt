@@ -9807,14 +9807,15 @@ fn notice_mark(app: &str) -> kobo_ui::Glyph {
     }
 }
 
-/// Only the two library readers accept document notices. Audiobooks gets
-/// the same file ID as `ListAudio` and checks it against its current shelf.
+/// Books and Audiobooks receive library IDs. Flashcards only receives the
+/// fixed name of its collection so it can refresh its private shelf.
 fn notice_document(app: &str, protocol: u8, document: String) -> Option<Message> {
     if protocol < kobo_protocol::NOTICES_VERSION {
         return None;
     }
     match app {
         "books" => {}
+        "flashcards" if document == "collection.cobfc" => {}
         "audiobook"
             if document.starts_with("0/Audiobooks/")
                 && kobo_policy::audio_library::Kind::from_name(&document).is_some() => {}
