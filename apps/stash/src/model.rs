@@ -9,15 +9,15 @@ pub const MANIFEST: &str = "manifest.v1";
 pub const MAX_MANIFEST: usize = 4 * 1024 * 1024;
 /// Bounds both the shelf fetch and, through `md::render`'s ceiling, the
 /// rendered text `paginate_reading` measures for the open note. Even
-/// chunked (see `Clippings::extend_note_pages`), the render step itself is
+/// chunked (see `Stash::extend_note_pages`), the render step itself is
 /// still one synchronous call sized to the whole body -- measured on host
 /// at 4 * 1024 * 1024 bytes, ~14ms; on the device's slower CPU that is close
 /// enough to the 250ms lifecycle-callback budget on its own, before a
 /// single page has been measured, that a much smaller ceiling is worth
 /// keeping. 1 MiB of Markdown is already a far longer article than
-/// `kobo clippings push` is likely to ever see in practice.
+/// `kobo stash push` is likely to ever see in practice.
 pub const MAX_BODY: usize = 1024 * 1024;
-pub const PENDING_KEY: &str = "clippings-pending-v1";
+pub const PENDING_KEY: &str = "stash-pending-v1";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NoteMeta {
@@ -30,7 +30,7 @@ pub struct NoteMeta {
     pub created: String,
 }
 
-/// Parses the manifest `kobo clippings push` publishes. Body text lives in a
+/// Parses the manifest `kobo stash push` publishes. Body text lives in a
 /// separate shelf blob per note, named by `id`, and is fetched separately.
 ///
 /// # Errors
@@ -134,7 +134,7 @@ impl Sort {
 /// point of a reading queue is to work it down, and a freshly pushed vault
 /// otherwise opens onto thousands of already-read imports.
 ///
-/// Independent of any tag filter (see `Clippings::tag_filter`) rather than
+/// Independent of any tag filter (see `Stash::tag_filter`) rather than
 /// combined into one cycling state with it: with the two combined, reaching
 /// a tag meant cycling past every other tag already ahead of it in the list,
 /// and there was no way back to Unread except cycling through all of them

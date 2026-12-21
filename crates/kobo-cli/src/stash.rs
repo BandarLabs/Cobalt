@@ -1,5 +1,5 @@
 //! Owner-attended packing of an Obsidian Web Clipper folder onto the
-//! Clippings app's shelf: real reader storage (`/mnt/onboard/.adds/cobalt/data`),
+//! Stash app's shelf: real reader storage (`/mnt/onboard/.adds/cobalt/data`),
 //! not the small per-app key-value store. Mirrors `frame.rs`'s manifest +
 //! per-item shelf blob shape and its incremental diffing, so a re-push after
 //! a handful of edits does not retransfer the whole vault.
@@ -11,17 +11,26 @@ use std::time::Duration;
 
 use kobo_json::{ObjectBuilder, Value};
 
-const USAGE: &str = "usage: kobo clippings push DIR (--device IP | --sim)";
-const ROOT: &str = "/mnt/onboard/.adds/cobalt/data/clippings";
+const USAGE: &str = concat!(
+    "usage: kobo stash push DIR ",
+    crate::targets::target_choice!(),
+    "\n\
+                     \n\
+                     push adds the Web Clipper notes in DIR to the reader and updates the\n\
+                     ones that changed; push again whenever your clippings change. A note\n\
+                     too long for the reader to open is skipped, with a warning.\n",
+    crate::targets::saved_reader_note!(),
+);
+const ROOT: &str = "/mnt/onboard/.adds/cobalt/data/stash";
 const MANIFEST: &str = "manifest.v1";
 const MAX_MANIFEST: usize = 4 * 1024 * 1024;
 /// Generous, not tight: the reader has real storage, and this exists only so
 /// a runaway push (a vault accidentally pointed at something enormous) fails
 /// with a clear message instead of silently filling the card.
 const MAX_CAPACITY: usize = 200 * 1024 * 1024;
-/// Must match `apps/clippings/src/model.rs`'s `MAX_BODY`: the reader refuses
+/// Must match `apps/stash/src/model.rs`'s `MAX_BODY`: the reader refuses
 /// to open any body over that size, so pushing one past it here would list
-/// a note that can never be opened instead of refusing the push up front.
+/// a note that can never be opened. Such a note is left out of the push.
 const MAX_NOTE_BODY: usize = 1024 * 1024;
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -139,17 +148,17 @@ fn fnv1a(value: &str) -> u64 {
 
 /// `MAX_CAPACITY` catches a vault accidentally pointed at something
 /// enormous; this catches the one note inside an otherwise-reasonable vault
-/// that the reader can list but never actually open, because it exceeds the
-/// app's own per-note ceiling.
-fn check_note_body_size(path: &str, body: &str) -> Result<(), String> {
-    if body.len() > MAX_NOTE_BODY {
-        return Err(format!(
-            "{path} is {} KB, over the {} KB the reader will open a note at; shorten it or split it before pushing",
+/// that the reader could list but never open, because it exceeds the app's
+/// own per-note ceiling. One such note must not stop the rest of the vault
+/// from being pushed, so the caller skips it and says why.
+fn oversized_note_warning(path: &str, body: &str) -> Option<String> {
+    (body.len() > MAX_NOTE_BODY).then(|| {
+        format!(
+            "skipped {path}: it is {} KB, over the {} KB the reader opens a note at. Shorten or split it to push it",
             body.len() / 1024,
             MAX_NOTE_BODY / 1024
-        ));
-    }
-    Ok(())
+        )
+    })
 }
 
 enum Target {
@@ -177,6 +186,7 @@ fn push(arguments: &[String]) -> Result<(), String> {
     let mut manifest = Manifest::default();
     let mut changed = Vec::new();
     let mut total = 0_usize;
+    let mut skipped = 0_usize;
     for (path, raw) in &notes {
         let (frontmatter, body) = split_frontmatter(raw);
         let fields = parse_frontmatter(frontmatter);
@@ -193,7 +203,11 @@ fn push(arguments: &[String]) -> Result<(), String> {
             .map(|(_, v)| v.as_list())
             .unwrap_or_default();
         let body = body.trim_start_matches('\n');
-        check_note_body_size(path, body)?;
+        if let Some(warning) = oversized_note_warning(path, body) {
+            eprintln!("warning: {warning}");
+            skipped += 1;
+            continue;
+        }
         let digest = kobo_net::sha256::hex_digest(body.as_bytes());
         let id = note_id(path);
         let title = {
@@ -227,7 +241,7 @@ fn push(arguments: &[String]) -> Result<(), String> {
     }
     if total > MAX_CAPACITY {
         return Err(format!(
-            "this vault packs to {} MB of note bodies; Clippings keeps its shelf under {} MB",
+            "this vault packs to {} MB of note bodies; Stash keeps its shelf under {} MB",
             total / (1024 * 1024),
             MAX_CAPACITY / (1024 * 1024)
         ));
@@ -253,14 +267,19 @@ fn push(arguments: &[String]) -> Result<(), String> {
             publish_local(&manifest, &changed, &removed)?;
         }
     }
-    println!(
-        "Pushed {} note(s): {} updated, {} removed, {} unchanged",
-        manifest.notes.len(),
-        changed.len(),
-        removed.len(),
-        manifest.notes.len() - changed.len()
-    );
+    print_summary(manifest.notes.len(), changed.len(), removed.len(), skipped);
     Ok(())
+}
+
+/// What a push did, in the line the companion plugin reads, then what it left out.
+fn print_summary(notes: usize, updated: usize, removed: usize, skipped: usize) {
+    println!(
+        "Pushed {notes} note(s): {updated} updated, {removed} removed, {} unchanged",
+        notes - updated
+    );
+    if skipped > 0 {
+        println!("Skipped {skipped} note(s) too long for the reader to open.");
+    }
 }
 
 fn parse_push(arguments: &[String]) -> Result<(&str, Target), String> {
@@ -421,16 +440,16 @@ fn unquote(value: &str) -> String {
 }
 
 fn sim_root() -> PathBuf {
-    kobo_sim::simulated_data_root("clippings")
+    kobo_sim::simulated_data_root("stash")
 }
 
 fn read_local_manifest() -> Result<Manifest, String> {
     let path = sim_root().join(MANIFEST);
     match fs::read(&path) {
         Ok(bytes) => Manifest::decode(&bytes)
-            .map_err(|error| format!("the simulator Clippings manifest is invalid: {error}")),
+            .map_err(|error| format!("the simulator Stash manifest is invalid: {error}")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Manifest::default()),
-        Err(error) => Err(format!("read Clippings simulator shelf: {error}")),
+        Err(error) => Err(format!("read Stash simulator shelf: {error}")),
     }
 }
 
@@ -440,20 +459,18 @@ fn publish_local(
     removed: &[&str],
 ) -> Result<(), String> {
     let root = sim_root();
-    fs::create_dir_all(&root)
-        .map_err(|error| format!("create Clippings simulator shelf: {error}"))?;
+    fs::create_dir_all(&root).map_err(|error| format!("create Stash simulator shelf: {error}"))?;
     for (id, body) in changed {
         let dest = root.join(format!("{id}.md"));
         let partial = root.join(format!(".{id}.md.writing"));
-        fs::write(&partial, body).map_err(|error| format!("write Clippings note {id}: {error}"))?;
-        fs::rename(&partial, &dest)
-            .map_err(|error| format!("publish Clippings note {id}: {error}"))?;
+        fs::write(&partial, body).map_err(|error| format!("write Stash note {id}: {error}"))?;
+        fs::rename(&partial, &dest).map_err(|error| format!("publish Stash note {id}: {error}"))?;
     }
     let dest = root.join(MANIFEST);
     let partial = root.join(format!(".{MANIFEST}.writing"));
     fs::write(&partial, manifest.encode())
-        .map_err(|error| format!("write Clippings manifest: {error}"))?;
-    fs::rename(&partial, &dest).map_err(|error| format!("publish Clippings manifest: {error}"))?;
+        .map_err(|error| format!("write Stash manifest: {error}"))?;
+    fs::rename(&partial, &dest).map_err(|error| format!("publish Stash manifest: {error}"))?;
     for id in removed {
         let _ignored = fs::remove_file(root.join(format!("{id}.md")));
     }
@@ -470,7 +487,7 @@ fn read_manifest(host: &str) -> Result<Manifest, String> {
     }
     let bytes = base64_decode(&String::from_utf8_lossy(&output.stdout))?;
     Manifest::decode(&bytes)
-        .map_err(|error| format!("the reader's Clippings manifest is invalid: {error}"))
+        .map_err(|error| format!("the reader's Stash manifest is invalid: {error}"))
 }
 
 fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
@@ -479,7 +496,7 @@ fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
         .filter(|byte| !byte.is_ascii_whitespace())
         .collect::<Vec<_>>();
     if cleaned.len() % 4 != 0 {
-        return Err("the reader returned malformed base64 Clippings data".to_owned());
+        return Err("the reader returned malformed base64 Stash data".to_owned());
     }
     let mut decoded = Vec::with_capacity(cleaned.len() / 4 * 3);
     for group in cleaned.chunks_exact(4) {
@@ -496,7 +513,7 @@ fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
             Some(base64_value(group[3])?)
         };
         if third.is_none() && fourth.is_some() {
-            return Err("the reader returned malformed base64 Clippings data".to_owned());
+            return Err("the reader returned malformed base64 Stash data".to_owned());
         }
         decoded.push((first << 2) | (second >> 4));
         if let Some(third) = third {
@@ -516,7 +533,7 @@ fn base64_value(byte: u8) -> Result<u8, String> {
         b'0'..=b'9' => Ok(byte - b'0' + 52),
         b'+' => Ok(62),
         b'/' => Ok(63),
-        _ => Err("the reader returned malformed base64 Clippings data".to_owned()),
+        _ => Err("the reader returned malformed base64 Stash data".to_owned()),
     }
 }
 
@@ -531,13 +548,13 @@ fn transfer(
         let encoded = super::base64_encode(body.as_bytes());
         let _ = write!(
             script,
-            "partial=\"$root/.{id}.md.writing\"\nbase64 -d > \"$partial\" <<'COBALT_CLIPPINGS_NOTE'\n{encoded}\nCOBALT_CLIPPINGS_NOTE\nchmod 600 \"$partial\"\nmv -f \"$partial\" \"$root/{id}.md\"\n"
+            "partial=\"$root/.{id}.md.writing\"\nbase64 -d > \"$partial\" <<'COBALT_STASH_NOTE'\n{encoded}\nCOBALT_STASH_NOTE\nchmod 600 \"$partial\"\nmv -f \"$partial\" \"$root/{id}.md\"\n"
         );
     }
     let encoded = super::base64_encode(&manifest.encode());
     let _ = write!(
         script,
-        "partial=\"$root/.{MANIFEST}.writing\"\nbase64 -d > \"$partial\" <<'COBALT_CLIPPINGS_MANIFEST'\n{encoded}\nCOBALT_CLIPPINGS_MANIFEST\nchmod 600 \"$partial\"\nmv -f \"$partial\" \"$root/{MANIFEST}\"\nsync\n"
+        "partial=\"$root/.{MANIFEST}.writing\"\nbase64 -d > \"$partial\" <<'COBALT_STASH_MANIFEST'\n{encoded}\nCOBALT_STASH_MANIFEST\nchmod 600 \"$partial\"\nmv -f \"$partial\" \"$root/{MANIFEST}\"\nsync\n"
     );
     for id in removed {
         let _ = writeln!(script, "rm -f \"$root/{id}.md\"");
@@ -554,7 +571,7 @@ fn remote(host: &str, script: &str) -> Result<super::RemoteShellOutput, String> 
         Ok(output)
     } else {
         Err(format!(
-            "the reader refused the Clippings transfer: {}",
+            "the reader refused the Stash transfer: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ))
     }
@@ -569,18 +586,16 @@ mod tests {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos());
-        let root = std::env::temp_dir().join(format!(
-            "cobalt-clippings-cli-{}-{unique}",
-            std::process::id()
-        ));
-        fs::create_dir_all(root.join("Clippings")).expect("fixture");
+        let root =
+            std::env::temp_dir().join(format!("cobalt-stash-cli-{}-{unique}", std::process::id()));
+        fs::create_dir_all(root.join("Stash")).expect("fixture");
         fs::write(
-            root.join("Clippings/Alpha.md"),
+            root.join("Stash/Alpha.md"),
             "---\ntitle: \"Alpha\"\npublished: 2026-01-01\ntags:\n  - \"one\"\nread: false\n---\nAlpha body.\n",
         )
         .expect("alpha");
         fs::write(
-            root.join("Clippings/Beta.md"),
+            root.join("Stash/Beta.md"),
             "---\ntitle: \"Beta\"\nread: true\n---\nBeta body.\n",
         )
         .expect("beta");
@@ -605,7 +620,7 @@ mod tests {
         let notes = collect_notes(&root).expect("notes");
         assert_eq!(notes.len(), 2);
         let (path, raw) = notes.iter().find(|(p, _)| p.ends_with("Alpha.md")).unwrap();
-        assert_eq!(path, "Clippings/Alpha.md");
+        assert_eq!(path, "Stash/Alpha.md");
         let (frontmatter, body) = split_frontmatter(raw);
         let fields = parse_frontmatter(frontmatter);
         let scalar = |key: &str| {
@@ -645,13 +660,13 @@ mod tests {
     fn a_second_push_only_transfers_notes_whose_body_actually_changed() {
         let root = fixture();
         let notes = collect_notes(&root).expect("notes");
-        let alpha_id = note_id("Clippings/Alpha.md");
+        let alpha_id = note_id("Stash/Alpha.md");
         let alpha_digest = kobo_net::sha256::hex_digest(b"Alpha body.\n");
         let existing = Manifest {
             notes: vec![NoteMeta {
                 id: alpha_id.clone(),
                 digest: alpha_digest,
-                path: "Clippings/Alpha.md".to_owned(),
+                path: "Stash/Alpha.md".to_owned(),
                 title: "Alpha".to_owned(),
                 read: false,
                 tags: vec!["one".to_owned()],
@@ -679,9 +694,9 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_file_as_a_clippings_root() {
+    fn refuses_a_file_as_a_stash_root() {
         let path = std::env::temp_dir().join(format!(
-            "cobalt-clippings-file-{}-{}",
+            "cobalt-stash-file-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -693,12 +708,14 @@ mod tests {
     }
 
     #[test]
-    fn a_note_over_the_readers_open_ceiling_is_refused_during_packing() {
-        assert!(check_note_body_size("Short.md", &"x".repeat(1024)).is_ok());
-        let error = check_note_body_size("Huge.md", &"x".repeat(MAX_NOTE_BODY + 1)).unwrap_err();
+    fn a_note_over_the_readers_open_ceiling_is_skipped_with_a_warning() {
+        assert!(oversized_note_warning("Short.md", &"x".repeat(1024)).is_none());
+        assert!(oversized_note_warning("Edge.md", &"x".repeat(MAX_NOTE_BODY)).is_none());
+        let warning = oversized_note_warning("Huge.md", &"x".repeat(MAX_NOTE_BODY + 1))
+            .expect("a note past the ceiling is warned about");
         assert!(
-            error.contains("Huge.md"),
-            "the message should name the offending note: {error}"
+            warning.contains("Huge.md"),
+            "the message should name the skipped note: {warning}"
         );
     }
 }

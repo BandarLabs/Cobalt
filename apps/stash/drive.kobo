@@ -1,0 +1,39 @@
+# Seeded path: run `kobo stash push scripts/fixtures/stash --sim` before
+# starting the simulator. Unseeded store shows the empty splash instead.
+wait 500
+expect Stash
+expect 3/5 unread
+expect The Quiet Work of Mending
+expect How Tide Tables Are Made
+expect-missing A Field Guide to Small Gardens
+clean
+shot home
+# A note opens as a page of text with its tags under it.
+tap The Quiet Work of Mending
+wait-for conversation with the person
+expect #craft #repair
+expect Back
+clean
+shot note
+# Marking it read takes it off the unread shelf.
+tap-id toggle-read
+wait-idle
+expect Unread
+tap-id 4294967295
+wait-for 2/5 unread
+expect-missing The Quiet Work of Mending
+# Filter: the read-state choices, then every tag a note carries, paged to fit.
+tap-id filter
+wait-for Read state
+expect #craft
+expect Unread
+clean
+shot filter
+tap #maps
+wait-idle
+tap-id 4294967295
+wait-for Unread · #maps · Published date
+expect Why Maps Keep Their Edges
+expect-missing How Tide Tables Are Made
+clean
+shot filtered

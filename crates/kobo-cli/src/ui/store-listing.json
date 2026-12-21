@@ -18,6 +18,7 @@
         "readlater",
         "rss",
         "rss-miniflux",
+        "stash",
         "verses",
         "zotero-reader"
       ]
@@ -1031,6 +1032,26 @@
       {
         "name": "sidekick/pairing.png",
         "caption": "Pairing with a computer",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "stash": [
+      {
+        "name": "stash.png",
+        "caption": "Stash on a Kobo listing three unread Web Clipper articles by published date, with sort and filter buttons in the bar.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "stash/note.png",
+        "caption": "A clipped article open to read, with its tags under the text and the read and tag buttons in the bar",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "stash/filter.png",
+        "caption": "The filter screen with the read-state choices and the tags in your vault, paged to fit",
         "width": 1072,
         "height": 1448
       }

@@ -14,7 +14,7 @@ use std::process::ExitCode;
 
 /// How many notes' text layout `extend_home_pages` measures per call. Small
 /// enough that even the device's slower CPU stays well under the 250 ms
-/// lifecycle-callback budget; see the comment on `Clippings::pages`.
+/// lifecycle-callback budget; see the comment on `Stash::pages`.
 const HOME_PAGINATION_CHUNK: usize = 60;
 
 /// How many bytes of the open note's rendered body `extend_note_pages`
@@ -26,12 +26,6 @@ const HOME_PAGINATION_CHUNK: usize = 60;
 /// left over for the chunk's own render and screen-diff costs.
 const NOTE_PAGINATION_CHUNK: usize = 32 * 1024;
 
-/// Tags shown per page of the Filter screen's tag picker. Tag labels are
-/// short and single-line, unlike a note title, so this is a plain fixed-size
-/// slice rather than the real text-layout pagination `extend_home_pages`
-/// needs for rows whose height actually varies.
-const FILTER_TAGS_PER_PAGE: usize = 10;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum View {
     Home,
@@ -39,7 +33,7 @@ enum View {
     Filter,
 }
 
-struct Clippings {
+struct Stash {
     notes: Vec<NoteMeta>,
     manifest_loaded: bool,
     manifest_load: Option<ShelfDownload>,
@@ -55,6 +49,12 @@ struct Clippings {
     /// Which page of the Filter screen's tag list is showing. Reset to 0
     /// whenever that screen opens.
     filter_tag_page: usize,
+    /// The tag picker's pages, as indices into `available_tags()`. Measured
+    /// against the Filter screen's own header, not a fixed count: the read-state
+    /// choices above the list take a different share of the screen at each
+    /// size and text scale, and a fixed count of rows pushed the last of them
+    /// off the panel.
+    filter_tag_pages: Vec<Vec<usize>>,
     /// `self.notes` indices matching both filters, in sort order. Cheap to
     /// compute in full (a plain filter and sort, no text layout) -- unlike
     /// `pages`, never chunked.
@@ -115,7 +115,7 @@ struct Clippings {
     export_dirty: bool,
     notice: Option<String>,
 }
-impl Default for Clippings {
+impl Default for Stash {
     fn default() -> Self {
         Self {
             notes: vec![],
@@ -127,6 +127,7 @@ impl Default for Clippings {
             read_filter: ReadFilter::default(),
             tag_filter: None,
             filter_tag_page: 0,
+            filter_tag_pages: vec![],
             order: vec![],
             pages: vec![],
             paginated_through: 0,
@@ -148,7 +149,7 @@ impl Default for Clippings {
         }
     }
 }
-impl Clippings {
+impl Stash {
     fn loaded(&self) -> bool {
         self.manifest_loaded && self.pending_loaded
     }
@@ -271,7 +272,7 @@ impl Clippings {
         }
         if dropped {
             self.notice = Some(
-                "Too many unsynced changes to keep them all on the device -- the oldest were dropped. Sync soon to avoid losing more.".to_owned(),
+                "Too many unsynced changes to keep them all on the device. The oldest were dropped. Sync soon to avoid losing more.".to_owned(),
             );
         }
         cx.store().save(PENDING_KEY, encode_pending(&self.pending));
@@ -287,7 +288,7 @@ impl Clippings {
         self.body_error = None;
         let id = self.notes[index].id.clone();
         // Pushed bodies are written to disk as `{id}.md` (see
-        // `kobo-cli`'s `clippings::transfer`); the shelf name requested here
+        // `kobo-cli`'s `stash::transfer`); the shelf name requested here
         // has to match that exactly or the read never finds the file.
         let mut load = ShelfDownload::new(format!("{id}.md")).at_most(MAX_BODY);
         load.start(cx);
@@ -318,7 +319,7 @@ impl Clippings {
                 // `pending` is now empty: a ready export sitting there for
                 // edits that were since reverted is exactly as stale as one
                 // that no longer matches non-empty `pending`, and both need
-                // `publish_pending` to either replace it or clear it.
+                // `publish_pending` to replace them.
                 self.export_dirty = true;
                 return;
             }
@@ -327,15 +328,11 @@ impl Clippings {
     }
     fn publish_pending(&mut self, cx: &mut Context) {
         self.export_dirty = false;
-        if self.pending.is_empty() {
-            self.export = None;
-            return;
-        }
-        match Export::new(
-            "Clippings sync",
-            Format::Text,
-            encode_pending(&self.pending),
-        ) {
+        // An empty queue is published as an empty offer rather than dropped:
+        // the previous offer stays on the shelf under the same key, so a
+        // computer pulling after an undo (mark read, then unread) would
+        // otherwise still be handed the edit that was withdrawn.
+        match Export::new("Stash sync", Format::Text, encode_pending(&self.pending)) {
             Ok(mut export) => {
                 export.begin(cx);
                 self.export = Some(export);
@@ -344,6 +341,27 @@ impl Clippings {
             // banner over: the next edit calls this again and tries fresh.
             Err(_) => self.export = None,
         }
+    }
+    /// Drops what the pushed manifest already says. Once a computer has
+    /// merged an edit into the vault and pushed it back, the edit is done:
+    /// keeping it would have the reader keep overriding the vault (mark a
+    /// note unread in Obsidian and the old "read" edit is offered again),
+    /// and the queue would grow until it hit the store limit. An edit is
+    /// done when the note reads as it asks and holds every tag it adds; a
+    /// tag the note already holds is struck from an edit that is not.
+    /// Returns whether anything was removed.
+    fn prune_reflected(&mut self) -> bool {
+        let notes = &self.notes;
+        let before: Vec<PendingEdit> = self.pending.clone();
+        self.pending.retain_mut(|edit| {
+            let Some(note) = notes.iter().find(|note| note.path == edit.path) else {
+                return true;
+            };
+            edit.added_tags
+                .retain(|tag| !note.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
+            !(edit.read == note.read && edit.added_tags.is_empty())
+        });
+        self.pending != before
     }
     fn advance_manifest(&mut self, cx: &mut Context, result: &StoreResult) -> bool {
         let Some(load) = &mut self.manifest_load else {
@@ -367,6 +385,7 @@ impl Clippings {
                             .map(|note| note.id.clone());
                         self.notes = notes;
                         self.notice = None;
+                        let pruned = self.prune_reflected();
                         if let Some(id) = open_note_id {
                             match self.notes.iter().position(|note| note.id == id) {
                                 Some(index) => self.current = index,
@@ -378,12 +397,16 @@ impl Clippings {
                             }
                         }
                         self.recompute_home_pages(cx);
+                        if pruned {
+                            self.save_pending(cx);
+                            self.sync_pending(cx);
+                        }
                     }
                     Err(error) => {
                         self.notes.clear();
                         self.order.clear();
                         self.pages.clear();
-                        self.notice = Some(format!("Clippings shelf needs re-pushing: {error}"));
+                        self.notice = Some(format!("Stash shelf needs re-pushing: {error}"));
                     }
                 }
                 self.manifest_loaded = true;
@@ -397,7 +420,7 @@ impl Clippings {
             ShelfProgress::Failed(_) => {
                 self.manifest_load = None;
                 self.manifest_loaded = true;
-                self.notice = Some("Clippings shelf could not be opened.".to_owned());
+                self.notice = Some("Stash shelf could not be opened.".to_owned());
                 true
             }
             ShelfProgress::Moving { .. } => true,
@@ -457,9 +480,55 @@ impl Clippings {
     /// The Home screen's top bar and heading, with no rows yet -- built once
     /// so both `home_pages` (to measure how much room is left for rows) and
     /// `screen` (to actually draw it) start from the same thing.
+    /// The Filter screen down to the tag list: the read-state choices, the
+    /// clear button when a tag is chosen, and the list's label.
+    fn filter_header(&self, tag_count: usize) -> ScreenBuilder {
+        let selected = match self.read_filter {
+            ReadFilter::Unread => 0,
+            ReadFilter::Read => 1,
+            ReadFilter::All => 2,
+        };
+        let mut s = ScreenBuilder::new("stash-filter")
+            .top_bar("Filter")
+            .owns_back(true)
+            .choose(
+                "Read state",
+                [
+                    ("read-unread", "Unread"),
+                    ("read-read", "Read"),
+                    ("read-all", "All"),
+                ],
+            )
+            .chosen(selected);
+        if self.tag_filter.is_some() {
+            s = s.button("clear-tag", "Clear tag filter");
+        }
+        s.secondary(if tag_count == 0 {
+            "No tags yet".to_owned()
+        } else {
+            "Tag".to_owned()
+        })
+    }
+    /// Measures how many tags fit on each page of the Filter screen. Run when
+    /// the screen opens and whenever a tag is chosen or cleared, the only
+    /// times its header or its tag list changes while it is up.
+    fn recompute_filter_pages(&mut self, cx: &Context) {
+        let tags = self.available_tags();
+        let labels: Vec<String> = tags.iter().map(|tag| format!("#{tag}")).collect();
+        let rows: Vec<(&str, &str)> = labels.iter().map(|label| (label.as_str(), "")).collect();
+        self.filter_tag_pages = cx.paginate_rows_under(
+            &rows,
+            true,
+            kobo_sdk::Position::AtTheFoot,
+            &self.filter_header(tags.len()).build(),
+        );
+        self.filter_tag_page = self
+            .filter_tag_page
+            .min(self.filter_tag_pages.len().saturating_sub(1));
+    }
     fn home_header(&self) -> ScreenBuilder {
-        let mut s = ScreenBuilder::new("clippings-home")
-            .top_bar("Clippings")
+        let mut s = ScreenBuilder::new("stash-home")
+            .top_bar("Stash")
             .owns_back(true)
             .top_bar_glyph("filter", "Filter", Glyph::Filter)
             .top_bar_glyph("sort", "Sort", Glyph::Clock);
@@ -574,15 +643,15 @@ impl Clippings {
     #[allow(clippy::too_many_lines)]
     fn screen(&self) -> Screen {
         if self.entry.is_open() {
-            return ScreenBuilder::new("clippings-add-tag")
+            return ScreenBuilder::new("stash-add-tag")
                 .top_bar("Add tag")
                 .owns_back(true)
                 .text_entry(&self.entry, "Tag name", "Add")
                 .build();
         }
         if !self.loaded() {
-            return ScreenBuilder::new("clippings-home")
-                .top_bar("Clippings")
+            return ScreenBuilder::new("stash-home")
+                .top_bar("Stash")
                 .owns_back(true)
                 .skeleton(4)
                 .build();
@@ -595,7 +664,7 @@ impl Clippings {
                         .splash(
                             Some(Glyph::Note),
                             "No clippings yet",
-                            "Push your Web Clipper vault with the clippings-sync Obsidian plugin.",
+                            "Push your Web Clipper vault with the Cobalt Clippings Sync Obsidian plugin.",
                         )
                         .build();
                 }
@@ -629,7 +698,7 @@ impl Clippings {
                 let read = self.is_read(n);
                 let mut tags = n.tags.clone();
                 tags.extend(self.added_tags(n));
-                let mut s = ScreenBuilder::new("clippings-note")
+                let mut s = ScreenBuilder::new("stash-note")
                     .top_bar(n.title.clone())
                     .owns_back(true)
                     .top_bar_glyph(
@@ -671,62 +740,42 @@ impl Clippings {
             }
             View::Filter => {
                 let tags = self.available_tags();
-                let total_pages = tags.len().div_ceil(FILTER_TAGS_PER_PAGE).max(1);
+                let total_pages = self.filter_tag_pages.len().max(1);
                 let page = self.filter_tag_page.min(total_pages - 1);
-                let start = page * FILTER_TAGS_PER_PAGE;
-                let visible = &tags[start..(start + FILTER_TAGS_PER_PAGE).min(tags.len())];
-                let selected = match self.read_filter {
-                    ReadFilter::Unread => 0,
-                    ReadFilter::Read => 1,
-                    ReadFilter::All => 2,
-                };
-                let mut s = ScreenBuilder::new("clippings-filter")
-                    .top_bar("Filter")
-                    .owns_back(true)
-                    .choose(
-                        "Read state",
-                        [
-                            ("read-unread", "Unread"),
-                            ("read-read", "Read"),
-                            ("read-all", "All"),
-                        ],
+                let visible = self
+                    .filter_tag_pages
+                    .get(page)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                self.filter_header(tags.len())
+                    .rows(visible.iter().filter_map(|&i| {
+                        let tag = tags.get(i)?;
+                        let selected = self.tag_filter.as_deref() == Some(tag.as_str());
+                        Some((
+                            format!("tag-{i}"),
+                            format!("#{tag}"),
+                            String::new(),
+                            if selected { Glyph::Check } else { Glyph::Tag },
+                        ))
+                    }))
+                    .page_turns("filter-tag-previous", "filter-tag-next")
+                    .page_position(
+                        u16::try_from(page + 1).unwrap_or(u16::MAX),
+                        u16::try_from(total_pages).unwrap_or(u16::MAX),
                     )
-                    .chosen(selected);
-                if self.tag_filter.is_some() {
-                    s = s.button("clear-tag", "Clear tag filter");
-                }
-                s.secondary(if tags.is_empty() {
-                    "No tags yet".to_owned()
-                } else {
-                    "Tag".to_owned()
-                })
-                .rows(visible.iter().enumerate().map(|(i, tag)| {
-                    let selected = self.tag_filter.as_deref() == Some(tag.as_str());
-                    (
-                        format!("tag-{}", start + i),
-                        format!("#{tag}"),
-                        String::new(),
-                        if selected { Glyph::Check } else { Glyph::Tag },
-                    )
-                }))
-                .page_turns("filter-tag-previous", "filter-tag-next")
-                .page_position(
-                    u16::try_from(page + 1).unwrap_or(u16::MAX),
-                    u16::try_from(total_pages).unwrap_or(u16::MAX),
-                )
-                .build()
+                    .build()
             }
         }
     }
 }
-impl KoboApp for Clippings {
+impl KoboApp for Stash {
     fn on_start(&mut self, cx: &mut Context) {
         cx.store().load(PENDING_KEY);
         self.refresh_manifest(cx);
         self.show(cx);
     }
-    /// `kobo clippings push` writes straight to the shelf; a companion
-    /// plugin's interval push while Clippings sits backgrounded produces no
+    /// `kobo stash push` writes straight to the shelf; a companion
+    /// plugin's interval push while Stash sits backgrounded produces no
     /// callback here to notice by itself, so the list on screen would
     /// otherwise still be whatever was loaded at process start until the
     /// reader restarts the app. Re-fetching on every return keeps it honest.
@@ -739,8 +788,14 @@ impl KoboApp for Clippings {
             if key == PENDING_KEY {
                 self.pending = value.map(|v| decode_pending(&v)).unwrap_or_default();
                 self.pending_loaded = true;
+                // The shelf can have loaded first, to an empty queue.
+                if self.prune_reflected() {
+                    self.save_pending(cx);
+                }
                 // Edits left over from a session that ended before a
-                // computer ever pulled them still need an offer waiting.
+                // computer ever pulled them still need an offer waiting, and
+                // an offer left behind by edits that were undone just before
+                // the session ended needs replacing with an empty one.
                 self.sync_pending(cx);
             }
         }
@@ -818,14 +873,11 @@ impl KoboApp for Clippings {
             } else if a == action_id("clear-tag") {
                 self.tag_filter = None;
                 self.recompute_home_pages(cx);
+                self.recompute_filter_pages(cx);
             } else if a == action_id("filter-tag-previous") {
                 self.filter_tag_page = self.filter_tag_page.saturating_sub(1);
             } else if a == action_id("filter-tag-next") {
-                let total_pages = self
-                    .available_tags()
-                    .len()
-                    .div_ceil(FILTER_TAGS_PER_PAGE)
-                    .max(1);
+                let total_pages = self.filter_tag_pages.len().max(1);
                 self.filter_tag_page = (self.filter_tag_page + 1).min(total_pages - 1);
             } else if a == ActionId::BACK {
                 self.view = View::Home;
@@ -839,6 +891,7 @@ impl KoboApp for Clippings {
                             Some(tag.clone())
                         };
                         self.recompute_home_pages(cx);
+                        self.recompute_filter_pages(cx);
                         break;
                     }
                 }
@@ -849,6 +902,7 @@ impl KoboApp for Clippings {
         if a == action_id("filter") {
             self.view = View::Filter;
             self.filter_tag_page = 0;
+            self.recompute_filter_pages(cx);
         } else if a == action_id("sort") {
             self.sort = self.sort.next();
             self.recompute_home_pages(cx);
@@ -870,7 +924,7 @@ impl KoboApp for Clippings {
             self.view = View::Home;
         } else if a == ActionId::BACK && self.view == View::Home {
             // No-op: the table of contents is the ceiling of Back's own
-            // in-app navigation. Leaving Clippings entirely is the runtime's
+            // in-app navigation. Leaving Stash entirely is the runtime's
             // call, not this screen's -- see `Context::exit`'s docs.
         } else {
             for i in 0..self.notes.len() {
@@ -883,10 +937,10 @@ impl KoboApp for Clippings {
     }
 }
 fn main() -> ExitCode {
-    match kobo_sdk::run("clippings", Clippings::default()) {
+    match kobo_sdk::run("stash", Stash::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("clippings: {error}");
+            eprintln!("stash: {error}");
             ExitCode::FAILURE
         }
     }
@@ -909,7 +963,7 @@ mod tests {
     /// actually written (its digest has to match for `Import` to accept
     /// it); a name with nothing recorded yet is the initial check-existing
     /// read, which is genuinely missing.
-    fn settle_export(runner: &mut AppRunner<Clippings>, commands: Vec<Command>) {
+    fn settle_export(runner: &mut AppRunner<Stash>, commands: Vec<Command>) {
         let mut pending = commands;
         let mut written: std::collections::HashMap<String, Vec<u8>> =
             std::collections::HashMap::new();
@@ -959,19 +1013,19 @@ mod tests {
 
     #[test]
     fn timing_probe_for_sync_pending_with_a_realistic_pending_list() {
-        let mut app = Clippings {
+        let mut app = Stash {
             manifest_loaded: true,
             pending_loaded: true,
             pending: (0..50)
                 .map(|i| PendingEdit {
-                    path: format!("Clippings/{i}.md"),
+                    path: format!("Stash/{i}.md"),
                     read: true,
                     added_tags: vec!["read-on-kobo".to_owned()],
                 })
                 .collect(),
-            ..Clippings::default()
+            ..Stash::default()
         };
-        let mut context = kobo_sdk::AppRunner::new(Clippings::default()).context();
+        let mut context = kobo_sdk::AppRunner::new(Stash::default()).context();
         let t0 = std::time::Instant::now();
         app.sync_pending(&mut context);
         let elapsed = t0.elapsed();
@@ -997,7 +1051,7 @@ mod tests {
         let parse_time = t0.elapsed();
         println!("json_tokenize_only={json_tokenize_time:?} full_decode={parse_time:?}");
         let context = kobo_sdk::AppRunner::with_metrics(
-            Clippings::default(),
+            Stash::default(),
             kobo_sdk::DisplayMetrics {
                 width: 1264,
                 height: 1680,
@@ -1006,11 +1060,11 @@ mod tests {
             },
         )
         .context();
-        let mut app = Clippings {
+        let mut app = Stash {
             manifest_loaded: true,
             pending_loaded: true,
             notes,
-            ..Clippings::default()
+            ..Stash::default()
         };
         let t1 = std::time::Instant::now();
         app.recompute_home_pages(&context);
@@ -1042,11 +1096,11 @@ mod tests {
         let t0 = std::time::Instant::now();
         let rendered = md::render(&raw, MAX_BODY);
         let render_time = t0.elapsed();
-        let context = kobo_sdk::AppRunner::with_metrics(Clippings::default(), metrics).context();
+        let context = kobo_sdk::AppRunner::with_metrics(Stash::default(), metrics).context();
         let t1 = std::time::Instant::now();
         let note_pages = context.paginate_reading(&rendered, false);
         let paginate_time = t1.elapsed();
-        let app = Clippings {
+        let app = Stash {
             manifest_loaded: true,
             pending_loaded: true,
             notes: vec![NoteMeta {
@@ -1061,7 +1115,7 @@ mod tests {
             body: Some(rendered.clone()),
             note_pages: note_pages.clone(),
             view: View::Note,
-            ..Clippings::default()
+            ..Stash::default()
         };
         let screen = app.screen();
         let chrome = kobo_ui::Chrome::for_screen(&screen, false, None);
@@ -1099,10 +1153,15 @@ mod tests {
         ]}"#.to_vec()
     }
 
-    fn seeded() -> AppRunner<Clippings> {
-        let mut runner = AppRunner::new(Clippings::default());
+    fn seeded() -> AppRunner<Stash> {
+        let mut runner = AppRunner::new(Stash::default());
         runner.start();
-        runner.store_result(StoreResult::Loaded {
+        // Loading an empty queue publishes an empty offer (see
+        // `publish_pending`). The manifest answers first so its still
+        // outstanding read cannot take one of the offer's unnamed replies,
+        // and the offer is settled here so it is not left ahead of a test's
+        // own requests in the runner's reply queue.
+        let commands = runner.store_result(StoreResult::Loaded {
             key: PENDING_KEY.into(),
             value: None,
         });
@@ -1112,6 +1171,7 @@ mod tests {
             bytes: manifest_bytes(),
             size: u32::try_from(manifest_bytes().len()).unwrap(),
         });
+        settle_export(&mut runner, commands);
         runner
     }
 
@@ -1244,7 +1304,7 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(",");
-        let mut runner = AppRunner::new(Clippings::default());
+        let mut runner = AppRunner::new(Stash::default());
         runner.start();
         runner.store_result(StoreResult::Loaded {
             key: PENDING_KEY.into(),
@@ -1260,19 +1320,29 @@ mod tests {
         assert_eq!(runner.app().available_tags().len(), 25);
         runner.action(action_id("filter"));
         assert_eq!(runner.app().filter_tag_page, 0);
+        let pages = runner.app().filter_tag_pages.clone();
+        assert!(
+            pages.len() >= 3,
+            "25 tags do not fit on two pages: {pages:?}"
+        );
+        assert_eq!(
+            pages.iter().flatten().copied().collect::<Vec<_>>(),
+            (0..25).collect::<Vec<_>>(),
+            "every tag is on exactly one page, in order"
+        );
         runner.action(action_id("filter-tag-next"));
         assert_eq!(runner.app().filter_tag_page, 1);
-        runner.action(action_id("filter-tag-next"));
+        let last = pages.len() - 1;
+        for _ in 0..pages.len() {
+            runner.action(action_id("filter-tag-next"));
+        }
         assert_eq!(
             runner.app().filter_tag_page,
-            2,
-            "25 tags at 10 per page makes 3 pages"
+            last,
+            "bounded at the last page"
         );
-        // Bounded: one more "next" past the last page stays put.
-        runner.action(action_id("filter-tag-next"));
-        assert_eq!(runner.app().filter_tag_page, 2);
         runner.action(action_id("filter-tag-previous"));
-        assert_eq!(runner.app().filter_tag_page, 1);
+        assert_eq!(runner.app().filter_tag_page, last - 1);
     }
 
     #[test]
@@ -1337,9 +1407,11 @@ mod tests {
     }
 
     #[test]
-    fn no_pending_edits_means_no_export_offer() {
+    fn no_pending_edits_means_an_empty_export_offer() {
         let runner = seeded();
-        assert!(runner.app().export.is_none());
+        let export = runner.app().export.as_ref().expect("an offer is kept");
+        assert!(export.is_ready());
+        assert_eq!(encode_pending(&runner.app().pending), br#"{"edits":[]}"#);
     }
 
     #[test]
@@ -1363,10 +1435,13 @@ mod tests {
         // this finishes, not immediately.
         settle_export(&mut runner, commands);
         assert!(runner.app().export.as_ref().is_some_and(Export::is_ready));
-        // Reverting the same edit empties `pending` again, and the offer
-        // goes with it -- nothing left worth a paired computer pulling.
-        runner.action(action_id("toggle-read"));
-        assert!(runner.app().export.is_none());
+        // Reverting the same edit empties `pending` again, and the offer is
+        // replaced with an empty one. Dropping it would leave the old offer
+        // on the shelf for a computer to pull and merge.
+        let commands = runner.action(action_id("toggle-read"));
+        settle_export(&mut runner, commands);
+        assert!(runner.app().pending.is_empty());
+        assert!(runner.app().export.as_ref().is_some_and(Export::is_ready));
     }
 
     #[test]
@@ -1395,7 +1470,7 @@ mod tests {
         // patience, without needing a real multi-thousand-note vault.
         runner.app_mut().pending = (0..5000)
             .map(|i| PendingEdit {
-                path: format!("Clippings/2026/a-fairly-long-article-title-{i:04}.md"),
+                path: format!("Stash/2026/a-fairly-long-article-title-{i:04}.md"),
                 read: true,
                 added_tags: vec![],
             })
@@ -1413,7 +1488,7 @@ mod tests {
         );
         assert_eq!(
             app.pending.last().unwrap().path,
-            "Clippings/2026/a-fairly-long-article-title-4999.md",
+            "Stash/2026/a-fairly-long-article-title-4999.md",
             "the newest edit should survive; dropping starts from the front"
         );
         assert!(
@@ -1486,7 +1561,7 @@ mod tests {
             runner.app().notes[runner.app().current].id,
             "note-0000000000000002"
         );
-        runner.resume();
+        runner.lifecycle(kobo_sdk::Lifecycle::Foreground);
         // A push while backgrounded reordered the manifest (Beta now comes
         // first) and dropped nothing -- `current` must follow Beta's id, not
         // stay pinned to index 1, which is Alpha's new position.
@@ -1508,9 +1583,73 @@ mod tests {
         );
     }
 
+    fn edit_of(path: &str, read: bool, tags: &[&str]) -> PendingEdit {
+        PendingEdit {
+            path: path.to_owned(),
+            read,
+            added_tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_pushed_manifest_clears_the_edits_it_already_reflects() {
+        let mut runner = seeded();
+        runner.app_mut().pending = vec![
+            // Read and tagged on the reader; the vault now says both.
+            edit_of("A.md", true, &["One", "fresh"]),
+            // Read on the reader, but the vault has not caught up.
+            edit_of("B.md", true, &[]),
+        ];
+        runner.lifecycle(kobo_sdk::Lifecycle::Foreground);
+        let pushed = br#"{"version":1,"notes":[
+            {"id":"note-0000000000000001","path":"A.md","title":"Alpha","published":"2026-01-01","tags":["one","fresh"],"read":true},
+            {"id":"note-0000000000000002","path":"B.md","title":"Beta","published":"2026-02-01","read":false}
+        ]}"#;
+        runner.store_result(StoreResult::ShelfRead {
+            name: MANIFEST.into(),
+            offset: 0,
+            bytes: pushed.to_vec(),
+            size: u32::try_from(pushed.len()).unwrap(),
+        });
+        assert_eq!(runner.app().pending, vec![edit_of("B.md", true, &[])]);
+    }
+
+    #[test]
+    fn a_reflected_read_state_stops_overriding_the_vault() {
+        let mut runner = seeded();
+        runner.app_mut().pending = vec![edit_of("A.md", true, &[])];
+        runner.lifecycle(kobo_sdk::Lifecycle::Foreground);
+        let marked_read = br#"{"version":1,"notes":[
+            {"id":"note-0000000000000001","path":"A.md","title":"Alpha","published":"2026-01-01","read":true}
+        ]}"#;
+        let commands = runner.store_result(StoreResult::ShelfRead {
+            name: MANIFEST.into(),
+            offset: 0,
+            bytes: marked_read.to_vec(),
+            size: u32::try_from(marked_read.len()).unwrap(),
+        });
+        // The emptied queue is offered again; let that finish.
+        settle_export(&mut runner, commands);
+        assert!(runner.app().pending.is_empty());
+        // Marked unread in Obsidian afterwards: nothing pending, so the note
+        // shows as the vault says rather than "read" from the old edit.
+        runner.lifecycle(kobo_sdk::Lifecycle::Background);
+        runner.lifecycle(kobo_sdk::Lifecycle::Foreground);
+        let marked_unread = br#"{"version":1,"notes":[
+            {"id":"note-0000000000000001","path":"A.md","title":"Alpha","published":"2026-01-01","read":false}
+        ]}"#;
+        runner.store_result(StoreResult::ShelfRead {
+            name: MANIFEST.into(),
+            offset: 0,
+            bytes: marked_unread.to_vec(),
+            size: u32::try_from(marked_unread.len()).unwrap(),
+        });
+        assert!(!runner.app().is_read(&runner.app().notes[0]));
+    }
+
     #[test]
     fn a_missing_manifest_is_treated_as_an_empty_shelf_not_an_error() {
-        let mut runner = AppRunner::new(Clippings::default());
+        let mut runner = AppRunner::new(Stash::default());
         runner.start();
         runner.store_result(StoreResult::Loaded {
             key: PENDING_KEY.into(),
@@ -1525,7 +1664,7 @@ mod tests {
     #[test]
     fn home_and_note_screens_fit_at_every_supported_size_and_text_scale() {
         use kobo_ui::Chrome;
-        let mut app = Clippings {
+        let mut app = Stash {
             manifest_loaded: true,
             pending_loaded: true,
             notes: vec![
@@ -1543,13 +1682,15 @@ mod tests {
                     path: "B.md".to_owned(),
                     title: "Beta".to_owned(),
                     read: true,
-                    tags: vec![],
+                    // Enough tags that the Filter screen's picker needs
+                    // several pages at every size.
+                    tags: (0..40).map(|i| format!("tag-{i:02}")).collect(),
                     published: String::new(),
                     created: String::new(),
                 },
             ],
             body: Some("Alpha body.".to_owned()),
-            ..Clippings::default()
+            ..Stash::default()
         };
         for (width, height, pixels_per_inch) in
             [(1072, 1448, 300), (1448, 1072, 300), (758, 1024, 212)]
@@ -1562,8 +1703,9 @@ mod tests {
                     text_scale,
                 };
                 let context =
-                    kobo_sdk::AppRunner::with_metrics(Clippings::default(), metrics).context();
+                    kobo_sdk::AppRunner::with_metrics(Stash::default(), metrics).context();
                 app.recompute_home_pages(&context);
+                app.recompute_filter_pages(&context);
                 app.note_pages =
                     context.paginate_reading(&md::render("Alpha body.", MAX_BODY), false);
                 app.note_page = 0;
@@ -1593,7 +1735,7 @@ mod tests {
         let notes: Vec<NoteMeta> = (0..3549)
             .map(|i| NoteMeta {
                 id: format!("note-{i:016x}"),
-                path: format!("Clippings/{i}.md"),
+                path: format!("Stash/{i}.md"),
                 title: format!("Clipping number {i}"),
                 read: i % 3 == 0,
                 tags: vec![],
@@ -1601,12 +1743,12 @@ mod tests {
                 created: String::new(),
             })
             .collect();
-        let mut app = Clippings {
+        let mut app = Stash {
             manifest_loaded: true,
             pending_loaded: true,
             notes,
             view: View::Home,
-            ..Clippings::default()
+            ..Stash::default()
         };
         let metrics = kobo_sdk::DisplayMetrics {
             width: 1264,
@@ -1614,7 +1756,7 @@ mod tests {
             pixels_per_inch: 300,
             text_scale: kobo_ui::TextScale::Default,
         };
-        let context = kobo_sdk::AppRunner::with_metrics(Clippings::default(), metrics).context();
+        let context = kobo_sdk::AppRunner::with_metrics(Stash::default(), metrics).context();
         app.recompute_home_pages(&context);
         while app.paginated_through < app.order.len() {
             app.extend_home_pages(&context);
@@ -1641,7 +1783,7 @@ mod tests {
         let notes: Vec<NoteMeta> = (0..3549)
             .map(|i| NoteMeta {
                 id: format!("note-{i:016x}"),
-                path: format!("Clippings/{i}.md"),
+                path: format!("Stash/{i}.md"),
                 title: format!("Clipping number {i}"),
                 read: false,
                 tags: vec![],
@@ -1649,14 +1791,14 @@ mod tests {
                 created: String::new(),
             })
             .collect();
-        let mut app = Clippings {
+        let mut app = Stash {
             manifest_loaded: true,
             pending_loaded: true,
             notes,
-            ..Clippings::default()
+            ..Stash::default()
         };
         let context = kobo_sdk::AppRunner::with_metrics(
-            Clippings::default(),
+            Stash::default(),
             kobo_sdk::DisplayMetrics {
                 width: 1264,
                 height: 1680,

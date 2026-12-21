@@ -1,7 +1,7 @@
 {
-  "id": "clippings",
-  "display_name": "Clippings",
-  "short_label": "Clippings",
+  "id": "stash",
+  "display_name": "Stash",
+  "short_label": "Stash",
   "summary": "Read your Web Clipper saves, mark them read, and tag them.",
   "page_description": "A reader for Obsidian Web Clipper articles, with sync back to your vault.",
   "version": "0.1.0",
@@ -25,7 +25,7 @@
         }
       },
       {
-        "text": "Set your reader's address in that plugin's settings, then push from Obsidian or open Clippings on the reader."
+        "text": "Set your reader's address in that plugin's settings, then push from Obsidian or open Stash on the reader."
       }
     ]
   }

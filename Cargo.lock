@@ -1199,18 +1199,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kobo-clippings"
-version = "0.3.37"
-dependencies = [
- "kobo-html",
- "kobo-image",
- "kobo-json",
- "kobo-sdk",
- "kobo-ui",
- "pulldown-cmark",
-]
-
-[[package]]
 name = "kobo-comic"
 version = "0.3.79"
 dependencies = [
@@ -1883,6 +1871,18 @@ name = "kobo-smoke"
 version = "0.3.79"
 dependencies = [
  "kobo-hal",
+]
+
+[[package]]
+name = "kobo-stash"
+version = "0.3.79"
+dependencies = [
+ "kobo-html",
+ "kobo-image",
+ "kobo-json",
+ "kobo-sdk",
+ "kobo-ui",
+ "pulldown-cmark",
 ]
 
 [[package]]
