@@ -438,6 +438,10 @@ impl Flashcards {
                     u16::try_from(page_count).unwrap_or(u16::MAX),
                 );
         }
+        self.picker_footer(screen, available, selected)
+    }
+
+    fn picker_footer(&self, mut screen: ScreenBuilder, available: bool, selected: usize) -> Screen {
         if available {
             screen = screen.fill().primary_button_with_state(
                 "start-review",
@@ -486,7 +490,7 @@ impl Flashcards {
         }
         for (group, stat) in stats.iter().enumerate() {
             let checked = self.selected.contains(&group);
-            let status = if !stat.new.is_empty() {
+            let progress = if !stat.new.is_empty() {
                 format!("{} new to study", stat.new.len())
             } else if stat.cleared > 0 {
                 format!("{} done today", stat.cleared)
@@ -499,7 +503,7 @@ impl Flashcards {
                 action: format!("deck-{group}"),
                 title: deck_label(&study.groups()[group].name),
                 summary: format!(
-                    "{} {} · {status}",
+                    "{} {} · {progress}",
                     stat.total,
                     if stat.total == 1 { "card" } else { "cards" }
                 ),
@@ -961,7 +965,9 @@ impl Flashcards {
             self.media_message = Some("Image unavailable on this Kobo.".to_owned());
             return;
         };
-        self.display_picture(context, &bytes.to_vec());
+        // Release the borrow of the bundle before updating the card.
+        let image = bytes.to_owned();
+        self.display_picture(context, &image);
     }
 
     fn advance_picture(&mut self, context: &mut Context, result: &StoreResult) -> bool {
@@ -1002,7 +1008,8 @@ impl Flashcards {
                 }
             }
             _ => {
-                self.media_message = Some("Image changed or damaged. Reload the collection.".into())
+                self.media_message =
+                    Some("Image changed or damaged. Reload the collection.".into());
             }
         }
         self.repaginate_card(context);

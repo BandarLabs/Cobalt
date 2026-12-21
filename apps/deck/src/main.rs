@@ -310,6 +310,66 @@ impl App {
             View::Result => self.result_screen(context),
         }
     }
+    fn page_controls(&mut self, a: ActionId) -> bool {
+        if a == action_id("connection-tools") || (self.tools_menu && a == ActionId::BACK) {
+            self.tools_menu = !self.tools_menu;
+            self.page_menu = false;
+            return true;
+        }
+        self.tools_menu = false;
+        if self.page_menu && (a == action_id("pages-prev") || a == action_id("pages-next")) {
+            let last = self.deck.pages.len().saturating_sub(1) / 5;
+            self.menu_page = if a == action_id("pages-prev") {
+                self.menu_page.saturating_sub(1)
+            } else {
+                (self.menu_page + 1).min(last)
+            };
+            return true;
+        }
+        if a == action_id("page-settings") || (self.page_menu && a == ActionId::BACK) {
+            self.menu_page = self.page / 5;
+            self.page_menu = !self.page_menu;
+            return true;
+        }
+        self.page_menu = false;
+        false
+    }
+
+    fn page_picker(&self) -> Screen {
+        let total = self.deck.pages.len().div_ceil(5);
+        let current = self.menu_page.min(total - 1);
+        let mut picker = ScreenBuilder::new("deck-pages")
+            .top_bar("Choose page")
+            .owns_back(true)
+            .rows(
+                self.deck
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .skip(current * 5)
+                    .take(5)
+                    .map(|(i, p)| {
+                        (
+                            format!("switch-{i}"),
+                            p.name.clone(),
+                            String::new(),
+                            if i == self.page {
+                                Glyph::Check
+                            } else {
+                                Glyph::Stack
+                            },
+                        )
+                    }),
+            );
+        if total > 1 {
+            picker = picker.page_turns("pages-prev", "pages-next").page_position(
+                u16::try_from(current + 1).unwrap_or(u16::MAX),
+                u16::try_from(total).unwrap_or(u16::MAX),
+            );
+        }
+        picker.build()
+    }
+
     fn grid(&self) -> Screen {
         let page = self
             .deck
@@ -322,37 +382,7 @@ impl App {
             screen = screen.top_bar_action("page-settings", "Pages");
             if self.page_menu {
                 if count > 5 || self.deck.pages.iter().any(|p| p.name.chars().count() > 20) {
-                    let total = count.div_ceil(5);
-                    let current = self.menu_page.min(total - 1);
-                    let mut picker = ScreenBuilder::new("deck-pages")
-                        .top_bar("Choose page")
-                        .owns_back(true)
-                        .rows(
-                            self.deck
-                                .pages
-                                .iter()
-                                .enumerate()
-                                .skip(current * 5)
-                                .take(5)
-                                .map(|(i, p)| {
-                                    (
-                                        format!("switch-{i}"),
-                                        p.name.clone(),
-                                        String::new(),
-                                        if i == self.page {
-                                            Glyph::Check
-                                        } else {
-                                            Glyph::Stack
-                                        },
-                                    )
-                                }),
-                        );
-                    if total > 1 {
-                        picker = picker
-                            .page_turns("pages-prev", "pages-next")
-                            .page_position((current + 1) as u16, total as u16);
-                    }
-                    return picker.build();
+                    return self.page_picker();
                 }
                 screen = screen.popover("page-settings", |menu| {
                     self.deck
@@ -1184,30 +1214,10 @@ impl KoboApp for App {
         }
     }
     fn on_action(&mut self, cx: &mut Context, a: ActionId) {
-        if a == action_id("connection-tools") || (self.tools_menu && a == ActionId::BACK) {
-            self.tools_menu = !self.tools_menu;
-            self.page_menu = false;
+        if self.page_controls(a) {
             self.show(cx);
             return;
         }
-        self.tools_menu = false;
-        if self.page_menu && (a == action_id("pages-prev") || a == action_id("pages-next")) {
-            let last = self.deck.pages.len().saturating_sub(1) / 5;
-            self.menu_page = if a == action_id("pages-prev") {
-                self.menu_page.saturating_sub(1)
-            } else {
-                (self.menu_page + 1).min(last)
-            };
-            self.show(cx);
-            return;
-        }
-        if a == action_id("page-settings") || (self.page_menu && a == ActionId::BACK) {
-            self.menu_page = self.page / 5;
-            self.page_menu = !self.page_menu;
-            self.show(cx);
-            return;
-        }
-        self.page_menu = false;
         if a == action_id("pair-preview") && self.address == "local" {
             self.view = View::Address;
             self.notice = None;

@@ -606,6 +606,39 @@ fn confirmation_flag(previous: Option<bool>, flag: &str) -> Result<bool, String>
     }
 }
 
+fn assignment_command(
+    run: Option<String>,
+    url: Option<String>,
+    launch: Option<String>,
+) -> Result<(String, String, String), String> {
+    let kinds = [run.is_some(), url.is_some(), launch.is_some()]
+        .into_iter()
+        .filter(|set| *set)
+        .count();
+    if kinds != 1 {
+        return Err(USAGE.to_owned());
+    }
+    Ok(if let Some(command) = run {
+        ("Run".to_owned(), String::new(), command)
+    } else if let Some(target) = url {
+        if !target.starts_with("https://") && !target.starts_with("http://") {
+            return Err("--url must start with http:// or https://".to_owned());
+        }
+        (
+            url_label(&target),
+            url_detail(&target),
+            open_url_command(&target),
+        )
+    } else {
+        let app = launch.expect("launch");
+        (
+            title_case(&app, MAX_LABEL),
+            format!("launch {app}"),
+            launch_command(&app),
+        )
+    })
+}
+
 fn parse_set(arguments: &[String]) -> Result<Assignment<'_>, String> {
     let Some(pad) = arguments.first() else {
         return Err(USAGE.to_owned());
@@ -668,32 +701,7 @@ fn parse_set(arguments: &[String]) -> Result<Assignment<'_>, String> {
             _ => return Err(USAGE.to_owned()),
         }
     }
-    let kinds = [run.is_some(), url.is_some(), launch.is_some()]
-        .into_iter()
-        .filter(|set| *set)
-        .count();
-    if kinds != 1 {
-        return Err(USAGE.to_owned());
-    }
-    let (default_label, default_detail, command) = if let Some(command) = run {
-        ("Run".to_owned(), String::new(), command)
-    } else if let Some(target) = url {
-        if !target.starts_with("https://") && !target.starts_with("http://") {
-            return Err("--url must start with http:// or https://".to_owned());
-        }
-        (
-            url_label(&target),
-            url_detail(&target),
-            open_url_command(&target),
-        )
-    } else {
-        let app = launch.expect("launch");
-        (
-            title_case(&app, MAX_LABEL),
-            format!("launch {app}"),
-            launch_command(&app),
-        )
-    };
+    let (default_label, default_detail, command) = assignment_command(run, url, launch)?;
     let label = label.unwrap_or(default_label);
     let detail = detail.unwrap_or(default_detail);
     validate_label(&label)?;
@@ -1066,10 +1074,15 @@ fn parse_toml(source: &str) -> Result<Layout, String> {
     if let Some(page) = current.take() {
         pages.push(page);
     }
-    if pages.is_empty() {
+    validate_pages(&pages)?;
+    Ok(Layout { pages })
+}
+
+fn validate_pages(pages: &[Page]) -> Result<(), String> {
+    if !(1..=MAX_PAGES).contains(&pages.len()) {
         return Err("deck.toml needs between 1 and 32 pages".to_owned());
     }
-    for page in &pages {
+    for page in pages {
         validate_page_name(&page.name)?;
         if !(1..=MAX_KEYS).contains(&page.keys.len()) {
             return Err(format!(
@@ -1089,10 +1102,7 @@ fn parse_toml(source: &str) -> Result<Layout, String> {
             }
         }
     }
-    if pages.len() > MAX_PAGES {
-        return Err("deck.toml needs between 1 and 32 pages".to_owned());
-    }
-    Ok(Layout { pages })
+    Ok(())
 }
 
 fn finish_key(page: &mut Option<Page>, key: Option<Key>) -> Result<(), String> {

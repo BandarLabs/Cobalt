@@ -221,7 +221,10 @@ fn studio_keys_have_distinct_targets_and_configured_icons() {
             assert!(rect.y + rect.height <= metrics.height);
         }
         if let Some(path) = std::env::var_os("DECK_PREVIEW") {
-            let mut surface = Surface::new(metrics.width as usize, metrics.height as usize);
+            let mut surface = Surface::new(
+                usize::try_from(metrics.width).unwrap(),
+                usize::try_from(metrics.height).unwrap(),
+            );
             render_all(
                 &screen,
                 &metrics,
@@ -231,8 +234,8 @@ fn studio_keys_have_distinct_targets_and_configured_icons() {
                 None,
             );
             let png = kobo_image::encode_png_grey(
-                surface.width as u32,
-                surface.height as u32,
+                u32::try_from(surface.width).unwrap(),
+                u32::try_from(surface.height).unwrap(),
                 &surface.pixels,
             )
             .unwrap();

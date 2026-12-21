@@ -683,7 +683,7 @@ pub fn encode(
         || manifest.review_queue.card_ids.len() > 512
         || manifest.media.len() > 8_192
     {
-        return encode_indexed(manifest, payload);
+        return encode_indexed(manifest, &payload);
     }
     let compressed_payload = compress(&payload)?;
     let total = HEADER_BYTES
@@ -692,7 +692,7 @@ pub fn encode(
         .ok_or(FormatError::MediaLimit)?;
     let total_u64 = u64::try_from(total).map_err(|_| FormatError::MediaLimit)?;
     if total_u64 > LEGACY_BUNDLE_BYTES {
-        return encode_indexed(manifest, payload);
+        return encode_indexed(manifest, &payload);
     }
     let mut bytes = Vec::with_capacity(total);
     bytes.extend_from_slice(&MAGIC);
@@ -811,7 +811,7 @@ pub fn decode(bytes: &[u8]) -> Result<ParsedBundle, FormatError> {
     Ok(ParsedBundle { manifest, payload })
 }
 
-fn encode_indexed(mut manifest: BundleManifest, payload: Vec<u8>) -> Result<Vec<u8>, FormatError> {
+fn encode_indexed(mut manifest: BundleManifest, payload: &[u8]) -> Result<Vec<u8>, FormatError> {
     manifest.format_version = INDEXED_VERSION;
     let plain = serde_json::to_vec(&manifest).map_err(|e| FormatError::Json(e.to_string()))?;
     let packed = compress(&plain)?;
@@ -819,7 +819,8 @@ fn encode_indexed(mut manifest: BundleManifest, payload: Vec<u8>) -> Result<Vec<
     if total > MAX_BUNDLE_BYTES {
         return Err(FormatError::BundleTooLarge(total));
     }
-    let mut out = Vec::with_capacity(total as usize);
+    let capacity = usize::try_from(total).map_err(|_| FormatError::BundleTooLarge(total))?;
+    let mut out = Vec::with_capacity(capacity);
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&INDEXED_VERSION.to_le_bytes());
     out.extend_from_slice(
@@ -836,7 +837,7 @@ fn encode_indexed(mut manifest: BundleManifest, payload: Vec<u8>) -> Result<Vec<
     out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
     out.extend_from_slice(&Sha256::digest(&plain));
     out.extend_from_slice(&packed);
-    out.extend_from_slice(&payload);
+    out.extend_from_slice(payload);
     Ok(out)
 }
 
@@ -1558,7 +1559,7 @@ mod tests {
         )
         .unwrap();
         let parsed = decode(&legacy).unwrap();
-        let mut file = super::encode_indexed(parsed.manifest, parsed.payload).unwrap();
+        let mut file = super::encode_indexed(parsed.manifest, &parsed.payload).unwrap();
         let size = file.len() as u64;
         let end = super::index_length(&file[..super::HEADER_BYTES], size).unwrap();
         let index = super::decode_index(&file[..end], size).unwrap();

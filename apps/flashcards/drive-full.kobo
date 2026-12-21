@@ -96,8 +96,10 @@ wait-for Done for today
 expect You reviewed 6 cards today.
 # The day's reviews survive a restart, and so should the Detailed choice.
 restart
+wait-idle
 wait-for Done for today
 expect You reviewed 6 cards today.
+wait-for-id more
 tap-id more
 tap Review settings
 wait-for Card details
