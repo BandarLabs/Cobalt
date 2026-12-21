@@ -28,7 +28,7 @@ const USAGE: &str = concat!(
                      Uses the signed flashcards-import helper installed beside kobo. Source builds may also use PATH.\n\
                      add puts an Anki deck into the collection on the reader over Wi-Fi in one step: it reads\n\
                      the collection the reader has, adds the deck, and sends the result. kobo send DECK.apkg\n\
-                     and Import Deck in the Cobalt window do the same. A .colpkg is a whole Anki collection\n\
+                     and Import Deck in the Cobalt window do the same. A .colpkg or collection.apkg is a whole Anki collection\n\
                      and replaces every deck on the reader, so it needs --replace.\n\
                      Import prepares a local bundle. Push sends it over Wi-Fi; stage copies it to a reader plugged in over USB.\n\
                      The reader holds one collection: add puts decks into it, as import --merge-into does here.\n\
@@ -40,7 +40,7 @@ const USAGE: &str = concat!(
 const BUNDLE: &str = "collection.cobfc";
 const REVIEW_LOG: &str = "cobalt-review-log.ndjson";
 const DEVICE_DATA: &str = "/mnt/onboard/.adds/cobalt/data/flashcards";
-const MAX_BUNDLE: u64 = 32 * 1024 * 1024;
+const MAX_BUNDLE: u64 = u32::MAX as u64;
 /// The first bytes of every collection `import` writes.
 const MAGIC: &[u8] = b"CBFLASH\0";
 
@@ -168,7 +168,7 @@ fn read_collection(path: &Path) -> Result<Vec<u8>, String> {
         fs::metadata(path).map_err(|error| format!("read {}: {error}", path.display()))?;
     if metadata.len() > MAX_BUNDLE {
         return Err(format!(
-            "{} is larger than the 32 MB a reader can open. Import fewer decks into it.",
+            "{} exceeds the reader’s 32-bit file offset range (4 GiB).",
             path.display()
         ));
     }
@@ -203,10 +203,7 @@ fn read_collection(path: &Path) -> Result<Vec<u8>, String> {
 fn push(arguments: &[String]) -> Result<(), String> {
     let (file, target) = parse_push(arguments)?;
     let bytes = read_collection(Path::new(file))?;
-    let (size, grades) = match target {
-        Target::Sim => push_local(&kobo_sim::simulated_data_root("flashcards"), &bytes)?,
-        Target::Device(host) => push_remote(&host, &bytes)?,
-    };
+    let (size, grades) = deliver(&target, file, bytes)?;
     println!("Sent {file} to Flashcards.");
     println!(
         "On the reader: one collection of {}, and {} kept in its review log.",
@@ -216,8 +213,39 @@ fn push(arguments: &[String]) -> Result<(), String> {
             count => format!("{count} grades"),
         }
     );
-    println!("Flashcards opens it the next time it starts or the reader wakes.");
+    println!("Open Flashcards on your Kobo to choose decks and start a review.");
     Ok(())
+}
+
+fn import_notice(file: &str) -> String {
+    let title = Path::new(file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Collection");
+    serde_json::json!({
+        "kind": "flashcards",
+        "app": "flashcards",
+        "heading": "Flashcards updated",
+        "title": title.chars().take(100).collect::<String>(),
+        "source": "Open Flashcards to choose decks",
+    })
+    .to_string()
+}
+
+fn deliver(target: &Target, file: &str, bytes: Vec<u8>) -> Result<(u64, usize), String> {
+    let notice = import_notice(file);
+    match target {
+        Target::Sim => {
+            let inbox = kobo_sim::simulated_notices_folder().join("inbox");
+            fs::create_dir_all(&inbox).map_err(|e| format!("create notices inbox: {e}"))?;
+            let report = push_local(&kobo_sim::simulated_data_root("flashcards"), &bytes)?;
+            super::clip_delivery::announce(&inbox, "flashcards", &notice, "collection")?;
+            Ok(report)
+        }
+        Target::Device(host) => push_remote(host, bytes, &notice),
+    }
 }
 
 fn push_local(root: &Path, bytes: &[u8]) -> Result<(u64, usize), String> {
@@ -234,39 +262,96 @@ fn push_local(root: &Path, bytes: &[u8]) -> Result<(u64, usize), String> {
     Ok((bytes.len() as u64, grades))
 }
 
-fn push_remote(host: &str, bytes: &[u8]) -> Result<(u64, usize), String> {
-    let script = push_script(bytes);
+fn push_remote(host: &str, bytes: Vec<u8>, notice: &str) -> Result<(u64, usize), String> {
+    let expected = bytes.len();
+    let script = transfer_script(&bytes, notice, "INSERT_COLLECTION");
     // A large collection takes a while to cross Wi-Fi as base64.
     let timeout = super::REMOTE_COMMAND_TIMEOUT
         + Duration::from_secs(u64::try_from(bytes.len() / 200_000).unwrap_or(u64::MAX));
-    let output = super::run_remote_shell(&format!("root@{host}"), &script, timeout)
-        .map_err(super::unreachable_device)?;
+    let output = super::run_remote_shell_fed(
+        &format!("root@{host}"),
+        move |stdin| {
+            let (header, footer) = script
+                .split_once("INSERT_COLLECTION")
+                .expect("collection placeholder");
+            stdin.write_all(header.as_bytes())?;
+            // Multiples of three keep intermediate chunks free of padding.
+            for chunk in bytes.chunks(192 * 1024) {
+                stdin.write_all(super::base64_encode(chunk).as_bytes())?;
+                stdin.write_all(b"\n")?;
+            }
+            stdin.write_all(footer.as_bytes())
+        },
+        timeout,
+    )
+    .map_err(super::unreachable_device)?;
     if !output.status.success() {
         return Err(format!(
             "the reader refused the collection: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    let report = String::from_utf8_lossy(&output.stdout);
+    transfer_report(&String::from_utf8_lossy(&output.stdout), expected)
+}
+
+fn transfer_report(report: &str, expected: usize) -> Result<(u64, usize), String> {
     let field = |name: &str| {
         report
             .lines()
             .find_map(|line| line.strip_prefix(name))
             .and_then(|value| value.trim().parse::<u64>().ok())
-            .unwrap_or(0)
+            .ok_or_else(|| "The reader did not confirm the Flashcards transfer.".to_owned())
     };
+    let size = field("collection ")?;
+    if usize::try_from(size) != Ok(expected) {
+        return Err("The Flashcards collection on the reader has the wrong size.".to_owned());
+    }
     Ok((
-        field("collection "),
-        usize::try_from(field("grades ")).unwrap_or(usize::MAX),
+        size,
+        usize::try_from(field("grades ")?).unwrap_or(usize::MAX),
     ))
 }
 
-fn push_script(bytes: &[u8]) -> String {
-    let encoded = super::base64_encode(bytes);
+#[cfg(test)]
+fn push_script(bytes: &[u8], notice: &str) -> String {
+    transfer_script(bytes, notice, &super::base64_encode(bytes))
+}
+
+fn transfer_script(bytes: &[u8], notice: &str, encoded: &str) -> String {
+    let indexed = bytes.get(8..10) == Some(&5u16.to_le_bytes()[..]);
     let count = bytes.len();
     let digest = kobo_net::sha256::hex_digest(bytes);
+    let inbox = super::clip_delivery::DEVICE_INBOX;
+    let notice = super::base64_encode(notice.as_bytes());
     format!(
-        "set -eu\nroot='{DEVICE_DATA}'\nmkdir -p \"$root\"\npartial=\"$root/.{BUNDLE}.$$.writing\"\ntrap 'rm -f \"$partial\"' EXIT HUP INT TERM\nbase64 -d > \"$partial\" <<'KOBO_FLASHCARDS'\n{encoded}\nKOBO_FLASHCARDS\ntest \"$(wc -c < \"$partial\")\" = '{count}'\nset -- $(sha256sum \"$partial\"); test \"$1\" = '{digest}'\nchmod 600 \"$partial\"\nmv -f \"$partial\" \"$root/{BUNDLE}\"\nsync\nprintf 'collection %s\\n' \"$(wc -c < \"$root/{BUNDLE}\")\"\nif test -f \"$root/{REVIEW_LOG}\"; then printf 'grades %s\\n' \"$(wc -l < \"$root/{REVIEW_LOG}\")\"; else printf 'grades 0\\n'; fi\n"
+        r#"set -eu
+root='{DEVICE_DATA}'
+inbox='{inbox}'
+if {indexed}; then
+  manifest="$root/../../apps/flashcards/manifest.json"
+  version=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$manifest" 2>/dev/null | head -1)
+  if ! echo "$version" | awk -F. 'NF==3 && ($1+0>0 || $2+0>2 || ($2+0==2 && $3+0>=23)) {{ ok=1 }} END {{ exit !ok }}'; then
+    echo "Update Flashcards on your reader to version 0.2.23 or newer before importing this collection." >&2
+    exit 1
+  fi
+fi
+mkdir -p "$root" "$inbox"
+partial="$root/.{BUNDLE}.$$.writing"
+record="$inbox/.flashcards-$$.writing"
+trap 'rm -f "$partial" "$record"' EXIT HUP INT TERM
+base64 -d > "$partial" <<'KOBO_FLASHCARDS'
+{encoded}
+KOBO_FLASHCARDS
+test "$(wc -c < "$partial")" = '{count}'
+set -- $(sha256sum "$partial"); test "$1" = '{digest}'
+chmod 600 "$partial"
+printf '%s' '{notice}' | base64 -d > "$record"
+mv -f "$partial" "$root/{BUNDLE}"
+mv "$record" "$inbox/flashcards-$(date +%s)-$$.json"
+sync
+printf 'collection %s\n' "$(wc -c < "$root/{BUNDLE}")"
+if test -f "$root/{REVIEW_LOG}"; then printf 'grades %s\n' "$(wc -l < "$root/{REVIEW_LOG}")"; else printf 'grades 0\n'; fi
+"#
     )
 }
 
@@ -282,7 +367,12 @@ enum Package {
 impl Package {
     fn of(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?;
-        if extension.eq_ignore_ascii_case("apkg") {
+        if path
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("collection.apkg"))
+        {
+            Some(Self::Collection)
+        } else if extension.eq_ignore_ascii_case("apkg") {
             Some(Self::Deck)
         } else if extension.eq_ignore_ascii_case("colpkg") {
             Some(Self::Collection)
@@ -379,7 +469,7 @@ fn add(arguments: &[String]) -> Result<(), String> {
     if let Some(merged) = merged {
         println!("{merged}");
     }
-    println!("Flashcards opens it the next time it starts or the reader wakes.");
+    println!("Open Flashcards on your Kobo to choose decks and start a review.");
     Ok(())
 }
 
@@ -410,10 +500,7 @@ fn add_through(
     let arguments = import_arguments(deck, package, &made, existing.as_deref());
     let merged = run_import(&helper(), &arguments, file)?;
     let bytes = read_collection(&made)?;
-    let (size, grades) = match target {
-        Target::Sim => push_local(&kobo_sim::simulated_data_root("flashcards"), &bytes)?,
-        Target::Device(host) => push_remote(host, &bytes)?,
-    };
+    let (size, grades) = deliver(target, file, bytes)?;
     Ok((size, grades, merged))
 }
 
@@ -453,7 +540,14 @@ fn run_import(path: &Path, arguments: &[String], file: &str) -> Result<Option<St
         }
     })?;
     if output.status.success() {
-        return Ok(merge_said(&String::from_utf8_lossy(&output.stdout)));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut lines = stdout
+            .lines()
+            .filter(|line| line.starts_with("Flashcards: ") || line.starts_with("Study note: "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        lines.extend(merge_said(&stdout));
+        return Ok((!lines.is_empty()).then(|| lines.join("\n")));
     }
     Err(import_refusal(
         file,
@@ -468,13 +562,27 @@ fn import_refusal(file: &str, stderr: &str, stdout: &str) -> String {
             "The cards in {file} are already in the collection on the reader, so nothing was sent."
         );
     }
+    if stderr.contains("bundle has too many or too-large media")
+        || stderr.contains("rendered media payload")
+        || stderr.contains("bundle exceeds")
+    {
+        return "The combined collection is too large for this Kobo. Export a smaller subdeck in Anki and try again. Your Kobo is unchanged.".to_owned();
+    }
     let said = stderr
         .lines()
         .chain(stdout.lines())
         .map(str::trim)
         .rfind(|line| !line.is_empty())
         .unwrap_or("it stopped without saying why");
-    format!("{file} could not be added to Flashcards: {said}. Nothing was sent.")
+    let said = said
+        .trim_start_matches("flashcards-import: ")
+        .trim_start_matches("unsupported package: ")
+        .trim_end_matches('.');
+    let name = Path::new(file)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(file);
+    format!("Couldn’t import {name}. {said}. Nothing was sent.")
 }
 
 /// The importer's one line on what a merge left as the reader had it or
@@ -500,8 +608,8 @@ fn read_local(path: &Path) -> Result<Option<Vec<u8>>, String> {
 
 /// The collection the reader holds, read back over Wi-Fi, when it holds one.
 fn read_remote(host: &str) -> Result<Option<Vec<u8>>, String> {
-    // A collection can be 32 MB, which is a while to cross Wi-Fi as base64.
-    let timeout = super::REMOTE_COMMAND_TIMEOUT + Duration::from_secs(160);
+    // Reading an existing indexed collection can take several minutes over Wi-Fi.
+    let timeout = super::REMOTE_COMMAND_TIMEOUT + Duration::from_secs(3600);
     let output = super::run_remote_shell(&format!("root@{host}"), &read_script(), timeout)
         .map_err(super::unreachable_device)?;
     if !output.status.success() {
@@ -552,7 +660,7 @@ fn megabytes(bytes: u64) -> String {
     } else {
         #[allow(
             clippy::cast_precision_loss,
-            reason = "a collection is at most 32 MB, well inside f64"
+            reason = "32-bit shelf lengths are exact in f64"
         )]
         let megabytes = bytes as f64 / (1024.0 * 1024.0);
         format!("{megabytes:.1} MB")
@@ -646,8 +754,26 @@ mod tests {
     }
 
     #[test]
+    fn a_successful_shell_exit_without_a_complete_transfer_report_is_not_delivery() {
+        assert!(transfer_report("", 10).is_err());
+        assert!(transfer_report("collection 9\ngrades 1\n", 10).is_err());
+        assert_eq!(
+            transfer_report("collection 10\ngrades 1\n", 10),
+            Ok((10, 1))
+        );
+    }
+
+    #[test]
     fn the_device_script_checks_the_bytes_and_leaves_the_review_log_alone() {
-        let script = push_script(b"CBFLASH\0bundle");
+        let notice = import_notice("/tmp/Reader's Spanish.apkg");
+        let record: serde_json::Value = serde_json::from_str(&notice).unwrap();
+        assert_eq!(record["app"], "flashcards");
+        assert_eq!(record["title"], "Reader's Spanish");
+        let script = push_script(b"CBFLASH\0bundle", &notice);
+        assert!(!script.contains("Reader's Spanish"));
+        assert!(
+            script.find(r#"mv -f "$partial""#).unwrap() < script.find(r#"mv "$record""#).unwrap()
+        );
         assert!(script.contains("sha256sum"));
         assert!(script.contains("mv -f \"$partial\" \"$root/collection.cobfc\""));
         assert!(!script.contains("rm -f \"$root/cobalt-review-log"));
@@ -694,6 +820,7 @@ mod tests {
         let error = add(&args(&["All.colpkg", "--sim"])).unwrap_err();
         assert!(error.contains("replaces every deck"), "{error}");
         assert!(replaces_every_deck("All.COLPKG"));
+        assert!(replaces_every_deck("/tmp/Collection.apkg"));
         assert!(!replaces_every_deck("Art.apkg"));
         assert!(add(&args(&["notes.txt", "--sim"])).is_err());
     }

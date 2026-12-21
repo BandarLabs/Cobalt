@@ -3,7 +3,7 @@
 # Select and the Edit list page with it.
 wait-for Nothing to do
 tap Add a task
-wait-for New item
+wait-for New task
 type alpha
 tap Add
 wait-for Added

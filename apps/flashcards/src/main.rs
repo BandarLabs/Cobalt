@@ -4,10 +4,13 @@
 //! HTML is already converted to bounded text and semantic emphasis; no card
 //! can execute script, resolve a path, or open a network socket.
 
+mod ranges;
+#[cfg(test)]
+use kobo_flashcards_format::decode;
 use kobo_flashcards_format::{
-    card_text_font, decode, digest_hex, parse_review_log, validate_review_log, verify_card_images,
+    card_text_font, digest_hex, parse_review_log, validate_review_log, verify_card_images,
     AttachmentKind, Card, CardTextFont, CardTextSpan, FormatError, ParsedBundle, ReviewRecord,
-    DEVICE_DISTRIBUTION_DOCUMENTS, JAPANESE_FONT, MAX_BUNDLE_BYTES, MAX_REVIEW_LOG_BYTES,
+    DEVICE_DISTRIBUTION_DOCUMENTS, JAPANESE_FONT, MAX_REVIEW_LOG_BYTES,
 };
 use kobo_sdk::{
     action_id, ActionId, BandAlign, Chrome, Context, ControlState, FontHandle, Glyph, KoboApp,
@@ -20,6 +23,7 @@ mod sample;
 mod scheduler;
 mod study;
 
+use std::collections::BTreeSet;
 use std::process::ExitCode;
 use study::Study;
 
@@ -140,7 +144,9 @@ struct Flashcards {
     return_view: View,
     problem: Option<(ProblemKind, String)>,
     menu_open: bool,
-    library_download: Option<ShelfDownload>,
+    library_download: Option<ranges::Range>,
+    indexed: Option<(u32, u32)>,
+    media_read: Option<ranges::PictureRead>,
     sample_upload: Option<ShelfUpload>,
     sample_saving: bool,
     review_download: Option<ShelfDownload>,
@@ -148,7 +154,7 @@ struct Flashcards {
     review_upload: Option<ShelfUpload>,
     bundle: Option<ParsedBundle>,
     bundle_digest: String,
-    selected_deck: Option<usize>,
+    selected: BTreeSet<usize>,
     /// Today's cards and every grade's next day, once the review log is read.
     study: Option<Study>,
     /// A fixed reader day, so tests do not depend on the calendar.
@@ -173,9 +179,8 @@ struct Flashcards {
     loading_received: u64,
     loading_total: Option<u64>,
     loading_bucket: Option<u8>,
-    /// The size of the collection on screen, to notice a newer push.
-    loaded_size: Option<usize>,
-    /// A shelf listing asked for on waking, to look for a newer push.
+    /// The header contains the content digest, even for equal-sized replacements.
+    loaded_header: Vec<u8>,
     checking_shelf: bool,
     picture: Option<TilePicture>,
     media_message: Option<String>,
@@ -192,12 +197,14 @@ impl Default for Flashcards {
             problem: None,
             menu_open: false,
             library_download: None,
+            indexed: None,
+            media_read: None,
             review_download: None,
             resume_download: None,
             review_upload: None,
             bundle: None,
             bundle_digest: String::new(),
-            selected_deck: None,
+            selected: BTreeSet::new(),
             study: None,
             fixed_day: None,
             answer: false,
@@ -218,7 +225,7 @@ impl Default for Flashcards {
             loading_received: 0,
             loading_total: None,
             loading_bucket: None,
-            loaded_size: None,
+            loaded_header: Vec::new(),
             checking_shelf: false,
             picture: None,
             media_message: None,
@@ -271,10 +278,14 @@ impl Flashcards {
         })
     }
 
-    /// Cards due today in the chosen deck, or in every deck.
+    fn selection(&self) -> Option<&BTreeSet<usize>> {
+        (!self.selected.is_empty()).then_some(&self.selected)
+    }
+
+    /// Cards due today in the chosen decks, in scheduler order.
     fn active_card_ids(&self) -> Vec<i64> {
         match (&self.bundle, &self.study) {
-            (Some(bundle), Some(study)) => study.due(bundle.manifest(), self.selected_deck),
+            (Some(bundle), Some(study)) => study.due(bundle.manifest(), self.selection()),
             _ => Vec::new(),
         }
     }
@@ -293,9 +304,7 @@ impl Flashcards {
     /// Cards in the selection already done for today.
     fn reviewed_count(&self) -> usize {
         match (&self.bundle, &self.study) {
-            (Some(bundle), Some(study)) => {
-                study.cleared_today(bundle.manifest(), self.selected_deck)
-            }
+            (Some(bundle), Some(study)) => study.cleared_today(bundle.manifest(), self.selection()),
             _ => 0,
         }
     }
@@ -306,56 +315,25 @@ impl Flashcards {
             return None;
         };
         study
-            .next_due_day(bundle.manifest(), self.selected_deck)
+            .next_due_day(bundle.manifest(), self.selection())
             .map(|day| day - study.today())
     }
 
     fn selected_deck_name(&self) -> String {
-        self.selected_deck
-            .and_then(|index| self.study.as_ref()?.groups().get(index))
+        if self.selected.len() > 1 {
+            return format!("{} decks", self.selected.len());
+        }
+        self.selected
+            .first()
+            .and_then(|index| self.study.as_ref()?.groups().get(*index))
             .map_or_else(
                 || "All due cards".to_owned(),
-                |group| bounded_label(&group.name, "Imported deck"),
+                |group| deck_label(&group.name),
             )
     }
 
     fn deck_picker(&self) -> Screen {
         let choices = self.deck_choices();
-        let total = match (&self.bundle, &self.study) {
-            (Some(bundle), Some(study)) => study.due(bundle.manifest(), None).len(),
-            _ => 0,
-        };
-        let mut screen = ScreenBuilder::new("flashcards-decks").top_bar("Flashcards");
-        screen = screen.top_bar_overflow(
-            "more",
-            self.menu_open,
-            [
-                ("settings", "Review settings"),
-                ("notices", "Licences & about"),
-            ],
-        );
-        if total == 0 {
-            let reviewed = match (&self.bundle, &self.study) {
-                (Some(bundle), Some(study)) => study.cleared_today(bundle.manifest(), None),
-                _ => 0,
-            };
-            let next = self.days_until_next_overall();
-            let mut message = String::new();
-            if reviewed > 0 {
-                message.push_str(&reviewed_sentence(reviewed));
-                message.push(' ');
-            }
-            message.push_str(&next_due_sentence(next));
-            let title = if reviewed > 0 || next.is_some() {
-                "Done for today"
-            } else {
-                "No cards due"
-            };
-            return screen
-                .splash(Some(Glyph::Check), title, message)
-                .bottom_action("retry", "Read collection again")
-                .build();
-        }
         let page_count = self.deck_pages.len().max(1);
         let page = self.deck_page.min(page_count - 1);
         let indices = self
@@ -363,18 +341,75 @@ impl Flashcards {
             .get(page)
             .cloned()
             .unwrap_or_else(|| (0..choices.len()).collect());
+        self.picker_page(&choices, &indices, page, page_count)
+    }
+
+    fn picker_page(
+        &self,
+        choices: &[DeckChoice],
+        indices: &[usize],
+        page: usize,
+        page_count: usize,
+    ) -> Screen {
+        let total: usize = choices
+            .iter()
+            .filter(|c| c.group.is_some())
+            .map(|c| c.due)
+            .sum();
+        let mut screen = ScreenBuilder::new("flashcards-decks")
+            .top_bar("Flashcards")
+            .top_bar_overflow(
+                "more",
+                self.menu_open,
+                [
+                    ("refresh-collection", "Reload decks"),
+                    ("settings", "Review settings"),
+                    ("notices", "Licences & about"),
+                ],
+            );
+        if choices.is_empty() {
+            return screen
+                .splash(Some(Glyph::Check), "No cards due", next_due_sentence(None))
+                .bottom_action("retry", "Reload decks")
+                .build();
+        }
+        let selected: usize = choices
+            .iter()
+            .filter(|c| c.group.is_some() && c.checked)
+            .map(|c| c.due + c.new)
+            .sum();
+        let available = choices.iter().any(|c| c.due + c.new > 0);
+        let title = if available {
+            "Choose decks"
+        } else {
+            "Done for today"
+        };
+        let count = self.selected.len();
+        let status = if count == 0 {
+            format!("{total} due")
+        } else {
+            format!("{count} selected")
+        };
         let shown: Vec<&DeckChoice> = indices
-            .into_iter()
-            .filter_map(|index| choices.get(index))
+            .iter()
+            .filter_map(|index| choices.get(*index))
             .collect();
         screen = screen
-            .section_with_value("Choose a deck", format!("{total} due"))
+            .section_with_value(title, status)
             .rows(shown.iter().map(|choice| {
                 (
                     choice.action.clone(),
                     choice.title.clone(),
                     choice.summary.clone(),
-                    Glyph::Book,
+                    if choice.checked {
+                        Glyph::Check
+                    } else if choice.group.is_none() {
+                        Glyph::Stack
+                    } else if choice.due + choice.new > 0 {
+                        Glyph::Circle
+                    } else {
+                        Glyph::Book
+                    },
                 )
             }));
         // The cards still due in each deck as a count the runtime draws at a
@@ -387,10 +422,10 @@ impl Flashcards {
                 u32::try_from(choice.due).unwrap_or(u32::MAX),
             );
         }
-        if choices
-            .iter()
-            .any(|choice| matches!(card_text_font(&choice.title), Ok(CardTextFont::Japanese)))
-        {
+        if shown.iter().any(|choice| {
+            !choice.title.is_ascii()
+                && matches!(card_text_font(&choice.title), Ok(CardTextFont::Japanese))
+        }) {
             if let Some(font) = self.japanese_font {
                 screen = screen.reading(true).reading_font(font);
             }
@@ -403,58 +438,105 @@ impl Flashcards {
                     u16::try_from(page_count).unwrap_or(u16::MAX),
                 );
         }
+        self.picker_footer(screen, available, selected)
+    }
+
+    fn picker_footer(&self, mut screen: ScreenBuilder, available: bool, selected: usize) -> Screen {
+        if available {
+            screen = screen.fill().primary_button_with_state(
+                "start-review",
+                if selected == 0 {
+                    "Select a deck to start".to_owned()
+                } else {
+                    format!("Start review · {selected}")
+                },
+                if selected == 0 {
+                    ControlState::Disabled
+                } else {
+                    ControlState::Enabled
+                },
+            );
+        } else {
+            if self.reviewed_count() > 0 {
+                screen = screen.text(reviewed_sentence(self.reviewed_count()));
+            }
+            screen = screen
+                .text(next_due_sentence(self.days_until_next()))
+                .bottom_action("retry", "Reload decks");
+        }
         screen.build()
     }
 
-    fn days_until_next_overall(&self) -> Option<i64> {
-        let (Some(bundle), Some(study)) = (&self.bundle, &self.study) else {
-            return None;
-        };
-        study
-            .next_due_day(bundle.manifest(), None)
-            .map(|day| day - study.today())
-    }
-
-    /// One row per top-level deck with cards due or done today. A merged
-    /// collection keeps one queue per source package, but a deck is a deck.
     fn deck_choices(&self) -> Vec<DeckChoice> {
         let (Some(bundle), Some(study)) = (&self.bundle, &self.study) else {
             return Vec::new();
         };
-        let manifest = bundle.manifest();
-        let rows: Vec<(usize, usize, usize)> = (0..study.groups().len())
-            .map(|group| {
-                (
-                    group,
-                    study.due(manifest, Some(group)).len(),
-                    study.cleared_today(manifest, Some(group)),
-                )
-            })
-            .filter(|(_, due, cleared)| due + cleared > 0)
-            .collect();
+        let stats = study.deck_stats(bundle.manifest());
+        let due_decks = stats.iter().filter(|s| s.due > 0).count();
         let mut choices = Vec::new();
-        if rows.len() > 1 {
+        if due_decks > 1 {
             choices.push(DeckChoice {
                 action: "deck-all".to_owned(),
                 title: "All due cards".to_owned(),
-                summary: format!("Across {} decks", rows.len()),
-                due: study.due(manifest, None).len(),
+                summary: format!("Across {due_decks} decks"),
+                due: stats.iter().map(|s| s.due).sum(),
+                group: None,
+                checked: stats
+                    .iter()
+                    .enumerate()
+                    .all(|(i, s)| (s.due > 0) == self.selected.contains(&i)),
+                new: 0,
             });
         }
-        for (group, due, cleared) in rows {
-            let name = &study.groups()[group].name;
+        for (group, stat) in stats.iter().enumerate() {
+            let checked = self.selected.contains(&group);
+            let progress = if !stat.new.is_empty() {
+                format!("{} new to study", stat.new.len())
+            } else if stat.cleared > 0 {
+                format!("{} done today", stat.cleared)
+            } else if stat.due > 0 {
+                "Due today".to_owned()
+            } else {
+                "None due".to_owned()
+            };
             choices.push(DeckChoice {
                 action: format!("deck-{group}"),
-                title: bounded_label(name, "Imported deck"),
-                summary: if cleared == 0 {
-                    "Not started today".to_owned()
-                } else {
-                    format!("{cleared} done today")
-                },
-                due,
+                title: deck_label(&study.groups()[group].name),
+                summary: format!(
+                    "{} {} · {progress}",
+                    stat.total,
+                    if stat.total == 1 { "card" } else { "cards" }
+                ),
+                due: stat.due,
+                group: Some(group),
+                new: stat.new.len(),
+                checked,
             });
         }
         choices
+    }
+
+    fn toggle_deck(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if page_turn(action).is_some() {
+            return false;
+        }
+        let choices = self.deck_choices();
+        let Some(choice) = choices.iter().find(|c| action_id(&c.action) == action) else {
+            return false;
+        };
+        if let Some(group) = choice.group {
+            if !self.selected.remove(&group) && choice.due + choice.new > 0 {
+                self.selected.insert(group);
+            }
+        } else {
+            self.selected.clear();
+            if !choice.checked {
+                self.selected
+                    .extend(choices.iter().filter(|c| c.due > 0).filter_map(|c| c.group));
+            }
+        }
+        context.set_screen(self.screen(context));
+        true
     }
 
     fn review(&self, context: &Context) -> Screen {
@@ -628,8 +710,12 @@ impl Flashcards {
     }
 
     fn start_download(&mut self, context: &mut Context) {
-        let mut download = ShelfDownload::new(BUNDLE_NAME)
-            .at_most(usize::try_from(MAX_BUNDLE_BYTES).expect("bundle bound fits device usize"));
+        self.bundle = None;
+        self.study = None;
+        self.indexed = None;
+        self.media_read = None;
+        self.picture = None;
+        let download = ranges::Range::default();
         download.start(context);
         self.library_download = Some(download);
         self.sample_saving = false;
@@ -645,11 +731,19 @@ impl Flashcards {
         let Some(download) = self.library_download.take() else {
             return;
         };
-        let bytes = download.take();
-        self.loaded_size = Some(bytes.len());
-        match decode(&bytes) {
+        let size = download.size.unwrap_or_default();
+        let bytes = download.bytes;
+        self.loaded_header =
+            bytes[..bytes.len().min(kobo_flashcards_format::HEADER_BYTES)].to_vec();
+        match kobo_flashcards_format::decode_index(&bytes, u64::from(size)) {
             Ok(bundle) => {
-                if verify_card_images(&bundle, &bundle.manifest().review_queue.card_ids).is_err() {
+                self.indexed = (bundle.manifest().format_version
+                    == kobo_flashcards_format::INDEXED_VERSION)
+                    .then_some((u32::try_from(bytes.len()).expect("bounded index"), size));
+                if self.indexed.is_none()
+                    && verify_card_images(&bundle, &bundle.manifest().review_queue.card_ids)
+                        .is_err()
+                {
                     self.set_problem(
                         context,
                         ProblemKind::UnsafeMedia,
@@ -657,34 +751,20 @@ impl Flashcards {
                     );
                     return;
                 }
-                let needs_japanese =
-                    bundle.manifest().decks.iter().any(|deck| {
-                        matches!(card_text_font(&deck.name), Ok(CardTextFont::Japanese))
-                    }) || bundle
-                        .manifest()
-                        .review_queue
-                        .card_ids
-                        .iter()
-                        .any(|card_id| {
-                            bundle
-                                .manifest()
-                                .cards
-                                .binary_search_by_key(card_id, |card| card.id)
-                                .ok()
-                                .and_then(|index| bundle.manifest().cards.get(index))
-                                .is_some_and(|card| {
-                                    matches!(
-                                        card_text_font(&card.front),
-                                        Ok(CardTextFont::Japanese)
-                                    ) || matches!(
-                                        card_text_font(&card.back),
-                                        Ok(CardTextFont::Japanese)
-                                    ) || matches!(
-                                        card_text_font(&card.template_name),
-                                        Ok(CardTextFont::Japanese)
-                                    )
-                                })
-                        });
+                let needs_japanese = bundle
+                    .manifest()
+                    .decks
+                    .iter()
+                    .map(|deck| deck.name.as_str())
+                    .chain(bundle.manifest().cards.iter().flat_map(|card| {
+                        [
+                            card.front.as_str(),
+                            card.back.as_str(),
+                            card.template_name.as_str(),
+                        ]
+                    }))
+                    .filter(|text| !text.is_ascii())
+                    .any(|text| matches!(card_text_font(text), Ok(CardTextFont::Japanese)));
                 if needs_japanese && self.japanese_font.is_none() {
                     self.japanese_font = context.put_font(
                         JAPANESE_FONT_HANDLE,
@@ -702,7 +782,8 @@ impl Flashcards {
                 }
                 self.bundle_digest = digest_hex(&bytes);
                 self.bundle = Some(bundle);
-                self.selected_deck = None;
+                self.selected.clear();
+                self.deck_page = 0;
                 self.study = None;
                 self.answer = false;
                 self.saving = false;
@@ -737,18 +818,60 @@ impl Flashcards {
         context.set_screen(self.screen(context));
     }
 
-    fn prepare_deck_pages(&mut self, _context: &Context) {
+    fn prepare_deck_pages(&mut self, context: &Context) {
         let choices = self.deck_choices();
-        self.deck_pages = (0..choices.len())
-            .collect::<Vec<_>>()
-            .chunks(3)
-            .map(<[_]>::to_vec)
-            .collect();
+        // Reserve the page-turn controls on every trial. Measure the actual
+        // summaries and button so large type and long subdeck names still fit.
+        let metrics = context.metrics();
+        let mut pages = Vec::new();
+        let mut current = Vec::new();
+        for index in 0..choices.len() {
+            current.push(index);
+            if current.len() > 1
+                && (current.len() > 6
+                    || self
+                        .picker_page(&choices, &current, 0, 2)
+                        .diagnostics(&metrics, &Chrome::measuring(true))
+                        .has_errors())
+            {
+                current.pop();
+                pages.push(std::mem::replace(&mut current, vec![index]));
+            }
+        }
+        if !current.is_empty() {
+            pages.push(current);
+        }
+        self.deck_pages = pages;
         self.deck_page = self.deck_page.min(self.deck_pages.len().saturating_sub(1));
     }
 
-    fn select_deck(&mut self, context: &mut Context, selected: Option<usize>) {
-        self.selected_deck = selected;
+    fn start_review(&mut self, context: &mut Context) {
+        let (Some(bundle), Some(study)) = (&self.bundle, &mut self.study) else {
+            return;
+        };
+        let stats = study.deck_stats(bundle.manifest());
+        self.selected.retain(|i| {
+            stats
+                .get(*i)
+                .is_some_and(|s| s.due > 0 || !s.new.is_empty())
+        });
+        if self.selected.is_empty() || self.saving {
+            return;
+        }
+        let new: Vec<_> = self
+            .selected
+            .iter()
+            .flat_map(|i| stats[*i].new.iter().copied())
+            .collect();
+        if self.indexed.is_none() && !new.is_empty() && verify_card_images(bundle, &new).is_err() {
+            self.set_problem(
+                context,
+                ProblemKind::UnsafeMedia,
+                "A new card image could not be displayed safely.",
+            );
+            return;
+        }
+        study.set_session_new(bundle.manifest(), &new);
         self.view = View::Review;
         self.answer = false;
         self.saving = false;
@@ -758,6 +881,36 @@ impl Flashcards {
         self.menu_open = false;
         self.prepare_current_card(context);
         context.set_screen(self.screen(context));
+    }
+
+    fn return_to_decks(&mut self, context: &mut Context) {
+        if self.saving {
+            return;
+        }
+        if let (Some(bundle), Some(study)) = (&self.bundle, &mut self.study) {
+            study.set_session_new(bundle.manifest(), &[]);
+        }
+        self.view = View::Decks;
+        self.answer = false;
+        self.selected.clear();
+        self.card_page = 0;
+        self.prepare_deck_pages(context);
+        context.set_screen(self.screen(context));
+        self.check_collection(context);
+    }
+
+    fn check_collection(&mut self, context: &mut Context) {
+        if matches!(self.view, View::Decks | View::FirstUse | View::Problem)
+            && !self.checking_shelf
+            && !self.saving
+        {
+            self.checking_shelf = true;
+            context.shelf().read(
+                BUNDLE_NAME,
+                0,
+                u32::try_from(kobo_flashcards_format::HEADER_BYTES).expect("header fits"),
+            );
+        }
     }
 
     fn prepare_current_card(&mut self, context: &mut Context) {
@@ -779,10 +932,92 @@ impl Flashcards {
             return;
         };
         let image_name = image.rendered_name.as_deref().unwrap_or(&image.name);
+        if let Some((base, size)) = self.indexed {
+            let find = |name: &str| bundle.manifest().media.iter().find(|m| m.name == name);
+            let Some(item) = find(image_name) else {
+                self.media_message = Some("Image unavailable on this Kobo.".into());
+                return;
+            };
+            let Some(range) = ranges::Range::media(base, size, item) else {
+                self.media_message = Some("Invalid image location.".into());
+                return;
+            };
+            let svg = if image.mime == "image/svg+xml" {
+                let Some(source) = find(&image.name) else {
+                    self.media_message = Some("Missing SVG source.".into());
+                    return;
+                };
+                Some(source.clone())
+            } else {
+                None
+            };
+            range.start(context);
+            self.media_read = Some(ranges::PictureRead {
+                range,
+                expected: item.sha256.clone(),
+                svg,
+                raster: None,
+            });
+            self.media_message = Some("Loading image…".into());
+            return;
+        }
         let Some(bytes) = bundle.media(image_name) else {
             self.media_message = Some("Image unavailable on this Kobo.".to_owned());
             return;
         };
+        // Release the borrow of the bundle before updating the card.
+        let image = bytes.to_owned();
+        self.display_picture(context, &image);
+    }
+
+    fn advance_picture(&mut self, context: &mut Context, result: &StoreResult) -> bool {
+        let Some(mut job) = self.media_read.take() else {
+            return false;
+        };
+        let progress = job.range.advance(context, result);
+        match progress {
+            ShelfProgress::Moving { .. } | ShelfProgress::Elsewhere => {
+                self.media_read = Some(job);
+                return !matches!(progress, ShelfProgress::Elsewhere);
+            }
+            ShelfProgress::Done if digest_hex(&job.range.bytes) == job.expected => {
+                self.media_message = None;
+                if let Some(source) = job.svg.take() {
+                    if let Some(range) = self
+                        .indexed
+                        .and_then(|(base, size)| ranges::Range::media(base, size, &source))
+                    {
+                        job.raster = Some(job.range.bytes);
+                        job.range = range;
+                        job.expected = source.sha256;
+                        job.range.start(context);
+                        self.media_read = Some(job);
+                        return true;
+                    }
+                    self.media_message = Some("Invalid SVG location.".into());
+                } else if let Some(raster) = job.raster {
+                    if kobo_flashcards_format::rasterize_svg(&job.range.bytes)
+                        .is_ok_and(|png| png == raster)
+                    {
+                        self.display_picture(context, &raster);
+                    } else {
+                        self.media_message = Some("Image could not be verified.".into());
+                    }
+                } else {
+                    self.display_picture(context, &job.range.bytes);
+                }
+            }
+            _ => {
+                self.media_message =
+                    Some("Image changed or damaged. Reload the collection.".into());
+            }
+        }
+        self.repaginate_card(context);
+        context.set_screen(self.screen(context));
+        true
+    }
+
+    fn display_picture(&mut self, context: &mut Context, bytes: &[u8]) {
         let decoded = if context.panel_shows_colour() {
             kobo_image::decode_colour(bytes)
         } else {
@@ -792,7 +1027,14 @@ impl Flashcards {
             self.media_message = Some("Image could not be displayed safely.".to_owned());
             return;
         };
-        let Ok(picture) = decoded.fit(900, 480) else {
+        // A picture can be the entire prompt. Give it the review width
+        // even when the original is a small thumbnail.
+        let fitted = if self.answer {
+            decoded.fit(900, 480)
+        } else {
+            decoded.fit_enlarging(900, 480)
+        };
+        let Ok(picture) = fitted else {
             self.media_message = Some("Image could not fit the review area.".to_owned());
             return;
         };
@@ -946,6 +1188,7 @@ impl Flashcards {
             }
             ShelfProgress::Failed(StoreError::Missing) => {
                 self.library_download = None;
+                self.loaded_header.clear();
                 self.view = View::FirstUse;
                 context.set_screen(self.screen(context));
             }
@@ -954,7 +1197,7 @@ impl Flashcards {
                 self.set_problem(
                     context,
                     ProblemKind::Corrupt,
-                    "The collection could not be read from storage. Send it again with kobo flashcards push.",
+                    "Couldn’t read the collection. Reload decks or send the file again from your computer.",
                 );
             }
             ShelfProgress::Elsewhere => return false,
@@ -1037,7 +1280,6 @@ impl Flashcards {
         self.pending_grade = None;
         self.pending_review = None;
         self.media_message = None;
-        self.prepare_deck_pages(context);
         self.prepare_current_card(context);
         context.set_screen(self.screen(context));
     }
@@ -1171,6 +1413,9 @@ impl KoboApp for Flashcards {
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if self.media_read.is_some() {
+            return;
+        }
         if action == action_id("more") {
             self.menu_open = true;
             context.set_screen(self.screen(context));
@@ -1188,10 +1433,7 @@ impl KoboApp for Flashcards {
             } else if matches!(self.view, View::Settings | View::Notices) {
                 self.close_supporting_screen(context);
             } else if self.view == View::Review {
-                self.view = View::Decks;
-                self.answer = false;
-                self.card_page = 0;
-                context.set_screen(self.screen(context));
+                self.return_to_decks(context);
             }
             return;
         }
@@ -1211,9 +1453,12 @@ impl KoboApp for Flashcards {
             context.set_screen(self.screen(context));
         } else if action == action_id("screen-back") {
             self.close_supporting_screen(context);
-        } else if action == action_id("retry") {
+        } else if action == action_id("retry") || action == action_id("refresh-collection") {
             self.start_download(context);
-        } else if action == action_id("sample") {
+        } else if action == action_id("sample")
+            && self.view == View::FirstUse
+            && !self.checking_shelf
+        {
             let mut upload = ShelfUpload::new(BUNDLE_NAME, sample::collection());
             upload.start(context);
             self.sample_upload = Some(upload);
@@ -1224,16 +1469,11 @@ impl KoboApp for Flashcards {
             self.view = View::Loading;
             context.set_screen(self.screen(context));
         } else if action == action_id("choose-deck") || action == action_id("back-decks") {
-            self.view = View::Decks;
-            self.answer = false;
-            self.prepare_deck_pages(context);
-            context.set_screen(self.screen(context));
-        } else if action == action_id("deck-all") {
-            self.select_deck(context, None);
-        } else if let Some(index) = self.study.as_ref().and_then(|study| {
-            (0..study.groups().len()).find(|index| action == action_id(&format!("deck-{index}")))
-        }) {
-            self.select_deck(context, Some(index));
+            self.return_to_decks(context);
+        } else if self.view == View::Decks && action == action_id("start-review") {
+            self.start_review(context);
+        } else if self.view == View::Decks && self.toggle_deck(context, action) {
+            return;
         } else if let Some(forward) = page_turn(action) {
             self.move_page(context, forward);
         } else if let Some(index) = (0..self.notice_documents.len())
@@ -1261,6 +1501,9 @@ impl KoboApp for Flashcards {
     /// starts, so the collection is looked at again and today moves on.
     /// Nothing is reread in the middle of a card: the owner is looking at it.
     fn on_resume(&mut self, context: &mut Context) {
+        if self.media_read.is_some() {
+            return;
+        }
         let today = self.today();
         if let (Some(bundle), Some(study)) = (&self.bundle, &mut self.study) {
             if !self.saving && study.set_today(bundle.manifest(), today) {
@@ -1272,13 +1515,36 @@ impl KoboApp for Flashcards {
                 context.set_screen(self.screen(context));
             }
         }
-        if matches!(self.view, View::Decks | View::FirstUse | View::Problem)
-            && self.library_download.is_none()
-            && self.sample_upload.is_none()
-        {
-            self.checking_shelf = true;
-            context.shelf().list();
+        self.check_collection(context);
+    }
+
+    fn on_open_document(&mut self, context: &mut Context, id: String) {
+        if id == BUNDLE_NAME && !self.saving && self.media_read.is_none() {
+            if self.view == View::Review {
+                self.return_to_decks(context);
+            } else {
+                self.check_collection(context);
+            }
         }
+    }
+
+    fn on_foreground(&mut self, context: &mut Context) {
+        self.on_resume(context);
+    }
+
+    fn on_shelf(&mut self, context: &mut Context, name: &str, result: StoreResult) {
+        if name == BUNDLE_NAME && std::mem::take(&mut self.checking_shelf) {
+            if let StoreResult::ShelfRead { bytes, .. } = result {
+                if bytes != self.loaded_header
+                    && matches!(self.view, View::Decks | View::FirstUse | View::Problem)
+                {
+                    self.menu_open = false;
+                    self.start_download(context);
+                }
+            }
+            return;
+        }
+        self.on_store(context, result);
     }
 
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
@@ -1286,19 +1552,8 @@ impl KoboApp for Flashcards {
     }
 
     fn on_store(&mut self, context: &mut Context, result: StoreResult) {
-        if let StoreResult::Shelf(items) = &result {
-            if std::mem::take(&mut self.checking_shelf) {
-                let size = items
-                    .iter()
-                    .find(|(name, _)| name == BUNDLE_NAME)
-                    .and_then(|(_, size)| usize::try_from(*size).ok());
-                if size.is_some() && size != self.loaded_size {
-                    self.start_download(context);
-                }
-            }
-            return;
-        }
-        if self.advance_library_download(context, &result) {
+        if self.advance_picture(context, &result) || self.advance_library_download(context, &result)
+        {
             return;
         }
         if self.advance_sample_upload(context, &result) {
@@ -1374,6 +1629,9 @@ impl KoboApp for Flashcards {
 
 #[derive(Clone, Debug)]
 struct DeckChoice {
+    group: Option<usize>,
+    checked: bool,
+    new: usize,
     action: String,
     title: String,
     summary: String,
@@ -1440,24 +1698,15 @@ fn first_use_screen(metrics: &kobo_sdk::DisplayMetrics, menu_open: bool) -> Scre
         if heading {
             screen = screen.heading("No collection yet");
         }
-        // No sentence before the button: it said what the button and the
-        // section under it already say, and at the largest text size held
-        // sideways the two commands had no room left under it.
         screen
-            .primary_button("sample", "Start with the sample")
-            // The two commands, each set apart and whole. The sentence these
-            // replace carried a run of spaces in the middle of a filename and
-            // left out where the bundle goes, so typing it as shown failed.
-            .section("Your own Anki deck")
-            .command("kobo flashcards import deck.apkg --merge collection.cobfc")
-            .text("Then send it over Wi-Fi:")
-            .command("kobo flashcards push collection.cobfc")
-            .bottom_action("retry", "Read collection again")
+            .text("In Cobalt on your Mac, open Flashcards and choose Import Deck.")
+            .primary_button("retry", "Reload decks")
+            .button("sample", "Try a sample deck")
+            .section("From the command line")
+            .command("kobo send deck.apkg")
             .build()
     };
-    // Held sideways at the largest text size the panel cannot hold the
-    // heading as well as both commands whole. The commands cannot be
-    // shortened and the bar already names the app, so the heading goes.
+    // Leave room for both actions at the largest landscape text size.
     let full = build(true);
     if full
         .diagnostics(metrics, &Chrome::measuring(true))
@@ -1478,7 +1727,7 @@ fn problem_screen(kind: ProblemKind, message: &str, menu_open: bool) -> Screen {
         .top_bar("Flashcards")
         .top_bar_overflow("more", menu_open, [("notices", "Licences & about")])
         .error_state(format!("{title}\n\n{message}"))
-        .bottom_action("retry", "Read collection again")
+        .bottom_action("retry", "Reload decks")
         .build()
 }
 
@@ -1980,7 +2229,7 @@ fn bundle_rejection_message(error: &FormatError) -> String {
         "This collection was made by an older kobo flashcards. Import the deck again on your computer and send it. Your grades on this Kobo are kept."
             .to_owned()
     } else {
-        "The collection on this Kobo is damaged or incomplete. Import the deck again on your computer and send it with kobo flashcards push."
+        "The collection on this Kobo is damaged or incomplete. Import the deck again from your computer."
             .to_owned()
     }
 }
@@ -2105,6 +2354,13 @@ fn side_text(card: &Card, answer: bool) -> &str {
     } else {
         &card.front
     }
+}
+
+fn deck_label(name: &str) -> String {
+    if let Some((parent, child)) = name.rsplit_once("::") {
+        return bounded_label(&format!("{child} · {parent}"), "Imported deck");
+    }
+    bounded_label(name, "Imported deck")
 }
 
 fn bounded_label(value: &str, fallback: &str) -> String {
@@ -2455,10 +2711,7 @@ mod tests {
         assert_eq!(app.view, View::FirstUse);
         let screen = app.screen(&context);
         assert!(screen_text(&screen, "No collection yet"));
-        assert!(screen_text(
-            &screen,
-            "kobo flashcards push collection.cobfc"
-        ));
+        assert!(screen_text(&screen, "kobo send deck.apkg"));
         assert!(screen
             .diagnostics(&CLARA_BW_METRICS, &Chrome::default())
             .issues
@@ -2568,6 +2821,148 @@ mod tests {
     }
 
     #[test]
+    fn a_newly_delivered_collection_replaces_the_first_use_screen_on_resume() {
+        let (mut values, mut blobs, mut writes) =
+            (TestMaps::new(), TestMaps::new(), TestMaps::new());
+        let mut runner = kobo_sdk::AppRunner::new(Flashcards::default());
+        let commands = runner.start();
+        pump_transfers(&mut runner, commands, &mut values, &mut blobs, &mut writes);
+        assert_eq!(runner.app().view, View::FirstUse);
+        blobs.insert(BUNDLE_NAME.to_owned(), sample::collection());
+        let commands = runner.resume();
+        pump_transfers(&mut runner, commands, &mut values, &mut blobs, &mut writes);
+        assert_eq!(runner.app().view, View::Decks);
+        assert!(!runner.app().deck_choices().is_empty());
+    }
+
+    #[test]
+    fn four_of_nine_decks_stay_selected_across_pages_and_again_stays_in_scope() {
+        install_fonts();
+        let mut m = fixture_bundle(true).manifest().clone();
+        m.sources[0].note_count = 9;
+        m.sources[0].card_count = 9;
+        for id in 3..=9 {
+            let mut deck = m.decks[1].clone();
+            deck.id = id;
+            deck.name = format!("Topic {id}");
+            m.decks.push(deck);
+            let mut note = m.notes[0].clone();
+            note.id = id;
+            note.guid = format!("guid-{id}");
+            m.notes.push(note);
+            m.cards.push(fixture_card(id, id));
+            m.review_queue.card_ids.push(id);
+            m.review_queue.review_count += 1;
+            m.review_queue.decks.push(DeckQueue {
+                source_index: 0,
+                root_deck_id: id,
+                card_ids: vec![id],
+                new_count: 0,
+                learning_count: 0,
+                review_count: 1,
+            });
+        }
+        for (deck, topic) in m.decks.iter_mut().zip([
+            "Anatomy",
+            "Biochemistry",
+            "Cell biology",
+            "Ecology",
+            "Genetics",
+            "Immunology",
+            "Microbiology",
+            "Neuroscience",
+            "Physiology",
+        ]) {
+            deck.name = topic.to_owned();
+        }
+        let bytes = encode(m, BTreeMap::new()).unwrap();
+        let mut app = Flashcards {
+            bundle_digest: digest_hex(&bytes),
+            bundle: Some(decode(&bytes).unwrap()),
+            japanese_font: Some(JAPANESE_FONT_HANDLE),
+            view: View::Decks,
+            ..Flashcards::default()
+        };
+        app.open_study();
+        let ctx = kobo_sdk::AppRunner::new(Flashcards::default());
+        app.prepare_deck_pages(&ctx.context());
+        assert!(app.deck_pages.len() > 1);
+        let groups = [0, 5, 6, 8];
+        let expected = groups.map(|i| app.study.as_ref().unwrap().groups()[i].deck_id);
+        let mut runner = kobo_sdk::AppRunner::new(app);
+        for group in groups {
+            let index = runner
+                .app()
+                .deck_pages
+                .iter()
+                .position(|page| page.contains(&(group + 1)))
+                .unwrap();
+            for _ in runner.app().deck_page..index {
+                runner.action(action_id("deck-page-next"));
+            }
+            assert_eq!(runner.app().deck_page, index);
+            runner.action(action_id(&format!("deck-{group}")));
+        }
+        assert_eq!(runner.app().selected.len(), 4);
+        let screen = runner.app().deck_picker();
+        assert!(screen
+            .layout_with(&CLARA_BW_METRICS, &Chrome::measuring(true))
+            .nodes
+            .iter()
+            .any(|n| n.text_lines.iter().any(|s| s.contains("4 selected"))));
+        assert!(!screen
+            .diagnostics(&CLARA_BW_METRICS, &Chrome::measuring(true))
+            .has_errors());
+        if let Some(file) = std::env::var_os("FLASHCARDS_SELECTION_PREVIEW") {
+            std::fs::write(file, render_png(&screen, &PictureCache::default(), None)).unwrap();
+        }
+        runner.action(action_id("start-review"));
+        assert_eq!(runner.app().view, View::Review);
+        let ids = runner.app().active_card_ids();
+        assert_eq!(ids.len(), 4);
+        assert!(ids.iter().all(|id| expected.contains(id)));
+        runner.action(action_id("answer"));
+        let commands = runner.action(action_id("again"));
+        pump_transfers(
+            &mut runner,
+            commands,
+            &mut TestMaps::new(),
+            &mut TestMaps::new(),
+            &mut TestMaps::new(),
+        );
+        let after = runner.app().active_card_ids();
+        assert_eq!(after.last(), ids.first());
+        assert_eq!(after.len(), 4);
+        assert!(after.iter().all(|id| expected.contains(id)));
+    }
+
+    #[test]
+    fn deck_selection_is_explicit_and_start_uses_the_selected_cards() {
+        install_fonts();
+        let mut app = Flashcards {
+            bundle: Some(fixture_bundle(true)),
+            japanese_font: Some(JAPANESE_FONT_HANDLE),
+            view: View::Decks,
+            ..Flashcards::default()
+        };
+        app.open_study();
+        let mut runner = kobo_sdk::AppRunner::new(app);
+        runner.action(action_id("start-review"));
+        assert_eq!(runner.app().view, View::Decks);
+        runner.action(action_id("deck-0"));
+        runner.action(action_id("deck-1"));
+        assert_eq!(runner.app().selected.len(), 2);
+        runner.action(action_id("start-review"));
+        assert_eq!(runner.app().view, View::Review);
+        assert_eq!(runner.app().active_card_ids().len(), 2);
+        runner.action(action_id("choose-deck"));
+        runner.action(action_id("deck-all"));
+        runner.action(action_id("deck-1"));
+        runner.action(action_id("start-review"));
+        assert_eq!(runner.app().active_card_ids().len(), 1);
+    }
+
+    #[test]
     fn the_sample_deck_loads_after_writing() {
         use kobo_sdk::{AppRunner, StoreRequest, StoreResult};
 
@@ -2609,7 +3004,7 @@ mod tests {
         pump_transfers(&mut runner, commands, &mut values, &mut blobs, &mut writes);
         let commands = runner.action(action_id("sample"));
         pump_transfers(&mut runner, commands, &mut values, &mut blobs, &mut writes);
-        for action in ["deck-0", "answer", "good"] {
+        for action in ["deck-0", "start-review", "answer", "good"] {
             let commands = runner.action(action_id(action));
             pump_transfers(&mut runner, commands, &mut values, &mut blobs, &mut writes);
         }
@@ -2645,7 +3040,7 @@ mod tests {
         });
         let commands = runner.start();
         pump_transfers(&mut runner, commands, &mut values, &mut blobs, &mut writes);
-        for action in ["sample", "deck-0", "answer"] {
+        for action in ["sample", "deck-0", "start-review", "answer"] {
             let commands = runner.action(action_id(action));
             pump_transfers(&mut runner, commands, &mut values, &mut blobs, &mut writes);
         }
@@ -2768,6 +3163,7 @@ mod tests {
             pump_transfers(runner, commands, &mut values, &mut blobs, &mut writes);
         };
         act(&mut runner, "deck-0");
+        act(&mut runner, "start-review");
         let missed = runner.app().current_card().expect("a card").id;
         act(&mut runner, "answer");
         act(&mut runner, "again");
@@ -3027,7 +3423,7 @@ mod tests {
         app.grade_now(1, Grade::Good);
         let choices = app.deck_choices();
         let due: Vec<usize> = choices.iter().map(|choice| choice.due).collect();
-        assert_eq!(due, [1, 0, 1]);
+        assert_eq!(due, [1, 0]);
         let badges: Vec<Option<u32>> = app
             .deck_picker()
             .nodes
@@ -3040,7 +3436,7 @@ mod tests {
             .collect();
         assert_eq!(
             badges,
-            [Some(1), None, Some(1)],
+            [Some(1), None],
             "a finished deck carries a count, or a due one does not"
         );
         assert!(choices
@@ -3115,10 +3511,7 @@ mod tests {
                 };
                 let first_use = first_use_screen(&metrics, false);
                 assert_fits("first use", &first_use);
-                assert!(screen_text(
-                    &first_use,
-                    "kobo flashcards push collection.cobfc"
-                ));
+                assert!(screen_text(&first_use, "kobo send deck.apkg"));
                 assert_fits("opening", &loading_screen(&context, 0, None, false));
                 assert_fits(
                     "reading the bundle",

@@ -3085,7 +3085,7 @@ mod tests {
                 super::TaskError::Unreachable,
                 true
             ),
-            "Zotero did not answer, or its certificate is not one this reader trusts."
+            "Zotero did not answer or its certificate could not be verified. Check the server address."
         );
         let refused = super::explain_failure(
             super::Awaiting::Collections,

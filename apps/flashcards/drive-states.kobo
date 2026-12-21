@@ -1,8 +1,8 @@
 # The deck list's menu: review settings and the licences page, after the
 # sample deck is started.
 wait-for No collection yet
-tap Start with the sample
-wait-for Choose a deck
+tap Try a sample deck
+wait-for Choose decks
 clean
 shot decks
 tap-id more
@@ -12,11 +12,11 @@ expect Information shown during review
 clean
 shot settings
 tap Back
-wait-for Choose a deck
+wait-for Choose decks
 tap-id more
 tap Licences & about
 wait-for On this device
 clean
 shot about
 tap Done
-wait-for Choose a deck
+wait-for Choose decks

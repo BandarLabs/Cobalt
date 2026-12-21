@@ -1227,6 +1227,7 @@ dependencies = [
  "kobo-image",
  "kobo-json",
  "kobo-sdk",
+ "kobo-text",
  "kobo-ui",
 ]
 

@@ -1281,6 +1281,16 @@ fn a_received_file_is_kept_under_a_safe_name_and_matched_to_the_app_that_opens_i
     assert!(pdf["choices"][0]["purpose"].is_string());
     assert_eq!(pdf["choices"][0]["replaces"], Value::Null);
 
+    for (name, replaces) in [
+        ("study.apkg", Value::Null),
+        ("all.COLPKG", json!("collection of decks")),
+        ("collection.apkg", json!("collection of decks")),
+    ] {
+        let reply = page.post_bytes(&format!("/api/send/file?name={name}"), b"deck");
+        assert_eq!(reply.json()["app"]["name"], "flashcards");
+        assert_eq!(reply.json()["app"]["replaces"], replaces);
+    }
+
     // A name that tries to leave its folder, hide, or pass as an option
     // arrives as a plain file name in the folder made for it.
     let scratch = desk.root.join("scratch");

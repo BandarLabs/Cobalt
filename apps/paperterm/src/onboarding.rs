@@ -28,7 +28,7 @@ pub(super) fn setup() -> Screen {
         .secondary(
             "It finds this Kobo and pairs Paperterm on it, so there is nothing to type here.",
         )
-        .action_pair(("welcome", "Back"), ("trust", "Next"))
+        .primary_button("trust", "Next")
         .build()
 }
 /// The one step the computer cannot take for the owner: the runtime reads
@@ -39,7 +39,7 @@ pub(super) fn trust() -> Screen {
         .top_bar("Connect a computer")
         .heading("2. Reopen Cobalt once")
         .text("After the first pairing, close Cobalt and open it again so this Kobo trusts the computer.")
-        .action_pair(("setup", "Back"), ("start", "Next"))
+        .primary_button("start", "Next")
         .build()
 }
 pub(super) fn start() -> Screen {
@@ -49,7 +49,7 @@ pub(super) fn start() -> Screen {
         .text("Run this and leave the terminal open:")
         .command("kobo stream terminal")
         .secondary("Keep the computer awake. If kobo stream init could not reach this Kobo, enter the address and code it printed.")
-        .action_pair(("trust", "Back"), ("enter-address", "Enter address"))
+        .primary_button("enter-address", "Enter address")
         .build()
 }
 pub(super) fn preview() -> Screen {

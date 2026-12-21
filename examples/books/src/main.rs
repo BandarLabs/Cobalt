@@ -96,12 +96,6 @@ const FILTER: &str = "shelf-filter";
 const SORT: &str = "shelf-sort";
 /// How many recently opened books are remembered.
 const RECENT_LIMIT: usize = 24;
-/// How many covers are kept in the store.
-///
-/// An application's store holds 256 values. The rest are left for the
-/// reading record, the two records here, and whatever comes next; a book
-/// past this many has its cover read again when it is next on the panel.
-const KEPT_COVERS: usize = 200;
 /// How many decoded covers are held in memory at once.
 const HELD_COVERS: usize = 48;
 
@@ -675,6 +669,21 @@ impl Books {
         for document in &mut documents {
             self.name(document);
         }
+        // A replacement can have the same library ID. Drop both old pixels
+        // and any pending store replies before showing the new edition.
+        let valid = |id: &str| {
+            self.described.get(id).is_some_and(|known| {
+                documents
+                    .iter()
+                    .any(|doc| doc.id == id && known.is_of(doc.bytes, &doc.listed))
+            })
+        };
+        let before = self.covers.len();
+        self.covers.retain(|id, _| valid(id));
+        self.loading.retain(|_, id| valid(id));
+        if self.covers.len() != before {
+            self.placed.clear();
+        }
         self.documents = documents;
     }
 
@@ -758,7 +767,11 @@ impl Books {
             },
             View::Printed => self.printed_or_home(context),
         };
-        context.set_screen(screen);
+        // Local cache reads arrive separately. Keep the previous page up
+        // until every visible hit is resolved. Never wait on EPUB reads.
+        if !matches!(self.view, View::Home | View::Shelf(_)) || !self.waiting_for_covers() {
+            context.set_screen(screen);
+        }
         self.read_next(context);
     }
 
@@ -1101,18 +1114,25 @@ impl Books {
                 Some(author) => slot.secondary(author),
                 None => slot,
             };
+            let finished = place
+                .as_ref()
+                .is_some_and(|book| book.pages > 0 && book.page >= book.pages);
             let slot = match place {
                 Some(place) if place.page == 0 => slot.secondary("In progress"),
-                Some(place) if place.page >= place.pages && place.pages > 0 => {
-                    slot.secondary("Finished").progress(100)
-                }
+                Some(_) if finished => slot.secondary("Finished").progress(100),
                 Some(place) => slot
                     .secondary(format!("Page {} of {}", place.page, place.pages))
                     .progress(place.percent()),
                 None => slot,
             };
-            slot.spacer(Space::Medium)
-                .outlined_button(CONTINUE, "Continue reading")
+            slot.spacer(Space::Medium).outlined_button(
+                CONTINUE,
+                if finished {
+                    "Open book"
+                } else {
+                    "Continue reading"
+                },
+            )
         });
         let Some(picture) = picture else {
             return about(screen);
@@ -1972,6 +1992,9 @@ impl Books {
         let document = self.documents.get(index)?.clone();
         self.on_panel.insert(document.id.clone());
         self.want(context, &document);
+        if self.waiting_for_covers() {
+            return None;
+        }
         let (width, height) = tile_pixels(context);
         if let Some(thumb) = self.covers.get(&document.id) {
             let key = format!("cover:{}", document.id);
@@ -2012,12 +2035,19 @@ impl Books {
         let (width, height) = context.metrics().tile_body(TileShape::Square);
         let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
         let (cover_width, cover_height) = tile_pixels(context);
+        // Schedule the whole stack before drawing any temporary jackets.
+        for &index in members.iter().take(3) {
+            let document = self.documents[index].clone();
+            self.on_panel.insert(document.id.clone());
+            self.want(context, &document);
+        }
+        if self.waiting_for_covers() {
+            return None;
+        }
         let mut thumbs = Vec::new();
         let mut key = format!("pile:{width}x{height}");
         for (place, &index) in members.iter().take(3).enumerate() {
             let document = self.documents[index].clone();
-            self.on_panel.insert(document.id.clone());
-            self.want(context, &document);
             let thumb = match self.covers.get(&document.id) {
                 Some(thumb) => {
                     key.push_str(&format!(":c{}", document.id));
@@ -2137,6 +2167,10 @@ impl Books {
         Some(reference)
     }
 
+    fn waiting_for_covers(&self) -> bool {
+        self.loading.values().any(|id| self.on_panel.contains(id))
+    }
+
     /// Queues a book on the panel to have its cover read or fetched.
     fn want(&mut self, context: &mut Context, document: &Document) {
         if self.covers.contains_key(&document.id) || self.record == Record::Unread {
@@ -2236,16 +2270,11 @@ impl Books {
         let thumb = description.cover.as_deref().and_then(|cover| {
             covers::thumbnail(cover, width, height, context.panel_shows_colour())
         });
-        let kept = self
-            .described
-            .values()
-            .filter(|book| matches!(book.cover, Cover::Kept(_)))
-            .count();
+        // Keep reading positions and library state out of competition
+        // with regenerable artwork. The runtime evicts the oldest cache keys.
         let cover = match &thumb {
             None => Cover::Missing,
-            Some(thumb) => match covers::to_png(thumb)
-                .filter(|png| kept < KEPT_COVERS && png.len() <= MAX_STORE_VALUE)
-            {
+            Some(thumb) => match covers::to_png(thumb).filter(|png| png.len() <= MAX_STORE_VALUE) {
                 Some(png) => {
                     let key = covers::key(id, size, &listed);
                     context.store().save(key.clone(), png);
@@ -2282,10 +2311,12 @@ impl Books {
             HELD_COVERS
         };
         if self.covers.len() >= limit {
+            // Retain neighbouring pages when making room for one more book.
             let away: Vec<String> = self
                 .covers
                 .keys()
                 .filter(|held| !self.on_panel.contains(*held))
+                .take(self.covers.len() + 1 - limit)
                 .cloned()
                 .collect();
             for held in away {
@@ -3191,6 +3222,18 @@ impl Books {
         if self.describing.as_deref() == Some(id) {
             self.describing = None;
             self.describe(context, id, bytes);
+            if matches!(self.view, View::Home | View::Shelf(_))
+                && self.wanted.iter().any(|next| self.on_panel.contains(next))
+            {
+                self.read_next(context);
+                if self
+                    .describing
+                    .as_ref()
+                    .is_some_and(|next| self.on_panel.contains(next))
+                {
+                    return;
+                }
+            }
         }
         if let View::Opening(index) = self.view {
             if let Some(document) = self.documents.get(index).cloned() {
@@ -3254,7 +3297,11 @@ impl Books {
                 return;
             }
         }
-        self.read_next(context);
+        if matches!(self.view, View::Home | View::Shelf(_)) && self.on_panel.contains(id) {
+            self.show(context);
+        } else {
+            self.read_next(context);
+        }
     }
 
     fn on_cover(&mut self, context: &mut Context, key: &str, result: StoreResult) {
@@ -3273,7 +3320,10 @@ impl Books {
             // Gone from the store, or unreadable: read the book again.
             known.cover = Cover::Unkept;
         }
-        if matches!(self.view, View::Home | View::Shelf(_)) {
+        if matches!(self.view, View::Home | View::Shelf(_))
+            && self.on_panel.contains(&id)
+            && !self.waiting_for_covers()
+        {
             self.show(context);
         }
     }
@@ -3482,7 +3532,7 @@ impl KoboApp for Books {
             }
             return;
         }
-        if key.starts_with("cover-") && !matches!(result, StoreResult::Saved { .. }) {
+        if key.starts_with("cache.cover-") && !matches!(result, StoreResult::Saved { .. }) {
             // The cover did not fit. It is read from the book again next time.
             for known in self.described.values_mut() {
                 if known.cover == Cover::Kept(key.to_owned()) {
@@ -4425,6 +4475,71 @@ mod tests {
         assert_eq!(notes.kind.badge(), "md");
     }
 
+    #[test]
+    fn cached_covers_arrive_as_one_screen_and_survive_a_return_to_home() {
+        let mut described = std::collections::BTreeMap::new();
+        let mut entries = Vec::new();
+        for name in ["Alpha", "Beta", "Gamma", "Delta"] {
+            let id = format!("0/{name}.epub");
+            entries.push(entry(&id, name, 1, 4096, true));
+            described.insert(
+                id.clone(),
+                covers::Described {
+                    bytes: 4096,
+                    listed: name.to_owned(),
+                    title: Some(name.to_owned()),
+                    author: None,
+                    cover: covers::Cover::Kept(covers::key(&id, 4096, name)),
+                },
+            );
+        }
+        let mut runner = AppRunner::new(Books::empty());
+        runner.start();
+        answer_start(
+            &mut runner,
+            None,
+            covers::encode_described(&described, kobo_sdk::MAX_STORE_VALUE)
+                .map(|mut parts| parts.remove(0)),
+            None,
+        );
+        let commands = runner.device_result(DeviceResult::Library {
+            entries,
+            truncated: false,
+        });
+        let asked: Vec<_> = commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Command::Store(StoreRequest::Load { key }) if key.contains("cover-") => {
+                    Some(key.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(asked.len() >= 2);
+        let screens = |commands: &[Command]| {
+            commands
+                .iter()
+                .filter(|c| matches!(c, Command::SetScreen(_)))
+                .count()
+        };
+        assert_eq!(screens(&commands), 0);
+        let png = covers::to_png(&covers::board("Alpha")).unwrap();
+        for (idx, key) in asked.iter().rev().enumerate() {
+            let result = runner.store_result(StoreResult::Loaded {
+                key: key.clone(),
+                value: Some(png.clone()),
+            });
+            assert_eq!(screens(&result), usize::from(idx + 1 == asked.len()));
+        }
+        let mut docs = runner.app().documents.clone();
+        let first_id = runner.app().covers.keys().next().unwrap().clone();
+        runner.app_mut().take_documents(docs.clone());
+        assert!(runner.app().covers.contains_key(&first_id));
+        let book = docs.iter_mut().find(|doc| doc.id == first_id).unwrap();
+        book.bytes += 1;
+        runner.app_mut().take_documents(docs);
+        assert!(!runner.app().covers.contains_key(&first_id));
+    }
     #[test]
     fn a_book_on_the_panel_is_read_once_for_its_cover_name_and_author_and_they_are_kept() {
         let book = a_book_with_a_cover();

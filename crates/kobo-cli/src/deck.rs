@@ -8,9 +8,11 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = concat!(
-    "usage: kobo deck init [--preset build|home] [--home DIR]\n\
-                     \x20      kobo deck set PAD [--page NAME] --label LABEL [--detail TEXT] \
+    "usage: kobo deck init [--preset build|home|media|focus|apps] [--home DIR]\n\
+                     \x20      kobo deck add-page --preset build|home|media|focus|apps [--home DIR]\n\
+                     \x20      kobo deck set PAD [--page NAME] --label LABEL [--detail TEXT] [--icon NAME] \
                      (--run CMD | --url URL | --launch APP) [--confirm | --no-confirm] [--home DIR]\n\
+                     \x20      kobo deck icons\n\
                      \x20      kobo deck ls [--home DIR]\n\
                      \x20      kobo deck show [--json | --editor] [--home DIR]\n\
                      \x20      kobo deck push ",
@@ -22,7 +24,7 @@ const USAGE: &str = concat!(
     crate::targets::saved_reader_note!(),
 );
 const DEFAULT_PAGE: &str = "Home";
-const MAX_PAGES: usize = 6;
+const MAX_PAGES: usize = 32;
 /// How many pads one page holds.
 ///
 /// Fifteen, because that is how many the reader's deck draws: three rows of
@@ -42,6 +44,7 @@ const LOCAL_PAIRING: &str = "local|assigned";
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Key {
     label: String,
+    icon: String,
     detail: String,
     run: String,
     confirm: bool,
@@ -69,7 +72,14 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         return super::print_command_help(USAGE);
     }
     match arguments.first().map(String::as_str) {
-        Some("init") => init(&arguments[1..]),
+        Some("init") => init(&arguments[1..], false),
+        Some("add-page") => init(&arguments[1..], true),
+        Some("icons") if arguments.len() == 1 => {
+            for (name, _) in kobo_ui::Glyph::DECK_ICONS {
+                println!("{name}");
+            }
+            Ok(())
+        }
         Some("set") => set(&arguments[1..]),
         Some("ls") => list(&arguments[1..], false),
         Some("show") => show(&arguments[1..]),
@@ -78,19 +88,22 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     }
 }
 
-fn init(arguments: &[String]) -> Result<(), String> {
+fn init(arguments: &[String], append: bool) -> Result<(), String> {
     let (preset, home) = parse_init(arguments)?;
     let directory = config_dir(home)?;
     fs::create_dir_all(&directory)
         .map_err(|error| format!("create {}: {error}", directory.display()))?;
     println!("Deck config directory ready: {}", directory.display());
     let Some(preset) = preset else {
+        if append {
+            return Err(USAGE.to_owned());
+        }
         println!("Assign pads with kobo deck set. A paired Deck picks up each change by itself.");
         println!("Or start from one: kobo deck init --preset build, or --preset home.");
         return Ok(());
     };
     let path = config_path(home)?;
-    if path.exists() {
+    if !append && path.exists() {
         return Err(format!(
             "{} already exists; a preset would write over what is on it",
             path.display()
@@ -98,7 +111,23 @@ fn init(arguments: &[String]) -> Result<(), String> {
     }
     let project =
         env::current_dir().map_err(|error| format!("find the folder this was run in: {error}"))?;
-    let layout = preset.layout(&project, cfg!(target_os = "macos"));
+    let mut layout = preset.layout(&project, cfg!(target_os = "macos"));
+    if path.exists() {
+        let mut current = load(&path)?;
+        let name = &layout.pages[0].name;
+        if current
+            .pages
+            .iter()
+            .any(|page| page.name.eq_ignore_ascii_case(name))
+        {
+            return Err(format!("A page named {name} already exists."));
+        }
+        if current.pages.len() >= MAX_PAGES {
+            return Err("Deck already has 32 pages.".into());
+        }
+        current.pages.append(&mut layout.pages);
+        layout = current;
+    }
     write_layout(&path, &layout)?;
     println!(
         "Wrote the {} preset to {}: {} pad(s) across {} page(s).",
@@ -134,6 +163,9 @@ enum Preset {
     Build,
     /// What the same person reaches for when they put the laptop down.
     Home,
+    Media,
+    Focus,
+    Apps,
 }
 
 impl Preset {
@@ -141,6 +173,9 @@ impl Preset {
         match self {
             Self::Build => "build",
             Self::Home => "home",
+            Self::Media => "media",
+            Self::Focus => "focus",
+            Self::Apps => "apps",
         }
     }
 
@@ -148,6 +183,9 @@ impl Preset {
         match name {
             "build" => Some(Self::Build),
             "home" => Some(Self::Home),
+            "media" => Some(Self::Media),
+            "focus" => Some(Self::Focus),
+            "apps" => Some(Self::Apps),
             _ => None,
         }
     }
@@ -162,19 +200,85 @@ impl Preset {
     fn layout(self, project: &Path, macos: bool) -> Layout {
         let keys = match self {
             Self::Build => build_keys(project),
-            Self::Home if macos => mac_home_keys(),
-            Self::Home => linux_home_keys(),
+            Self::Apps if macos => ["Safari", "Mail", "Calendar", "Notes", "Finder", "Music"]
+                .into_iter()
+                .map(|app| {
+                    (
+                        app,
+                        "open app",
+                        format!("open -a {}", shell_quote(app)),
+                        false,
+                    )
+                })
+                .collect(),
+            Self::Apps => vec![
+                (
+                    "Web",
+                    "open browser",
+                    "xdg-open https://www.wikipedia.org".into(),
+                    false,
+                ),
+                ("Mail", "compose mail", "xdg-email".into(), false),
+                ("Files", "home folder", "xdg-open .".into(), false),
+            ],
+            Self::Home | Self::Media | Self::Focus => {
+                let mut keys = if macos {
+                    mac_home_keys()
+                } else {
+                    linux_home_keys()
+                };
+                keys.retain(|(label, ..)| match self {
+                    Self::Media => matches!(
+                        *label,
+                        "Play" | "Pause" | "Next" | "Louder" | "Quieter" | "Mute"
+                    ),
+                    Self::Focus => {
+                        matches!(*label, "Timer" | "Pause" | "Mute" | "Screen off" | "Lock")
+                    }
+                    _ => true,
+                });
+                keys
+            }
         };
         Layout {
             pages: vec![Page {
                 name: match self {
                     Self::Build => "Build".to_owned(),
                     Self::Home => "Home".to_owned(),
+                    Self::Media => "Media".to_owned(),
+                    Self::Focus => "Focus".to_owned(),
+                    Self::Apps => "Apps".to_owned(),
                 },
                 keys: keys
                     .into_iter()
                     .map(|(label, detail, run, confirm)| Key {
                         label: label.to_owned(),
+                        icon: match label {
+                            "Test" => "test",
+                            "Format" => "keyboard",
+                            "Lint" => "check",
+                            "Build" => "build",
+                            "Status" => "status",
+                            "Pull" => "download",
+                            "Deploy" => "terminal",
+                            "Play" => "play",
+                            "Pause" => "pause",
+                            "Next" => "next",
+                            "Louder" => "volume-up",
+                            "Quieter" => "volume-down",
+                            "Mute" => "headphones",
+                            "Timer" => "timer",
+                            "Screen off" => "power",
+                            "Lock" => "lock",
+                            "Safari" | "Web" => "web",
+                            "Music" => "music",
+                            "Calendar" => "calendar",
+                            "Notes" => "note",
+                            "Finder" | "Files" => "folder",
+                            "Mail" => "mail",
+                            _ => "default",
+                        }
+                        .into(),
                         detail: detail.to_owned(),
                         run,
                         confirm,
@@ -297,7 +401,7 @@ fn parse_init(arguments: &[String]) -> Result<(Option<Preset>, Option<&str>), St
             "--preset" => {
                 let name = arguments.get(at + 1).ok_or_else(|| USAGE.to_owned())?;
                 preset = Some(Preset::from_name(name).ok_or_else(|| {
-                    format!("unknown preset {name}; the presets are build and home")
+                    format!("unknown preset {name}; choose build, home, media, focus or apps")
                 })?);
                 at += 2;
             }
@@ -342,6 +446,11 @@ fn set(arguments: &[String]) -> Result<(), String> {
         let key = Key {
             label: assignment.label,
             detail: assignment.detail,
+            icon: assignment.icon.unwrap_or_else(|| {
+                page.keys
+                    .get(pad - 1)
+                    .map_or_else(|| "default".into(), |key| key.icon.clone())
+            }),
             run: assignment.run,
             confirm: assignment
                 .confirm
@@ -388,10 +497,11 @@ fn list(arguments: &[String], json: bool) -> Result<(), String> {
         for (index, key) in page.keys.iter().enumerate() {
             let confirm = if key.confirm { "  confirm" } else { "" };
             println!(
-                "  {:<2}  {:<16}  {:<40}  {}{confirm}",
+                "  {:<2}  {:<16}  {:<40}  {:<12}  {}{confirm}",
                 index + 1,
                 key.label,
                 key.detail,
+                key.icon,
                 key.run
             );
         }
@@ -404,7 +514,7 @@ fn list(arguments: &[String], json: bool) -> Result<(), String> {
 fn editor(layout: &Layout) -> serde_json::Value {
     serde_json::json!({"pages": layout.pages.iter().map(|page| {
         serde_json::json!({"name": page.name, "keys": page.keys.iter().map(|key| {
-            serde_json::json!({"label":key.label, "detail":key.detail, "run":key.run, "confirm":key.confirm})
+            serde_json::json!({"label":key.label, "detail":key.detail,"icon":key.icon, "run":key.run, "confirm":key.confirm})
         }).collect::<Vec<_>>()})
     }).collect::<Vec<_>>()})
 }
@@ -480,6 +590,7 @@ fn push(arguments: &[String]) -> Result<(), String> {
 struct Assignment<'a> {
     pad: usize,
     page: Option<String>,
+    icon: Option<String>,
     label: String,
     detail: String,
     run: String,
@@ -495,6 +606,39 @@ fn confirmation_flag(previous: Option<bool>, flag: &str) -> Result<bool, String>
     }
 }
 
+fn assignment_command(
+    run: Option<String>,
+    url: Option<String>,
+    launch: Option<String>,
+) -> Result<(String, String, String), String> {
+    let kinds = [run.is_some(), url.is_some(), launch.is_some()]
+        .into_iter()
+        .filter(|set| *set)
+        .count();
+    if kinds != 1 {
+        return Err(USAGE.to_owned());
+    }
+    Ok(if let Some(command) = run {
+        ("Run".to_owned(), String::new(), command)
+    } else if let Some(target) = url {
+        if !target.starts_with("https://") && !target.starts_with("http://") {
+            return Err("--url must start with http:// or https://".to_owned());
+        }
+        (
+            url_label(&target),
+            url_detail(&target),
+            open_url_command(&target),
+        )
+    } else {
+        let app = launch.expect("launch");
+        (
+            title_case(&app, MAX_LABEL),
+            format!("launch {app}"),
+            launch_command(&app),
+        )
+    })
+}
+
 fn parse_set(arguments: &[String]) -> Result<Assignment<'_>, String> {
     let Some(pad) = arguments.first() else {
         return Err(USAGE.to_owned());
@@ -506,6 +650,7 @@ fn parse_set(arguments: &[String]) -> Result<Assignment<'_>, String> {
         .ok_or_else(|| format!("pad must be 1 through {MAX_KEYS}"))?;
     let mut page = None;
     let mut label = None;
+    let mut icon = None;
     let mut detail = None;
     let mut run = None;
     let mut url = None;
@@ -521,6 +666,12 @@ fn parse_set(arguments: &[String]) -> Result<Assignment<'_>, String> {
             }
             "--label" => {
                 label = Some(owned_flag(arguments, index, "--label")?);
+                index += 2;
+            }
+            "--icon" => {
+                let name = owned_flag(arguments, index, "--icon")?;
+                validate_icon(&name)?;
+                icon = Some(name);
                 index += 2;
             }
             "--detail" => {
@@ -550,32 +701,7 @@ fn parse_set(arguments: &[String]) -> Result<Assignment<'_>, String> {
             _ => return Err(USAGE.to_owned()),
         }
     }
-    let kinds = [run.is_some(), url.is_some(), launch.is_some()]
-        .into_iter()
-        .filter(|set| *set)
-        .count();
-    if kinds != 1 {
-        return Err(USAGE.to_owned());
-    }
-    let (default_label, default_detail, command) = if let Some(command) = run {
-        ("Run".to_owned(), String::new(), command)
-    } else if let Some(target) = url {
-        if !target.starts_with("https://") && !target.starts_with("http://") {
-            return Err("--url must start with http:// or https://".to_owned());
-        }
-        (
-            url_label(&target),
-            url_detail(&target),
-            open_url_command(&target),
-        )
-    } else {
-        let app = launch.expect("launch");
-        (
-            title_case(&app, MAX_LABEL),
-            format!("launch {app}"),
-            launch_command(&app),
-        )
-    };
+    let (default_label, default_detail, command) = assignment_command(run, url, launch)?;
     let label = label.unwrap_or(default_label);
     let detail = detail.unwrap_or(default_detail);
     validate_label(&label)?;
@@ -591,6 +717,7 @@ fn parse_set(arguments: &[String]) -> Result<Assignment<'_>, String> {
         page,
         label,
         detail,
+        icon,
         run: command,
         confirm,
         home,
@@ -719,6 +846,7 @@ impl Layout {
                             .set("id", stable_id(&page.name, &key.label, &key.run).as_str())
                             .set("label", key.label.as_str())
                             .set("detail", key.detail.as_str())
+                            .set("icon", key.icon.as_str())
                             .set("confirm", key.confirm)
                             .set("state", "idle")
                             .build()
@@ -846,6 +974,16 @@ fn validate_label(label: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_icon(icon: &str) -> Result<(), String> {
+    if kobo_ui::Glyph::deck_icon(icon).is_some() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Unknown icon '{icon}'. Run kobo deck icons to list available names."
+        ))
+    }
+}
+
 fn validate_detail(detail: &str) -> Result<(), String> {
     if detail.chars().count() > MAX_DETAIL {
         return Err(format!("detail must be at most {MAX_DETAIL} characters"));
@@ -888,6 +1026,7 @@ fn parse_toml(source: &str) -> Result<Layout, String> {
             }
             key = Some(Key {
                 label: String::new(),
+                icon: "default".into(),
                 detail: String::new(),
                 run: String::new(),
                 confirm: false,
@@ -907,6 +1046,7 @@ fn parse_toml(source: &str) -> Result<Layout, String> {
             match field {
                 "label" => key.label = value,
                 "detail" => key.detail = value,
+                "icon" => key.icon = value,
                 "run" => key.run = value,
                 "confirm" => key.confirm = parse_bool(&value, number + 1)?,
                 other => {
@@ -934,10 +1074,15 @@ fn parse_toml(source: &str) -> Result<Layout, String> {
     if let Some(page) = current.take() {
         pages.push(page);
     }
-    if pages.is_empty() {
-        return Err("deck.toml needs between 1 and 6 pages".to_owned());
+    validate_pages(&pages)?;
+    Ok(Layout { pages })
+}
+
+fn validate_pages(pages: &[Page]) -> Result<(), String> {
+    if !(1..=MAX_PAGES).contains(&pages.len()) {
+        return Err("deck.toml needs between 1 and 32 pages".to_owned());
     }
-    for page in &pages {
+    for page in pages {
         validate_page_name(&page.name)?;
         if !(1..=MAX_KEYS).contains(&page.keys.len()) {
             return Err(format!(
@@ -948,6 +1093,7 @@ fn parse_toml(source: &str) -> Result<Layout, String> {
         for key in &page.keys {
             validate_label(&key.label)?;
             validate_detail(&key.detail)?;
+            validate_icon(&key.icon)?;
             if key.run.trim().is_empty() {
                 return Err(format!(
                     "key '{}' on page '{}' has no command",
@@ -956,10 +1102,7 @@ fn parse_toml(source: &str) -> Result<Layout, String> {
             }
         }
     }
-    if pages.len() > MAX_PAGES {
-        return Err("deck.toml needs between 1 and 6 pages".to_owned());
-    }
-    Ok(Layout { pages })
+    Ok(())
 }
 
 fn finish_key(page: &mut Option<Page>, key: Option<Key>) -> Result<(), String> {
@@ -1024,6 +1167,10 @@ fn write_layout(path: &Path, layout: &Layout) -> Result<(), String> {
             push_toml_string(&mut body, &key.label);
             body.push_str("\ndetail = ");
             push_toml_string(&mut body, &key.detail);
+            if key.icon != "default" {
+                body.push_str("\nicon = ");
+                push_toml_string(&mut body, &key.icon);
+            }
             body.push_str("\nrun = ");
             push_toml_string(&mut body, &key.run);
             body.push_str("\nconfirm = ");
@@ -1186,6 +1333,7 @@ mod tests {
         let page = page_mut(&mut layout, "Home").unwrap();
         page.keys.push(Key {
             label: "Pad".into(),
+            icon: "default".into(),
             detail: String::new(),
             run: "private_command".into(),
             confirm: true,
@@ -1195,6 +1343,34 @@ mod tests {
             "private_command"
         );
         assert!(!layout.to_json().contains("private_command"));
+    }
+
+    #[test]
+    fn preset_pages_and_icon_edits_preserve_existing_keys() {
+        let root = home();
+        let owner = root.display().to_string();
+        let path = config_path(Some(&owner)).unwrap();
+        let run = |args_in: &[&str]| {
+            let mut options = args(args_in);
+            options.extend(args(&["--home", &owner]));
+            command(&options)
+        };
+        run(&["set", "1", "--launch", "Notes", "--icon", "note"]).unwrap();
+        run(&["set", "1", "--launch", "Notes"]).unwrap();
+        for preset in ["media", "focus", "apps", "build"] {
+            run(&["add-page", "--preset", preset]).unwrap();
+        }
+        let saved = load(&path).unwrap();
+        assert_eq!(saved.pages.len(), 5);
+        assert_eq!(saved.pages[0].keys[0].icon, "note");
+        assert_eq!(saved.pages[1].keys[0].icon, "play");
+        assert!(saved.to_json().contains(r#""icon":"play""#));
+        assert!(run(&["add-page", "--preset", "media"]).is_err());
+        assert!(run(&["set", "1", "--launch", "Notes", "--icon", "unknown"]).is_err());
+        assert_eq!(saved, load(&path).unwrap());
+        run(&["set", "1", "--launch", "Notes", "--icon", "default"]).unwrap();
+        assert_eq!(load(&path).unwrap().pages[0].keys[0].icon, "default");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
