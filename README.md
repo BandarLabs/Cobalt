@@ -168,7 +168,7 @@ Screenshots are from a Kobo Clara BW or its simulator.
 </tr>
 <tr>
 <td width="33%" valign="top"><a href="apps/zotero-reader/README.md"><img width="230" src="docs/media/site/apps/zotero-reader.png" alt="The opening of Darwin's On the Origin of Species, read from a Zotero library's indexed text on a Kobo"></a><br><b><a href="apps/zotero-reader/README.md">Stacks</a></b><br>Browse Zotero collections, read metadata and indexed paper text, and keep papers available offline. Needs an account.</td>
-<td width="33%" valign="top"><a href="apps/stash/README.md"><img width="230" src="docs/media/site/apps/stash.png" alt="Stash on a Kobo listing three unread Web Clipper articles by published date, with sort and filter buttons in the bar."></a><br><b><a href="apps/stash/README.md">Stash</a></b><br>Read your Web Clipper saves, mark them read, and tag them.</td>
+<td width="33%" valign="top"><a href="apps/stash/README.md"><img width="230" src="docs/media/site/apps/stash.png" alt="Stash on a Kobo listing four unread Web Clipper articles by published date, with sort and filter buttons in the bar."></a><br><b><a href="apps/stash/README.md">Stash</a></b><br>Read your Web Clipper saves, mark them read, and tag them.</td>
 <td width="33%" valign="top"><a href="apps/sudoku/README.md"><img width="230" src="docs/media/site/apps/sudoku.png" alt="An original Sudoku puzzle with pencil notes, an answer entered in grey and the selected square's row, column and box shaded"></a><br><b><a href="apps/sudoku/README.md">Sudoku</a></b><br>Play 600 original Sudoku puzzles with pencil notes, undo and saved games.</td>
 </tr>
 <tr>

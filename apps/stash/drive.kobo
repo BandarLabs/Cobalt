@@ -2,16 +2,16 @@
 # starting the simulator. Unseeded store shows the empty splash instead.
 wait 500
 expect Stash
-expect 3/5 unread
-expect The Quiet Work of Mending
-expect How Tide Tables Are Made
-expect-missing A Field Guide to Small Gardens
+expect 4/5 unread
+expect Ten simple rules for structuring papers
+expect Good enough practices
+expect-missing Accuracy and Precision
 clean
 shot home
 # A note opens as a page of text with its tags under it.
-tap The Quiet Work of Mending
-wait-for conversation with the person
-expect #craft #repair
+tap Ten simple rules for structuring papers
+wait-for Good scientific writing is essential
+expect #writing #science
 expect Back
 clean
 shot note
@@ -20,20 +20,20 @@ tap-id toggle-read
 wait-idle
 expect Unread
 tap-id 4294967295
-wait-for 2/5 unread
-expect-missing The Quiet Work of Mending
+wait-for 3/5 unread
+expect-missing Ten simple rules for structuring papers
 # Filter: the read-state choices, then every tag a note carries, paged to fit.
 tap-id filter
 wait-for Read state
-expect #craft
+expect #neuroscience
 expect Unread
 clean
 shot filter
-tap #maps
+tap #neuroscience
 wait-idle
 tap-id 4294967295
-wait-for Unread · #maps · Published date
-expect Why Maps Keep Their Edges
-expect-missing How Tide Tables Are Made
+wait-for Unread · #neuroscience · Published date
+expect Could a Neuroscientist
+expect-missing Good enough practices
 clean
 shot filtered
