@@ -1281,6 +1281,16 @@ fn a_received_file_is_kept_under_a_safe_name_and_matched_to_the_app_that_opens_i
     assert!(pdf["choices"][0]["purpose"].is_string());
     assert_eq!(pdf["choices"][0]["replaces"], Value::Null);
 
+    for (name, replaces) in [
+        ("study.apkg", Value::Null),
+        ("all.COLPKG", json!("collection of decks")),
+        ("collection.apkg", json!("collection of decks")),
+    ] {
+        let reply = page.post_bytes(&format!("/api/send/file?name={name}"), b"deck");
+        assert_eq!(reply.json()["app"]["name"], "flashcards");
+        assert_eq!(reply.json()["app"]["replaces"], replaces);
+    }
+
     // A name that tries to leave its folder, hide, or pass as an option
     // arrives as a plain file name in the folder made for it.
     let scratch = desk.root.join("scratch");
@@ -2603,4 +2613,74 @@ fn panel_actions_check_reader_file_type_and_single_use_before_starting() {
     assert_eq!(commands.len(), 1);
     assert!(commands[0].starts_with("feeds push "));
     assert!(commands[0].ends_with("/feed.opml --reader kobo"));
+}
+
+#[cfg(unix)]
+#[test]
+fn anki_downloads_are_opt_in_and_replacing_the_collection_requires_consent() {
+    use std::fs;
+    let (running, desk) = running("anki-web");
+    let page = running.open();
+    fs::write(
+        desk.root.join("config/readers"),
+        "reader = clara\nserial = N365410043013\naddress = 192.168.1.20\npaired = yes\n",
+    )
+    .unwrap();
+    let folder = desk.root.join("home/Downloads");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("before.apkg"), b"old").unwrap();
+    let request = |action: &str, name: &str| {
+        page.post(
+            "/api/anki/downloads",
+            &json!({"action":action,"name":name}).to_string(),
+        )
+    };
+    assert_eq!(
+        request("list", "").json(),
+        json!({"enabled":false,"files":[]})
+    );
+    assert_eq!(
+        request("enable", "").json(),
+        json!({"enabled":true,"files":[]})
+    );
+    for name in [
+        "one.COLPKG",
+        "collection.apkg",
+        ".pending.apkg",
+        "draft.apkg.part",
+        "notes.txt",
+    ] {
+        fs::write(folder.join(name), b"test").unwrap();
+    }
+    std::os::unix::fs::symlink(folder.join("before.apkg"), folder.join("link.apkg")).unwrap();
+    assert_eq!(
+        request("list", "").json()["files"],
+        json!(["collection.apkg", "one.COLPKG"])
+    );
+    for name in ["../one.COLPKG", "before.apkg", "link.apkg"] {
+        assert_eq!(request("import", name).status, 400);
+    }
+    assert_eq!(
+        request("ignore", "one.COLPKG").json()["files"],
+        json!(["collection.apkg"])
+    );
+    assert_eq!(request("import", "one.COLPKG").status, 400);
+    let offered = request("import", "collection.apkg").json();
+    assert_eq!(offered["app"]["name"], "flashcards");
+    assert_eq!(offered["app"]["replaces"], "collection of decks");
+    let mut body = json!({"upload":offered["upload"],"to":"flashcards","reader":"clara"});
+    assert_eq!(page.post("/api/send/start", &body.to_string()).status, 400);
+    assert!(desk.commands().is_empty());
+    body["replace"] = json!(true);
+    let job = page.post("/api/send/start", &body.to_string()).json();
+    let report = page.finished(job["job"].as_u64().unwrap());
+    assert!(report["text"]
+        .as_str()
+        .unwrap()
+        .contains("send collection.apkg --to flashcards --replace --reader clara"));
+    assert_eq!(
+        request("disable", "").json(),
+        json!({"enabled":false,"files":[]})
+    );
+    assert!(!desk.root.join("config/offer-anki-downloads").exists());
 }

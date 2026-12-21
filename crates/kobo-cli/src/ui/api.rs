@@ -23,6 +23,7 @@ use kobo_app_store::Ed25519PublicKey;
 use kobo_protocol::DeviceError;
 use serde_json::{json, Value};
 
+mod anki;
 mod panels;
 
 use super::arrival;
@@ -57,6 +58,11 @@ pub const GOODBYE: &str = "/api/goodbye";
 /// route to the rules for its method without anybody remembering to add the
 /// new one to the test.
 pub const ROUTES: &[Route] = &[
+    Route {
+        method: "POST",
+        path: "/api/anki/downloads",
+        handle: anki::change,
+    },
     Route {
         method: "GET",
         path: "/logo.svg",
@@ -462,6 +468,8 @@ pub struct Machine {
     pub host: Host,
     /// What `kobo report` writes, without paths.
     pub report: Report,
+    /// Optional suggestions for Anki packages downloaded since opt-in.
+    pub anki: Mutex<anki::Watch>,
     /// Files received and not yet sent.
     pub uploads: Mutex<Uploads>,
     /// Held while a file is arriving, so that one arrives at a time. Without
@@ -541,6 +549,9 @@ impl Machine {
         };
         let shopfront = Shopfront::bundled()?;
         let pictures = Pictures::open(Pictures::folder_here(), shopfront.pictures());
+        let home = kobo_abi::home_directory().unwrap_or_default();
+        let config = delivery::config_root();
+        let anki = Mutex::new(anki::Watch::start(&home, &config));
         Ok(Self {
             program,
             readers,
@@ -558,12 +569,13 @@ impl Machine {
             attached: Box::new(surroundings::kobos_attached),
             network: Box::new(|| crate::connect::local_subnet().is_some()),
             locate: Box::new(readers::find_all),
-            home: kobo_abi::home_directory().unwrap_or_default(),
-            config: delivery::config_root(),
+            home,
+            config,
             backups: crate::backup::root()?,
             agent: queue::Agent::here(),
             host: Box::new(crate::installed_host),
             report: Box::new(|| crate::report::build(false)),
+            anki,
             uploads: Mutex::default(),
             receiving: Mutex::default(),
             store: Mutex::default(),
@@ -1913,6 +1925,10 @@ fn receive_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(received) => received,
         Err(refusal) => return refusal,
     };
+    offer_upload(machine, upload, bytes)
+}
+
+fn offer_upload(machine: &Machine, upload: Upload, bytes: u64) -> Response {
     let mut answer = json!({ "upload": upload.id, "name": upload.name, "bytes": bytes });
     match detect::choose(&detect::candidates(&upload.folder.join(&upload.name)), None) {
         Ok(companion) => {
@@ -1922,6 +1938,11 @@ fn receive_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
             {
                 answer["app"]["title"] = json!("Audiobooks");
                 answer["app"]["purpose"] = json!("audio files to listen to");
+            }
+            if companion == Companion::Flashcards
+                && crate::flashcards::replaces_every_deck(&upload.name)
+            {
+                answer["app"]["replaces"] = json!("collection of decks");
             }
         }
         Err(detect::ChooseError::Ambiguous(offered)) => {
@@ -1946,6 +1967,14 @@ fn receive_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
 /// was. The caller holds `receiving`, so one file arrives at a time.
 fn receive(machine: &Machine, request: &mut Request<'_>) -> Result<(Upload, u64), Response> {
     let name = safe_name(&request.head.query("name").unwrap_or_default());
+    store_upload(machine, name, |file| request.save(file))
+}
+
+fn store_upload(
+    machine: &Machine,
+    name: String,
+    save: impl FnOnce(&mut fs::File) -> Result<u64, Malformed>,
+) -> Result<(Upload, u64), Response> {
     let id = {
         let Ok(mut uploads) = machine.uploads.lock() else {
             return Err(failed("the received files could not be listed"));
@@ -1957,7 +1986,7 @@ fn receive(machine: &Machine, request: &mut Request<'_>) -> Result<(Upload, u64)
     let received = fs::create_dir_all(&folder)
         .and_then(|()| fs::File::create(folder.join(&name)))
         .map_err(|_| Malformed::Incomplete)
-        .and_then(|mut file| request.save(&mut file));
+        .and_then(|mut file| save(&mut file));
     match received {
         Ok(bytes) => Ok((Upload { id, folder, name }, bytes)),
         Err(why) => {
@@ -2060,6 +2089,10 @@ fn send_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(upload) => upload,
         Err(refusal) => return refusal,
     };
+    if crate::flashcards::replaces_every_deck(&upload.name) && body["replace"] != true {
+        keep(machine, upload);
+        return bad("Confirm replacing every deck on the reader first.");
+    }
     // The name lost any leading dash when the file was received, so it
     // cannot be read as an option wherever on the line it stands.
     arguments.insert(1, upload.name.clone());

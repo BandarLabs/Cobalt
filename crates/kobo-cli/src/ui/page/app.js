@@ -55,7 +55,7 @@ import {
   withoutReader,
 } from "/path.mjs";
 
-import { panels, appTool, accountsPanel, renderTasks, deckPanel } from "/panels.mjs";
+import { panels, appTool, accountsPanel, renderTasks, deckPanel, isAnki, ankiLink, ankiSummary } from "/panels.mjs";
 
 const token = document.querySelector('meta[name="kobo-token"]').content;
 
@@ -385,17 +385,19 @@ async function loadAccounts() {
   return desk.accounts;
 }
 
-function toolLink(id, reader) {
+function toolLink(id, reader, label) {
   const tool = appTool(id,desk.accounts);
   if (!tool) return null;
   return h("a", { class:"button", href:"#tools", onclick:() => {
     if (reader?.wifi) desk.name = reader.wifi;
     desk.tool = tool;
     if (tool === "accounts") desk.account = id;
-  } }, tool === "accounts" ? "Connect account" : "Open settings");
+  } }, label || (tool === "accounts" ? "Connect account" : "Open settings"));
 }
 
 function openPanel() {
+  desk.closeAnki?.();
+  desk.closeAnki = null;
   const place = view.place;
   if (!["settings", "tools", "service"].includes(place)) return;
   const root = slots[place];
@@ -424,7 +426,7 @@ function openPanel() {
   const feedback = (text, failed = false) => {
     message.replaceChildren(...(text ? [note(text, failed)] : []));
   };
-  async function run(work, keep = false) {
+  async function run(work, keep = false, success) {
     if (form.disabled) return;
     form.disabled = true;
     feedback("Working…");
@@ -435,7 +437,7 @@ function openPanel() {
           const job = follow(result.job, () => feedback(job.title), resolve);
         });
         if (!done.ok) throw new Error(whyFailed(done) || done.text || "The command failed.");
-        const summary = done.text.trim() || "Finished.";
+        const summary = success || done.text.trim() || "Finished.";
         if (keep) feedback(summary);
         else await load(summary);
       } else if (result?.kept) feedback(result.said);
@@ -528,7 +530,7 @@ function openPanel() {
           select("Keep Wi-Fi on", String(wifi.on), [["true", "On"], ["false", "Off"]],
             value => run(() => change("/api/reader/wifi/set", { reader, on: value === "true" })))))];
     }
-    if (what === "flashcards") return [h("p", null, "Choose an Anki deck (.apkg) in Send to Kobo."), link("Send a deck", "send")];
+    if (what === "flashcards") return ankiPanel(reader);
     if (what === "birds") {
       const source = h("input", { class: "field", type: "url", placeholder: "Station URL", "aria-label": "Station URL", value: data.source ?? "" });
       return [group(row("Birds listener", data.cause || data.state, data.running ? button("Stop", () => helper("stop")) :
@@ -568,7 +570,7 @@ function openPanel() {
     ];
   }
 
-  const ui = { h, button, primary, select, reader, desk, change, upload, feedback, run, openPanel, volumes:view.state.readers };
+  const ui = { h, shape, button, primary, select, reader, desk, change, upload, feedback, run, openPanel, volumes:view.state.readers };
   async function load(result = "", failed = false) {
     try {
       if (service) {
@@ -623,7 +625,10 @@ function openPanel() {
         } else {
           const live = h("div");
           content.replaceChildren(live);
-          if (spec.tasks) content.append(renderTasks(ui,spec.tasks));
+          if (spec.tasks) {
+            const tasks = renderTasks(ui,spec.tasks);
+            content.append(what === "flashcards" ? h("details",{class:"whole"},h("summary",null,"Collection tools"),tasks) : tasks);
+          }
           if (what === "musicstand") content.append(h("div",{class:"actions"},
             button("Install models",() => helper("models")),
             button("Install band model",() => helper("models",{band:true})),
@@ -1362,6 +1367,7 @@ function drawAppPage() {
       h("ol", { class: "steps reading" }, app.setup.map(step => h("li", null,
         prose(step.text),
         step.link && h("p", null, h("a", { href: step.link.url, target: "_blank", rel: "noopener noreferrer" }, step.link.label)),
+        /^kobo send .+\.(?:apkg|colpkg)(?:\s|$)/i.test(step.command) && toolLink("flashcards",reader,"Import from Anki"),
         step.command && h("p", { class: "row command" }, h("code", null, step.command), copyButton(step.command))))),
     ],
   ].flat(Infinity).filter(Boolean));
@@ -1518,9 +1524,89 @@ slots.send.append(
     addressSaid),
   h("div", { class: "part" }, h("h2", null, "Waiting for the reader"), queueArea));
 
+function ankiPanel(reader) {
+  const chooser = h("input", { type:"file", hidden:true, accept:".apkg,.colpkg", onchange: () => {
+    const file = chooser.files[0];
+    chooser.value = "";
+    if (!file) return;
+    if (!isAnki(file.name)) return problem.replaceChildren(note("Choose an Anki deck (.apkg) or collection (.colpkg).",true));
+    problem.replaceChildren();
+    receive(file, reader);
+  }});
+  const problem = h("div", { role:"alert" });
+  const status = h("div", { role:"status" });
+  const pick = primary("Import deck…", () => chooser.click());
+  const search = h("input", { class:"field", type:"search", placeholder:"Search decks by topic", "aria-label":"Search AnkiWeb" });
+  const find = h("a", { class:"button", href:ankiLink(""), target:"_blank", rel:"noopener noreferrer" }, "Search AnkiWeb ↗");
+  search.addEventListener("input", () => { find.href = ankiLink(search.value); });
+  search.addEventListener("keydown", event => {
+    if (event.key === "Enter") { event.preventDefault(); find.click(); }
+  });
+  const suggestions = h("div",{class:"group anki-downloads"});
+  const enabled = h("input", { type:"checkbox", disabled:true, onchange:() => refresh(enabled.checked ? "enable" : "disable") });
+  let timer, disposed = false, revision = 0, lastFiles = null;
+  desk.closeAnki = () => { disposed = true; clearTimeout(timer); desk.drawAnki = null; };
+  desk.drawAnki = () => {
+    const { file, job, jobFor, starting } = view.send;
+    const busy = Boolean(job?.running || starting || file.stage !== "idle");
+    pick.disabled = busy;
+    for (const item of suggestions.querySelectorAll("button")) item.disabled = busy;
+    const current = jobFor === "file" && isAnki(job?.fileName || job?.title) ? job : null;
+    const nodes = current ? [current.running && h("p",null,current.title || "Sending "+current.fileName+"…"),sendStatus(current)] : !isAnki(file.name) ? [] :
+      file.stage === "idle" ? [note(file.problem,true)] : fileView(file,null,Boolean(starting));
+    status.replaceChildren(...nodes.filter(Boolean));
+  };
+  async function refresh(action = "list", name) {
+    if (disposed) return;
+    clearTimeout(timer);
+    const request = ++revision;
+    if (action !== "list") enabled.disabled = true;
+    try {
+      const data = await change("/api/anki/downloads",{ action,name });
+      if (disposed || request !== revision) return;
+      enabled.checked = data.enabled;
+      const files = JSON.stringify(data.files);
+      if (files !== lastFiles) {
+        lastFiles = files;
+        suggestions.replaceChildren(...data.files.map(name => h("div",{class:"setting"},
+          h("strong",null,name),
+          h("div",{class:"actions"},
+            button("Import",async () => { await receive({name}, reader, true); refresh(); }),
+            button("Ignore",() => refresh("ignore",name))))));
+        desk.drawAnki();
+      }
+    } catch (error) {
+      if (disposed || request !== revision) return;
+      if (action === "enable" || action === "disable") enabled.checked = action === "disable";
+      lastFiles = null;
+      suggestions.replaceChildren(note(error.message,true),button("Retry",() => refresh()));
+    } finally {
+      if (!disposed && request === revision) {
+        enabled.disabled = false;
+        if (enabled.checked) timer = setTimeout(() => refresh(), 4000);
+      }
+    }
+  }
+  desk.drawAnki();
+  refresh();
+  return [
+    h("section",{class:"workbench"},
+      h("h3",null,"Import from Anki"),
+      h("div",{class:"deck-top"},h("span",null,"Choose a deck (.apkg) or a collection (.colpkg)."),chooser,pick),
+      problem,status,suggestions),
+    h("section",{class:"workbench"},
+      h("h3",null,"Find decks"),
+      h("div",{class:"row anki-search"},search,find),
+      h("p",{class:"quiet"},"Download a deck from AnkiWeb, then choose Import deck."),
+      h("label",{class:"tick"},enabled,"Suggest decks from Downloads")),
+  ];
+}
+
+
 function drawSend() {
   const local = view.send;
-  const busy = Boolean(local.job?.running);
+  desk.drawAnki?.();
+  const busy = Boolean(local.starting || local.job?.running || local.file.stage === "uploading");
   const saved = local.info?.readers ?? [];
   // With more than one saved there is no reader a send goes to by itself,
   // so one is always chosen, and it starts as the first.
@@ -1605,6 +1691,13 @@ function sendStatus(job) {
   // Kept and not gone. The command's own last sentence is how to send the
   // queue from a terminal; here that is the list below.
   if (job.ok && keptWaiting(job.text)) return h("p", { class: "reading" }, keptWaiting(job.text));
+  if (job.ok && isAnki(job.fileName || job.title)) {
+    const {summary,study} = ankiSummary(job.text);
+    return h("div", {class:"reading"},h("p",null,h("strong",null,summary)),
+      h("p",null,"Open Flashcards, select your decks and tap Start review."),
+      study && h("p",{class:"quiet"},study),
+      h("details",{class:"whole"},h("summary",null,"Details"),said(job.text)));
+  }
   if (job.ok) return said(job.text);
   return h("div", null, note(whyFailed(job) || "The command stopped without saying why.", true),
     h("details", { class: "whole" }, h("summary", null, "Details"), said(job.text)));
@@ -1614,10 +1707,15 @@ function fileView(file, job, busy) {
   const again = () => { view.send.file = { stage: "idle" }; if (!view.send.job?.running) { view.send.job = null; } drawSend(); };
   if (job) return [!(job.ok && keptWaiting(job.text)) && h("p", null, h("strong", null, job.running ? job.title : job.ok ? "Sent." : `${job.title} did not finish.`)), sendStatus(job), !job.running && h("div", { class: "actions" }, button("Send another file", again))];
   if (file.stage === "uploading") {
+    if (!file.size) return [h("p",null,"Preparing "+file.name+"…"), h("progress",null)];
     return [h("p", null, `Handing over ${file.name}, ${fileSize(file.size)}.`), h("progress", { max: file.size, value: file.sent })];
   }
   if (file.stage === "asking") {
-    const go = more => startSend("file", "/api/send/start", { upload: file.upload, ...more });
+    const go = more => startSend("file", "/api/send/start", { upload: file.upload, reader:file.reader, ...more });
+    if (file.app?.name === "flashcards") return [
+      h("p",{class:"reading"}, "Sending "+file.name+" replaces every deck on your Kobo. Your review log is kept."),
+      h("div",{class:"actions"},primary("Replace all decks",() => go({to:"flashcards",replace:true}),{disabled:busy}),button("Cancel",again,{disabled:busy})),
+    ];
     if (file.choices) {
       return [
         h("p", { class: "reading" }, `${file.name} could go to more than one app.`),
@@ -1642,20 +1740,21 @@ function fileView(file, job, busy) {
   return [zone];
 }
 
-async function receive(chosen) {
+async function receive(chosen, reader = view.send.reader, fromDownloads = false) {
   const local = view.send;
-  const refusal = uploadRefusal(chosen, view.state?.computer.upload_limit);
-  if (refusal) { local.file = { stage: "idle", problem: refusal }; return drawSend(); }
+  if (local.starting || local.job?.running || local.file.stage !== "idle") return;
   if (local.jobFor === "file") { local.job = null; local.jobFor = ""; }
+  const refusal = !fromDownloads && uploadRefusal(chosen, view.state?.computer.upload_limit);
+  if (refusal) { local.file = { stage: "idle", name:chosen.name, problem: refusal }; return drawSend(); }
   local.file = { stage: "uploading", name: chosen.name, size: chosen.size, sent: 0 };
   drawSend();
   try {
-    const got = await upload(`/api/send/file?name=${encodeURIComponent(chosen.name)}`, chosen, sent => { local.file.sent = sent; drawSend(); });
-    const question = got.choices || got.app?.replaces;
-    local.file = { stage: "asking", name: got.name, upload: got.upload, app: got.app, choices: got.choices, to: null };
-    if (!question) return startSend("file", "/api/send/start", { upload: got.upload });
+    const got = fromDownloads ? await change("/api/anki/downloads",{action:"import",name:chosen.name}) :
+      await upload(`/api/send/file?name=${encodeURIComponent(chosen.name)}`, chosen, sent => { local.file.sent = sent; drawSend(); });
+    if (!got.choices && !got.app?.replaces) return startSend("file", "/api/send/start", { upload: got.upload, reader });
+    local.file = { stage: "asking", reader, name: got.name, upload: got.upload, app: got.app, choices: got.choices, to: null };
   } catch (error) {
-    local.file = { stage: "idle", problem: error.message };
+    local.file = { stage: "idle", name:chosen.name, problem: error.message };
   }
   drawSend();
 }
@@ -1671,15 +1770,23 @@ function sendAddress() {
 async function startSend(part, path, body) {
   const local = view.send;
   try {
-    const { job } = await change(path, { ...body, reader: local.reader });
+    if (local.starting || local.job?.running) return false;
+    local.starting = true;
+    drawSend();
+    const { job } = await change(path, { reader: local.reader, ...body });
+    local.starting = false;
     local.jobFor = part;
     local.job = follow(job, drawSend, loadSend);
-    if (part === "file") local.file = { stage: "idle" };
+    if (part === "file") {
+      local.job.fileName = local.file.name;
+      local.file = { stage:"idle" };
+    }
     drawSend();
     return true;
   } catch (error) {
+    local.starting = false;
     if (part === "address") local.address.problem = error.message;
-    else if (part === "file") local.file = { stage: "idle", problem: error.message };
+    else if (part === "file") local.file = { stage: "idle", name:local.file.name, problem: error.message };
     else { local.jobFor = "queue"; local.job = { title: "Sending what is waiting", running: false, ok: false, text: `kobo: ${error.message}\n` }; }
     drawSend();
     return false;

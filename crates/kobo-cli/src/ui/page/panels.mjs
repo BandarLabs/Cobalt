@@ -113,11 +113,11 @@ export const panels = [
     tasks: [
       actions("cards-check", "Verify collection", { file: collection }),
       actions("cards-preview", "Preview cards", { file: collection, output: output("New .html file") }),
-      actions("cards-import", "Import deck", {
+      actions("cards-import", "Convert deck locally", {
         file: file("Anki deck", ".apkg"),
         output: output("New .cobfc file"),
       }),
-      actions("cards-replace", "Import collection", {
+      actions("cards-replace", "Convert collection locally", {
         file: file("Anki collection", ".colpkg"),
         output: output("New .cobfc file"),
       }),
@@ -436,56 +436,186 @@ export function accountsPanel(ui, accounts) {
   );
 }
 
-// The Kobo draws three rows of five. Only the next free slot is assignable.
-export function padSlots(page) {
-  return Array.from({ length: 15 }, (_, index) => ({
-    pad: index + 1,
-    key: page.keys[index],
-    available: index <= page.keys.length,
-  }));
+export function ankiLink(query) {
+  const page = "https://ankiweb.net/shared/decks";
+  const search = query.trim();
+  return search ? page + "?" + new URLSearchParams({ search }) : page;
+}
+
+export function isAnki(name) {
+  return /\.(apkg|colpkg)$/i.test(name ?? "");
+}
+
+export function ankiSummary(text) {
+  const lines = text.split(/\r?\n/);
+  const last = (prefix) =>
+    lines
+      .findLast((line) => line.startsWith(prefix))
+      ?.slice(prefix.length)
+      .trim();
+  return {
+    summary: last("Flashcards: ") || "Flashcards updated on your Kobo.",
+    study: last("Study note: "),
+  };
+}
+
+// The command supplies the icon names. These are the matching monochrome
+// drawings for the editor, picker and adaptive key grid.
+export const deckIcons = {
+  default: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  play: "M6 3v18l14-9z",
+  pause: "M5 4h4v16H5zM15 4h4v16h-4z",
+  next: "M4 4v16l12-8zM20 4v16",
+  previous: "M20 4v16L8 12zM4 4v16",
+  "volume-up": "M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8m3-11q6 7 0 14",
+  "volume-down": "M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8",
+  headphones: "M3 16v-4a9 9 0 0 1 18 0v4M3 13h5v7H5q-2 0-2-2zM21 13h-5v7h3q2 0 2-2z",
+  music: "M8 17V5l12-2v12M8 9l12-2M8 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 15a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
+  timer: "M20 14a8 8 0 1 1-16 0 8 8 0 0 1 16 0M10 2h4m-2 0v4m0 8 4-4",
+  power: "M12 2v10M6 5a9 9 0 1 0 12 0",
+  lock: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 5v2",
+  app: "M3 4h18v16H3zM3 9h18M6 6.5h.1M9 6.5h.1",
+  web: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M3 12h18M12 3q-8 9 0 18 8-9 0-18",
+  mail: "M2 5h20v14H2zM2 5l10 8 10-8",
+  note: "M5 3h14v13l-5 5H5zM14 21v-5h5M8 8h8M8 12h6",
+  calendar: "M3 5h18v16H3zM7 3v4m10-4v4M3 10h18m-13 5 3 3 5-5",
+  folder: "M2 5h7l3 3h10v12H2zM2 11h20",
+  terminal: "M3 4h18v16H3zM7 9l3 3-3 3m6 0h4",
+  test: "M8 3h8M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3m-7 12h10",
+  check: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M8 12l3 3 5-6",
+  keyboard: "M2 6h20v12H2zM6 10h.1m4 0h.1m4 0h.1m4 0h.1M8 14h8",
+  build: "M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+  status: "M4 20V9h3v11zM11 20V4h3v16zM18 20v-7h3v7z",
+  download: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v10m-4-4 4 4 4-4",
+  refresh: "M20 11a8 8 0 1 0-2 7M20 5v6h-6",
+  light: "M9 17q0-2-2-4a7 7 0 1 1 10 0q-2 2-2 4zM10 21h4",
+  book: "M12 6Q7 3 2 5v15q5-2 10 1 5-3 10-1V5q-5-2-10 1v15",
+  photo: "M3 4h18v16H3zM3 18l6-6 4 4 3-3 5 5M17 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
+  settings: "M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4",
+  search: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6",
+  chat: "M3 4h18v13H9l-6 4zM7 9h10M7 13h6",
+};
+
+export const padColumns = (count) => (count <= 4 ? 2 : count <= 9 ? 3 : 4);
+
+export function padAction(key) {
+  if (!key) return { kind: "launch", target: "" };
+  const command = key.run;
+  // Only classify simple CLI-generated commands. Preserve compound commands verbatim.
+  const mac = /^open -a (?:([\w.-]+)|'([^']+)')$/.exec(command);
+  const linux = /^gtk-launch ([\w.-]+) \|\| \1$/.exec(command);
+  const web = /^(?:open|xdg-open) '(https?:\/\/[^']+)'$/.exec(command);
+  const win = /^start "" "([^"%!]+)"$/.exec(command);
+  if (mac) return { kind: "launch", target: mac[1] || mac[2] };
+  if (linux) return { kind: "launch", target: linux[1] };
+  if (web) return { kind: "url", target: web[1] };
+  if (win) return { kind: /^https?:\/\//.test(win[1]) ? "url" : "launch", target: win[1] };
+  return { kind: "run", target: command };
 }
 
 export function deckPanel(ui, layout) {
-  const { h, button, primary, select, reader, desk, change, run, feedback, openPanel } = ui;
-  const { pages, version } = layout;
+  const { h, button, primary, select, reader, desk, change, run, feedback, openPanel, shape } = ui;
+  const { pages, version, icons, presets, max_pages } = layout;
   const box = h("div");
+  const title = (id) => id.replaceAll("-", " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  const icon = (id) =>
+    shape(
+      "svg",
+      {
+        viewBox: "0 0 24 24",
+        class: "key-icon",
+        "aria-hidden": "true",
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": 1.8,
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      },
+      shape("path", { d: deckIcons[id] || deckIcons.default }),
+    );
   let index = Math.max(
     0,
     pages.findIndex((p) => p.name === desk.page),
   );
   let pad = desk.pad || 1;
-  const save = (body) => run(() => change("/api/deck", { ...body, version }));
-  const tab = (name, selected, click) => button(name, click, { "aria-pressed": String(selected) });
+  const save = (body) =>
+    run(
+      () => change("/api/deck", { ...body, version }),
+      false,
+      body.action === "preset" ? "Added the " + title(body.preset) + " page." : null,
+    );
+  const input = (label, props) =>
+    h("input", { class: "field", "aria-label": label, autocomplete: "off", ...props });
+  const entry = (label, field) => h("label", { class: "panel-field" }, label, field);
+  function selectPage(next) {
+    index = next;
+    desk.page = pages[index]?.name;
+    desk.pad = pad = 1;
+    feedback("");
+    draw();
+  }
+  const presetBox = () => {
+    const full = pages.length >= max_pages;
+    const folder = input("Project folder", {
+      placeholder: "Full path to your project",
+      required: true,
+      hidden: true,
+    });
+    const add = button(
+      "Add preset",
+      () => {
+        if (!preset.value || (preset.value === "build" && !folder.reportValidity())) return;
+        desk.page = title(preset.value);
+        desk.pad = 1;
+        save({ action: "preset", preset: preset.value, folder: folder.value });
+      },
+      { disabled: true },
+    );
+    const preset = select(
+      "Preset",
+      "",
+      [
+        ["", "Choose preset"],
+        ...presets.map((id) => [id, { build: "Build a project", home: "Home controls" }[id] || title(id)]),
+      ],
+      () => {
+        add.disabled = !preset.value;
+        folder.hidden = preset.value !== "build";
+      },
+    );
+    for (const opt of preset.options) opt.disabled = pages.some((p) => p.name.toLowerCase() === opt.value);
+    preset.disabled = full;
+    return h("div", { class: "tabs" }, preset, folder, add);
+  };
   function draw() {
     const page = pages[index] || { name: "", keys: [] };
-    pad = Math.min(pad, page.keys.length + 1, 15);
+    const count = page.keys.length;
+    pad = Math.min(pad, count + 1, 15);
     const key = page.keys[pad - 1];
-    const input = (label, props) =>
-      h("input", { class: "field", "aria-label": label, autoComplete: "off", ...props });
-    const entry = (label, field) => h("label", { class: "panel-field" }, label, field);
-    const name = input("Page name", { maxLength: 24, required: true, value: pages.length ? "" : "Home" });
+    const action = padAction(key);
+    const name = input("Page name", { required: true, maxLength: 24, value: pages.length ? "" : "Home" });
     const label = input("Label", {
-      maxLength: 16,
       required: true,
+      maxLength: 16,
       value: key?.label || "",
       placeholder: "Calendar",
     });
-    const detail = input("Detail", { maxLength: 40, value: key?.detail || "", placeholder: "Optional" });
-    const target = input("Target", { required: true, value: key?.run || "", spellcheck: false });
-    const privateCommand = button("Show", () => {
+    const detail = input("Description", { maxLength: 40, value: key?.detail || "", placeholder: "Optional" });
+    const target = input("Target", { required: true, value: action.target, spellcheck: false });
+    const reveal = button("Show", () => {
       target.type = target.type === "password" ? "text" : "password";
-      privateCommand.textContent = target.type === "password" ? "Show" : "Hide";
+      reveal.textContent = target.type === "password" ? "Show" : "Hide";
     });
     const kind = select(
       "Pad action",
-      key ? "run" : "url",
+      action.kind,
       [
+        ["launch", "Open app"],
         ["url", "Open website"],
-        ["launch", "Launch app"],
         ["run", "Run command"],
       ],
       () => {
-        target.value = kind.value === "run" ? key?.run || "" : "";
+        target.value = kind.value === action.kind ? action.target : "";
         update();
       },
     );
@@ -496,14 +626,22 @@ export function deckPanel(ui, layout) {
         launch: "Application name",
         run: "Command on this computer",
       }[kind.value];
-      privateCommand.hidden = target.type !== "password";
-      privateCommand.textContent = "Show";
+      reveal.hidden = target.type !== "password";
+      reveal.textContent = "Show";
     }
     update();
-    const confirmRun = h("input", { type: "checkbox", checked: key?.confirm ?? true });
-    const project = input("Project folder", { placeholder: "Full project folder path" });
+    const preview = h("span", { class: "icon-preview" }, icon(key?.icon));
+    const chosen = select(
+      "Icon",
+      key?.icon || "default",
+      icons.map((id) => [id, title(id)]),
+      (id) => preview.replaceChildren(icon(id)),
+    );
+    const check = h("input", { type: "checkbox", checked: key?.confirm ?? true });
     const submit = () => {
       if ((!page.name && !name.reportValidity()) || !label.reportValidity() || !target.reportValidity()) return;
+      if (kind.value === "url" && !/^https?:\/\//.test(target.value))
+        return feedback("Enter a website beginning with https:// or http://.", true);
       desk.page = page.name || name.value.trim();
       desk.pad = pad;
       save({
@@ -513,17 +651,20 @@ export function deckPanel(ui, layout) {
         pad,
         label: label.value,
         detail: detail.value,
+        icon: chosen.value,
         kind: kind.value,
         target: target.value,
-        confirm: confirmRun.checked,
+        confirm: check.checked,
       });
     };
-    function selectPage(next) {
-      feedback("");
-      index = next;
-      pad = 1;
+    const pageChoices = pages.map((p, i) => [i, p.name]);
+    if (!page.name) pageChoices.push([index, "New page"]);
+    const pagePicker = select("Page", index, pageChoices, (value) => selectPage(Number(value)));
+    const adding = () => {
+      desk.pad = pad = count + 1;
       draw();
-    }
+      box.querySelector('[aria-label="Label"]').focus();
+    };
     box.replaceChildren(
       h(
         "div",
@@ -531,10 +672,52 @@ export function deckPanel(ui, layout) {
         h(
           "div",
           { class: "tabs" },
-          pages.map((p, i) => tab(p.name, index === i, () => selectPage(i))),
-          pages.length > 0 &&
-            pages.length < 6 &&
-            tab("+ Page", index === pages.length, () => selectPage(pages.length)),
+          pagePicker,
+          button("New page", () => selectPage(pages.length), {
+            disabled: !page.name || pages.length >= max_pages,
+          }),
+        ),
+        presetBox(),
+      ),
+      pages.length >= max_pages
+        ? h("p", { class: "quiet" }, "All " + max_pages + " pages are in use.")
+        : h("span"),
+      h(
+        "div",
+        { class: "pad-grid columns-" + padColumns(count) },
+        page.keys.map((item, i) =>
+          button(
+            [
+              h(
+                "span",
+                { class: "key-heading" },
+                icon(item.icon),
+                item.confirm && h("span", { class: "key-confirm" }, "Ask"),
+                h("span", { class: "pad-number" }, String(i + 1).padStart(2, "0")),
+              ),
+              h("strong", null, item.label),
+            ],
+            () => {
+              desk.pad = pad = i + 1;
+              draw();
+            },
+            {
+              class: "pad",
+              title: item.detail || item.label,
+              "aria-pressed": String(pad === i + 1),
+              "aria-label": "Pad " + (i + 1) + ", " + item.label + (item.confirm ? ", confirmation required" : ""),
+            },
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { class: "deck-top" },
+        h(
+          "div",
+          { class: "tabs" },
+          count > 0 && count < 15 && button("Add pad", adding),
+          h("span", { class: "quiet" }, count + " of 15 pads"),
         ),
         h(
           "div",
@@ -542,29 +725,10 @@ export function deckPanel(ui, layout) {
           button("Reload", openPanel),
           reader &&
             pages.length > 0 &&
-            primary("Send layout", () => {
-              if (confirm("Send the saved layout to " + reader + "? Unsaved edits stay here.")) {
+            button("Send layout", () => {
+              if (confirm("Send the saved layout to " + reader + "? Unsaved edits stay here."))
                 run(() => change("/api/deck", { action: "push", reader }), true);
-              }
             }),
-        ),
-      ),
-      h(
-        "div",
-        { class: "pad-grid" },
-        padSlots(page).map((slot) =>
-          button(
-            [
-              h("span", { class: "pad-number" }, String(slot.pad).padStart(2, "0"), slot.key?.confirm && " · Ask"),
-              h("strong", null, slot.key?.label || (slot.available ? "+ Add" : "")),
-              slot.key?.detail && h("small", null, slot.key.detail),
-            ],
-            () => {
-              pad = slot.pad;
-              draw();
-            },
-            { class: "pad", disabled: !slot.available, "aria-pressed": String(pad === slot.pad) },
-          ),
         ),
       ),
       h(
@@ -576,20 +740,31 @@ export function deckPanel(ui, layout) {
           { class: "panel-fields" },
           !page.name && entry("Page name", name),
           entry("Label", label),
-          entry("Detail", detail),
+          entry("Description", detail),
+          entry("Icon", h("span", { class: "row" }, preview, chosen)),
           entry("Pad action", kind),
-          entry("Target", h("span", { class: "row" }, target, privateCommand)),
         ),
+        entry("Target", h("span", { class: "row" }, target, reveal)),
         h(
-          "div",
-          { class: "quiet" },
-          "Anyone with a paired reader can trigger this action on your computer. Only the layout goes to your Kobo.",
+          "p",
+          { class: "quiet deck-explain" },
+          "A paired reader can trigger saved actions on this computer. Commands stay here.",
         ),
         h(
           "div",
           { class: "deck-top" },
-          h("label", { class: "tick" }, confirmRun, "Ask before running"),
-          primary("Save pad", submit),
+          h("label", { class: "tick" }, check, "Ask before running"),
+          h(
+            "div",
+            { class: "tabs" },
+            button("Cancel", () => {
+              if (!page.name && pages.length) return selectPage(0);
+              pad = desk.pad = Math.min(pad, count || 1);
+              feedback("");
+              draw();
+            }),
+            primary("Save pad", submit),
+          ),
         ),
       ),
       h(
@@ -601,21 +776,6 @@ export function deckPanel(ui, layout) {
         }),
       ),
     );
-    if (!pages.length)
-      box.prepend(
-        h(
-          "details",
-          { class: "presets" },
-          h("summary", null, "Start with a preset"),
-          h(
-            "div",
-            { class: "actions" },
-            button("Home preset", () => save({ action: "preset", preset: "home" })),
-            project,
-            button("Build preset", () => save({ action: "preset", preset: "build", folder: project.value })),
-          ),
-        ),
-      );
   }
   draw();
   return box;

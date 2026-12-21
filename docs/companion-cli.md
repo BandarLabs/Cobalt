@@ -76,14 +76,26 @@ processes alone.
 - **Service** has the command reference, local diagnostics and login controls.
 - **Browsers** sets up the Send to Kobo extension.
 
-#### Deck and app accounts
+#### Deck, Flashcards and app accounts
 
-Open **Reader → Deck** to edit the layout on this computer. Choose an empty
-pad or start with a preset. Each page holds 15 pads. **Save pad** writes to
+Open **Reader tools → Deck**. Choose a page or add a preset for Media, Focus,
+Apps, Home or Build. Build needs the full path to a project folder. Adding a
+preset keeps your existing pages. A layout holds up to 32 pages of 15 pads.
+Choose a pad to set its label, icon and action. **Save pad** writes to
 the same file as `kobo deck set`. A paired reader can pick up saved changes
 automatically. **Send layout** copies the saved layout to the selected Kobo.
 The commands stay on this computer. Anyone with a paired reader can trigger
 them, so leave **Ask before running** on for sensitive actions.
+
+Open **Reader tools → Flashcards** to import an Anki deck. A regular
+`.apkg` adds cards. A `.colpkg` or `collection.apkg` replaces every deck
+after confirmation and keeps your review log. After sending, open Flashcards
+on the Kobo, select your decks and tap **Start review**.
+
+**Search AnkiWeb** opens the shared deck catalog in a new tab.
+**Suggest decks from Downloads** offers new Anki files in the Downloads
+folder under your home directory. Choose **Import** or **Ignore** for each.
+Turning the option off clears suggestions and leaves the files in place.
 
 Cobalt needs no sign-in. **App accounts** connects an individual app to its
 service. You can also open its account form from **Apps**. Credentials go
@@ -268,7 +280,7 @@ run the selected command. Control-C cancels the prompt.
 | Save a report to send to a helper (Mac app) | `kobo report --out FILE` |
 | See which apps a reader has over Wi-Fi, for the app panels (Mac app) | `kobo apps installed --reader NAME --json` |
 | Check Sidekick, pair a reader and connect a coding tool | `kobo sidekick status --json`, `init`, `setup claude`, `setup codex`, `run`, `stop`, `test` |
-| Edit a Deck page and send its layout | `kobo deck init --preset home`, `set`, `show --editor`, `push` |
+| Edit a Deck page and send its layout | `kobo deck add-page --preset home`, `icons`, `set`, `show --editor`, `push` |
 | Create or send a Fieldbook pack and save checklists | `kobo fieldbook new`, `photos`, `inspect`, `push`, `ls`, `export` |
 | Make a photo puzzle | `kobo nonograms preview IMAGE --out DIRECTORY --json`, `push IMAGE --name NAME --size N` |
 | Prepare a knitting pattern | `kobo needles converter status`, `converter install`, `prepare`, `preview`, `push` |
@@ -284,7 +296,7 @@ run the selected command. Control-C cancels the prompt.
 | Music Stand panel: make a score from a recording (Mac app) | `kobo musicstand score RECORDING --title TITLE --band --part PART` |
 | Music Stand panel: set up or remove the models that hear notes (Mac app) | `kobo musicstand models status`, `install --band`, `remove` |
 | Vault panel: find notes folders, compare, send and list notes (Mac app) | `kobo vault find`, `plan FOLDER`, `push FOLDER --exclude NAME`, `ls` |
-| Flashcards panel: import a deck (Mac app) | `kobo send DECK.apkg` |
+| Flashcards panel: import a deck (Mac app or browser) | `kobo send DECK.apkg` |
 | Birds panel: listen to a station, see how it goes, stop (Mac app) | `kobo birds listen --source URL`, `status`, `stop` |
 | Sync panel: choose folders, start, pause, resume, stop (Mac app) | `kobo sync setup FOLDER --folder vault`, `run`, `status`, `pause`, `resume`, `stop` |
 | Paperterm terminal and stream controls | `kobo stream init`, `kobo stream -- COMMAND`, `kobo stream status`, `kobo stream stop` |

@@ -98,7 +98,26 @@ pub(super) fn deck(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response 
     } else {
         None
     };
-    match crate::deck::edit(&body, project.as_deref()) {
+    if body["action"] == "preset" {
+        let Some(preset) = text(&body, "preset").filter(|name| crate::deck::is_preset(name)) else {
+            return bad("Choose a Deck preset.");
+        };
+        return start_command(
+            shared,
+            Kind::Computer,
+            "Adding Deck page",
+            None,
+            vec![
+                "deck".into(),
+                "add-page".into(),
+                "--preset".into(),
+                preset.into(),
+            ],
+            project,
+            || {},
+        );
+    }
+    match crate::deck::edit(&body) {
         Ok(value) => Response::ok(&value),
         Err(why) => bad(&why),
     }

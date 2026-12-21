@@ -1375,7 +1375,13 @@ h3 { margin-bottom: 12px; font-size: 17px; color: var(--ink); }
   .tool-tabs svg { display: none; }
 }
 
-/* App tools and the reader's five-column Deck. */
+/* App tools and Deck. */
+.anki-downloads:not(:empty) { margin-top: var(--s4); }
+.anki-downloads .setting { flex-wrap: wrap; justify-content: space-between; }
+.anki-downloads .actions { margin: 0; }
+.anki-search { flex-wrap: wrap; }
+.anki-search .field { flex: 1 1 14rem; min-width: 0; font: 15px/1.4 var(--sans); }
+.anki-search + .quiet { margin-block: var(--s3) var(--s4); }
 .workbench {
   margin-top: var(--s4);
   padding: var(--s5);
@@ -1399,36 +1405,44 @@ h3 { margin-bottom: 12px; font-size: 17px; color: var(--ink); }
 .deck-top { justify-content: space-between; }
 .workbench .deck-top { margin-top: var(--s4); }
 .tabs .button { min-height: 36px; padding: 6px 12px; font-size: 14px; }
-.presets { margin-bottom: var(--s4); }
-.presets summary { color: var(--accent); cursor: pointer; }
-.pad-grid { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: var(--s2); margin-top: var(--s4); }
+.pad-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; margin: var(--s4) 0; }
+.pad-grid:empty { display: none; }
+.columns-3 { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; }
+.columns-4 { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; }
+.key-heading { display: flex; align-items: center; gap: 8px; width: 100%; }
+.key-icon { width: 25px; height: 25px; flex: none; }
+.key-heading .key-icon { margin-right: auto; }
+.key-confirm, .pad-number { font: 14px/1.2 var(--sans); font-variant-numeric: tabular-nums; }
+.icon-preview { display: grid; place-items: center; width: 40px; flex: none; }
+.deck-top .tabs { flex-wrap: wrap; min-width: 0; }
+.deck-top .field { width: auto; min-width: 0; max-width: 100%; min-height: 38px; }
+.deck-explain { margin: 12px 0; }
 .pad {
-  display: flex;
-  flex-direction: column;
-  text-align: left;
-  min-width: 0;
-  min-height: 90px;
-  padding: var(--s3);
-  border-radius: 10px;
-  background: var(--surface);
-  border: 1px solid var(--edge);
-  color: var(--ink);
-  font: 15px/1.3 var(--sans);
-  cursor: pointer;
+  display: flex; flex-direction: column; justify-content: space-between;
+  gap: 12px; padding: 14px; min-height: 126px;
+  border-radius: 10px; border: 1px solid var(--edge);
+  text-align: left; cursor: pointer; min-width: 0;
+  font: 18px/1.25 var(--sans);
+  color: var(--ink); background: var(--surface);
 }
-.pad > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.pad-number, .pad small { color: var(--soft); font-size: 12px; }
-.pad-number { font-variant-numeric: tabular-nums; margin-bottom: var(--s2); }
-.pad:disabled { cursor: default; background: transparent; border: 1px dashed var(--rule); }
-.pad:enabled:hover { border-color: var(--accent); }
-.pad[aria-pressed="true"], .tabs [aria-pressed="true"] { color: var(--accent); background: var(--tint); border-color: var(--accent); }
+.pad strong { overflow-wrap: anywhere; }
+.columns-3 .pad { min-height: 100px; }
+.columns-4 .pad { min-height: 78px; padding: 10px 12px; font-size: 16px; }
+.pad:hover { border-color: var(--ink); }
+.pad[aria-pressed="true"] { color: var(--surface); background: var(--ink); border-color: var(--ink); }
+@media (max-width: 700px), (min-width: 761px) and (max-width: 940px) {
+  .columns-4 { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .pad-grid .pad { padding: 10px; font-size: 15px; }
+}
+@media (max-width: 500px) {
+  .pad-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .pad-grid .pad { min-height: 86px; }
+  .key-icon { width: 22px; height: 22px; }
+}
+
 @media (max-width: 680px) {
   .panel-fields { grid-template-columns: minmax(0,1fr); }
   .workbench { padding: var(--s4); }
-  .pad-grid { gap: var(--s1); }
-  .pad { font-size: 12px; min-height: 60px; padding: 6px; }
-  .pad-number { font-size: 10px; }
-  .pad small { display: none; }
 }
 .reference { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto; padding: var(--s4); background: var(--surface); }
 .puzzle { display: block; margin: var(--s4) auto; width: min(100%, 320px); image-rendering: pixelated; }
