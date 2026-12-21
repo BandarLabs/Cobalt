@@ -2569,6 +2569,24 @@ fn connect_account(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response 
         Ok(body) => body,
         Err(refusal) => return refusal,
     };
+    if let Some(app) = text(&body, "app").filter(|name| crate::cloud::supported(name)) {
+        let mut arguments = vec!["connect".to_owned(), app.to_owned()];
+        match reader_flags(&shared.machine, &body) {
+            Ok(flags) => arguments.extend(flags),
+            Err(refusal) => return refusal,
+        }
+        let program = shared.machine.program.clone();
+        return match shared.jobs.start(
+            Kind::Send,
+            &format!("Connecting {app}"),
+            None,
+            move |job| jobs::run_child(&program, &arguments, None, job),
+            || {},
+        ) {
+            Ok(id) => Response::ok(&json!({ "job": id })),
+            Err(title) => busy(&title),
+        };
+    }
     let Some(account) = text(&body, "app").and_then(|app| {
         crate::account::ACCOUNTS
             .iter()

@@ -1,0 +1,14 @@
+[package]
+name = "kobo-dropbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-sdk = { path = "../../crates/kobo-sdk" }
+kobo-cloud-ui = { path = "../../crates/kobo-cloud-ui" }
+
+[lints]
+workspace = true

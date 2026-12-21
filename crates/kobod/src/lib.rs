@@ -4,6 +4,7 @@ pub mod awake;
 pub mod battery;
 pub mod cable_link;
 pub mod callers;
+pub mod cloud;
 pub mod desk;
 pub mod developer;
 pub mod discovery;

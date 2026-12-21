@@ -206,7 +206,9 @@ private struct Found: View {
                         Marked("\(index + 1).") {
                             VStack(alignment: .leading, spacing: 5) {
                                 Prose(step.text)
-                                if let command = step.command, entry.account != nil,
+                                if entry.usesBrowserSignIn, step.command == "kobo connect \(entry.id)" {
+                                    Button("Connect…") { store.openConnect(app: entry.id) }
+                                } else if let command = step.command, entry.account != nil,
                                    command.hasPrefix("kobo connect ") || (command.hasPrefix("kobo secret set ") && command.contains(" --app ")) {
                                     // The step that was a command to copy is
                                     // a form here, which runs that command.

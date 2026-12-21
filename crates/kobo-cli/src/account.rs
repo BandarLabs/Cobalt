@@ -695,6 +695,9 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     let Some((name, rest)) = arguments.split_first() else {
         return Err(USAGE.to_owned());
     };
+    if super::cloud::supported(name) {
+        return super::cloud::connect(name, rest);
+    }
     if READ_LATER.contains(&name.to_ascii_lowercase().as_str()) {
         return super::readlater::connect(rest);
     }

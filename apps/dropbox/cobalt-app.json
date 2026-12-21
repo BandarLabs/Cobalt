@@ -1,0 +1,17 @@
+{
+  "id": "dropbox",
+  "display_name": "Dropbox",
+  "short_label": "Dropbox",
+  "summary": "Save books from your Dropbox app folder for offline reading.",
+  "page_description": "Choose a book or sync the folder over Wi-Fi. Read saved copies offline in Books. An independent client for Dropbox.",
+  "version": "0.1.0",
+  "release_notes": "Connect once in your browser, then refresh and download on the reader.",
+  "glyph": "books",
+  "capabilities": ["network"],
+  "setup": {
+    "steps": [
+      {"text": "Keep your reader awake and finish sign-in in the browser on your computer.", "command": "kobo connect dropbox"},
+      {"text": "Add books to the Cobalt app folder under Apps in Dropbox. Open Dropbox on your reader and tap Refresh."}
+    ]
+  }
+}

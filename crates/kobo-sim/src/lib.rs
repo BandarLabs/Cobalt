@@ -5173,7 +5173,11 @@ fn simulated_tasks(name: &str, declared: &kobo_policy::Declared) -> TaskRunner {
     let app = name.to_owned();
     runner
         .with_fetch(Arc::new(kobo_net::fetch_from_controlled))
-        .with_post(Arc::new(kobo_net::post_controlled))
+        .with_post(kobod::cloud::poster(
+            name,
+            &simulated_secrets_root(),
+            &simulated_library_root(),
+        ))
         .with_updates(Arc::new(kobo_net::write_controlled))
         .with_line_streams(Arc::new(kobo_net::LineStreams::default()))
         .with_credential_policy(Arc::new(
@@ -6974,6 +6978,10 @@ mod tests {
 
     #[test]
     fn manual_clock_delivers_due_callbacks_before_return_and_capture_reads_do_not_tick() {
+        // The full snapshot includes the process-wide radio state.
+        let _radio = RADIO_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let clock = Arc::new(
             kobo_policy::clock::ManualClock::new(kobo_policy::clock::Snapshot {
                 unix_millis: 1_704_067_200_000,
