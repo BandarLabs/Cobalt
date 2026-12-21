@@ -615,14 +615,14 @@ pub mod action {
     pub const FORWARD: &str = "reader-forward";
     pub const BACK: &str = "reader-back";
     /// Shows the controls, or puts them away again.
-    pub const CONTROLS: &str = "reader-controls";
+    pub const CONTROLS: &str = kobo_ui::PageTurns::READER_CONTROLS;
     /// Puts away whatever is over the page and goes back to reading.
     pub const BOOK: &str = "reader-book";
     /// Shows the front light on its own, or puts it away again.
-    pub const LIGHT: &str = "reader-light";
+    pub const LIGHT: &str = kobo_ui::PageTurns::READER_LIGHT;
     /// One per type size, suffixed with its step: 0 standard, 2 largest.
     pub const SIZE: &str = "reader-size-";
-    pub const CLOSE: &str = "reader-close";
+    pub const CLOSE: &str = kobo_ui::PageTurns::READER_CLOSE;
     pub const LARGER: &str = "reader-larger";
     pub const SMALLER: &str = "reader-smaller";
     pub const BRIGHTER: &str = "reader-brighter";
@@ -2044,7 +2044,7 @@ impl Reader {
                 self.toggle_bookmark();
                 Outcome::Save
             }
-            action::CLOSE => Outcome::Close,
+            action::CLOSE => self.leave_page(panel),
             other => {
                 if let Some(block) = target_of(other) {
                     if other.starts_with(action::MARK) {
@@ -2138,6 +2138,15 @@ impl Reader {
         };
         self.list_paging = Some(paging);
         Outcome::Repaint
+    }
+
+    fn leave_page(&mut self, panel: &DisplayMetrics) -> Outcome {
+        if self.navigation.is_empty() {
+            return Outcome::Close;
+        }
+        self.set_chrome(Chrome::Hidden, panel);
+        self.return_from_link(panel);
+        Outcome::Save
     }
 
     /// Gives the page the panel, or gives the bar back.
@@ -9392,6 +9401,34 @@ mod tests {
     }
 
     #[test]
+    fn visible_back_leaves_the_book_while_a_tap_on_the_page_dismisses_controls() {
+        for opener in [action::CONTROLS, action::LIGHT] {
+            for full_page in [true, false] {
+                let mut reader = reader(40);
+                reader.memory.full_page = full_page;
+                reader.act(opener, &panel());
+                let layout = reader
+                    .screen("Book")
+                    .layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+                let back = layout
+                    .nodes
+                    .iter()
+                    .find(|n| n.kind == kobo_ui::LayoutKind::Back)
+                    .unwrap()
+                    .rect;
+                let miss = layout
+                    .hit_test(panel().width / 2, panel().height / 2)
+                    .unwrap();
+                assert_eq!(reader.clone().act_on(miss, &panel()), Outcome::Repaint);
+                let tap = layout
+                    .hit_test(back.x + back.width / 2, back.y + back.height / 2)
+                    .unwrap();
+                assert_eq!(reader.act_on(tap, &panel()), Outcome::Close);
+            }
+        }
+    }
+
+    #[test]
     fn a_tap_off_an_open_panel_puts_it_away_and_keeps_the_book_open() {
         for opener in [action::CONTROLS, action::LIGHT] {
             let mut reader = reader(40);
@@ -9422,6 +9459,11 @@ mod tests {
         assert_eq!(reader.act("reader-link-30", &panel()), Outcome::Save);
         assert_ne!(reader.top(), origin);
         assert!(reader.screen("Book").owns_back);
+        let mut with_controls = reader.clone();
+        with_controls.act(action::CONTROLS, &panel());
+        assert_eq!(with_controls.act(action::CLOSE, &panel()), Outcome::Save);
+        assert_eq!(with_controls.top(), origin);
+        assert_eq!(with_controls.chrome(), Chrome::Hidden);
         assert_eq!(
             reader.act_on(kobo_ui::ActionId::BACK, &panel()),
             Outcome::Save
