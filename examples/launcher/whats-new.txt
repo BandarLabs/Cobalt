@@ -8,8 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.80
-Browse: fit wide JavaScript pages to your Kobo with the updated desktop app.
-Audiobooks: see the duration and chapters before connecting headphones.
-Books: tap Audio in your library to browse audiobooks by cover.
-Send: send audio files from your computer and tap the notification to listen.
+0.3.81
+Flashcards: choose which Anki decks to review together.
+Deck: add preset pages and pick an icon for each pad.
+On your computer: run kobo ui --browser to manage your Kobo.
+Books: keep the reading controls clear of the page text.
+Browse: reconnect to your computer to open JavaScript pages.
