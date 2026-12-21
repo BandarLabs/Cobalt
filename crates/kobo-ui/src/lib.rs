@@ -3503,23 +3503,31 @@ fn layout_overlay(
     // Keep tool hit targets fixed. Extend the paper up to the start of a
     // partially covered line without reflowing the book when the menu opens.
     let paper_top = if docked {
-        layout
-            .nodes
-            .iter()
-            // The empty RichText node spans the entire paragraph for hit
-            // testing. Only a line with ink can be cut by the panel.
-            .filter(|n| !n.text_lines.is_empty())
-            .filter(|n| {
-                matches!(
-                    n.kind,
-                    LayoutKind::RichText(_) | LayoutKind::JustifiedText(..)
-                )
-            })
-            .map(|n| n.rect)
-            .filter(|r| r.y < y && r.y + r.height > y)
-            .map(|r| r.y)
-            .min()
-            .unwrap_or(y)
+        // Rich text also emits an empty node spanning the entire paragraph.
+        // Only the painted runs determine which line the shelf cuts through.
+        let mut edge = y;
+        for node in layout.nodes.iter().rev() {
+            let rect = node.rect;
+            if rect.y >= edge {
+                continue;
+            }
+            match node.kind {
+                // Hide a trailing heading with its first line of prose.
+                LayoutKind::Heading(_) => edge = rect.y,
+                LayoutKind::Picture(_) | LayoutKind::TableCell | LayoutKind::Text => break,
+                LayoutKind::Initial { .. } if rect.y + rect.height > edge => edge = rect.y,
+                LayoutKind::RichText(_) | LayoutKind::JustifiedText(..)
+                    if !node.text_lines.is_empty() =>
+                {
+                    if rect.y + rect.height <= edge {
+                        break;
+                    }
+                    edge = rect.y;
+                }
+                _ => {}
+            }
+        }
+        edge
     } else {
         y
     };
@@ -17739,6 +17747,7 @@ fn validate_composition(
             Node::Button {
                 id,
                 emphasis: Emphasis::Primary | Emphasis::CompactPrimary,
+                state: ControlState::Enabled,
                 ..
             } => primaries.push(*id),
             Node::Activity {
@@ -17851,10 +17860,7 @@ fn state_written_into(label: &str) -> bool {
     // so "(1996)" standing alone is not a state and "Moby-Dick (annotated
     // edition)" is not either.
     let inside = &rest[open + 1..];
-    !inside.is_empty()
-        && !inside.contains(' ')
-        && !inside.chars().all(|character| character.is_ascii_digit())
-        && !rest[..open].trim().is_empty()
+    !inside.is_empty() && inside.chars().all(char::is_alphabetic) && !rest[..open].trim().is_empty()
 }
 
 /// A control whose words mean "go back".

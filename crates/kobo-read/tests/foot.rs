@@ -89,12 +89,20 @@ fn words_end(layout: &kobo_ui::Layout) -> i32 {
 
 /// The place line as it was drawn: where it is, and what it says.
 fn place(layout: &kobo_ui::Layout) -> Option<(kobo_ui::Rect, Vec<String>)> {
-    layout
+    let mut labels = layout
         .nodes
         .iter()
-        .rev()
-        .find(|node| node.kind == LayoutKind::Secondary)
-        .map(|node| (node.rect, node.text_lines.clone()))
+        .filter(|node| node.kind == LayoutKind::Secondary);
+    let page = labels.next()?;
+    let mut text = page.text_lines.clone();
+    if let Some(chapter) = labels.next() {
+        assert_eq!(chapter.text_lines.len(), 1);
+        assert_eq!(page.rect.y, chapter.rect.y);
+        assert!(page.rect.x + page.rect.width < chapter.rect.x);
+        text[0].push(' ');
+        text[0].push_str(&chapter.text_lines[0]);
+    }
+    Some((page.rect, text))
 }
 
 fn lost_nothing(screen: &Screen, metrics: &DisplayMetrics) -> Result<(), String> {

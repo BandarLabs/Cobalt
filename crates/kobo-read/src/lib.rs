@@ -2548,15 +2548,10 @@ impl Reader {
 
     /// What the light control opens: the front light and nothing else.
     fn light_panel(&self, panel: ScreenBuilder) -> ScreenBuilder {
-        // The level is drawn as well as stepped, because a control that only
-        // says "dimmer" tells somebody in a dark room nothing about where they
-        // already are. The two ends carry a minus and a plus and no words at
-        // all: brightness is the one setting every device on earth draws the
-        // same way, and the reading between them is the label.
         let light = self.memory.light.unwrap_or(0);
         panel
             .stepper(
-                format!("{light}%"),
+                format!("Brightness  {light}%"),
                 action::DIMMER,
                 Glyph::Minus,
                 action::BRIGHTER,
@@ -2587,8 +2582,8 @@ impl Reader {
             Some((page, total)) => {
                 type Slot = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
                 let place: Slot =
-                    Box::new(move |slot| slot.secondary(format!("Page {page} of {total}")));
-                let go: Slot = Box::new(|slot| slot.inline_action(action::GO_TO, "Go to"));
+                    Box::new(move |slot| slot.text(format!("Page {page} of {total}")));
+                let go: Slot = Box::new(|slot| slot.inline_action(action::GO_TO, "Go to page"));
                 panel.band(
                     kobo_ui::BandAlign::Middle,
                     [
@@ -7811,6 +7806,43 @@ mod tests {
         assert!(!lines
             .clone()
             .any(|line| line.rect.y < shelf.y && line.rect.y + line.rect.height > shelf.y));
+    }
+
+    #[test]
+    fn controls_keep_complete_lines_of_a_long_paragraph_visible() {
+        use kobo_ui::LayoutKind;
+        let mut reader = Reader::open(
+            Document {
+                blocks: vec![Block::Paragraph("Words that span the page. ".repeat(180))],
+                ..Document::default()
+            },
+            Memory::default(),
+            &panel(),
+        );
+        let before = reader.page_number();
+        reader.act(action::CONTROLS, &panel());
+        let layout = reader
+            .screen("Book")
+            .layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+        let edge = layout
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, LayoutKind::Overlay))
+            .unwrap()
+            .rect
+            .y;
+        assert!(edge > panel().height / 3, "shelf covered the paragraph");
+        for node in &layout.nodes {
+            if matches!(
+                node.kind,
+                LayoutKind::RichText(_) | LayoutKind::JustifiedText(..)
+            ) && !node.text_lines.is_empty()
+                && node.rect.y < edge
+            {
+                assert!(node.rect.y + node.rect.height <= edge);
+            }
+        }
+        assert_eq!(reader.page_number(), before);
     }
 
     #[test]

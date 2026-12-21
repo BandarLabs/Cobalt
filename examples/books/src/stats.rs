@@ -135,12 +135,6 @@ impl Books {
         let base = screen.nav_bar_marked(0, places);
         let attempt = |app: &mut Self, context: &mut Context, indices: &[usize]| {
             let mut page = base.clone();
-            let compact = indices.len() > columns && !more.is_empty();
-            let mut count_label = books_word(count);
-            if compact {
-                count_label.push_str("     ");
-                count_label.push_str(&more.join("     "));
-            }
             if !indices.is_empty() {
                 page = page
                     .section_with_value(
@@ -149,7 +143,7 @@ impl Books {
                         } else {
                             "Start reading"
                         },
-                        count_label,
+                        books_word(count),
                     )
                     .tile_grid(TileShape::Portrait, app.tiles(context, indices));
             }
@@ -163,10 +157,10 @@ impl Books {
                     Glyph::Chart,
                 )]);
             }
-            if !compact && !more.is_empty() {
-                page = page
-                    .fill()
-                    .section_with_value("Also on this device", more.join("     "));
+            if !more.is_empty() {
+                // Secondary text can wrap. A section value is clipped to a
+                // fraction of the screen even when the rest of it is empty.
+                page = page.fill().secondary(more.join("     "));
             }
             let result = page.build();
             (!result
