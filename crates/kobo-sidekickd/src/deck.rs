@@ -34,6 +34,8 @@ struct PageFile {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeyFile {
+    #[serde(default)]
+    icon: Option<String>,
     label: String,
     #[serde(default)]
     detail: String,
@@ -50,6 +52,7 @@ struct Page {
 
 #[derive(Clone, Debug)]
 struct Key {
+    icon: Option<String>,
     id: String,
     label: String,
     detail: String,
@@ -340,6 +343,7 @@ fn parse_config(source: &str) -> Result<Vec<Page>, String> {
                 return Err(format!("key '{label}' on page '{name}' has no command"));
             }
             keys.push(Key {
+                icon: key.icon,
                 id: stable_id(name, label, run),
                 label: label.to_owned(),
                 detail: detail.to_owned(),
@@ -383,6 +387,7 @@ fn snapshot_json(inner: &Inner) -> String {
                         .set("id", key.id.as_str())
                         .set("label", key.label.as_str())
                         .set("detail", key.detail.as_str())
+                        .set("icon", key.icon.as_deref().unwrap_or("default"))
                         .set("confirm", key.confirm)
                         .set("state", state)
                         .build()
@@ -817,6 +822,18 @@ confirm = {confirm}
         assert!(parse_config(&config).is_ok());
         config.push_str("[[page.key]]\nlabel = 'Pad 16'\nrun = 'true'\n");
         assert!(parse_config(&config).is_err());
+    }
+
+    #[test]
+    fn icons_from_the_editor_survive_a_live_snapshot() {
+        let directory = directory();
+        let path = directory.join("deck.toml");
+        let source = format!("{}\nicon = 'book'\n", sample("true", false));
+        fs::write(&path, source).unwrap();
+        let deck = Deck::new(path, directory.clone());
+        let snapshot = deck.snapshot(0, Duration::ZERO).unwrap();
+        assert!(snapshot.contains(r#""icon":"book""#), "{snapshot}");
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]

@@ -489,7 +489,7 @@ pub fn new_drop(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
 
 /// A folder of the owner's, named by the page: an existing directory inside
 /// their home, by the path it really has.
-fn owner_folder(path: &str) -> Result<PathBuf, Response> {
+pub(super) fn owner_folder(path: &str) -> Result<PathBuf, Response> {
     let refuse = || bad("Choose a folder inside your home folder.");
     if path.is_empty() || !Path::new(path).is_absolute() || path.chars().any(char::is_control) {
         return Err(refuse());

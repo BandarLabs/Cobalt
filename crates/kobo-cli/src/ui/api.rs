@@ -23,6 +23,8 @@ use kobo_app_store::Ed25519PublicKey;
 use kobo_protocol::DeviceError;
 use serde_json::{json, Value};
 
+mod panels;
+
 use super::arrival;
 use super::companions;
 use super::http::{Malformed, Response};
@@ -55,6 +57,61 @@ pub const GOODBYE: &str = "/api/goodbye";
 /// route to the rules for its method without anybody remembering to add the
 /// new one to the test.
 pub const ROUTES: &[Route] = &[
+    Route {
+        method: "GET",
+        path: "/logo.svg",
+        handle: page::logo,
+    },
+    Route {
+        method: "GET",
+        path: "/literata.woff",
+        handle: page::literata,
+    },
+    Route {
+        method: "GET",
+        path: "/atkinson.woff",
+        handle: page::atkinson,
+    },
+    Route {
+        method: "GET",
+        path: "/atkinson-bold.woff",
+        handle: page::atkinson_bold,
+    },
+    Route {
+        method: "GET",
+        path: "/font-licenses.txt",
+        handle: page::font_licenses,
+    },
+    Route {
+        method: "GET",
+        path: "/api/commands",
+        handle: panels::commands,
+    },
+    Route {
+        method: "GET",
+        path: "/panels.mjs",
+        handle: page::panels,
+    },
+    Route {
+        method: "GET",
+        path: "/api/accounts",
+        handle: panels::accounts,
+    },
+    Route {
+        method: "POST",
+        path: "/api/deck",
+        handle: panels::deck,
+    },
+    Route {
+        method: "POST",
+        path: "/api/panels/file",
+        handle: panels::file,
+    },
+    Route {
+        method: "POST",
+        path: "/api/panels/run",
+        handle: panels::run,
+    },
     Route {
         method: "GET",
         path: "/",
@@ -2580,6 +2637,9 @@ fn connect_account(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response 
         Ok(body) => body,
         Err(refusal) => return refusal,
     };
+    if text(&body, "app") == Some("readlater") {
+        return panels::wallabag(shared, &body);
+    }
     let Some(account) = text(&body, "app").and_then(|app| {
         crate::account::ACCOUNTS
             .iter()
@@ -2628,10 +2688,24 @@ fn connect_account(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response 
         Ok(flags) => arguments.extend(flags),
         Err(refusal) => return refusal,
     }
-    let (program, input) = (shared.machine.program.clone(), token.to_owned());
+    with_input(
+        shared,
+        &format!("Connecting {}", account.title),
+        arguments,
+        token.to_owned(),
+    )
+}
+
+fn with_input(
+    shared: &Arc<Shared>,
+    title: &str,
+    arguments: Vec<String>,
+    input: String,
+) -> Response {
+    let program = shared.machine.program.clone();
     let started = shared.jobs.start(
         Kind::Send,
-        &format!("Connecting {}", account.title),
+        title,
         None,
         move |job| jobs::run_child_given(&program, &arguments, None, Some(&input), job),
         || {},

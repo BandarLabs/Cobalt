@@ -41,6 +41,7 @@ const LOCAL_PAIRING: &str = "local|assigned";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Key {
+    icon: Option<String>,
     label: String,
     detail: String,
     run: String,
@@ -163,6 +164,7 @@ impl Preset {
         let keys = match self {
             Self::Build => build_keys(project),
             Self::Home if macos => mac_home_keys(),
+            Self::Home if cfg!(windows) => windows_home_keys(),
             Self::Home => linux_home_keys(),
         };
         Layout {
@@ -174,6 +176,7 @@ impl Preset {
                 keys: keys
                     .into_iter()
                     .map(|(label, detail, run, confirm)| Key {
+                        icon: None,
                         label: label.to_owned(),
                         detail: detail.to_owned(),
                         run,
@@ -189,7 +192,13 @@ impl Preset {
 type PresetKey = (&'static str, &'static str, String, bool);
 
 fn build_keys(project: &Path) -> Vec<PresetKey> {
-    let here = format!("cd {} && ", shell_quote(&project.display().to_string()));
+    let path = project.display().to_string();
+    let here = if cfg!(windows) {
+        let folder = path.strip_prefix(r"\\?\").unwrap_or(&path);
+        format!("cd /d \"{folder}\" && ")
+    } else {
+        format!("cd {} && ", shell_quote(&path))
+    };
     [
         ("Test", "cargo test", "cargo test --workspace", false),
         ("Format", "cargo fmt", "cargo fmt --all", false),
@@ -237,6 +246,26 @@ fn mac_home_keys() -> Vec<PresetKey> {
             false,
         ),
         ("Screen off", "sleep the display", "pmset displaysleepnow".to_owned(), true),
+    ]
+}
+
+fn windows_home_keys() -> Vec<PresetKey> {
+    vec![
+        ("Files", "open Explorer", "explorer.exe".into(), false),
+        ("Notes", "open Notepad", "notepad.exe".into(), false),
+        ("Calculator", "open Calculator", "calc.exe".into(), false),
+        (
+            "Settings",
+            "system settings",
+            "start ms-settings:".into(),
+            false,
+        ),
+        (
+            "Lock",
+            "lock this computer",
+            "rundll32.exe user32.dll,LockWorkStation".into(),
+            true,
+        ),
     ]
 }
 
@@ -319,8 +348,18 @@ fn parse_init(arguments: &[String]) -> Result<(Option<Preset>, Option<&str>), St
 fn set(arguments: &[String]) -> Result<(), String> {
     let assignment = parse_set(arguments)?;
     let path = config_path(assignment.home)?;
+    let pad = assignment.pad;
+    let (page_name, assigned) = assign(&path, assignment)?;
+    println!(
+        "Assigned pad {pad} on '{page_name}': {} · {}",
+        assigned.label, assigned.detail
+    );
+    Ok(())
+}
+
+fn assign(path: &Path, assignment: Assignment<'_>) -> Result<(String, Key), String> {
     let mut layout = if path.exists() {
-        load(&path)?
+        load(path)?
     } else {
         Layout::default()
     };
@@ -340,6 +379,7 @@ fn set(arguments: &[String]) -> Result<(), String> {
             ));
         }
         let key = Key {
+            icon: page.keys.get(pad - 1).and_then(|old| old.icon.clone()),
             label: assignment.label,
             detail: assignment.detail,
             run: assignment.run,
@@ -353,16 +393,101 @@ fn set(arguments: &[String]) -> Result<(), String> {
             page.keys[pad - 1] = key;
         }
     }
-    write_layout(&path, &layout)?;
+    write_layout(path, &layout)?;
     let assigned = layout
         .page(&page_name)
         .and_then(|page| page.keys.get(pad - 1))
         .expect("just assigned");
-    println!(
-        "Assigned pad {pad} on '{page_name}': {} · {}",
-        assigned.label, assigned.detail
-    );
-    Ok(())
+    Ok((page_name, assigned.clone()))
+}
+
+// Use the same parser as deck set without exposing commands in a process
+// listing. A second browser tab must reload before editing a newer layout.
+pub(crate) fn edit(
+    body: &serde_json::Value,
+    project: Option<&Path>,
+) -> Result<serde_json::Value, String> {
+    static EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = EDIT.lock().map_err(|_| "Deck editor unavailable")?;
+    edit_at(&config_path(None)?, body, project)
+}
+
+fn edit_at(
+    path: &Path,
+    body: &serde_json::Value,
+    project: Option<&Path>,
+) -> Result<serde_json::Value, String> {
+    let field = |key: &str| body[key].as_str().unwrap_or_default();
+    let bytes = match fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    let version = crate::sha256::hex_digest(bytes.as_deref().unwrap_or_default());
+    if field("action") == "show" {
+        let layout = match bytes {
+            Some(data) => parse_toml(std::str::from_utf8(&data).map_err(|_| "Invalid Deck file")?)?,
+            None => Layout::default(),
+        };
+        let mut result = editor(&layout);
+        result["version"] = version.into();
+        return Ok(result);
+    }
+    if field("version") != version {
+        return Err("The layout changed. Reload Deck before saving.".into());
+    }
+    match field("action") {
+        "preset" if bytes.is_none() => {
+            let preset = Preset::from_name(field("preset")).ok_or("Choose Home or Build.")?;
+            let folder = match preset {
+                Preset::Build => project.ok_or("Choose a project folder.")?,
+                Preset::Home => Path::new("."),
+            };
+            write_layout(path, &preset.layout(folder, cfg!(target_os = "macos")))?;
+        }
+        "set" => {
+            let option = match field("kind") {
+                "run" => "--run",
+                "launch" => "--launch",
+                "url" => "--url",
+                _ => return Err("Choose a pad action.".into()),
+            };
+            if field("target").trim().is_empty()
+                || ["page", "label", "detail", "target"]
+                    .iter()
+                    .any(|k| field(k).chars().any(char::is_control))
+            {
+                return Err("Enter a single line for each pad field.".into());
+            }
+            let confirm = match body["confirm"].as_bool() {
+                Some(true) => "--confirm",
+                Some(false) => "--no-confirm",
+                None => return Err("Choose whether to confirm this action.".into()),
+            };
+            let args = vec![
+                body["pad"].to_string(),
+                "--page".into(),
+                field("page").trim().into(),
+                "--label".into(),
+                field("label").trim().into(),
+                "--detail".into(),
+                field("detail").into(),
+                option.into(),
+                field("target").into(),
+                confirm.into(),
+            ];
+            let assignment = parse_set(&args)?;
+            if body["newPage"] == true
+                && bytes.is_some()
+                && load(path)?.page(field("page").trim()).is_some()
+            {
+                return Err("Choose a different name for this page.".into());
+            }
+            assign(path, assignment)?;
+        }
+        _ => return Err("Choose a Deck action available for this layout.".into()),
+    }
+    Ok(serde_json::json!({"said": "Layout saved on this computer."}))
 }
 
 fn list(arguments: &[String], json: bool) -> Result<(), String> {
@@ -495,6 +620,50 @@ fn confirmation_flag(previous: Option<bool>, flag: &str) -> Result<bool, String>
     }
 }
 
+fn pad_action(
+    run: Option<String>,
+    url: Option<String>,
+    launch: Option<String>,
+) -> Result<(String, String, String), String> {
+    // Sidekick uses cmd.exe on Windows. Do not let quoting or variable
+    // expansion change the literal target passed to start.
+    if cfg!(windows)
+        && launch
+            .iter()
+            .chain(url.iter())
+            .any(|s| s.contains(['"', '%', '!']) || s.chars().any(char::is_control))
+    {
+        return Err("Choose an app or URL without quotes, % or ! on Windows.".into());
+    }
+    let kinds = [run.is_some(), url.is_some(), launch.is_some()]
+        .into_iter()
+        .filter(|set| *set)
+        .count();
+    if kinds != 1 {
+        return Err(USAGE.to_owned());
+    }
+    let action = if let Some(command) = run {
+        ("Run".to_owned(), String::new(), command)
+    } else if let Some(target) = url {
+        if !target.starts_with("https://") && !target.starts_with("http://") {
+            return Err("--url must start with http:// or https://".to_owned());
+        }
+        (
+            url_label(&target),
+            url_detail(&target),
+            open_url_command(&target),
+        )
+    } else {
+        let app = launch.expect("launch");
+        (
+            title_case(&app, MAX_LABEL),
+            format!("launch {app}"),
+            launch_command(&app),
+        )
+    };
+    Ok(action)
+}
+
 fn parse_set(arguments: &[String]) -> Result<Assignment<'_>, String> {
     let Some(pad) = arguments.first() else {
         return Err(USAGE.to_owned());
@@ -550,32 +719,7 @@ fn parse_set(arguments: &[String]) -> Result<Assignment<'_>, String> {
             _ => return Err(USAGE.to_owned()),
         }
     }
-    let kinds = [run.is_some(), url.is_some(), launch.is_some()]
-        .into_iter()
-        .filter(|set| *set)
-        .count();
-    if kinds != 1 {
-        return Err(USAGE.to_owned());
-    }
-    let (default_label, default_detail, command) = if let Some(command) = run {
-        ("Run".to_owned(), String::new(), command)
-    } else if let Some(target) = url {
-        if !target.starts_with("https://") && !target.starts_with("http://") {
-            return Err("--url must start with http:// or https://".to_owned());
-        }
-        (
-            url_label(&target),
-            url_detail(&target),
-            open_url_command(&target),
-        )
-    } else {
-        let app = launch.expect("launch");
-        (
-            title_case(&app, MAX_LABEL),
-            format!("launch {app}"),
-            launch_command(&app),
-        )
-    };
+    let (default_label, default_detail, command) = pad_action(run, url, launch)?;
     let label = label.unwrap_or(default_label);
     let detail = detail.unwrap_or(default_detail);
     validate_label(&label)?;
@@ -716,6 +860,7 @@ impl Layout {
                     .iter()
                     .map(|key| {
                         kobo_json::ObjectBuilder::new()
+                            .set("icon", key.icon.as_deref().unwrap_or("default"))
                             .set("id", stable_id(&page.name, &key.label, &key.run).as_str())
                             .set("label", key.label.as_str())
                             .set("detail", key.detail.as_str())
@@ -749,6 +894,9 @@ fn stable_id(page: &str, label: &str, run: &str) -> String {
 }
 
 fn launch_command(app: &str) -> String {
+    if cfg!(windows) {
+        return format!(r#"start "" "{app}""#);
+    }
     let app = shell_quote(app);
     if cfg!(target_os = "macos") {
         format!("open -a {app}")
@@ -758,6 +906,9 @@ fn launch_command(app: &str) -> String {
 }
 
 fn open_url_command(url: &str) -> String {
+    if cfg!(windows) {
+        return format!(r#"start "" "{url}""#);
+    }
     let url = shell_quote(url);
     if cfg!(target_os = "macos") {
         format!("open {url}")
@@ -887,6 +1038,7 @@ fn parse_toml(source: &str) -> Result<Layout, String> {
                 return Err(format!("key on line {} has no page", number + 1));
             }
             key = Some(Key {
+                icon: None,
                 label: String::new(),
                 detail: String::new(),
                 run: String::new(),
@@ -907,6 +1059,7 @@ fn parse_toml(source: &str) -> Result<Layout, String> {
             match field {
                 "label" => key.label = value,
                 "detail" => key.detail = value,
+                "icon" => key.icon = Some(value),
                 "run" => key.run = value,
                 "confirm" => key.confirm = parse_bool(&value, number + 1)?,
                 other => {
@@ -934,7 +1087,7 @@ fn parse_toml(source: &str) -> Result<Layout, String> {
     if let Some(page) = current.take() {
         pages.push(page);
     }
-    if pages.is_empty() {
+    if !(1..=MAX_PAGES).contains(&pages.len()) {
         return Err("deck.toml needs between 1 and 6 pages".to_owned());
     }
     for page in &pages {
@@ -955,9 +1108,6 @@ fn parse_toml(source: &str) -> Result<Layout, String> {
                 ));
             }
         }
-    }
-    if pages.len() > MAX_PAGES {
-        return Err("deck.toml needs between 1 and 6 pages".to_owned());
     }
     Ok(Layout { pages })
 }
@@ -1024,6 +1174,10 @@ fn write_layout(path: &Path, layout: &Layout) -> Result<(), String> {
             push_toml_string(&mut body, &key.label);
             body.push_str("\ndetail = ");
             push_toml_string(&mut body, &key.detail);
+            if let Some(icon) = &key.icon {
+                body.push_str("\nicon = ");
+                push_toml_string(&mut body, icon);
+            }
             body.push_str("\nrun = ");
             push_toml_string(&mut body, &key.run);
             body.push_str("\nconfirm = ");
@@ -1181,10 +1335,44 @@ mod tests {
     }
 
     #[test]
+    fn web_editor_preserves_icons_and_checks_the_revision_and_pad_address() {
+        use serde_json::json;
+        let folder = home();
+        let path = folder.join("deck.toml");
+        let edit = |body| super::edit_at(&path, &body, None);
+        let read = || edit(json!({"action":"show"})).unwrap();
+        let empty = read();
+        assert_eq!(empty["pages"], json!([]));
+        let mut data = json!({"action":"set","page":"Home","newPage":true,"pad":1,
+            "kind":"url","target":"https://example.org","label":"Read","detail":"Today",
+            "confirm":true,"version":empty["version"]});
+        edit(data.clone()).unwrap();
+        assert!(edit(data.clone()).is_err());
+        let mut layout = load(&path).unwrap();
+        layout.pages[0].keys[0].icon = Some("book".into());
+        super::write_layout(&path, &layout).unwrap();
+        data["version"] = read()["version"].clone();
+        assert!(edit(data.clone()).is_err());
+        data["newPage"] = false.into();
+        data["pad"] = 3.into();
+        assert!(edit(data.clone()).is_err());
+        data["pad"] = 1.into();
+        data["kind"] = "run".into();
+        data["target"] = "secret command".into();
+        edit(data).unwrap();
+        let layout = load(&path).unwrap();
+        assert_eq!(layout.pages[0].keys[0].icon.as_deref(), Some("book"));
+        assert_eq!(read()["pages"][0]["keys"][0]["run"], "secret command");
+        assert!(!layout.to_json().contains("secret command"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn local_commands_never_enter_the_reader_snapshot() {
         let mut layout = Layout::default();
         let page = page_mut(&mut layout, "Home").unwrap();
         page.keys.push(Key {
+            icon: None,
             label: "Pad".into(),
             detail: String::new(),
             run: "private_command".into(),
@@ -1266,7 +1454,11 @@ mod tests {
         let layout = Preset::Build.layout(Path::new("/work/my app"), false);
         for key in &layout.pages[0].keys {
             assert!(
-                key.run.starts_with("cd '/work/my app' && "),
+                key.run.starts_with(if cfg!(windows) {
+                    "cd /d \"/work/my app\" && "
+                } else {
+                    "cd '/work/my app' && "
+                }),
                 "{} runs from home: {}",
                 key.label,
                 key.run

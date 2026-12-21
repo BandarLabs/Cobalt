@@ -229,6 +229,8 @@ On Linux and Windows, run `kobo ui` to open Cobalt in your browser.
 On a Mac, use `kobo ui --browser`. The page and service come with the
 CLI. Use **Reader** to check your Kobo, **Apps** to manage apps over
 Wi-Fi, and **Settings** to change the wallpaper or make a backup.
+**Reader tools** includes the Deck editor, app accounts and file imports.
+You can use Cobalt without an account.
 
 Close the terminal and the browser when you’re done. Cobalt keeps
 delivering queued files in the background. Open **Service** to start

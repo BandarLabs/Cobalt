@@ -773,7 +773,10 @@ test("the page is styled for paper and for night, and for a narrow window", () =
   assert.match(style, /prefers-color-scheme:\s*dark/);
   assert.match(style, /prefers-reduced-motion:\s*reduce/);
   assert.match(style, /:focus-visible/);
-  for (const banned of ["linear-gradient", "radial-gradient", "backdrop-filter", "box-shadow", "@import", "url("]) {
+  const fonts = [...style.matchAll(/url\("([^"]+)"\)/g)].map(match => match[1]);
+  assert.deepEqual(fonts.sort(), ["/atkinson-bold.woff", "/atkinson.woff", "/literata.woff"]);
+  assert.equal(style.split("url(").length - 1, fonts.length);
+  for (const banned of ["linear-gradient", "radial-gradient", "backdrop-filter", "box-shadow", "@import"]) {
     assert.ok(!style.includes(banned), `app.css uses ${banned}`);
   }
   assert.match(style, /-apple-system/);

@@ -2523,3 +2523,84 @@ fn the_sidekick_panel_uses_fixed_actions_and_pairs_only_a_saved_reader() {
         ]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn wallabag_and_api_keys_keep_secrets_on_standard_input() {
+    let (running, desk) = running("panel-sign-in");
+    let page = running.open();
+    let accounts = page.get("/api/accounts").json();
+    assert_eq!(
+        accounts["accounts"].as_array().unwrap().len(),
+        crate::account::ACCOUNTS.len() + 1
+    );
+    let connect = |value: &Value| page.post("/api/apps/connect", &value.to_string());
+    let mut data = json!({"app":"readlater","reader":"kobo","username":"ada","client":"abc",
+        "server":"https://reader.example","secret":"client-secret","token":" password "});
+    assert_eq!(connect(&data).status, 400);
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    for key in ["server", "secret", "token", "username", "client"] {
+        let mut missing = data.clone();
+        missing[key] = json!("");
+        assert_eq!(connect(&missing).status, 400);
+    }
+    data["server"] = json!("http://reader.example");
+    assert_eq!(connect(&data).status, 400);
+    assert!(desk.commands().is_empty());
+    data["server"] = json!("https://reader.example/");
+    let job = connect(&data).json()["job"].as_u64().unwrap();
+    let done = page.finished(job);
+    assert_eq!(done["ok"], true);
+    let input = || fs::read_to_string(desk.root.join("kobo.input")).unwrap();
+    assert_eq!(input(), r#"["client-secret"," password "]"#);
+    assert_eq!(desk.commands(),["connect readlater --server https://reader.example --client-id abc --username ada --stdin --reader kobo"]);
+    assert!(!done.to_string().contains("client-secret"));
+    let body = json!({"action":"key-set","reader":"kobo","name":"openai","token":"fixture-key"});
+    let job = page.post("/api/panels/run", &body.to_string()).json()["job"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(page.finished(job)["ok"], true);
+    assert_eq!(
+        desk.commands()[1],
+        "secret set openai --stdin --reader kobo"
+    );
+    assert_eq!(input(), "fixture-key");
+}
+
+#[cfg(unix)]
+#[test]
+fn panel_actions_check_reader_file_type_and_single_use_before_starting() {
+    let (running, desk) = running("panel-actions");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    let run = |data: Value| page.post("/api/panels/run", &data.to_string());
+    for data in [
+        json!({"action":"shell"}),
+        json!({"action":"key-remove","reader":"kobo","name":"--all"}),
+        json!({"action":"key-list","reader":"attic"}),
+        json!({"action":"feed-send","reader":"kobo"}),
+        json!({"action":"pack-export","reader":"kobo","output":"../bad.csv"}),
+    ] {
+        assert!(matches!(run(data).status, 400 | 404));
+    }
+    let file = |name: &str| {
+        page.post_bytes(&format!("/api/panels/file?name={name}"), b"test")
+            .json()["upload"]
+            .as_u64()
+            .unwrap()
+    };
+    let args = |id| json!({"action":"feed-send","reader":"kobo","files":[id]});
+    assert_eq!(run(args(file("foo.exe"))).status, 400);
+    assert!(desk.commands().is_empty());
+    let id = file("feed.opml");
+    let response = run(args(id));
+    assert_eq!(
+        page.finished(response.json()["job"].as_u64().unwrap())["ok"],
+        true
+    );
+    assert_eq!(run(args(id)).status, 404);
+    let commands = desk.commands();
+    assert_eq!(commands.len(), 1);
+    assert!(commands[0].starts_with("feeds push "));
+    assert!(commands[0].ends_with("/feed.opml --reader kobo"));
+}

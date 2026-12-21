@@ -55,6 +55,8 @@ import {
   withoutReader,
 } from "/path.mjs";
 
+import { panels, appTool, accountsPanel, renderTasks, deckPanel } from "/panels.mjs";
+
 const token = document.querySelector('meta[name="kobo-token"]').content;
 
 const view = {
@@ -250,7 +252,7 @@ function jobView(job, { done, waiting, extra, after, back, again }) {
 
 // Reader and service controls. Keep the selected reader explicit on every
 // write, even if a different reader comes online during the operation.
-const desk = { name: null, found: null, looking: false, section: "sleep", tool: "frame" };
+const desk = { name: null, found: null, looking: false, section: "sleep", tool: "deck", tasks: {}, accounts: [] };
 const selected = () => view.state?.saved.find(r => r.name === desk.name)?.name ?? view.state?.saved[0]?.name;
 const appTarget = reader => reader.wifi ? { reader: reader.wifi } : { volume: reader.volume };
 const link = (text, place, kind = "button") => h("a", { class: kind, href: `#${place}` }, text);
@@ -287,9 +289,60 @@ async function locate() {
   }
 }
 
+// A paper landscape behind the reader. Only the wallpaper is a bitmap.
+function shape(tag, attrs, ...children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
+  node.append(...children);
+  return node;
+}
+
+function landscape() {
+  const sky = shape("svg",{viewBox:"0 0 920 286",class:"sky","aria-hidden":"true",preserveAspectRatio:"xMaxYMid slice"});
+  const layer = (fill,d) => sky.append(shape("path",{fill,d}));
+  sky.append(shape("circle",{cx:802,cy:84,r:49,fill:"#ffdf99"}));
+  for (const [x,y,r] of [[517,36,4],[734,42,2],[570,92,2],[877,25,3],[391,61,2],[466,142,3],[542,174,2],[608,48,2],[890,81,2]]) {
+    sky.append(shape("path",{fill:"#e1efff",d:"M"+x+" "+(y-r)+"v"+(r*2)+"m"+(-r)+" "+(-r)+"h"+r*2,stroke:"#e1efff","stroke-width":1.6}));
+  }
+  layer("#426cca","M285 286Q450 182 515 187L578 159 629 171 693 142 748 152 806 110 847 132 920 90V286Z");
+  layer("#628de4","M342 286Q497 188 614 202Q698 191 775 165Q874 121 920 131V286Z");
+  layer("#244caa","M278 286Q427 211 533 219Q646 223 732 188Q797 169 920 219V286Z");
+  layer("#133980","M404 286Q575 230 682 240Q776 242 920 169V286Z");
+  for (let i=0;i<22;i++) {
+    const y = 230+i*4;
+    sky.append(shape("path",{fill:"none",stroke:"#9dc2ff","stroke-opacity":".32","stroke-width":1,
+      d:"M335 "+(y+45)+" Q473 "+(y-25)+" 624 "+(y+4)+"T963 "+(y-65)}));
+  }
+  for (const [x,y,size] of [[430,247,32],[456,232,51],[476,250,36],[500,232,68],[531,240,45],[823,237,64],[843,241,85],[873,222,112],[905,220,72],[799,253,40]]) {
+    sky.append(shape("path",{transform:"translate("+x+","+y+") scale("+size/100+")",fill:"#102f70",
+      d:"M0 -60L-13 -27H-8L-21 -3H-14L-29 24H-4V50H4V24H29L14 -3H21L8 -27H13Z"}));
+  }
+  layer("#102f70","M334 286Q492 233 571 255Q776 304 920 213V286Z");
+  return sky;
+}
+
 function cover() {
-  return h("div", { class: "device", "aria-hidden": "true" },
-    h("img", { alt: "", src: "/api/reader/picture?name=cobalt.great-wave.jpg" }));
+  return [landscape(),h("div", { class: "device", "aria-hidden": "true" },
+    h("img", { alt: "", src: "/api/reader/picture?name=cobalt.great-wave.jpg" }),h("span",null,"kobo"))];
+}
+
+const symbols = {
+  apps:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  sleep:"M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11zM17 3v6m-3-3h6",
+  updates:"M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6",
+  deck:"M2 5h20v14H2zM7 10h.1m4.8 0h.1m4.9 0h.1M7 14h.1m4.8 0h.1m4.9 0h.1",
+  accounts:"M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0zM4 21v-2a8 5 0 0 1 16 0v2",
+  lastbackup:"M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2",
+  send:"M21 3 3 10l8 3 3 8zM11 13 21 3",
+  scan:"M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5m-4 5a8 8 0 0 0 14 4l3-3m0 5v-5h-5",
+  next:"m9 6 6 6-6 6",
+  reader:"M5 3h14v18H5zM10 18h4",
+  access:"M15 10a5 5 0 1 0-4-4L2 15v6h6v-4h4v-4zM17 6h.1",
+  tools:"M4 7h16M4 17h16M8 4v6m8 4v6",
+};
+function symbol(id) {
+  return shape("svg",{viewBox:"0 0 24 24",class:"symbol","aria-hidden":"true",fill:"none",stroke:"currentColor",
+    "stroke-width":1.85,"stroke-linecap":"round","stroke-linejoin":"round"},shape("path",{d:symbols[id] || symbols.tools}));
 }
 
 function dashboard() {
@@ -297,30 +350,50 @@ function dashboard() {
   const reader = desk.found?.find(r => r.name === name);
   const battery = reader?.battery?.percent;
   const connected = reader?.via && reader.via !== "offline" && reader.address;
-  return h("div", null,
-    h("div", { class: "hero" }, cover(), h("div", null,
+  return h("div", {class:"dashboard"},
+    h("div", { class: "hero" }, cover(), h("div", {class:"device-info"},
       h("div", { class: connected ? "signal online" : "signal", role: "status" },
         desk.looking ? "Looking for readers…" : connected
-          ? `Connected via ${reader.via === "wifi" ? "Wi-Fi" : reader.via === "tailscale" ? "Tailscale" : "USB"}` : "Waiting for the reader"),
+          ? "Connected via " + (reader.via === "wifi" ? "Wi-Fi" : reader.via === "tailscale" ? "Tailscale" : "USB") : "Waiting for reader"),
       h("h2", null, view.state.saved.length > 1 ? readerPicker(name) : name),
       Number.isFinite(battery) && h("p", { class: "charge" },
-        h("meter", { min: 0, max: 100, value: battery, "aria-label": "Battery" }), `${battery}%${reader.battery.charging ? " · Charging" : " battery"}`),
+        h("meter", { min: 0, max: 100, value: battery, "aria-label": "Battery" }), battery + (reader.battery.charging ? "% · Charging" : "% battery")),
       !connected && !desk.looking && h("p", null, "Wake your Kobo and connect to Wi-Fi."),
-      h("div", { class: "actions" }, link("Send to Kobo", "send", "button primary"),
-        button("Find readers", locate, { disabled: desk.looking })))),
+      h("div", { class: "actions" }, link([symbol("send"),"Send to Kobo"], "send", "button primary"),
+        button([symbol("scan"),"Find readers"], locate, { disabled: desk.looking })))),
     note(desk.problem, true),
-    h("h3", null, "Manage reader"),
-    group(...[
-      ["Apps", "Install and update apps over Wi-Fi", "apps"],
-      ["Display & sleep", "Appearance, sleep timer and wallpaper", "settings", "sleep"],
-      ["Updates", "Release channel and automatic updates", "settings", "updates"],
-      ["Backups", "Save or restore your reader", "settings", "lastbackup"],
-    ].map(([title, detail, place, section]) => h("a", { class: "shortcut", href: `#${place}`,
-      onclick: () => { if (section) desk.section = section; } }, row(title, detail, h("span", { "aria-hidden": "true" }, "›"))))));
+    h("h3", null, "Quick access"),
+    h("div",{class:"shortcuts"},[
+      ["Apps", "Browse and install apps", "apps","apps"],
+      ["Display & sleep", "Wallpaper and sleep timer", "settings", "sleep"],
+      ["Deck", "Edit your shortcuts", "tools", "deck"],
+      ["App accounts", "Connect your services", "tools", "accounts"],
+      ["Updates", "Software and channels", "settings", "updates"],
+      ["Backups", "Save or restore your data", "settings", "lastbackup"],
+    ].map(([title, detail, place, section]) => h("a", { class: "shortcut", href: "#" + place,
+      onclick: () => { if (place !== "apps") desk[place === "tools" ? "tool" : "section"] = section; } },
+        h("span",{class:"glyph "+section},symbol(section)),symbol("next"),
+        h("strong",null,title), h("span",{class:"quiet"},detail)))));
 }
 
 const sections = [["sleep", "Display & sleep"], ["timezone", "General"], ["dictionaries", "Dictionaries"], ["updates", "Updates"], ["lastbackup", "Backups"]];
-const tools = [["frame", "Frame"], ["musicstand", "Music Stand"], ["vault", "Vault"], ["sync", "Sync"], ["sidekick", "Sidekick"], ["birds", "Birds"], ["paperterm", "Paperterm"], ["flashcards", "Flashcards"]];
+const tools = panels.map(item => [item.id,item.title]);
+async function loadAccounts() {
+  const answer = await ask("/api/accounts");
+  desk.accounts = answer.accounts;
+  drawApps();
+  return desk.accounts;
+}
+
+function toolLink(id, reader) {
+  const tool = appTool(id,desk.accounts);
+  if (!tool) return null;
+  return h("a", { class:"button", href:"#tools", onclick:() => {
+    if (reader?.wifi) desk.name = reader.wifi;
+    desk.tool = tool;
+    if (tool === "accounts") desk.account = id;
+  } }, tool === "accounts" ? "Connect account" : "Open settings");
+}
 
 function openPanel() {
   const place = view.place;
@@ -328,25 +401,30 @@ function openPanel() {
   const root = slots[place];
   const reader = selected();
   const service = place === "service";
-  if (!reader && !service) {
+  if (!reader && place === "settings") {
     root.replaceChildren(h("p", null, "Set up a Kobo to use these controls."), link("Set up a reader", "reader"));
     return;
   }
   const setting = place === "settings";
   const what = setting ? desk.section : desk.tool;
+  const spec = place === "tools" && panels.find(item => item.id === what);
   const content = h("div");
   const message = h("div", { role: "status", class: "feedback" });
   const form = h("fieldset", { class: "controls" },
-    !service && h("div", { class: "picker" }, readerPicker(reader),
+    !service && h("div", { class: "picker" }, reader ? readerPicker(reader) : link("Set up a reader", "reader"),
       select(setting ? "Reader settings" : "Reader tools", what, setting ? sections : tools, value => {
         desk[setting ? "section" : "tool"] = value;
         openPanel();
       })), content);
+  const tabs = spec && h("div",{class:"tool-tabs"},[
+    ["deck","Deck"],["accounts","Accounts"],["access","Keys"],["sidekick","Sidekick"],
+  ].map(([id,title])=>button([symbol(id),title],() => {desk.tool=id;openPanel();},{"aria-pressed":String(id===what)})));
+  if (tabs) form.prepend(tabs);
   root.replaceChildren(message, form);
   const feedback = (text, failed = false) => {
     message.replaceChildren(...(text ? [note(text, failed)] : []));
   };
-  async function run(work) {
+  async function run(work, keep = false) {
     if (form.disabled) return;
     form.disabled = true;
     feedback("Working…");
@@ -357,12 +435,14 @@ function openPanel() {
           const job = follow(result.job, () => feedback(job.title), resolve);
         });
         if (!done.ok) throw new Error(whyFailed(done) || done.text || "The command failed.");
-        await load(done.text.trim() || "Finished.");
+        const summary = done.text.trim() || "Finished.";
+        if (keep) feedback(summary);
+        else await load(summary);
       } else if (result?.kept) feedback(result.said);
       else await load(result?.said || "Saved.");
     } catch (error) {
       feedback(error.message, true);
-      await load(message.textContent, true);
+      if (!spec) await load(message.textContent, true);
     } finally {
       form.disabled = false;
     }
@@ -434,6 +514,9 @@ function openPanel() {
     if (what === "lastbackup") return [group(row("Last backup", data.taken ? new Date(data.taken).toLocaleString() : "No backup yet",
       data.bytes ? fileSize(data.bytes) : null)), h("div", { class: "actions" },
       primary("Back up now", () => helper("backup", { what: "reader" })),
+      button("Repair reader", () => {
+        if (confirm("Back up and repair " + reader + "?")) helper("repair",{what:"reader"});
+      }),
       data.taken && button("Restore backup", () => {
         if (confirm(`Restore the latest backup to ${reader}? This replaces the current data on the Kobo.`)) helper("restore", { what: "reader" });
       }))];
@@ -485,6 +568,7 @@ function openPanel() {
     ];
   }
 
+  const ui = { h, button, primary, select, reader, desk, change, upload, feedback, run, openPanel, volumes:view.state.readers };
   async function load(result = "", failed = false) {
     try {
       if (service) {
@@ -500,18 +584,65 @@ function openPanel() {
           })),
           state && row("Start at login", "Run the web service without opening a tab.", select("Start at login", state.login ? "on" : "off",
             [["on", "On"], ["off", "Off"]], next => run(() => change("/api/service", { action: next === "on" ? "enable" : "disable" })))),
+          row("Command reference", "Search commands available in this version of kobo.",button("Browse commands",async () => {
+            try {
+              const {reference} = await ask("/api/commands");
+              const output = h("pre",{class:"reference"},reference);
+              const query = h("input",{type:"search",class:"field",placeholder:"Search commands","aria-label":"Search commands",
+                oninput: () => {
+                  const term = query.value.toLowerCase().trim();
+                  output.textContent = term ? reference.split(/\n(?=  \S)/).filter(block => block.toLowerCase().includes(term)).join("\n") || "No matching commands." : reference;
+                }});
+              message.replaceChildren(h("div",{class:"row"},query,button("Close",() => feedback(""))),output);
+              query.focus();
+            } catch (error) { feedback(error.message,true); }
+          })),
+          row("Diagnostics", "Show a local report for troubleshooting.", button("View report",async () => {
+            try {
+              const {text} = await ask("/api/report");
+              message.replaceChildren(button("Close",() => feedback("")),h("pre",{class:"reference"},text));
+            } catch (error) { feedback(error.message,true); }
+          })),
+          row("Companion version", view.state.computer.kobo,button("Update",() => {
+            if (confirm("Update Cobalt on this computer? Reopen the service after updating.")) run(() => change("/api/update"));
+          })),
           row("File delivery", `${send.waiting.length} waiting`, link("Transfers", "send")),
           row("Sidekick", send.helper?.said || "Checks pairing while Cobalt runs.",
             h("a", { href: "#tools", class: "button", onclick: () => { desk.tool = "sidekick"; } }, "Manage")),
 
           row("Folder sync and Birds", "Manage listeners and shared folders.", h("a", { href: "#tools", class: "button", onclick: () => { desk.tool = "sync"; } }, "Reader tools"))),
           h("p", { class: "quiet service-note" }, "Only this computer can open the dashboard. To reopen it, run ", h("code", null, "kobo daemon open"), "."));
+      } else if (spec) {
+        if (!reader && !spec.local) {
+          content.replaceChildren(h("p",null,"Set up a Kobo to use these controls."));
+        } else if (what === "deck") {
+          content.replaceChildren(deckPanel(ui,await change("/api/deck",{action:"show"})));
+        } else if (what === "accounts") {
+          const accounts = desk.accounts.length ? desk.accounts : await loadAccounts();
+          content.replaceChildren(accountsPanel(ui,accounts));
+        } else {
+          const live = h("div");
+          content.replaceChildren(live);
+          if (spec.tasks) content.append(renderTasks(ui,spec.tasks));
+          if (what === "musicstand") content.append(h("div",{class:"actions"},
+            button("Install models",() => helper("models")),
+            button("Install band model",() => helper("models",{band:true})),
+            button("Remove models",() => { if (confirm("Remove the transcription models?")) helper("remove-models"); })));
+          if (spec.read || what === "flashcards") {
+            try {
+              const data = spec.read ? await read(what) : {};
+              live.replaceChildren(...panel(data).filter(Boolean));
+            } catch (error) {
+              live.replaceChildren(note(error.message,true),button("Retry",openPanel));
+            }
+          }
+        }
       } else {
         let data;
         if (what === "dictionaries") data = await ask(`/api/dictionaries?reader=${encodeURIComponent(reader)}`, 100_000);
         else if (what === "timezone") data = await Promise.all([read("timezone"), read("zones"),
           ask(`/api/reader/wifi?reader=${encodeURIComponent(reader)}`, 90_000)]);
-        else data = what === "flashcards" ? {} : await read(what);
+        else data = await read(what);
         content.replaceChildren(...panel(data).filter(Boolean));
       }
       feedback(result, failed);
@@ -890,7 +1021,8 @@ function awayView() {
     return [
       note(local.notice),
       dashboard(),
-      h("h3", null, "Saved readers"),
+      h("div", {class:"reader-heading"},h("h3", null, "Saved readers"),
+        button("+ Add reader", () => { local.adding = true; drawReader(); })),
       note(local.error, true),
       h("ul", { class: "entries level" }, view.state.saved.map(reader => {
         if (local.renaming === reader.name) {
@@ -902,14 +1034,14 @@ function awayView() {
         }
         const asking = local.forgetting === reader.name;
         return h("li", null,
-          h("div", null, h("span", { class: "name" }, reader.name)),
+          h("div", {class:"row"}, symbol("reader"), h("span", { class: "name" }, reader.name)),
           asking && h("p", { class: "about" }, `Forget “${reader.name}”? Nothing on the Kobo changes.`),
           h("div", { class: "does" }, asking
             ? [button("Forget", () => act("/api/readers/forget", { name: reader.name })), button("Keep", () => { local.forgetting = null; drawReader(); })]
             : [button("Rename", () => { Object.assign(local, { renaming: reader.name, forgetting: null, error: "" }); drawReader(); }),
                button("Forget", () => { Object.assign(local, { forgetting: reader.name, renaming: null, error: "" }); drawReader(); })]));
       })),
-      h("div", { class: "actions" }, button("Add another reader", () => { local.adding = true; drawReader(); })),
+
     ].filter(Boolean);
   }
   return [...noReader(), local.adding && h("p", { class: "after" }, plain("Cancel", () => { local.adding = false; drawReader(); }))].filter(Boolean);
@@ -1191,6 +1323,7 @@ function drawAppPage() {
   const closerShowsMore = app.shots.some(shot => fullWidth(shot) > shownWidth());
 
   appsBody.replaceChildren(...[
+    !asking && toolLink(app.id,reader),
     asking
       ? h("div", { class: "note" },
           h("p", null, `Remove ${app.title} from this reader? Its data is kept.`),
@@ -1565,6 +1698,7 @@ async function loadSend() {
 // The whole page.
 
 function show({ place, app }) {
+  if (place !== "tools") slots.tools.replaceChildren();
   // Coming back to the shelves from an app's page lands where the owner
   // was looking, and an app's page opens at its top.
   const leavingShelves = view.place === "apps" && !view.app;
@@ -1619,7 +1753,7 @@ async function refresh() {
   view.state = state;
   view.stateText = text;
   if (state.readers.length > 0) view.reader.notice = "";
-  document.getElementById("colophon").textContent = `kobo ${state.computer.kobo}`;
+  document.getElementById("colophon").replaceChildren(`kobo ${state.computer.kobo} · `,h("a",{href:"/font-licenses.txt",target:"_blank",rel:"noopener"},"Fonts"));
   if (first) resume(state.jobs);
   if (first || view.savedKey !== JSON.stringify(state.saved)) {
     view.savedKey = JSON.stringify(state.saved);
@@ -1663,6 +1797,7 @@ drawReader();
 drawBrowser();
 drawSend();
 show(view);
+loadAccounts().catch(() => {});
 loadStore();
 refresh();
 setInterval(refresh, 2000);

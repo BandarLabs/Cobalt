@@ -69,10 +69,41 @@ processes alone.
 - **Send to Kobo** accepts files and article links and shows recent transfers.
 - **Settings** has display, sleep, wallpaper, Wi-Fi, time zone, dictionary,
   update and backup controls for a saved reader.
-- **Reader tools** sends photos and scores, compares a Vault folder, and
-  manages Sync, Sidekick, Birds and Paperterm. For Sync and Vault, enter
-  an absolute path to a folder inside your home folder.
+- **Reader tools** has the Deck editor, app accounts, keys, certificates,
+  imports, file exports and controls for Sidekick, Sync, Paperterm and Birds.
+  Select a tool and then an action. For folders and generated files, enter a
+  full path under your home folder. Give new output files a fresh name.
+- **Service** has the command reference, local diagnostics and login controls.
 - **Browsers** sets up the Send to Kobo extension.
+
+#### Deck and app accounts
+
+Open **Reader → Deck** to edit the layout on this computer. Choose an empty
+pad or start with a preset. Each page holds 15 pads. **Save pad** writes to
+the same file as `kobo deck set`. A paired reader can pick up saved changes
+automatically. **Send layout** copies the saved layout to the selected Kobo.
+The commands stay on this computer. Anyone with a paired reader can trigger
+them, so leave **Ask before running** on for sensitive actions.
+
+Cobalt needs no sign-in. **App accounts** connects an individual app to its
+service. You can also open its account form from **Apps**. Credentials go
+to the CLI on standard input. Use **Keys & Certificates** to manage API
+keys and certificates separately.
+
+#### Adding settings for another app
+
+Add an entry to `crates/kobo-cli/src/ui/page/panels.mjs`. Its id (or
+`app` override) links the store page to the tool. Each task defines a
+label, fields, a fixed action id and an optional confirmation. Add the
+matching allowed command to `ui/api/panels.rs` and validate its inputs
+there. A file input uses a single-use upload. A reader operation resolves
+the saved name again before it runs. Keep secrets out of arguments and job
+output. Standard account forms come from `account::ACCOUNTS`.
+
+Run `node --test tools/kobo-ui*.mjs` and `cargo test -p kobo-cli --locked`.
+The panel tests compare the browser destinations with Swift’s panel ids.
+Add a fixture that checks the actual arguments and rejected inputs for a new
+kind of operation.
 
 The Windows CLI package does not contain the first-install payload. Use
 the [browser installer](INSTALL.md#option-1-install-from-the-browser) for
