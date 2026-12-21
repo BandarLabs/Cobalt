@@ -1,6 +1,6 @@
 //! The page itself, carried inside the program.
 //!
-//! Five files, compiled in, so the window works on a computer with no
+//! The page and its artwork are compiled in, so the window works on a computer with no
 //! network and cannot be changed by anything on disk. None of them names
 //! another origin: no font, script, stylesheet or image is fetched from
 //! anywhere but this server, and the response headers forbid the browser
@@ -15,6 +15,7 @@ const INDEX: &str = include_str!("page/index.html");
 const STYLE: &str = include_str!("page/app.css");
 const SCRIPT: &str = include_str!("page/app.js");
 const LOGIC: &str = include_str!("page/logic.mjs");
+const PANELS: &str = include_str!("page/panels.mjs");
 const PATH: &str = include_str!("page/path.mjs");
 
 /// Where the page's markup carries the request token.
@@ -31,6 +32,46 @@ pub fn index(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
     Response::file("text/html; charset=utf-8", page.as_bytes())
 }
 
+pub fn logo(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
+    Response::file(
+        "image/svg+xml",
+        include_bytes!("../../../../assets/cobalt-logo.svg"),
+    )
+}
+
+pub fn literata(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
+    Response::file(
+        "font/woff",
+        include_bytes!("../../../../docs/fonts/Literata-SemiBold.woff"),
+    )
+}
+
+pub fn atkinson(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
+    Response::file(
+        "font/woff",
+        include_bytes!("../../../../docs/fonts/AtkinsonHyperlegible-Regular.woff"),
+    )
+}
+
+pub fn atkinson_bold(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
+    Response::file(
+        "font/woff",
+        include_bytes!("../../../../docs/fonts/AtkinsonHyperlegible-Bold.woff"),
+    )
+}
+
+pub fn font_licenses(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
+    Response::file(
+        "text/plain; charset=utf-8",
+        concat!(
+            include_str!("../../../../docs/fonts/LICENSE-AtkinsonHyperlegible.txt"),
+            "\n",
+            include_str!("../../../../docs/fonts/LICENSE-Literata.txt")
+        )
+        .as_bytes(),
+    )
+}
+
 /// `GET /app.css`.
 pub fn style(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
     Response::file("text/css; charset=utf-8", STYLE.as_bytes())
@@ -45,6 +86,10 @@ pub fn script(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
 /// kept apart so the project's own tests can import it.
 pub fn logic(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
     Response::file("text/javascript; charset=utf-8", LOGIC.as_bytes())
+}
+
+pub fn panels(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
+    Response::file("text/javascript; charset=utf-8", PANELS.as_bytes())
 }
 
 /// `GET /path.mjs`: what the page decides on the way from a new reader to
@@ -72,6 +117,7 @@ mod tests {
             ("app.css", STYLE),
             ("app.js", SCRIPT),
             ("logic.mjs", LOGIC),
+            ("panels.mjs", PANELS),
             ("path.mjs", PATH),
         ] {
             let lowered = text.to_ascii_lowercase();

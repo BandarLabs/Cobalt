@@ -125,6 +125,8 @@ pub struct Shared {
     connections: AtomicUsize,
     /// Set when a program this server can watch is showing the companion.
     tied: AtomicBool,
+    pub daemon: AtomicBool,
+    pub stopping: AtomicBool,
 }
 
 /// A request that has passed every rule, and the connection its body is
@@ -228,6 +230,8 @@ impl Shared {
                 // it is let through to the page rather than turned away
                 // with a token that was good a moment ago.
                 if known {
+                    // A second launch into an open browser must also spend its ticket.
+                    self.session.exchange(&token);
                     self.heard(false);
                     return to_the_page();
                 }
@@ -275,6 +279,14 @@ impl Shared {
         head: Head,
         stream: &mut dyn Read,
     ) -> Response {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Response::refusal(
+                503,
+                "Service Unavailable",
+                "stopping",
+                "Cobalt is stopping.",
+            );
+        }
         let Some(route) = api::ROUTES.iter().find(|route| route.path == path) else {
             return Response::refusal(404, "Not Found", "not_found", "Not Found");
         };
@@ -316,7 +328,9 @@ impl Shared {
         // next line, which for an install is in the middle of the write.
         // While one runs the idle clock is held at now, so the window that
         // started it still gets the full wait once it ends.
-        if self.jobs.any_running() {
+        if (self.stopping.load(Ordering::SeqCst) && self.connections.load(Ordering::SeqCst) > 0)
+            || self.jobs.any_running()
+        {
             presence.last = Instant::now();
             return None;
         }
@@ -435,6 +449,8 @@ impl Server {
                 }),
                 connections: AtomicUsize::new(0),
                 tied: AtomicBool::new(false),
+                daemon: AtomicBool::new(false),
+                stopping: AtomicBool::new(false),
             }),
         })
     }

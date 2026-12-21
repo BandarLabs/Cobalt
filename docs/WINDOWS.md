@@ -65,6 +65,11 @@ run end-to-end on a real Windows machine):
   page itself in a Windows browser, and installing an app onto a reader's
   FAT volume from Windows have not been run on a real Windows machine.
 
+- The browser companion service. `kobo ui` starts the same CLI in the
+  background and opens a one-use link. Test closing the terminal, reopening
+  the service, and enabling and disabling launch at login on a Windows PC.
+  This uses the same unsigned executable described below.
+
 Not done on Windows yet:
 
 - Ejecting the reader. `kobo setup` writes everything and then asks the

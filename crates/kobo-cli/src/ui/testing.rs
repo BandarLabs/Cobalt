@@ -317,6 +317,7 @@ pub fn make_desk(name: &str) -> (Machine, Desk) {
         agent: crate::queue::Agent::pretend(&root.join("home")),
         host: selected(&host),
         report: Box::new(|| "a report with no paths in it\n".to_owned()),
+        anki: Mutex::default(),
         uploads: Mutex::default(),
         receiving: Mutex::default(),
         store: Mutex::default(),
