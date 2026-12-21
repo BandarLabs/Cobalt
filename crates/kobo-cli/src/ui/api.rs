@@ -81,6 +81,11 @@ pub const ROUTES: &[Route] = &[
         handle: page::path,
     },
     Route {
+        method: "POST",
+        path: "/api/service",
+        handle: super::daemon::control,
+    },
+    Route {
         method: "GET",
         path: "/api/state",
         handle: state,
@@ -284,6 +289,11 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/api/reader/picture",
         handle: companions::picture,
+    },
+    Route {
+        method: "POST",
+        path: "/api/app/file",
+        handle: companions::file,
     },
     Route {
         method: "POST",
@@ -947,6 +957,7 @@ fn state(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
         .collect();
     Response::ok(&json!({
         "api": API,
+        "daemon": shared.daemon.load(std::sync::atomic::Ordering::SeqCst),
         "computer": {
             "kobo": env!("CARGO_PKG_VERSION"),
             "os": if cfg!(target_os = "macos") {
@@ -1791,7 +1802,7 @@ fn set_background(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
 /// a leading dot would hide the file, so neither survives. The extension is
 /// kept whole when the rest is shortened, because the extension is how the
 /// file is matched to the app that opens it.
-fn safe_name(offered: &str) -> String {
+pub(super) fn safe_name(offered: &str) -> String {
     let last = offered.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = last
         .chars()

@@ -13,12 +13,15 @@
 <body>
 <div class="frame">
   <header class="masthead">
-    <a class="wordmark" href="#reader">Cobalt</a>
+    <a class="wordmark" href="#reader"><span aria-hidden="true">Co</span>Cobalt</a>
     <nav class="places" aria-label="Places">
-      <a href="#reader" data-place="reader">Reader</a>
-      <a href="#apps" data-place="apps">Apps</a>
-      <a href="#browser" data-place="browser">Browser</a>
-      <a href="#send" data-place="send">Send</a>
+      <a href="#reader" data-place="reader"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18H6z M9 6h6M11 18h2"/></svg>Reader</a>
+      <a href="#apps" data-place="apps"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>Apps</a>
+      <a href="#send" data-place="send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 3 10l8 3 3 8zM11 13 21 3"/></svg>Send to Kobo</a>
+      <a href="#settings" data-place="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h5m4 0h7M4 17h9m4 0h3 M9 5h4v4H9zM13 15h4v4h-4z"/></svg>Settings</a>
+      <a href="#tools" data-place="tools"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14a2 2 0 0 1 2 2v12H3V8a2 2 0 0 1 2-2Zm4 0V3h6v3M3 12h18M12 11v3"/></svg>Reader tools</a>
+      <a href="#browser" data-place="browser"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM3 9h18M6 7h.1M9 7h.1"/></svg>Browsers</a>
+      <a href="#service" data-place="service"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Service</a>
     </nav>
     <p class="colophon" id="colophon"></p>
   </header>
@@ -44,9 +47,24 @@
       <div data-body></div>
     </section>
 
+    <section id="place-settings" aria-labelledby="title-settings" hidden>
+      <h1 id="title-settings">Settings</h1>
+      <div data-body></div>
+    </section>
+
+    <section id="place-tools" aria-labelledby="title-tools" hidden>
+      <h1 id="title-tools">Reader tools</h1>
+      <div data-body></div>
+    </section>
+
+    <section id="place-service" aria-labelledby="title-service" hidden>
+      <h1 id="title-service">Service</h1>
+      <div data-body></div>
+    </section>
+
     <section id="place-lost" aria-labelledby="title-lost" hidden>
       <h1 id="title-lost">This window has stopped</h1>
-      <p class="reading">Run <code>kobo ui</code> in a terminal to open it again.</p>
+      <p class="reading">Run <code>kobo daemon open</code> in a terminal to open it again.</p>
     </section>
   </main>
 </div>

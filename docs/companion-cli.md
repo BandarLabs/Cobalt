@@ -35,9 +35,49 @@ type them. See [The companion window](#the-companion-window).
 
 ## The companion window
 
-Run `kobo ui` to open Cobalt. The screenshots below show the native Mac
-app with sample data. On Linux and Windows, the browser interface has
-four sections called **Reader**, **Apps**, **Browser** and **Send**.
+Run `kobo ui` to open Cobalt. On a Mac this opens the native app shown
+below with sample data. On Linux and Windows it opens your default browser.
+
+### Browser service
+
+Run `kobo ui --browser` on any of the three systems. Cobalt starts a service
+for your account, opens a local page and returns you to the terminal.
+Run the command again to reopen the same service. Closing a tab or the
+terminal leaves transfers and the Sidekick pairing checks running.
+
+| What you want to do | Command |
+| --- | --- |
+| Start without opening a tab | `kobo daemon start` |
+| Start or reopen in the browser | `kobo daemon open` |
+| Print a single-use link good for two minutes | `kobo daemon open --no-open` |
+| See the running version and process ID | `kobo daemon status` |
+| Start at the next login without opening a tab | `kobo daemon enable` |
+| Remove the login item without stopping current work | `kobo daemon disable` |
+| Finish current work and quit | `kobo daemon stop` |
+
+**Service** has the same login and stop controls. Login is optional and
+uses a systemd user unit on Linux, a LaunchAgent on Mac and your account’s
+Run entry on Windows. On Windows use the default configuration folder.
+Keep Cobalt’s configuration in a private folder on this computer. If you
+move the executable, enable login again at its new location. After an
+update, stop and reopen the service to use the new build. Stopping the web
+service leaves separately configured queue, Sidekick, Sync and Birds
+processes alone.
+
+- **Reader** shows your connection and battery. Pick a saved reader here.
+- **Apps** uses the mounted reader or the selected reader over Wi-Fi.
+- **Send to Kobo** accepts files and article links and shows recent transfers.
+- **Settings** has display, sleep, wallpaper, Wi-Fi, time zone, dictionary,
+  update and backup controls for a saved reader.
+- **Reader tools** sends photos and scores, compares a Vault folder, and
+  manages Sync, Sidekick, Birds and Paperterm. For Sync and Vault, enter
+  an absolute path to a folder inside your home folder.
+- **Browsers** sets up the Send to Kobo extension.
+
+The Windows CLI package does not contain the first-install payload. Use
+the [browser installer](INSTALL.md#option-1-install-from-the-browser) for
+that step. The local service requires a machine that can run the
+[Windows CLI](WINDOWS.md#the-windows-build-is-not-signed).
 
 ### Set up a Kobo
 
@@ -128,10 +168,12 @@ Applications that it did not put there. A Mac that
 was updated from a release older than the app has the command and not yet
 the app: `kobo ui` opens the page and says so, and `kobo update` adds the
 app. From a source checkout, `tools/build-macos-shell.sh` builds it.
-Everywhere else the window is a page in the default browser. `--browser` asks for the page on a
-Mac as well, and `--no-open` prints the address instead of opening anything;
-the address opens the page once. `--volume PATH` names the mounted reader
-when it is not found by itself.
+
+For a temporary foreground session, `kobo ui --no-open` prints a one-use
+address. This session ends after the tab closes or when you press Ctrl-C.
+Custom paths also stay in the foreground. Use `--volume PATH` for a
+mounted reader that was not detected or `--release-dir PATH` for a
+verified release directory.
 
 The store's words are built into the `kobo` command. Its pictures are not:
 `kobo ui` fetches each one from the project's published site the first time
@@ -140,12 +182,10 @@ under `XDG_CACHE_HOME` when that is set. Offline, the store shows every app
 with an empty frame where a picture has not been kept. Deleting the folder
 costs nothing but fetching them again.
 
-The window is served by the `kobo ui` command to this computer only. It
-listens on `127.0.0.1` on a port the system picks, answers only requests
-that name that address exactly and carry the session's secrets, and stops
-when the window is closed or you press Ctrl-C. The page loads nothing from
-any other site; the pictures reach it through `kobo ui`. A job that is running is finished first, so closing the window
-during an install does not interrupt it.
+The server listens on `127.0.0.1` on a port the system picks. A fresh
+launch link opens the page once. Requests must name the correct local
+address and carry the session credentials. The page loads all assets
+through Cobalt. The service waits for active jobs before quitting.
 
 ### Reader settings and commands
 
@@ -226,9 +266,11 @@ run the selected command. Control-C cancels the prompt.
 
 The ones marked Mac app are in the Mac app's menus, its Reader place, its
 app pages, the panels listed under the reader's name in its sidebar and the
-Reader pane of its Settings. The page a browser shows does not have them yet.
+Reader pane of its Settings. The [browser service](#browser-service)
+covers many of these actions. Use the CLI or Mac app for account sign-ins,
+the Deck editor and converting recordings into scores.
 
-A panel is listed only for an app the reader has. The window asks the reader
+The Mac app lists a panel only for an app the reader has. The window asks the reader
 which apps it has with `kobo apps installed` over Wi-Fi, reads them off the
 cable when it is plugged in, and remembers the answer, so the panels are
 there while the reader is asleep. Adjust temporary frontlight brightness,
@@ -596,7 +638,7 @@ What waits gets to the reader in any of these ways:
   sending when Cobalt is closed in the window, starts a watcher when you log
   in: a launch agent on a Mac, a user service under systemd on Linux.
   `kobo queue background off` stops it and takes it out again. On Windows,
-  leave `kobo queue watch` running or the window open.
+  run `kobo daemon start` or leave `kobo queue watch` running.
 - **When you ask.** `kobo queue send`, Send Now in the window, or
   `kobo clip sync`.
 - **From the reader.** Sync on the Articles shelf in Books, through the

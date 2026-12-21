@@ -2452,3 +2452,74 @@ fn installing_over_wifi_is_a_job_that_runs_the_install_command_for_the_saved_rea
         ["apps install vault musicstand --reader kobo"]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn browser_uploads_use_only_the_requested_saved_reader_and_a_private_drop() {
+    let (running, desk) = running("browser-file");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    for path in [
+        "/api/app/file?app=frame&reader=attic&name=a.jpg",
+        "/api/app/file?app=shell&reader=kobo&name=a.jpg",
+        "/api/app/file?app=frame&reader=kobo&fit=other&name=a.jpg",
+    ] {
+        assert_eq!(page.post_bytes(path, b"photo").status, 400);
+    }
+    assert!(desk.commands().is_empty());
+    let reply = page.post_bytes(
+        "/api/app/file?app=wallpaper&reader=kobo&name=..%2F--picture.jpg",
+        b"photo",
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().unwrap());
+    assert_eq!(report["ok"], true);
+    let commands = desk.commands();
+    assert_eq!(commands.len(), 1);
+    assert!(commands[0].starts_with("wallpaper add "));
+    assert!(commands[0].ends_with("/picture.jpg --reader kobo"));
+}
+
+#[test]
+fn only_a_background_service_can_change_login_or_stop_from_the_page() {
+    let (running, _desk) = running("service-control");
+    let page = running.open();
+    assert_eq!(page.get("/api/state").json()["daemon"], false);
+    for action in ["status", "stop", "no-such-action"] {
+        assert_eq!(
+            page.post("/api/service", &json!({"action":action}).to_string())
+                .status,
+            400
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sidekick_panel_uses_fixed_actions_and_pairs_only_a_saved_reader() {
+    let (running, desk) = running("sidekick-web");
+    let page = running.open();
+    let ask = |action: &str| {
+        page.post(
+            "/api/helper",
+            &json!({"what":"sidekick","action":action,"reader":"kobo"}).to_string(),
+        )
+    };
+    assert_eq!(ask("pair").status, 400);
+    assert_eq!(ask("run --foreground").status, 400);
+    assert!(desk.commands().is_empty());
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    for action in ["pair", "run", "test", "stop"] {
+        let id = ask(action).json()["job"].as_u64().unwrap();
+        assert_eq!(page.finished(id)["ok"], true);
+    }
+    assert_eq!(
+        desk.commands(),
+        [
+            "sidekick init --reader kobo",
+            "sidekick run",
+            "sidekick test",
+            "sidekick stop"
+        ]
+    );
+}

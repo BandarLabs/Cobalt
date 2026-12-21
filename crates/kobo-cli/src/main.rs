@@ -1721,6 +1721,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "update" => update_host(&arguments[1..]),
         "setup" => setup_device(&arguments[1..]),
         "apps" => apps::command(&arguments[1..]),
+        "daemon" => ui::daemon::command(&arguments[1..]),
         "ui" => ui::command(&arguments[1..]),
         "deploy" => deploy_package(&arguments[1..]),
         "secret" => secret_command(&arguments[1..]),
@@ -10321,6 +10322,7 @@ Getting started:
                          on Wi-Fi
   ui                     Open Cobalt in a window: set up a reader, manage its
                          apps, set up your browsers and send things to it
+  daemon start | open | status | stop | enable | disable  Manage the browser companion
   update [--channel stable|beta]  Update this kobo command
 
 Send things to your apps. These go to the reader kobo setup saved; add
@@ -10468,6 +10470,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "sync",
     "trust",
     "ui",
+    "daemon",
     "timezone",
     "update",
     "updates",

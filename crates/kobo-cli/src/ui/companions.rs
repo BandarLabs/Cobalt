@@ -38,6 +38,11 @@ struct Question {
 
 const QUESTIONS: &[Question] = &[
     Question {
+        name: "sidekick",
+        words: &["sidekick", "status"],
+        of_reader: false,
+    },
+    Question {
         name: "apps",
         words: &["apps", "installed"],
         of_reader: true,
@@ -486,7 +491,7 @@ pub fn new_drop(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
 /// their home, by the path it really has.
 fn owner_folder(path: &str) -> Result<PathBuf, Response> {
     let refuse = || bad("Choose a folder inside your home folder.");
-    if path.is_empty() || !path.starts_with('/') || path.chars().any(char::is_control) {
+    if path.is_empty() || !Path::new(path).is_absolute() || path.chars().any(char::is_control) {
         return Err(refuse());
     }
     let real = fs::canonicalize(path).map_err(|_| refuse())?;
@@ -526,6 +531,59 @@ fn dropped(scratch: &Path, name: Option<&str>) -> Option<(PathBuf, Vec<String>)>
             .collect();
         (folder, entries)
     })
+}
+
+/// Browser pickers supply bytes, never a host path. Keep each upload in
+/// its own drop folder and give the existing push job ownership on success.
+pub fn file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let Some(app) = request
+        .head
+        .query("app")
+        .filter(|a| matches!(a.as_str(), "frame" | "musicstand" | "wallpaper"))
+    else {
+        return bad("Choose a photo, score or wallpaper.");
+    };
+    let reader = match reader_named(
+        &shared.machine,
+        request.head.query("reader").as_deref(),
+        false,
+    ) {
+        Ok(reader) => reader,
+        Err(refusal) => return refusal,
+    };
+    let Ok(_receiving) = shared.machine.receiving.lock() else {
+        return failed("Another file is still arriving.");
+    };
+    let folder = fresh_folder(&shared.machine.scratch, "drop");
+    let name = super::api::safe_name(&request.head.query("name").unwrap_or_default());
+    let write = || -> Result<Response, Response> {
+        fs::create_dir(&folder).map_err(|_| failed("Could not prepare the upload."))?;
+        let mut out = fs::File::create_new(folder.join(name))
+            .map_err(|_| failed("Could not save this file."))?;
+        request.save(&mut out).map_err(Response::malformed)?;
+        drop(out);
+        let body = json!({"app": app, "drop": folder.file_name().and_then(|n| n.to_str()),
+            "fit": request.head.query("fit"), "album": request.head.query("album")});
+        let (title, mut line, _) = push_line(&shared.machine.scratch, &body)?;
+        line.extend(["--reader".to_owned(), reader]);
+        let cleanup = folder.clone();
+        Ok(start_command(
+            shared,
+            Kind::Send,
+            title,
+            None,
+            line,
+            None,
+            move || {
+                let _ = fs::remove_dir_all(cleanup);
+            },
+        ))
+    };
+    let response = write().unwrap_or_else(|refusal| refusal);
+    if response.status >= 400 {
+        let _ = fs::remove_dir_all(folder);
+    }
+    response
 }
 
 /// `POST /api/app/push`: sends what the owner chose to one app, as a job.
@@ -665,6 +723,28 @@ fn station(value: &str) -> Option<&str> {
     ok.then_some(value)
 }
 
+fn sidekick(shared: &Arc<Shared>, body: &Value, action: &str) -> Response {
+    let mut line = vec!["sidekick".to_owned()];
+    let (kind, title) = if action == "pair" {
+        let reader = match reader_named(&shared.machine, text(body, "reader"), false) {
+            Ok(name) => name,
+            Err(refusal) => return refusal,
+        };
+        line.extend(["init".to_owned(), "--reader".to_owned(), reader]);
+        (Kind::Send, "Pairing Sidekick")
+    } else {
+        let title = match action {
+            "run" => "Starting Sidekick",
+            "test" => "Sending a test question",
+            "stop" => "Stopping Sidekick",
+            _ => return bad("Unknown Sidekick action."),
+        };
+        line.push(action.to_owned());
+        (Kind::Computer, title)
+    };
+    start_command(shared, kind, title, None, line, None, || {})
+}
+
 /// `POST /api/helper`: starts, stops or sets up a helper that runs on this
 /// computer for an app, `{what, action, ...}`.
 ///
@@ -696,6 +776,7 @@ pub fn helper(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         text(&body, "what").unwrap_or_default(),
         text(&body, "action").unwrap_or_default(),
     ) {
+        ("sidekick", action) => return sidekick(shared, &body, action),
         ("birds", "listen") => {
             let Some(source) = text(&body, "source").and_then(station) else {
                 return bad("Enter the station's address, such as http://localhost:8080.");

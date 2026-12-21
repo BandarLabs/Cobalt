@@ -248,6 +248,282 @@ function jobView(job, { done, waiting, extra, after, back, again }) {
   ];
 }
 
+// Reader and service controls. Keep the selected reader explicit on every
+// write, even if a different reader comes online during the operation.
+const desk = { name: null, found: null, looking: false, section: "sleep", tool: "frame" };
+const selected = () => view.state?.saved.find(r => r.name === desk.name)?.name ?? view.state?.saved[0]?.name;
+const appTarget = reader => reader.wifi ? { reader: reader.wifi } : { volume: reader.volume };
+const link = (text, place, kind = "button") => h("a", { class: kind, href: `#${place}` }, text);
+const row = (title, detail, ...controls) => h("div", { class: "setting" },
+  h("div", null, h("strong", null, title), detail && h("div", { class: "quiet" }, detail)), ...controls);
+const group = (...children) => h("div", { class: "group" }, children);
+const select = (label, value, options, choose) => h("select", {
+  class: "field", "aria-label": label, onchange: e => choose?.(e.target.value),
+}, options.map(([key, title]) => h("option", { value: key, selected: String(key) === String(value) }, title)));
+const readerPicker = name => view.state.saved.length > 1
+  ? select("Reader", name, view.state.saved.map(r => [r.name, r.name]), next => {
+      desk.name = next;
+      view.send.reader = next;
+      drawReader();
+      drawApps();
+      openPanel();
+    })
+  : h("span", { class: "quiet" }, name);
+
+async function locate() {
+  if (desk.looking) return;
+  desk.looking = true;
+  drawReader();
+  try {
+    const reply = await change("/api/readers/find", {}, 90_000);
+    desk.found = reply.found;
+    desk.problem = "";
+  } catch (error) {
+    desk.problem = error.message;
+    desk.found = [];
+  } finally {
+    desk.looking = false;
+    if (!view.reader.renaming && !view.reader.forgetting) drawReader();
+  }
+}
+
+function cover() {
+  return h("div", { class: "device", "aria-hidden": "true" },
+    h("img", { alt: "", src: "/api/reader/picture?name=cobalt.great-wave.jpg" }));
+}
+
+function dashboard() {
+  const name = selected();
+  const reader = desk.found?.find(r => r.name === name);
+  const battery = reader?.battery?.percent;
+  const connected = reader?.via && reader.via !== "offline" && reader.address;
+  return h("div", null,
+    h("div", { class: "hero" }, cover(), h("div", null,
+      h("div", { class: connected ? "signal online" : "signal", role: "status" },
+        desk.looking ? "Looking for readers…" : connected
+          ? `Connected via ${reader.via === "wifi" ? "Wi-Fi" : reader.via === "tailscale" ? "Tailscale" : "USB"}` : "Waiting for the reader"),
+      h("h2", null, view.state.saved.length > 1 ? readerPicker(name) : name),
+      Number.isFinite(battery) && h("p", { class: "charge" },
+        h("meter", { min: 0, max: 100, value: battery, "aria-label": "Battery" }), `${battery}%${reader.battery.charging ? " · Charging" : " battery"}`),
+      !connected && !desk.looking && h("p", null, "Wake your Kobo and connect to Wi-Fi."),
+      h("div", { class: "actions" }, link("Send to Kobo", "send", "button primary"),
+        button("Find readers", locate, { disabled: desk.looking })))),
+    note(desk.problem, true),
+    h("h3", null, "Manage reader"),
+    group(...[
+      ["Apps", "Install and update apps over Wi-Fi", "apps"],
+      ["Display & sleep", "Appearance, sleep timer and wallpaper", "settings", "sleep"],
+      ["Updates", "Release channel and automatic updates", "settings", "updates"],
+      ["Backups", "Save or restore your reader", "settings", "lastbackup"],
+    ].map(([title, detail, place, section]) => h("a", { class: "shortcut", href: `#${place}`,
+      onclick: () => { if (section) desk.section = section; } }, row(title, detail, h("span", { "aria-hidden": "true" }, "›"))))));
+}
+
+const sections = [["sleep", "Display & sleep"], ["timezone", "General"], ["dictionaries", "Dictionaries"], ["updates", "Updates"], ["lastbackup", "Backups"]];
+const tools = [["frame", "Frame"], ["musicstand", "Music Stand"], ["vault", "Vault"], ["sync", "Sync"], ["sidekick", "Sidekick"], ["birds", "Birds"], ["paperterm", "Paperterm"], ["flashcards", "Flashcards"]];
+
+function openPanel() {
+  const place = view.place;
+  if (!["settings", "tools", "service"].includes(place)) return;
+  const root = slots[place];
+  const reader = selected();
+  const service = place === "service";
+  if (!reader && !service) {
+    root.replaceChildren(h("p", null, "Set up a Kobo to use these controls."), link("Set up a reader", "reader"));
+    return;
+  }
+  const setting = place === "settings";
+  const what = setting ? desk.section : desk.tool;
+  const content = h("div");
+  const message = h("div", { role: "status", class: "feedback" });
+  const form = h("fieldset", { class: "controls" },
+    !service && h("div", { class: "picker" }, readerPicker(reader),
+      select(setting ? "Reader settings" : "Reader tools", what, setting ? sections : tools, value => {
+        desk[setting ? "section" : "tool"] = value;
+        openPanel();
+      })), content);
+  root.replaceChildren(message, form);
+  const feedback = (text, failed = false) => {
+    message.replaceChildren(...(text ? [note(text, failed)] : []));
+  };
+  async function run(work) {
+    if (form.disabled) return;
+    form.disabled = true;
+    feedback("Working…");
+    try {
+      const result = await work();
+      if (result?.job) {
+        const done = await new Promise(resolve => {
+          const job = follow(result.job, () => feedback(job.title), resolve);
+        });
+        if (!done.ok) throw new Error(whyFailed(done) || done.text || "The command failed.");
+        await load(done.text.trim() || "Finished.");
+      } else if (result?.kept) feedback(result.said);
+      else await load(result?.said || "Saved.");
+    } catch (error) {
+      feedback(error.message, true);
+      await load(message.textContent, true);
+    } finally {
+      form.disabled = false;
+    }
+  }
+  const read = key => ask(`/api/reader/read?what=${key}&reader=${encodeURIComponent(reader)}`, 90_000);
+  const save = (key, value) => run(() => change("/api/reader/change", { what: key, reader, value: String(value) }));
+  const helper = (action, extra = {}) => run(() => change("/api/helper", { what, action, reader, ...extra }));
+  const pick = (label, key, value, options, detail) =>
+    row(label, detail, select(label, value, options, next => save(key, next)));
+  const toggle = (label, key, checked, detail) => pick(label, key, checked ? "on" : "off", [["on", "On"], ["off", "Off"]], detail);
+  const chooseFile = (app, title, accept) => {
+    const fit = select("Photo fit", "crop", [["crop", "Crop"], ["pad", "Fit"]]);
+    const album = h("input", { class: "field", placeholder: "Photos", "aria-label": "Album", maxLength: 60 });
+    const field = h("input", { type: "file", accept, hidden: true, onchange: () => {
+      const file = field.files[0];
+      if (!file) return;
+      const query = new URLSearchParams({ app, reader, name: file.name });
+      if (app === "frame") {
+        query.set("fit", fit.value);
+        query.set("album", album.value);
+      }
+      run(() => upload(`/api/app/file?${query}`, file, sent => feedback(`Uploading ${fileSize(sent)}`)));
+    } });
+    return h("div", { class: "actions" }, app === "frame" && [album, fit], field, primary(title, () => field.click()));
+  };
+
+  function display(data) {
+    const paper = data.wallpaper;
+    const pictures = paper.pictures;
+    const current = pictures.find(p => p.name === paper.chosen);
+    return [
+      group(pick("Appearance", "sleep.appearance", data.appearance, [["light", "Light"], ["dark", "Dark"], ["auto", "Automatic"]]),
+        pick("Sleep after", "sleep.after", data.after_minutes, data.after_choices.map(n => [n, `${n} minutes`])),
+        toggle("Stay in Cobalt when asleep", "sleep.stay", data.stay)),
+      h("h3", null, "Sleep wallpaper"),
+      group(pick("Wallpaper", "wallpaper.choose", paper.chosen, pictures.map(p => [p.name, p.title || p.name]), current?.hint),
+        toggle("Border", "wallpaper.border", paper.border),
+        pick("Logo position", "wallpaper.logo", paper.logo, [["top", "Top"], ["bottom", "Bottom"]])),
+      h("div", { class: "pictures" }, pictures.filter(p => p.name.startsWith("cobalt.")).map(p =>
+        h("button", { type: "button", "aria-pressed": String(p.chosen), onclick: () => save("wallpaper.choose", p.name) },
+          h("img", { src: `/api/reader/picture?name=${encodeURIComponent(p.name)}`, alt: "" }), p.title))),
+      chooseFile("wallpaper", "Add wallpaper", "image/jpeg,image/png"),
+    ];
+  }
+
+  function panel(data) {
+    if (what === "sleep") return display(data);
+    if (what === "dictionaries") {
+      const file = h("input", { type: "file", accept: ".tsv,.zip", hidden: true, onchange: () => {
+        const source = file.files[0];
+        if (!source) return;
+        run(async () => {
+          const got = await upload(`/api/dictionaries/file?name=${encodeURIComponent(source.name)}`, source,
+            sent => feedback(`Uploading ${fileSize(sent)}`));
+          return change("/api/dictionaries/install", { reader, upload: got.upload });
+        });
+      } });
+      return [h("p", { class: "quiet" }, `${data.files} of ${data.most_files} files · ${fileSize(data.bytes)} used`),
+        group(data.dictionaries.map(item => row(item.name, fileSize(item.bytes), button("Remove", () => {
+          if (confirm(`Remove ${item.name} from ${reader}?`)) run(() => change("/api/dictionaries/remove", { reader, name: item.name }, 250_000));
+        })))),
+        h("div", { class: "actions" }, file, primary("Add dictionary", () => file.click()), "Choose a .tsv or StarDict .zip file.")];
+    }
+    if (what === "updates") return [group(
+      pick("Update channel", "updates.channel", data.channel, [["stable", "Stable"], ["beta", "Beta"]]),
+      toggle("Update Cobalt automatically", "updates.cobalt", data.cobalt),
+      toggle("Update apps automatically", "updates.apps", data.apps)),
+      h("div", { class: "actions" }, button("Check for updates", () => save("updates.now", "")))];
+    if (what === "lastbackup") return [group(row("Last backup", data.taken ? new Date(data.taken).toLocaleString() : "No backup yet",
+      data.bytes ? fileSize(data.bytes) : null)), h("div", { class: "actions" },
+      primary("Back up now", () => helper("backup", { what: "reader" })),
+      data.taken && button("Restore backup", () => {
+        if (confirm(`Restore the latest backup to ${reader}? This replaces the current data on the Kobo.`)) helper("restore", { what: "reader" });
+      }))];
+    if (what === "timezone") {
+      const [zone, list, wifi] = data;
+      return [group(row("Time zone", null, select("Time zone", zone.zone?.id || "",
+        [["", "Automatic"], ...list.zones.map(z => [z.id, z.id])], id => save(id ? "timezone.set" : "timezone.clear", id))),
+        wifi.supported && row("Keep Wi-Fi on", wifi.pending_restart && "Restart your reader to finish.",
+          select("Keep Wi-Fi on", String(wifi.on), [["true", "On"], ["false", "Off"]],
+            value => run(() => change("/api/reader/wifi/set", { reader, on: value === "true" })))))];
+    }
+    if (what === "flashcards") return [h("p", null, "Choose an Anki deck (.apkg) in Send to Kobo."), link("Send a deck", "send")];
+    if (what === "birds") {
+      const source = h("input", { class: "field", type: "url", placeholder: "Station URL", "aria-label": "Station URL", value: data.source ?? "" });
+      return [group(row("Birds listener", data.cause || data.state, data.running ? button("Stop", () => helper("stop")) :
+        [source, primary("Listen", () => helper("listen", { source: source.value }))]))];
+    }
+    if (what === "sidekick") return [group(
+      row("Sidekick helper", data.running ? (data.watching ? "Reader connected" : "Running") : "Stopped",
+        data.running ? button("Stop", () => helper("stop")) : primary("Start", () => helper("run"))),
+      row("Reader pairing", "Connect Sidekick, Deck, Books, Paperterm and Browse to this computer.", button("Pair", () => {
+        if (confirm(`Use this computer for Sidekick, Deck, Books, Paperterm and Browse on ${reader}?`)) helper("pair");
+      })),
+      data.running && row("Check the connection", "Open Sidekick on your paired Kobo.", button("Send test question", () => helper("test"))))];
+    if (what === "paperterm") return [group(row("Paperterm", data.listener?.stream ? "Streaming" :
+      data.paired && data.reaches ? "Paired" : "Pair this computer to use the terminal on your Kobo.",
+      button("Pair", () => helper("pair")), data.listener?.stream && button("Stop stream", () => helper("stop"))))];
+    const folder = h("input", { class: "field", placeholder: "Folder path inside your home folder", "aria-label": "Folder path" });
+    if (what === "sync") {
+      const which = select("Sync folder", "vault", [["vault", "Vault"], ["frame", "Frame"], ["books", "Books"], ["out", "Out"]]);
+      return [group(row("Folder sync", data.running ? "Running" : data.set_up === false ? "Not set up" : "Stopped",
+        data.running ? [button("Pause", () => helper("pause")), button("Resume", () => helper("resume")), button("Stop", () => helper("stop"))]
+          : data.set_up !== false && button("Start", () => helper("run"))),
+        (data.folders ?? []).map(f => row(f.path, f.state))),
+        h("div", { class: "actions" }, folder, which, primary("Set up sync", () => helper("setup", { folder: folder.value, which: which.value })))];
+    }
+    const items = data.photos || data.scores || data.notes || [];
+    return [
+      what === "vault" ? h("div", { class: "actions" }, folder,
+        ...["Compare", "Send notes"].map(label => button(label, () => run(() =>
+          change("/api/app/push", { reader, app: "vault", folder: folder.value, plan: label === "Compare" })))))
+        : chooseFile(what, what === "frame" ? "Add photo" : "Add score", what === "frame" ? "image/jpeg,image/png" : "application/pdf,image/jpeg,image/png"),
+      h("h3", null, `On ${reader} · ${items.length}`),
+      group(items.map(item => row(item.title || item.name || item.path || item.id,
+        item.album || (item.pages ? `${item.pages} pages` : item.synced ? "Synced" : null),
+        !item.synced && button("Remove", () => {
+          if (confirm(`Remove ${item.title || item.name || item.path || item.id} from ${reader}?`)) save(`${what}.rm`, item.id);
+        })))),
+    ];
+  }
+
+  async function load(result = "", failed = false) {
+    try {
+      if (service) {
+        const send = await ask("/api/send");
+        const state = view.state.daemon ? await change("/api/service", { action: "status" }) : null;
+        content.replaceChildren(group(
+          row("Cobalt", state ? `Running in the background · PID ${state.pid}` : "Running in this window", state && button("Stop service", async () => {
+            if (!confirm("Stop Cobalt after current work finishes? Background delivery by this service will stop.")) return;
+            try {
+              await change("/api/service", { action: "stop" });
+              lose();
+            } catch (error) { feedback(error.message, true); }
+          })),
+          state && row("Start at login", "Run the web service without opening a tab.", select("Start at login", state.login ? "on" : "off",
+            [["on", "On"], ["off", "Off"]], next => run(() => change("/api/service", { action: next === "on" ? "enable" : "disable" })))),
+          row("File delivery", `${send.waiting.length} waiting`, link("Transfers", "send")),
+          row("Sidekick", send.helper?.said || "Checks pairing while Cobalt runs.",
+            h("a", { href: "#tools", class: "button", onclick: () => { desk.tool = "sidekick"; } }, "Manage")),
+
+          row("Folder sync and Birds", "Manage listeners and shared folders.", h("a", { href: "#tools", class: "button", onclick: () => { desk.tool = "sync"; } }, "Reader tools"))),
+          h("p", { class: "quiet service-note" }, "Only this computer can open the dashboard. To reopen it, run ", h("code", null, "kobo daemon open"), "."));
+      } else {
+        let data;
+        if (what === "dictionaries") data = await ask(`/api/dictionaries?reader=${encodeURIComponent(reader)}`, 100_000);
+        else if (what === "timezone") data = await Promise.all([read("timezone"), read("zones"),
+          ask(`/api/reader/wifi?reader=${encodeURIComponent(reader)}`, 90_000)]);
+        else data = what === "flashcards" ? {} : await read(what);
+        content.replaceChildren(...panel(data).filter(Boolean));
+      }
+      feedback(result, failed);
+    } catch (error) {
+      feedback(error.message, true);
+      content.replaceChildren(button("Try again", () => openPanel()));
+    }
+  }
+  feedback(service ? "Checking the service…" : `Reading from ${reader}…`);
+  load();
+}
+
 // The Reader place.
 
 const slots = Object.fromEntries(PLACES.map(place => [place, document.querySelector(`#place-${place} [data-body]`)]));
@@ -317,8 +593,17 @@ function noReader() {
   view.reader.unconnectedSince = null;
   return [
     note(view.reader.notice),
-    h("h2", null, "Plug in your Kobo."),
-    h("p", { class: "reading" }, "Use a cable that carries data. Some only charge."),
+    h("div", { class: "hero" }, cover(), h("div", null,
+      h("div", { class: "signal", role: "status" }, "Waiting for USB"),
+      h("h2", null, "Set up your Kobo"),
+      h("p", null, "Plug in your Kobo with a USB data cable and tap Connect on its screen."))),
+    view.state.computer.os === "windows" && !view.state.computer.release &&
+      h("p", { class: "service-note" }, "This Windows package needs the ",
+        h("a", { href: "https://bandarlabs.github.io/Cobalt/install/", target: "_blank", rel: "noopener noreferrer" }, "browser installer"),
+        " for the first USB installation. Come back here to manage the reader."),
+    h("h3", null, "Next steps"),
+    group(row("Review the installation", "Check your model and firmware before you install."),
+      row("Pair over Wi-Fi", "Follow the instructions here after your Kobo restarts.")),
   ].filter(Boolean);
 }
 
@@ -604,7 +889,8 @@ function awayView() {
     };
     return [
       note(local.notice),
-      h("h2", null, "Saved on this computer"),
+      dashboard(),
+      h("h3", null, "Saved readers"),
       note(local.error, true),
       h("ul", { class: "entries level" }, view.state.saved.map(reader => {
         if (local.renaming === reader.name) {
@@ -800,13 +1086,14 @@ slots.apps.append(appsHead, appsTools, appsBody);
 // The reader the Apps place is about, when it is one with Cobalt on it.
 function appsReader() {
   const chosen = view.state ? chosenReader(view.state.readers, view.volume) : { kind: "none" };
+  if (chosen.kind === "none" && selected()) return { wifi: selected(), model: selected() };
   return chosen.kind === "one" && chosen.reader.cobalt ? chosen.reader : null;
 }
 
 function drawApps() {
   const local = view.apps;
   const reader = appsReader();
-  const key = reader ? `${reader.volume} ${reader.cobalt.cobalt_version}` : "";
+  const key = reader?.wifi ? `wifi:${reader.wifi}` : (reader ? `${reader.volume} ${reader.cobalt.cobalt_version}` : "");
   if (key !== local.key) {
     Object.assign(local, { key, installed: null, catalog: null, problem: "", removing: null, said: "" });
     if (reader && view.place === "apps") loadApps();
@@ -817,9 +1104,9 @@ function drawApps() {
   // Which reader this is about is said over the shelves. On an app's page
   // it is said only when more than one is connected, which is the one time
   // the button under the app's name could be about the wrong one.
-  const naming = reader && (!view.app || view.state.readers.length > 1);
+  const naming = reader && (!view.app || reader.wifi || view.state.readers.length > 1);
   appsHead.replaceChildren(...[
-    naming && h("p", { class: "quiet" }, `${reader.model}, Cobalt ${reader.cobalt.cobalt_version}, ${reader.cobalt.channel} catalog.`),
+    naming && h("p", { class: "quiet" }, reader.wifi ? `${reader.wifi} · Wi-Fi` : `${reader.model}, Cobalt ${reader.cobalt.cobalt_version}, ${reader.cobalt.channel} catalog.`),
     needs && h("p", { class: "quiet" }, needs),
     !view.app && pictureNote([]),
     local.job && h("div", { class: "strip" },
@@ -969,23 +1256,25 @@ async function loadApps() {
   local.problem = "";
   drawApps();
   try {
-    const volume = encodeURIComponent(reader.volume);
-    const here = await ask(`/api/apps?volume=${volume}`);
-    if (local.key === key) { local.installed = here.apps; drawApps(); }
-    const published = await change("/api/apps/catalog", { volume: reader.volume }, 120_000);
+    const here = await ask(`/api/apps?${new URLSearchParams(appTarget(reader))}`, 90_000);
+    if (local.key !== key) { local.loading = false; loadApps(); return; }
+    local.installed = here.apps;
+    drawApps();
+    const published = await change("/api/apps/catalog", appTarget(reader), reader.wifi ? 180_000 : 120_000);
     if (local.key === key) local.catalog = published.apps;
   } catch (error) {
     if (local.key === key) local.problem = error.message;
   }
   local.loading = false;
   drawApps();
+  if (local.key !== key && view.place === "apps") loadApps();
 }
 
 async function installApps(reader, ids) {
   const local = view.apps;
   local.said = "";
   try {
-    const { job } = await change("/api/apps/install", { volume: reader.volume, ids });
+    const { job } = await change("/api/apps/install", { ...appTarget(reader), ids });
     local.job = follow(job, drawApps, () => { local.changed = true; loadApps(); });
   } catch (error) {
     local.problem = error.message;
@@ -997,7 +1286,9 @@ async function removeApp(reader, app) {
   const local = view.apps;
   local.removing = null;
   try {
-    const left = await change("/api/apps/remove", { volume: reader.volume, id: app.id });
+    const key = local.key;
+    const left = await change("/api/apps/remove", { ...appTarget(reader), id: app.id });
+    if (local.key !== key) return;
     local.installed = left.apps;
     local.said = `${app.title} is removed.`;
     local.changed = true;
@@ -1132,11 +1423,15 @@ function drawSend() {
     waiting.length > 0 && h("div", { class: "actions" }, primary("Send now", () => startSend("queue", "/api/send/queue", {}), { disabled: busy })),
     note(local.queueProblem, true),
     sendStatus(mine("queue")),
-    background?.supported && h("p", null, h("label", null,
+    view.state?.daemon && h("p", { class: "quiet" }, "Cobalt keeps sending while the service runs."),
+    !view.state?.daemon && background?.supported && h("p", null, h("label", null,
       h("input", { type: "checkbox", checked: background.on, disabled: local.settingBackground, onchange: event => setBackground(event.target.checked) }),
       " Keep sending when this page is closed")),
     note(local.backgroundProblem, true),
-  ].filter(Boolean));
+    local.info?.history?.length > 0 && h("h3", null, "Recent transfers"),
+    (local.info?.history ?? []).map(item => row(item.title, item.note || new Date(item.at * 1000).toLocaleString(), item.outcome)),
+
+  ].flat().filter(Boolean));
 }
 
 // Takes one waiting thing out of the queue without sending it.
@@ -1291,6 +1586,9 @@ function show({ place, app }) {
     scrollTo(0, returning ? view.shelvesAt ?? 0 : app ? 0 : scrollY);
   }
   if (place === "browser") loadBrowsers();
+  if (view.state) openPanel();
+  if (place !== "apps") scrollTo(0, 0);
+  if (place === "reader") refreshVisibleReader();
   if (place === "send") loadSend();
 }
 
@@ -1323,6 +1621,11 @@ async function refresh() {
   if (state.readers.length > 0) view.reader.notice = "";
   document.getElementById("colophon").textContent = `kobo ${state.computer.kobo}`;
   if (first) resume(state.jobs);
+  if (first || view.savedKey !== JSON.stringify(state.saved)) {
+    view.savedKey = JSON.stringify(state.saved);
+    openPanel();
+    refreshVisibleReader();
+  }
   drawReader();
   drawApps();
 }
@@ -1363,3 +1666,11 @@ show(view);
 loadStore();
 refresh();
 setInterval(refresh, 2000);
+function refreshVisibleReader() {
+  if (document.hidden || view.lost || view.place !== "reader" || view.reader.renaming ||
+      view.reader.forgetting || view.reader.adding || view.reader.job || !selected() ||
+      view.state.readers.length || view.state.awaiting) return;
+  locate();
+}
+addEventListener("visibilitychange", refreshVisibleReader);
+setInterval(refreshVisibleReader, 60_000);
