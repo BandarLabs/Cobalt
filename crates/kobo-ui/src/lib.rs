@@ -1054,6 +1054,7 @@ mod colour;
 mod environment;
 mod hyphenate;
 pub use hyphenate::Hyphenation;
+mod deck_icons;
 mod scheme;
 mod sweep;
 mod terminal_cells;
@@ -7207,6 +7208,8 @@ pub enum LayoutKind {
     /// columns for its cells to turn taller than they are wide, so the size
     /// this label draws at cannot be read off its own rectangle.
     CellLabel(bool),
+    /// Left-aligned Deck caption, fitted before painting.
+    PadLabel(bool, FontSize, TextScale),
     /// The label of a toned tile or key, set in the ink its tone asks for:
     /// paper on a solid square, ink on a shaded one, a faint grey on a faded
     /// one. Carries whether it is a board mark, as [`Self::CellLabel`] does.
@@ -8444,22 +8447,18 @@ fn rich_run_at(start: usize, line_end: usize, spans: &[RichTextSpan]) -> (usize,
 
 /// How many keys across a command deck with `keys` keys is laid out.
 ///
-/// A deck asks for five across, the shape of the fifteen-key hardware it
-/// stands in for, and a full one is drawn that way. A deck with two keys
-/// drawn five across was two small squares in the top corner of an empty
-/// panel. Fewer keys take fewer columns, so they are larger and the deck
-/// fills the width, and each count takes the columns that leave the fewest
-/// gaps: two and four keys two across, three, six and nine three across,
-/// seven, eight, eleven and twelve four across, and five and ten five across
-/// as they always were. The count is decided here rather than by the
-/// application because a square grid of two to four columns is also a game
-/// board, and those are never drawn as keys.
-fn pad_deck_columns(keys: usize, requested: i32) -> i32 {
+/// Keep the grid close to the panel's aspect ratio. In portrait, eight
+/// keys work better as three rows than two short rows across the top.
+fn pad_deck_columns(keys: usize, requested: i32, landscape: bool) -> i32 {
     let columns = match keys {
-        0..=2 | 4 => 2,
-        3 | 6 | 9 => 3,
-        7 | 8 | 11 | 12 => 4,
-        _ => 5,
+        0..=2 => 2,
+        3 if landscape => 3,
+        3..=4 => 2,
+        7..=8 if landscape => 4,
+        5..=6 if !landscape => 2,
+        5..=9 => 3,
+        10 | 13.. if landscape => 5,
+        _ => 4,
     };
     columns.min(requested)
 }
@@ -11139,7 +11138,7 @@ fn layout_node(
             // A board's column count is the board, so narrowing it to the touch
             // target would deal a different game. Only free-form grids shrink.
             let columns = if pad_deck && !legacy_typography() {
-                pad_deck_columns(cells.len(), requested)
+                pad_deck_columns(cells.len(), requested, metrics.width > metrics.height)
             } else if legacy_typography() || *square {
                 requested
             } else {
@@ -11171,14 +11170,20 @@ fn layout_node(
             {
                 (x, width, 0)
             } else if pad_deck {
-                (x, width, metrics.space(Space::Small))
+                // Sparse pages have room for a little more separation.
+                let gap = if legacy_typography() {
+                    metrics.space(Space::Small)
+                } else {
+                    metrics.tenth_mm(match columns {
+                        2 => 32,
+                        3 => 23,
+                        _ => 16,
+                    })
+                };
+                (x, width, gap)
             } else {
                 (x, width, tight)
             };
-            // The size of one key five across, measured before a smaller deck
-            // is centred, so a deck of larger keys can keep its marks close to
-            // that size.
-            let five_across = (width - gutter * 4) / 5;
             let crossword_squares = *square && cells.iter().any(|cell| cell.corner.is_some());
             let block_extra =
                 if *square && columns == 9 && cells.len() >= 27 && cells.len() % 27 == 0 {
@@ -11198,6 +11203,10 @@ fn layout_node(
                 let vertical_gaps = gutter * (rows - 1) + ((rows - 1) / 3) * block_extra;
                 let fits_height = bottom.saturating_sub(y).saturating_sub(vertical_gaps) / rows;
                 cell_width = cell_width.min(fits_height.max(metrics.touch_target_minimum()));
+                if pad_deck {
+                    // Two large keys should still feel like keys on larger readers.
+                    cell_width = cell_width.min(metrics.tenth_mm(370));
+                }
                 // A printed crossword square is about a centimetre across
                 // whether the puzzle is a five square mini or a fifteen square
                 // daily. Given the whole panel a small grid stretched every
@@ -11290,7 +11299,7 @@ fn layout_node(
                     .count()
                     == 10;
             for (position, cell) in cells.iter().take(MAX_CELLS).enumerate() {
-                if layout.nodes.len() + 3 > MAX_LAYOUT_NODES {
+                if layout.nodes.len() + if pad_deck { 4 } else { 3 } > MAX_LAYOUT_NODES {
                     break;
                 }
                 let position = i32::try_from(position).unwrap_or(0);
@@ -11333,8 +11342,16 @@ fn layout_node(
                     style
                 };
                 rows = row + 1;
+                let row_offset = if pad_deck && !legacy_typography() {
+                    let remaining = i32::try_from(cells.len()).unwrap_or(columns) - row * columns;
+                    (columns - remaining).max(0) * (cell_width + gutter) / 2
+                } else {
+                    0
+                };
                 let rect = Rect {
-                    x: x.saturating_add(column * (cell_width + gutter) + column / 3 * block_extra),
+                    x: x.saturating_add(
+                        row_offset + column * (cell_width + gutter) + column / 3 * block_extra,
+                    ),
                     y: y.saturating_add(row * (cell_height + gutter) + row / 3 * block_extra),
                     width: cell_width,
                     height: cell_height,
@@ -11396,60 +11413,48 @@ fn layout_node(
                 } else {
                     match cell.glyph {
                         Some(glyph) if style == CellStyle::Pad => {
-                            let inset = metrics.tenth_mm(pad_border_tenth_mm());
-                            let mark = min(cell_height, cell_width) * 2 / 5;
-                            // A key larger than five across keeps close to
-                            // the mark a five-across key has, and sets the
-                            // mark and its word together in the middle of the
-                            // key. Grown with the key, two keys on a page
-                            // carried pictures a third of the panel wide and
-                            // read as a toy.
-                            let (mark, mark_top, label_top, label_bottom) = if columns < 5 {
-                                let mark = mark.min(five_across * 3 / 5);
-                                let line = FontSize::Body.line_height() + inset;
-                                let group = mark + inset + line;
-                                let top = rect.y + (cell_height - group).max(0) / 2;
-                                let label_top = top + mark + inset;
-                                (mark, top, label_top, label_top + line)
-                            } else {
-                                (
-                                    mark,
-                                    rect.y.saturating_add(inset + cell_height / 8),
-                                    rect.y + cell_height * 3 / 5,
-                                    rect.y + cell_height - inset,
-                                )
-                            };
+                            let inset = cell_width / 10;
+                            let mark = cell_width * 2 / 5;
+                            let left = rect.x + inset;
+                            let top = rect.y + inset;
                             layout.nodes.push(LayoutNode {
                                 id: *id,
                                 rect: Rect {
-                                    x: rect.x.saturating_add((cell_width - mark).max(0) / 2),
-                                    y: mark_top,
+                                    x: left,
+                                    y: top,
                                     width: mark,
                                     height: mark,
                                 },
-                                // Inverted only where the cell is actually
-                                // drawn on ink. Every other selected cell is
-                                // filled with paper or the surface tone, and a
-                                // paper glyph on either of those is a mark
-                                // nobody can see: a won line of noughts came
-                                // out as three empty squares.
-                                kind: LayoutKind::InlineGlyph(
-                                    glyph,
-                                    cell.selected && style == CellStyle::CrosswordBlock,
-                                ),
+                                kind: LayoutKind::InlineGlyph(glyph, cell.selected),
                                 text_lines: vec![cell.label.clone()],
                             });
+                            let number_width = cell_width / 4;
+                            layout.nodes.push(LayoutNode {
+                                id: *id,
+                                rect: Rect {
+                                    x: rect.x + cell_width - inset - number_width,
+                                    y: top,
+                                    width: number_width,
+                                    height: (cell_height / 6).min(FontSize::Caption.line_height()),
+                                },
+                                kind: LayoutKind::PencilNote(cell.selected),
+                                text_lines: vec![format!("{:02}", position + 1)],
+                            });
                             if !cell.label.is_empty() {
+                                let width = cell_width - inset * 2;
+                                let height = cell_height - mark - inset * 2;
+                                let (size, scale, lines, used) =
+                                    deck_icons::caption(&cell.label, width, height);
                                 layout.nodes.push(LayoutNode {
                                     id: *id,
                                     rect: Rect {
-                                        x: rect.x + inset,
-                                        y: label_top,
-                                        width: (cell_width - inset * 2).max(1),
-                                        height: (label_bottom - label_top).max(1),
+                                        x: left,
+                                        y: rect.y + cell_height - inset - used,
+                                        width,
+                                        height: used,
                                     },
-                                    kind: LayoutKind::CellLabel(false),
-                                    text_lines: vec![cell.label.clone()],
+                                    kind: LayoutKind::PadLabel(cell.selected, size, scale),
+                                    text_lines: lines,
                                 });
                             }
                         }
@@ -16754,13 +16759,13 @@ pub const PAD_BORDER_TENTH_MM: i32 = 12;
 
 /// The bezel a pad is drawn with in the edition being laid out.
 ///
-/// Half a millimetre from protocol 17. At 1.2 mm two keys on a page were the
+/// A quarter millimetre on a modern panel. At 1.2 mm two keys on a page were the
 /// heaviest ink on the panel, heavier than the bar and every button, and a
 /// label as long as "Example" ran into the frame. A pad is still a rounded
 /// square in ink, which is what separates it from a ruled board.
 fn pad_border_tenth_mm() -> i32 {
     if typography() >= Typography::Quiet {
-        5
+        3
     } else {
         PAD_BORDER_TENTH_MM
     }
@@ -18718,6 +18723,8 @@ fn validate_layout_nodes(
             LayoutKind::CellLabel(false) | LayoutKind::ToneLabel(_, false)
         ) {
             key_label_style(node).1
+        } else if let LayoutKind::PadLabel(_, _, scale) = node.kind {
+            scale
         } else {
             text_scale()
         };
@@ -18919,6 +18926,7 @@ fn layout_text_style(node: &LayoutNode) -> Option<(FontSize, Face)> {
         }
         LayoutKind::FieldCount => field_count_style(node).0,
         LayoutKind::CellLabel(false) | LayoutKind::ToneLabel(_, false) => key_label_style(node).0,
+        LayoutKind::PadLabel(_, size, _) => size,
         LayoutKind::TopBarTitle => BAR_TITLE,
         LayoutKind::BarAction(_) => {
             if FontSize::Body.line_height() <= node.rect.height {
@@ -20569,21 +20577,48 @@ fn paint_layout(
                     );
                 }
             }
-            LayoutKind::Cell(_, style @ (CellStyle::Pad | CellStyle::EmptyPad), _) => {
-                let radius = metrics.tenth_mm(PAD_RADIUS_TENTH_MM);
-                fill_rounded_clipped(surface, node.rect, radius, tone::PAPER, clip);
-                stroke_rounded_clipped(
-                    surface,
-                    node.rect,
-                    radius,
-                    if style == CellStyle::Pad {
-                        tone::INK
-                    } else {
-                        tone::RULE
-                    },
-                    metrics.tenth_mm(pad_border_tenth_mm()),
-                    clip,
-                );
+            LayoutKind::Cell(_, style @ (CellStyle::Pad | CellStyle::EmptyPad), selected) => {
+                let radius = metrics
+                    .tenth_mm(PAD_RADIUS_TENTH_MM)
+                    .min(node.rect.width / 9);
+                let edge = metrics.tenth_mm(pad_border_tenth_mm()).max(1);
+                let mut face = node.rect;
+                if style == CellStyle::Pad {
+                    fill_rounded_clipped(surface, face, radius, tone::RULE, clip);
+                    face.height -= edge;
+                }
+                let fill = if selected { tone::INK } else { tone::PAPER };
+                fill_rounded_clipped(surface, face, radius, fill, clip);
+                let outline = if style == CellStyle::Pad {
+                    tone::INK
+                } else {
+                    tone::RULE
+                };
+                stroke_rounded_clipped(surface, face, radius, outline, edge, clip);
+            }
+            LayoutKind::PadLabel(inverted, size, scale) => {
+                let ink = if inverted { tone::PAPER } else { tone::INK };
+                with_text_scale(scale, || {
+                    draw_lines(
+                        surface,
+                        &node.text_lines,
+                        node.rect.x,
+                        node.rect.y,
+                        size,
+                        ink,
+                        clip,
+                    );
+                    // A second impression adds weight without changing the interface face.
+                    draw_lines(
+                        surface,
+                        &node.text_lines,
+                        node.rect.x + 1,
+                        node.rect.y,
+                        size,
+                        ink,
+                        clip,
+                    );
+                });
             }
             LayoutKind::PencilNote(inverted) => {
                 let size = [FontSize::Caption, FontSize::Terminal]

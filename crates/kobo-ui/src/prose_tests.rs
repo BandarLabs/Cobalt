@@ -2321,15 +2321,15 @@ fn a_deck_with_few_keys_lays_them_out_fewer_across_so_they_fill_the_width() {
     // empty panel.
     for (keys, across) in [
         (2, 2),
-        (3, 3),
+        (3, 2),
         (4, 2),
-        (5, 5),
-        (6, 3),
-        (7, 4),
+        (5, 2),
+        (6, 2),
+        (7, 3),
         (9, 3),
-        (10, 5),
+        (10, 4),
         (12, 4),
-        (15, 5),
+        (15, 4),
     ] {
         let rects = deck_keys(keys);
         assert_eq!(rects.len(), keys as usize);
@@ -2342,6 +2342,19 @@ fn a_deck_with_few_keys_lays_them_out_fewer_across_so_they_fill_the_width() {
             "{keys} keys span {left}..{right}"
         );
     }
+}
+
+#[test]
+fn deck_centres_short_rows_caps_sparse_keys_and_grows_eight_keys() {
+    for count in 1..=15 {
+        let keys = deck_keys(count);
+        let last = keys.last().unwrap();
+        let first = keys.iter().find(|key| key.y == last.y).unwrap();
+        assert!((first.x + last.x + last.width - CLARA_BW_METRICS.width).abs() <= 2);
+        assert!(last.width <= CLARA_BW_METRICS.tenth_mm(370));
+        assert!(last.y + last.height <= CLARA_BW_METRICS.height);
+    }
+    assert!(deck_keys(8)[0].width > deck_keys(12)[0].width);
 }
 
 #[test]

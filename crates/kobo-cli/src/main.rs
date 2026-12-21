@@ -789,9 +789,12 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     };
     let receipts_path = receipts::receipts_path();
     let mut ledger = receipts::Receipts::load(&receipts_path)?;
-    if sha
-        .as_ref()
-        .is_some_and(|sha| ledger.find(chosen.name(), &target_label, sha).is_some())
+    // A deck is merged into a mutable collection. A receipt for the input
+    // cannot tell us whether a later replacement still contains that deck.
+    if chosen != detect::Companion::Flashcards
+        && sha
+            .as_ref()
+            .is_some_and(|sha| ledger.find(chosen.name(), &target_label, sha).is_some())
     {
         println!(
             "{file} is unchanged since it was sent to {} on {reader_label}, so there is \

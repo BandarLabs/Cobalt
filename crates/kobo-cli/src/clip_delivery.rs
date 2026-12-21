@@ -40,7 +40,7 @@ pub const ARTICLES: &str = "Articles";
 pub const BOOKS: &str = "Books";
 
 /// Where the runtime reads notice records from, on the reader.
-const DEVICE_INBOX: &str = "/mnt/onboard/.adds/cobalt/state/notices/inbox";
+pub(crate) const DEVICE_INBOX: &str = "/mnt/onboard/.adds/cobalt/state/notices/inbox";
 const DEVICE_ARTICLES: &str = "/mnt/onboard/Articles";
 
 /// How long one article's copy may take. A book is at most a few megabytes
