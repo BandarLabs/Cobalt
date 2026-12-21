@@ -5487,9 +5487,23 @@ fn choosing_current_page_view_keeps_existing_layout_without_reparse() {
     );
 }
 
-fn request_js(r: &mut AppRunner<Browser>) -> Vec<kobo_sdk::Command> {
+fn pairing_reply(r: &mut AppRunner<Browser>, routes: &str) -> Vec<kobo_sdk::Command> {
+    r.store_result(StoreResult::Loaded {
+        key: "chromium".into(),
+        value: (!routes.is_empty()).then(|| format!("{}\n{routes}", "x".repeat(44)).into_bytes()),
+    })
+}
+
+const MAC: &str = "192.168.1.9:9331";
+const LIVE_MAC: &str = "192.168.1.9:9331\nlive";
+const BOTH_ROUTES: &str = "192.168.1.9:9331\nmac.tail.ts.net:9331";
+
+fn request_js(r: &mut AppRunner<Browser>, routes: &str) -> Vec<kobo_sdk::Command> {
     r.action(action_id("browser-more"));
-    r.action(action_id("render-js"))
+    let request = r.action(action_id("render-js"));
+    assert!(live_post(&request).is_none());
+    assert!(request.iter().any(|c| matches!(c, kobo_sdk::Command::Store(kobo_sdk::StoreRequest::Load {key}) if key == "chromium")));
+    pairing_reply(r, routes)
 }
 
 fn local_page(r: &mut AppRunner<Browser>, url: &str) {
@@ -5521,7 +5535,7 @@ fn a_handoff_stays_local_and_a_failed_snapshot_preserves_the_page() {
         format!("{}\n192.168.1.9:9331", "x".repeat(44)).as_bytes(),
     ));
     local_page(&mut r, "http://example.org/page#first");
-    let commands = request_js(&mut r);
+    let commands = request_js(&mut r, MAC);
     let post = pending_task(&r);
     assert!(commands.iter().any(|command|matches!(command,kobo_sdk::Command::Spawn { work: Task::Post { url, body, .. }, .. } if url.ends_with("/browser/render") && !body.contains("#first"))));
     let retry = r.task_outcome(post, TaskOutcome::Failed(TaskError::TimedOut));
@@ -5577,7 +5591,7 @@ fn a_page_without_a_snapshot_does_not_disable_the_paired_computer() {
             ),
         });
         local_page(&mut runner, "https://example.org/no-snapshot");
-        let first = request_js(&mut runner);
+        let first = request_js(&mut runner, BOTH_ROUTES);
         assert!(first.iter().any(is_render), "missing initial render");
         let fallback = runner.task_outcome(pending_task(&runner), TaskOutcome::Completed(body));
         assert!(fetches(&fallback).is_empty());
@@ -5590,7 +5604,7 @@ fn a_page_without_a_snapshot_does_not_disable_the_paired_computer() {
         }
         runner.action(action_id("dismiss-js"));
         local_page(&mut runner, "https://example.org/next");
-        let next = request_js(&mut runner);
+        let next = request_js(&mut runner, BOTH_ROUTES);
         assert!(next.iter().any(is_render));
         runner.task_outcome(
             pending_task(&runner),
@@ -5611,7 +5625,7 @@ fn both_routes_to_the_computer_share_one_render_deadline() {
         ),
     });
     local_page(&mut runner, "https://example.org/page");
-    let first = request_js(&mut runner);
+    let first = request_js(&mut runner, BOTH_ROUTES);
     let deadline = first
         .iter()
         .find_map(|cmd| match cmd {
@@ -5852,7 +5866,9 @@ fn javascript_menu_sends_an_address_with_a_query_to_the_paired_computer() {
     ));
     r.action(action_id("browser-more"));
     button(&r, "render-js");
-    let commands = r.action(action_id("render-js"));
+    let loading = r.action(action_id("render-js"));
+    assert!(live_post(&loading).is_none());
+    let commands = pairing_reply(&mut r, MAC);
     assert!(!r.app().companion.help);
     assert_eq!(
         r.app().pending.as_ref().unwrap().url,
@@ -5896,11 +5912,13 @@ fn javascript_menu_retries_a_page_that_failed_to_load() {
     r.action(action_id("browser-more"));
     button(&r, "render-js");
     r.action(action_id("render-js"));
+    pairing_reply(&mut r, MAC);
     assert_eq!(r.app().pending.as_ref().unwrap().url, url);
     r.task_outcome(pending_task(&r), TaskOutcome::Failed(TaskError::TimedOut));
     assert!(r.app().companion.help);
     assert_eq!(r.app().view, View::Failed(url.clone(), Failure::Refused));
     r.action(action_id("retry-js"));
+    pairing_reply(&mut r, MAC);
     assert_eq!(r.app().pending.as_ref().unwrap().url, url);
 }
 
@@ -5908,7 +5926,7 @@ fn javascript_menu_retries_a_page_that_failed_to_load() {
 fn javascript_setup_is_explicit_and_reload_stays_on_the_reader() {
     let mut r = runner(TextScale::Default);
     open_web_page(&mut r, "<html><title>Article</title><p>Hello</p></html>");
-    let setup = request_js(&mut r);
+    let setup = request_js(&mut r, "");
     assert!(r.app().companion.help);
     assert!(live_post(&setup).is_none());
     assert!(setup
@@ -5925,6 +5943,38 @@ fn javascript_setup_is_explicit_and_reload_stays_on_the_reader() {
 }
 
 #[test]
+fn retry_after_a_mac_restart_uses_the_new_address_and_grant() {
+    let mut r = runner(TextScale::Default);
+    local_page(&mut r, "https://example.org/story");
+    let first = request_js(&mut r, LIVE_MAC);
+    let (job, _) = live_post(&first).unwrap();
+    r.task_outcome(job, TaskOutcome::Failed(TaskError::Unreachable));
+    assert!(r.app().companion.help);
+    let request = r.action(action_id("retry-js"));
+    assert!(live_post(&request).is_none());
+    let grant = "y".repeat(44);
+    let second = r.store_result(StoreResult::Loaded {
+        key: "chromium".into(),
+        value: Some(format!("{grant}\n192.168.1.41:9331\nlive").into_bytes()),
+    });
+    let (_, body) = live_post(&second).expect("live session restarted");
+    assert_eq!(body.get("token").unwrap().as_str(), Some(grant.as_str()));
+    assert!(second.iter().any(|c| matches!(c, kobo_sdk::Command::Spawn {work: Task::Post {url, ..}, ..} if url.contains("192.168.1.41"))));
+}
+
+#[test]
+fn a_missing_pairing_can_be_retried_and_navigation_cancels_the_handoff() {
+    let mut r = runner(TextScale::Default);
+    local_page(&mut r, "https://example.org/story");
+    request_js(&mut r, "");
+    assert!(r.app().companion.help);
+    r.action(action_id("retry-js"));
+    r.open_url("https://example.org/other");
+    assert!(live_post(&pairing_reply(&mut r, LIVE_MAC)).is_none());
+    assert!(r.app().live.is_none());
+}
+
+#[test]
 fn live_timeout_keeps_the_original_document() {
     let mut r = runner(TextScale::Default);
     open_web_page(&mut r, "<html><title>Article</title><p>Hello</p></html>");
@@ -5932,7 +5982,7 @@ fn live_timeout_keeps_the_original_document() {
         key: "chromium".into(),
         value: Some(format!("{}\n192.168.1.9:9331\nlive", "x".repeat(44)).into_bytes()),
     });
-    let start = request_js(&mut r);
+    let start = request_js(&mut r, LIVE_MAC);
     assert!(r.app().live.is_some());
 
     let timer = start
@@ -5961,7 +6011,8 @@ fn live_timeout_keeps_the_original_document() {
     assert!(matches!(r.app().view, View::Page));
     assert_eq!(title(&r), "Article");
     assert!(r.app().companion.help);
-    assert!(live_post(&r.action(action_id("retry-js"))).is_some());
+    r.action(action_id("retry-js"));
+    assert!(live_post(&pairing_reply(&mut r, LIVE_MAC)).is_some());
 }
 
 fn live_post(commands: &[kobo_sdk::Command]) -> Option<(TaskId, kobo_json::Value)> {
@@ -6007,7 +6058,7 @@ fn interactive_maps(origin: &str, frame_origin: &str) {
         document,
         TaskOutcome::Completed(b"<html><title>Local map</title><p>Local</p></html>".to_vec()),
     );
-    let start = request_js(&mut r);
+    let start = request_js(&mut r, &format!("{BOTH_ROUTES}\nlive"));
     let (job, request) = live_post(&start).unwrap();
     let w = request.get("width").unwrap().as_i64().unwrap();
     let h = request.get("height").unwrap().as_i64().unwrap();
@@ -6077,7 +6128,7 @@ fn paired_search_edits_in_place_and_dismisses_without_sending_text() {
     let pairing = format!("{}\n192.168.1.9:9331\nlive", "x".repeat(44));
     r.app_mut().companion.configure(Some(pairing.as_bytes()));
     local_page(&mut r, "https://www.google.com/maps");
-    let (start, request) = live_post(&request_js(&mut r)).unwrap();
+    let (start, request) = live_post(&request_js(&mut r, LIVE_MAC)).unwrap();
     let w = request.get("width").unwrap().as_i64().unwrap();
     let h = request.get("height").unwrap().as_i64().unwrap();
     let pixels = miniz_oxide::deflate::compress_to_vec_zlib(
@@ -6170,6 +6221,9 @@ fn javascript_actions_fit_on_small_and_large_screens() {
             local_page(&mut r, "https://example.org/");
             for (press, target) in [("browser-more", "render-js"), ("render-js", "dismiss-js")] {
                 r.action(action_id(press));
+                if press == "render-js" {
+                    pairing_reply(&mut r, "");
+                }
                 let layout = r
                     .app()
                     .screen(&m)
@@ -6201,7 +6255,7 @@ fn live_files_require_a_same_origin_link_and_explicit_confirmation() {
     r.app_mut().companion.configure(Some(
         format!("{}\n192.168.1.9:9331\nlive", "x".repeat(44)).as_bytes(),
     ));
-    let (job, start) = live_post(&request_js(&mut r)).unwrap();
+    let (job, start) = live_post(&request_js(&mut r, LIVE_MAC)).unwrap();
     let w = start.get("width").unwrap().as_i64().unwrap();
     let h = start.get("height").unwrap().as_i64().unwrap();
     let reply = |r: &mut AppRunner<Browser>, job, rev, url: &str| {
@@ -7599,6 +7653,25 @@ fn bing_home_omits_hidden_controls_without_affecting_other_pages() {
         assert_eq!(
             doc.visible_text().matches("Sign in").count(),
             if hidden { 1 } else { 2 }
+        );
+    }
+}
+
+#[test]
+fn link_destinations_keep_origin_changes_and_local_queries_visible() {
+    let page = Url::parse("https://example.org/news").unwrap();
+    for (url, display) in [
+        ("https://example.org/news#more", "#more"),
+        ("https://example.org/news?q=ink#one", "/news?q=ink#one"),
+        (
+            "https://example.org:8443/help",
+            "https://example.org:8443/help",
+        ),
+        ("https://other.org/help", "https://other.org/help"),
+    ] {
+        assert_eq!(
+            super::link_destination(&page, &Url::parse(url).unwrap()),
+            display
         );
     }
 }
