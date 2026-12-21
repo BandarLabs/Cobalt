@@ -8,8 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.79
-Books: recognise books without covers by the same colour on shelves and in stacks.
-Frame: show colour photos on Libra Colour with the latest Frame update.
-Updates: find the close button at the bottom when an update is ready.
-Colour: see blue accents as apps open and while Cobalt restarts.
+0.3.80
+Browse: fit wide JavaScript pages to your Kobo with the updated desktop app.
+Audiobooks: see the duration and chapters before connecting headphones.
+Books: tap Audio in your library to browse audiobooks by cover.
+Send: send audio files from your computer and tap the notification to listen.
