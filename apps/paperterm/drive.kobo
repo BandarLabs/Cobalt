@@ -111,9 +111,7 @@ expect laptop:9332
 tap-id kb.enter
 wait-for Now the pairing code
 expect abc234
-# Help on the entry screen opens the steps; the Back buttons under each
-# step walk them in order. The top bar's back arrow is also called Back, so
-# the buttons are tapped by what they do.
+# Help opens setup. The top bar returns one step at a time.
 tap Help
 wait-for Pair once
 tap Next
@@ -125,18 +123,18 @@ tap-id 4294967295
 wait-for Reopen Cobalt once
 tap Next
 wait-for Share a terminal
-tap-id trust
+tap-id 4294967295
 wait-for Reopen Cobalt once
-tap-id setup
+tap-id 4294967295
 wait-for Pair once
-tap-id welcome
+tap-id 4294967295
 wait-for Terminal sessions
 # The preview closes back to the first screen, and offers setup too.
 tap-id preview
 wait-for Preview
 tap Connect a computer
 wait-for Pair once
-tap-id welcome
+tap-id 4294967295
 wait-for Terminal sessions
 tap-id preview
 wait-for Preview
