@@ -858,25 +858,24 @@ private struct FlashcardsPanel: View {
     @State private var search = ""
 
     private var sending: FollowedJob? {
-        guard let job = store.send.job, store.send.jobFor == .file else { return nil }
+        guard let job = store.send.job, store.send.jobFor == .file,
+              Self.isDeck(job.title) else { return nil }
         return job
+    }
+
+    private static func isDeck(_ name: String) -> Bool {
+        ["apkg", "colpkg"].contains((name as NSString).pathExtension.lowercased())
+    }
+
+    private var busy: Bool {
+        if case .uploading = store.send.file { return true }
+        if case .asking = store.send.file { return true }
+        return store.send.job?.running == true
     }
 
     var body: some View {
         Sections {
-            Section("Find Decks") {
-                HStack(spacing: 8) {
-                    TextField("Search AnkiWeb", text: $search, prompt: Text("Search decks by topic"))
-                        .textFieldStyle(.roundedBorder)
-                        .labelsHidden()
-                        .onSubmit(find)
-                    Button("Find on AnkiWeb", action: find)
-                }
-                Text("Download a deck from AnkiWeb, then import the .apkg or .colpkg file here.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Section("Import") {
+            Section("Import from Anki") {
                 HStack {
                     Button("Import Deck…") {
                         if let deck = chooseFiles(Self.decks, many: false).first {
@@ -885,10 +884,12 @@ private struct FlashcardsPanel: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .disabled(sending?.running == true)
-                    Spacer(minLength: 0)
+                    .disabled(busy)
+                    Text("Choose a deck (.apkg) or a collection (.colpkg).")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Toggle("Suggest decks from Downloads", isOn: $downloads.on)
                 ForEach(downloads.arrived, id: \.self) { deck in
                     LabeledContent(deck.lastPathComponent) {
                         HStack {
@@ -896,8 +897,20 @@ private struct FlashcardsPanel: View {
                                 downloads.take(deck)
                                 Task { await store.offer(file: deck) }
                             }
+                            .disabled(busy)
                             Button("Ignore") { downloads.take(deck) }
                         }
+                    }
+                }
+                if case .uploading(let name, let size, let sent) = store.send.file, Self.isDeck(name) {
+                    ProgressView("Preparing \(name)", value: Double(sent), total: Double(max(size, 1)))
+                }
+                if case .asking(let upload, _) = store.send.file, upload.app?.name == "flashcards" {
+                    Text("Sending \(upload.name) replaces every deck on your Kobo. Your review log is kept.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Cancel", role: .cancel) { store.cancelFile() }
+                        Button("Replace All Decks", role: .destructive) { Task { await store.confirmFile() } }
                     }
                 }
                 if let job = sending {
@@ -907,7 +920,15 @@ private struct FlashcardsPanel: View {
                             Text(job.title)
                         }
                     } else if job.ok == true {
-                        Notice("Sent to your Kobo.", kind: .done)
+                        let result = job.text.split(separator: "\n").last { $0.hasPrefix("Flashcards: ") }
+                        let summary = result.map { String($0.dropFirst("Flashcards: ".count)) }
+                        Notice(summary ?? "Flashcards updated on your Kobo",
+                               detail: "Open Flashcards, select your decks and tap Start review.",
+                               kind: .done)
+                        if let note = job.text.split(separator: "\n").last(where: { $0.hasPrefix("Study note: ") }) {
+                            Text(String(note.dropFirst("Study note: ".count)))
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
                     } else {
                         Notice("\(job.title) failed.", detail: job.whyFailed, kind: .caution)
                     }
@@ -915,6 +936,19 @@ private struct FlashcardsPanel: View {
                 if case .idle(let problem) = store.send.file, !problem.isEmpty {
                     Notice(problem, kind: .caution)
                 }
+            }
+            Section("Find Decks") {
+                HStack(spacing: 8) {
+                    TextField("Search AnkiWeb", text: $search, prompt: Text("Search decks by topic"))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .onSubmit(find)
+                    Button("Search AnkiWeb", action: find)
+                }
+                Text("Download a deck from AnkiWeb, then choose Import Deck.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Toggle("Suggest decks from Downloads", isOn: $downloads.on)
             }
         }
     }

@@ -22,14 +22,20 @@ pub const MAGIC: [u8; 8] = *b"CBFLASH\0";
 pub const VERSION: u16 = 4;
 pub const CONVERTER_REVISION: &str = "cobalt-flashcards-converter-v1";
 pub const HEADER_BYTES: usize = MAGIC.len() + 2 + 4 + 8 + 4 + 8 + 32;
-pub const MAX_BUNDLE_BYTES: u64 = 32 * 1024 * 1024;
-pub const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_PAYLOAD_BYTES: usize = 48 * 1024 * 1024;
+/// The shelf addresses bytes with u32 offsets. Only legacy, single-stream
+/// bundles have to fit a single SDK download.
+pub const MAX_BUNDLE_BYTES: u64 = u32::MAX as u64;
+pub const LEGACY_BUNDLE_BYTES: u64 = 32 * 1024 * 1024;
+pub const INDEXED_VERSION: u16 = 5;
+const LEGACY_PAYLOAD_BYTES: usize = 48 * 1024 * 1024;
+const LEGACY_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_PAYLOAD_BYTES: usize = u32::MAX as usize - HEADER_BYTES;
 pub const MAX_MEDIA_BYTES: u64 = 4 * 1024 * 1024;
-pub const MAX_MEDIA_ENTRIES: usize = 8_192;
+pub const MAX_MEDIA_ENTRIES: usize = 65_536;
 pub const MAX_NOTES: usize = 100_000;
 pub const MAX_CARDS: usize = 100_000;
-pub const MAX_REVIEW_QUEUE_CARDS: usize = 512;
+pub const MAX_REVIEW_QUEUE_CARDS: usize = MAX_CARDS;
 pub const MAX_CARD_TEXT_SPANS: usize = 256;
 pub const MAX_REVLOG_ENTRIES: usize = 500_000;
 pub const MAX_REVIEW_LOG_BYTES: usize = 16 * 1024 * 1024;
@@ -669,14 +675,24 @@ pub fn encode(
         return Err(FormatError::MediaLimit);
     }
     let compressed_manifest = compress(&manifest_bytes)?;
+    // Keep existing readers compatible whenever the legacy file fits.
+    // A large bundle uses the manifest's offsets directly, with one digest
+    // per media item. The reader can then fetch only the active picture.
+    if payload.len() > LEGACY_PAYLOAD_BYTES
+        || manifest_bytes.len() > LEGACY_MANIFEST_BYTES
+        || manifest.review_queue.card_ids.len() > 512
+        || manifest.media.len() > 8_192
+    {
+        return encode_indexed(manifest, payload);
+    }
     let compressed_payload = compress(&payload)?;
     let total = HEADER_BYTES
         .checked_add(compressed_manifest.len())
         .and_then(|length| length.checked_add(compressed_payload.len()))
         .ok_or(FormatError::MediaLimit)?;
     let total_u64 = u64::try_from(total).map_err(|_| FormatError::MediaLimit)?;
-    if total_u64 > MAX_BUNDLE_BYTES {
-        return Err(FormatError::BundleTooLarge(total_u64));
+    if total_u64 > LEGACY_BUNDLE_BYTES {
+        return encode_indexed(manifest, payload);
     }
     let mut bytes = Vec::with_capacity(total);
     bytes.extend_from_slice(&MAGIC);
@@ -724,6 +740,13 @@ pub fn decode(bytes: &[u8]) -> Result<ParsedBundle, FormatError> {
         return Err(FormatError::BadMagic);
     }
     let version = u16::from_le_bytes([bytes[8], bytes[9]]);
+    if version == INDEXED_VERSION {
+        let end = index_length(bytes, bytes.len() as u64)?;
+        let mut bundle = decode_index(&bytes[..end], bytes.len() as u64)?;
+        validate_media(&bundle.manifest.media, &bytes[end..])?;
+        bundle.payload = bytes[end..].to_vec();
+        return Ok(bundle);
+    }
     if version != VERSION {
         return Err(FormatError::UnsupportedVersion(version));
     }
@@ -744,10 +767,10 @@ pub fn decode(bytes: &[u8]) -> Result<ParsedBundle, FormatError> {
             .try_into()
             .map_err(|_| FormatError::TooShort)?,
     );
-    if manifest_length > MAX_MANIFEST_BYTES {
+    if manifest_length > LEGACY_MANIFEST_BYTES {
         return Err(FormatError::ManifestTooLarge(manifest_length));
     }
-    if payload_length > MAX_PAYLOAD_BYTES as u64 {
+    if payload_length > LEGACY_PAYLOAD_BYTES as u64 {
         return Err(FormatError::MediaLimit);
     }
     let expected = HEADER_BYTES
@@ -757,7 +780,7 @@ pub fn decode(bytes: &[u8]) -> Result<ParsedBundle, FormatError> {
     if expected != bytes.len() {
         return Err(FormatError::LengthMismatch);
     }
-    if bytes.len() as u64 > MAX_BUNDLE_BYTES {
+    if bytes.len() as u64 > LEGACY_BUNDLE_BYTES {
         return Err(FormatError::BundleTooLarge(bytes.len() as u64));
     }
     let payload_offset = HEADER_BYTES + compressed_manifest_length;
@@ -786,6 +809,115 @@ pub fn decode(bytes: &[u8]) -> Result<ParsedBundle, FormatError> {
     validate_media(&manifest.media, &payload)?;
     validate_manifest(&manifest, &payload)?;
     Ok(ParsedBundle { manifest, payload })
+}
+
+fn encode_indexed(mut manifest: BundleManifest, payload: Vec<u8>) -> Result<Vec<u8>, FormatError> {
+    manifest.format_version = INDEXED_VERSION;
+    let plain = serde_json::to_vec(&manifest).map_err(|e| FormatError::Json(e.to_string()))?;
+    let packed = compress(&plain)?;
+    let total = HEADER_BYTES as u64 + packed.len() as u64 + payload.len() as u64;
+    if total > MAX_BUNDLE_BYTES {
+        return Err(FormatError::BundleTooLarge(total));
+    }
+    let mut out = Vec::with_capacity(total as usize);
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&INDEXED_VERSION.to_le_bytes());
+    out.extend_from_slice(
+        &u32::try_from(packed.len())
+            .map_err(|_| FormatError::LengthMismatch)?
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    out.extend_from_slice(
+        &u32::try_from(plain.len())
+            .map_err(|_| FormatError::LengthMismatch)?
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    out.extend_from_slice(&Sha256::digest(&plain));
+    out.extend_from_slice(&packed);
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
+/// Number of bytes needed up front. Legacy files need their entire stream.
+///
+/// # Errors
+/// Refuses inconsistent lengths before requesting any more bytes.
+pub fn index_length(header: &[u8], size: u64) -> Result<usize, FormatError> {
+    if header.len() < HEADER_BYTES || size < HEADER_BYTES as u64 {
+        return Err(FormatError::TooShort);
+    }
+    if !header.starts_with(&MAGIC) {
+        return Err(FormatError::BadMagic);
+    }
+    let version = u16::from_le_bytes([header[8], header[9]]);
+    if version == VERSION && size <= LEGACY_BUNDLE_BYTES {
+        return usize::try_from(size).map_err(|_| FormatError::LengthMismatch);
+    }
+    if version != INDEXED_VERSION {
+        return Err(FormatError::UnsupportedVersion(version));
+    }
+    let packed = u32::from_le_bytes(
+        header[10..14]
+            .try_into()
+            .map_err(|_| FormatError::TooShort)?,
+    ) as usize;
+    let media = u64::from_le_bytes(
+        header[14..22]
+            .try_into()
+            .map_err(|_| FormatError::TooShort)?,
+    );
+    let plain = u32::from_le_bytes(
+        header[22..26]
+            .try_into()
+            .map_err(|_| FormatError::TooShort)?,
+    ) as usize;
+    if plain > MAX_MANIFEST_BYTES || packed > MAX_MANIFEST_BYTES + 65536 {
+        return Err(FormatError::ManifestTooLarge(plain.max(packed)));
+    }
+    let end = HEADER_BYTES + packed;
+    if header[14..22] != header[26..34]
+        || size > MAX_BUNDLE_BYTES
+        || media.checked_add(end as u64) != Some(size)
+    {
+        return Err(FormatError::LengthMismatch);
+    }
+    Ok(end)
+}
+
+/// Verify the index only. Media is unavailable until the caller reads and
+/// hashes the requested range. Legacy inputs still get a full verification.
+///
+/// # Errors
+/// Rejects malformed, incomplete or corrupted indexes.
+pub fn decode_index(bytes: &[u8], size: u64) -> Result<ParsedBundle, FormatError> {
+    if index_length(bytes, size)? != bytes.len() {
+        return Err(FormatError::LengthMismatch);
+    }
+    if u16::from_le_bytes([bytes[8], bytes[9]]) == VERSION {
+        return decode(bytes);
+    }
+    let len = u32::from_le_bytes(
+        bytes[22..26]
+            .try_into()
+            .map_err(|_| FormatError::TooShort)?,
+    ) as usize;
+    let plain = decompress(&bytes[HEADER_BYTES..], len, "manifest")?;
+    if Sha256::digest(&plain)[..] != bytes[34..66] {
+        return Err(FormatError::DigestMismatch);
+    }
+    let manifest: BundleManifest =
+        serde_json::from_slice(&plain).map_err(|e| FormatError::Json(e.to_string()))?;
+    if manifest.format_version != INDEXED_VERSION {
+        return Err(FormatError::UnsupportedVersion(manifest.format_version));
+    }
+    validate_index(&manifest.media, size - bytes.len() as u64, None)?;
+    validate_manifest(&manifest, &[])?;
+    Ok(ParsedBundle {
+        manifest,
+        payload: Vec::new(),
+    })
 }
 
 fn compress(bytes: &[u8]) -> Result<Vec<u8>, FormatError> {
@@ -868,6 +1000,10 @@ pub fn digest_hex(bytes: &[u8]) -> String {
 }
 
 fn validate_media(media: &[Media], payload: &[u8]) -> Result<(), FormatError> {
+    validate_index(media, payload.len() as u64, Some(payload))
+}
+
+fn validate_index(media: &[Media], length: u64, payload: Option<&[u8]>) -> Result<(), FormatError> {
     if media.len() > MAX_MEDIA_ENTRIES {
         return Err(FormatError::MediaLimit);
     }
@@ -908,10 +1044,13 @@ fn validate_media(media: &[Media], payload: &[u8]) -> Result<(), FormatError> {
                     .map_err(|_| FormatError::MediaOutOfBounds(name.clone()))?,
             )
             .ok_or_else(|| FormatError::MediaOutOfBounds(name.clone()))?;
-        let content = payload
-            .get(start..end)
-            .ok_or_else(|| FormatError::MediaOutOfBounds(name.clone()))?;
-        if digest_hex(content) != record.sha256 {
+        if end as u64 > length {
+            return Err(FormatError::MediaOutOfBounds(name));
+        }
+        if record.sha256.len() != 64
+            || !record.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            || payload.is_some_and(|body| digest_hex(&body[start..end]) != record.sha256)
+        {
             return Err(FormatError::MediaDigestMismatch(name));
         }
         expected_offset = record
@@ -919,7 +1058,7 @@ fn validate_media(media: &[Media], payload: &[u8]) -> Result<(), FormatError> {
             .checked_add(record.length)
             .ok_or(FormatError::MediaLimit)?;
     }
-    if expected_offset != payload.len() as u64 {
+    if expected_offset != length {
         return Err(FormatError::LengthMismatch);
     }
     Ok(())
@@ -1409,6 +1548,28 @@ mod tests {
             normalized_config: Vec::new(),
             normalized_tags: Vec::new(),
         }
+    }
+
+    #[test]
+    fn indexed_reader_needs_only_the_index_and_host_checks_the_media() {
+        let legacy = encode(
+            single_card_manifest(),
+            std::collections::BTreeMap::from([("a.jpg".into(), vec![1, 2])]),
+        )
+        .unwrap();
+        let parsed = decode(&legacy).unwrap();
+        let mut file = super::encode_indexed(parsed.manifest, parsed.payload).unwrap();
+        let size = file.len() as u64;
+        let end = super::index_length(&file[..super::HEADER_BYTES], size).unwrap();
+        let index = super::decode_index(&file[..end], size).unwrap();
+        assert!(index.payload.is_empty());
+        assert_eq!(index.manifest.media[0].length, 2);
+        assert_eq!(decode(&file).unwrap().media("a.jpg"), Some(&[1, 2][..]));
+        assert!(super::index_length(&file, size - 1).is_err());
+        file[end] ^= 1;
+        assert!(decode(&file).is_err());
+        file[34] ^= 1;
+        assert!(super::decode_index(&file[..end], size).is_err());
     }
 
     fn single_card_manifest() -> BundleManifest {

@@ -1855,6 +1855,11 @@ fn receive_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
                 answer["app"]["title"] = json!("Audiobooks");
                 answer["app"]["purpose"] = json!("audio files to listen to");
             }
+            if companion == Companion::Flashcards
+                && crate::flashcards::replaces_every_deck(&upload.name)
+            {
+                answer["app"]["replaces"] = json!("collection of decks");
+            }
         }
         Err(detect::ChooseError::Ambiguous(offered)) => {
             answer["choices"] = offered.into_iter().map(companion_json).collect();
