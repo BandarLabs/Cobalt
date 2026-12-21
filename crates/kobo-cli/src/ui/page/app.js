@@ -372,7 +372,7 @@ function dashboard() {
       ["Backups", "Save or restore your data", "settings", "lastbackup"],
     ].map(([title, detail, place, section]) => h("a", { class: "shortcut", href: "#" + place,
       onclick: () => { if (place !== "apps") desk[place === "tools" ? "tool" : "section"] = section; } },
-        h("span",{class:"glyph "+section},symbol(section)),symbol("next"),
+        symbol(section), symbol("next"),
         h("strong",null,title), h("span",{class:"quiet"},detail)))));
 }
 

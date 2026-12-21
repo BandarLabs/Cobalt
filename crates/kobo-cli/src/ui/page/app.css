@@ -1285,20 +1285,11 @@ h3 { margin-bottom: 12px; font-size: 17px; color: var(--ink); }
   background: var(--surface); border: 1px solid var(--rule); border-radius: 15px;
   text-decoration: none; padding: 18px 20px;
 }
-.shortcut > .symbol { color: var(--soft); width: 16px; }
+.shortcut > .symbol:first-child { width: 24px; height: 24px; }
+.shortcut > .symbol:nth-child(2) { color: var(--soft); width: 16px; }
 .shortcut:hover { color: var(--accent); border-color: var(--accent); }
 .shortcut strong { font-size: 18px; margin: 14px 0 3px; grid-column: 1 / -1; }
 .shortcut .quiet { font-size: 15px; line-height: 20px; grid-column: 1 / -1; }
-.glyph {
-  display: grid; place-items: center; width: 38px; height: 38px; border-radius: 11px;
-  background: #e5efff; color: #174ea9;
-}
-.glyph .symbol { width: 22px; height: 22px; }
-.glyph.sleep { background: #eee8ff; color: #6743ab; }
-.glyph.accounts { background: #fff0de; color: #994d10; }
-.glyph.deck { background: #d9f5ed; color: #0f7162; }
-.glyph.lastbackup { background: #fce6ee; color: #aa416a; }
-.glyph.updates { background: #dfedf8; color: #126486; }
 @media (max-width: 1060px) {
   .hero { padding-right: 34%; }
   .device { width: 130px; right: 9%; }
