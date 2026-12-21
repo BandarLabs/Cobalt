@@ -63,6 +63,7 @@ public struct DeckLayout: Decodable, Sendable {
     public struct Pad: Decodable, Sendable {
         public let label: String
         public let detail: String
+        public let icon: String?
         public let run: String
         public let confirm: Bool
     }
@@ -309,7 +310,7 @@ public struct PadDraft: Identifiable {
     public let id = UUID()
     public let number: Int
     public let newPage: Bool
-    public var page, label, detail, kind, value: String
+    public var page, label, detail, icon, kind, value: String
     public var confirm: Bool
 
     public init(page: String, number: Int, key: DeckLayout.Pad?) {
@@ -318,6 +319,7 @@ public struct PadDraft: Identifiable {
         self.number = number
         label = key?.label ?? ""
         detail = key?.detail ?? ""
+        icon = key?.icon ?? "default"
         kind = key == nil ? "launch" : "run"
         value = key?.run ?? ""
         // Recognize only the simple forms produced by deck set. Leave
@@ -350,6 +352,6 @@ public struct PadDraft: Identifiable {
 
     public var arguments: [String] {
         ["deck", "set", String(number), "--page", page, "--label", label] +
-        ["--detail", detail] + ["--" + kind, value, confirm ? "--confirm" : "--no-confirm"]
+        ["--detail", detail, "--icon", icon] + ["--" + kind, value, confirm ? "--confirm" : "--no-confirm"]
     }
 }
