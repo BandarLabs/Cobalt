@@ -8,6 +8,7 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.83
-Stash: read your saved Web Clipper articles and tag them on your Kobo.
-Note sync: preview read and tag changes before saving them to your notes.
+0.3.84
+Wake: Clara BW clears the wallpaper before redrawing your page.
+Reading controls: tap near the top of the screen to reveal the toolbar.
+Verses: tap either side of a one-page poem to open its menu.
