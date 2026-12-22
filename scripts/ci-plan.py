@@ -114,7 +114,7 @@ APP_CHECK_DRIVER = 'kobo-cli'
 
 RELEASE_PLATFORMS = [
     dict(platform='macos-x86_64', runner='macos-15-intel', target='x86_64-apple-darwin', cc=''),
-    dict(platform='macos-arm64', runner='macos-15', target='aarch64-apple-darwin', cc=''),
+    dict(platform='macos-arm64', runner='macos-26', target='aarch64-apple-darwin', cc=''),
     dict(platform='linux-x86_64', runner='ubuntu-22.04', target='x86_64-unknown-linux-musl',
          cc='musl-gcc'),
     dict(platform='linux-arm64', runner='ubuntu-22.04-arm', target='aarch64-unknown-linux-musl',
