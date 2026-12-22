@@ -48,6 +48,19 @@ pub fn profile_from_probe(
     snapshot: &DeviceSnapshot,
     touch_transform: TouchTransform,
 ) -> Result<&'static DeviceProfile, String> {
+    let identity = &snapshot.identity;
+    if let Some(reader) = crate::legacy::identify(
+        identity.serial_prefix.as_deref().unwrap_or_default(),
+        identity.device_code,
+    ) {
+        return Err(reader.blocker());
+    }
+    if let Some(family) = identity
+        .device_code
+        .and_then(UnsupportedFamily::from_product_id)
+    {
+        return Err(family.reason().to_owned());
+    }
     let framebuffer = snapshot
         .framebuffer
         .as_ref()
@@ -56,7 +69,6 @@ pub fn profile_from_probe(
         .touch
         .as_ref()
         .ok_or_else(|| "the touch controller could not be probed".to_owned())?;
-    let identity = &snapshot.identity;
     let firmware = identity
         .firmware_version
         .as_deref()
@@ -329,6 +341,20 @@ mod tests {
         Bitfield, DeviceProfile, DeviceSnapshot, FramebufferController, FramebufferSnapshot,
         IdentitySnapshot, TouchSnapshot, TouchTransform, WRITE_EVIDENCE_PENDING,
     };
+
+    #[test]
+    fn an_unrelated_qualified_display_cannot_override_a_legacy_product() {
+        for r in crate::legacy::READERS {
+            let mut probe = unmeasured_snapshot();
+            probe.identity.device_code = Some(r.product_id);
+            assert!(profile_from_probe(&probe, TouchTransform::Direct).is_err());
+            probe.identity.serial_prefix = Some(r.prefix.into());
+            assert_eq!(
+                profile_from_probe(&probe, TouchTransform::Direct).unwrap_err(),
+                r.blocker()
+            );
+        }
+    }
 
     fn byte(offset: u32) -> Bitfield {
         Bitfield {

@@ -804,3 +804,34 @@ test("a removal the system refuses is reported as not done, and the application 
   assert.equal(apps.has("rss.prev"), false);
   assert.match(row.innerHTML, /rss removed\. Its data stays on the reader\./);
 });
+
+test("legacy reader trials stay unavailable even with an offline catalogue", async () => {
+  for (const [prefix, product] of [
+    ["N514", 360], ["N250", 370], ["N437", 371], ["N587", 372],
+    ["N709", 373], ["N867", 374], ["N236", 375], ["N709", 381]
+  ]) {
+    const version = `${prefix}123456789,3.0.35,4.38.23684,x,y,00000000-0000-0000-0000-000000000${product}\n`;
+    const drive = reader({ ".kobo": { version } });
+    const ui = page(drive, { devices: () => new Response("offline", { status: 503 }) });
+    await ui.click("#pick");
+    const note = ui.node("#pick-note").innerHTML;
+    assert.match(note, /app sandbox/);
+    assert.ok(note.includes(`product ${product}`));
+    assert.doesNotMatch(note, /123456789|untested-ok/);
+    assert.equal(ui.evaluate("drive"), null);
+    assert.equal(ui.node("#fetch").disabled, true);
+    assert.equal(ui.node("#write").disabled, true);
+    assert.equal(drive.has(".adds"), false);
+    assert.equal((await drive.getDirectoryHandle(".kobo")).has("KoboRoot.tgz"), false);
+  }
+});
+
+test("an Aura v2 sharing the v1 model number stays eligible for the usual checks", async () => {
+  for (const [prefix, product] of [["N867", 378], ["N236", 379]]) {
+    const version = `${prefix}123456789,4.1.15,4.38.23684,x,y,00000000-0000-0000-0000-000000000${product}\n`;
+    const ui = page(reader({ ".kobo": { version } }));
+    await ui.click("#pick");
+    assertConnected(ui);
+    assert.match(ui.node("#pick-note").innerHTML, /untested-ok/);
+  }
+});

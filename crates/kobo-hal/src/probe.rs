@@ -70,10 +70,12 @@ fn device_tree_compatible() -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// Reads the non-identifying parts of the Kobo version file and the kernel
-/// release. Missing files yield empty fields rather than an error, so the
-/// read-only doctor still works on an unknown device.
-fn probe_identity() -> kobo_profile::IdentitySnapshot {
+#[cfg(target_os = "linux")]
+pub use kobo_abi::sandbox::no_new_privs;
+
+/// Reads the reader identity independently of the framebuffer.
+#[must_use]
+pub fn probe_identity() -> kobo_profile::IdentitySnapshot {
     let version = fs::read_to_string("/mnt/onboard/.kobo/version").ok();
     let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").ok();
     kobo_profile::IdentitySnapshot::parse(version.as_deref(), kernel.as_deref())

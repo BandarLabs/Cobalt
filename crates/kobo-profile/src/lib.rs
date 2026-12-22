@@ -3,6 +3,7 @@
 use std::fmt;
 
 pub mod calibration;
+pub mod legacy;
 pub mod observation;
 pub mod provisional;
 

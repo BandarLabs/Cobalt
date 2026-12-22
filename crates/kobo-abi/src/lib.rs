@@ -1629,18 +1629,25 @@ pub mod sandbox {
     /// safe there: open, write and close, with nothing allocated.
     #[cfg(target_os = "linux")]
     unsafe fn prefer_for_oom_kill() -> io::Result<()> {
-        let file = libc::open(
-            OOM_SCORE_ADJ_PATH.as_ptr(),
-            libc::O_WRONLY | libc::O_CLOEXEC,
-        );
+        let flags = libc::O_WRONLY | libc::O_CLOEXEC;
+        let mut file = libc::open(OOM_SCORE_ADJ_PATH.as_ptr(), flags);
+        let mut value = OOM_SCORE_ADJ;
+        // Linux before 2.6.36 exposes the same preference on a different
+        // scale. Only a missing node permits fallback, never a denied write.
+        if file < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+            file = libc::open(c"/proc/self/oom_adj".as_ptr(), flags);
+            value = b"15";
+        }
         if file < 0 {
             return Err(io::Error::last_os_error());
         }
-        let written = libc::write(file, OOM_SCORE_ADJ.as_ptr().cast(), OOM_SCORE_ADJ.len());
-        let outcome = if usize::try_from(written).ok() == Some(OOM_SCORE_ADJ.len()) {
-            Ok(())
-        } else {
+        let written = libc::write(file, value.as_ptr().cast(), value.len());
+        let outcome = if written < 0 {
             Err(io::Error::last_os_error())
+        } else if usize::try_from(written).ok() != Some(value.len()) {
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        } else {
+            Ok(())
         };
         libc::close(file);
         outcome
@@ -2344,6 +2351,21 @@ pub mod sandbox {
             Err(io::Error::last_os_error())
         } else {
             Ok(())
+        }
+    }
+
+    /// Reads the calling thread's privilege ceiling. Both boolean values mean
+    /// the kernel recognizes the query. Neither proves an app can be confined.
+    ///
+    /// # Errors
+    /// Returns the kernel error, including EINVAL for kernels without this API.
+    #[cfg(target_os = "linux")]
+    pub fn no_new_privs() -> io::Result<bool> {
+        // SAFETY: this query takes four unused zero arguments and no pointers.
+        match unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) } {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(io::Error::last_os_error()),
         }
     }
 
