@@ -906,6 +906,12 @@ impl AppServer {
             matches!(std::env::var("KOBO_MAGNET").as_deref(), Ok("1" | "present"));
         initial.observe_hardware();
         initial.app_name.clone_from(&name);
+        // A simulator session may opt into the same offline labels as the reader.
+        initial.language = std::env::var(kobo_ui::language::VARIABLE)
+            .ok()
+            .as_deref()
+            .and_then(kobo_ui::language::Language::find)
+            .unwrap_or_default();
         initial.capture_source = self.capture_source.clone();
         initial.time = self.time.clone();
         initial.clock_snapshot = initial.time.now()?;
@@ -1228,6 +1234,7 @@ struct AppState {
     /// Whether an auto-hiding top bar is currently showing.
     top_bar: kobo_ui::TopBarState,
     app_name: String,
+    language: kobo_ui::language::Language,
     capture_source: CaptureSource,
     time: clock::Time,
     hardware: kobo_policy::DeviceState,
@@ -1384,6 +1391,7 @@ impl AppState {
             drawn_screen: Screen::new(0, Vec::new()),
             top_bar: kobo_ui::TopBarState::Hidden,
             app_name: "app".into(),
+            language: kobo_ui::language::Language::default(),
             capture_source: CaptureSource::default(),
             time,
             hardware: kobo_policy::DeviceState::default(),
@@ -2283,6 +2291,7 @@ impl AppState {
     }
 
     fn set_screen(&mut self, mut screen: Screen) {
+        kobod::language::translate(self.language, &mut screen, &self.app_name);
         screen.reading_font = screen
             .reading_font
             .and_then(|local| self.fonts.resolve(local));
@@ -4008,6 +4017,25 @@ fn answer_store(
         kobo_protocol::StoreResult::Denied(error) => format!("denied {error:?}"),
         _ => "answered".to_owned(),
     };
+    if let (
+        kobo_protocol::StoreRequest::Save { key, value },
+        kobo_protocol::StoreResult::Saved { .. },
+    ) = (request, &result)
+    {
+        if key == kobo_ui::language::KEY {
+            let mut session = state
+                .lock()
+                .map_err(|_| io::Error::other("app state lock poisoned"))?;
+            if matches!(session.app_name.as_str(), "launcher" | "settings") {
+                if let Some(choice) = std::str::from_utf8(value)
+                    .ok()
+                    .and_then(kobo_ui::language::Language::find)
+                {
+                    session.language = choice;
+                }
+            }
+        }
+    }
     // Records and shelf chunks may contain private text or imported files.
     note(state, &format!("store: request {request_id} -> {outcome}"))?;
     write_shared(

@@ -8,6 +8,7 @@ pub mod desk;
 pub mod developer;
 pub mod discovery;
 pub mod fonts;
+pub mod language;
 pub mod memory;
 pub mod navigation;
 pub mod notices;

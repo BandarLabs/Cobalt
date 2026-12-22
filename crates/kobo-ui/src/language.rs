@@ -5,6 +5,8 @@
 pub const KEY: &str = "interface-language";
 pub const VARIABLE: &str = "COBALT_LANGUAGE";
 pub const FIRST_RUN: &str = "choose";
+/// A language picker must be navigable before a language is known.
+pub const NEXT_PAGE: &str = "language-next";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Language(usize);
@@ -72,5 +74,56 @@ mod tests {
         }
         assert!(Language::find("DE").is_none());
         assert!(Language::find("en\n").is_none());
+    }
+
+    #[test]
+    fn every_client_uses_the_same_columns_and_picker_words() {
+        let swift = include_str!("../../../desktop/macos/Sources/Cobalt/LocalizedWords.swift");
+        let (names, table) = swift.split_once("static let table = #\"\"\"\n").unwrap();
+        let table = table.split_once("\n\"\"\"#").unwrap().0;
+        let mut remaining = names;
+        for language in Language::all() {
+            let pair = format!("(\"{}\", \"{}\")", language.tag(), language.name());
+            remaining = remaining.split_once(&pair).expect("Mac language order").1;
+        }
+        for catalog in [
+            include_str!("../../../locales/reader.tsv"),
+            include_str!("../../../locales/web.tsv"),
+            table,
+        ] {
+            let mut keys = std::collections::HashSet::new();
+            for line in catalog.lines() {
+                let key = line.split_once('\t').unwrap().0;
+                assert!(keys.insert(key), "duplicate {key}");
+                assert_eq!(line.split('\t').count(), Language::all().count(), "{key}");
+                assert!(
+                    line.split('\t').all(|text| !text.trim().is_empty()),
+                    "{key}"
+                );
+            }
+            for key in [
+                "Choose a language",
+                "Continue",
+                "Settings",
+                "Language",
+                "Save",
+                "Cancel",
+                "Try again",
+            ] {
+                assert!(keys.contains(key), "{key}");
+                let row = catalog
+                    .lines()
+                    .find(|row| row.split_once('\t').unwrap().0 == key)
+                    .unwrap();
+                for (language, word) in Language::all().zip(row.split('\t')) {
+                    assert_eq!(
+                        language.label(key),
+                        Some(word),
+                        "{key} in {}",
+                        language.tag()
+                    );
+                }
+            }
+        }
     }
 }

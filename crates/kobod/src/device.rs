@@ -4261,7 +4261,7 @@ fn host_applications(
     let (sender, events) = mpsc::channel();
     touch.set(Some(sender.clone()));
 
-    let mut language = crate::language::stored(Path::new(STATE_ROOT)).unwrap_or_default();
+    let mut language = kobod::language::stored(Path::new(STATE_ROOT)).unwrap_or_default();
     let mut apps: Vec<Hosted> = Vec::new();
     let mut next_id = 1_u64;
     let mut surface = Surface::new(whole_screen.width as usize, whole_screen.height as usize);
@@ -6323,7 +6323,7 @@ fn host_applications(
                             }
                         }
                         Message::SetScreen(mut screen) => {
-                            crate::language::translate(language, &mut screen, &apps[index].name);
+                            kobod::language::translate(language, &mut screen, &apps[index].name);
                             if let Some(local) = screen.reading_font {
                                 screen.reading_font = apps[index].fonts.resolve(local);
                             }
@@ -7328,7 +7328,7 @@ fn host_applications(
                             }
                         }
                         Message::StoreRequest(request) => {
-                            if let Some(result) = crate::language::save(
+                            if let Some(result) = kobod::language::save(
                                 Path::new(STATE_ROOT),
                                 &apps[index].name,
                                 &request,
@@ -10219,7 +10219,7 @@ fn start_application(
         identity_slot,
     } = launch;
     let mut command = application_command(&program, &child_socket, reader_offset_minutes());
-    let choice = crate::language::stored(Path::new(STATE_ROOT));
+    let choice = kobod::language::stored(Path::new(STATE_ROOT));
     if let Some(lang) = choice {
         command.env(kobo_ui::language::VARIABLE, lang.tag());
     } else if expected_name == "launcher" {

@@ -13470,7 +13470,11 @@ fn layout_options(
         id,
         rect: band,
         kind: LayoutKind::PagePosition,
-        text_lines: vec![format!("{} of {pages}", page + 1)],
+        text_lines: vec![if next == ActionId::from_name(language::NEXT_PAGE) {
+            format!("{} / {pages}", page + 1)
+        } else {
+            format!("{} of {pages}", page + 1)
+        }],
     });
     let side = min(metrics.touch_target_default(), width / 3);
     if page > 0 {

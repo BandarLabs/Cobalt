@@ -4,6 +4,8 @@ use kobo_protocol::{StoreError, StoreRequest, StoreResult};
 use kobo_ui::language::{Language, KEY};
 use std::path::Path;
 
+/// Load the reader preference, or ask on first launch.
+#[must_use]
 pub fn stored(state: &Path) -> Option<Language> {
     let StoreResult::Loaded {
         value: Some(bytes), ..
@@ -14,6 +16,8 @@ pub fn stored(state: &Path) -> Option<Language> {
     Language::find(std::str::from_utf8(&bytes).ok()?)
 }
 
+/// Handle a language write from a system app. Other requests stay in the ordinary app store.
+#[must_use]
 pub fn save(
     state: &Path,
     name: &str,
@@ -39,7 +43,9 @@ pub fn save(
 /// Translate UI control captions only. The text in a paragraph, input, book,
 /// terminal, quotation or selection is data, even when it matches a label.
 pub fn translate(language: Language, screen: &mut kobo_ui::Screen, app: &str) {
-    if language == Language::default() {
+    if language == Language::default()
+        || screen.id == kobo_ui::ActionId::from_name("cobalt-language").0
+    {
         return;
     }
     let words = Catalog::for_language(language);
@@ -62,9 +68,12 @@ pub fn translate(language: Language, screen: &mut kobo_ui::Screen, app: &str) {
             words.replace(&mut item.label);
         }
     }
-    words.nodes(&mut screen.nodes, app);
+    // Only the Settings home list is entirely made of fixed control titles.
+    // Subpages can include network names and other owner data.
+    let home = app == "settings" && screen.id == kobo_ui::ActionId::from_name("settings").0;
+    words.nodes(&mut screen.nodes, home);
     if let Some(overlay) = &mut screen.overlay {
-        words.nodes(&mut overlay.nodes, app);
+        words.nodes(&mut overlay.nodes, false);
     }
 }
 
@@ -97,17 +106,43 @@ impl Catalog {
         }
     }
 
-    fn nodes(&self, nodes: &mut [kobo_ui::Node], app: &str) {
+    fn setting(&self, action: kobo_ui::ActionId, value: &mut String) {
+        use kobo_ui::ActionId;
+        // A connected network is named by its owner. Only translate status words.
+        if action == ActionId::from_name("wifi")
+            && !matches!(
+                value.as_str(),
+                "Not connected" | "On" | "Off" | "Unavailable" | "Reading" | "Connecting"
+            )
+        {
+            return;
+        }
+        if action == ActionId::from_name("light") || action == ActionId::from_name("battery") {
+            if let Some((level, status)) = value.split_once(" · ") {
+                if let Some(scale) = status.strip_prefix("Warmth ") {
+                    if let Some(word) = self.labels.get("Warmth") {
+                        *value = format!("{level} · {word} {}", scale.replace(" of ", "/"));
+                    }
+                } else if let Some(word) = self.labels.get(status) {
+                    *value = format!("{level} · {word}");
+                }
+                return;
+            }
+        }
+        self.replace(value);
+    }
+
+    fn nodes(&self, nodes: &mut [kobo_ui::Node], home: bool) {
         use kobo_ui::Node;
         for node in nodes {
             match node {
                 Node::Button { label, .. }
                 | Node::Activity { label, .. }
                 | Node::Stepper { label, .. } => self.replace(label),
-                Node::Card { children, .. } => self.nodes(children, app),
+                Node::Card { children, .. } => self.nodes(children, home),
                 Node::Band { slots, .. } => {
                     for slot in slots {
-                        self.nodes(&mut slot.nodes, app);
+                        self.nodes(&mut slot.nodes, home);
                     }
                 }
                 Node::Chips { chips, .. } | Node::Tabs { tabs: chips, .. } => {
@@ -149,11 +184,11 @@ impl Catalog {
                         if let Some(button) = &mut row.button {
                             self.replace(&mut button.label);
                         }
-                        if app == "settings" {
+                        if home {
                             self.replace(&mut row.title);
-                            self.replace(&mut row.summary);
+                            self.setting(row.action, &mut row.summary);
                             if let Some(value) = &mut row.trailing {
-                                self.replace(value);
+                                self.setting(row.action, value);
                             }
                         }
                     }
@@ -180,7 +215,7 @@ impl Catalog {
                         self.replace(label);
                     }
                 }
-                Node::Heading { text, .. } | Node::Secondary { text, .. } if app == "settings" => {
+                Node::Heading { text, .. } | Node::Secondary { text, .. } if home => {
                     self.replace(text);
                 }
                 _ => {}
@@ -231,6 +266,7 @@ mod tests {
                 text: "Language".into(),
             }],
         );
+        screen.id = kobo_ui::ActionId::from_name("settings").0;
         let source = screen.clone();
         let german = Language::find("de").unwrap();
         translate(german, &mut screen, "books");

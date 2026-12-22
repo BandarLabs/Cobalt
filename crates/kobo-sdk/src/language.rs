@@ -64,8 +64,8 @@ impl Picker {
                     "",
                     page,
                     "language-previous",
-                    "language-next",
-                    Language::all().map(|l| (format!("language-{}", l.tag()), l.name(), "")),
+                    kobo_ui::language::NEXT_PAGE,
+                    Language::all().map(|l| (Self::choice(l), l.name(), "")),
                 )
                 .chosen(selected)
                 .bottom_action(
@@ -80,6 +80,11 @@ impl Picker {
                 )
                 .build(),
         )
+    }
+
+    // Action names use lower-case ASCII, even for region tags like pt-BR.
+    fn choice(language: Language) -> String {
+        format!("language-{}", language.tag().to_ascii_lowercase())
     }
 
     fn last_page(context: &Context) -> u16 {
@@ -102,12 +107,12 @@ impl Picker {
             && (action == ActionId::BACK || action == action_id("language-cancel"))
         {
             self.draft = None;
-        } else if action == action_id("language-next") {
+        } else if action == action_id(kobo_ui::language::NEXT_PAGE) {
             self.page = self.page.saturating_add(1).min(Self::last_page(context));
         } else if action == action_id("language-previous") {
             self.page = self.page.saturating_sub(1);
         } else if let Some(choice) =
-            Language::all().find(|l| action == action_id(&format!("language-{}", l.tag())))
+            Language::all().find(|l| action == action_id(&Self::choice(*l)))
         {
             self.draft = Some(choice);
             self.failed = false;
@@ -119,7 +124,7 @@ impl Picker {
             return;
         }
         self.saving = false;
-        if matches!(result,StoreResult::Saved{key} if key==KEY) {
+        if matches!(result, StoreResult::Saved { key } if key == KEY) {
             if let Some(lang) = self.draft.take() {
                 self.current = lang;
             }
@@ -146,10 +151,7 @@ mod tests {
         picker.action(&mut context, ActionId::BACK);
         assert!(picker.open());
         for language in Language::all() {
-            picker.action(
-                &mut context,
-                action_id(&format!("language-{}", language.tag())),
-            );
+            picker.action(&mut context, action_id(&Picker::choice(language)));
             let screen = picker.screen(&context).unwrap();
             assert_eq!(
                 screen.top_bar.unwrap().title,
