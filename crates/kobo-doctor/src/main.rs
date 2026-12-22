@@ -114,18 +114,21 @@ fn announce_launch_prerequisites() {
     // Keep these results even when probing the display subsequently fails.
     let identity = kobo_hal::probe::probe_identity();
     announce_identity(&identity);
-    if let Some(reader) = kobo_profile::legacy::identify(
-        identity.serial_prefix.as_deref().unwrap_or_default(),
-        identity.device_code,
-    ) {
+    if let Some(reader) = kobo_profile::legacy::from_identity(&identity) {
         println!("legacy reader: {} (Mark {})", reader.name, reader.mark);
+        let light = match reader.frontlight() {
+            kobo_profile::legacy::Frontlight::Absent => "none",
+            kobo_profile::legacy::Frontlight::White => "white",
+            kobo_profile::legacy::Frontlight::AdjustableWarmth => "adjustable warmth",
+        };
+        println!("model specifications: Wi-Fi 2.4 GHz, no Bluetooth, front light={light}");
         println!("write blocker: {}", reader.blocker());
     }
     #[cfg(target_os = "linux")]
     {
         match kobo_hal::probe::no_new_privs() {
             Ok(enabled) => {
-                println!("sandbox: PR_GET_NO_NEW_PRIVS available (doctor flag={enabled})")
+                println!("sandbox: PR_GET_NO_NEW_PRIVS available (doctor flag={enabled})");
             }
             Err(error) => println!("sandbox: PR_GET_NO_NEW_PRIVS failed: {error}"),
         }

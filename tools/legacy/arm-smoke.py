@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 
 
-def ramdisk(binaries, apps):
+def ramdisk(binaries, apps, *, guard=False):
     data = bytearray()
 
     def entry(name, mode, contents=b"", major=0, minor=0):
@@ -43,7 +43,7 @@ def ramdisk(binaries, apps):
     entry("init", 0o100555, init)
     entry("jail/app", 0o100555, init)
     entry("doctor", 0o100555, (binaries / "kobo-doctor").read_bytes())
-    if apps:
+    if apps or guard:
         entry("apps", 0o40755)
         for name, binary in apps.items():
             entry(f"apps/{name}", 0o40755)
@@ -57,7 +57,7 @@ def main():
     parser.add_argument("kernel", type=Path)
     parser.add_argument(
         "--machine",
-        choices=["versatilepb", "vexpress-a9", "virt"],
+        choices=["versatilepb", "vexpress-a9", "virt", "ntx-probe"],
         default="vexpress-a9",
     )
     parser.add_argument(
@@ -71,6 +71,8 @@ def main():
         help="Build and exercise core and catalog apps in offline batches",
     )
     args = parser.parse_args()
+    if args.machine == "ntx-probe" and args.expect != "no-privilege-ceiling":
+        parser.error("ntx-probe expects the Mark 6 kernel policy")
     if args.apps and args.expect == "pass":
         parser.error("--apps tests the legacy policy on a pre-3.5 kernel")
     target = "armv7-unknown-linux-musleabihf"
@@ -120,15 +122,10 @@ def main():
 
 def boot(args, work, binaries, apps):
     archive = work / "test.cpio"
-    archive.write_bytes(ramdisk(binaries, apps))
+    ntx = args.machine == "ntx-probe"
+    archive.write_bytes(ramdisk(binaries, apps, guard=ntx))
     cmd = [
         "qemu-system-arm",
-        "-M",
-        args.machine,
-        "-cpu",
-        "cortex-a15" if args.machine == "virt" else "cortex-a9",
-        "-m",
-        "256M",
         "-display",
         "none",
         "-serial",
@@ -140,13 +137,28 @@ def boot(args, work, binaries, apps):
         "-no-reboot",
         "-audio",
         "none",
-        "-kernel",
-        str(args.kernel),
-        "-initrd",
-        str(archive),
-        "-append",
-        "console=ttyAMA0 rdinit=/init panic=1",
     ]
+    if ntx:
+        from kobo_kernel import ntx_boot
+
+        cmd.extend(ntx_boot(work, args.kernel, archive))
+    else:
+        cmd.extend(
+            [
+                "-M",
+                args.machine,
+                "-cpu",
+                "cortex-a15" if args.machine == "virt" else "cortex-a9",
+                "-m",
+                "256M",
+                "-kernel",
+                str(args.kernel),
+                "-initrd",
+                str(archive),
+                "-append",
+                "console=ttyAMA0 rdinit=/init panic=1",
+            ]
+        )
     with subprocess.Popen(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
     ) as guest:
@@ -167,7 +179,11 @@ def boot(args, work, binaries, apps):
         b"legacy-test: eight synthetic identities checked",
         b"legacy-test: complete",
     ]
-    if apps:
+    if ntx and b"legacy-test: kernel " not in output:
+        raise SystemExit(
+            "NTX kernel did not reach Cobalt init. Isolation was not tested."
+        )
+    if apps or ntx:
         required.extend(
             [
                 b"legacy-test: guarded child passed",

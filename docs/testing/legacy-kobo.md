@@ -22,6 +22,40 @@ trial for N867 product 378 does not qualify N867 product 374.
 | Extend Mark 6 | Aura Edition 2 v1 | N236 | 375 | Shared update. Keep separate from product 379. |
 | Extend Mark 6 | Aura ONE Limited Edition | N709 | 381 | Listed as Mark 6 in the product crosswalk. Kobo's update page names N709 without distinguishing the Limited Edition. Confirm separately. |
 
+## Hardware limits for apps
+
+All eight have **2.4 GHz Wi-Fi**. None supports **Bluetooth**. All seven
+kernel images in the two updates have `CONFIG_WLAN=y`. They explicitly
+disable `CONFIG_BT`, `CONFIG_TUN` and `CONFIG_NAMESPACES`. Network services
+still need a working Wi-Fi driver and connection. Check the installed
+kernel separately when the firmware differs.
+
+| Product IDs | Front light | Features affected |
+|---|---|---|
+| 360, 370, 371, 375 | White | Brightness only |
+| 372 | None | Touch 2.0 cannot flash Morse messages or change brightness |
+| 373, 374, 381 | Adjustable warmth | Verify brightness and warmth controls independently on the reader |
+
+The daemon omits the Bluetooth and audio backends on these products and
+skips light control on Touch 2.0. The doctor reports model specifications
+separately from runtime observations. Wi-Fi availability still comes from
+the live backend. A launch result alone cannot tell whether an app is useful.
+
+- Draft can use its on-screen keys. A Bluetooth keyboard is unavailable.
+- Audiobook Studio has no supported Bluetooth playback route.
+- Cobalt's [Tailscale backend](../../crates/kobod/src/tailscale.rs) needs
+  a kernel tunnel interface. The inspected kernels lack that driver.
+- Five catalog manifests request light control. In addition to Morse,
+  Gutenbird, Linkwarden, Readeck and Zotero Reader need to tolerate its
+  absence. Cover detection and scheduled wakes still require live probes.
+
+Sources include Kobo's [model list](https://help.kobo.com/hc/en-us/articles/360019127133-Supported-eReader-models),
+[Wi-Fi bands](https://help.kobo.com/hc/en-us/articles/360017478194-Fix-Wi-Fi-issues-on-your-Kobo-eReader),
+[Bluetooth compatibility](https://help.kobo.com/hc/en-us/articles/4406284800023-Troubleshoot-Bluetooth-pairing-on-your-Kobo-eReader),
+[feature table](https://help.kobo.com/hc/en-us/articles/360019127093-eReader-features),
+[lighting guide](https://help.kobo.com/hc/en-us/articles/360017481234-Adjust-your-Kobo-eReader-s-screen-brightness)
+and [Limited Edition specifications](https://corp.rakuten.co.jp/news/press/2017/1030_01.html).
+
 ## What the sources establish
 
 [Kobo's download table](https://help.kobo.com/hc/en-us/articles/35059171032727-Manually-Updating-your-Kobo-eReader-device-Firmware)
@@ -76,6 +110,48 @@ The kernel installed on any particular reader still needs a live probe.
   [PTRACE_O_EXITKILL](https://man7.org/linux/man-pages/man2/ptrace.2.html),
   absent from those trees. The separate legacy policy below needs
   validation on the actual kernels before enabling installation.
+
+### Booting the actual update kernels
+
+**No isolation verdict on stock firmware.** QEMU 11.0.1 ran the Mark 6
+kernel far enough to unpack a Cobalt initramfs. No image reached the test
+program. The successful app tests below used other kernels.
+
+Inspected all seven uImage entries in Kobo's 4.38.23684 updates. The
+[inspection tool](../../tools/legacy/kobo_kernel.py) reads local ZIPs,
+checks the container and payload CRCs, reports SHA-256 and reads each
+embedded kernel configuration in memory. E70Q00 and E60QL0 have identical
+kernel bytes. These are six distinct kernels across seven entries.
+
+| Update | Embedded release | Result |
+|---|---|---|
+| [Mark 5](https://ereaderfiles.kobo.com/firmwares/kobo5/Apr2026/kobo-update-4.38.23684.zip) | `2.6.35.3-850-gbc67621+` | Both images disable external initramfs support. QEMU has no i.MX50 board. Trying Versatile Express with RAM covering the load address produced no guest serial output. A matching board and another root filesystem path are needed. |
+| [Mark 6](https://ereaderfiles.kobo.com/firmwares/kobo6/Apr2026/kobo-update-4.38.23684.zip) | `3.0.35+` | All five entries enable MX6SL NTX and external initramfs. They disable SABRE Lite. The QEMU SABRE Lite uses an i.MX6 Quad. These readers use SoloLite. |
+
+The [QEMU board list](https://www.qemu.org/docs/master/system/target-arm.html)
+and [SABRE Lite peripherals](https://www.qemu.org/docs/master/system/arm/sabrelite.html)
+explain the hardware mismatch. With the Sabre-SD machine ID, the Mark 6
+tests hit I²C timeouts or a driver panic. The NTX probe uses the [ARM boot
+protocol](https://docs.kernel.org/arch/arm/booting.html), machine ID 4308
+from Kobo's Glo HD source archive and a synthetic hardware configuration
+header. The guest reports an NTX board and identifies the CPU as i.MX6Q.
+All four distinct Mark 6 images stopped reporting progress during
+`mod_init` before userspace, including runs of 97 seconds. This is a boot
+blocker in the emulated environment. It does not predict a crash on a Kobo.
+
+Supply the two local updates and one unchanged Mark 6 uImage from
+`upgrade/mx6sl-ntx/`. Build the ARM doctor and guest init as described
+below. The boot probe currently exits unsuccessfully and must never count
+as a passing sandbox test. It uses no external network or reader storage.
+
+```sh
+python3 tools/legacy/kobo_kernel.py /path/to/mark5.zip /path/to/mark6.zip
+python3 tools/legacy/arm-smoke.py --machine ntx-probe --expect no-privilege-ceiling /path/to/uImage-E60Q90
+```
+
+The next decisive test is a temporary headless isolation check on the
+original Aura H2O and one Mark 6 reader running their own kernels. Preserve
+the normal install gate and leave the display and touch devices alone.
 
 ## What the ARM smoke test checks
 

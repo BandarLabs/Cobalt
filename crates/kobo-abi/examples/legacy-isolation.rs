@@ -38,6 +38,12 @@ mod guest {
             let report = String::from_utf8(result.stdout).unwrap();
             assert!(report.contains(&format!("device-code={product}")));
             assert!(report.contains("legacy reader:"));
+            let light = match product {
+                372 => "none",
+                373 | 374 | 381 => "adjustable warmth",
+                _ => "white",
+            };
+            assert!(report.contains(&format!("Wi-Fi 2.4 GHz, no Bluetooth, front light={light}")));
             assert!(report.contains("sandbox: PR_GET_NO_NEW_PRIVS"));
             assert!(!report.contains("SYNTHETIC"));
             assert!(String::from_utf8_lossy(&result.stderr).contains("open framebuffer read-only"));

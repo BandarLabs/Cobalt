@@ -3,6 +3,15 @@
 //! These are retail identities, never display profiles. See
 //! docs/testing/legacy-kobo.md for the source and test evidence.
 
+/// Model specifications, independent of whether a working driver was found.
+/// See docs/testing/legacy-kobo.md for the published feature tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Frontlight {
+    Absent,
+    White,
+    AdjustableWarmth,
+}
+
 /// A product whose stock kernel needs a separate application isolation path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LegacyReader {
@@ -45,7 +54,21 @@ pub fn identify(prefix: &str, product_id: Option<u16>) -> Option<&'static Legacy
         .find(|r| r.prefix == prefix && Some(r.product_id) == product_id)
 }
 
+#[must_use]
+pub fn from_identity(identity: &crate::IdentitySnapshot) -> Option<&'static LegacyReader> {
+    identify(identity.serial_prefix.as_deref()?, identity.device_code)
+}
+
 impl LegacyReader {
+    #[must_use]
+    pub const fn frontlight(&self) -> Frontlight {
+        match self.product_id {
+            372 => Frontlight::Absent,
+            373 | 374 | 381 => Frontlight::AdjustableWarmth,
+            _ => Frontlight::White,
+        }
+    }
+
     #[must_use]
     pub fn blocker(&self) -> String {
         format!(
@@ -58,6 +81,24 @@ impl LegacyReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lighting_follows_the_product_including_both_aura_one_editions() {
+        use Frontlight::{Absent, AdjustableWarmth, White};
+        assert_eq!(
+            READERS.map(|reader| reader.frontlight()),
+            [
+                White,
+                White,
+                White,
+                Absent,
+                AdjustableWarmth,
+                AdjustableWarmth,
+                White,
+                AdjustableWarmth,
+            ]
+        );
+    }
 
     #[test]
     fn named_products_stay_out_of_the_trial_until_isolation_and_display_are_ready() {
