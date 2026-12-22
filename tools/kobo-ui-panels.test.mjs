@@ -69,3 +69,12 @@ test("Anki search is scoped to shared decks and import reports use the final sum
     study: "custom schedule",
   });
 });
+
+test("Stash previews first and confirms before updating either side", () => {
+  const stash = panels.find(panel => panel.id === "stash");
+  assert.deepEqual(stash.tasks.map(task => task.id), ["stash-preview", "stash-sync", "stash-push"]);
+  assert.equal(stash.tasks[0].warning, "");
+  for (const task of stash.tasks.slice(1)) assert.match(task.warning, /replace/i);
+  const receive = panels.find(panel => panel.id === "receive");
+  assert.ok(receive.tasks[0].fields.source.options.includes("stash"));
+});
