@@ -10346,7 +10346,8 @@ Send things to your apps. These go to the reader kobo setup saved; add
                          Check and install a reader update or change automatic updates
   timezone status | set ZONE | clear | list  The reader's time zone
   vault find | init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault
-  stash push DIR     Web Clipper notes and read state for Stash
+  stash sync DIR     Merge read state and tags, then send your Web Clipper folder
+  stash push DIR     Send the folder without editing notes on this computer
   flashcards --help      Import Anki decks and stage them for Flashcards
   fieldbook --help       Field packs in, eBird checklists out
   panels push COMIC.cbz  A comic for Panels

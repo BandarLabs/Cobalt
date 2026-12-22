@@ -208,3 +208,21 @@ extension ReaderToolTests {
         }
     }
 }
+
+extension ReaderToolTests {
+    @Test("Stash keeps the selected reader and folder for preview, sync and send")
+    func stashCommands() {
+        let folder = URL(fileURLWithPath: "/Notes/Web Clipper")
+        let reader = "Clara BW"
+        let suffix = ["--reader", reader]
+        #expect(PanelApp.setupTool("kobo stash sync DIR --dry-run") == .stash)
+        #expect(PanelApp.shown(for: ["stash"]) == [.stash])
+        #expect(PanelApp.exportSources(installed: ["stash"]) == ["books", "stash"])
+        #expect(StashAction.preview.command(folder: folder, reader: reader).arguments ==
+                ["stash", "sync", folder.path, "--dry-run"] + suffix)
+        #expect(StashAction.sync.command(folder: folder, reader: reader).arguments ==
+                ["stash", "sync", folder.path] + suffix)
+        #expect(StashAction.push.command(folder: folder, reader: reader).arguments ==
+                ["stash", "push", folder.path] + suffix)
+    }
+}

@@ -654,6 +654,25 @@ jobs:
           cp \
             dist/apps/cobalt-app-catalog-provenance.json \
             "dist/apps/cobalt-app-catalog-provenance-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+      - name: Wait for the companion commands used by Store setup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node tools/companion-versions.mjs)"
+          [ -n "$version" ] || exit 0
+          # The platform and catalog builds can run together. A tag alone
+          # may point at a draft or a release with no downloadable CLI.
+          deadline=$((SECONDS + 5400))
+          until gh release view "beta-v$version" --json isDraft,assets \
+            --jq 'select(.isDraft == false) | .assets[].name' | \
+            grep -Fx 'cobalt-host-manifest.txt' >/dev/null; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "Publish beta-v$version before updating the Store, then rerun Publish apps." >&2
+              exit 1
+            fi
+            echo "Waiting for beta-v$version to publish the companion tools."
+            sleep 60
+          done
       - name: Publish the fixed app channel
         env:
           GH_TOKEN: ${{ github.token }}

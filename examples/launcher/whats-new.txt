@@ -8,6 +8,6 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.82
-Windows: import Anki decks from Reader tools in your browser.
-Flashcards: keep your review history when you add a deck.
+0.3.83
+Stash: read your saved Web Clipper articles and tag them on your Kobo.
+Note sync: preview read and tag changes before saving them to your notes.

@@ -52,7 +52,7 @@ export const panels = [
     title: "Receive Files",
     tasks: [
       actions("receive", "Receive files", {
-        source: { label: "From app", options: ["books", "chat", "draft", "habits", "inkling", "todo", "verses"] },
+        source: { label: "From app", options: ["books", "chat", "draft", "habits", "inkling", "stash", "todo", "verses"] },
         output: output(),
       }),
     ],
@@ -105,6 +105,17 @@ export const panels = [
     tasks: [
       actions("vault-preview", "Preview note", { file: file("Note", ".md,.txt") }),
       actions("vault-ingest", "Read synced notes", { folder }),
+    ],
+  },
+  {
+    id: "stash",
+    title: "Stash",
+    tasks: [
+      actions("stash-preview", "Preview sync", { folder }),
+      actions("stash-sync", "Sync clippings", { folder },
+        "Save read status and new tags to unchanged notes on this computer and replace the Stash list on the reader. Reopen Stash after syncing."),
+      actions("stash-push", "Send only", { folder },
+        "Replace the Stash list on the reader with this folder. Notes on this computer stay unchanged."),
     ],
   },
   {
