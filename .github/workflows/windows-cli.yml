@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   windows-importer:
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
