@@ -228,3 +228,28 @@ fn reopening_during_a_save_cancels_entry_before_the_wallpaper() {
     assert_eq!(power.state(), State::Awake);
     assert_eq!(cover.ready(now + super::STATUS_POLL), None);
 }
+
+#[test]
+fn only_returning_from_a_clara_bw_wallpaper_gets_a_clear() {
+    use super::{clear_on_wake, Slept};
+    use kobo_profile::{CLARA_BW_391, CLARA_BW_395, CLARA_COLOUR_393};
+
+    let elapsed = Duration::from_secs(60);
+    for wake in [
+        Slept::Woke(elapsed, false),
+        Slept::Woke(elapsed, true),
+        Slept::Rested(elapsed),
+    ] {
+        assert!(clear_on_wake(&wake, &CLARA_BW_391));
+        assert!(clear_on_wake(&wake, &CLARA_BW_395));
+        assert!(!clear_on_wake(&wake, &CLARA_COLOUR_393));
+    }
+    for other in [
+        Slept::Refresh,
+        Slept::Wanted,
+        Slept::Cannot(String::new()),
+        Slept::Failed(String::new()),
+    ] {
+        assert!(!clear_on_wake(&other, &CLARA_BW_391));
+    }
+}

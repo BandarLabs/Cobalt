@@ -1627,10 +1627,9 @@ pub fn bar_holds_open_panel(screen: &Screen) -> bool {
 
 /// What a touch at `y` means for an auto-hiding top bar, if anything.
 ///
-/// The band is exactly where the bar is drawn, so "touch the top bar to get
-/// it back" is literally true, and a reader who has seen the bar once knows
-/// where to reach. A touch on a bar that is already shown is not handled
-/// here: it belongs to the bar, so Back keeps working.
+/// With no visible target, allow a finger to land just below the bar.
+/// Once shown, only the bar itself owns that space. Tapping below it
+/// dismisses it and tapping Back still reaches the control.
 #[must_use]
 pub fn top_bar_touch(
     screen: &Screen,
@@ -1648,7 +1647,12 @@ pub fn top_bar_touch(
     {
         return None;
     }
-    let within_band = y >= 0 && y < metrics.top_bar_height();
+    let height = match state {
+        // 13.5 mm is about 160 pixels on a 300 ppi reader.
+        TopBarState::Hidden => metrics.top_bar_height().max(metrics.tenth_mm(135)),
+        TopBarState::Shown => metrics.top_bar_height(),
+    };
+    let within_band = (0..height).contains(&y);
     match (state, within_band) {
         // Asking for it back.
         (TopBarState::Hidden, true) => Some(TopBarState::Shown),

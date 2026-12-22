@@ -7750,18 +7750,28 @@ fn host_applications(
                                 ended => break ended,
                             }
                         };
+                        // Remove the sleeping image before the light comes back.
+                        // This is outside the paint loop and the clock's alarm loop.
+                        if clear_on_wake(&slept_here, display.profile()) {
+                            watchdog.beat();
+                            panel.forget();
+                            surface.clear(kobo_ui::tone::PAPER);
+                            if let Err(why) = panel.paint(display, whole_screen, &surface) {
+                                say(&format!("could not clear the sleeping picture: {why}"));
+                            } else if let Err(why) = display.finish_pending() {
+                                say(&format!("could not confirm the wake clear: {why}"));
+                            }
+                            // Always try to restore the app, even if the clear failed.
+                            watchdog.beat();
+                        }
                         light.back();
                         let cover_moved = cover_watch.last;
                         // Whether anything was pressed or touched while the
                         // screen was coming back.
                         let mut blind = false;
                         if !matches!(slept_here, Slept::Failed(_) | Slept::Cannot(_)) {
-                            // The sleeping picture is still on the panel, and
-                            // the planner believes the session's last frame
-                            // is. Forgetting that makes this one paint the
-                            // whole panel, and the status band is read again
-                            // first so the clock and battery are not the ones
-                            // from before the sleep.
+                            // Restore the whole app even if it matches the last
+                            // frame or the clear. Refresh the clock and battery too.
                             // Asleep is when nobody is looking, so a reader that
                             // slept through sunset wakes already dark.
                             settle_scheme();
@@ -7787,7 +7797,10 @@ fn host_applications(
                             // whatever lay under it. They are dropped once
                             // the screen has landed, and a finger still down
                             // is ignored until it lifts.
-                            let _ = display.finish_pending();
+                            if let Err(why) = display.finish_pending() {
+                                panel.forget();
+                                say(&format!("could not confirm the wake redraw: {why}"));
+                            }
                             blind = input_waiting(&events, &sender);
                             if !touch.1.is_quiet() {
                                 swallow_gesture = true;
@@ -7964,6 +7977,14 @@ fn apply_power_effect(apps: &mut [Hosted], effect: kobod::power::Effect) -> Resu
         }
     }
     Ok(false)
+}
+
+/// A dense wallpaper can remain visible through the first GC16 redraw
+/// on the Clara BW. Leave interrupted sleep and background alarms alone.
+fn clear_on_wake(outcome: &Slept, profile: &kobo_profile::DeviceProfile) -> bool {
+    matches!(outcome, Slept::Woke(..) | Slept::Rested(_))
+        && (profile.id == kobo_profile::CLARA_BW_391.id
+            || profile.id == kobo_profile::CLARA_BW_395.id)
 }
 
 /// How a sleep in place ended.
@@ -8844,7 +8865,9 @@ fn paint_sleeping(display: &DisplaySession, whole_screen: Rect, scheduled: bool)
         trace(&format!("the sleeping picture was not shown: {why}"));
         return;
     }
-    let _ = display.finish_pending();
+    if let Err(why) = display.finish_pending() {
+        say(&format!("could not confirm the sleeping picture: {why}"));
+    }
 }
 
 /// The sleeping picture for a panel of `whole_screen`, with the battery's
