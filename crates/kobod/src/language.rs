@@ -258,6 +258,32 @@ impl Captions<'_> {
                     self.replace(summary);
                 }
                 Node::Code { caption, .. } => self.replace(caption),
+                // These two games encode geometry and counts in their cell labels.
+                // Keep the wire format intact until layout has decoded it.
+                Node::Grid {
+                    square: true,
+                    columns: 12,
+                    cells,
+                    ..
+                } if self.app == "backgammon" && cells.len() == 24 => {}
+                Node::Grid {
+                    square: true,
+                    columns: 8,
+                    cells,
+                    ..
+                } if self.app == "parlor" && cells.len() == 16 => {
+                    for cell in cells {
+                        if let Some((owner, count)) = cell
+                            .label
+                            .strip_prefix("Store ")
+                            .and_then(|s| s.rsplit_once(' '))
+                        {
+                            if let Some(name) = self.catalog.literal(owner) {
+                                cell.label = format!("Store {name} {count}");
+                            }
+                        }
+                    }
+                }
                 Node::Grid { cells, .. }
                     if !reading
                         || matches!(self.app, "draft" | "@shell" | "terminal" | "paperterm") =>
@@ -512,6 +538,68 @@ mod tests {
                     .literal(key)
                     .unwrap_or_else(|| panic!("missing {key}"));
                 assert_ne!(word, key, "{}: {key}", lang.tag());
+            }
+        }
+    }
+    #[test]
+    fn translating_board_captions_preserves_stacks_stores_and_taps() {
+        use kobo_ui::{ActionId, Cell, Chrome, DisplayMetrics, Glyph, LayoutKind};
+        for language in Language::all().skip(1) {
+            for (app, columns) in [("backgammon", 12_u8), ("parlor", 8)] {
+                let cells = (0..columns * 2)
+                    .map(|index| {
+                        let action = ActionId(100 + u32::from(index));
+                        if app == "parlor" {
+                            return Cell::new(
+                                action,
+                                match index {
+                                    0 => "Store Computer 12",
+                                    15 => "Store You 7",
+                                    _ => "4",
+                                },
+                            );
+                        }
+                        if index == 0 {
+                            Cell::new(action, "Point 1 white 5 checkers")
+                                .with_glyph(Glyph::WhiteDisc)
+                        } else {
+                            Cell::new(action, format!("Point {} empty", index + 1))
+                        }
+                    })
+                    .collect();
+                let mut screen = Screen::new(
+                    1,
+                    vec![Node::Grid {
+                        id: NodeId(1),
+                        square: true,
+                        columns,
+                        cells,
+                    }],
+                );
+                translate(language, &mut screen, app);
+                let chrome = Chrome::for_screen(&screen, false, None).with_language(language);
+                let layout = screen.layout_with(&DisplayMetrics::default(), &chrome);
+                let has = |kind: fn(&LayoutKind) -> bool| {
+                    layout.nodes.iter().any(|node| kind(&node.kind))
+                };
+                if app == "parlor" {
+                    assert!(has(|kind| matches!(kind, LayoutKind::MancalaBoard)));
+                    let you = Catalog::for_language(language).literal("You").unwrap();
+                    assert!(layout
+                        .nodes
+                        .iter()
+                        .any(|node| matches!(node.kind, LayoutKind::StoreLabel)
+                            && node.text_lines == [you]));
+                } else {
+                    assert!(has(|kind| matches!(
+                        kind,
+                        LayoutKind::BackgammonStack(Glyph::WhiteDisc, 5, _)
+                    )));
+                }
+                assert!(has(|kind| matches!(
+                    kind,
+                    LayoutKind::Cell(ActionId(101), _, _)
+                )));
             }
         }
     }

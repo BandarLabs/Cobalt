@@ -6993,18 +6993,18 @@ impl Rect {
 /// six example applications each wrote their own and no two agreed.
 #[must_use]
 pub fn byte_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let (units, decimal) = language::byte_units();
     // Integer throughout. A float here would have been shorter and would have
     // rendered a 16 GB card as "16.000000000000004 GB" on some rounding modes,
     // which is exactly the sort of detail an e-reader has no way to hide.
     let mut scale = 1u64;
     let mut unit = 0;
-    while bytes / scale >= 1024 && unit + 1 < UNITS.len() {
+    while bytes / scale >= 1024 && unit + 1 < units.len() {
         scale *= 1024;
         unit += 1;
     }
     if unit == 0 {
-        return format!("{bytes} B");
+        return format!("{bytes} {}", units[0]);
     }
     let whole = bytes / scale;
     if whole < 10 {
@@ -7015,9 +7015,9 @@ pub fn byte_size(bytes: u64) -> String {
         } else {
             (whole, tenths)
         };
-        format!("{whole}.{tenths} {}", UNITS[unit])
+        format!("{whole}{decimal}{tenths} {}", units[unit])
     } else {
-        format!("{} {}", (bytes + scale / 2) / scale, UNITS[unit])
+        format!("{} {}", (bytes + scale / 2) / scale, units[unit])
     }
 }
 
@@ -10399,18 +10399,32 @@ fn layout_node(
             let rule = metrics.rule_thickness();
             let current = if *selected < shown { *selected } else { 0 };
             let each = width / shown as i32;
+            // Keep equal tabs when they fit. When one label is wider, share
+            // spare room from shorter tabs without shrinking any touch target.
+            let mut widths = [each; MAX_TABS];
+            let mut needed = 0;
+            for (slot, tab) in widths.iter_mut().zip(tabs.iter()).take(shown) {
+                *slot = metrics.touch_target_minimum().max(
+                    measure_text(&tab.label, FontSize::Caption).0 + metrics.space(Space::Tight) * 2,
+                );
+                needed += *slot;
+            }
+            if needed > width || widths[..shown].iter().all(|w| *w <= each) {
+                widths.fill(each);
+            } else {
+                for slot in &mut widths[..shown] {
+                    *slot += (width - needed) / shown as i32;
+                }
+            }
+            let mut tab_x = x;
             for (position, tab) in tabs.iter().take(shown).enumerate() {
                 if layout.nodes.len() >= MAX_LAYOUT_NODES {
                     break;
                 }
-                // The last tab takes the rounding remainder so the strip always
-                // sums to the panel width, exactly as a band's last fill slot
-                // does.
-                let tab_x = x + each * position as i32;
                 let tab_width = if position + 1 == shown {
                     x + width - tab_x
                 } else {
-                    each
+                    widths[position]
                 };
                 layout.nodes.push(LayoutNode {
                     id: *id,
@@ -10427,6 +10441,7 @@ fn layout_node(
                         FontSize::Caption,
                     )],
                 });
+                tab_x += tab_width;
             }
             layout.nodes.push(LayoutNode {
                 id: *id,
@@ -11448,7 +11463,7 @@ fn layout_node(
                                 count,
                                 matches!(style, CellStyle::BackgammonTop),
                             ),
-                            text_lines: vec![cell.label.clone()],
+                            text_lines: vec![language::point_label(&cell.label)],
                         });
                     }
                 } else {
@@ -24038,7 +24053,7 @@ fn layout_numbered_backgammon(
                 id,
                 rect,
                 kind: LayoutKind::BackgammonStack(glyph, count, from_top),
-                text_lines: vec![cell.label.clone()],
+                text_lines: vec![language::point_label(&cell.label)],
             });
         }
         if let Some(number) = cell.corner {

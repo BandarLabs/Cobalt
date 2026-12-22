@@ -13,6 +13,7 @@ struct Entry {
 }
 
 struct Pattern {
+    source: Word,
     parts: Vec<Word>,
     text: Word,
 }
@@ -35,7 +36,11 @@ impl Pattern {
             return None;
         }
         parts.push(rest);
-        Some(Self { parts, text })
+        Some(Self {
+            source,
+            parts,
+            text,
+        })
     }
 
     fn apply(&self, input: &str) -> Option<String> {
@@ -53,6 +58,47 @@ impl Pattern {
         if fields[..n].iter().any(|s| s.is_empty()) {
             return None;
         }
+        // Short counter templates must never match prose, titles or names.
+        if matches!(
+            self.source,
+            "{0} squares"
+                | "{0} note"
+                | "{0} score"
+                | "{0} completion"
+                | "{0} page"
+                | "{0} apps"
+                | "{0} articles"
+                | "{0} books"
+                | "{0} birds"
+                | "{0} blanks"
+                | "{0} bytes"
+                | "{0} decks"
+                | "{0} documents"
+                | "{0} islands"
+                | "{0} letters"
+                | "{0} links"
+                | "{0} points"
+                | "{0} minutes"
+                | "{0} minute"
+                | "{0} hr"
+                | "{0} question match"
+                | "{0} match"
+                | "{0} questions match"
+                | "{0} notes"
+                | "{0} scores"
+                | "{0} completions"
+                | "{0} pages"
+                | "{0} questions"
+                | "{0} days"
+                | "{0} rows"
+                | "{0} seconds"
+        ) && fields[0].parse::<u64>().is_err()
+        {
+            return None;
+        }
+        if self.source == "{0} of {1}" && fields[..2].iter().any(|s| s.parse::<u64>().is_err()) {
+            return None;
+        }
         let mut rendered = String::with_capacity(input.len());
         let mut text = self.text;
         while let Some((before, tail)) = text.split_once('{') {
@@ -68,6 +114,8 @@ impl Pattern {
 }
 
 pub(super) struct Catalog {
+    language: Language,
+    contextual: HashMap<Word, HashMap<Word, Word>>,
     exact: HashMap<Word, Entry>,
     patterns: HashMap<Word, Vec<Pattern>>,
 }
@@ -124,7 +172,19 @@ impl Catalog {
                 std::cmp::Reverse(p.parts.iter().map(|s| s.len()).sum::<usize>())
             });
         }
-        Self { exact, patterns }
+        let mut contextual: HashMap<_, HashMap<_, _>> = HashMap::new();
+        for row in include_str!("../../../../locales/reader-overrides.tsv").lines() {
+            let (app, row) = row.split_once('\t').expect("app caption");
+            let (key, _) = row.split_once('\t').expect("caption key");
+            let text = row.split('\t').nth(column).expect("complete caption");
+            contextual.entry(app).or_default().insert(key, text);
+        }
+        Self {
+            language: Language::all().nth(column).expect("language column"),
+            contextual,
+            exact,
+            patterns,
+        }
     }
 
     pub(super) fn literal(&self, key: &str) -> Option<Word> {
@@ -132,6 +192,17 @@ impl Catalog {
     }
 
     fn lookup(&self, input: &str, app: &str, control: bool) -> Option<String> {
+        if let Some(text) = self.contextual.get(app).and_then(|words| words.get(input)) {
+            return Some((*text).to_owned());
+        }
+        if app == "backgammon" {
+            if let Some((color @ ("White" | "Black"), count)) = input.split_once(' ') {
+                if count.parse::<u8>().is_ok() {
+                    let name = self.lookup(color, app, false)?;
+                    return Some(format!("{name} {count}"));
+                }
+            }
+        }
         if let Some(entry) = self.exact.get(input) {
             if control || entry.scope.split(',').any(|s| s == app) {
                 return Some(entry.text.to_owned());
@@ -141,6 +212,33 @@ impl Catalog {
             if let Some((name, number)) = input.rsplit_once(' ') {
                 if number.parse::<u16>().is_ok() {
                     if let Some(translated) = self.literal(name) {
+                        if app == "inkling"
+                            && matches!(
+                                name,
+                                "Jan"
+                                    | "Feb"
+                                    | "Mar"
+                                    | "Apr"
+                                    | "May"
+                                    | "Jun"
+                                    | "Jul"
+                                    | "Aug"
+                                    | "Sep"
+                                    | "Oct"
+                                    | "Nov"
+                                    | "Dec"
+                            )
+                        {
+                            let dot = if matches!(
+                                self.language.tag(),
+                                "cs" | "da" | "de" | "fi" | "nb"
+                            ) {
+                                "."
+                            } else {
+                                ""
+                            };
+                            return Some(format!("{number}{dot} {translated}"));
+                        }
                         return Some(format!("{translated} {number}"));
                     }
                 }
@@ -174,11 +272,19 @@ impl Catalog {
         let source = normal.as_deref().unwrap_or(word);
         // Games compose independent counters with a middle dot. Translate
         // the parts before a wider pattern can consume them as opaque data.
-        let counters = source.contains(" · ")
-            && matches!(
-                app,
-                "logicpack" | "crossword" | "sudoku" | "pubquiz" | "nonograms" | "inkling"
-            );
+        let counters = (app == "backgammon"
+            && (source.starts_with("Off · ") || source.starts_with("Bar · ")))
+            || source.contains(" · ")
+                && matches!(
+                    app,
+                    "logicpack"
+                        | "crossword"
+                        | "sudoku"
+                        | "pubquiz"
+                        | "nonograms"
+                        | "inkling"
+                        | "needles"
+                );
         if !counters {
             if let Some(text) = self.lookup(source, app, control) {
                 *word = text;
@@ -207,6 +313,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn counters_reject_prose_and_accept_numbers() {
+        for (key, example) in [
+            ("{0} of {1}", "It copies none of them"),
+            ("{0} squares", "Fill the white squares"),
+            ("{0} match", "414 questions match"),
+        ] {
+            assert!(Pattern::new(key, key).unwrap().apply(example).is_none());
+        }
+        assert_eq!(
+            Pattern::new("{0} of {1}", "{0}/{1}")
+                .unwrap()
+                .apply("2 of 4")
+                .as_deref(),
+            Some("2/4")
+        );
+    }
+
+    #[test]
     fn parameters_are_opaque_and_may_change_order() {
         let message = Pattern::new("Send {0} to {1}", "{1} erhält {0}").unwrap();
         assert_eq!(
@@ -215,5 +339,137 @@ mod tests {
         );
         assert!(message.apply("Do not Send book to Ana").is_none());
         assert!(message.apply("Send  to Ana").is_none());
+    }
+    #[test]
+    fn commands_and_options_remain_copyable() {
+        for row in READER.lines() {
+            let mut columns = row.split('\t');
+            let english = columns.next().unwrap();
+            for command in [
+                "kobo deck init --preset build",
+                "kobo connect",
+                "kobo flashcards",
+                "kobo connect calibre-web",
+                "kobo connect homepanel",
+                "kobo connect kitchencard",
+                "kobo connect linkwarden",
+                "kobo connect post",
+                "kobo connect readeck",
+                "kobo connect readlater",
+                "kobo connect rss-miniflux",
+                "kobo connect zotero-reader",
+                "kobo secret set {0}",
+                "kobo secret set {1}",
+                "kobo secret set {2}",
+                "kobo secret set openai",
+                "kobo secret set ravelry",
+                "--ca",
+                "kobo birds listen",
+                "kobo fieldbook export",
+                "kobo fieldbook push",
+                "kobo musicstand push",
+                "kobo needles push",
+                "kobo needles setup",
+                "kobo secret set",
+                "kobo clip",
+                "kobo setup",
+                "kobo send",
+                "kobo sidekick init",
+                "kobo sidekick run",
+                "kobo sleep-picture add",
+                "kobo stream init",
+                "kobo stream terminal",
+                "kobo sync run",
+                "kobo sync setup",
+                "kobo vault push ~/Notes",
+                "kobo wallpaper agenda",
+                "kobo wallpaper location",
+            ] {
+                if english.contains(command) {
+                    for translation in columns.clone() {
+                        assert!(
+                            translation.contains(command),
+                            "{command} missing in {translation}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn app_context_and_counts_are_preserved() {
+        for lang in Language::all().skip(1) {
+            let catalog = Catalog::for_language(lang);
+            assert_ne!(
+                catalog.lookup("Off", "backgammon", true),
+                catalog.lookup("Off", "settings", true)
+            );
+            for (app, input, number) in [
+                ("habits", "0 completions", "0"),
+                ("pubquiz", "414 questions match", "414"),
+                ("musicstand", "1 score", "1"),
+                ("musicstand", "2 scores", "2"),
+                ("vault", "1 note", "1"),
+                ("vault", "5 notes did not import.", "5"),
+                ("morse", "27 seconds to send.", "27"),
+            ] {
+                let text = catalog.lookup(input, app, false).unwrap();
+                assert!(
+                    text.contains(number) && !text.contains('{'),
+                    "{app}: {text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn typed_dates_and_section_names() {
+        let french = Catalog::for_language(Language::find("fr").unwrap());
+        let mut value = "Body · row 0".to_owned();
+        french.replace(&mut value, "needles", false);
+        assert_eq!(value, "Corps · rang 0");
+        let mut bar = "Off · White 3 · Black 2".to_owned();
+        french.replace(&mut bar, "backgammon", false);
+        assert!(!bar.contains("Off") && !bar.contains("White") && !bar.contains("Black"));
+        assert!(french
+            .lookup("Dec 22", "inkling", false)
+            .unwrap()
+            .starts_with("22 "));
+    }
+
+    #[test]
+    fn contextual_captions_and_help_cover_all_languages() {
+        let mut keys = std::collections::HashSet::new();
+        for row in include_str!("../../../../locales/reader-overrides.tsv").lines() {
+            let (app, caption) = row.split_once('\t').unwrap();
+            let key = caption.split_once('\t').unwrap().0;
+            assert!(keys.insert((app, key)), "duplicate {app}: {key}");
+            assert_eq!(caption.split('\t').count(), Language::all().count());
+            assert!(caption.split('\t').all(|word| !word.trim().is_empty()));
+        }
+        for help in [
+            include_str!("../../../../apps/backgammon/src/help.tsv"),
+            include_str!("../../../../apps/crossword/src/help.tsv"),
+            include_str!("../../../../apps/grimoire/src/help.tsv"),
+            include_str!("../../../../apps/sudoku/src/help.tsv"),
+        ] {
+            assert!(!help.is_empty());
+            for paragraph in help.lines() {
+                let (source, words) = paragraph.split_once('\t').unwrap();
+                assert_eq!(words.split('\t').count(), Language::all().count() - 1);
+                for localized in words.split('\t') {
+                    assert!(!localized.trim().is_empty());
+                    assert_ne!(source, localized);
+                    for marker in ["{0}", "{1}", "{2}", "{3}", "{4}", "{5}"] {
+                        assert_eq!(
+                            source.matches(marker).count(),
+                            localized.matches(marker).count(),
+                            "{marker}: {source}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

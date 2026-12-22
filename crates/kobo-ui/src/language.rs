@@ -34,6 +34,33 @@ pub(super) fn caption(key: &'static str) -> &'static str {
     ACTIVE.get().label(key).expect("embedded system caption")
 }
 
+pub(super) fn byte_units() -> ([&'static str; 5], char) {
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    match ACTIVE.get().tag() {
+        "en" => (units, '.'),
+        "fr" => (["o", "Ko", "Mo", "Go", "To"], ','),
+        "fi" => (["t", "kt", "Mt", "Gt", "Tt"], ','),
+        _ => (units, ','),
+    }
+}
+
+pub(super) fn point_label(label: &str) -> String {
+    if ACTIVE.get() != Language::ENGLISH {
+        let mut fields = label.split_whitespace();
+        if let (Some("Point"), Some(number), Some(color), Some(count)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        {
+            let side = match color {
+                "white" => caption("white"),
+                "black" => caption("black"),
+                _ => return label.to_owned(),
+            };
+            return format!("{} {number} · {side} × {count}", caption("Point"));
+        }
+    }
+    label.to_owned()
+}
+
 pub(super) fn position(current: impl std::fmt::Display, total: impl std::fmt::Display) -> String {
     if ACTIVE.get() == Language::ENGLISH {
         format!("{current} of {total}")
@@ -88,6 +115,21 @@ impl Language {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_sizes_follow_the_layout_language() {
+        for (tag, expected) in [
+            ("fr", "1,2 Ko"),
+            ("fi", "1,2 kt"),
+            ("es", "1,2 KB"),
+            ("en", "1.2 KB"),
+        ] {
+            assert_eq!(
+                during_layout(Language::find(tag).unwrap(), || crate::byte_size(1229)),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn language_choices_round_trip_and_labels_are_complete() {

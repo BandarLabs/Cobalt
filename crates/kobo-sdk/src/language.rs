@@ -3,6 +3,49 @@
 use crate::{action_id, ActionId, Context, Screen, ScreenBuilder, StoreResult};
 pub use kobo_ui::language::{Language, FIRST_RUN, KEY, VARIABLE};
 
+/// Localize built-in help before line wrapping and pagination. Each app embeds
+/// only its own paragraphs. Numeric arguments come from the app, never a book.
+#[must_use]
+pub fn help(text: &str, table: &str) -> String {
+    let tag = std::env::var(VARIABLE).unwrap_or_default();
+    let Some(column) = Language::all().position(|l| l.tag() == tag && l != Language::ENGLISH)
+    else {
+        return text.to_owned();
+    };
+    localize_paragraphs(text, table, column)
+}
+
+fn localize_paragraphs(text: &str, table: &str, column: usize) -> String {
+    text.split("\n\n")
+        .map(|paragraph| {
+            table
+                .lines()
+                .find_map(|line| {
+                    let key = line.split_once('\t')?.0;
+                    let mut rendered = line.split('\t').nth(column)?.to_owned();
+                    let mut rest = paragraph;
+                    let mut pattern = key;
+                    for slot in ["{0}", "{1}", "{2}", "{3}", "{4}", "{5}"] {
+                        let Some((prefix, tail)) = pattern.split_once(slot) else {
+                            break;
+                        };
+                        rest = rest.strip_prefix(prefix)?;
+                        let number = &rest[..rest.bytes().take_while(u8::is_ascii_digit).count()];
+                        if number.is_empty() {
+                            return None;
+                        }
+                        rendered = rendered.replace(slot, number);
+                        rest = rest.strip_prefix(number)?;
+                        pattern = tail;
+                    }
+                    (pattern == rest).then_some(rendered)
+                })
+                .unwrap_or_else(|| paragraph.to_owned())
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 #[derive(Default)]
 pub struct Picker {
     pub current: Language,
@@ -183,5 +226,15 @@ mod tests {
         picker.action(&mut context, ActionId::BACK);
         assert!(!picker.open());
         assert_eq!(picker.current.tag(), "tr");
+    }
+
+    #[test]
+    fn help_translates_complete_paragraphs_before_pagination() {
+        let table = "Open\tObre\n{0} of {1}\t{1} / {0}";
+        let text = "Open\n\n3 of 8\n\nNone of them\n\nA book called Open";
+        assert_eq!(
+            super::localize_paragraphs(text, table, 1),
+            "Obre\n\n8 / 3\n\nNone of them\n\nA book called Open"
+        );
     }
 }
