@@ -26,7 +26,7 @@
 //! wrapped to two would need twice the room, and only on some pages.
 
 use kobo_sdk::ScreenBuilder;
-use kobo_ui::{DisplayMetrics, Face, FontSize, ProseArea};
+use kobo_ui::{BandAlign, DisplayMetrics, Face, FontSize, ProseArea, SlotWidth, Space};
 
 use crate::Reader;
 
@@ -104,27 +104,23 @@ impl Reader {
     /// when it does not, which is what the largest interface sizes on the
     /// narrowest panel come down to. A document of one page has no place
     /// worth stating and states none.
-    pub(crate) fn place_line(&self) -> Option<String> {
+    fn place_labels(&self) -> Option<(String, Option<String>)> {
         if self.foot == 0 {
             return None;
         }
         let (page, total) = self.place_in_book()?;
         let place = format!("Page {page} of {total}");
-        let fuller = self.pages_left_in_chapter().map(|left| match left {
-            0 => format!("{place} \u{b7} Last page of the chapter"),
-            1 => format!("{place} \u{b7} 1 page left in the chapter"),
-            left => format!("{place} \u{b7} {left} pages left in the chapter"),
+        let chapter = self.pages_left_in_chapter().map(|left| match left {
+            0 => "Last page of the chapter".to_owned(),
+            1 => "1 page left in the chapter".to_owned(),
+            left => format!("{left} pages left in the chapter"),
         });
-        fuller
-            .into_iter()
-            .chain(std::iter::once(place))
-            .find(|line| self.fits_the_foot(line))
-    }
-
-    /// Whether `line` is drawn as a single line in the room kept for it.
-    fn fits_the_foot(&self, line: &str) -> bool {
         kobo_ui::with_text_scale(self.panel.text_scale, || {
-            kobo_ui::wrap_text_in(line, self.foot_width, FontSize::Note, Face::Text).len() == 1
+            let width = |text: &str| kobo_ui::measure_text_in(text, FontSize::Note, Face::Text).0;
+            let remaining = self.foot_width - width(&place);
+            let chapter =
+                chapter.filter(|text| width(text) + self.panel.space(Space::Small) <= remaining);
+            (remaining >= 0).then_some((place, chapter))
         })
     }
 
@@ -134,8 +130,17 @@ impl Reader {
     /// in the same spot on the page a chapter ends on as on a page of solid
     /// prose, where an eye that has learned to find it will look.
     pub(crate) fn with_place(&self, screen: ScreenBuilder) -> ScreenBuilder {
-        match self.place_line() {
-            Some(line) => screen.fill().secondary(line),
+        match self.place_labels() {
+            Some((place, Some(chapter))) => {
+                type Slot = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
+                let page: Slot = Box::new(move |slot| slot.secondary(place));
+                let left: Slot = Box::new(move |slot| slot.secondary(chapter));
+                screen.fill().band(
+                    BandAlign::Middle,
+                    [(SlotWidth::Fill, page), (SlotWidth::Natural, left)],
+                )
+            }
+            Some((place, None)) => screen.fill().secondary(place),
             None => screen,
         }
     }
@@ -204,6 +209,16 @@ mod tests {
     fn foot(reader: &Reader) -> Option<String> {
         match reader.screen("A Book").nodes.last() {
             Some(Node::Secondary { text, .. }) => Some(text.clone()),
+            Some(Node::Band { slots, .. }) => {
+                let labels: Vec<_> = slots
+                    .iter()
+                    .filter_map(|slot| match slot.nodes.first() {
+                        Some(Node::Secondary { text, .. }) => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                Some(labels.join(" · "))
+            }
             _ => None,
         }
     }

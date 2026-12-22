@@ -984,10 +984,8 @@ pub enum Background {
 /// One program the system keeps running from login, and how it is named
 /// and spoken of.
 ///
-/// Two run this way: the send queue's watcher, and the Sidekick keeper that
-/// keeps the helper Browse, Sync and Deck use running and the reader paired.
-/// Both are the same launch agent or user unit with different words in it,
-/// so one [`Agent`] writes either.
+/// The queue watcher, Sidekick keeper and optional web companion
+/// use the same launch agent or user unit with different arguments.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Service {
     /// The name the service goes by, to launchd.
@@ -1024,6 +1022,19 @@ pub const QUEUE: Service = Service {
     name: "background sending",
     instead: "keep kobo sidekick keep, or kobo queue watch, running, or leave the Cobalt \
               window open",
+};
+
+/// The web companion runs once at login and can be stopped independently.
+pub const WEB: Service = Service {
+    label: "io.github.bandarlabs.cobalt.web",
+    unit: "cobalt-web.service",
+    arguments: &["daemon", "--serve"],
+    description: "Cobalt browser companion",
+    config_variable: "KOBO_CONFIG_DIR",
+    log: "web/service.log",
+    off_mark: "web/background-off",
+    name: "the browser companion",
+    instead: "run kobo daemon start",
 };
 
 /// The Sidekick keeper: the helper Browse, Sync and Deck reach kept
@@ -1219,12 +1230,13 @@ impl Agent {
              \t<array>\n\t\t<string>{program}</string>\n{arguments}\t</array>\n\
              \t<key>EnvironmentVariables</key>\n\t<dict>\n{environment}\t</dict>\n\
              \t<key>RunAtLoad</key>\n\t<true/>\n\
-             \t<key>KeepAlive</key>\n\t<true/>\n\
+             \t<key>KeepAlive</key>\n\t<{keep_alive}/>\n\
              \t<key>ProcessType</key>\n\t<string>Background</string>\n\
              \t<key>StandardOutPath</key>\n\t<string>{log}</string>\n\
              \t<key>StandardErrorPath</key>\n\t<string>{log}</string>\n\
              </dict>\n\
              </plist>\n",
+            keep_alive = self.service != &WEB,
             label = self.service.label,
             program = xml(&self.program.display().to_string()),
             arguments = self
@@ -1397,6 +1409,46 @@ impl Agent {
             ),
             Kind::None => false,
         }
+    }
+
+    /// Schedule the web service for the next login. Do not unload a
+    /// live process here: it may be writing to a reader.
+    pub(crate) fn web_at_login(&self, on: bool) -> Result<(), String> {
+        let file = self.file().ok_or("This system has no login service.")?;
+        if self.kind == Kind::Launchd {
+            if on {
+                if let Some(parent) = self.log().parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                return write_service(&file, &self.plist());
+            }
+            return take_away(&file);
+        }
+        if on {
+            for path in std::iter::once(&self.program).chain(self.config.iter()) {
+                if path
+                    .to_string_lossy()
+                    .contains(['"', '\\', '\n', '\r', '%', '$'])
+                {
+                    return Err("This path cannot be used in a systemd service.".into());
+                }
+            }
+            write_service(&file, &self.unit())?;
+        } else if !file.exists() {
+            return Ok(());
+        }
+        let verb = if on { "enable" } else { "disable" };
+        if !(self.run)("systemctl", &["--user", verb, self.service.unit]) {
+            if on {
+                take_away(&file)?;
+            }
+            return Err(format!("systemd could not {verb} Cobalt at login."));
+        }
+        if !on {
+            take_away(&file)?;
+        }
+        (self.run)("systemctl", &["--user", "daemon-reload"]);
+        Ok(())
     }
 
     /// Turns the service on or off, and returns what it now is.
@@ -1940,6 +1992,35 @@ mod tests {
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).expect("a scratch folder");
         folder
+    }
+
+    #[test]
+    fn web_login_leaves_a_live_companion_alone_and_respects_stop() {
+        for kind in [Kind::Launchd, Kind::Systemd] {
+            let home = scratch("web-login");
+            let ran = Arc::new(Mutex::new(Vec::new()));
+            let web = Agent {
+                service: &WEB,
+                ..agent(kind, &home, &ran)
+            };
+            web.web_at_login(true).expect("enable");
+            let text = fs::read_to_string(web.file().unwrap()).unwrap();
+            if kind == Kind::Launchd {
+                assert!(text.contains("<key>KeepAlive</key>\n\t<false/>"));
+                assert!(text.contains("<string>--serve</string>"));
+            } else {
+                assert!(text.contains("daemon --serve"));
+                assert!(text.contains("Restart=on-failure"));
+            }
+            web.web_at_login(false).expect("disable");
+            assert_eq!(web.state(), Background::Off);
+            assert!(!ran
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|cmd| cmd.contains("--now") || cmd.contains("bootout")));
+            let _ = fs::remove_dir_all(home);
+        }
     }
 
     #[test]

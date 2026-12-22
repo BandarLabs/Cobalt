@@ -54,8 +54,9 @@ Or, on macOS or Linux:
 curl -fsSL https://bandarlabs.github.io/Cobalt/install.sh | sh
 ```
 
-On a Mac this opens the Cobalt window when it finishes, and the window sets
-the reader up. On Linux the terminal does.
+On Mac, Cobalt opens and guides you through setup. On Linux, follow the
+prompts in the terminal. After setup, run `kobo ui` to open the Mac app or
+[manage your Kobo in a browser](#browser-companion) on Linux or Windows.
 
 Then restart the reader, wait a minute, and open **Cobalt** from the Kobo menu.
 If you already use NickelMenu, Cobalt is added to it and your other entries
@@ -221,10 +222,24 @@ The sidebar shows tools for the apps on your Kobo. Send sheet music to
   <sub>Cobalt for Mac in light and dark mode, using sample data.</sub>
 </p>
 
-Open Cobalt from Applications or run `kobo ui`. On Linux and Windows,
-`kobo ui` opens the browser interface. See the
-[companion guide](docs/companion-cli.md#the-companion-window) for more
-screenshots and the matching commands.
+Open Cobalt from Applications or run `kobo ui` on a Mac.
+
+### Browser companion
+
+On Linux and Windows, run `kobo ui` to open Cobalt in your browser.
+On a Mac, use `kobo ui --browser`. The page and service come with the
+CLI. Use **Reader** to check your Kobo, **Apps** to manage apps over
+Wi-Fi, and **Settings** to change the wallpaper or make a backup.
+In [**Reader tools**](docs/companion-cli.md#deck-flashcards-and-app-accounts),
+choose **Deck** to add a preset page or change a pad icon. Choose **Flashcards**
+to import Anki decks, then select which decks to review together on your Kobo. Cobalt needs no account. Use **App accounts**
+for apps that need a sign-in.
+
+Close the terminal and the browser when you’re done. Cobalt keeps
+delivering queued files in the background. Open **Service** to start
+Cobalt at login or quit it. See the [companion guide](docs/companion-cli.md#browser-service)
+for the commands and [Windows support](docs/WINDOWS.md#the-windows-build-is-not-signed)
+for first installation and signing limits.
 
 ## Dynamic wallpapers
 

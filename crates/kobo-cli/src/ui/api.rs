@@ -23,6 +23,9 @@ use kobo_app_store::Ed25519PublicKey;
 use kobo_protocol::DeviceError;
 use serde_json::{json, Value};
 
+mod anki;
+mod panels;
+
 use super::arrival;
 use super::companions;
 use super::http::{Malformed, Response};
@@ -56,6 +59,66 @@ pub const GOODBYE: &str = "/api/goodbye";
 /// new one to the test.
 pub const ROUTES: &[Route] = &[
     Route {
+        method: "POST",
+        path: "/api/anki/downloads",
+        handle: anki::change,
+    },
+    Route {
+        method: "GET",
+        path: "/logo.svg",
+        handle: page::logo,
+    },
+    Route {
+        method: "GET",
+        path: "/literata.woff",
+        handle: page::literata,
+    },
+    Route {
+        method: "GET",
+        path: "/atkinson.woff",
+        handle: page::atkinson,
+    },
+    Route {
+        method: "GET",
+        path: "/atkinson-bold.woff",
+        handle: page::atkinson_bold,
+    },
+    Route {
+        method: "GET",
+        path: "/font-licenses.txt",
+        handle: page::font_licenses,
+    },
+    Route {
+        method: "GET",
+        path: "/api/commands",
+        handle: panels::commands,
+    },
+    Route {
+        method: "GET",
+        path: "/panels.mjs",
+        handle: page::panels,
+    },
+    Route {
+        method: "GET",
+        path: "/api/accounts",
+        handle: panels::accounts,
+    },
+    Route {
+        method: "POST",
+        path: "/api/deck",
+        handle: panels::deck,
+    },
+    Route {
+        method: "POST",
+        path: "/api/panels/file",
+        handle: panels::file,
+    },
+    Route {
+        method: "POST",
+        path: "/api/panels/run",
+        handle: panels::run,
+    },
+    Route {
         method: "GET",
         path: "/",
         handle: page::index,
@@ -79,6 +142,11 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         path: "/path.mjs",
         handle: page::path,
+    },
+    Route {
+        method: "POST",
+        path: "/api/service",
+        handle: super::daemon::control,
     },
     Route {
         method: "GET",
@@ -287,6 +355,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
+        path: "/api/app/file",
+        handle: companions::file,
+    },
+    Route {
+        method: "POST",
         path: "/api/drop",
         handle: companions::new_drop,
     },
@@ -395,6 +468,8 @@ pub struct Machine {
     pub host: Host,
     /// What `kobo report` writes, without paths.
     pub report: Report,
+    /// Optional suggestions for Anki packages downloaded since opt-in.
+    pub anki: Mutex<anki::Watch>,
     /// Files received and not yet sent.
     pub uploads: Mutex<Uploads>,
     /// Held while a file is arriving, so that one arrives at a time. Without
@@ -474,6 +549,9 @@ impl Machine {
         };
         let shopfront = Shopfront::bundled()?;
         let pictures = Pictures::open(Pictures::folder_here(), shopfront.pictures());
+        let home = kobo_abi::home_directory().unwrap_or_default();
+        let config = delivery::config_root();
+        let anki = Mutex::new(anki::Watch::start(&home, &config));
         Ok(Self {
             program,
             readers,
@@ -491,12 +569,13 @@ impl Machine {
             attached: Box::new(surroundings::kobos_attached),
             network: Box::new(|| crate::connect::local_subnet().is_some()),
             locate: Box::new(readers::find_all),
-            home: kobo_abi::home_directory().unwrap_or_default(),
-            config: delivery::config_root(),
+            home,
+            config,
             backups: crate::backup::root()?,
             agent: queue::Agent::here(),
             host: Box::new(crate::installed_host),
             report: Box::new(|| crate::report::build(false)),
+            anki,
             uploads: Mutex::default(),
             receiving: Mutex::default(),
             store: Mutex::default(),
@@ -947,6 +1026,7 @@ fn state(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
         .collect();
     Response::ok(&json!({
         "api": API,
+        "daemon": shared.daemon.load(std::sync::atomic::Ordering::SeqCst),
         "computer": {
             "kobo": env!("CARGO_PKG_VERSION"),
             "os": if cfg!(target_os = "macos") {
@@ -1791,7 +1871,7 @@ fn set_background(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
 /// a leading dot would hide the file, so neither survives. The extension is
 /// kept whole when the rest is shortened, because the extension is how the
 /// file is matched to the app that opens it.
-fn safe_name(offered: &str) -> String {
+pub(super) fn safe_name(offered: &str) -> String {
     let last = offered.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = last
         .chars()
@@ -1845,6 +1925,10 @@ fn receive_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(received) => received,
         Err(refusal) => return refusal,
     };
+    offer_upload(machine, upload, bytes)
+}
+
+fn offer_upload(machine: &Machine, upload: Upload, bytes: u64) -> Response {
     let mut answer = json!({ "upload": upload.id, "name": upload.name, "bytes": bytes });
     match detect::choose(&detect::candidates(&upload.folder.join(&upload.name)), None) {
         Ok(companion) => {
@@ -1854,6 +1938,11 @@ fn receive_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
             {
                 answer["app"]["title"] = json!("Audiobooks");
                 answer["app"]["purpose"] = json!("audio files to listen to");
+            }
+            if companion == Companion::Flashcards
+                && crate::flashcards::replaces_every_deck(&upload.name)
+            {
+                answer["app"]["replaces"] = json!("collection of decks");
             }
         }
         Err(detect::ChooseError::Ambiguous(offered)) => {
@@ -1878,6 +1967,14 @@ fn receive_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
 /// was. The caller holds `receiving`, so one file arrives at a time.
 fn receive(machine: &Machine, request: &mut Request<'_>) -> Result<(Upload, u64), Response> {
     let name = safe_name(&request.head.query("name").unwrap_or_default());
+    store_upload(machine, name, |file| request.save(file))
+}
+
+fn store_upload(
+    machine: &Machine,
+    name: String,
+    save: impl FnOnce(&mut fs::File) -> Result<u64, Malformed>,
+) -> Result<(Upload, u64), Response> {
     let id = {
         let Ok(mut uploads) = machine.uploads.lock() else {
             return Err(failed("the received files could not be listed"));
@@ -1889,7 +1986,7 @@ fn receive(machine: &Machine, request: &mut Request<'_>) -> Result<(Upload, u64)
     let received = fs::create_dir_all(&folder)
         .and_then(|()| fs::File::create(folder.join(&name)))
         .map_err(|_| Malformed::Incomplete)
-        .and_then(|mut file| request.save(&mut file));
+        .and_then(|mut file| save(&mut file));
     match received {
         Ok(bytes) => Ok((Upload { id, folder, name }, bytes)),
         Err(why) => {
@@ -1992,6 +2089,10 @@ fn send_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(upload) => upload,
         Err(refusal) => return refusal,
     };
+    if crate::flashcards::replaces_every_deck(&upload.name) && body["replace"] != true {
+        keep(machine, upload);
+        return bad("Confirm replacing every deck on the reader first.");
+    }
     // The name lost any leading dash when the file was received, so it
     // cannot be read as an option wherever on the line it stands.
     arguments.insert(1, upload.name.clone());
@@ -2569,6 +2670,9 @@ fn connect_account(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response 
         Ok(body) => body,
         Err(refusal) => return refusal,
     };
+    if text(&body, "app") == Some("readlater") {
+        return panels::wallabag(shared, &body);
+    }
     let Some(account) = text(&body, "app").and_then(|app| {
         crate::account::ACCOUNTS
             .iter()
@@ -2617,10 +2721,24 @@ fn connect_account(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response 
         Ok(flags) => arguments.extend(flags),
         Err(refusal) => return refusal,
     }
-    let (program, input) = (shared.machine.program.clone(), token.to_owned());
+    with_input(
+        shared,
+        &format!("Connecting {}", account.title),
+        arguments,
+        token.to_owned(),
+    )
+}
+
+fn with_input(
+    shared: &Arc<Shared>,
+    title: &str,
+    arguments: Vec<String>,
+    input: String,
+) -> Response {
+    let program = shared.machine.program.clone();
     let started = shared.jobs.start(
         Kind::Send,
-        &format!("Connecting {}", account.title),
+        title,
         None,
         move |job| jobs::run_child_given(&program, &arguments, None, Some(&input), job),
         || {},

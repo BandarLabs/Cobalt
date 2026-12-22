@@ -665,3 +665,23 @@ fn a_fat_volume_mounted_on_this_computer_takes_the_whole_transaction() {
         assert!(sidecars.is_empty(), "{folder}: {sidecars:?}");
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_listing_clears_only_the_appledouble_copy_of_the_swap_lock() {
+    let volume = volume("list-lock", "0.3.37");
+    let installation = Installation::on(&volume).unwrap();
+    let store = installation.root.join("store");
+    fs::create_dir_all(&store).unwrap();
+    let sidecar = store.join("._swap.lock");
+    let other = store.join("._notes");
+    fs::write(&sidecar, b"owner file").unwrap();
+    fs::write(&other, APPLE_DOUBLE).unwrap();
+    installation.installed(&key()).unwrap();
+    assert_eq!(fs::read(&sidecar).unwrap(), b"owner file");
+    fs::write(&sidecar, APPLE_DOUBLE).unwrap();
+    installation.installed(&key()).unwrap();
+    assert!(!sidecar.exists());
+    assert!(other.exists());
+    let _ = fs::remove_dir_all(volume);
+}

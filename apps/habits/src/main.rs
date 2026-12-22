@@ -60,7 +60,7 @@ impl Page {
     }
     fn all() -> [(&'static str, &'static str); 4] {
         [
-            ("today", "Today"),
+            ("today", "Track"),
             ("streaks", "Streaks"),
             ("manage", "Manage"),
             ("stats", "Stats"),

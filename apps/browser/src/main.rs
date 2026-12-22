@@ -318,6 +318,7 @@ struct Browser {
     previous_index: Option<IndexSnapshot>,
     downloads: downloads::Downloads,
     companion: renderer::Companion,
+    render_after_pairing: Option<Url>,
     live: Option<live::Session>,
     optional_font: Option<kobo_sdk::ShelfDownload>,
     library: Library,
@@ -386,6 +387,7 @@ impl Default for Browser {
             previous_index: None,
             downloads: downloads::Downloads::default(),
             companion: renderer::Companion::default(),
+            render_after_pairing: None,
             live: None,
             optional_font: None,
             library: Library::default(),
@@ -675,6 +677,7 @@ impl Browser {
     }
 
     fn begin_navigation(&mut self, context: &mut Context) {
+        self.render_after_pairing = None;
         self.forget_reading();
         if let Some(pending) = self.pending.take() {
             self.companion.cancel(context);
@@ -890,7 +893,7 @@ impl Browser {
         self.refresh_painted_sheets(context);
         if let StoreResult::Loaded { key, value } = result {
             if key == kobo_browser_core::chromium::KEY {
-                self.companion.configure(value.as_deref());
+                self.pairing_loaded(context, value.as_deref());
                 return;
             }
             if key == "browser-home" {
@@ -2454,6 +2457,33 @@ impl Browser {
         kobo_browser_core::chromium::Renderer::eligible(url).then_some(url)
     }
 
+    // Sidekick can replace the address and grant while this app stays open.
+    // Re-read both before each handoff. A late reply must never send the
+    // next page, a dismissed request or a background tab to the computer.
+    fn request_render(&mut self, context: &mut Context) {
+        self.menu_open = false;
+        self.companion.failure = None;
+        self.render_after_pairing = self.render_target().cloned();
+        if self.render_after_pairing.is_some() {
+            context.store().load(kobo_browser_core::chromium::KEY);
+        } else {
+            self.companion.help = true;
+        }
+    }
+
+    fn pairing_loaded(&mut self, context: &mut Context, record: Option<&[u8]>) {
+        self.companion.configure(record);
+        if let Some(target) = self.render_after_pairing.take() {
+            if self.render_target() == Some(&target)
+                && self.pending.is_none()
+                && self.live.is_none()
+            {
+                self.render_javascript(context);
+                self.show(context);
+            }
+        }
+    }
+
     fn render_javascript(&mut self, context: &mut Context) {
         self.menu_open = false;
         self.companion.failure = None;
@@ -3423,11 +3453,11 @@ impl Browser {
                     .buttons([("dismiss-js", "Dismiss"), ("retry-js", "Try again")])
             } else {
                 panel
-                    .text("On your computer, run these commands, then reopen Browse.")
+                    .text("Pair Browse on your computer, then tap Try again.")
                     .secondary("kobo sidekick init --browser-live")
                     .secondary("kobo sidekick run")
                     .secondary("Requires Node.js and Chrome or Chromium.")
-                    .button("dismiss-js", "Got it")
+                    .buttons([("dismiss-js", "Dismiss"), ("retry-js", "Try again")])
             }
         })
     }
@@ -3950,6 +3980,7 @@ impl KoboApp for Browser {
 
     fn on_open_url(&mut self, context: &mut Context, target: &str) {
         self.opening_home = false;
+        self.render_after_pairing = None;
         self.end_live(context);
         self.companion.help = false;
         if let Ok(url) = Url::parse(target) {
@@ -3988,6 +4019,7 @@ impl KoboApp for Browser {
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
         self.opening_home = false;
+        self.render_after_pairing = None;
         if self.panel_action(context, action) {
             return;
         }
@@ -4028,7 +4060,7 @@ impl KoboApp for Browser {
         if self.companion.help {
             self.companion.help = false;
             if action == action_id("retry-js") {
-                self.render_javascript(context);
+                self.request_render(context);
             }
             self.show(context);
             return;
@@ -4079,7 +4111,7 @@ impl KoboApp for Browser {
             || (action == action_id("retry-with-js") && matches!(self.view, View::Failed(..))))
             && self.pending.is_none()
         {
-            self.render_javascript(context);
+            self.request_render(context);
             self.show(context);
             return;
         }
@@ -4489,6 +4521,10 @@ impl KoboApp for Browser {
     }
 
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == kobo_browser_core::chromium::KEY && matches!(result, StoreResult::Denied(_)) {
+            self.pairing_loaded(context, None);
+            return;
+        }
         self.stored(context, Some(key), &result);
     }
 
@@ -4526,6 +4562,7 @@ impl KoboApp for Browser {
     }
 
     fn on_background(&mut self, context: &mut Context) {
+        self.render_after_pairing = None;
         self.web_entry = None;
         if self.live.is_some() {
             self.end_live(context);
@@ -4548,6 +4585,7 @@ impl KoboApp for Browser {
     }
 
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
+        self.render_after_pairing = None;
         if self.live.is_some() {
             self.on_action(
                 context,
@@ -4684,6 +4722,22 @@ fn sections_screen(
 }
 
 /// Only the links on the screen being read, in reading order.
+// Keep the destination host visible whenever a link leaves this origin.
+fn link_destination(page: &Url, target: &Url) -> String {
+    if page.same_document(target) {
+        if let Some(fragment) = target.fragment() {
+            return format!("#{fragment}");
+        }
+    }
+    let url = target.to_string();
+    if page.origin() == target.origin() {
+        if let Some(path) = url.strip_prefix(&page.origin()) {
+            return path.to_owned();
+        }
+    }
+    url
+}
+
 fn links_screen(
     loaded: &Loaded,
     entries: &[usize],
@@ -4694,28 +4748,31 @@ fn links_screen(
     let builder = ScreenBuilder::new("browser-links")
         .top_bar("Links")
         .top_bar_action("return", "Done")
-        .secondary(format!("{total} links on this page."))
         .page_turns("links-previous", "links-next")
         .page_position(
             u16::try_from(page + 1).unwrap_or(u16::MAX),
             u16::try_from(of.max(1)).unwrap_or(u16::MAX),
         );
     if total == 0 {
-        return builder.text("This page has no links.");
+        return builder.text("No links on this page.");
     }
+    let count = if total == 1 {
+        "1 link".to_owned()
+    } else {
+        format!("{total} links")
+    };
+    let builder = builder.secondary(format!("{count} on this page."));
     builder.rows(entries.iter().filter_map(|&index| {
         let link = loaded.document.links.get(index)?;
-        let title = if link.text.trim().is_empty() {
-            link.target.to_string()
+        let label = link.text.trim();
+        let url = link.target.to_string();
+        let destination = link_destination(&loaded.url, &link.target);
+        let (title, detail) = if label.is_empty() || label == url || label == destination {
+            (url, String::new())
         } else {
-            link.text.clone()
+            (label.to_owned(), destination)
         };
-        Some((
-            link_action(index),
-            title,
-            link.target.to_string(),
-            Glyph::Bookmark,
-        ))
+        Some((link_action(index), title, detail, Glyph::Globe))
     }))
 }
 

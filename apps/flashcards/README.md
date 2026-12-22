@@ -20,8 +20,12 @@ computer and send them to the reader over Wi-Fi.
 
 ## Features
 
-- Choose a deck with cards due, reveal each card and grade it Again, Hard,
-  Good or Easy. The buttons never move.
+- Tap one or more decks, including individual subdecks, then **Start review**.
+  Selections stay checked as you turn pages. The heading counts selected
+  decks and the button counts cards. **All due cards** selects scheduled
+  cards. A deck with no cards due can offer up to 20 unseen cards when
+  you select it directly.
+- Reveal the answer and grade it Again, Hard, Good or Easy.
 - A card you grade Again comes back at the end of the same session.
 - Each grade sets the day the card comes back, with the FSRS scheduler Anki
   uses, so cards come due on their own between pushes. When everything due is
@@ -48,8 +52,19 @@ This reads the collection on the reader over Wi-Fi, adds the deck to it on
 your computer, and sends the result back. **Import Deck** in the Cobalt
 window does the same, and so does `kobo flashcards add deck.apkg`. The
 reader's review log is kept. A deck whose cards are already on the reader is
-not added twice. A `.colpkg` is a whole Anki collection and replaces every
+not added twice. A `.colpkg` or legacy `collection.apkg` replaces every
 deck on the reader, so it asks first, or takes `--replace`.
+
+After the transfer, tap the notification or open Flashcards. Use **More → Reload decks**
+to check for a new collection while the app is open. An active review keeps its
+current cards until you return to the deck list or open the import notification.
+
+Large packages are prepared on your computer. For collections over 32 MiB,
+Flashcards 0.2.23 and later read the index first and load each illustration
+when its card appears. Large illustrations can be downscaled and multiple images
+can share one illustration. Scripts do not run. Check
+[format support](../../docs/FLASHCARDS_COMPATIBILITY.md) before using a
+deck that depends on interactivity, media playback or specialist fonts.
 
 To build and check a collection on your computer step by step instead:
 
@@ -102,7 +117,8 @@ cargo +1.88.0 build --locked --manifest-path crates/kobo-flashcards-import/Cargo
   supported. A package from an Anki newer than the helper is refused with the
   fix: tick Support older Anki versions in Anki's export window.
 - Collections from earlier versions of this app must be imported again.
-- GIF and WebP images are not supported, and a card side may have one image.
+- The importer converts still GIF and WebP images and combines up to 16 images
+  per side into one illustration. Animated GIF and WebP files are unsupported.
 - Template styles and scripts are not applied.
 
 ## Permissions

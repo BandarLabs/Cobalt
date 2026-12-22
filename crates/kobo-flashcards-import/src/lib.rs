@@ -7,6 +7,8 @@
 //! device strings are plain text, and the source template is retained only as
 //! inert data in the manifest.
 
+mod static_cards;
+
 use anki::collection::{Collection, CollectionBuilder};
 use anki::deckconfig::{DeckConfSchema11, DeckConfigId};
 use anki::decks::{DeckId, DeckSchema11};
@@ -18,9 +20,8 @@ use kobo_flashcards_format::{
     validate_review_log, validate_svg_source, verify_card_images, Attachment, AttachmentKind,
     BundleManifest, Card, CardTextSpan, CardTextStyle, CollectionConfig, CollectionTag, Deck,
     DeckConfiguration, DeckQueue, Diagnostic, FormatError, Grave, Note as BundleNote, NoteType,
-    ReviewLog, ReviewQueue, Source, CONVERTER_REVISION, MAX_BUNDLE_BYTES, MAX_CARDS,
-    MAX_CARD_TEXT_SPANS, MAX_MEDIA_BYTES, MAX_MEDIA_ENTRIES, MAX_PAYLOAD_BYTES,
-    MAX_REVIEW_QUEUE_CARDS,
+    ReviewLog, ReviewQueue, Source, CONVERTER_REVISION, MAX_CARDS, MAX_CARD_TEXT_SPANS,
+    MAX_MEDIA_BYTES, MAX_MEDIA_ENTRIES, MAX_PAYLOAD_BYTES, MAX_REVIEW_QUEUE_CARDS,
 };
 use rusqlite::Connection;
 use serde::de::{MapAccess, Visitor};
@@ -35,10 +36,11 @@ use zip::{CompressionMethod, ZipArchive};
 
 pub const UPSTREAM_ANKI_REVISION: &str = "9e32ad8849068510a82273889c21b22e1acf0949";
 pub const MAX_ARCHIVE_ENTRIES: usize = 8_192;
-pub const MAX_ARCHIVE_BYTES: u64 = MAX_BUNDLE_BYTES;
+// Source media is resized on the host before publication.
+
+const MAX_SOURCE_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_COLLECTION_BYTES: u64 = 64 * 1024 * 1024;
-pub const MAX_EXPANDED_ARCHIVE_BYTES: u64 =
-    MAX_COLLECTION_BYTES + MAX_PAYLOAD_BYTES as u64 + 4 * 1024 * 1024;
+pub const MAX_EXPANDED_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024 + MAX_COLLECTION_BYTES;
 pub const MAX_EXPANSION_RATIO: u64 = 100;
 pub const TRANSFER_CHUNK_BYTES: usize = 256 * 1024;
 pub const NORMALIZED_SCHEMA: i64 = 18;
@@ -84,6 +86,8 @@ impl ImportOptions {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImportReport {
     pub package_kind: String,
+    pub cards: usize,
+    pub added: usize,
     pub notes: usize,
     pub active_cards: usize,
     pub new_cards: usize,
@@ -167,26 +171,33 @@ pub fn import(
     options: &ImportOptions,
 ) -> Result<ImportReport, ImportError> {
     let package_kind = package_kind(input, options.mode)?;
-    let unpacked = read_archive(input, package_kind)?;
+    let mut unpacked = read_archive(input, package_kind)?;
     let mut manifest = read_collection(
         &unpacked.collection,
-        &unpacked.media,
+        &mut unpacked.media,
         package_kind,
         &unpacked.collection_member,
         output,
     )?;
     let mut imported_media = unpacked.media;
+    imported_media.retain(|name, _| !matches!(media_type(name), "image/webp" | "image/gif"));
+    if imported_media.values().map(Vec::len).sum::<usize>() as u64 > 16 * 1024 * 1024 {
+        let used: BTreeSet<_> = manifest.cards.iter().flat_map(|c| &c.media_names).collect();
+        imported_media.retain(|name, _| used.contains(name));
+    }
     prepare_rendered_media(&mut manifest, &mut imported_media)?;
-    let (manifest, media, merge_diagnostics) = match options.mode {
+    let count = manifest.cards.len();
+    let (manifest, media, merge_diagnostics, added) = match options.mode {
         ImportMode::MergeApkg => {
             merge_existing(manifest, imported_media, options.merge_into.as_deref())?
         }
-        ImportMode::ReplaceColpkg => (manifest, imported_media, Vec::new()),
+        ImportMode::ReplaceColpkg => (manifest, imported_media, Vec::new(), count),
     };
     let encoded = encode(manifest.clone(), media)?;
     let parsed = verify_bundle_bytes(&encoded)?;
     let mut report = report_for(&parsed, package_kind.name(), &encoded);
     report.merge_diagnostics = merge_diagnostics;
+    report.added = added;
     atomic_write(output, &encoded, options.fail_after_bytes)?;
     Ok(report)
 }
@@ -275,6 +286,7 @@ pub fn stage_for_kobo(
             return Err(ImportError::Interrupted);
         }
     }
+    partial_file.sync_all()?;
     drop(partial_file);
     if digest_hex(&fs::read(&partial)?) != source_digest {
         return Err(ImportError::InvalidPackage(
@@ -284,10 +296,9 @@ pub fn stage_for_kobo(
     // `verify_bundle` also checks the decompressed format and all media
     // digests, not just the outer byte digest.
     let _report = verify_bundle(&partial)?;
-    File::open(&partial)?.sync_all()?;
     fs::rename(&partial, &destination)?;
     let _ignored = fs::remove_file(&journal);
-    File::open(parent)?.sync_all()?;
+    sync_directory(parent)?;
     Ok(StageReport {
         bytes: u64::try_from(source.len()).map_err(|_| ImportError::Interrupted)?,
         sha256: source_digest,
@@ -354,6 +365,16 @@ fn resume_offset(partial: &Path, journal: &Path, source: &[u8], source_digest: &
     offset
 }
 
+// Windows cannot open a directory as a regular file. Flush each writable
+// file before publishing it, and the directory entry where supported.
+fn sync_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 fn write_resume_record(
     journal: &Path,
     source_digest: &str,
@@ -367,9 +388,10 @@ fn write_resume_record(
         .open(&writing)?;
     writeln!(file, "{source_digest}\n{offset}")?;
     file.sync_all()?;
+    drop(file);
     fs::rename(writing, journal)?;
     if let Some(parent) = journal.parent() {
-        File::open(parent)?.sync_all()?;
+        sync_directory(parent)?;
     }
     Ok(())
 }
@@ -390,6 +412,18 @@ impl PackageKind {
 }
 
 fn package_kind(path: &Path, mode: ImportMode) -> Result<PackageKind, ImportError> {
+    if path
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("collection.apkg"))
+    {
+        return if matches!(mode, ImportMode::ReplaceColpkg) {
+            Ok(PackageKind::Colpkg)
+        } else {
+            Err(ImportError::InvalidPackage(
+                "collection.apkg is a whole Anki collection. Use --replace.".into(),
+            ))
+        };
+    }
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -453,7 +487,14 @@ impl<'de> Deserialize<'de> for UniqueMediaMap {
 }
 
 fn read_archive(path: &Path, _kind: PackageKind) -> Result<Unpacked, ImportError> {
-    unpack_members(read_zip_members(path)?)
+    let mut unpacked = unpack_members(read_zip_members(path)?)?;
+    let source_bytes = unpacked.media.values().map(Vec::len).sum::<usize>() as u64;
+    let compact = source_bytes > 24 * 1024 * 1024;
+    let dense = source_bytes > 96 * 1024 * 1024;
+    for (name, bytes) in &mut unpacked.media {
+        static_cards::prepare_image(name, bytes, compact, dense)?;
+    }
+    Ok(unpacked)
 }
 
 /// The largest media list a package may carry once decompressed. Each entry
@@ -524,7 +565,7 @@ fn unpack_current_members(mut members: BTreeMap<String, Vec<u8>>) -> Result<Unpa
         let compressed = members.remove(&number).ok_or_else(|| {
             ImportError::InvalidPackage(format!("media map member {number:?} is missing"))
         })?;
-        let bytes = zstd_bounded(&compressed, MAX_MEDIA_BYTES, "media file")?;
+        let bytes = zstd_bounded(&compressed, MAX_SOURCE_MEDIA_BYTES, "media file")?;
         if u64::try_from(bytes.len()).ok() != Some(u64::from(entry.size)) {
             return Err(ImportError::InvalidPackage(format!(
                 "media member {number:?} is not the size its map records"
@@ -537,7 +578,6 @@ fn unpack_current_members(mut members: BTreeMap<String, Vec<u8>>) -> Result<Unpa
             ));
         }
         let name = canonical_media_name(&entry.name)?;
-        validate_media_bytes(&name, &bytes)?;
         if media.insert(name.clone(), bytes).is_some() {
             return Err(ImportError::InvalidPackage(format!(
                 "media names collide after normalization: {name:?}"
@@ -576,12 +616,6 @@ fn zstd_bounded(bytes: &[u8], limit: u64, what: &str) -> Result<Vec<u8>, ImportE
 
 fn read_zip_members(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, ImportError> {
     let file = File::open(path)?;
-    let archive_bytes = file.metadata()?.len();
-    if archive_bytes > MAX_ARCHIVE_BYTES {
-        return Err(ImportError::InvalidPackage(
-            "package file exceeds the compressed archive limit".to_owned(),
-        ));
-    }
     let mut archive = ZipArchive::new(file).map_err(|error| ImportError::Zip(error.to_string()))?;
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err(ImportError::InvalidPackage(format!(
@@ -633,7 +667,7 @@ fn read_zip_members(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, ImportErro
         ) {
             MAX_COLLECTION_BYTES
         } else {
-            MAX_MEDIA_BYTES
+            MAX_SOURCE_MEDIA_BYTES
         };
         if size > member_limit || size > compressed.saturating_mul(MAX_EXPANSION_RATIO) {
             return Err(ImportError::InvalidPackage(format!(
@@ -649,7 +683,7 @@ fn read_zip_members(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, ImportErro
             ));
         }
         let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-        member.read_to_end(&mut bytes)?;
+        member.by_ref().take(size + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 != size {
             return Err(ImportError::InvalidPackage(format!(
                 "truncated member {name:?}"
@@ -702,7 +736,6 @@ fn unpack_legacy_members(mut members: BTreeMap<String, Vec<u8>>) -> Result<Unpac
             ImportError::InvalidPackage(format!("media map member {number:?} is missing"))
         })?;
         let name = canonical_media_name(&raw_name)?;
-        validate_media_bytes(&name, &bytes)?;
         if media.insert(name.clone(), bytes).is_some() {
             return Err(ImportError::InvalidPackage(format!(
                 "media names collide after normalization: {name:?}"
@@ -822,7 +855,7 @@ fn sniff_media(bytes: &[u8]) -> Option<&'static str> {
 
 fn read_collection(
     bytes: &[u8],
-    media: &BTreeMap<String, Vec<u8>>,
+    media: &mut BTreeMap<String, Vec<u8>>,
     kind: PackageKind,
     collection_member: &str,
     output: &Path,
@@ -882,7 +915,7 @@ fn collection_scratch_path(output: &Path) -> Result<PathBuf, ImportError> {
 
 fn read_collection_file(
     path: &Path,
-    media: &BTreeMap<String, Vec<u8>>,
+    media: &mut BTreeMap<String, Vec<u8>>,
     kind: PackageKind,
     collection_member: &str,
 ) -> Result<BundleManifest, ImportError> {
@@ -1135,7 +1168,9 @@ fn read_notetypes(
                     let template = notetype
                         .get_template(u16::try_from(*ordinal).unwrap_or(u16::MAX))
                         .map_err(anki_import_error)?;
-                    validate_card_template(template)?;
+                    if !static_cards::supports(&notetype) {
+                        validate_card_template(template)?;
+                    }
                 }
             }
             let schema11: NotetypeSchema11 = (*notetype).clone().into();
@@ -1484,7 +1519,7 @@ fn read_cards(
     collection: &mut Collection,
     rows: Vec<CardRow>,
     notes: &[BundleNote],
-    media: &BTreeMap<String, Vec<u8>>,
+    media: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<Card>, ImportError> {
     let notes = notes
         .iter()
@@ -1499,7 +1534,7 @@ fn read_card(
     collection: &mut Collection,
     row: CardRow,
     notes: &BTreeMap<i64, &BundleNote>,
-    media: &BTreeMap<String, Vec<u8>>,
+    media: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<Card, ImportError> {
     let note = notes.get(&row.note_id).ok_or_else(|| {
         ImportError::InvalidPackage(format!(
@@ -1520,17 +1555,30 @@ fn read_card(
     let type_answer = template_uses_type_answer(&template.config.q_format)
         || template_uses_type_answer(&template.config.a_format);
     let mut diagnostics = Vec::new();
-    let (front, back) = render_existing_with_rslib(
-        collection,
-        row.id,
-        &notetype.config.css,
-        type_answer,
-        &mut diagnostics,
-    )?;
-    let question_references = front.media;
-    let answer_references = back.media;
-    ensure_single_image_reference(&question_references)?;
-    ensure_single_image_reference(&answer_references)?;
+    let (mut front, mut back) = if static_cards::supports(&notetype) {
+        diagnostics.push(diagnostic(
+            "static-template",
+            "Study fields rendered without template scripts or interactive controls.",
+        ));
+        static_cards::render(collection, &notetype, note, row.ordinal, media)?
+    } else {
+        render_existing_with_rslib(
+            collection,
+            row.id,
+            &notetype.config.css,
+            type_answer,
+            &mut diagnostics,
+        )?
+    };
+    for side in [&mut front, &mut back] {
+        if let Some(text) = static_cards::readable_text(&side.text) {
+            side.text = text;
+            side.spans.clear();
+            diagnostics.push(diagnostic("font-fallback","Unprintable characters are shown by Unicode number. The original fields are preserved."));
+        }
+    }
+    let question_references = static_cards::fit_side(front.media, media, &mut diagnostics)?;
+    let answer_references = static_cards::fit_side(back.media, media, &mut diagnostics)?;
     let question_media_names = sorted_unique_references(question_references);
     let answer_media_names = sorted_unique_references(answer_references);
     let media_names = question_media_names
@@ -1798,21 +1846,6 @@ fn upstream_media_references(
         .into_iter()
         .map(|name| canonical_media_name(&name).map_err(ImportError::from))
         .collect()
-}
-
-fn ensure_single_image_reference(references: &[String]) -> Result<(), ImportError> {
-    if references
-        .iter()
-        .filter(|name| media_type(name).starts_with("image/"))
-        .count()
-        > 1
-    {
-        return Err(ImportError::InvalidPackage(
-            "a card side renders more than one image; the single-image device layout refuses to drop or reorder content"
-                .to_owned(),
-        ));
-    }
-    Ok(())
 }
 
 fn sorted_unique_references(references: Vec<String>) -> Vec<String> {
@@ -2239,7 +2272,12 @@ fn diagnostic(code: &str, message: &str) -> Diagnostic {
 }
 
 /// A merged manifest, the media it refers to, and what the merge has to say.
-type Merged = (BundleManifest, BTreeMap<String, Vec<u8>>, Vec<Diagnostic>);
+type Merged = (
+    BundleManifest,
+    BTreeMap<String, Vec<u8>>,
+    Vec<Diagnostic>,
+    usize,
+);
 
 /// Adds a package to the collection already on the reader the way someone
 /// adding a deck expects: what the reader has stays as it is, with its
@@ -2255,7 +2293,8 @@ fn merge_existing(
     existing_path: Option<&Path>,
 ) -> Result<Merged, ImportError> {
     let Some(existing_path) = existing_path else {
-        return Ok((incoming, incoming_media, Vec::new()));
+        let added = incoming.cards.len();
+        return Ok((incoming, incoming_media, Vec::new(), added));
     };
     let existing_bytes = fs::read(existing_path)?;
     let existing = verify_bundle_bytes(&existing_bytes)?;
@@ -2343,7 +2382,7 @@ fn merge_existing(
         }
         merged.sources.extend(sources);
     }
-    Ok((merged, media, said.diagnostics()))
+    Ok((merged, media, said.diagnostics(), cards.added.len()))
 }
 
 /// How far an incoming collection's review due days move so that they count
@@ -3122,6 +3161,8 @@ fn report_for(
         .len();
     ImportReport {
         package_kind: package_kind.to_owned(),
+        cards: manifest.cards.len(),
+        added: 0,
         notes: manifest.notes.len(),
         active_cards,
         new_cards: manifest.review_queue.new_count,
@@ -3156,12 +3197,13 @@ fn atomic_write(path: &Path, bytes: &[u8], fail_after: Option<usize>) -> Result<
     let written = fail_after.unwrap_or(bytes.len()).min(bytes.len());
     file.write_all(&bytes[..written])?;
     file.sync_all()?;
+    drop(file);
     if written != bytes.len() {
         let _ignored = fs::remove_file(&partial);
         return Err(ImportError::Interrupted);
     }
     fs::rename(&partial, path)?;
-    File::open(parent)?.sync_all()?;
+    sync_directory(parent)?;
     Ok(())
 }
 
@@ -4161,7 +4203,7 @@ mod tests {
     }
 
     #[test]
-    fn cards_with_multiple_images_on_one_side_fail_closed() {
+    fn cards_with_multiple_images_on_one_side_keep_both_in_source_order() {
         let root = unique("multiple-images");
         fs::create_dir_all(&root).expect("multiple image root");
         let collection_path = root.join("collection.anki2");
@@ -4190,14 +4232,13 @@ mod tests {
             "collection.anki2",
             &[("one.png", &image), ("two.png", &image)],
         );
-        assert!(import(
-            &package,
-            &root.join("multiple-images.cobfc"),
-            &ImportOptions::apkg()
-        )
-        .expect_err("multiple images refused")
-        .to_string()
-        .contains("more than one image"));
+        let output = root.join("multiple-images.cobfc");
+        import(&package, &output, &ImportOptions::apkg()).expect("image sheet");
+        let bundle = decode(&fs::read(output).unwrap()).unwrap();
+        let card = &bundle.manifest().cards[0];
+        assert_eq!(card.question_media_names.len(), 1);
+        assert!(card.question_media_names[0].starts_with("cobalt-study-"));
+        assert!(card.diagnostics.iter().any(|d| d.code == "combined-images"));
         let _ignored = fs::remove_dir_all(root);
     }
 
@@ -4908,8 +4949,11 @@ mod tests {
             .contains("duplicate media map key"));
 
         let bomb = root.join("bomb.apkg");
-        let large =
-            vec![0_u8; usize::try_from(MAX_ARCHIVE_BYTES).expect("archive limit fits usize") + 1];
+        let large = vec![
+            0_u8;
+            usize::try_from(MAX_COLLECTION_BYTES).expect("collection limit fits usize")
+                + 1
+        ];
         fs::write(
             &bomb,
             fixture(&[("collection.anki2", &large), ("media", b"{}")]),

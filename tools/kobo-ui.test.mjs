@@ -725,12 +725,13 @@ test("a reloaded page picks up the job still running in a place and nothing that
   assert.equal(runningJob(undefined, "reader"), null);
 });
 
-test("the page has four places, opens on Reader, and an unknown address is Reader too", () => {
-  assert.deepEqual(PLACES, ["reader", "apps", "browser", "send"]);
+test("the page includes settings, tools and service controls, opens on Reader, and an unknown address is Reader too", () => {
+  assert.deepEqual(PLACES, ["reader", "apps", "send", "settings", "tools", "browser", "service"]);
   assert.equal(placeFor(""), "reader");
   assert.equal(placeFor("#apps"), "apps");
   assert.equal(placeFor("#send"), "send");
-  assert.equal(placeFor("#settings"), "reader");
+  assert.equal(placeFor("#settings"), "settings");
+  assert.equal(placeFor("#unknown"), "reader");
   assert.equal(placeFor(undefined), "reader");
   for (const place of PLACES) {
     assert.ok(markup.includes(`href="#${place}"`), `the page links to ${place}`);
@@ -772,7 +773,10 @@ test("the page is styled for paper and for night, and for a narrow window", () =
   assert.match(style, /prefers-color-scheme:\s*dark/);
   assert.match(style, /prefers-reduced-motion:\s*reduce/);
   assert.match(style, /:focus-visible/);
-  for (const banned of ["linear-gradient", "radial-gradient", "backdrop-filter", "box-shadow", "@import", "url("]) {
+  const fonts = [...style.matchAll(/url\("([^"]+)"\)/g)].map(match => match[1]);
+  assert.deepEqual(fonts.sort(), ["/atkinson-bold.woff", "/atkinson.woff", "/literata.woff"]);
+  assert.equal(style.split("url(").length - 1, fonts.length);
+  for (const banned of ["linear-gradient", "radial-gradient", "backdrop-filter", "box-shadow", "@import"]) {
     assert.ok(!style.includes(banned), `app.css uses ${banned}`);
   }
   assert.match(style, /-apple-system/);

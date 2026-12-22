@@ -2349,3 +2349,15 @@ fn audio_notice_forwards_the_file_only_to_a_compatible_reader() {
         Some(Message::OpenDocument { .. })
     ));
 }
+
+#[test]
+fn flashcards_notice_can_only_refresh_its_own_collection() {
+    use kobo_protocol::{Message, NOTICES_VERSION};
+    let notice =
+        |version, path: &str| super::notice_document("flashcards", version, path.to_owned());
+    assert!(
+        matches!(notice(NOTICES_VERSION, "collection.cobfc"), Some(Message::OpenDocument { id }) if id == "collection.cobfc")
+    );
+    assert!(notice(NOTICES_VERSION - 1, "collection.cobfc").is_none());
+    assert!(notice(NOTICES_VERSION, "0/Books/novel.epub").is_none());
+}
