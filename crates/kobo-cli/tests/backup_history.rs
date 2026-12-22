@@ -22,5 +22,8 @@ fn saved_reader_history_only_needs_the_local_serial() {
     assert!(result.status.success(), "{result:?}");
     let row: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(row["data"]["bytes"], 42);
-    assert_eq!(row["data"]["folder"], folder.to_string_lossy().as_ref());
+    assert_eq!(
+        std::path::Path::new(row["data"]["folder"].as_str().unwrap()),
+        folder
+    );
 }

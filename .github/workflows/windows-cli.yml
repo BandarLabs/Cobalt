@@ -9,13 +9,33 @@ on:
   pull_request:
     branches: [beta]
   workflow_dispatch:
+    inputs:
+      importer_only:
+        description: Only build the CLI and run the Flashcards import checks
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  windows-build-test:
+  windows-importer:
     if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.85.1
+      - name: Build the companion
+        run: cargo build --locked -p kobo-cli
+      - uses: ./.github/actions/windows-importer
+        with:
+          cli: target/debug/kobo.exe
+
+  windows-build-test:
+    if: "!inputs.importer_only && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/'))"
     runs-on: windows-2022
     # Setup alone takes about twenty minutes, and the whole job has finished
     # between 46 and 59 minutes, so an hour cut off slow runners mid-test.

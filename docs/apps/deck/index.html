@@ -22,7 +22,7 @@
 <meta name="twitter:description" content="Pair with your computer and run favorite actions from large, clear controls. Install it on a supported Kobo e-reader with Cobalt.">
 <meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/deck.png">
 <meta name="twitter:image:alt" content="Deck paired with a computer, showing Test, Format, Lint, Docs and Deploy command pads.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-mKvdECAZDi607JnLeLbOeCy4ygih0MEnsL9EIO//dTU='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-IhaCvboml1pd5cAzBMikzGbzaV1QhGiZBqbvjgxeWX4='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
 <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@graph": [
@@ -41,7 +41,7 @@
       "applicationSuite": "Cobalt",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Cobalt on supported Kobo e-readers",
-      "softwareVersion": "0.2.19",
+      "softwareVersion": "0.2.20",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -103,7 +103,7 @@
         <a href="https://github.com/BandarLabs/Cobalt/tree/main/apps/deck">Source code on GitHub</a>
       </div>
       <dl class="facts">
-        <div><dt>Version</dt><dd>0.2.19</dd></div>
+        <div><dt>Version</dt><dd>0.2.20</dd></div>
         <div><dt>Needs</dt><dd>Cobalt 0.3.78 or newer</dd></div>
         <div><dt>May use</dt><dd>The network</dd></div>
       </dl>
@@ -128,7 +128,7 @@
     <ol>
       <li>Set up the reader once over USB, if you have not already.
         <code class="setup-command">kobo setup</code></li>
-      <li>In your project folder on the computer, lay out your first pads. Change them later with kobo deck set.
+      <li>Run kobo ui --browser and open Reader tools → Deck to add a preset page and choose pad icons. To start with the Build preset from the command line, run this in your project folder.
         <code class="setup-command">kobo deck init --preset build</code></li>
       <li>Pair this computer with the reader. There is nothing to type on the reader. The first time, close Cobalt and open it again afterwards.
         <code class="setup-command">kobo sidekick init</code></li>
@@ -170,7 +170,7 @@
     <p class="status" id="install-status" role="status" aria-live="polite"></p>
   </section>
   <section class="section whats-new">
-    <h2>New in 0.2.19</h2>
+    <h2>New in 0.2.20</h2>
     <p>Choose a page from the toolbar. Keys grow to fit smaller layouts and display the icons you choose on your computer.</p>
   </section>
   <section class="section">

@@ -117,7 +117,8 @@ cargo +1.88.0 build --locked --manifest-path crates/kobo-flashcards-import/Cargo
   supported. A package from an Anki newer than the helper is refused with the
   fix: tick Support older Anki versions in Anki's export window.
 - Collections from earlier versions of this app must be imported again.
-- GIF and WebP images are not supported, and a card side may have one image.
+- The importer converts still GIF and WebP images and combines up to 16 images
+  per side into one illustration. Animated GIF and WebP files are unsupported.
 - Template styles and scripts are not applied.
 
 ## Permissions
