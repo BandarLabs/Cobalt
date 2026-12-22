@@ -61,6 +61,15 @@ pub fn from_identity(identity: &crate::IdentitySnapshot) -> Option<&'static Lega
 
 impl LegacyReader {
     #[must_use]
+    pub fn matches_kernel(&self, release: &str) -> bool {
+        let base = release.split(['-', '+']).next().unwrap_or_default();
+        matches!(
+            (self.mark, base),
+            (5, "2.6.35" | "2.6.35.3") | (6, "3.0.35")
+        )
+    }
+
+    #[must_use]
     pub const fn frontlight(&self) -> Frontlight {
         match self.product_id {
             372 => Frontlight::Absent,

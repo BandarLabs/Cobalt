@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+  />
+  <title>Cobalt Check · Older Kobo readers</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f6f5ee;
+      color: #172c35;
+      font:
+        17px/1.55 system-ui,
+        sans-serif;
+    }
+    main {
+      width: min(630px, 92%);
+      margin: 6vh auto;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 0.7rem;
+      color: #2053a4;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+    }
+    svg {
+      width: 32px;
+    }
+    h1 {
+      font:
+        normal clamp(34px, 6vw, 48px)/1.1 Georgia,
+        serif;
+      letter-spacing: -0.035em;
+      margin: 24px 0 12px;
+    }
+    h2 {
+      font-size: 21px;
+      line-height: 1.25;
+      margin: 0 0 0.6em;
+    }
+    p {
+      margin: 0 0 1em;
+    }
+    section {
+      background: white;
+      border-radius: 18px;
+      border: 1px solid #dbdfdc;
+      padding: clamp(18px, 4vw, 30px);
+      margin: 24px 0;
+    }
+    button {
+      font: inherit;
+      font-weight: 650;
+      color: white;
+      background: #164fb1;
+      border: none;
+      border-radius: 9px;
+      padding: 0.7em 1.1em;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    button:hover:enabled {
+      background: #123670;
+    }
+    button.secondary {
+      background: #e8eef5;
+      color: #183a56;
+      margin-top: 12px;
+    }
+    button.secondary:hover:enabled {
+      background: #d8e3f2;
+    }
+    label {
+      display: block;
+      margin: 1em 0;
+      cursor: pointer;
+    }
+    input {
+      width: 19px;
+      height: 19px;
+      vertical-align: middle;
+    }
+    output {
+      display: block;
+      white-space: pre-wrap;
+      font: 600 16px/1.5 monospace;
+      padding: 14px;
+      background: #eef5f0;
+      border-radius: 8px;
+      user-select: all;
+      margin: 12px 0;
+    }
+    li {
+      margin: 0.5em 0;
+    }
+    ol {
+      padding-left: 1.4em;
+    }
+    small,
+    footer {
+      display: block;
+      font-size: 15px;
+      color: #485a65;
+    }
+    [hidden] {
+      display: none;
+    }
+    #warning {
+      color: #8c3316;
+      font-weight: 600;
+    }
+    #warning:empty {
+      margin: 0;
+    }
+    #model {
+      color: #1e5396;
+      font-weight: 650;
+    }
+  </style>
+  <main>
+    <header>
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="3" y="1" width="26" height="30" rx="5" fill="currentColor" />
+        <path
+          d="M9 8h14M9 13h10M9 18h12M14 26h4"
+          stroke="white"
+          stroke-width="2"
+          stroke-linecap="round"
+        />
+      </svg>
+      Cobalt Check &nbsp; / &nbsp; Volunteer pilot 01
+    </header>
+    <h1>Check your Kobo</h1>
+    <p>
+      Find your model without changing anything on your Kobo. If you already use NickelMenu, you
+      can also try a short app isolation test. Neither step installs Cobalt.
+    </p>
+    <section>
+      <div id="content" aria-live="polite">
+        <h2>Connect your reader</h2>
+        <p>
+          Use a USB data cable and tap <b>Connect</b> on the Kobo. Choose the entire
+          <b>KOBOeReader</b> drive when prompted. You can use this same button after the test.
+        </p>
+      </div>
+      <p id="warning" role="alert"></p>
+      <button id="choose">Choose Kobo drive</button>
+    </section>
+    <footer>
+      Open this file in desktop Chrome or Edge. It works offline. The page reads the model and software
+      version locally and checks for menu and test files. Nothing is uploaded. Only share the short
+      result shown here. Never post your serial number or a picture of your device settings.
+    </footer>
+  </main>
+  <script>
+    "use strict";
+    const payload = "__ARM_BASE64__";
+    const digest = "__PROBE_SHA256__";
+    const names = {
+      360: ["N514", "Aura"],
+      370: ["N250", "Aura H2O (original)"],
+      371: ["N437", "Glo HD"],
+      372: ["N587", "Touch 2.0"],
+      373: ["N709", "Aura ONE"],
+      374: ["N867", "Aura H2O Edition 2 v1"],
+      375: ["N236", "Aura Edition 2 v1"],
+      381: ["N709", "Aura ONE Limited Edition"],
+    };
+    const kit = "cobalt-check-1";
+    const menu =
+      "menu_item :main :Cobalt Check :cmd_output :9000:/mnt/onboard/.adds/cobalt-check-1/probe\n";
+    const codes = /^(PASS|KERNEL|USER|ROOT|COPY|IPC|LAUNCH|TIMEOUT|WAIT|TRACE|CHILD|CLEANUP)$/;
+    const $ = (id) => document.getElementById(id);
+    const encode = (text) => new TextEncoder().encode(text);
+
+    async function find(dir, name, directory = false) {
+      if (!dir) return null;
+      try {
+        return directory ? await dir.getDirectoryHandle(name) : await dir.getFileHandle(name);
+      } catch (error) {
+        if (error.name === "NotFoundError") return null;
+        throw error;
+      }
+    }
+    async function read(file, limit) {
+      if (!file) return null;
+      const data = await file.getFile();
+      if (data.size > limit) return null;
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await data.arrayBuffer());
+    }
+    async function hash(bytes) {
+      const sum = await crypto.subtle.digest("SHA-256", bytes);
+      return Array.from(new Uint8Array(sum), (x) => x.toString(16).padStart(2, "0")).join("");
+    }
+    async function matches(file) {
+      const data = await file.getFile();
+      return data.size === __PROBE_SIZE__ && (await hash(await data.arrayBuffer())) === digest;
+    }
+    async function inspect(root) {
+      const system = await find(root, ".kobo", true);
+      const version = await read(await find(system, "version"), 4096);
+      if (!version) return { state: "drive" };
+      const fields = version.trim().split(",");
+      const id = fields.at(-1).match(/^00000000-0000-0000-0000-000000000(\d{3})$/)?.[1];
+      const device = names[id];
+      if (fields.length < 4 || !device || !fields[0].startsWith(device[0])) return { state: "other" };
+      const firmware = /^4\.\d{1,3}\.\d{1,6}$/.test(fields[2]) ? fields[2] : null;
+      const adds = await find(root, ".adds", true);
+      const nm = await find(adds, "nm", true);
+      const dir = await find(adds, kit, true);
+      const item = await find(nm, kit);
+      const info = { id, firmware, adds, nm, dir, item };
+      if (dir || item) {
+        const probe = await find(dir, "probe");
+        const report = await find(dir, "result.txt");
+        const text = await read(report, 64);
+        const code = text?.split(" ")[2]?.trim();
+        const valid = codes.test(code) && text === "CC1 " + id + " " + code + "\n";
+        const ours = (!item || (await read(item, 256)) === menu) && (!probe || (await matches(probe)));
+        if (!ours || (!item && !probe && !valid) || (report && !valid))
+          return { ...info, state: "conflict" };
+        return { ...info, state: "collect", probe, report, code };
+      }
+      if (!firmware || (await find(system, "KoboRoot.tgz")) || (await find(nm, "uninstall")))
+        return { ...info, state: "pending" };
+      const doc = await read(await find(nm, "doc"), 262144);
+      return { ...info, state: doc?.includes("NickelMenu (libnm.so)") ? "ready" : "stock" };
+    }
+
+    // The browser has no exclusive create. Check again immediately before each write,
+    // keep the menu last, and never recursively remove a directory.
+    async function writeNew(dir, name, bytes) {
+      if (await find(dir, name)) throw Error();
+      const handle = await dir.getFileHandle(name, { create: true });
+      if ((await handle.getFile()).size) throw Error();
+      let writer;
+      try {
+        writer = await handle.createWritable();
+        await writer.write(bytes);
+        await writer.close();
+        if ((await hash(await (await handle.getFile()).arrayBuffer())) !== (await hash(bytes)))
+          throw Error();
+      } catch (error) {
+        if (writer) await writer.abort().catch(() => {});
+        const data = await handle.getFile();
+        if (
+          !data.size ||
+          (data.size === bytes.length && (await hash(await data.arrayBuffer())) === (await hash(bytes)))
+        ) {
+          await dir.removeEntry(name);
+        }
+        throw error;
+      }
+    }
+    async function stage(info) {
+      const bytes = Uint8Array.from(atob(payload), (c) => c.charCodeAt(0));
+      if ((await hash(bytes)) !== digest || (await find(info.adds, kit, true))) throw Error();
+      const dir = await info.adds.getDirectoryHandle(kit, { create: true });
+      let written = false;
+      try {
+        await writeNew(dir, "probe", bytes);
+        written = true;
+        await writeNew(info.nm, kit, encode(menu));
+      } catch (error) {
+        if (written && (await matches(await find(dir, "probe")))) await dir.removeEntry("probe");
+        await info.adds.removeEntry(kit);
+        throw error;
+      }
+    }
+    async function remove(info) {
+      if (info.item) await info.nm.removeEntry(kit);
+      if (info.report) await info.dir.removeEntry("result.txt");
+      if (info.probe) await info.dir.removeEntry("probe");
+      if (info.dir) {
+        try {
+          await info.adds.removeEntry(kit);
+        } catch (error) {
+          if (error.name !== "InvalidModificationError") throw error;
+          return " An extra file was left untouched in the test folder.";
+        }
+      }
+      return "";
+    }
+    const choose = $("choose");
+    const content = $("content");
+    function show(info, heading, details) {
+      choose.className = "secondary";
+      choose.textContent = "Choose drive again";
+      const model = info.id ? '<p id="model"></p>' : "";
+      content.innerHTML = model + "<h2>" + heading + "</h2>" + details;
+      if (info.id)
+        $("model").textContent =
+          "Kobo " + names[info.id][1] + " · " + info.id + (info.firmware ? " · " + info.firmware : "");
+    }
+    async function busy(action) {
+      $("warning").textContent = "";
+      choose.disabled = true;
+      if ($("action")) $("action").disabled = true;
+      if ($("consent")) $("consent").disabled = true;
+      try {
+        await action();
+      } catch (error) {
+        show(
+          {},
+          "Check paused",
+          "<p>Keep your Kobo connected. Choose the drive again to check for leftover files. If that fails, safely eject and contact the pilot organizer.</p>",
+        );
+        $("warning").textContent = ["AbortError", "NotAllowedError"].includes(error.name)
+          ? "Drive access was cancelled or denied."
+          : "Could not verify the files on this drive.";
+      } finally {
+        choose.disabled = false;
+      }
+    }
+    function confirmAction(root, info, run) {
+      $("action").onclick = () =>
+        busy(async () => {
+          if ((await root.requestPermission({ mode: "readwrite" })) !== "granted")
+            throw new DOMException("", "NotAllowedError");
+          const current = await inspect(root);
+          if (
+            current.id !== info.id ||
+            current.firmware !== info.firmware ||
+            current.state !== info.state ||
+            current.code !== info.code
+          )
+            throw Error();
+          await run(current);
+        });
+    }
+    function result(info) {
+      if (info.code) $("result").textContent = "CC1 " + info.id + " " + info.code;
+    }
+    function render(root, info) {
+      switch (info.state) {
+        case "drive":
+          return show(
+            info,
+            "Choose the top level of the drive",
+            "<p>We couldn't find the Kobo version file. Choose KOBOeReader itself. No changes made.</p>",
+          );
+        case "other":
+          return show(
+            info,
+            "This reader is outside the pilot",
+            "<p>We couldn't confirm one of the eight model and revision pairs. No changes made. Safely eject your reader.</p>",
+          );
+        case "pending":
+          return show(
+            info,
+            "Pause here",
+            "<p>We found a pending update, a pending menu removal or software outside this pilot. No changes made. Safely eject your reader.</p>",
+          );
+        case "stock":
+          return show(
+            info,
+            "Model check complete",
+            "<p>We couldn't confirm an existing NickelMenu setup. You can share the model name and number above. Please don't install anything for this test. No changes made. Safely eject your reader.</p>",
+          );
+        case "conflict":
+          return show(
+            info,
+            "Please contact the pilot organizer",
+            "<p>Some files differ from this kit. No changes made. Don't run the menu item. Safely eject and ask for help removing the test.</p>",
+          );
+        case "ready":
+          show(
+            info,
+            "Try the on-reader check?",
+            "<p>This experimental test adds one menu entry and a small program. When tapped, it runs with administrator access. It could freeze your reader or cause data loss. Only use a spare, backed-up Kobo and a kit from a maintainer you trust.</p>" +
+              '<label><input type="checkbox" id="consent"> I already use NickelMenu, have a backup and accept the risk.</label>' +
+              '<button id="action" disabled>Add temporary check</button>',
+          );
+          $("consent").onchange = () => {
+            $("action").disabled = !$("consent").checked;
+          };
+          confirmAction(root, info, async (current) => {
+            await stage(current);
+            show(
+              current,
+              "Ready to test",
+              "<ol><li>Safely eject the Kobo, then unplug it.</li><li>From the Home screen, open NickelMenu and tap <b>Cobalt Check</b> once. Wait for the message and close it.</li><li>Reconnect by USB, tap <b>Connect</b>, then choose the drive again below to get the result and remove the check.</li></ol><small>If the item is missing or reports an error, skip straight to reconnecting. If the reader freezes, stop and contact the organizer.</small>",
+            );
+          });
+          break;
+        case "collect": {
+          const summary = info.code
+            ? '<output id="result"></output><p>Share just this line with the organizer if you wish. This only checks app isolation. It cannot confirm full Cobalt support.</p>'
+            : "";
+          show(
+            info,
+            info.code ? "Your test result" : "No result yet",
+            (summary ||
+              "<p>The test may not have run. You can remove it now. Let the organizer know what you saw.</p>") +
+              '<button id="action">Remove temporary check</button>',
+          );
+          result(info);
+          confirmAction(root, info, async (current) => {
+            const note = await remove(current);
+            show(
+              current,
+              "Check removed",
+              "<p>You can safely eject your Kobo now." + note + "</p>" + summary,
+            );
+            result(current);
+          });
+          break;
+        }
+      }
+    }
+    if (!window.showDirectoryPicker || !window.crypto?.subtle) {
+      choose.hidden = true;
+      show(
+        {},
+        "Use desktop Chrome or Edge",
+        "<p>This browser cannot open a USB drive. Save the file and open it in Chrome or Edge on your computer.</p>",
+      );
+    } else {
+      choose.onclick = () =>
+        busy(async () => {
+          const root = await window.showDirectoryPicker({ mode: "read" });
+          render(root, await inspect(root));
+        });
+    }
+  </script>
+</html>

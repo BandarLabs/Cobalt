@@ -7,11 +7,7 @@ fn matches_kernel(prefix: &str, product: Option<u16>, release: &str) -> bool {
     let Some(reader) = kobo_profile::legacy::identify(prefix, product) else {
         return false;
     };
-    let base = release.split(['-', '+']).next().unwrap_or_default();
-    matches!(
-        (reader.mark, base),
-        (5, "2.6.35" | "2.6.35.3") | (6, "3.0.35")
-    )
+    reader.matches_kernel(release)
 }
 
 // Only the daemon's verified Store bytes or a known, packaged built-in

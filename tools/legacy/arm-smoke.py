@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 
 
-def ramdisk(binaries, apps, *, guard=False):
+def ramdisk(binaries, apps, *, guard=False, pilot=None):
     data = bytearray()
 
     def entry(name, mode, contents=b"", major=0, minor=0):
@@ -43,6 +43,11 @@ def ramdisk(binaries, apps, *, guard=False):
     entry("init", 0o100555, init)
     entry("jail/app", 0o100555, init)
     entry("doctor", 0o100555, (binaries / "kobo-doctor").read_bytes())
+    if pilot:
+        base = "mnt/onboard/.adds/cobalt-check-1"
+        for name in ["tmp", "mnt/onboard/.adds", base]:
+            entry(name, 0o40755)
+        entry(f"{base}/probe", 0o100555, pilot.read_bytes())
     if apps or guard:
         entry("apps", 0o40755)
         for name, binary in apps.items():
@@ -70,6 +75,7 @@ def main():
         action="store_true",
         help="Build and exercise core and catalog apps in offline batches",
     )
+    parser.add_argument("--pilot", type=Path, help="Exercise the packaged volunteer probe")
     args = parser.parse_args()
     if args.machine == "ntx-probe" and args.expect != "no-privilege-ceiling":
         parser.error("ntx-probe expects the Mark 6 kernel policy")
@@ -123,7 +129,7 @@ def main():
 def boot(args, work, binaries, apps):
     archive = work / "test.cpio"
     ntx = args.machine == "ntx-probe"
-    archive.write_bytes(ramdisk(binaries, apps, guard=ntx))
+    archive.write_bytes(ramdisk(binaries, apps, guard=ntx, pilot=args.pilot))
     cmd = [
         "qemu-system-arm",
         "-display",
@@ -179,6 +185,8 @@ def boot(args, work, binaries, apps):
         b"legacy-test: eight synthetic identities checked",
         b"legacy-test: complete",
     ]
+    if args.pilot:
+        required.append(b"legacy-test: pilot checked")
     if ntx and b"legacy-test: kernel " not in output:
         raise SystemExit(
             "NTX kernel did not reach Cobalt init. Isolation was not tested."

@@ -18,7 +18,37 @@ mod guest {
     use std::path::Path;
     use std::process::Command;
 
-    fn check_doctor() {
+    const PILOT: &str = "/mnt/onboard/.adds/cobalt-check-1/probe";
+
+    fn check_pilot(product: u16, release: &str) {
+        let result = Path::new("/mnt/onboard/.adds/cobalt-check-1/result.txt");
+        let expected = match (product, release) {
+            (360 | 370, k) if k.starts_with("2.6.35") => "PASS",
+            (371..=375 | 381, k) if k.starts_with("3.0.35") => "PASS",
+            _ => "KERNEL",
+        };
+        let run = || {
+            let output = Command::new(PILOT).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(output.stderr.is_empty());
+            let message = String::from_utf8(output.stdout).unwrap();
+            assert!(!message.contains("SYNTHETIC"));
+            message
+        };
+        let message = run();
+        println!("legacy-test: pilot {product} {message}");
+        assert_eq!(
+            std::fs::read_to_string(result).unwrap(),
+            format!("CC1 {product} {expected}\n")
+        );
+        std::fs::write(result, "keep").unwrap();
+        assert!(run().contains("Already checked"));
+        assert_eq!(std::fs::read_to_string(result).unwrap(), "keep");
+        std::fs::remove_file(result).unwrap();
+        assert!(std::fs::read_dir("/tmp").unwrap().next().is_none());
+    }
+
+    fn check_doctor(release: &str) {
         // These are synthetic version files. No framebuffer or touch device
         // is emulated. The doctor must report the identity before failing.
         for (prefix, product) in [
@@ -33,6 +63,9 @@ mod guest {
         ] {
             std::fs::write("/mnt/onboard/.kobo/version",
                 format!("{prefix}SYNTHETIC,kernel,4.38.23684,x,y,00000000-0000-0000-0000-000000000{product}\n")).unwrap();
+            if Path::new(PILOT).is_file() {
+                check_pilot(product, release);
+            }
             let result = Command::new("/doctor").output().unwrap();
             assert_eq!(result.status.code(), Some(1));
             let report = String::from_utf8(result.stdout).unwrap();
@@ -255,7 +288,18 @@ mod guest {
         );
         let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
         println!("legacy-test: kernel {}", release.trim());
-        check_doctor();
+        check_doctor(&release);
+        if Path::new(PILOT).is_file() {
+            std::fs::write(
+                "/mnt/onboard/.kobo/version",
+                "N867SYNTHETIC,x,4.38.23684,x,y,378",
+            )
+            .unwrap();
+            let refused = Command::new(PILOT).output().unwrap();
+            assert!(String::from_utf8_lossy(&refused.stdout).contains("No report"));
+            assert!(!Path::new("/mnt/onboard/.adds/cobalt-check-1/result.txt").exists());
+            println!("legacy-test: pilot checked");
+        }
         check_launch();
         if Path::new("/apps").is_dir() {
             check_guard();

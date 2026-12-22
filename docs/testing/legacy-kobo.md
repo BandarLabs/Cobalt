@@ -5,6 +5,10 @@ blocked pending display support and on-device checks of the new app
 supervisor. The original Aura H2O and the Glo HD are the first hardware
 targets for the two kernel families. No physical readers were tested here.
 
+The [volunteer pilot](legacy-volunteers.md) includes an offline USB model
+check and an optional on-reader isolation probe for existing NickelMenu
+users. It leaves the full installer disabled.
+
 ## Which readers share the work?
 
 Use the product ID from the end of `.kobo/version`. An edition name or a
