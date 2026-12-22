@@ -211,6 +211,11 @@ export function absence(state) {
   return { kind: "none" };
 }
 
+// Substitute once. A filename can itself contain braces or replacement characters.
+export function interpolate(template, ...values) {
+  return template.replace(/\{(\d+)\}/g, (_, index) => String(values[index]));
+}
+
 // What is on the reader after a job that did not finish, said so that the
 // owner knows where they stand before deciding what to do next.
 //
@@ -219,14 +224,14 @@ export function absence(state) {
 // being installed. Which of the two is read from the reader, not assumed.
 // A reader that is no longer mounted cannot be read, and that is said too,
 // because pulling the cable is the commonest reason a job fails.
-export function afterFailure(job, state) {
+export function afterFailure(job, state, message = interpolate) {
   if (!job?.volume) return "";
   const reader = (state?.readers ?? []).find(found => found.volume === job.volume);
   if (!reader) {
     return "The reader is no longer connected, so what is on it cannot be read. Plug it in again and tap Connect; this window then says what it has.";
   }
   if (reader.cobalt_problem) return "The reader is still connected. The Cobalt on it is damaged; installing again replaces it.";
-  if (reader.cobalt) return `The reader is still connected and has Cobalt ${reader.cobalt.cobalt_version} on it.`;
+  if (reader.cobalt) return message("The reader is still connected and has Cobalt {0} on it.", reader.cobalt.cobalt_version);
   return "The reader is still connected and has no Cobalt on it.";
 }
 
@@ -263,11 +268,11 @@ export function appObstacle(app, reader) {
 //   primary    "install", "update" or null: the one thing to do next
 //   repair     whether installing again is offered as a lesser action
 //   removable  whether Cobalt can be taken off
-export function readerStanding(reader, computer) {
+export function readerStanding(reader, computer, message = interpolate) {
   const release = computer?.release ?? null;
   const noRelease = computer?.release_problem ?? "";
   const on = reader.cobalt?.cobalt_version ?? null;
-  const refused = reader.supported ? "" : `Cobalt cannot be installed on this reader. ${sentence(reader.refusal)}`;
+  const refused = reader.supported ? "" : message("Cobalt cannot be installed on this reader. {0}", sentence(reader.refusal));
 
   if (reader.cobalt_problem) {
     return { reason: reader.cobalt_problem, primary: release && reader.supported ? "install" : null, repair: false, removable: true };
@@ -283,7 +288,7 @@ export function readerStanding(reader, computer) {
       return { reason: refused, primary: refused ? null : "update", repair: false, removable: true };
     case "ahead":
       return {
-        reason: `The Cobalt on this reader is newer than the ${release} on this computer. Run kobo update in a terminal before changing it from here.`,
+        reason: message("The Cobalt on this reader is newer than the {0} on this computer. Run kobo update in a terminal before changing it from here.", release),
         primary: null,
         repair: false,
         removable: true,
@@ -309,7 +314,7 @@ export function readerStanding(reader, computer) {
 // line over the store's, since the store was written when the command was
 // built, and the store's over the reader's own, which for a built-in copy
 // is the runtime's stand-in.
-export function storeApps(store, installed, catalog) {
+export function storeApps(store, installed, catalog, translate = text => text) {
   const known = store?.apps ?? {};
   const held = new Map((installed ?? []).map(app => [app.id, app]));
   const offered = new Map((catalog ?? []).map(app => [app.id, app]));
@@ -321,7 +326,7 @@ export function storeApps(store, installed, catalog) {
     const summary = offer?.summary || shown?.summary || here?.summary || "";
     apps.set(id, {
       id,
-      title: offer?.title || shown?.title || here?.title || id,
+      title: translate(offer?.title || shown?.title || here?.title || id),
       summary,
       description: shown?.description || summary,
       shots: shown?.shots ?? [],
@@ -370,8 +375,8 @@ function sought(app, query) {
 //   updates   ids of the ones with an update this reader can take
 //   groups    { id, title, apps } for each group with something to show
 //   found     how many apps are shown at all
-export function storeShelves(store, installed, catalog, query) {
-  const apps = storeApps(store, installed, catalog);
+export function storeShelves(store, installed, catalog, query, translate) {
+  const apps = storeApps(store, installed, catalog, translate);
   const wanted = app => sought(app, query);
   const grouped = new Set();
   const groups = (store?.groups ?? []).map(group => ({
@@ -401,15 +406,15 @@ export function storeShelves(store, installed, catalog, query) {
 // The few words under an app's name in a shelf that are about this reader,
 // or nothing. A fact the owner needs before opening the app's page: that it
 // is already here, that there is a newer one, or why it cannot go on.
-export function tileStanding(app) {
+export function tileStanding(app, message = interpolate) {
   if (app.on_reader) {
-    if (app.update && app.runs) return `Update to ${app.version}`;
-    if (app.update) return `${app.version} needs Cobalt ${app.minimum}`;
+    if (app.update && app.runs) return message("Update to {0}", app.version);
+    if (app.update) return message("{0} needs Cobalt {1}", app.version, app.minimum);
     return "On this reader";
   }
   if (!app.offered) return "";
-  if (!app.runs) return `Needs Cobalt ${app.minimum}`;
-  if (app.fits === false) return `Needs ${fileSize(app.bytes)} free`;
+  if (!app.runs) return message("Needs Cobalt {0}", app.minimum);
+  if (app.fits === false) return message("Needs {0} free", fileSize(app.bytes, message));
   return "";
 }
 
@@ -433,23 +438,23 @@ export function installingNeeds(chosen, state) {
 // `reader` is the chosen reader with Cobalt on it, or null. `catalogKnown`
 // is whether the catalog has arrived: until it has, an app that is not on
 // the reader gives no reason, because none is known yet.
-export function appStanding(app, reader, catalogKnown) {
+export function appStanding(app, reader, catalogKnown, message = interpolate) {
   if (!reader) return { primary: null, removable: false, reason: "" };
-  const has = reader.cobalt?.cobalt_version ? ` This reader has ${reader.cobalt.cobalt_version}.` : "";
+  const has = reader.cobalt?.cobalt_version ? " " + message("This reader has {0}.", reader.cobalt.cobalt_version) : "";
   if (app.on_reader) {
     if (app.update && app.runs) return { primary: "update", removable: true, reason: "" };
     if (app.update) {
-      return { primary: null, removable: true, reason: `Version ${app.version} needs Cobalt ${app.minimum} or newer.${has}` };
+      return { primary: null, removable: true, reason: message("Version {0} needs Cobalt {1} or newer.{2}", app.version, app.minimum, has) };
     }
     return { primary: null, removable: true, reason: "" };
   }
   if (!app.offered) {
     return { primary: null, removable: false, reason: catalogKnown ? "The catalog for this reader does not offer this app." : "" };
   }
-  if (!app.runs) return { primary: null, removable: false, reason: `Needs Cobalt ${app.minimum} or newer.${has}` };
+  if (!app.runs) return { primary: null, removable: false, reason: message("Needs Cobalt {0} or newer.{1}", app.minimum, has) };
   if (app.fits === false) {
-    const free = Number.isFinite(reader.free_bytes) ? ` The reader has ${fileSize(reader.free_bytes)} free.` : "";
-    return { primary: null, removable: false, reason: `Needs ${fileSize(app.bytes)}.${free}` };
+    const free = Number.isFinite(reader.free_bytes) ? " " + message("The reader has {0} free.", fileSize(reader.free_bytes, message)) : "";
+    return { primary: null, removable: false, reason: message("Needs {0}.{1}", fileSize(app.bytes, message), free) };
   }
   return { primary: "install", removable: false, reason: "" };
 }
@@ -457,12 +462,12 @@ export function appStanding(app, reader, catalogKnown) {
 // What is true of an app, as the name and value pairs its page sets in a
 // table. Only what is known is listed: a size and a minimum come from the
 // catalog, so a store read with no reader has neither.
-export function appFacts(app) {
+export function appFacts(app, message = interpolate) {
   return [
     app.version && ["Version", app.version],
     app.on_reader && ["On this reader", app.installed_version || "Installed"],
-    app.bytes !== null && ["Size", fileSize(app.bytes)],
-    app.minimum && ["Needs", `Cobalt ${app.minimum} or newer`],
+    app.bytes !== null && ["Size", fileSize(app.bytes, message)],
+    app.minimum && ["Needs", message("Cobalt {0} or newer", app.minimum)],
   ].filter(Boolean);
 }
 
@@ -516,10 +521,10 @@ export function browserState(browser, step) {
 }
 
 // A size as a person reads it.
-export function fileSize(bytes) {
+export function fileSize(bytes, message = interpolate) {
   const size = Number(bytes);
   if (!Number.isFinite(size) || size < 0) return "";
-  if (size < 1000) return `${size} bytes`;
+  if (size < 1000) return message("{0} bytes", size);
   const units = ["KB", "MB", "GB"];
   let value = size / 1000;
   let unit = 0;
@@ -531,11 +536,11 @@ export function fileSize(bytes) {
 // the bytes are sent, because the server refuses an oversized file by
 // closing the connection and a browser reports that as a network failure
 // with no reason attached.
-export function uploadRefusal(file, limit) {
+export function uploadRefusal(file, limit, message = interpolate) {
   if (!file) return "Choose a file to send.";
-  if (file.size === 0) return `${file.name} is empty, so there is nothing to send.`;
+  if (file.size === 0) return message("{0} is empty, so there is nothing to send.", file.name);
   if (Number.isFinite(limit) && file.size > limit) {
-    return `${file.name} is ${fileSize(file.size)}. The most this window sends is ${fileSize(limit)}; use kobo send in a terminal for larger files.`;
+    return message("{0} is {1}. The most this window sends is {2}; use kobo send in a terminal for larger files.", file.name, fileSize(file.size, message), fileSize(limit, message));
   }
   return "";
 }
@@ -554,62 +559,62 @@ export function webAddress(typed) {
 
 // How long ago something happened, in the roughest words that are still
 // true. The kobo command lists the queue in the same words.
-export function age(since, now) {
+export function age(since, now, message = interpolate, language = "en") {
   if (!Number.isFinite(since)) return "";
   const seconds = Math.max(0, Math.floor(now / 1000) - since);
-  if (seconds < 90) return "just now";
+  if (seconds < 90) return message("just now");
   const [count, unit] = seconds < 3570 ? [Math.floor((seconds + 30) / 60), "minute"]
     : seconds < 84600 ? [Math.floor((seconds + 1800) / 3600), "hour"]
     : [Math.floor((seconds + 43200) / 86400), "day"];
-  return `${count} ${unit}${count === 1 ? "" : "s"} ago`;
+  return new Intl.RelativeTimeFormat(language).format(-count, unit);
 }
 
 // The facts under a waiting thing's name: what it is, how large, where it
 // came from, which reader it is for when that is not the only one, and how
 // long it has waited. Only what is known is said.
-export function waitingFacts(item, readers, now) {
+export function waitingFacts(item, readers, now, message = interpolate, language = "en") {
   const facts = [];
   if (item.kind === "book") {
     const suffix = String(item.file ?? "").split(".").pop().toUpperCase();
-    facts.push(["EPUB", "PDF"].includes(suffix) ? suffix : "Document");
-    if (item.bytes > 0) facts.push(fileSize(item.bytes));
+    facts.push(["EPUB", "PDF"].includes(suffix) ? suffix : message("Document"));
+    if (item.bytes > 0) facts.push(fileSize(item.bytes, message));
   } else {
     // Everything that waited before books could was an article, and a kind
     // this page has not heard of is drawn as one rather than not drawn.
-    facts.push("Article");
+    facts.push(message("Article"));
     if (item.site) facts.push(item.site);
   }
-  if (readers > 1 && item.reader) facts.push(`for “${item.reader}”`);
-  const waited = age(item.since, now);
+  if (readers > 1 && item.reader) facts.push(message("for “{0}”", item.reader));
+  const waited = age(item.since, now, message, language);
   if (waited) facts.push(waited);
   return facts.join(" · ");
 }
 
 // When a reader last took something that had been waiting, naming the
 // reader only when there is more than one saved.
-export function lastReached(reached, readers, now) {
-  const when = age(reached.at, now);
-  return readers > 1 && reached.reader ? `“${reached.reader}” last reached ${when}` : `Last reached ${when}`;
+export function lastReached(reached, readers, now, message = interpolate, language = "en") {
+  const when = age(reached.at, now, message, language);
+  return readers > 1 && reached.reader ? message("“{0}” last reached {1}", reached.reader, when) : message("Last reached {0}", when);
 }
 
 // What a finished send says when it ended with the thing kept and not gone,
 // or nothing when it ended any other way. The command ends with how to send
 // the queue from a terminal, which is no use to somebody looking at a
 // button that does it. What is kept of its words is what waits and why.
-export function keptWaiting(said) {
+export function keptWaiting(said, message = interpolate) {
   const opening = "Waiting for your Kobo: ";
   const already = " is already waiting for your Kobo.";
   for (const line of String(said ?? "").split("\n")) {
     const held = line.indexOf(already);
-    if (held >= 0) return `${line.slice(0, held)} was already waiting for the reader.`;
+    if (held >= 0) return message("{0} was already waiting for the reader.", line.slice(0, held));
     if (!line.startsWith(opening)) continue;
     const rest = line.slice(opening.length);
     // What waits is everything up to the first sentence the command adds
     // after it, whichever that is.
     const endings = [
-      [". Your Kobo did not answer.", what => `The reader did not answer, so ${what} is waiting for it.`],
-      [". No reader is saved", what => `No reader is saved on this computer yet, so ${what} is waiting for one.`],
-      [". It goes over", what => `${what} is waiting for the reader.`],
+      [". Your Kobo did not answer.", what => message("The reader did not answer, so {0} is waiting for it.", what)],
+      [". No reader is saved", what => message("No reader is saved on this computer yet, so {0} is waiting for one.", what)],
+      [". It goes over", what => message("{0} is waiting for the reader.", what)],
     ].map(([mark, say]) => [rest.indexOf(mark), say]).filter(([at]) => at >= 0).sort((a, b) => a[0] - b[0]);
     if (endings.length === 0) return rest;
     const [at, say] = endings[0];

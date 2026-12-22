@@ -294,7 +294,9 @@ select {
   border-radius: 6px;
   background: transparent;
   font: 500 15px/20px var(--sans);
-  white-space: nowrap;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   cursor: default;
 }
 
@@ -1217,8 +1219,8 @@ button.shot {
   text-transform: uppercase;
   letter-spacing: .11em;
 }
-.places a { border: 0; min-height: 44px; border-radius: 9px; color: var(--ink); font-size: 16px; }
-.places svg { width: 20px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.places a { overflow-wrap: anywhere; line-height: 1.25; border: 0; min-height: 44px; border-radius: 9px; color: var(--ink); font-size: 16px; }
+.places svg { flex: none; width: 20px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
 .symbol { width: 19px; height: 19px; flex: none; }
 .places a:hover { background: var(--paper); }
 .places a[aria-current="page"] { background: var(--wash); color: var(--accent); font-weight: 700; }
