@@ -56,7 +56,7 @@ struct ReaderSettingsSheet: View {
                 .font(.headline)
                 .padding(.top, 16)
             if !unanswered {
-                Picker("Reader settings", selection: $desk.settingsTab) {
+                Picker("Reader settings".cobaltText, selection: $desk.settingsTab) {
                     ForEach(ReaderSettingsTab.allCases) { tab in Text(tab.rawValue).tag(tab) }
                 }
                 .pickerStyle(.segmented)
@@ -120,7 +120,7 @@ struct ReaderSettingsSheet: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Done") { desk.readerSettings = nil }
+                Button("Done".cobaltText) { desk.readerSettings = nil }
                     .keyboardShortcut(.defaultAction)
             }
             .padding(12)
@@ -166,30 +166,30 @@ struct ReaderSettings: View {
             if let unanswered {
                 Section {
                     Notice(unanswered, kind: .caution) {
-                        Button("Try Again") { Task { await Self.load(store) } }
+                        Button("Try Again".cobaltText) { Task { await Self.load(store) } }
                     }
                 }
             } else {
                 switch tab {
                 case .display:
                     if let sleep = store.panels.sleep.value {
-                        Section("Screen") {
+                        Section("Screen".cobaltText) {
                             if let mode = sleep.appearance, ["light", "dark", "auto"].contains(mode) {
-                                Picker("Appearance", selection: Binding(
+                                Picker("Appearance".cobaltText, selection: Binding(
                                     get: { mode },
                                     set: { value in Task { await store.changeReader("sleep.appearance", to: value) } }
                                 )) {
-                                    Text("Light").tag("light")
-                                    Text("Dark").tag("dark")
-                                    Text("Auto").tag("auto")
+                                    Text("Light".cobaltText).tag("light")
+                                    Text("Dark".cobaltText).tag("dark")
+                                    Text("Auto".cobaltText).tag("auto")
                                 }
                                 .pickerStyle(.segmented)
                                 .disabled(store.panels.changing != nil || store.panels.sleep.busy)
                                 if mode == "auto" {
-                                    Text("Dark from sunset to sunrise.").foregroundStyle(.secondary)
+                                    Text("Dark from sunset to sunrise.".cobaltText).foregroundStyle(.secondary)
                                 }
                             } else {
-                                Text("Screen appearance requires Cobalt 0.3.73 or later on your Kobo.")
+                                Text("Screen appearance requires Cobalt 0.3.73 or later on your Kobo.".cobaltText)
                                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -240,18 +240,18 @@ private struct SleepSection: View {
     private var changing: Bool { store.panels.changing != nil }
 
     var body: some View {
-        Section("Sleep") {
+        Section("Sleep".cobaltText) {
             if let sleep {
                 Toggle(isOn: Binding(
                     get: { sleep.stay },
                     set: { on in Task { await store.changeReader("sleep.stay", to: on ? "on" : "off") } }
                 )) {
-                    Text("Stay in Cobalt when asleep")
-                    Text("Wakes up where you left off.")
+                    Text("Stay in Cobalt when asleep".cobaltText)
+                    Text("Wakes up where you left off.".cobaltText)
                 }
                 .disabled(changing)
                 if sleep.stay {
-                    Picker("Sleep after", selection: Binding(
+                    Picker("Sleep after".cobaltText, selection: Binding(
                         get: { sleep.afterMinutes },
                         set: { minutes in Task { await store.changeReader("sleep.after", to: String(minutes)) } }
                     )) {
@@ -286,13 +286,13 @@ private struct NewspaperEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("The Cobalt Times").font(.title2.bold())
-            Picker("English edition", selection: $country) {
+            Text("The Cobalt Times".cobaltText).font(.title2.bold())
+            Picker("English edition".cobaltText, selection: $country) {
                 ForEach((wallpaper.countries ?? []).filter { $0.count == 2 }, id: \.self) { pair in
                     Text(pair[1]).tag(pair[0])
                 }
             }
-            Text("Choose one to three sections in reading order.").font(.headline)
+            Text("Choose one to three sections in reading order.".cobaltText).font(.headline)
             ForEach(wallpaper.sections ?? [], id: \.self) { topic in
                 Toggle(topic.capitalized, isOn: Binding(
                     get: { selected.contains(topic) },
@@ -303,14 +303,14 @@ private struct NewspaperEditor: View {
                 ))
                 .disabled(selected.count >= 3 && !selected.contains(topic))
             }
-            Toggle("Prefer stories listed by more publishers", isOn: $preferCoverage)
-            Text("Google News receives your country and sections. For personal, non-commercial use only.")
+            Toggle("Prefer stories listed by more publishers".cobaltText, isOn: $preferCoverage)
+            Text("Google News receives your country and sections. For personal, non-commercial use only.".cobaltText)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Use This Edition") {
+                Button("Cancel".cobaltText, role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Use This Edition".cobaltText) {
                     save(country + ":" + selected.joined(separator: ",") + (preferCoverage ? "" : ":feed"))
                     dismiss()
                 }
@@ -336,15 +336,15 @@ private struct WallpaperSection: View {
     private let columns = [GridItem(.adaptive(minimum: 68, maximum: 80), spacing: 10)]
 
     var body: some View {
-        Section("Sleep Wallpaper") {
+        Section("Sleep Wallpaper".cobaltText) {
             if let wallpaper {
                 let selected = wallpaper.pictures.first(where: { $0.chosen })
                 let dynamic = category ?? selected?.isDynamic ?? false
-                Picker("Collection", selection: Binding(
+                Picker("Collection".cobaltText, selection: Binding(
                     get: { dynamic }, set: { category = $0 }
                 )) {
-                    Text("Static").tag(false)
-                    Text("Dynamic").tag(true)
+                    Text("Static".cobaltText).tag(false)
+                    Text("Dynamic".cobaltText).tag(true)
                 }
                 .pickerStyle(.segmented)
                 Text(dynamic
@@ -353,12 +353,12 @@ private struct WallpaperSection: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if dynamic, wallpaper.mode != nil {
-                    Picker("Refresh", selection: Binding(
+                    Picker("Refresh".cobaltText, selection: Binding(
                         get: { wallpaper.mode ?? "auto" },
                         set: { mode in Task { await store.changeReader("wallpaper.mode", to: mode) } }
                     )) {
-                        Text("Desk mode on power").tag("auto")
-                        Text("Always save battery").tag("battery")
+                        Text("Desk mode on power".cobaltText).tag("auto")
+                        Text("Always save battery".cobaltText).tag("battery")
                     }
                     .disabled(changing)
                 }
@@ -377,7 +377,7 @@ private struct WallpaperSection: View {
                         .disabled(changing)
                         .contextMenu {
                             if picture.sent {
-                                Button("Remove from Kobo") {
+                                Button("Remove from Kobo".cobaltText) {
                                     Task { await store.changeReader("wallpaper.rm", to: picture.name) }
                                 }
                             }
@@ -393,21 +393,21 @@ private struct WallpaperSection: View {
                 }
                 .padding(.vertical, 4)
                 if !dynamic {
-                    Picker("Scaling", selection: Binding(
+                    Picker("Scaling".cobaltText, selection: Binding(
                         get: { wallpaper.border },
                         set: { border in Task { await store.changeReader("wallpaper.border", to: border ? "on" : "off") } }
                     )) {
-                        Text("Fill Screen").tag(false)
-                        Text("Fit to Screen").tag(true)
+                        Text("Fill Screen".cobaltText).tag(false)
+                        Text("Fit to Screen".cobaltText).tag(true)
                     }
                     .pickerStyle(.segmented)
                     .disabled(changing)
-                    Picker("Cobalt logo", selection: Binding(
+                    Picker("Cobalt logo".cobaltText, selection: Binding(
                         get: { wallpaper.logo },
                         set: { at in Task { await store.changeReader("wallpaper.logo", to: at) } }
                     )) {
-                        Text("Top").tag("top")
-                        Text("Bottom").tag("bottom")
+                        Text("Top".cobaltText).tag("top")
+                        Text("Bottom".cobaltText).tag("bottom")
                     }
                     .pickerStyle(.segmented)
                     .disabled(changing)
@@ -416,9 +416,9 @@ private struct WallpaperSection: View {
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
                 PhotosPicker(selection: $photos, maxSelectionCount: 20, matching: .images, photoLibrary: .shared()) {
-                    Text("Add from Photos…")
+                    Text("Add from Photos…".cobaltText)
                 }
-                Button("Add Picture…") {
+                Button("Add Picture…".cobaltText) {
                     let files = chooseFiles([.png, .jpeg, .heic])
                     if !files.isEmpty { send(files: files, photos: []) }
                 }
@@ -494,19 +494,19 @@ private struct UpdatesSection: View {
     private var changing: Bool { store.panels.changing != nil }
 
     var body: some View {
-        Section("Updates") {
+        Section("Updates".cobaltText) {
             if let updates {
-                Toggle("Update Cobalt automatically", isOn: Binding(
+                Toggle("Update Cobalt automatically".cobaltText, isOn: Binding(
                     get: { updates.cobalt },
                     set: { on in Task { await store.changeReader("updates.cobalt", to: on ? "on" : "off") } }
                 ))
                 .disabled(changing)
-                Toggle("Update apps automatically", isOn: Binding(
+                Toggle("Update apps automatically".cobaltText, isOn: Binding(
                     get: { updates.apps },
                     set: { on in Task { await store.changeReader("updates.apps", to: on ? "on" : "off") } }
                 ))
                 .disabled(changing)
-                Picker("Kobo update channel", selection: Binding(
+                Picker("Kobo update channel".cobaltText, selection: Binding(
                     get: { updates.channel },
                     set: { channel in
                         if channel == "beta" {
@@ -516,7 +516,7 @@ private struct UpdatesSection: View {
                         }
                     }
                 )) {
-                    Text("Stable").tag("stable")
+                    Text("Stable".cobaltText).tag("stable")
                     Text("Beta").tag("beta")
                 }
                 .pickerStyle(.segmented)
@@ -529,9 +529,9 @@ private struct UpdatesSection: View {
             ReadAtRow(reading: store.panels.updates) { await store.loadUpdates() }
         }
         .confirmationDialog("Switch to beta updates?", isPresented: $askingBeta) {
-            Button("Switch to Beta") { Task { await store.changeReader("updates.channel", to: "beta") } }
+            Button("Switch to Beta".cobaltText) { Task { await store.changeReader("updates.channel", to: "beta") } }
         } message: {
-            Text("Beta releases may have bugs. If you switch back, your Kobo keeps this version until a newer stable release is available.")
+            Text("Beta releases may have bugs. If you switch back, your Kobo keeps this version until a newer stable release is available.".cobaltText)
         }
     }
 }
@@ -547,7 +547,7 @@ private struct SoftwareUpdateSection: View {
     private var reading: Reading<ReleaseNotes> { store.panels.releases }
 
     var body: some View {
-        Section("Software Update") {
+        Section("Software Update".cobaltText) {
             if let updates = store.panels.updates.value {
                 if let notes = reading.value, notes.channel == updates.channel {
                     if let installed = notes.installed {
@@ -556,12 +556,12 @@ private struct SoftwareUpdateSection: View {
                     }
                     if reading.problem.isEmpty {
                         if notes.releases.isEmpty && notes.installed != nil && store.panels.updateSaid.isEmpty {
-                            Text("Cobalt is up to date.").foregroundStyle(.secondary)
+                            Text("Cobalt is up to date.".cobaltText).foregroundStyle(.secondary)
                         }
                         if notes.canUpdateNow == true {
                             updateNow
                         } else if !notes.releases.isEmpty {
-                            Text("On your Kobo, open Settings → Software update → Check for updates.")
+                            Text("On your Kobo, open Settings → Software update → Check for updates.".cobaltText)
                                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -585,10 +585,10 @@ private struct SoftwareUpdateSection: View {
         HStack(spacing: 8) {
             Spacer(minLength: 0)
             if asking { ProgressView().controlSize(.small) }
-            Button("Check and Update…") { confirmingUpdate = true }
+            Button("Check and Update…".cobaltText) { confirmingUpdate = true }
                 .disabled(reading.busy || store.panels.changing != nil || store.panels.updates.busy || !store.panels.updates.problem.isEmpty)
                 .confirmationDialog("Update \(store.panels.reader) from the \(channel) channel?", isPresented: $confirmingUpdate) {
-                    Button("Check and Update") { Task { await store.askForUpdate() } }
+                    Button("Check and Update".cobaltText) { Task { await store.askForUpdate() } }
                 } message: {
                     Text("If a newer \(channel) release is available, your Kobo will download it when idle and use it the next time Cobalt starts. This works even if automatic updates are off.")
                 }
@@ -667,7 +667,7 @@ private struct ReleaseNotesView: View {
                 }
             }
             if blocks.isEmpty {
-                Text("No notes were published with this release.")
+                Text("No notes were published with this release.".cobaltText)
                     .foregroundStyle(.secondary)
             }
         }
@@ -693,13 +693,13 @@ private struct BackupSection: View {
     }
 
     var body: some View {
-        Section("Backup") {
+        Section("Backup".cobaltText) {
             if store.panels.lastBackup.value != nil {
-                LabeledContent("Last backup") {
+                LabeledContent("Last backup".cobaltText) {
                     if let folder = backup?.folder {
                         Button(lastSaid) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
                             .buttonStyle(.link)
-                            .help("Show in Finder")
+                            .help("Show in Finder".cobaltText)
                     } else {
                         Text(lastSaid)
                     }
@@ -708,10 +708,10 @@ private struct BackupSection: View {
             PanelJobRow(forBackup: true)
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                Button("Repair…") { asking = "repair" }
-                Button("Restore…") { asking = "restore" }
+                Button("Repair…".cobaltText) { asking = "repair" }
+                Button("Restore…".cobaltText) { asking = "restore" }
                     .disabled(backup?.taken == nil)
-                Button("Back Up Now") { Task { await store.readerJob("backup") } }
+                Button("Back Up Now".cobaltText) { Task { await store.readerJob("backup") } }
             }
             .disabled(busy)
             ProblemRow(text: store.panels.lastBackup.problem)
@@ -722,15 +722,15 @@ private struct BackupSection: View {
             isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })
         ) {
             if asking == "restore" {
-                Button("Restore") { Task { await store.readerJob("restore") } }
+                Button("Restore".cobaltText) { Task { await store.readerJob("restore") } }
             } else {
-                Button("Repair") { Task { await store.readerJob("repair") } }
+                Button("Repair".cobaltText) { Task { await store.readerJob("repair") } }
             }
         } message: {
             if asking == "restore" {
                 Text("Restore app data from \(backup?.takenDate?.formatted(date: .abbreviated, time: .shortened) ?? "before"). Close Cobalt on your Kobo and leave Wi-Fi on. Cobalt will back up the current data before restoring.")
             } else {
-                Text("Repair restores the Cobalt shortcut in the Kobo menu. Cobalt backs up your data first and leaves app data intact.")
+                Text("Repair restores the Cobalt shortcut in the Kobo menu. Cobalt backs up your data first and leaves app data intact.".cobaltText)
             }
         }
     }
@@ -749,13 +749,13 @@ private struct TimeZoneSection: View {
     }
 
     var body: some View {
-        Section("Time Zone") {
+        Section("Time Zone".cobaltText) {
             if store.panels.zone.value != nil, !store.panels.zones.isEmpty {
-                Picker("City", selection: Binding(
+                Picker("City".cobaltText, selection: Binding(
                     get: { zone?.id ?? "" },
                     set: { id in Task { await store.changeReader(id.isEmpty ? "timezone.clear" : "timezone.set", to: id) } }
                 )) {
-                    Text("Not set").tag("")
+                    Text("Not set".cobaltText).tag("")
                     Divider()
                     ForEach(store.panels.zones) { choice in
                         Text("\(choice.city)  \(choice.offset)").tag(choice.id)
@@ -765,7 +765,7 @@ private struct TimeZoneSection: View {
                 if let here, here.id != zone?.id {
                     HStack {
                         Spacer(minLength: 0)
-                        Button("Use This Mac's Time Zone") {
+                        Button("Use This Mac's Time Zone".cobaltText) {
                             Task { await store.changeReader("timezone.set", to: here.id) }
                         }
                         .disabled(changing)

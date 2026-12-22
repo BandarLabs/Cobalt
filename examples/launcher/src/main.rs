@@ -147,6 +147,7 @@ struct Startup {
 
 #[derive(Default)]
 struct Launcher {
+    language: kobo_sdk::language::Picker,
     startup: Option<Startup>,
     view: View,
     /// Which page of entries is showing.
@@ -198,6 +199,10 @@ struct Launcher {
 
 impl Launcher {
     fn show(&mut self, context: &mut Context) {
+        if let Some(screen) = self.language.screen(context) {
+            context.set_screen(screen);
+            return;
+        }
         // The first tappable grid must already have its final order. Keep
         // the runtime launch picture until both independent replies arrive.
         if let Some(startup) = &self.startup {
@@ -502,6 +507,14 @@ struct DisplayEntry {
 }
 
 impl KoboApp for Launcher {
+    fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == kobo_sdk::language::KEY {
+            self.language.saved(&result);
+            self.show(context);
+        } else {
+            self.on_store(context, result);
+        }
+    }
     /// The platform's own blue: this screen is Cobalt itself rather than an
     /// application running on it, and it wears the colour of the logo.
     fn accent(&self) -> Option<kobo_sdk::Accent> {
@@ -509,6 +522,7 @@ impl KoboApp for Launcher {
     }
 
     fn on_start(&mut self, context: &mut Context) {
+        self.language.start(true);
         context.applications().installed();
         context.device().read_identity();
         // Asked only when there are notes for this version to show. Every
@@ -619,7 +633,25 @@ impl KoboApp for Launcher {
         self.show(context);
     }
 
+    fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
+        if self.language.open() {
+            self.on_action(
+                context,
+                action_id(if forward {
+                    "language-next"
+                } else {
+                    "language-previous"
+                }),
+            );
+        }
+    }
+
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if self.language.open() {
+            self.language.action(context, action);
+            self.show(context);
+            return;
+        }
         if self.sheet_action(context, action) {
             return;
         }

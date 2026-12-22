@@ -1446,3 +1446,16 @@ h3 { margin-bottom: 12px; font-size: 17px; color: var(--ink); }
 }
 .reference { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto; padding: var(--s4); background: var(--surface); }
 .puzzle { display: block; margin: var(--s4) auto; width: min(100%, 320px); image-rendering: pixelated; }
+
+.language-choice { margin: 0 0 var(--s4); }
+.language-dialog {
+  color: var(--ink); background: var(--surface); border: 1px solid var(--edge);
+  width: min(32rem, 94vw); max-height: 90dvh; padding: var(--s5); border-radius: 12px;
+}
+.language-dialog::backdrop { background: rgb(12 23 39 / 48%); }
+.language-dialog h2 { margin-top: 0; }
+.language-choices { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(11rem,100%),1fr)); gap: 8px; }
+.language-choices .button { min-height: 44px; justify-content: start; white-space: normal; text-align: left; }
+.language-choices [aria-pressed=true] { background: var(--tint); color: var(--accent); border: 2px solid currentColor; }
+.language-choices [aria-pressed=true]::before { content:"✓ "; }
+.language-actions { display: flex; gap: 12px; justify-content: end; margin-top: var(--s5); }

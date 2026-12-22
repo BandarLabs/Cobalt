@@ -25,11 +25,11 @@ struct CommandReference: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Command Reference").font(.headline)
+                Text("Command Reference".cobaltText).font(.headline)
                 Spacer()
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                    TextField("Find a command or task", text: $query)
+                    TextField("Find a command or task".cobaltText, text: $query)
                         .textFieldStyle(.plain)
                         .focused($searchFocused)
                     if !query.isEmpty {
@@ -39,7 +39,7 @@ struct CommandReference: View {
                         } label: { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
-                        .accessibilityLabel("Clear search")
+                        .accessibilityLabel("Clear search".cobaltText)
                     }
                 }
                 .padding(.horizontal, 8).padding(.vertical, 5)
@@ -65,8 +65,8 @@ struct CommandReference: View {
                         } else if commands.isEmpty {
                             ProgressView().controlSize(.small)
                         } else {
-                            Text("No matching commands").font(.headline)
-                            Button("Clear Search") { query = ""; searchFocused = true }
+                            Text("No matching commands".cobaltText).font(.headline)
+                            Button("Clear Search".cobaltText) { query = ""; searchFocused = true }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
                 }
@@ -84,19 +84,19 @@ struct CommandReference: View {
                             store.place = place
                         }
                     }
-                    Button("Copy Command") {
+                    Button("Copy Command".cobaltText) {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(TerminalWindow.quoted(executable.path) + " " + entry.id + " ", forType: .string)
                     }
-                    .help("Copy the path and command name. Add arguments in Terminal before pressing Return.")
-                    Button("Open in Terminal…") {
+                    .help("Copy the path and command name. Add arguments in Terminal before pressing Return.".cobaltText)
+                    Button("Open in Terminal…".cobaltText) {
                         do { try TerminalWindow.prompt(launcher: executable.path, command: entry.id) }
                         catch { problem = "Couldn’t open Terminal. Copy the command and paste it into Terminal." }
                     }
-                    .help("Show usage and enter arguments in Terminal. Nothing runs until you press Return.")
+                    .help("Show usage and enter arguments in Terminal. Nothing runs until you press Return.".cobaltText)
                 }
                 Spacer()
-                Button("Done") { desk.showCommands = false }.keyboardShortcut(.cancelAction)
+                Button("Done".cobaltText) { desk.showCommands = false }.keyboardShortcut(.cancelAction)
             }.padding(12)
         }
         .frame(width: 740, height: 490)

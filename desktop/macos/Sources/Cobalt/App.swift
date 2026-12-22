@@ -178,6 +178,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func startWindow() {
+        if InterfaceLanguage.index(UserDefaults.standard.string(forKey: InterfaceLanguage.key)) == nil,
+           !CommandLine.arguments.contains(Relaunch.outOfSight) {
+            LanguageChoice(first: true).choose()
+        }
         desk.availability.restore()
         let launch = launch
         // A build run outside its bundle has no version of its own, and
@@ -193,6 +197,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         launch.whenServerStops = { [weak self] said in self?.store.serverStopped(said: said) }
 
         NSApp.mainMenu = Menus.build(for: self)
+        NotificationCenter.default.publisher(for: .cobaltLanguageChanged)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                NSApp.mainMenu = Menus.build(for: self)
+                if let tabs = self.settings?.contentViewController as? NSTabViewController {
+                    for (item, tab) in zip(tabs.tabViewItems, SettingsWindow.Tab.allCases) {
+                        item.label = tab.title
+                    }
+                    self.settings?.title = SettingsWindow.Tab.general.title
+                }
+            }.store(in: &watching)
         window = MainWindow.make(store: store, desk: desk)
         window.delegate = self
         window.center()
@@ -736,7 +751,7 @@ enum Menus {
         let bar = NSMenu()
 
         let app = menu("Cobalt", in: bar)
-        app.addItem(withTitle: "About Cobalt", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "About Cobalt".cobaltText, action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(item("Update Cobalt on This Mac…", #selector(AppDelegate.updateComputer(_:)), "", target: delegate))
         app.addItem(.separator())
         app.addItem(item("Settings…", #selector(AppDelegate.showSettings(_:)), ",", target: delegate))
@@ -831,15 +846,15 @@ enum Menus {
     }
 
     private static func menu(_ title: String, in bar: NSMenu) -> NSMenu {
-        let entry = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        let menu = NSMenu(title: title)
+        let entry = NSMenuItem(title: title.cobaltText, action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: title.cobaltText)
         entry.submenu = menu
         bar.addItem(entry)
         return menu
     }
 
     private static func item(_ title: String, _ action: Selector, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command, target: AnyObject? = nil) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        let item = NSMenuItem(title: title.cobaltText, action: action, keyEquivalent: key)
         item.keyEquivalentModifierMask = modifiers
         item.target = target
         return item

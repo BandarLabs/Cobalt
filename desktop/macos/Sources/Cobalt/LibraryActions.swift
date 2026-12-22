@@ -32,26 +32,26 @@ struct LibraryActions: View {
         Sections {
             switch target.app {
             case .frame:
-                Section("Photo Library") {
-                    Button("Save Album Preview…") {
+                Section("Photo Library".cobaltText) {
+                    Button("Save Album Preview…".cobaltText) {
                         guard let album = chooseFiles([], many: false, folders: true, prompt: "Choose Album").first,
                               let out = saveToolFile("Album Preview") else { return }
                         session.submit(target, "Preparing preview…", ToolCommand(["frame", "preview", album.path, "--out", out.path]),
                                        success: "Album preview saved.", show: out.appendingPathComponent("index.html"))
                     }
-                    Button("Restore Previous Photos…") { restore = true }
+                    Button("Restore Previous Photos…".cobaltText) { restore = true }
                         .confirmationDialog("Restore the previous photos on \(target.reader)?", isPresented: $restore) {
-                            Button("Restore Photos", role: .destructive) {
+                            Button("Restore Photos".cobaltText, role: .destructive) {
                                 session.perform(target, "Restoring photos…") {
                                     _ = try await ToolCommand(["frame", "restore"], reader: target.reader).run()
                                     if store.panelReader == target.reader { await store.loadFrame() }
                                     return ("Previous photos restored.", nil)
                                 }
                             }
-                        } message: { Text("This undoes the last transfer or removal in Frame. Photos added in that transfer will be removed.") }
+                        } message: { Text("This undoes the last transfer or removal in Frame. Photos added in that transfer will be removed.".cobaltText) }
                 }
             case .birds:
-                Section("Send a Saved Sighting") {
+                Section("Send a Saved Sighting".cobaltText) {
                     ToolFileRow(label: "Snapshot", file: snapshot) {
                         if let url = chooseFiles([.json], many: false).first { snapshot = url }
                     }
@@ -68,8 +68,8 @@ struct LibraryActions: View {
                 }
             case .syncthing:
                 if let sync = store.panels.sync.value, sync.setUp {
-                    Section("Sync on This Mac") {
-                        Button("Review Folders") {
+                    Section("Sync on This Mac".cobaltText) {
+                        Button("Review Folders".cobaltText) {
                             session.perform(target, "Checking folders…") {
                                 let data = try await ToolCommand(["sync", "plan", "--json"]).run()
                                 let plan = try JSONDecoder().decode(FolderPlan.self, from: data)
@@ -85,12 +85,12 @@ struct LibraryActions: View {
                     }
                 }
             case .vault:
-                Section("Other Notes") {
+                Section("Other Notes".cobaltText) {
                     if let notes = store.panels.notes.value?.notes.filter({ !$0.synced }), !notes.isEmpty {
-                        Button("Remove a Note…") { removingNote = true }
+                        Button("Remove a Note…".cobaltText) { removingNote = true }
                             .sheet(isPresented: $removingNote) { RemoveNote(target: target, notes: notes) }
                     }
-                    Button("Preview Markdown File…") {
+                    Button("Preview Markdown File…".cobaltText) {
                         guard let file = chooseFiles([UTType(filenameExtension: "md") ?? .plainText], many: false).first else { return }
                         session.submit(target, "Reading note…", ToolCommand(["vault", "preview", file.path]))
                     }
@@ -98,7 +98,7 @@ struct LibraryActions: View {
                         if let url = chooseFiles([], many: false, folders: true).first { synced = url }
                     }
                     if let synced {
-                        Text("This updates the separate synced shelf. It leaves notes sent above alone.")
+                        Text("This updates the separate synced shelf. It leaves notes sent above alone.".cobaltText)
                             .foregroundStyle(.secondary)
                         Button("Update Synced Shelf on \(target.reader)") {
                             session.submit(target, "Updating synced notes…",
@@ -108,7 +108,7 @@ struct LibraryActions: View {
                     }
                 }
             case .flashcards:
-                Section("Local Collection") { CollectionActions(target: target) }
+                Section("Local Collection".cobaltText) { CollectionActions(target: target) }
             default: EmptyView()
             }
         }
@@ -135,22 +135,22 @@ private struct CollectionActions: View {
             }
         }
         HStack {
-            Button("Create from Anki…") { convert(merge: false) }
-            if collection != nil { Button("Merge Deck into Copy…") { convert(merge: true) } }
+            Button("Create from Anki…".cobaltText) { convert(merge: false) }
+            if collection != nil { Button("Merge Deck into Copy…".cobaltText) { convert(merge: true) } }
         }
         if let collection {
             HStack {
-                Button("Save Preview…") {
+                Button("Save Preview…".cobaltText) {
                     guard let out = saveToolFile("Card.html", type: .html) else { return }
                     session.submit(target, "Preparing preview…",
                                    ToolCommand(["flashcards", "preview", collection.path, "--out", out.path]),
                                    success: "Preview saved.", show: out)
                 }
                 Spacer()
-                Button("Send over Wi-Fi…") { useCable = false; replacing = true }
-                if mount != nil { Button("Copy over USB…") { useCable = true; replacing = true } }
+                Button("Send over Wi-Fi…".cobaltText) { useCable = false; replacing = true }
+                if mount != nil { Button("Copy over USB…".cobaltText) { useCable = true; replacing = true } }
             }.confirmationDialog("Replace the collection on \(target.reader)?", isPresented: $replacing) {
-                Button("Replace Collection", role: .destructive) {
+                Button("Replace Collection".cobaltText, role: .destructive) {
                     let command: ToolCommand
                     if useCable {
                         guard let mount else { return }
@@ -160,12 +160,12 @@ private struct CollectionActions: View {
                     }
                     session.submit(target, "Copying collection…", command, success: "Collection copied to \(target.reader).")
                 }
-            } message: { Text("This replaces every deck on the reader. Grades are kept.") }
+            } message: { Text("This replaces every deck on the reader. Grades are kept.".cobaltText) }
         }
         HStack {
-            Button("Check Importer") { session.submit(target, "Checking importer…", ToolCommand(["flashcards", "status"])) }
+            Button("Check Importer".cobaltText) { session.submit(target, "Checking importer…", ToolCommand(["flashcards", "status"])) }
             Spacer()
-            Button("Save Review Log…") {
+            Button("Save Review Log…".cobaltText) {
                 guard let mount, let out = saveToolFile("Reviews.ndjson") else { return }
                 session.submit(target, "Saving reviews…", ToolCommand(["flashcards", "export-review-log", "--kobo-root", mount, out.path]),
                                success: "Review log saved.", show: out)
@@ -212,15 +212,15 @@ private struct RemoveNote: View {
         let matches = notes.filter { query.isEmpty || $0.path.localizedCaseInsensitiveContains(query) }
         VStack(alignment: .leading, spacing: 12) {
             Text("Notes on \(target.reader)").font(.title2.weight(.semibold))
-            TextField("Find a note", text: $query)
+            TextField("Find a note".cobaltText, text: $query)
             List(matches, selection: $selection) { note in Text(note.path).tag(note.id) }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel".cobaltText) { dismiss() }.keyboardShortcut(.cancelAction)
                 if let note = matches.first(where: { $0.id == selection }) {
-                    Button("Remove…", role: .destructive) { confirming = true }
+                    Button("Remove…".cobaltText, role: .destructive) { confirming = true }
                         .confirmationDialog("Remove “\(note.path)” from \(target.reader)?", isPresented: $confirming) {
-                            Button("Remove Note", role: .destructive) {
+                            Button("Remove Note".cobaltText, role: .destructive) {
                                 session.perform(target, "Removing note…") {
                                     _ = try await ToolCommand(["vault", "rm", note.id], reader: target.reader).run()
                                     if store.panelReader == target.reader { await store.loadNotes() }
@@ -228,7 +228,7 @@ private struct RemoveNote: View {
                                 }
                                 dismiss()
                             }
-                        } message: { Text("The file on this Mac stays in place. Sending the folder again will add it back.") }
+                        } message: { Text("The file on this Mac stays in place. Sending the folder again will add it back.".cobaltText) }
                 }
             }
         }.padding(20).frame(width: 470, height: 390)

@@ -46,16 +46,16 @@ struct ImportPanel: View {
 
     var body: some View {
         Sections {
-            Section("On This Mac") {
+            Section("On This Mac".cobaltText) {
                 if let file {
                     ToolFileRow(label: "File", file: file, action: choose)
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "arrow.down.doc").font(.title).foregroundStyle(.secondary)
                             .accessibilityHidden(true)
-                        Text("Drop a file here").font(.headline)
+                        Text("Drop a file here".cobaltText).font(.headline)
                         Text(formats.joined(separator: ", ").uppercased()).foregroundStyle(.secondary)
-                        Button("Choose File…", action: choose).buttonStyle(.borderedProminent)
+                        Button("Choose File…".cobaltText, action: choose).buttonStyle(.borderedProminent)
                     }
                     .padding(.vertical, 18).frame(maxWidth: .infinity)
                     .background(hovering ? Color.accentColor.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -66,11 +66,11 @@ struct ImportPanel: View {
                     } isTargeted: { hovering = $0 }
                 }
                 if app == .needles, let file {
-                    TextField("Pattern title", text: $name)
-                    TextField("Section", text: $section, prompt: Text("Optional heading"))
+                    TextField("Pattern title".cobaltText, text: $name)
+                    TextField("Section".cobaltText, text: $section, prompt: Text("Optional heading".cobaltText))
                     HStack {
-                        Button("Update Preview") { preview(file) }
-                        Button("Save Markdown…") {
+                        Button("Update Preview".cobaltText) { preview(file) }
+                        Button("Save Markdown…".cobaltText) {
                             guard let out = saveToolFile("Pattern.md") else { return }
                             session.submit(target, "Preparing pattern…", ToolCommand(["needles", "prepare", file.path] + options + ["--out", out.path]),
                                            success: "Pattern saved.", show: out)
@@ -78,8 +78,8 @@ struct ImportPanel: View {
                     }
                 }
                 if app == .nonograms, let puzzles {
-                    TextField("Puzzle name", text: $name)
-                    Picker("Grid", selection: $size) {
+                    TextField("Puzzle name".cobaltText, text: $name)
+                    Picker("Grid".cobaltText, selection: $size) {
                         ForEach(puzzles.sizes, id: \.self) { side in Text("\(side) × \(side)").tag(side) }
                     }
                     if let index = puzzles.sizes.firstIndex(of: size), puzzles.grids.indices.contains(index) {
@@ -87,7 +87,7 @@ struct ImportPanel: View {
                     }
                 }
                 if let cover {
-                    Image(nsImage: cover).resizable().scaledToFit().frame(maxHeight: 195).accessibilityLabel("Comic cover")
+                    Image(nsImage: cover).resizable().scaledToFit().frame(maxHeight: 195).accessibilityLabel("Comic cover".cobaltText)
                 }
                 if !summary.isEmpty {
                     Text(summary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -102,7 +102,7 @@ struct ImportPanel: View {
                             .disabled(checkedOptions == nil || (app == .needles && checkedOptions != options)
                                       || (app == .nonograms && (size == 0 || name.isEmpty || name.count > 48)))
                             .confirmationDialog("\(replacement) on \(target.reader)?", isPresented: $confirming) {
-                                Button("Replace and Send", role: .destructive) { send(file) }
+                                Button("Replace and Send".cobaltText, role: .destructive) { send(file) }
                             } message: {
                                 Text(app == .parser ? "Other stories will stay on your Kobo." :
                                      app == .panels ? "Other comics waiting for import will be removed. Your library won’t change." :
@@ -112,12 +112,12 @@ struct ImportPanel: View {
                 }
             }
             if app == .needles {
-                Section("PDF Converter") {
+                Section("PDF Converter".cobaltText) {
                     HStack {
-                        Button("Check Installation") { session.submit(target, "Checking converter…", ToolCommand(["needles", "converter", "status"])) }
-                        Button("Install…") { converter = true }
+                        Button("Check Installation".cobaltText) { session.submit(target, "Checking converter…", ToolCommand(["needles", "converter", "status"])) }
+                        Button("Install…".cobaltText) { converter = true }
                     }.confirmationDialog("Install the PDF converter on this Mac?", isPresented: $converter) {
-                        Button("Install") { session.submit(target, "Installing converter…", ToolCommand(["needles", "converter", "install"])) }
+                        Button("Install".cobaltText) { session.submit(target, "Installing converter…", ToolCommand(["needles", "converter", "install"])) }
                     }
                 }
             }

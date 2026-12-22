@@ -16,35 +16,35 @@ struct SidekickPanel: View {
 
     var body: some View {
         Sections {
-            Section("Connection") {
-                LabeledContent("Mac helper") {
+            Section("Connection".cobaltText) {
+                LabeledContent("Mac helper".cobaltText) {
                     if let status {
                         Label(status.running ? "Running" : "Stopped", systemImage: status.running ? "checkmark.circle" : "pause.circle")
                         if status.running {
                             if status.managed {
-                                Button("Stop…") { stopping = true }
+                                Button("Stop…".cobaltText) { stopping = true }
                             } else {
-                                Text("Started outside Cobalt").foregroundStyle(.secondary)
+                                Text("Started outside Cobalt".cobaltText).foregroundStyle(.secondary)
                             }
                         } else {
-                            Button("Start") { change("run", "Starting Sidekick…", "Sidekick is running.") }
+                            Button("Start".cobaltText) { change("run", "Starting Sidekick…", "Sidekick is running.") }
                                 .buttonStyle(.borderedProminent)
                         }
                     } else if refreshing { ProgressView().controlSize(.small) }
                 }
                 if let status, status.running {
-                    LabeledContent("Reader connection") {
+                    LabeledContent("Reader connection".cobaltText) {
                         Text(status.watching.map { $0 ? "A reader is connected" : "Waiting for a reader" } ?? "Status unavailable")
                     }
                     if status.watching != true {
-                        Text("Open Sidekick on your Kobo. Until it connects, requests stay in Terminal.")
+                        Text("Open Sidekick on your Kobo. Until it connects, requests stay in Terminal.".cobaltText)
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
-                    Button("Send Test Question") {
+                    Button("Send Test Question".cobaltText) {
                         session.testSidekick(target)
                     }.disabled(status.watching != true)
                 }
-                Toggle("Render web pages for Browse", isOn: Binding(
+                Toggle("Render web pages for Browse".cobaltText, isOn: Binding(
                     get: { rendering ?? status?.browse?.on ?? true },
                     set: { render($0) }
                 ))
@@ -54,19 +54,19 @@ struct SidekickPanel: View {
                 }
                 if !problem.isEmpty { Text(problem).foregroundStyle(.secondary) }
                 HStack {
-                    Button("Refresh") { Task { await refresh() } }
+                    Button("Refresh".cobaltText) { Task { await refresh() } }
                         .disabled(refreshing)
                     Spacer()
                     PairSidekick(target: target)
                 }
             }
-            Section("Permission Requests") {
-                Picker("Coding tool", selection: $agent) {
-                    Text("Codex").tag("codex")
-                    Text("Claude Code").tag("claude")
+            Section("Permission Requests".cobaltText) {
+                Picker("Coding tool".cobaltText, selection: $agent) {
+                    Text("Codex".cobaltText).tag("codex")
+                    Text("Claude Code".cobaltText).tag("claude")
                 }
-                LabeledContent("Send permission requests to Sidekick") {
-                    Button("Connect…") { installing = true }
+                LabeledContent("Send permission requests to Sidekick".cobaltText) {
+                    Button("Connect…".cobaltText) { installing = true }
                 }
             }
         }
@@ -82,19 +82,19 @@ struct SidekickPanel: View {
             } while !Task.isCancelled
         }
         .alert("Connect \(agent == "codex" ? "Codex" : "Claude Code") to Sidekick?", isPresented: $installing) {
-            Button("Cancel", role: .cancel) {}
-            Button("Connect") {
+            Button("Cancel".cobaltText, role: .cancel) {}
+            Button("Connect".cobaltText) {
                 session.submit(target, "Connecting…", ToolCommand(["sidekick", "setup", agent]),
                                success: "Connected. Start a new session in your coding tool.")
             }
         } message: {
-            Text("Cobalt will add a hook to this coding tool’s settings on your Mac so you can answer its requests on your Kobo.")
+            Text("Cobalt will add a hook to this coding tool’s settings on your Mac so you can answer its requests on your Kobo.".cobaltText)
         }
         .alert("Stop Sidekick on this Mac?", isPresented: $stopping) {
-            Button("Cancel", role: .cancel) {}
-            Button("Stop", role: .destructive) { change("stop", "Stopping…", "Sidekick is stopped.") }
+            Button("Cancel".cobaltText, role: .cancel) {}
+            Button("Stop".cobaltText, role: .destructive) { change("stop", "Stopping…", "Sidekick is stopped.") }
         } message: {
-            Text("Deck and article sync also use this helper. Start it again here when you need them.")
+            Text("Deck and article sync also use this helper. Start it again here when you need them.".cobaltText)
         }
     }
 
@@ -143,15 +143,15 @@ struct PairSidekick: View {
             .sheet(isPresented: $pairing) {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Pair \(target.reader) with this Mac?").font(.title2.bold())
-                    Text("This updates the connection for Sidekick, Deck, Books and Paperterm. It replaces any previous Mac pairing for these apps.")
+                    Text("This updates the connection for Sidekick, Deck, Books and Paperterm. It replaces any previous Mac pairing for these apps.".cobaltText)
                         .fixedSize(horizontal: false, vertical: true)
-                    Toggle("Use Tailscale only", isOn: $tailnet)
+                    Toggle("Use Tailscale only".cobaltText, isOn: $tailnet)
                     Text(tailnet ? "Your Kobo will use only Tailscale to reach this Mac. Both devices need to be on your tailnet." : "To use your Kobo away from home, turn on Tailscale on both devices before pairing. Wi-Fi at home still works.")
                         .foregroundStyle(.secondary)
                     HStack {
                         Spacer()
-                        Button("Cancel") { pairing = false }.keyboardShortcut(.cancelAction)
-                        Button("Pair") {
+                        Button("Cancel".cobaltText) { pairing = false }.keyboardShortcut(.cancelAction)
+                        Button("Pair".cobaltText) {
                             pairing = false
                             let command = ToolCommand(["sidekick", "init"] + (tailnet ? ["--tailnet"] : []), reader: target.reader)
                             session.perform(target, "Pairing \(target.reader)…") {

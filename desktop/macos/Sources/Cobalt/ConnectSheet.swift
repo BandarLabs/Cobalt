@@ -75,7 +75,7 @@ struct ConnectSheet: View {
             SaidView(blocks: Said.reflow(job.text))
             HStack {
                 Spacer(minLength: 0)
-                Button("Done") { store.closeConnect() }
+                Button("Done".cobaltText) { store.closeConnect() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
@@ -99,29 +99,29 @@ struct ConnectSheet: View {
                         Notice(desk.problem, kind: .caution)
                     }
                     if nobody {
-                        Notice("Set up your Kobo in Reader before connecting this account.")
+                        Notice("Set up your Kobo in Reader before connecting this account.".cobaltText)
                     }
                 }
             }
             Section {
                 if form.asksServer {
-                    TextField("Server", text: $server, prompt: Text(form.serverExample))
+                    TextField("Server".cobaltText, text: $server, prompt: Text(form.serverExample))
                         .accessibilityLabel("The address of your \(form.service) server")
                 }
                 if form.asksUsername {
-                    TextField("Username", text: $username)
+                    TextField("Username".cobaltText, text: $username)
                         .textContentType(.username)
                 }
                 SecureField(secret, text: $token)
                     .onSubmit { connect(form) }
                 if readers.count > 1 {
-                    Picker("Reader", selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
+                    Picker("Reader".cobaltText, selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
                         ForEach(readers) { reader in
                             Text(reader.name).tag(reader.name)
                         }
                     }
                 } else if let only = readers.first {
-                    LabeledContent("Reader", value: only.name)
+                    LabeledContent("Reader".cobaltText, value: only.name)
                 }
             } footer: {
                 // Where the token is found, under the fields it goes in.
@@ -137,9 +137,9 @@ struct ConnectSheet: View {
                 ProgressView().controlSize(.small)
             }
             Spacer(minLength: 0)
-            Button("Cancel", role: .cancel) { store.closeConnect() }
+            Button("Cancel".cobaltText, role: .cancel) { store.closeConnect() }
                 .keyboardShortcut(.cancelAction)
-            Button("Connect") { connect(form) }
+            Button("Connect".cobaltText) { connect(form) }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!ready(form) || desk.starting || nobody)

@@ -54,7 +54,7 @@ struct ErrandPane: View {
         if errand == .check, readers.count > 1 {
             FactGrid(facts: []) {
                 GridRow {
-                    Text("Reader").foregroundStyle(.secondary)
+                    Text("Reader".cobaltText).foregroundStyle(.secondary)
                     SavedReaderPicker(readers: readers)
                 }
             }
@@ -62,7 +62,7 @@ struct ErrandPane: View {
             FactGrid(facts: [("Reader", only.name)])
         }
         if nobody {
-            Notice("Set up your Kobo in Reader before checking its connection.")
+            Notice("Set up your Kobo in Reader before checking its connection.".cobaltText)
         } else {
             SaidView(blocks: scene.points.map { .item($0) })
         }
@@ -114,7 +114,7 @@ struct ErrandPane: View {
             if store.errand.starting {
                 ProgressView().controlSize(.small)
             }
-            Button("Cancel", role: .cancel) { store.closeErrand() }
+            Button("Cancel".cobaltText, role: .cancel) { store.closeErrand() }
                 .keyboardShortcut(.cancelAction)
             Button(scene.verb) { Task { await store.startErrand() } }
                 .buttonStyle(.borderedProminent)
@@ -124,7 +124,7 @@ struct ErrandPane: View {
             EmptyView()
         case .done:
             if let newer = scene.newer {
-                Button("Not Now") { store.closeErrand() }
+                Button("Not Now".cobaltText) { store.closeErrand() }
                     .keyboardShortcut(.cancelAction)
                 if newer.app != nil {
                     Button("Open Cobalt \(newer.installed)") { Relaunch.open(newer) }
@@ -132,14 +132,14 @@ struct ErrandPane: View {
                         .keyboardShortcut(.defaultAction)
                 }
             } else {
-                Button("Done") { store.closeErrand() }
+                Button("Done".cobaltText) { store.closeErrand() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
         case .failed:
-            Button("Back") { store.closeErrand() }
+            Button("Back".cobaltText) { store.closeErrand() }
                 .keyboardShortcut(.cancelAction)
-            Button("Try Again") { Task { await store.startErrand() } }
+            Button("Try Again".cobaltText) { Task { await store.startErrand() } }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(store.errand.starting)
@@ -186,7 +186,7 @@ struct SavedReaderPicker: View {
     var readers: [SavedReader]
 
     var body: some View {
-        Picker("Reader", selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
+        Picker("Reader".cobaltText, selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
             ForEach(readers) { reader in
                 Text(reader.name).tag(reader.name)
             }

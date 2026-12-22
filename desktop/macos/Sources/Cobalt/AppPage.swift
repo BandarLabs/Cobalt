@@ -103,21 +103,21 @@ private struct Found: View {
                 HStack(spacing: 10) {
                     switch offer {
                     case .get:
-                        Button("Install") { install() }
+                        Button("Install".cobaltText) { install() }
                             .buttonStyle(.borderedProminent)
                             .pill()
                             .controlSize(.large)
                             .disabled(store.appsBusy || locked)
                             .accessibilityLabel("Install \(entry.title)")
                     case .update:
-                        Button("Update") { install() }
+                        Button("Update".cobaltText) { install() }
                             .buttonStyle(.borderedProminent)
                             .pill()
                             .controlSize(.large)
                             .disabled(store.appsBusy || locked)
                             .accessibilityLabel("Update \(entry.title) to \(entry.version)")
                     case .installed:
-                        Label("Installed", systemImage: "checkmark.circle.fill")
+                        Label("Installed".cobaltText, systemImage: "checkmark.circle.fill")
                             .symbolRenderingMode(.hierarchical)
                             .foregroundStyle(.secondary)
                     case .none:
@@ -129,12 +129,12 @@ private struct Found: View {
                         }
                     }
                     if entry.isInstalled, store.toolsMatchStore, let tool = PanelApp(rawValue: entry.id), store.panelApps.contains(tool) {
-                        Button("Open Tool") { store.panel = tool }
+                        Button("Open Tool".cobaltText) { store.panel = tool }
                             .accessibilityLabel("Open \(entry.title) in Reader Tools")
                     }
                     if entry.isInstalled, store.appsTarget != nil {
                         Menu {
-                            Button("Remove…", role: .destructive) { Questions.askToRemove(id: entry.id, title: entry.title, store: store) }
+                            Button("Remove…".cobaltText, role: .destructive) { Questions.askToRemove(id: entry.id, title: entry.title, store: store) }
                                 .disabled(store.appsBusy || locked)
                         } label: {
                             Image(systemName: "ellipsis.circle")
@@ -210,10 +210,10 @@ private struct Found: View {
                                    command.hasPrefix("kobo connect ") || (command.hasPrefix("kobo secret set ") && command.contains(" --app ")) {
                                     // The step that was a command to copy is
                                     // a form here, which runs that command.
-                                    Button("Connect…") { store.openConnect(app: entry.id) }
+                                    Button("Connect…".cobaltText) { store.openConnect(app: entry.id) }
                                         .accessibilityLabel("Connect \(entry.title) to its account")
                                 } else if step.command == "kobo setup" {
-                                    Button("Set Up Reader") { store.place = .reader }
+                                    Button("Set Up Reader".cobaltText) { store.place = .reader }
                                 } else if let command = step.command, entry.isInstalled, store.toolsMatchStore,
                                           let tool = PanelApp.setupTool(command), store.readerTools.contains(tool) {
                                     Button("Open \(tool.title)") { store.panel = tool }
@@ -236,7 +236,7 @@ private struct Found: View {
         let rows = StoreWords.information(entry)
         if !rows.isEmpty {
             Sections {
-                Section("Information") {
+                Section("Information".cobaltText) {
                     ForEach(rows) { row in
                         LabeledContent(row.label) {
                             VStack(alignment: .trailing, spacing: 2) {

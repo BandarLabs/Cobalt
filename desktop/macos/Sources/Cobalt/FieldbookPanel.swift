@@ -14,17 +14,17 @@ struct FieldbookPanel: View {
 
     var body: some View {
         Sections {
-            Section("Field Pack") {
+            Section("Field Pack".cobaltText) {
                 HStack {
-                    Button("Open Pack…") { choosePack(false) }
-                    Button("Open Pack Folder…") { choosePack(true) }
+                    Button("Open Pack…".cobaltText) { choosePack(false) }
+                    Button("Open Pack Folder…".cobaltText) { choosePack(true) }
                     Spacer()
-                    Button("List on Kobo") { session.submit(target, "Reading packs…", ToolCommand(["fieldbook", "ls"], reader: target.reader)) }
+                    Button("List on Kobo".cobaltText) { session.submit(target, "Reading packs…", ToolCommand(["fieldbook", "ls"], reader: target.reader)) }
                 }
                 if let pack {
-                    LabeledContent("Selected", value: pack.lastPathComponent)
+                    LabeledContent("Selected".cobaltText, value: pack.lastPathComponent)
                     if !pack.hasDirectoryPath {
-                        Button("Download Bird Photos…") {
+                        Button("Download Bird Photos…".cobaltText) {
                             guard let out = saveToolFile("Field Pack") else { return }
                             session.perform(target, "Downloading photos…") {
                                 _ = try await ToolCommand(["fieldbook", "photos", pack.path, "--out", out.path]).run()
@@ -33,28 +33,28 @@ struct FieldbookPanel: View {
                             }
                         }
                     }
-                    Toggle("Replace all field packs on your Kobo", isOn: $replace)
+                    Toggle("Replace all field packs on your Kobo".cobaltText, isOn: $replace)
                     Button(replace ? "Review and Send…" : "Send to \(target.reader)") {
                         if replace { confirming = true } else { send(pack) }
                     }.buttonStyle(.borderedProminent)
                         .confirmationDialog("Replace all field packs on \(target.reader)?", isPresented: $confirming) {
-                            Button("Replace and Send", role: .destructive) { send(pack) }
+                            Button("Replace and Send".cobaltText, role: .destructive) { send(pack) }
                         }
                 }
             }
-            Section("Create a Pack") {
+            Section("Create a Pack".cobaltText) {
                 ToolFileRow(label: "Species list", file: csv) {
                     if let source = chooseFiles([.commaSeparatedText], many: false).first {
                         csv = source
                         title = source.deletingPathExtension().lastPathComponent
                     }
                 }
-                Text("Choose an eBird CSV with Common Name and Scientific Name columns.")
+                Text("Choose an eBird CSV with Common Name and Scientific Name columns.".cobaltText)
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let csv {
-                    TextField("Title", text: $title)
-                    TextField("Region", text: $region, prompt: Text("Optional"))
-                    Button("Save Pack…") {
+                    TextField("Title".cobaltText, text: $title)
+                    TextField("Region".cobaltText, text: $region, prompt: Text("Optional".cobaltText))
+                    Button("Save Pack…".cobaltText) {
                         guard let out = saveToolFile("Field Pack.json", type: .json) else { return }
                         let args = ["fieldbook", "new", csv.path, "--title", title, "--out", out.path] + (region.isEmpty ? [] : ["--region", region])
                         session.perform(target, "Creating pack…") {
@@ -66,8 +66,8 @@ struct FieldbookPanel: View {
                     }.disabled(title.isEmpty)
                 }
             }
-            Section("From Your Kobo") {
-                Button("Save Checklist…") {
+            Section("From Your Kobo".cobaltText) {
+                Button("Save Checklist…".cobaltText) {
                     guard let out = saveToolFile("Checklist.csv", type: .commaSeparatedText) else { return }
                     session.submit(target, "Receiving checklist…", ToolCommand(["fieldbook", "export", "--out", out.path], reader: target.reader),
                                    success: "Checklist saved.", show: out)

@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// Everything in the window: the three places down the side and the one
 /// that is open beside them.
 struct RootView: View {
+    @AppStorage(InterfaceLanguage.key) private var interfaceLanguage = "en"
     @EnvironmentObject private var store: Companion
     @EnvironmentObject private var desk: Desk
 
@@ -34,10 +35,11 @@ struct RootView: View {
                     .navigationSubtitle(store.panelReader ?? "")
             } else {
                 detail
-                    .navigationTitle(store.place == .reader ? Chrome.readerTitle(store.chosen) : store.place.title)
+                    .navigationTitle(store.place == .reader ? Chrome.readerTitle(store.chosen) : store.place.title.cobaltText)
                     .navigationSubtitle(subtitle)
             }
         }
+        .environment(\.locale, Locale(identifier: interfaceLanguage))
         .sheet(isPresented: $desk.showCommands) {
             CommandReference().environmentObject(store).environmentObject(desk)
         }
@@ -95,7 +97,7 @@ struct RootView: View {
             EmptyState(lost.headline, message: lost.detail) {
                 EmptySymbol("exclamationmark.triangle")
             } actions: {
-                Button("Start Again") { Task { await store.start() } }
+                Button("Start Again".cobaltText) { Task { await store.start() } }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }

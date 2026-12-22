@@ -26,6 +26,7 @@ pub use wallpaper::{
     SLEEPING,
 };
 pub mod keyboard;
+pub mod language;
 mod pencil;
 mod wallpaper;
 pub use board::{BoardCell, BoardClue, BoardMark, BoardSurface};

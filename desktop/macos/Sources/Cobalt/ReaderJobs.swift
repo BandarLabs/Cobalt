@@ -104,7 +104,7 @@ struct PlanPane: View {
             if starting {
                 ProgressView().controlSize(.small)
             }
-            Button("Cancel", role: .cancel) { store.closePlan() }
+            Button("Cancel".cobaltText, role: .cancel) { store.closePlan() }
                 .keyboardShortcut(.cancelAction)
                 .disabled(starting)
             Button(verb, role: plan.undo ? .destructive : nil) {
@@ -173,9 +173,9 @@ struct RepairPane: View {
             if starting {
                 ProgressView().controlSize(.small)
             }
-            Button("Cancel", role: .cancel) { store.closeRepairPlan() }
+            Button("Cancel".cobaltText, role: .cancel) { store.closeRepairPlan() }
                 .keyboardShortcut(.cancelAction)
-            Button("Repair") {
+            Button("Repair".cobaltText) {
                 starting = true
                 Task {
                     await store.agreeToRepair()
@@ -220,18 +220,18 @@ struct JobPane: View {
                         EmptyView()
                     case .done:
                         if let folder = scene.backedUp {
-                            Button("Show in Finder") {
+                            Button("Show in Finder".cobaltText) {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
                             }
                         }
-                        Button("Done") { Task { await store.dismissReaderJob() } }
+                        Button("Done".cobaltText) { Task { await store.dismissReaderJob() } }
                             .buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction)
                     case .failed:
-                        Button("Back") { Task { await store.dismissReaderJob() } }
+                        Button("Back".cobaltText) { Task { await store.dismissReaderJob() } }
                             .keyboardShortcut(.cancelAction)
                         if job.again != nil {
-                            Button("Try Again") { Task { await store.tryReaderJobAgain() } }
+                            Button("Try Again".cobaltText) { Task { await store.tryReaderJobAgain() } }
                                 .buttonStyle(.borderedProminent)
                                 .keyboardShortcut(.defaultAction)
                         }
@@ -289,9 +289,9 @@ struct JobPane: View {
             // A reader still mounted after a finished job has not seen what
             // was written to it, and pulling the cable now can lose the end
             // of it.
-            Notice("Eject your Kobo before unplugging it.") {
+            Notice("Eject your Kobo before unplugging it.".cobaltText) {
                 if store.computer?.ejects == true {
-                    Button("Eject Now") { Task { await store.eject(volume: reader.volume) } }
+                    Button("Eject Now".cobaltText) { Task { await store.eject(volume: reader.volume) } }
                         .disabled(store.reader.ejecting)
                 }
             }
@@ -494,13 +494,13 @@ struct SetupPane: View {
                 case .eject:
                     if let reader = mounted {
                         if store.computer?.ejects == true {
-                            Button("Eject") { Task { await store.ejectThenLook(volume: reader.volume) } }
+                            Button("Eject".cobaltText) { Task { await store.ejectThenLook(volume: reader.volume) } }
                                 .buttonStyle(.borderedProminent)
                                 .keyboardShortcut(.defaultAction)
                                 .disabled(store.reader.ejecting)
                         }
                     } else {
-                        Button("Find on Wi-Fi") { Task { await store.lookAgain() } }
+                        Button("Find on Wi-Fi".cobaltText) { Task { await store.lookAgain() } }
                             .buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction)
                     }
@@ -532,7 +532,7 @@ struct SetupPane: View {
     private var finding: some View {
         VStack(alignment: .leading, spacing: 4) {
             ProgressView(value: Double(min(setup.waited, setup.limit)), total: Double(max(setup.limit, 1)))
-                .accessibilityLabel("Looking for the reader")
+                .accessibilityLabel("Looking for the reader".cobaltText)
             Text("\(Said.elapsed(TimeInterval(setup.waited))) of \(Said.elapsed(TimeInterval(setup.limit)))")
                 .font(.callout)
                 .monospacedDigit()
@@ -550,10 +550,10 @@ struct SetupPane: View {
     private var ready: some View {
         Page {
             ReaderHeader(screen: .launcher) {
-                Label("Setup complete", systemImage: "checkmark.circle.fill")
+                Label("Setup complete".cobaltText, systemImage: "checkmark.circle.fill")
                     .font(.headline).foregroundStyle(.green)
                 Text(readyHeading).font(Faces.reader(26)).accessibilityAddTraits(.isHeader)
-                Text("You can now send books, articles and apps over Wi-Fi.")
+                Text("You can now send books, articles and apps over Wi-Fi.".cobaltText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Sections {
@@ -561,11 +561,11 @@ struct SetupPane: View {
                     Section {
                         notes
                         if setup.secured == false {
-                            Notice("Couldn’t verify whether other computers can manage this Kobo.", kind: .caution)
+                            Notice("Couldn’t verify whether other computers can manage this Kobo.".cobaltText, kind: .caution)
                         }
                     }
                 }
-                Section("Get started") {
+                Section("Get started".cobaltText) {
                     way("Send a Book or Article", "paperplane") { leave(for: .send) }
                     way("Browse Apps", "square.grid.2x2") { leave(for: .apps) }
                     if let name = setup.savedAs, !name.isEmpty {
@@ -590,7 +590,7 @@ struct SetupPane: View {
             }
             HStack {
                 Spacer(minLength: 0)
-                Button("Done") { Task { await store.dismissReaderJob() } }
+                Button("Done".cobaltText) { Task { await store.dismissReaderJob() } }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
@@ -649,9 +649,9 @@ struct LookAgainButtons: View {
 
     var body: some View {
         if stage == .notFound {
-            Button("Open Local Network Settings") { NSWorkspace.shared.open(Privacy.localNetwork(origin: store.origin).settings) }
+            Button("Open Local Network Settings".cobaltText) { NSWorkspace.shared.open(Privacy.localNetwork(origin: store.origin).settings) }
         }
-        Button("Scan Again") { Task { await store.lookAgain() } }
+        Button("Scan Again".cobaltText) { Task { await store.lookAgain() } }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
     }

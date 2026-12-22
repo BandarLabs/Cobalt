@@ -35,16 +35,16 @@ struct ToolFeedback: View {
                 Text(active == target ? session.progress : "\(active.app.title) · \(session.progress)")
                 Spacer()
                 if session.canStopWaiting {
-                    Button("Stop Waiting") { session.stopWaiting() }
+                    Button("Stop Waiting".cobaltText) { session.stopWaiting() }
                 }
             }.padding(.horizontal, Metrics.margin).padding(.top, 12)
         } else if let result = session.results[target] {
             Notice(result.message, kind: result.failed ? .caution : .done) {
                 if let file = result.file {
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+                    Button("Show in Finder".cobaltText) { NSWorkspace.shared.activateFileViewerSelecting([file]) }
                 }
                 Button { session.clear(target) } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).accessibilityLabel("Dismiss")
+                    .buttonStyle(.plain).accessibilityLabel("Dismiss".cobaltText)
             }.padding(.horizontal, Metrics.margin).padding(.top, 12)
         }
     }

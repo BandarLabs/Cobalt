@@ -47,7 +47,7 @@ struct PDFChoice: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(file.lastPathComponent).font(.headline).lineLimit(2)
             if let book {
-                Text("EPUB preview").font(.subheadline.bold())
+                Text("EPUB preview".cobaltText).font(.subheadline.bold())
                 Text(book.preview).font(.system(.body, design: .serif)).lineLimit(7)
             } else if converting {
                 ProgressView("Preparing text and checking scanned pages…").controlSize(.small)
@@ -57,18 +57,18 @@ struct PDFChoice: View {
                      : problem).foregroundStyle(.secondary)
             }
             HStack {
-                Button("Cancel", role: .cancel) { store.cancelFile() }
+                Button("Cancel".cobaltText, role: .cancel) { store.cancelFile() }
                 Spacer()
-                Button("Send PDF") { store.pdfConversion?.cancel(); Task { await store.offer(file: file, original: true) } }
+                Button("Send PDF".cobaltText) { store.pdfConversion?.cancel(); Task { await store.offer(file: file, original: true) } }
                 if let book {
-                    Button("Send EPUB") {
+                    Button("Send EPUB".cobaltText) {
                         Task {
                             await store.offer(file: book.url)
                             withExtendedLifetime(book) {}
                         }
                     }.buttonStyle(.borderedProminent)
                 } else if !converting {
-                    Button("Convert to EPUB") { converting = true }
+                    Button("Convert to EPUB".cobaltText) { converting = true }
                 }
             }
         }

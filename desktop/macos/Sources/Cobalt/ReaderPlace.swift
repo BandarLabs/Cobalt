@@ -73,25 +73,25 @@ struct ReaderPlace: View {
                    store.reader.plan == nil, store.reader.repair == nil, store.errand.open == nil,
                    !store.awaitingReader {
                     Button { desk.startAdding(store) } label: {
-                        Label("Add Reader", systemImage: "plus")
+                        Label("Add Reader".cobaltText, systemImage: "plus")
                     }
                     .labelStyle(.titleAndIcon)
                     .disabled(store.reader.planning || store.reader.ejecting)
-                    .help("Set up another Kobo with this Mac")
+                    .help("Set up another Kobo with this Mac".cobaltText)
                 }
                 if case .one(_, let among) = store.chosen, !among.isEmpty, store.reader.job == nil {
                     Button {
                         store.chooseAnother()
                     } label: {
-                        Label("Choose Another Reader", systemImage: "arrow.left.arrow.right")
+                        Label("Choose Another Reader".cobaltText, systemImage: "arrow.left.arrow.right")
                     }
-                    .help("Choose a different Kobo")
+                    .help("Choose a different Kobo".cobaltText)
                 }
                 if let reader = store.chosen.reader, store.computer?.ejects == true {
                     Button {
                         Task { await store.eject(volume: reader.volume) }
                     } label: {
-                        Label("Eject", systemImage: "eject")
+                        Label("Eject".cobaltText, systemImage: "eject")
                     }
                     .help("Eject the \(reader.model) so it can be unplugged")
                     .disabled(store.reader.ejecting || store.running.contains { $0.kind == .reader })
@@ -152,7 +152,7 @@ private struct SeveralReaders: View {
                 Section {
                     ForEach(readers) { reader in
                         LabeledContent {
-                            Button("Choose") { store.choose(volume: reader.volume) }
+                            Button("Choose".cobaltText) { store.choose(volume: reader.volume) }
                                 .accessibilityLabel("Choose the \(reader.model), \(diskName(of: reader))")
                         } label: {
                             Text(reader.model)
@@ -186,20 +186,20 @@ private struct OneReader: View {
         Page {
             ReaderHeader(screen: shellScreen(of: reader)) {
                 Text(reader.model).font(Faces.reader(26)).accessibilityAddTraits(.isHeader)
-                Label("Connected via USB", systemImage: "cable.connector")
+                Label("Connected via USB".cobaltText, systemImage: "cable.connector")
                     .font(.headline)
                 if let name = reader.savedAs {
                     Text("Saved as “\(name)”").foregroundStyle(.secondary)
                 }
                 if advice.primary == .install, reader.cobalt == nil, !locked {
-                    Text("Review what Cobalt will install before making changes.")
+                    Text("Review what Cobalt will install before making changes.".cobaltText)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !reader.supported, reader.cobalt == nil {
-                    Text("Installation unavailable").font(.headline)
+                    Text("Installation unavailable".cobaltText).font(.headline)
                     if store.computer?.ejects == true {
-                        Button("Eject Kobo") { Task { await store.eject(volume: reader.volume) } }
+                        Button("Eject Kobo".cobaltText) { Task { await store.eject(volume: reader.volume) } }
                             .controlSize(.large)
                             .disabled(store.reader.ejecting || !store.running.isEmpty)
                     }
@@ -254,7 +254,7 @@ private struct OneReader: View {
                 if !advice.reason.isEmpty {
                     if !reader.supported, reader.cobalt == nil {
                         if reader.refusal?.contains("cannot start Cobalt") == true {
-                            Notice("Your Kobo’s firmware can’t open Cobalt from the Kobo menu.",
+                            Notice("Your Kobo’s firmware can’t open Cobalt from the Kobo menu.".cobaltText,
                                    detail: "Nothing was installed. You can eject your Kobo and keep using it as usual.", kind: .caution)
                         } else {
                             Notice(Said.sentence(reader.refusal), detail: "Nothing was installed. You can safely eject your Kobo.", kind: .caution)
@@ -264,7 +264,7 @@ private struct OneReader: View {
                     }
                 }
                 if linking {
-                    Notice("Pair this Mac with your Kobo to send files.")
+                    Notice("Pair this Mac with your Kobo to send files.".cobaltText)
                 }
                 if !untested.isEmpty {
                     Notice(Said.sentence(untested), kind: .caution)
@@ -273,7 +273,7 @@ private struct OneReader: View {
                     Notice(Storage.readOnly, kind: .caution)
                 }
                 if another {
-                    Notice("Tap Connect on your other Kobo to see it here.")
+                    Notice("Tap Connect on your other Kobo to see it here.".cobaltText)
                 }
                 if let finding {
                     Notice(finding.said, kind: .caution)
@@ -287,20 +287,20 @@ private struct OneReader: View {
 
     @ViewBuilder
     private func about(_ advice: ReaderAdvice) -> some View {
-        Section("About") {
+        Section("About".cobaltText) {
             if let firmware = reader.firmware, !firmware.isEmpty {
                 fact("Firmware", firmware)
             }
             fact("Cobalt", cobalt)
             fact("On this Mac", store.computer?.release.map { "Cobalt \($0)" } ?? "No release")
             if reader.cobalt != nil || reader.backup != nil {
-                LabeledContent("Last backup") {
+                LabeledContent("Last backup".cobaltText) {
                     Text(Advice.lastBackup(reader.backup))
                         .monospacedDigit()
                     if reader.cobalt != nil {
                         // Reading only, so a reader mounted read-only can
                         // still be backed up.
-                        Button("Back Up Now") { Task { await store.backUpReader() } }
+                        Button("Back Up Now".cobaltText) { Task { await store.backUpReader() } }
                             .controlSize(.small)
                             .disabled(store.reader.planning)
                     }
@@ -310,17 +310,17 @@ private struct OneReader: View {
                 fact("Free space", Advice.fileSize(free))
             }
             if repairs || advice.removable || (advice.repair && !linking) {
-                LabeledContent("Maintenance") {
+                LabeledContent("Maintenance".cobaltText) {
                     if repairs {
-                        Button("Repair…") { Task { await store.openRepairPlan() } }
+                        Button("Repair…".cobaltText) { Task { await store.openRepairPlan() } }
                     }
                     if advice.removable || (advice.repair && !linking) {
-                        Menu("More Actions") {
+                        Menu("More Actions".cobaltText) {
                             if advice.repair, !linking {
-                                Button("Install Again…") { plan(false) }
+                                Button("Install Again…".cobaltText) { plan(false) }
                             }
                             if advice.removable {
-                                Button("Remove Cobalt…", role: .destructive) { plan(true) }
+                                Button("Remove Cobalt…".cobaltText, role: .destructive) { plan(true) }
                             }
                         }
                         .fixedSize()
@@ -356,11 +356,11 @@ private struct OneReader: View {
             if store.reader.planning {
                 ProgressView()
                     .controlSize(.small)
-                    .accessibilityLabel("Reading what would change")
+                    .accessibilityLabel("Reading what would change".cobaltText)
             }
             switch advice.primary {
             case .install:
-                Button("Review Installation…") { plan(false) }
+                Button("Review Installation…".cobaltText) { plan(false) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(locked)
@@ -371,14 +371,14 @@ private struct OneReader: View {
                     .disabled(locked)
             case nil:
                 if linking {
-                    Button("Pair This Mac…") { plan(false) }
+                    Button("Pair This Mac…".cobaltText) { plan(false) }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                         .disabled(locked)
                 }
             }
             if updatesComputer {
-                Button("Update Cobalt on This Mac…") { store.open(errand: .update) }
+                Button("Update Cobalt on This Mac…".cobaltText) { store.open(errand: .update) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
@@ -403,7 +403,7 @@ struct SavedReaders: View {
 
     var body: some View {
         if !store.saved.isEmpty {
-            Section("Saved Readers") {
+            Section("Saved Readers".cobaltText) {
                 if store.chosen != .none, !store.reader.scanError.isEmpty {
                     Notice(store.reader.scanError, kind: .caution)
                 }
@@ -449,7 +449,7 @@ struct SavedReaders: View {
 
     @ViewBuilder
     private func choices(for link: SavedLink) -> some View {
-        Button("Settings…") { openSettings(of: link) }
+        Button("Settings…".cobaltText) { openSettings(of: link) }
         Divider()
         ReaderOptions(link: link)
     }
@@ -524,7 +524,7 @@ struct KeepWifiOn: View {
                 LabeledContent(Self.title) {
                     ProgressView()
                         .controlSize(.small)
-                        .accessibilityLabel("Reading the Wi-Fi setting")
+                        .accessibilityLabel("Reading the Wi-Fi setting".cobaltText)
                 }
             } else {
                 Toggle(isOn: Binding(

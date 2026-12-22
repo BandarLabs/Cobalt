@@ -53,28 +53,28 @@ struct DeckPanel: View {
 
     var body: some View {
         Sections {
-            Section("On This Mac") {
+            Section("On This Mac".cobaltText) {
                 if let page, let layout {
                     pagePicker(layout).pickerStyle(.menu)
                     HStack {
-                        Button("New Page…") { editing = PadDraft(page: "", number: 1, key: nil) }
+                        Button("New Page…".cobaltText) { editing = PadDraft(page: "", number: 1, key: nil) }
                             .disabled(layout.pages.count >= 32)
                         presets
                     }
                     pads(page)
-                    Text("Changes are saved on this Mac. A paired Deck picks them up automatically.")
+                    Text("Changes are saved on this Mac. A paired Deck picks them up automatically.".cobaltText)
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 } else if layout != nil {
-                    Text("Start with your own pad or choose a set of shortcuts.")
+                    Text("Start with your own pad or choose a set of shortcuts.".cobaltText)
                     HStack {
-                        Button("Add First Pad…") { editing = PadDraft(page: "Home", number: 1, key: nil) }
+                        Button("Add First Pad…".cobaltText) { editing = PadDraft(page: "Home", number: 1, key: nil) }
                             .buttonStyle(.borderedProminent)
                         presets
                     }
                 } else if problem.isEmpty { ProgressView().controlSize(.small) }
                 if !problem.isEmpty { Text(problem).foregroundStyle(.secondary) }
                 HStack {
-                    Button("Reload") { Task { await load() } }
+                    Button("Reload".cobaltText) { Task { await load() } }
                     Spacer()
                     Button("Send Layout to \(target.reader)") {
                         session.submit(target, "Sending layout…", ToolCommand(["deck", "push"], reader: target.reader),
@@ -82,14 +82,14 @@ struct DeckPanel: View {
                     }.disabled(page == nil)
                 }
             }
-            Section("Connection") {
-                Text("Deck uses the Sidekick helper to run actions on this Mac.").foregroundStyle(.secondary)
+            Section("Connection".cobaltText) {
+                Text("Deck uses the Sidekick helper to run actions on this Mac.".cobaltText).foregroundStyle(.secondary)
                 HStack {
                     PairSidekick(target: target)
                     if store.readerTools.contains(.sidekick) {
-                        Button("Open Sidekick") { store.panel = .sidekick }
+                        Button("Open Sidekick".cobaltText) { store.panel = .sidekick }
                     } else {
-                        Button("Start Helper") { session.submit(target, "Starting…", ToolCommand(["sidekick", "run"]), success: "Sidekick is running.") }
+                        Button("Start Helper".cobaltText) { session.submit(target, "Starting…", ToolCommand(["sidekick", "run"]), success: "Sidekick is running.") }
                     }
                 }
             }
@@ -111,7 +111,7 @@ struct DeckPanel: View {
     }
 
     private var presets: some View {
-        Menu("Add Preset") {
+        Menu("Add Preset".cobaltText) {
             ForEach(["Media", "Focus", "Apps", "Home", "Build"], id: \.self) { name in
                 Button(name == "Build" ? "Build a Project…" : name == "Home" ? "Home Controls" : name) {
                     preset(name)
@@ -121,7 +121,7 @@ struct DeckPanel: View {
         }
         .fixedSize()
         .disabled((layout?.pages.count ?? 0) >= 32)
-        .help("Add a new page of editable shortcuts. Existing pages stay as they are.")
+        .help("Add a new page of editable shortcuts. Existing pages stay as they are.".cobaltText)
     }
 
     private func pads(_ page: DeckLayout.Page) -> some View {
@@ -161,7 +161,7 @@ struct DeckPanel: View {
                 }
             }
             if count < 15 {
-                Button("Add Pad…") { editing = PadDraft(page: page.name, number: count + 1, key: nil) }
+                Button("Add Pad…".cobaltText) { editing = PadDraft(page: page.name, number: count + 1, key: nil) }
             }
         }.padding(.vertical, 6)
     }
@@ -203,32 +203,32 @@ private struct PadEditor: View {
             Text("Pad \(pad.number)").font(.title2.weight(.semibold))
             Form {
                 if pad.newPage {
-                    TextField("New page", text: $pad.page)
-                    if pages.contains(pad.page) { Text("Choose a different page name.").foregroundStyle(.secondary) }
+                    TextField("New page".cobaltText, text: $pad.page)
+                    if pages.contains(pad.page) { Text("Choose a different page name.".cobaltText).foregroundStyle(.secondary) }
                 }
                 else { LabeledContent("Page", value: pad.page) }
-                TextField("Label", text: $pad.label, prompt: Text("Up to 16 characters"))
-                TextField("Description", text: $pad.detail, prompt: Text("Optional, up to 40 characters"))
-                Picker("Icon", selection: $pad.icon) {
+                TextField("Label".cobaltText, text: $pad.label, prompt: Text("Up to 16 characters".cobaltText))
+                TextField("Description".cobaltText, text: $pad.detail, prompt: Text("Optional, up to 40 characters".cobaltText))
+                Picker("Icon".cobaltText, selection: $pad.icon) {
                     ForEach(deckIcons, id: \.name) { icon in
                         Label(icon.name.replacingOccurrences(of: "-", with: " ").capitalized,
                               systemImage: icon.symbol).tag(icon.name)
                     }
                 }
-                Picker("Action", selection: $pad.kind) {
-                    Text("Open App").tag("launch")
-                    Text("Open Website").tag("url")
-                    Text("Run Command").tag("run")
+                Picker("Action".cobaltText, selection: $pad.kind) {
+                    Text("Open App".cobaltText).tag("launch")
+                    Text("Open Website".cobaltText).tag("url")
+                    Text("Run Command".cobaltText).tag("run")
                 }.onChange(of: pad.kind) { _ in pad.value = "" }
                 TextField(pad.kind == "launch" ? "App name" : pad.kind == "url" ? "Web address" : "Command", text: $pad.value)
-                Toggle("Ask before running", isOn: $pad.confirm)
+                Toggle("Ask before running".cobaltText, isOn: $pad.confirm)
             }
-            Text("Anyone using a paired Kobo can run this action on your Mac. Only save actions you trust.")
+            Text("Anyone using a paired Kobo can run this action on your Mac. Only save actions you trust.".cobaltText)
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save Pad") { save(pad) }.keyboardShortcut(.defaultAction).disabled(!pad.valid || (pad.newPage && pages.contains(pad.page)))
+                Button("Cancel".cobaltText) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save Pad".cobaltText) { save(pad) }.keyboardShortcut(.defaultAction).disabled(!pad.valid || (pad.newPage && pages.contains(pad.page)))
             }
         }.padding(22).frame(width: 450)
     }

@@ -59,6 +59,16 @@ pub const GOODBYE: &str = "/api/goodbye";
 /// new one to the test.
 pub const ROUTES: &[Route] = &[
     Route {
+        method: "GET",
+        path: "/api/language",
+        handle: web_languages,
+    },
+    Route {
+        method: "POST",
+        path: "/api/language/set",
+        handle: choose_web_language,
+    },
+    Route {
         method: "POST",
         path: "/api/anki/downloads",
         handle: anki::change,
@@ -647,6 +657,43 @@ fn release_here(named: Option<&Path>) -> Result<String, String> {
         ));
     }
     Ok(manifest.version)
+}
+
+// The preference is stored beside the saved reader list, never on a reader.
+// Port numbers change every launch, so browser localStorage cannot keep it.
+fn web_languages(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
+    use kobo_ui::language::Language;
+    let selected = fs::read_to_string(readers::store_path().with_file_name("web-language"))
+        .ok()
+        .and_then(|s| Language::find(&s))
+        .map(Language::tag);
+    let languages = Language::all()
+        .map(|l| json!({"tag":l.tag(),"name":l.name()}))
+        .collect::<Vec<_>>();
+    Response::ok(
+        &json!({"selected":selected,"languages":languages,"catalog":include_str!("../../../../locales/web.tsv")}),
+    )
+}
+
+fn choose_web_language(_: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(e) => return e,
+    };
+    let Some(lang) = text(&body, "tag").and_then(kobo_ui::language::Language::find) else {
+        return bad("Unknown language.");
+    };
+    let path = readers::store_path().with_file_name("web-language");
+    let Some(directory) = path.parent() else {
+        return failed("No preferences folder.");
+    };
+    if fs::create_dir_all(directory)
+        .and_then(|()| fs::write(path, lang.tag()))
+        .is_err()
+    {
+        return failed("Could not save this language.");
+    }
+    Response::ok(&json!({"tag":lang.tag()}))
 }
 
 /// A string field of a JSON body.

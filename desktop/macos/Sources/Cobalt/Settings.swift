@@ -17,8 +17,8 @@ enum SettingsWindow {
 
         var title: String {
             switch self {
-            case .general: return "General"
-            case .browsers: return "Browsers"
+            case .general: return "General".cobaltText
+            case .browsers: return "Browsers".cobaltText
             }
         }
 
@@ -216,14 +216,14 @@ private struct AvailabilitySettings: View {
 
     var body: some View {
         Section {
-            Toggle("Keep this Mac awake while plugged in", isOn: Binding(
+            Toggle("Keep this Mac awake while plugged in".cobaltText, isOn: Binding(
                 get: { availability.enabled }, set: { availability.set($0) }
             ))
             if availability.failed {
-                Notice("Couldn’t keep this Mac awake. Try turning the setting on again.", kind: .caution)
+                Notice("Couldn’t keep this Mac awake. Try turning the setting on again.".cobaltText, kind: .caution)
             }
         } footer: {
-            Text("Leave Cobalt open to use your Kobo away from home over Tailscale. Your display can sleep. Keep the lid open on a MacBook.")
+            Text("Leave Cobalt open to use your Kobo away from home over Tailscale. Your display can sleep. Keep the lid open on a MacBook.".cobaltText)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -232,28 +232,31 @@ private struct AvailabilitySettings: View {
 /// What is chosen for the app as a whole: whether it goes on sending with
 /// its window closed, and which release of itself this computer has.
 struct GeneralSettings: View {
+    @AppStorage(InterfaceLanguage.key) private var interfaceLanguage = "en"
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var store: Companion
 
     var body: some View {
         Group {
+            Section { LanguageSetting() }
             Section {
                 sending
             } footer: {
                 if store.send.info?.background?.supported == true {
-                    Text("Send queued items when your Kobo reconnects, even if Cobalt is closed.")
+                    Text("Send queued items when your Kobo reconnects, even if Cobalt is closed.".cobaltText)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             AvailabilitySettings(availability: desk.availability)
-            Section("Software on This Mac") {
-                LabeledContent("Cobalt on this Mac", value: version)
+            Section("Software on This Mac".cobaltText) {
+                LabeledContent("Cobalt on this Mac".cobaltText, value: version)
                 if let release = store.computer?.release {
-                    LabeledContent("USB installer", value: "Cobalt \(release)")
+                    LabeledContent("USB installer".cobaltText, value: "Cobalt \(release)")
                 }
                 macUpdate
             }
         }
+        .environment(\.locale, Locale(identifier: interfaceLanguage))
         // Settings can be opened before the kobo command has answered, and
         // stays open while it is started again. A load asked for with no
         // server behind the window comes back with nothing, so it is asked
@@ -264,7 +267,7 @@ struct GeneralSettings: View {
     @ViewBuilder
     private var sending: some View {
         if let background = store.send.info?.background, background.supported {
-            Toggle("Send in the background", isOn: Binding(
+            Toggle("Send in the background".cobaltText, isOn: Binding(
                 get: { background.on },
                 set: { on in Task { await store.setBackgroundSending(on) } }
             ))
@@ -276,22 +279,22 @@ struct GeneralSettings: View {
             // A kobo command from before sending could go on in the
             // background. The switch would do nothing, so it is not drawn
             // as one.
-            LabeledContent("Send in the background", value: "Not available")
+            LabeledContent("Send in the background".cobaltText, value: "Not available".cobaltText)
         } else if let problem = store.send.infoProblem {
             Notice(problem.sentence, kind: .caution) {
-                Button("Try Again") { Task { await store.loadSend() } }
+                Button("Try Again".cobaltText) { Task { await store.loadSend() } }
             }
         } else {
-            LabeledContent("Send in the background") {
+            LabeledContent("Send in the background".cobaltText) {
                 ProgressView().controlSize(.small)
             }
         }
     }
 
     private var version: String {
-        let number = store.appVersion ?? store.computer?.kobo ?? "Unknown"
+        let number = store.appVersion ?? store.computer?.kobo ?? "Unknown".cobaltText
         guard let update = store.computer?.update, update.running, update.installed == number else { return number }
-        return "\(number) · \(update.channel.capitalized)"
+        return "\(number) · \(update.channel.capitalized.cobaltText)"
     }
 
     @ViewBuilder
@@ -300,7 +303,7 @@ struct GeneralSettings: View {
         case .ready, .updating:
             HStack {
                 Spacer(minLength: 0)
-                Button(store.macUpdateState == .updating ? "Show Progress…" : "Update Cobalt…") {
+                Button(store.macUpdateState == .updating ? "Show Progress…".cobaltText : "Update Cobalt…".cobaltText) {
                     (NSApp.delegate as? AppDelegate)?.updateComputer(nil)
                 }
             }
@@ -315,13 +318,13 @@ struct GeneralSettings: View {
                 }
             }
         case .busy:
-            Text("You can check for updates when the reader check finishes.")
+            Text("You can check for updates when the reader check finishes.".cobaltText)
         case .reopen(let update):
             LabeledContent("Cobalt \(update.installed) is ready to open.") {
                 if update.app != nil {
-                    Button("Restart Cobalt") { Relaunch.open(update) }
+                    Button("Restart Cobalt".cobaltText) { Relaunch.open(update) }
                 } else {
-                    Text("Quit and reopen Cobalt to finish updating.")
+                    Text("Quit and reopen Cobalt to finish updating.".cobaltText)
                 }
             }
         case .unmanaged:
@@ -335,11 +338,11 @@ struct GeneralSettings: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(reason).fontWeight(.medium)
             if let app = desk.installedApp {
-                Text("Switch to the installed copy to check for updates. This window will close.")
+                Text("Switch to the installed copy to check for updates. This window will close.".cobaltText)
                     .foregroundStyle(.secondary)
                 Button("Open Cobalt \(app.version)") { (NSApp.delegate as? AppDelegate)?.relaunch(app.url) }
             } else {
-                Text("Use the Mac installer to get Cobalt and enable updates.")
+                Text("Use the Mac installer to get Cobalt and enable updates.".cobaltText)
                     .foregroundStyle(.secondary)
                 SwiftUI.Link("Installation Instructions", destination: URL(string: "https://bandarlabs.github.io/Cobalt/#mac")!)
             }
@@ -358,7 +361,7 @@ struct BrowserSettings: View {
                 Section {
                     if let problem = store.browser.problem {
                         Notice(problem.sentence, kind: .caution) {
-                            Button("Try Again") { Task { await store.loadBrowsers() } }
+                            Button("Try Again".cobaltText) { Task { await store.loadBrowsers() } }
                         }
                     }
                     if let refusal = store.browser.refusal {
@@ -369,7 +372,7 @@ struct BrowserSettings: View {
             if let list = store.browser.list {
                 if list.isEmpty {
                     Section {
-                        Text("Install Chrome, Edge, Brave, Chromium or Firefox to use Send to Kobo.")
+                        Text("Install Chrome, Edge, Brave, Chromium or Firefox to use Send to Kobo.".cobaltText)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -382,7 +385,7 @@ struct BrowserSettings: View {
                 Section {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("Looking for browsers.").foregroundStyle(.secondary)
+                        Text("Looking for browsers.".cobaltText).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -439,11 +442,11 @@ private struct BrowserSection: View {
                                 }
                             }
                             .controlSize(.small)
-                            .accessibilityLabel("Copy the folder’s path")
+                            .accessibilityLabel("Copy the folder’s path".cobaltText)
                             // The folder is under a hidden one, so the
                             // browser's picker does not list it. Finder
                             // shows it once it is selected there.
-                            Button("Show in Finder") {
+                            Button("Show in Finder".cobaltText) {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                             }
                             .controlSize(.small)
@@ -464,7 +467,7 @@ private struct BrowserSection: View {
             }
         } header: {
             if first {
-                Text("Send to Kobo")
+                Text("Send to Kobo".cobaltText)
             }
         }
     }

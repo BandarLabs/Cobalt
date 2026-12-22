@@ -52,14 +52,14 @@ struct AppsPlace: View {
                 // The scope is the list's. A page is one app whatever the
                 // list would show, so the control leaves with the list.
                 if store.store.open == nil {
-                    Picker("Show", selection: $desk.scope) {
+                    Picker("Show".cobaltText, selection: $desk.scope) {
                         ForEach(StoreScope.allCases) { scope in
                             Text(scope.title).tag(scope)
                         }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .help("Filter by installed apps or available updates")
+                    .help("Filter by installed apps or available updates".cobaltText)
                 }
             }
             ToolbarItem(placement: .primaryAction) {
@@ -69,9 +69,9 @@ struct AppsPlace: View {
                         await store.reloadStoreAndReader()
                     }
                 } label: {
-                    Label("Check Again", systemImage: "arrow.clockwise")
+                    Label("Check Again".cobaltText, systemImage: "arrow.clockwise")
                 }
-                .help("Refresh installed apps and the catalog")
+                .help("Refresh installed apps and the catalog".cobaltText)
                 .disabled(store.apps.loading || store.apps.job?.running == true)
             }
         }
@@ -138,27 +138,27 @@ struct StoreNotes: View {
                     }
                     if let refusal = store.apps.refusal {
                         Notice(refusal.sentence, kind: .caution) {
-                            Button("Dismiss") { store.dismissAppsNote() }
+                            Button("Dismiss".cobaltText) { store.dismissAppsNote() }
                         }
                     }
                     if let problem = store.apps.problem {
                         Notice(store.apps.installed == nil ? "Couldn’t load your Kobo’s apps." : "Couldn’t check for app updates.",
                                detail: problem.sentence, kind: .caution) {
-                            Button("Try Again") { Task { await store.loadApps() } }
+                            Button("Try Again".cobaltText) { Task { await store.loadApps() } }
                         }
                     }
                     if let problem = store.store.problem, store.store.store == nil {
                         Notice(problem.sentence, kind: .caution) {
-                            Button("Try Again") { Task { await store.loadStore() } }
+                            Button("Try Again".cobaltText) { Task { await store.loadStore() } }
                         }
                     }
                     if store.appsReader?.writable == false {
                         Notice(Storage.readOnly, kind: .caution)
                     }
                     if ejectDue, let reader = store.appsReader {
-                        Notice("Eject your Kobo before unplugging it.") {
+                        Notice("Eject your Kobo before unplugging it.".cobaltText) {
                             if store.computer?.ejects == true {
-                                Button("Eject Now") { Task { await store.eject(volume: reader.volume, from: .apps) } }
+                                Button("Eject Now".cobaltText) { Task { await store.eject(volume: reader.volume, from: .apps) } }
                                     .disabled(store.reader.ejecting)
                             }
                         }
@@ -182,7 +182,7 @@ private struct AppsJob: View {
                     .font(.headline)
                 Spacer(minLength: 8)
                 if !job.running {
-                    Button("Dismiss") { store.dismissAppsJob() }
+                    Button("Dismiss".cobaltText) { store.dismissAppsJob() }
                         .controlSize(.small)
                 }
             }
@@ -191,7 +191,7 @@ private struct AppsJob: View {
                     .progressViewStyle(.linear)
                     .accessibilityLabel(job.title)
                 if job.readerPulled(in: store.state) {
-                    Text("Your Kobo disconnected. Wait for the current step to stop before reconnecting.")
+                    Text("Your Kobo disconnected. Wait for the current step to stop before reconnecting.".cobaltText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -223,7 +223,7 @@ private struct Browse: View {
                     if desk.scope == .all, available.count > 1 {
                         HStack {
                             Menu {
-                                Button("All Categories") { category = nil }
+                                Button("All Categories".cobaltText) { category = nil }
                                 Divider()
                                 ForEach(available) { section in
                                     Button(section.title) { category = section.id }
@@ -249,7 +249,7 @@ private struct Browse: View {
                         ForEach(sections) { section in
                             Heading(section.title, font: .title2.bold()) {
                                 if section.id == "updates", query.isEmpty {
-                                    Button("Update All") { Task { await store.installApps(front.updates) } }
+                                    Button("Update All".cobaltText) { Task { await store.installApps(front.updates) } }
                                         .buttonStyle(.link)
                                         .disabled(store.appsBusy || store.appsReader?.writable == false)
                                         .accessibilityLabel("Update all \(front.updates.count) apps")
@@ -291,7 +291,7 @@ private struct Browse: View {
                     if store.chosen == .none, !store.saved.isEmpty {
                         ScanButton()
                     } else {
-                        Button("Go to Reader") { store.place = .reader }
+                        Button("Go to Reader".cobaltText) { store.place = .reader }
                     }
                 }
             }
@@ -394,18 +394,18 @@ private struct AppCell: View {
         .overlay(alignment: .bottom) { Divider().padding(.leading, Self.thumb + 24) }
         .onHover { hovering = $0 }
         .contextMenu {
-            Button("Show Details") { store.open(app: entry.id) }
+            Button("Show Details".cobaltText) { store.open(app: entry.id) }
             switch offer {
             case .get:
-                Button("Install") { install() }.disabled(store.appsBusy || locked)
+                Button("Install".cobaltText) { install() }.disabled(store.appsBusy || locked)
             case .update:
-                Button("Update") { install() }.disabled(store.appsBusy || locked)
+                Button("Update".cobaltText) { install() }.disabled(store.appsBusy || locked)
             case .installed, .none:
                 EmptyView()
             }
             if entry.isInstalled, store.appsTarget != nil {
                 Divider()
-                Button("Remove…", role: .destructive) { Questions.askToRemove(id: entry.id, title: entry.title, store: store) }
+                Button("Remove…".cobaltText, role: .destructive) { Questions.askToRemove(id: entry.id, title: entry.title, store: store) }
                     .disabled(store.appsBusy || locked)
             }
         }
@@ -427,14 +427,14 @@ private struct AppCell: View {
         } else {
             switch offer {
             case .get:
-                Button("Install") { install() }
+                Button("Install".cobaltText) { install() }
                     .buttonStyle(.bordered)
                     .pill()
                     .controlSize(.small)
                     .disabled(store.appsBusy || locked)
                     .accessibilityLabel("Install \(entry.title)")
             case .update:
-                Button("Update") { install() }
+                Button("Update".cobaltText) { install() }
                     .buttonStyle(.bordered)
                     .pill()
                     .controlSize(.small)
@@ -443,8 +443,8 @@ private struct AppCell: View {
             case .installed:
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel("Installed")
-                    .help("Installed")
+                    .accessibilityLabel("Installed".cobaltText)
+                    .help("Installed".cobaltText)
             case .none:
                 // An app with no button beside neighbours that have one
                 // says why, where the button would be.

@@ -14,18 +14,18 @@ struct WallabagPanel: View {
 
     var body: some View {
         Sections {
-            Section("Wallabag Server") {
-                TextField("Server", text: $server, prompt: Text("https://"))
-                TextField("Client ID", text: $client)
-                SecureField("Client secret", text: $secret)
+            Section("Wallabag Server".cobaltText) {
+                TextField("Server".cobaltText, text: $server, prompt: Text("https://"))
+                TextField("Client ID".cobaltText, text: $client)
+                SecureField("Client secret".cobaltText, text: $secret)
             }
-            Section("Account") {
-                TextField("Username or email", text: $username)
-                SecureField("Password", text: $password)
+            Section("Account".cobaltText) {
+                TextField("Username or email".cobaltText, text: $username)
+                SecureField("Password".cobaltText, text: $password)
                 HStack {
-                    Text("Your Kobo receives a sign-in token.").foregroundStyle(.secondary)
+                    Text("Your Kobo receives a sign-in token.".cobaltText).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Sign In") {
+                    Button("Sign In".cobaltText) {
                         let command = ToolCommand(["connect", "readlater", "--stdin", "--server", server,
                                                    "--client-id", client, "--username", username],
                                                   reader: target.reader, input: try? JSONEncoder().encode([secret, password]))
@@ -59,14 +59,14 @@ struct AccessPanel: View {
     var body: some View {
         Sections {
             Section {
-                Picker("Manage", selection: $certificate) {
-                    Text("API Keys").tag(false)
-                    Text("Certificates").tag(true)
+                Picker("Manage".cobaltText, selection: $certificate) {
+                    Text("API Keys".cobaltText).tag(false)
+                    Text("Certificates".cobaltText).tag(true)
                 }.pickerStyle(.segmented).labelsHidden()
                 HStack {
-                    TextField("Name", text: $name, prompt: Text(certificate ? "e.g. homeassistant" : "e.g. openai"))
+                    TextField("Name".cobaltText, text: $name, prompt: Text(certificate ? "e.g. homeassistant" : "e.g. openai"))
                     if !certificate {
-                        Menu("Service") {
+                        Menu("Service".cobaltText) {
                             ForEach(names, id: \.self) { key in Button(key) { name = key } }
                         }.fixedSize()
                     }
@@ -75,15 +75,15 @@ struct AccessPanel: View {
                     ToolFileRow(label: "PEM certificate", file: pem) {
                         if let file = chooseFiles([.data], many: false).first { pem = file }
                     }
-                    Text("Only trust a certificate from a server you manage or an administrator you know.")
+                    Text("Only trust a certificate from a server you manage or an administrator you know.".cobaltText)
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 } else {
-                    SecureField("API key", text: $value)
-                    Text("Chat uses openai, anthropic or gemini. Audiobooks uses exa, openai and elevenlabs. Use lichess for Lichess and ravelry for Needles.")
+                    SecureField("API key".cobaltText, text: $value)
+                    Text("Chat uses openai, anthropic or gemini. Audiobooks uses exa, openai and elevenlabs. Use lichess for Lichess and ravelry for Needles.".cobaltText)
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
-                    Button("Remove…", role: .destructive) { removing = true }.disabled(!validName)
+                    Button("Remove…".cobaltText, role: .destructive) { removing = true }.disabled(!validName)
                     Spacer()
                     Button(certificate ? "Trust Certificate…" : "Save Key…") { installing = true }
                         .buttonStyle(.borderedProminent)
@@ -99,17 +99,17 @@ struct AccessPanel: View {
         .onChange(of: certificate) { _ in name = ""; value = ""; pem = nil; session.clear(target) }
         .onChange(of: name) { _ in value = "" }
         .alert("Save “\(name)” on \(target.reader)?", isPresented: $installing) {
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel".cobaltText, role: .cancel) {}
             Button(certificate ? "Trust" : "Save") { save() }
         } message: {
             Text(certificate ? "Your Kobo will trust this certificate for secure connections. This replaces any certificate with the same name." : "This replaces any existing key with the same name.")
         }
         .alert("Remove “\(name)” from \(target.reader)?", isPresented: $removing) {
-            Button("Cancel", role: .cancel) {}
-            Button("Remove", role: .destructive) {
+            Button("Cancel".cobaltText, role: .cancel) {}
+            Button("Remove".cobaltText, role: .destructive) {
                 session.submit(target, "Removing…", ToolCommand([command, "remove", name], reader: target.reader), success: "Removed \(name).")
             }
-        } message: { Text("Apps that use it may stop connecting.") }
+        } message: { Text("Apps that use it may stop connecting.".cobaltText) }
     }
 
     private func save() {
@@ -142,17 +142,17 @@ struct ReceivePanel: View {
     var body: some View {
         Sections {
             Section("From \(target.reader)") {
-                Picker("App", selection: $app) {
-                    Text("Choose an app").tag("")
+                Picker("App".cobaltText, selection: $app) {
+                    Text("Choose an app".cobaltText).tag("")
                     ForEach(candidates, id: \.self) { id in Text(title(id)).tag(id) }
                 }
                 if store.panelApps.contains(.fieldbook) {
-                    Button("Save a Fieldbook Checklist…") { store.panel = .fieldbook }
+                    Button("Save a Fieldbook Checklist…".cobaltText) { store.panel = .fieldbook }
                 }
                 HStack {
-                    Button("Refresh Apps") { Task { await store.loadPanelApps() } }
+                    Button("Refresh Apps".cobaltText) { Task { await store.loadPanelApps() } }
                     Spacer()
-                    Button("Save a Copy…") {
+                    Button("Save a Copy…".cobaltText) {
                         guard let folder = chooseFiles([], many: false, folders: true, prompt: "Save Here").first else { return }
                         session.submit(target, "Receiving from \(title(app))…",
                                        ToolCommand(["export", "--app", app, "--out", folder.path], reader: target.reader),
