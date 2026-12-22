@@ -6658,7 +6658,12 @@ fn host_applications(
                         Message::DeviceRequest(request)
                             if matches!(request, kobo_protocol::DeviceRequest::TypeText { .. }) =>
                         {
-                            open_text_field(&mut apps[index], frame.request_id, &request)?;
+                            open_text_field(
+                                &mut apps[index],
+                                frame.request_id,
+                                &request,
+                                status.language,
+                            )?;
                             if id == front && notice_up.take().is_some() {
                                 notices.card_gone();
                                 status.notice = None;
@@ -11522,9 +11527,11 @@ fn open_text_field(
     app: &mut Hosted,
     request_id: u32,
     request: &kobo_protocol::DeviceRequest,
+    language: kobo_ui::language::Language,
 ) -> Result<(), String> {
     match kobod::text_entry::Field::open(&app.name, request) {
-        Some(Ok(field)) => {
+        Some(Ok(mut field)) => {
+            field.set_language(language);
             trace(&format!("{} asked for text: {field:?}", app.name));
             if let Some(TextField::Open(previous, ..)) = app.typing.take() {
                 reply(

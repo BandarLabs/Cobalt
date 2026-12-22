@@ -4820,7 +4820,8 @@ fn open_text_field(
             .lock()
             .map_err(|_| io::Error::other("app state lock poisoned"))?;
         match kobod::text_entry::Field::open(caller, request) {
-            Some(Ok(field)) => {
+            Some(Ok(mut field)) => {
+                field.set_language(state.language);
                 state.record(format!("device: {request:?} -> keyboard"));
                 if let Some((previous, _)) = state.typing.take() {
                     answers.push((previous, kobod::text_entry::superseded()));

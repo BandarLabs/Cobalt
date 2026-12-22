@@ -122,7 +122,13 @@ fn answer(client: &mut std::os::unix::net::UnixStream, request_id: u32) -> TextO
 #[test]
 fn the_runtime_types_into_its_own_field_and_answers_the_application_once() {
     let (mut app, mut client, root) = hosted("todo");
-    open_text_field(&mut app, 9, &ask(FieldKind::Text)).unwrap();
+    open_text_field(
+        &mut app,
+        9,
+        &ask(FieldKind::Text),
+        kobo_ui::language::Language::default(),
+    )
+    .unwrap();
     for key in ["kb.shift", "kb.r0c0", "kb.r0c1", "kb.space", "kb.r1c0"] {
         assert_eq!(
             tap(&mut app, ActionId::from_name(key)),
@@ -147,7 +153,13 @@ fn the_runtime_types_into_its_own_field_and_answers_the_application_once() {
 fn a_connected_keyboard_types_into_the_same_field_and_enter_answers_it() {
     use kobo_protocol::{Key, KeyPress};
     let (mut app, mut client, root) = hosted("todo");
-    open_text_field(&mut app, 5, &ask(FieldKind::Text)).unwrap();
+    open_text_field(
+        &mut app,
+        5,
+        &ask(FieldKind::Text),
+        kobo_ui::language::Language::default(),
+    )
+    .unwrap();
     // A key drawn on the panel, then keys from the keyboard: one field.
     assert_eq!(tap(&mut app, ActionId::from_name("kb.r0c0")), Tap::Redraw);
     for character in "uay, 7 %".chars() {
@@ -191,7 +203,13 @@ fn a_connected_keyboard_types_into_the_same_field_and_enter_answers_it() {
 fn escape_on_a_connected_keyboard_cancels_the_field() {
     use kobo_protocol::{Key, KeyPress};
     let (mut app, mut client, root) = hosted("todo");
-    open_text_field(&mut app, 6, &ask(FieldKind::Text)).unwrap();
+    open_text_field(
+        &mut app,
+        6,
+        &ask(FieldKind::Text),
+        kobo_ui::language::Language::default(),
+    )
+    .unwrap();
     key_into(&mut app, KeyPress::character('x')).unwrap();
     assert_eq!(
         key_into(&mut app, KeyPress::plain(Key::Escape)).unwrap(),
@@ -204,12 +222,24 @@ fn escape_on_a_connected_keyboard_cancels_the_field() {
 #[test]
 fn back_cancels_a_field_and_a_newer_request_replaces_an_open_one() {
     let (mut app, mut client, root) = hosted("todo");
-    open_text_field(&mut app, 3, &ask(FieldKind::Number)).unwrap();
+    open_text_field(
+        &mut app,
+        3,
+        &ask(FieldKind::Number),
+        kobo_ui::language::Language::default(),
+    )
+    .unwrap();
     assert!(
         format!("{:?}", visible(&app)).contains("label: \"abc\""),
         "a number opens on the digits"
     );
-    open_text_field(&mut app, 4, &ask(FieldKind::Address)).unwrap();
+    open_text_field(
+        &mut app,
+        4,
+        &ask(FieldKind::Address),
+        kobo_ui::language::Language::default(),
+    )
+    .unwrap();
     assert_eq!(answer(&mut client, 3), TextOutcome::Cancelled);
     tap(&mut app, ActionId::from_name("kb.at"));
     assert_eq!(tap(&mut app, ActionId::BACK), Tap::Handled);
@@ -220,7 +250,13 @@ fn back_cancels_a_field_and_a_newer_request_replaces_an_open_one() {
 #[test]
 fn a_secret_an_application_may_not_keep_is_refused_without_drawing_a_keyboard() {
     let (mut app, mut client, root) = hosted("todo");
-    open_text_field(&mut app, 5, &ask(FieldKind::Secret)).unwrap();
+    open_text_field(
+        &mut app,
+        5,
+        &ask(FieldKind::Secret),
+        kobo_ui::language::Language::default(),
+    )
+    .unwrap();
     assert!(app.typing.is_none(), "nothing was opened to type into");
     assert_eq!(
         answer(&mut client, 5),

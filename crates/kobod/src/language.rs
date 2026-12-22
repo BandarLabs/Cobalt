@@ -87,7 +87,21 @@ pub fn translate(language: Language, screen: &mut kobo_ui::Screen, app: &str) {
     // Only the Settings home list is entirely made of fixed control titles.
     // Subpages can include network names and other owner data.
     let home = app == "settings" && screen.id == kobo_ui::ActionId::from_name("settings").0;
-    words.nodes(&mut screen.nodes, home, screen.reading);
+    if keyboard {
+        // The app owns the prompt and hint. Plain text here is the user's
+        // input, even when it happens to match a catalog entry.
+        for node in &mut screen.nodes {
+            match node {
+                kobo_ui::Node::Heading { text, .. } | kobo_ui::Node::Secondary { text, .. } => {
+                    words.catalog.replace(text, app, true);
+                }
+                kobo_ui::Node::Text { .. } => {}
+                _ => words.nodes(std::slice::from_mut(node), false, false),
+            }
+        }
+    } else {
+        words.nodes(&mut screen.nodes, home, screen.reading);
+    }
     if let Some(overlay) = &mut screen.overlay {
         words.replace(&mut overlay.title);
         words.nodes(&mut overlay.nodes, false, false);
@@ -111,18 +125,33 @@ impl Captions<'_> {
     }
 
     fn keyboard(&self, label: &mut String) {
+        // Compact terminal keys share one row. Use standard key symbols
+        // where a translated word would run into the next control.
+        if matches!(self.app, "terminal" | "paperterm") {
+            let short = match label.as_str() {
+                "shift" => Some("⇧"),
+                "SHIFT" => Some("⇧•"),
+                "back" => Some("⌫"),
+                "left" => Some("←"),
+                "right" => Some("→"),
+                "up" => Some("↑"),
+                "down" => Some("↓"),
+                "esc" => Some("Esc"),
+                "ctrl" => Some("Ctrl"),
+                "tab" => Some("Tab"),
+                "enter" => Some("↵"),
+                "space" => Some("␣"),
+                _ => None,
+            };
+            if let Some(key) = short {
+                key.clone_into(label);
+                return;
+            }
+        }
         let key = match label.as_str() {
             "space" => "Space",
             "shift" => "Shift",
             "enter" => "Enter",
-            "back" => "Back",
-            "left" => "Left",
-            "right" => "Right",
-            "up" => "Up",
-            "down" => "Down",
-            "esc" => "Escape",
-            "ctrl" => "Control",
-            "tab" => "Tab",
             _ => label.as_str(),
         };
         if let Some(word) = self.catalog.literal(key) {
