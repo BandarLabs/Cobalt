@@ -12802,14 +12802,14 @@ fn layout_node(
                 // as wide as the cover. Their second line follows the last
                 // line of the name that was actually set, not the longest in
                 // the grid, so there is no gap under a short name.
-                let (text_x, text_width) = if start {
+                let (text_x, text_width) = if start || cover {
                     (mark_x, max_i32(1, mark_width))
                 } else {
                     (cell_x + (cell - label_width) / 2, label_width)
                 };
                 let label =
                     tile_label_lines(&tile.label, text_width, title_size, title_lines as usize);
-                let label_rows = if start {
+                let label_rows = if start || cover {
                     i32::try_from(label.len()).unwrap_or(1)
                 } else {
                     title_lines
