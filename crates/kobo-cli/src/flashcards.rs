@@ -49,7 +49,8 @@ fn helper() -> PathBuf {
         return PathBuf::from(path);
     }
     if let Ok(executable) = std::env::current_exe() {
-        let sibling = executable.with_file_name("flashcards-import");
+        let sibling =
+            executable.with_file_name(format!("flashcards-import{}", std::env::consts::EXE_SUFFIX));
         if sibling.is_file() {
             return sibling;
         }

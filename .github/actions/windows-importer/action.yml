@@ -1,0 +1,58 @@
+name: Build the Windows Flashcards importer
+description: Build the standalone converter and exercise it beside the Windows CLI
+inputs:
+  cli:
+    description: Path to the built kobo.exe
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+      with:
+        toolchain: 1.88.0
+    - name: Install the pinned protobuf compiler
+      shell: pwsh
+      run: |
+        $archive = Join-Path $env:RUNNER_TEMP protoc.zip
+        $dir = Join-Path $env:RUNNER_TEMP protoc
+        curl.exe --fail --location --retry 3 --max-time 120 -o $archive https://github.com/protocolbuffers/protobuf/releases/download/v21.12/protoc-21.12-win64.zip
+        if ($LASTEXITCODE -ne 0) { throw 'Downloading protoc failed' }
+        if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '71852a30cf62975358edfcbbff93086e8857a079c8e4d6904881aa968d65c7f9') {
+          throw 'Unexpected protoc archive'
+        }
+        Expand-Archive $archive -DestinationPath $dir
+        "PROTOC=$dir\bin\protoc.exe" >> $env:GITHUB_ENV
+        "PROTOC_INCLUDE=$dir\include" >> $env:GITHUB_ENV
+    - name: Build and test the importer with the Windows CLI
+      shell: pwsh
+      env:
+        CLI_PATH: ${{ inputs.cli }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+        $manifest = 'crates/kobo-flashcards-import/Cargo.toml'
+        cargo +1.88.0 build --locked --release --manifest-path $manifest --bin flashcards-import --example quality_fixture
+        $cli = (Resolve-Path $env:CLI_PATH).Path
+        $bin = Split-Path $cli
+        $build = 'crates/kobo-flashcards-import/target/release'
+        Copy-Item "$build/flashcards-import.exe" $bin
+        $root = Join-Path $env:RUNNER_TEMP 'Cobalt study'
+        New-Item -Type Directory $root | Out-Null
+        & "$build/examples/quality_fixture.exe" "$root/Test deck.apkg"
+        Push-Location $root
+        try {
+          & $cli flashcards status
+          & $cli flashcards import 'Test deck.apkg' --merge collection.cobfc
+          & $cli flashcards verify collection.cobfc
+          & $cli flashcards preview collection.cobfc --out preview.html
+          & $cli flashcards stage collection.cobfc --kobo-root $root
+          $staged = Join-Path $root '.adds/cobalt/data/flashcards/collection.cobfc'
+          if ((Get-FileHash $staged).Hash -ne (Get-FileHash collection.cobfc).Hash) {
+            throw 'Staged collection does not match the imported deck'
+          }
+          $env:KOBO_SIM_DATA = Join-Path $root sim
+          & $cli send 'Test deck.apkg' --sim
+          & $cli flashcards verify "$env:KOBO_SIM_DATA/flashcards/collection.cobfc"
+        } finally {
+          Pop-Location
+        }
