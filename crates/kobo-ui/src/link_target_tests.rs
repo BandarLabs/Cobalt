@@ -223,12 +223,7 @@ fn a_continued_line_shares_space_across_highlights_and_keeps_the_last_word_tappa
         .with_reading(true)
         .with_reading_font(Some(handle));
         screen.book_margins = true;
-        screen.page_turns = Some(PageTurns {
-            previous: ActionId(1),
-            next: ActionId(2),
-            menu: Some(ActionId(3)),
-            position: None,
-        });
+        screen.page_turns = Some(PageTurns::new(ActionId(1), ActionId(2)).with_menu(ActionId(3)));
         let layout = screen.layout_for(&CLARA_BW_METRICS);
         let link = layout
             .nodes

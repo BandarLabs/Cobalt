@@ -1574,6 +1574,10 @@ impl Gallery {
         };
         screen
             .inline_action("folio-button", "Content-width action")
+            // A heading that opens what it names, and a book's chapters as
+            // columns with the ones read drawn dark.
+            .quiet_button("folio-quiet", "All shelves")
+            .chart(vec![40, 75, 55, 90, 30, 65], 2)
             .page_rail(0, 3)
     }
 
@@ -3691,13 +3695,19 @@ mod tests {
         const BUILDER: &str = include_str!("../../../crates/kobo-sdk/src/builder.rs");
         // Not controls: they build, inspect or arrange, and there is nothing
         // for an eye to check.
-        const NOT_DRAWN: [(&str, &str); 19] = [
+        const NOT_DRAWN: [(&str, &str); 25] = [
+            ("edge_light", "lets the left edge set the front light without drawing a control"),
             ("pinch_zoom", "binds two-finger gestures to existing actions without drawing a control"),
             ("picture_links", "adds invisible hit regions to the picture already shown"),
             ("browser_scrollbar", "uses the compact browser bar's page controls in place of the gallery tabs"),
             ("compact_browser_bar", "a protocol 19 navigation bar that replaces the gallery tabs and cannot open on older supported runtimes"),
             ("loading_browser_bar", "the same browser bar with Stop while Browse loads a page"),
             ("recovery_browser_bar", "the same browser bar with recovery actions after a failed load"),
+            ("reading_foot", "makes a reading page's footer tappable, and draws nothing itself"),
+            ("turn_style", "chooses how a reading page is turned"),
+            ("dark_page", "inverts a reading page, which is the reader's choice"),
+            ("clean_page", "asks for a full refresh as a reading page arrives"),
+            ("page_inset", "draws a reading page's sides in"),
             ("new", "starts a screen"),
             ("build", "ends one"),
             (

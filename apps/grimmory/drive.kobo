@@ -1,0 +1,8 @@
+# No server is known, so the app asks for the address of the
+# Grimmory server before anything else. (The QR sign-in and the library need a
+# live server; those flows are covered by the host-side tests.)
+wait 500
+expect Grimmory server
+expect Server address
+clean
+shot grimmory-server

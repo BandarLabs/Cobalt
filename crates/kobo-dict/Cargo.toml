@@ -8,8 +8,17 @@ license.workspace = true
 repository.workspace = true
 description = "Bounded offline dictionary indexes and lookup for Cobalt"
 
+[features]
+# Reading StarDict dictionaries, for the computer and the runtime that
+# convert them. The runtime's lookups need none of it.
+stardict = ["dep:kobo-doc", "dep:kobo-html", "dep:kobo-net", "dep:kobo-protocol"]
+
 [dependencies]
 unicode-normalization = "0.1.24"
+kobo-doc = { path = "../kobo-doc", optional = true }
+kobo-html = { path = "../kobo-html", optional = true }
+kobo-net = { path = "../kobo-net", optional = true }
+kobo-protocol = { path = "../kobo-protocol", optional = true }
 
 [lints]
 workspace = true

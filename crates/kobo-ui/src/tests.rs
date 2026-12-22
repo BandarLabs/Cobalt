@@ -1675,3 +1675,48 @@ fn short_actions_keep_a_finger_target_without_spanning_the_panel() {
         assert_eq!(screen.hit_test(rect.x + rect.width + 1, rect.y + 1), None);
     }
 }
+/// The reader's margins draw a reading page's sides in, a step at a time,
+/// and a narrower page holds less on a line.
+#[test]
+fn the_reading_margin_draws_the_page_in() {
+    let words = "The old man was dead and the night was still and the lamp burned low over \
+                 the floor where the boards had been lifted and laid back again with care";
+    let laid = |inset: u8| {
+        Screen::new(
+            1,
+            vec![Node::RichText {
+                id: NodeId(1),
+                text: words.into(),
+                spans: Vec::new(),
+                links: Vec::new(),
+                presentation: ParagraphPresentation::default(),
+                selection: None,
+                formulae: Vec::new(),
+            }],
+        )
+        .with_reading(true)
+        .with_page_turns(ActionId(1), ActionId(2))
+        .with_page_turns_inset(inset)
+        .layout()
+    };
+    // Each line's left edge, in order.
+    let lines = |layout: &Layout| {
+        let mut lines: Vec<(i32, i32)> = Vec::new();
+        for node in &layout.nodes {
+            if let LayoutKind::RichText(_) | LayoutKind::JustifiedText(..) = node.kind {
+                if !lines.iter().any(|line| line.0 == node.rect.y) {
+                    lines.push((node.rect.y, node.rect.x));
+                }
+            }
+        }
+        lines
+    };
+    let whole = lines(&laid(0));
+    let inset = lines(&laid(3));
+    assert!(whole.len() >= 2, "{whole:?}");
+    assert_eq!(inset[0].1, whole[0].1 + CLARA_BW_METRICS.page_inset(3));
+    assert!(
+        inset.len() > whole.len(),
+        "a narrower page holds less on a line"
+    );
+}

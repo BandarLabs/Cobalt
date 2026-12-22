@@ -88,3 +88,88 @@ fn a_screen_that_did_not_ask_for_them_has_none() {
     let layout = Screen::new(1, vec![]).layout();
     assert_eq!(layout.hit_test(10, 500), None);
 }
+
+/// The four tap-zone layouts and the three ways of turning, each tap on a
+/// reading page with a menu column, on every panel.
+#[test]
+fn every_tap_zone_layout_sends_each_part_of_the_page_where_it_says() {
+    const BACK: Option<ActionId> = Some(ActionId(10));
+    const ON: Option<ActionId> = Some(ActionId(20));
+    const MENU: Option<ActionId> = Some(ActionId(30));
+    let style = |zones, by| TurnStyle {
+        zones,
+        by,
+        keys_swapped: false,
+    };
+    // Left, middle and right across the middle of the page, then the middle
+    // of the page at its top and bottom.
+    let cases = [
+        (
+            TapZones::Standard,
+            TurnBy::TapsAndSwipes,
+            [BACK, MENU, ON, MENU, MENU],
+        ),
+        (
+            TapZones::LeftHanded,
+            TurnBy::TapsAndSwipes,
+            [ON, MENU, BACK, MENU, MENU],
+        ),
+        (
+            TapZones::TopAndBottom,
+            TurnBy::TapsAndSwipes,
+            [MENU, MENU, MENU, BACK, ON],
+        ),
+        (
+            TapZones::ForwardAnywhere,
+            TurnBy::Taps,
+            [ON, MENU, ON, MENU, MENU],
+        ),
+        (
+            TapZones::Standard,
+            TurnBy::Swipes,
+            [None, MENU, None, MENU, MENU],
+        ),
+    ];
+    for (name, metrics) in super::tests::PANELS {
+        for (zones, by, expected) in cases {
+            let mut screen = paged();
+            screen.page_turns = screen
+                .page_turns
+                .map(|turns| turns.with_menu(ActionId(30)).with_style(style(zones, by)));
+            let layout = screen.layout_for(&metrics);
+            let content = layout.content;
+            let (top, middle) = (
+                content.y + content.height / 8,
+                content.y + content.height / 2,
+            );
+            let bottom = content.y + content.height * 3 / 4;
+            let (left, centre) = (content.x + content.width / 8, content.x + content.width / 2);
+            let right = content.x + content.width * 7 / 8;
+            let got = [
+                layout.hit_page_turn(left, middle),
+                layout.hit_page_turn(centre, middle),
+                layout.hit_page_turn(right, middle),
+                layout.hit_page_turn(centre, top),
+                layout.hit_page_turn(centre, bottom),
+            ];
+            assert_eq!(got, expected, "{name}: {zones:?} by {by:?}");
+        }
+    }
+}
+
+#[test]
+fn the_page_turn_settings_survive_a_byte() {
+    for zones in TurnStyle::ZONES {
+        for by in TurnStyle::BY {
+            for keys_swapped in [false, true] {
+                let style = TurnStyle {
+                    zones,
+                    by,
+                    keys_swapped,
+                };
+                assert_eq!(TurnStyle::from_bits(style.bits()), style);
+            }
+        }
+    }
+    assert_eq!(TurnStyle::from_bits(0), TurnStyle::default());
+}

@@ -75,6 +75,9 @@ pub const MAGIC: [u8; 4] = *b"KOBO";
 /// run on a new message tag, and gives a highlighted run one more byte for
 /// the colour of its wash; see [`SWEEP_VERSION`]. Version 20 remains readable
 /// and is written exactly as it was.
+/// Version 22 adds dictionary management and opt-in reading-page controls.
+/// These were not part of the shipped PDF (20) or text-sweep (21) protocols;
+/// both remain accepted with their original wire values.
 ///
 /// A colour picture travels the same way: a grey picture still uses the tags it
 /// always did, byte for byte, and a colour one uses tags of its own that an
@@ -395,6 +398,37 @@ pub const BROWSER_BAR_VERSION: u8 = 19;
 /// without gestures keep the original flag and length on every version.
 pub const PINCH_VERSION: u8 = 19;
 
+/// The protocol of the stock reader's page: a centred [`Node::Caption`] for
+/// its header and footer, a [`Node::Chart`] of chapters, the quiet heading
+/// emphasis, the cover tile and its offline state, and the reading page's
+/// own settings. Those ride on bytes an older runtime already reads, so
+/// they are refused at the encoder below this version and at the decoder
+/// where they are read, rather than misread: the foot strip as a third
+/// page-turn shape, and the page-turn flag's bits for the turn style (4),
+/// light on dark (16), a full refresh (32) and the margin step (64, 128).
+///
+/// A caption still travels below it, as the secondary line it is laid out
+/// as, and a quiet heading as a normal one, which is how an older runtime
+/// reads an emphasis it does not know.
+pub const READING_PAGE_VERSION: u8 = 22;
+
+/// The protocol whose reading pages may let their left edge set the front
+/// light: the page-turn flag's bit 8. The same protocol as the reading page
+/// it rides on.
+pub const EDGE_LIGHT_VERSION: u8 = READING_PAGE_VERSION;
+
+/// The protocol whose runtime lists, installs and removes reader.dict
+/// dictionaries for an application: [`DeviceRequest::ReadDictionaries`],
+/// [`DeviceRequest::InstallDictionary`], [`DeviceRequest::RemoveDictionary`]
+/// and [`DeviceResult::Dictionaries`].
+///
+/// Each is on a tag of its own, 67 to 69 and result 31, which an older
+/// runtime has no reading for. The encoder refuses them below this version
+/// and the decoder refuses the tags, so an application built against it on
+/// an older runtime is told the request is unsupported rather than failing
+/// with the frame half-read.
+pub const DICTIONARY_INSTALL_VERSION: u8 = 22;
+
 /// Page requests sent only to a runtime with a PDF worker.
 pub const PDF_VERSION: u8 = 20;
 
@@ -416,7 +450,7 @@ pub const PDF_VERSION: u8 = 20;
 /// on the next page. A reading flag of two selects the narrower EPUB margins.
 /// Earlier versions keep their original alignment byte and reading flag.
 pub const SWEEP_VERSION: u8 = 21;
-pub const VERSION: u8 = 21;
+pub const VERSION: u8 = 22;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -469,7 +503,7 @@ const PRE_FOLIO_VERSIONS: [u8; 2] = [DICTIONARY_VERSION, LEGACY_VERSION];
 /// application can still be speaking it. A test holds it to the release
 /// registry's `tools/protocol-minimums.json`, so removing one is a visible
 /// decision rather than a side effect.
-pub const ACCEPTED_VERSIONS: [u8; 12] = [
+pub const ACCEPTED_VERSIONS: [u8; 13] = [
     DICTIONARY_VERSION,
     LEGACY_VERSION,
     FOLIO_VERSION,
@@ -484,6 +518,7 @@ pub const ACCEPTED_VERSIONS: [u8; 12] = [
     TERMINAL_STYLE_VERSION,
     PINCH_VERSION,
     PDF_VERSION,
+    SWEEP_VERSION,
     VERSION,
 ];
 
@@ -623,7 +658,13 @@ pub const MAX_LISTED_KEYS: usize = MAX_STORE_KEYS + MAX_CACHE_KEYS;
 pub const MAX_SHELF_CHUNK: usize = 256 * 1024;
 
 /// The most bytes one application may keep on the shelf.
-pub const MAX_SHELF_BYTES: u64 = 256 * 1024 * 1024;
+///
+/// Two gigabytes: a comic is kept as many small files, and one volume of a
+/// manga is several hundred megabytes even after it is squeezed for the
+/// screen. A quarter of a gigabyte refused the last parts of a single volume
+/// with a message about a full card that was not full. The card's own
+/// reserve ([`SHELF_RESERVE`]) is still checked on every write.
+pub const MAX_SHELF_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// The most blobs one application may keep.
 pub const MAX_SHELF_BLOBS: usize = 4_096;
@@ -1789,6 +1830,17 @@ pub enum DeviceRequest {
         word: String,
         language: Option<String>,
     },
+    /// List the dictionaries installed on the reader. Answered with
+    /// [`DeviceResult::Dictionaries`]. Added on a new tag.
+    ReadDictionaries,
+    /// Download and install reader.dict's dictionary of one language, a
+    /// lower-case code such as `en`, replacing an earlier one. Answered with
+    /// [`DeviceResult::Done`] once the dictionary is ready, which can take
+    /// minutes. Added on a new tag.
+    InstallDictionary { language: String },
+    /// Remove one installed dictionary, by the file name it is listed with.
+    /// Added on a new tag.
+    RemoveDictionary { file: String },
     /// Report the current browser-link state.
     ReadAppLink,
     /// Begin a new browser-link attempt.
@@ -2093,6 +2145,58 @@ pub enum RemoteInstallOutcome {
     },
 }
 
+/// One dictionary installed on the reader.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstalledDictionary {
+    /// The file it is kept in, which removing it names.
+    pub file: String,
+    /// The name it gives itself.
+    pub name: String,
+    /// The books it answers for, or `und` for every book.
+    pub language: String,
+    /// How much room it takes on the reader.
+    pub bytes: u64,
+}
+
+/// The most installed dictionaries one answer lists; the runtime loads no
+/// more than this many.
+pub const MAX_INSTALLED_DICTIONARIES: usize = 32;
+
+/// Whether `language` is a language code a dictionary can be asked for by.
+#[must_use]
+pub fn valid_dictionary_language(language: &str) -> bool {
+    (1..=16).contains(&language.len())
+        && language
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// Whether `file` is a dictionary's own file name: no folder, nothing
+/// hidden, and one of the two kinds the runtime loads.
+#[must_use]
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "the runtime names dictionaries in lower case and loads no other"
+)]
+pub fn valid_dictionary_file(file: &str) -> bool {
+    (1..=128).contains(&file.len())
+        && !file.starts_with('.')
+        && !file.contains(['/', '\\'])
+        && !file.chars().any(char::is_control)
+        && (file.ends_with(".tsv") || file.ends_with(".cdict"))
+}
+
+fn validate_installed_dictionary(entry: &InstalledDictionary) -> Result<(), ProtocolError> {
+    if !valid_dictionary_file(&entry.file)
+        || entry.name.is_empty()
+        || entry.name.len() > 96
+        || !valid_dictionary_language(&entry.language)
+    {
+        return Err(ProtocolError::InvalidValue("installed dictionary"));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DictionaryEntry {
     pub dictionary: String,
@@ -2322,6 +2426,8 @@ pub enum DeviceResult {
         word: String,
         entries: Vec<DictionaryEntry>,
     },
+    /// The dictionaries installed on the reader. See [`InstalledDictionary`].
+    Dictionaries { installed: Vec<InstalledDictionary> },
     /// Current state of the App Store browser link.
     AppLink(AppLinkState),
     /// Outcome of the latest remote installation request.
@@ -3937,6 +4043,28 @@ fn encode_device_request(
             push_string(output, word)?;
             push_optional_string(output, language.as_deref())?;
         }
+        DeviceRequest::ReadDictionaries
+        | DeviceRequest::InstallDictionary { .. }
+        | DeviceRequest::RemoveDictionary { .. }
+            if version < DICTIONARY_INSTALL_VERSION =>
+        {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceRequest::ReadDictionaries => output.push(67),
+        DeviceRequest::InstallDictionary { language } if valid_dictionary_language(language) => {
+            output.push(68);
+            push_string(output, language)?;
+        }
+        DeviceRequest::InstallDictionary { .. } => {
+            return Err(ProtocolError::InvalidValue("dictionary language"));
+        }
+        DeviceRequest::RemoveDictionary { file } if valid_dictionary_file(file) => {
+            output.push(69);
+            push_string(output, file)?;
+        }
+        DeviceRequest::RemoveDictionary { .. } => {
+            return Err(ProtocolError::InvalidValue("dictionary file"));
+        }
         DeviceRequest::ReadAppLink => output.push(38),
         DeviceRequest::BeginAppLink => output.push(39),
         DeviceRequest::PollAppLink => output.push(40),
@@ -4416,6 +4544,21 @@ fn decode_device_request(
             validate_lookup(&word, language.as_deref())?;
             Ok(DeviceRequest::LookupWord { word, language })
         }
+        67 if version >= DICTIONARY_INSTALL_VERSION => Ok(DeviceRequest::ReadDictionaries),
+        68 if version >= DICTIONARY_INSTALL_VERSION => {
+            let language = reader.string()?;
+            if !valid_dictionary_language(&language) {
+                return Err(ProtocolError::InvalidValue("dictionary language"));
+            }
+            Ok(DeviceRequest::InstallDictionary { language })
+        }
+        69 if version >= DICTIONARY_INSTALL_VERSION => {
+            let file = reader.string()?;
+            if !valid_dictionary_file(&file) {
+                return Err(ProtocolError::InvalidValue("dictionary file"));
+            }
+            Ok(DeviceRequest::RemoveDictionary { file })
+        }
         38 => Ok(DeviceRequest::ReadAppLink),
         39 => Ok(DeviceRequest::BeginAppLink),
         40 => Ok(DeviceRequest::PollAppLink),
@@ -4772,6 +4915,23 @@ fn encode_device_result(
                 push_string(output, &entry.definition)?;
             }
         }
+        DeviceResult::Dictionaries { .. } if version < DICTIONARY_INSTALL_VERSION => {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceResult::Dictionaries { installed } => {
+            if installed.len() > MAX_INSTALLED_DICTIONARIES {
+                return Err(ProtocolError::InvalidValue("too many dictionaries"));
+            }
+            output.push(31);
+            output.push(u8::try_from(installed.len()).map_err(|_| ProtocolError::FrameTooLarge)?);
+            for entry in installed {
+                validate_installed_dictionary(entry)?;
+                push_string(output, &entry.file)?;
+                push_string(output, &entry.name)?;
+                push_string(output, &entry.language)?;
+                push_u64(output, entry.bytes);
+            }
+        }
         DeviceResult::AppLink(state) => {
             output.push(14);
             encode_app_link(output, state)?;
@@ -5072,6 +5232,25 @@ fn valid_cobalt_version(version: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+fn decode_installed_dictionaries(reader: &mut Reader<'_>) -> Result<DeviceResult, ProtocolError> {
+    let count = usize::from(reader.u8()?);
+    if count > MAX_INSTALLED_DICTIONARIES {
+        return Err(ProtocolError::InvalidValue("too many dictionaries"));
+    }
+    let mut installed = Vec::with_capacity(count);
+    for _ in 0..count {
+        let entry = InstalledDictionary {
+            file: reader.string()?,
+            name: reader.string()?,
+            language: reader.string()?,
+            bytes: reader.u64()?,
+        };
+        validate_installed_dictionary(&entry)?;
+        installed.push(entry);
+    }
+    Ok(DeviceResult::Dictionaries { installed })
+}
+
 fn decode_device_result(
     reader: &mut Reader<'_>,
     version: u8,
@@ -5131,6 +5310,7 @@ fn decode_device_result(
         9 => decode_audio_result(reader),
         12 => decode_apps_result(reader, version),
         13 => decode_dictionary_result(reader),
+        31 if version >= DICTIONARY_INSTALL_VERSION => decode_installed_dictionaries(reader),
         14 => decode_app_link(reader),
         15 => decode_remote_install(reader),
         16 => identity(reader).map(DeviceResult::Identity),
@@ -5643,11 +5823,18 @@ fn encoded_screen_len(
         add_encoded_len(&mut length, 8)?;
         if turns.menu.is_some() {
             add_encoded_len(&mut length, 4)?;
+            if turns.foot.is_some() {
+                add_encoded_len(&mut length, 4)?;
+            }
         }
-        // A flag, plus the page and the total when there is one.
+        // A flag, plus the page and the total when there is one, and the
+        // page-turn settings when they are not the default.
         add_encoded_len(&mut length, 1)?;
         if turns.position.is_some() {
             add_encoded_len(&mut length, 4)?;
+        }
+        if turns.style != kobo_ui::TurnStyle::default() {
+            add_encoded_len(&mut length, 1)?;
         }
     }
     // One flag byte, plus an action identifier when the screen asked to hear
@@ -5778,7 +5965,7 @@ fn encoded_node_len(
             add_encoded_len(&mut length, encoded_string_len(text)?)?;
             length
         }
-        Node::Secondary { text, .. } => {
+        Node::Secondary { text, .. } | Node::Caption { text, .. } => {
             let mut length = 5;
             add_encoded_len(&mut length, encoded_string_len(text)?)?;
             length
@@ -5961,6 +6148,8 @@ fn encoded_node_len(
         // Tag and identifier and nothing else: a flex carries no value.
         Node::Flex { .. } => 5,
         Node::Progress { .. } => 6,
+        // Tag, identifier, the count, a byte a column and the count read.
+        Node::Chart { bars, .. } => 8 + bars.len().min(kobo_ui::MAX_CHART_BARS),
         Node::PagedList { items, .. } => {
             if items.len() > MAX_NODES {
                 return Err(ProtocolError::TooManyNodes);
@@ -7018,19 +7207,55 @@ fn encode_screen(
             // column silently did nothing would be indistinguishable from one
             // whose middle column asked for a control the application forgot
             // to answer.
-            output.push(if turns.menu.is_some() { 2 } else { 1 });
+            // A foot strip only comes with a menu, as a third shape, so a
+            // screen without one encodes exactly as it always did.
+            let foot = turns.menu.and(turns.foot);
+            // The page's own settings, each a bit of the position flag.
+            let styled = if turns.style == kobo_ui::TurnStyle::default() {
+                0
+            } else {
+                4
+            };
+            // Light on dark, a full refresh, and the margin step.
+            let shown = if turns.dark { 16 } else { 0 }
+                | if turns.clean { 32 } else { 0 }
+                | (turns.inset.min(kobo_ui::PageTurns::MOST_INSET) << 6);
+            // That the left edge sets the front light.
+            let edge = if turns.edge_light { 8 } else { 0 };
+            if edge != 0 && version < EDGE_LIGHT_VERSION {
+                return Err(ProtocolError::UnsupportedVersion(version));
+            }
+            let shown = shown | edge;
+            if (foot.is_some() || styled | shown != 0) && version < READING_PAGE_VERSION {
+                return Err(ProtocolError::UnsupportedVersion(version));
+            }
+            output.push(match (turns.menu, foot) {
+                (None, _) => 1,
+                (Some(_), None) => 2,
+                (Some(_), Some(_)) => 3,
+            });
             push_u32(output, turns.previous.0);
             push_u32(output, turns.next.0);
             if let Some(menu) = turns.menu {
                 push_u32(output, menu.0);
             }
+            if let Some(foot) = foot {
+                push_u32(output, foot.0);
+            }
+            // The position flag's third bit says the reader's page-turn
+            // settings follow, a byte of their own, sent only when they are
+            // not the default, so a page without them encodes exactly as it
+            // always did.
             match turns.position {
                 Some((page, of)) => {
-                    output.push(1);
+                    output.push(1 | styled | shown);
                     push_u16(output, page);
                     push_u16(output, of);
                 }
-                None => output.push(0),
+                None => output.push(styled | shown),
+            }
+            if styled != 0 {
+                output.push(turns.style.bits());
             }
         }
     }
@@ -7381,6 +7606,16 @@ fn encode_node(
             push_u32(output, id.0);
             push_string(output, text)?;
         }
+        Node::Caption { id, text } => {
+            // An older runtime draws it as the secondary line it is laid out as.
+            output.push(if version >= READING_PAGE_VERSION {
+                40
+            } else {
+                19
+            });
+            push_u32(output, id.0);
+            push_string(output, text)?;
+        }
         Node::Section {
             id,
             title,
@@ -7458,6 +7693,13 @@ fn encode_node(
                 kobo_ui::Emphasis::Inline => 2,
                 kobo_ui::Emphasis::CompactPrimary => 3,
                 kobo_ui::Emphasis::Outlined => 4,
+                kobo_ui::Emphasis::Quiet => {
+                    if version >= READING_PAGE_VERSION {
+                        5
+                    } else {
+                        0
+                    }
+                }
             });
             push_string(output, label)?;
         }
@@ -7600,6 +7842,17 @@ fn encode_node(
             push_u32(output, id.0);
             output.push(value.get());
         }
+        Node::Chart { .. } if version < READING_PAGE_VERSION => {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        Node::Chart { id, bars, read } => {
+            let bars = &bars[..bars.len().min(kobo_ui::MAX_CHART_BARS)];
+            output.push(41);
+            push_u32(output, id.0);
+            output.push(u8::try_from(bars.len()).unwrap_or(0));
+            output.extend(bars.iter().map(|bar| (*bar).min(100)));
+            push_u16(output, *read);
+        }
         Node::PagedList { id, page, items } => {
             if items.len() > MAX_NODES {
                 return Err(ProtocolError::TooManyNodes);
@@ -7712,10 +7965,17 @@ fn encode_node(
             if version < FOLIO_VERSION && matches!(shape, TileShape::Card) {
                 return Err(ProtocolError::InvalidValue("protocol 12 tile shape"));
             }
+            if version < READING_PAGE_VERSION
+                && (*shape == TileShape::Cover
+                    || tiles.iter().any(|tile| tile.state == TileState::Offline))
+            {
+                return Err(ProtocolError::UnsupportedVersion(version));
+            }
             output.push(match shape {
                 TileShape::Square => 0,
                 TileShape::Portrait => 1,
                 TileShape::Card => 2,
+                TileShape::Cover => 3,
             });
             output.push(u8::try_from(tiles.len()).map_err(|_| ProtocolError::TooManyNodes)?);
             for tile in tiles {
@@ -7727,6 +7987,7 @@ fn encode_node(
                     TileState::Held => 1,
                     TileState::Unavailable => 2,
                     TileState::Busy => 3,
+                    TileState::Offline => 4,
                 });
                 push_string(output, &tile.badge)?;
                 push_string(output, &tile.subtitle)?;
@@ -8679,15 +8940,54 @@ fn decode_screen(
             PageTurns::new(ActionId(reader.u32()?), ActionId(reader.u32()?))
                 .with_menu(ActionId(reader.u32()?)),
         ),
+        3 if version >= READING_PAGE_VERSION => Some(
+            PageTurns::new(ActionId(reader.u32()?), ActionId(reader.u32()?))
+                .with_menu(ActionId(reader.u32()?))
+                .with_foot(ActionId(reader.u32()?)),
+        ),
         _ => return Err(ProtocolError::InvalidValue("page turn flag")),
     };
     let page_turns = match page_turns {
         None => None,
-        Some(turns) => Some(match reader.u8()? {
-            0 => turns,
-            1 => turns.with_position(reader.u16()?, reader.u16()?),
-            _ => return Err(ProtocolError::InvalidValue("page position flag")),
-        }),
+        Some(turns) => {
+            let flag = reader.u8()?;
+            // Below the reading page's protocol the flag only ever said
+            // whether a position follows.
+            let known = if version >= READING_PAGE_VERSION {
+                1 | 4 | 16 | 32 | 64 | 128
+            } else {
+                1
+            } | if version >= EDGE_LIGHT_VERSION { 8 } else { 0 };
+            if flag & !known != 0 {
+                return Err(ProtocolError::InvalidValue("page position flag"));
+            }
+            let turns = turns.with_inset(flag >> 6);
+            let turns = if flag & 1 == 1 {
+                turns.with_position(reader.u16()?, reader.u16()?)
+            } else {
+                turns
+            };
+            let turns = if flag & 8 == 8 {
+                turns.with_edge_light()
+            } else {
+                turns
+            };
+            let turns = if flag & 16 == 16 {
+                turns.with_dark()
+            } else {
+                turns
+            };
+            let turns = if flag & 32 == 32 {
+                turns.with_clean()
+            } else {
+                turns
+            };
+            Some(if flag & 4 == 4 {
+                turns.with_style(kobo_ui::TurnStyle::from_bits(reader.u8()?))
+            } else {
+                turns
+            })
+        }
     };
     let gestures = reader.u8()?;
     if gestures > 7
@@ -9059,11 +9359,31 @@ fn decode_node(
                 2 => kobo_ui::Emphasis::Inline,
                 3 => kobo_ui::Emphasis::CompactPrimary,
                 4 => kobo_ui::Emphasis::Outlined,
+                5 if version >= READING_PAGE_VERSION => kobo_ui::Emphasis::Quiet,
                 _ => kobo_ui::Emphasis::Normal,
             },
             label: reader.string()?,
         }),
         19 => Ok(Node::Secondary {
+            id,
+            text: reader.string()?,
+        }),
+        41 if version >= READING_PAGE_VERSION => {
+            let count = usize::from(reader.u8()?);
+            if count > kobo_ui::MAX_CHART_BARS {
+                return Err(ProtocolError::InvalidValue("chart column count"));
+            }
+            let mut bars = Vec::with_capacity(count);
+            for _ in 0..count {
+                bars.push(reader.u8()?.min(100));
+            }
+            Ok(Node::Chart {
+                id,
+                bars,
+                read: reader.u16()?,
+            })
+        }
+        40 if version >= READING_PAGE_VERSION => Ok(Node::Caption {
             id,
             text: reader.string()?,
         }),
@@ -9267,6 +9587,7 @@ fn decode_node(
                 0 => TileShape::Square,
                 1 => TileShape::Portrait,
                 2 if version >= FOLIO_VERSION => TileShape::Card,
+                3 if version >= READING_PAGE_VERSION => TileShape::Cover,
                 _ => return Err(ProtocolError::InvalidValue("tile shape")),
             };
             let len = usize::from(reader.u8()?);
@@ -9284,6 +9605,7 @@ fn decode_node(
                     1 => TileState::Held,
                     2 => TileState::Unavailable,
                     3 => TileState::Busy,
+                    4 if version >= READING_PAGE_VERSION => TileState::Offline,
                     _ => return Err(ProtocolError::InvalidValue("tile state")),
                 };
                 let badge = reader.string()?;
