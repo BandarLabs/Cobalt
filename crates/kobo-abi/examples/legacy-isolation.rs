@@ -58,7 +58,9 @@ mod guest {
         UnixStream::pair().unwrap();
         let denied = std::net::UdpSocket::bind("0.0.0.0:0").unwrap_err();
         assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
-        println!("legacy-test: isolated child");
+        if std::env::args().nth(1).as_deref() == Some("child") {
+            println!("legacy-test: isolated child");
+        }
     }
 
     fn check_launch() {
@@ -78,7 +80,8 @@ mod guest {
                     t.wait_until_detached(std::time::Duration::from_secs(5));
                     assert!(t.is_detached() && t.failure().is_none());
                 }
-                assert!(child.wait().unwrap().success());
+                let status = child.wait().unwrap();
+                assert!(status.success(), "{status:?}");
                 println!("legacy-test: sandbox passed");
             }
             Err(error) => println!("legacy-test: launch refused {error}"),
@@ -117,7 +120,115 @@ mod guest {
         }
     }
 
+    // PID 1 adopts orphans in this disposable VM. Kill our own test
+    // supervisor after its app reaches the socket and verify the real
+    // kernel wait status of the orphan, independently of IPC closure.
+    fn supervisor_death() {
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+        let dir = Path::new("/supervised");
+        std::fs::create_dir(dir).unwrap();
+        let app = dir.join("app");
+        std::fs::copy("/init", &app).unwrap();
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let socket = dir.join("runtime.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let mut supervisor = Command::new("/init").arg("supervisor").spawn().unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut bytes = [0; 4];
+        stream.read_exact(&mut bytes).unwrap();
+        let pid = i32::from_ne_bytes(bytes);
+        assert!(pid > 1);
+        supervisor.kill().unwrap();
+        supervisor.wait().unwrap();
+        let mut status = 0;
+        // SAFETY: wait only for the disposable child identified on this socket.
+        assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
+        assert!(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL);
+        println!("legacy-test: supervisor death killed app");
+    }
+
+    fn check_guard() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = Path::new("/jail");
+        // Refuse an unexpected file before launching anything.
+        let extra = root.join("unexpected");
+        std::fs::write(&extra, b"").unwrap();
+        assert!(Sandbox::new(root, 0)
+            .unwrap()
+            .spawn_legacy_app(Command::new("/app"))
+            .is_err());
+        std::fs::remove_file(extra).unwrap();
+        let app = root.join("app");
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Sandbox::new(root, 0)
+            .unwrap()
+            .spawn_legacy_app(Command::new("/app"))
+            .is_err());
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let sandbox = Sandbox::new(root, 0).unwrap();
+        let mut command = Command::new("/app");
+        command.arg("guard");
+        let (mut child, trace) = sandbox.spawn_legacy_app(command).unwrap();
+        trace.wait_until_detached(std::time::Duration::from_secs(5));
+        assert!(
+            trace.is_detached() && trace.failure().is_none(),
+            "{:?}",
+            trace.failure()
+        );
+        let status = child.wait().unwrap();
+        assert!(status.success(), "{status:?}");
+        println!("legacy-test: guarded child passed");
+    }
+
     pub fn run() {
+        if std::env::args().nth(1).as_deref() == Some("supervisor") {
+            let sandbox = Sandbox::new(Path::new("/supervised"), 1).unwrap();
+            let mut command = Command::new("/app");
+            command.arg("wait");
+            let (_child, _trace) = sandbox.spawn_legacy_app(command).unwrap();
+            loop {
+                std::thread::park();
+            }
+        }
+        if std::env::args().nth(1).as_deref() == Some("wait") {
+            use std::io::Write;
+            let mut stream = UnixStream::connect("/runtime.sock").unwrap();
+            stream.write_all(&std::process::id().to_ne_bytes()).unwrap();
+            loop {
+                std::thread::park();
+            }
+        }
+        if std::env::args().nth(1).as_deref() == Some("guard") {
+            check_child();
+            assert_eq!(
+                UnixStream::connect("/other").unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+            // SAFETY: these read the current app's own limits and groups.
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            assert_eq!(unsafe { libc::getgroups(0, std::ptr::null_mut()) }, 0);
+            assert_eq!(
+                unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &raw mut limit) },
+                0
+            );
+            assert_eq!((limit.rlim_cur, limit.rlim_max), (1, 1));
+            let mut signal = 0;
+            // SAFETY: reads the current signal into initialized storage.
+            assert_eq!(
+                unsafe { libc::prctl(libc::PR_GET_PDEATHSIG, &raw mut signal, 0, 0, 0) },
+                0
+            );
+            assert_eq!(signal, libc::SIGKILL);
+            let mut bytes = [0; 32];
+            kobo_abi::entropy::random_bytes(&mut bytes).unwrap();
+            return;
+        }
         if std::env::args().nth(1).as_deref() == Some("child") {
             check_child();
             return;
@@ -140,7 +251,11 @@ mod guest {
         println!("legacy-test: kernel {}", release.trim());
         check_doctor();
         check_launch();
-        super::apps::run();
+        if Path::new("/apps").is_dir() {
+            check_guard();
+            supervisor_death();
+            super::apps::run();
+        }
         check_kernel();
         println!("legacy-test: complete");
         // The runner removes this VM after the serial transcript is complete.

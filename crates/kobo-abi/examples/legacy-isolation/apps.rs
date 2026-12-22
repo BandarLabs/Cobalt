@@ -1,16 +1,14 @@
 //! Offline compatibility probe for workspace apps in the disposable ARM VM.
-//! This is not the device launcher or a replacement for its sandbox.
-use kobo_abi::sandbox::IDENTITY_BASE;
+//! Uses the reader sandbox and a minimal offline protocol host.
+use kobo_abi::sandbox::Sandbox;
 use kobo_protocol::{
     read_from, write_to, DeviceError, DeviceResult, Frame, Message, StoreError, StoreRequest,
     StoreResult, TaskError, TaskOutcome,
 };
-use std::ffi::CString;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -26,37 +24,38 @@ pub fn run() {
         let socket = path.join("runtime.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o666)).unwrap();
-        let root = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
-        let uid = IDENTITY_BASE + u32::try_from(slot).unwrap();
+        let sandbox = Sandbox::new(&path, u32::try_from(slot).unwrap()).unwrap();
         let mut command = Command::new("/app");
         command
             .env_clear()
             .env("KOBO_SOCKET", "/runtime.sock")
             .stdin(Stdio::null())
             .stdout(Stdio::null());
-        // SAFETY: PID 1 prepares the path before fork. Only async-signal-safe
-        // operations run here. Each app gets its own root-owned directory.
-        unsafe {
-            command.pre_exec(move || {
-                let limit = libc::rlimit {
-                    rlim_cur: 1,
-                    rlim_max: 1,
-                };
-                if libc::setrlimit(libc::RLIMIT_NPROC, &raw const limit) < 0
-                    || libc::chroot(root.as_ptr()) < 0
-                    || libc::chdir(c"/".as_ptr()) < 0
-                    || libc::setgroups(0, std::ptr::null()) < 0
-                    || libc::setgid(uid) < 0
-                    || libc::setuid(uid) < 0
-                {
-                    return Err(io::Error::last_os_error());
+        let (mut child, trace) = sandbox.spawn_legacy_app(command).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (stream, _) = loop {
+            match listener.accept() {
+                Ok(pair) => break pair,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(
+                        !trace.is_detached(),
+                        "{name} stopped before Hello: {:?} {:?}",
+                        trace.failure(),
+                        child.try_wait()
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
                 }
-                Ok(())
-            });
-        }
-        let mut child = command.spawn().unwrap();
-        let (stream, _) = listener.accept().unwrap();
+                Err(e) => panic!("accept {name}: {e}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
         first_screen(stream, name);
+        trace.wait_until_detached(Duration::from_secs(5));
+        assert!(
+            trace.is_detached() && trace.failure().is_none(),
+            "{:?}",
+            trace.failure()
+        );
         assert!(child.wait().unwrap().success());
         println!("legacy-app: passed {name}");
     }

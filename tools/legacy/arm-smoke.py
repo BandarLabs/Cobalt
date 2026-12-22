@@ -48,8 +48,6 @@ def ramdisk(binaries, apps):
         for name, binary in apps.items():
             entry(f"apps/{name}", 0o40755)
             entry(f"apps/{name}/app", 0o100555, binary.read_bytes())
-            entry(f"apps/{name}/dev", 0o40755)
-            entry(f"apps/{name}/dev/urandom", 0o20444, major=1, minor=9)
     entry("TRAILER!!!", 0)
     return data
 
@@ -73,6 +71,8 @@ def main():
         help="Build and exercise core and catalog apps in offline batches",
     )
     args = parser.parse_args()
+    if args.apps and args.expect == "pass":
+        parser.error("--apps tests the legacy policy on a pre-3.5 kernel")
     target = "armv7-unknown-linux-musleabihf"
     binaries = Path("target") / target / "debug"
     with tempfile.TemporaryDirectory() as tmp:
@@ -108,6 +108,8 @@ def main():
             length = path.stat().st_size
             if batch and size + length > 40 * 1024**2:
                 boot(args, work, binaries, batch)
+                for copy in batch.values():
+                    copy.unlink()
                 batch = {}
                 size = 0
             batch[name] = path
@@ -165,6 +167,13 @@ def boot(args, work, binaries, apps):
         b"legacy-test: eight synthetic identities checked",
         b"legacy-test: complete",
     ]
+    if apps:
+        required.extend(
+            [
+                b"legacy-test: guarded child passed",
+                b"legacy-test: supervisor death killed app",
+            ]
+        )
     for name in apps:
         if f"legacy-app: passed {name}" not in transcript.splitlines():
             raise SystemExit(f"Missing first screen or clean exit from {name}")

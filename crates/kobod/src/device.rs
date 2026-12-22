@@ -35,6 +35,8 @@
 //! spread across returns.
 
 mod desk;
+#[cfg(any(test, all(target_os = "linux", target_arch = "arm")))]
+mod legacy;
 mod pairing;
 use crate::blackbox::{self, say, trace};
 use kobo_frame_plan::{FramePlanner, FrameRegion, FrameTransition, PanelWaveform};
@@ -10157,6 +10159,46 @@ fn wifi_address() -> Option<std::net::IpAddr> {
     (!address.is_unspecified() && !address.is_loopback()).then_some(address)
 }
 
+fn spawn_application(
+    mut command: Command,
+    sandbox: Option<kobo_abi::sandbox::Sandbox>,
+    legacy_app: bool,
+) -> std::io::Result<ApplicationChild> {
+    if legacy_app {
+        #[cfg(all(target_os = "linux", target_arch = "arm"))]
+        {
+            let jail =
+                sandbox.ok_or_else(|| std::io::Error::other("legacy app requires sandbox"))?;
+            return jail
+                .spawn_legacy_app(command)
+                .map(|(child, trace)| ApplicationChild::traced(child, trace));
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "arm")))]
+        return Err(std::io::Error::other(
+            "legacy supervision requires ARM Linux",
+        ));
+    }
+    let trace_syscalls = if let Some(sandbox) = sandbox {
+        sandbox.configure(&mut command)
+    } else {
+        kobo_abi::process_group::configure(&mut command);
+        false
+    };
+    if trace_syscalls {
+        #[cfg(all(target_os = "linux", target_arch = "arm"))]
+        {
+            kobo_abi::sandbox::SyscallTrace::spawn(command)
+                .map(|(child, trace)| ApplicationChild::traced(child, trace))
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "arm")))]
+        {
+            unreachable!("syscall tracing is selected only on 32-bit ARM Linux")
+        }
+    } else {
+        command.spawn().map(ApplicationChild::ordinary)
+    }
+}
+
 /// Starts one application and completes its opening exchange.
 #[allow(
     clippy::too_many_lines,
@@ -10193,6 +10235,10 @@ fn start_application(
     let admitted_after = opening.elapsed();
     let identity_slot =
         identity_slot_for(apps.iter().filter_map(|app| app.identity_slot), *next_id);
+    #[cfg(all(target_os = "linux", target_arch = "arm"))]
+    let legacy_app = legacy::select(path, &expected_name, verified.is_some())?;
+    #[cfg(not(all(target_os = "linux", target_arch = "arm")))]
+    let legacy_app = false;
     let launch = AppLaunch::prepare(path, verified.as_deref(), *next_id, identity_slot)?;
     let AppLaunch {
         listener,
@@ -10214,25 +10260,7 @@ fn start_application(
             command.env("KOBO_READER_ADDRESS", address.to_string());
         }
     }
-    let trace_syscalls = if let Some(sandbox) = sandbox {
-        sandbox.configure(&mut command)
-    } else {
-        kobo_abi::process_group::configure(&mut command);
-        false
-    };
-    let spawned = if trace_syscalls {
-        #[cfg(all(target_os = "linux", target_arch = "arm"))]
-        {
-            kobo_abi::sandbox::SyscallTrace::spawn(command)
-                .map(|(child, trace)| ApplicationChild::traced(child, trace))
-        }
-        #[cfg(not(all(target_os = "linux", target_arch = "arm")))]
-        {
-            unreachable!("syscall tracing is selected only on 32-bit ARM Linux")
-        }
-    } else {
-        command.spawn().map(ApplicationChild::ordinary)
-    };
+    let spawned = spawn_application(command, sandbox, legacy_app);
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {

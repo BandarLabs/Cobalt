@@ -1,8 +1,8 @@
 # Older Kobo readers and experimental support
 
 Cobalt identifies eight legacy products for diagnostics. Installation stays
-blocked because their stock display drivers and app isolation requirements
-are unresolved. The original Aura H2O and the Glo HD are the first hardware
+blocked pending display support and on-device checks of the new app
+supervisor. The original Aura H2O and the Glo HD are the first hardware
 targets for the two kernel families. No physical readers were tested here.
 
 ## Which readers share the work?
@@ -72,10 +72,10 @@ The kernel installed on any particular reader still needs a live probe.
   alone would select incompatible operations.
 - **App isolation** — The reviewed legacy kernels lack
   [PR_SET_NO_NEW_PRIVS](https://man7.org/linux/man-pages/man2/PR_SET_NO_NEW_PRIVS.2const.html),
-  required during Cobalt app launch. The tracing fallback also requires
+  required by the standard sandbox. Its tracing fallback also requires
   [PTRACE_O_EXITKILL](https://man7.org/linux/man-pages/man2/ptrace.2.html),
-  absent from those trees. Test the actual kernel and establish equivalent
-  isolation before launching apps. A display-only demo cannot establish this.
+  absent from those trees. The separate legacy policy below needs
+  validation on the actual kernels before enabling installation.
 
 ## What the ARM smoke test checks
 
@@ -95,9 +95,9 @@ the guest. An unexpected launch, crash or missing result fails the test.
 
 | Guest | Machine | Expected result |
 |---|---|---|
-| Ubuntu 2.6.35-32-versatile | versatilepb | Uses the older memory control. App launch refused. |
-| Upstream Linux 3.0.35 | vexpress-a9 | App launch refused with network namespaces and seccomp disabled. |
-| Debian 3.2.0-4-vexpress | vexpress-a9 | App launch refused. |
+| Ubuntu 2.6.35-32-versatile | versatilepb | Uses the older memory control. Standard launch refused. |
+| Upstream Linux 3.0.35 | vexpress-a9 | Standard launch refused with network namespaces and seccomp disabled. |
+| Debian 3.2.0-4-vexpress | vexpress-a9 | Standard launch refused. |
 | Debian 4.9.0-13-armmp | virt | Child runs under the assigned unprivileged UID and GID. The jail hides the guest root, Unix sockets work and a UDP socket is denied. |
 
 The 2.6.35 guest exposed an earlier failure. Before the change Cobalt
@@ -105,8 +105,8 @@ stopped at the missing `oom_score_adj` file. It can now request the
 [maximum legacy OOM adjustment](https://man7.org/linux/man-pages/man5/proc_pid_oom_adj.5.html)
 when that file is absent. A denied or incomplete write still fails.
 The older guests reject both the privilege ceiling and the tracer's
-exit-kill option. Keep both checks in place. Skipping either could let an
-app gain privileges or keep running after its supervisor dies.
+exit-kill option. Both remain mandatory on the standard tracing path. A failure
+there never selects a different sandbox.
 
 The 3.0.35 guest used the [upstream sources](https://cdn.kernel.org/pub/linux/kernel/v3.x/linux-3.0.35.tar.xz)
 built for Versatile Express in a Debian Bookworm Apple Container. The build
@@ -137,6 +137,40 @@ python3 tools/legacy/arm-smoke.py --machine vexpress-a9 --expect no-privilege-ce
 python3 tools/legacy/arm-smoke.py --machine virt --expect pass /path/to/vmlinuz-4.9.0-13-armmp
 ```
 
+### How the standalone supervisor works
+
+[Daemon admission](../../crates/kobod/src/device/legacy.rs) matches both
+product identifiers and the expected kernel release. Mark 5 accepts
+2.6.35 and 2.6.35.3. Mark 6 accepts 3.0.35. Both allow build suffixes.
+The daemon requires root and accepts only a packaged built-in or a verified
+Store binary in its expected location. The existing signature and capability
+checks remain in the daemon. Terminal and arbitrary developer paths are
+excluded. A missing kernel feature alone never opts a device into this path.
+
+The [ARM launcher](../../crates/kobo-abi/src/sandbox/legacy.rs) uses the
+same chroot, process group, address limit, OOM adjustment and distinct
+unprivileged identities as the standard sandbox. It also does the following.
+
+- Checks the root-owned jail contents and the executable's mode, link
+  count and absence of file capabilities before the initial exec. It adds
+  only a read-only kernel random device, closes inherited descriptors on
+  exec and limits the app to one process.
+- Arms [parent-death SIGKILL](https://man7.org/linux/man-pages/man2/PR_SET_PDEATHSIG.2const.html)
+  after dropping groups and credentials, then rechecks parent identity.
+  The thread that spawns the app supervises it until termination. On a
+  normal exit it uses [waitid with WNOWAIT](https://man7.org/linux/man-pages/man2/wait.2.html)
+  to avoid killing an app that is still exiting or consuming its status.
+- Starts tracing at exec before application code runs. The ARM syscall
+  allowlist excludes later exec, credential changes, process creation
+  and changes to the parent-death signal. Only local stream sockets are
+  admitted. The supervisor checks the destination against the SDK socket
+  in that app's jail. The daemon continues to handle network requests.
+
+This policy depends on the kernel's ARM syscall stops, dispatch selection
+and parent-death behavior. The supervisor depends on userspace checks
+that the standard sandbox leaves to the kernel. Passing these checks does
+not establish equivalent protection on vendor kernels.
+
 ### Can the current apps start on older kernels?
 
 The standalone target is the entire reviewed catalog. Apps already ask the
@@ -155,13 +189,18 @@ python3 tools/legacy/arm-smoke.py --apps --machine versatilepb --expect legacy-o
 python3 tools/legacy/arm-smoke.py --apps --expect no-privilege-ceiling /path/to/zImage-3.0.35
 ```
 
-Each batch checks that the production sandbox still refuses the guest
-kernel. A separate [test host](../../crates/kobo-abi/examples/legacy-isolation/apps.rs)
-then runs inside the VM as init. Each app starts with a distinct unprivileged
-UID and GID, no supplementary groups, a one-process limit and a private root
-with its binary, a Unix socket and a read-only kernel random device. The VM
-has no host filesystem or network adapter. This arrangement tests trusted
-builds only. It does not establish a safe boundary for downloaded code.
+Each batch first requires the standard sandbox to refuse launch. It then
+calls the same legacy launch method as the daemon. The guest checks jail
+contents and permissions, identity and groups, the process limit, kernel
+randomness, Unix IPC, rejection of another socket path and denial of UDP.
+In a separate check PID 1 kills a disposable supervisor and reaps the
+orphaned app, requiring a SIGKILL wait status. The connection stays open
+through this check so an IPC disconnect cannot account for the exit.
+
+The [test host](../../crates/kobo-abi/examples/legacy-isolation/apps.rs)
+then runs each app through that supervisor. It supplies a minimal offline
+protocol service. It does not run the full daemon, install a package or
+exercise Store verification. There is no network adapter or shared disk.
 
 Both Linux 2.6.35 and 3.0.35 passed all 51 beta catalog apps plus Books,
 Launcher, Settings and Store. The catalog comparison used app IDs. Only
@@ -176,17 +215,16 @@ live account, network, file persistence or performance test here.
 The first 3.0.35 run caught a startup panic in Birds. Without
 [`getrandom`](https://man7.org/linux/man-pages/man2/getrandom.2.html),
 the app needed `/dev/urandom` inside its private root. Providing only that
-read-only device resolved the panic. A reader implementation needs to
-supply kernel randomness without exposing the rest of `/dev`.
+read-only device resolved the panic. On a reader the jail filesystem must allow that device. The launcher
+refuses the app if it cannot open the node.
 
 ### What a standalone release still needs
 
-Keep the trusted set specific to signed, reviewed builds. A familiar app
-name alone is insufficient. Review updates and exclude arbitrary sideloads
-and the privileged Terminal. Keep the runtime capability checks. Verify
-that apps cannot directly open network connections, read other apps'
-data, gain privileges or survive a failed supervisor.
-The VM compatibility host cannot provide those assurances on a Kobo.
+Repeat the isolation checks with the shipping kernel, including supervisor
+loss during launch and active use. Check memory pressure, concurrent apps,
+repeated launch and exit, and suspend and resume. Exercise signed packages
+with the daemon and verify denied permissions alongside successful service
+requests. Keep the release gate closed through security review.
 
 The guest kernels do not emulate Kobo's boards. They cannot verify a
 shipping kernel configuration, panel refresh, touch or recovery. Before
