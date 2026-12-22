@@ -87,7 +87,7 @@
       margin: 1em 0;
       cursor: pointer;
     }
-    input {
+    input[type="checkbox"] {
       width: 19px;
       height: 19px;
       vertical-align: middle;
@@ -128,6 +128,21 @@
       color: #1e5396;
       font-weight: 650;
     }
+    summary {
+      cursor: pointer;
+      color: #164fb1;
+    }
+    details[open] summary {
+      margin-bottom: 1em;
+    }
+    input[type="file"] {
+      max-width: 100%;
+      font: inherit;
+      font-size: 15px;
+    }
+    a {
+      color: #164fb1;
+    }
   </style>
   <main>
     <header>
@@ -140,12 +155,12 @@
           stroke-linecap="round"
         />
       </svg>
-      Cobalt Check &nbsp; / &nbsp; Volunteer pilot 01
+      Cobalt Check &nbsp; / &nbsp; Volunteer pilot 02
     </header>
     <h1>Check your Kobo</h1>
     <p>
-      Find your model without changing anything on your Kobo. If you already use NickelMenu, you
-      can also try a short app isolation test. Neither step installs Cobalt.
+      Find your model without changing anything on your Kobo. The optional test uses NickelMenu to run a
+      small program on the reader. Neither step installs Cobalt.
     </p>
     <section>
       <div id="content" aria-live="polite">
@@ -159,9 +174,10 @@
       <button id="choose">Choose Kobo drive</button>
     </section>
     <footer>
-      Open this file in desktop Chrome or Edge. It works offline. The page reads the model and software
-      version locally and checks for menu and test files. Nothing is uploaded. Only share the short
-      result shown here. Never post your serial number or a picture of your device settings.
+      Open this file in desktop Chrome or Edge. The stock option links to a separate download on GitHub.
+      The page reads the model and software version locally and checks for menu and test files. Nothing
+      is uploaded. Only share the short result shown here. Never post your serial number or a picture of
+      your device settings.
     </footer>
   </main>
   <script>
@@ -208,6 +224,227 @@
       const data = await file.getFile();
       return data.size === __PROBE_SIZE__ && (await hash(await data.arrayBuffer())) === digest;
     }
+    // Use the same published archive as kobo-cli. The page never fetches or bundles it.
+    const slotName = "KoboRoot.tgz";
+    const helperHash = "322ff9aa863860e8f5f7e0b55cae561c54bf95983b9bce1d19819d1225d064af";
+    const docHash = "01f0ea473840b3985b5923f38195ec816c38bab2c5e00caa914c6a81f8d02fd1";
+    const pilotFirmware = "4.38.23684";
+    const receipt = "stock.txt";
+    const waiting = "removing.txt";
+    const removal = "CC1 NickelMenu v0.6.0 removal requested\n";
+    const record = (id, created) =>
+      "CC1 " + id + " " + pilotFirmware + " v0.6.0 " + (created ? "new" : "existing") + "\n";
+
+    async function verified(file, size, sha) {
+      const data = await file.getFile();
+      return data.size === size && (await hash(await data.arrayBuffer())) === sha;
+    }
+    async function helperBytes(file) {
+      if (!file || file.size !== 66939) return null;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      return (await hash(bytes)) === helperHash ? bytes : null;
+    }
+    async function stockStatus(info, marker) {
+      const { id, firmware, nm, dir, system } = info;
+      const conflict = { ...info, state: "conflict" };
+      const text = await read(marker, 96);
+      const created = text === record(id, true);
+      if (firmware !== pilotFirmware || (!created && text !== record(id, false))) return conflict;
+      // A new configuration may now depend on the menu. Never remove a shared plugin.
+      if (nm) {
+        for await (const name of nm.keys()) {
+          if (![kit, "doc", "uninstall"].includes(name)) return conflict;
+        }
+      }
+      for await (const name of dir.keys()) {
+        if (![receipt, waiting, "probe", "result.txt"].includes(name)) return conflict;
+      }
+      const doc = await find(nm, "doc");
+      const slot = await find(system, slotName);
+      const flag = await find(nm, "uninstall");
+      const requested = await find(dir, waiting);
+      if (
+        (slot && !(await verified(slot, 66939, helperHash))) ||
+        (doc && !(await verified(doc, 22879, docHash))) ||
+        (flag && (await flag.getFile()).size !== 0) ||
+        (requested && (await read(requested, 96)) !== removal)
+      )
+        return conflict;
+      const current = { ...info, created, doc, slot, flag, requested, temporary: true };
+      if (slot) {
+        if (doc || requested || flag || info.report) return conflict;
+        return { ...current, state: "cancel" };
+      }
+      if (requested) return { ...current, state: flag ? "reboot" : "finish" };
+      if (doc) return { ...current, state: "collect" };
+      // A partial final cleanup can leave only the original receipt.
+      if (!nm && !info.probe && !info.report) return { ...current, state: "finish" };
+      // Without either the original archive or its documentation, USB alone
+      // cannot tell whether an interrupted installation changed the system.
+      return conflict;
+    }
+    async function stageStock(root, info, archive) {
+      if (!archive || info.nm || info.firmware !== pilotFirmware || (await hash(archive)) !== helperHash)
+        throw Error();
+      const adds = info.adds || (await root.getDirectoryHandle(".adds", { create: true }));
+      const undo = [];
+      if (!info.adds) undo.push(() => root.removeEntry(".adds"));
+      async function create(parent, name) {
+        if (await find(parent, name, true)) throw Error();
+        const dir = await parent.getDirectoryHandle(name, { create: true });
+        undo.push(() => parent.removeEntry(name));
+        return dir;
+      }
+      async function put(parent, name, bytes) {
+        await writeNew(parent, name, bytes);
+        undo.push(async () => {
+          const file = await find(parent, name);
+          if (!file || !(await verified(file, bytes.length, await hash(bytes)))) throw Error();
+          await parent.removeEntry(name);
+        });
+      }
+      try {
+        const dir = await create(adds, kit);
+        await put(dir, receipt, encode(record(info.id, !info.adds)));
+        const nm = await create(adds, "nm");
+        const bytes = Uint8Array.from(atob(payload), (c) => c.charCodeAt(0));
+        if ((await hash(bytes)) !== digest) throw Error();
+        await put(dir, "probe", bytes);
+        await put(nm, kit, encode(menu));
+        // Commit only after every other file has been written and verified.
+        await put(info.system, slotName, archive);
+      } catch (error) {
+        for (const revert of undo.reverse()) await revert();
+        throw error;
+      }
+    }
+    async function detach(info) {
+      if (info.item) await info.nm.removeEntry(kit);
+      if (info.probe) await info.dir.removeEntry("probe");
+    }
+    async function requestRemoval(info) {
+      // Keep the receipt until a later USB connection. Never infer removal
+      // from a missing flag when the write itself failed.
+      if (!info.flag) await writeNew(info.nm, "uninstall", new Uint8Array());
+      try {
+        await writeNew(info.dir, waiting, encode(removal));
+      } catch (error) {
+        const flag = await find(info.nm, "uninstall");
+        if (!info.flag && flag && !(await flag.getFile()).size) await info.nm.removeEntry("uninstall");
+        throw error;
+      }
+      await detach(info);
+    }
+    async function finishStock(root, info) {
+      if (info.slot) {
+        await info.system.removeEntry(slotName);
+      }
+      await detach(info);
+      if (info.doc) await info.nm.removeEntry("doc");
+      if (info.nm) await info.adds.removeEntry("nm");
+      if (info.report) await info.dir.removeEntry("result.txt");
+      if (info.requested) await info.dir.removeEntry(waiting);
+      await info.dir.removeEntry(receipt);
+      await info.adds.removeEntry(kit);
+      if (
+        (await find(info.system, slotName)) ||
+        (await find(info.adds, "nm", true)) ||
+        (await find(info.adds, kit, true))
+      )
+        throw Error();
+      if (info.created) {
+        // Preserve unrelated additions, including hidden files created by the host.
+        const first = await info.adds.keys().next();
+        if (first.done) await root.removeEntry(".adds");
+      }
+    }
+    function offerStock(root, info) {
+      show(
+        info,
+        "Model check complete",
+        "<p>No changes made. You can safely eject now, or join the optional test with your organizer.</p>" +
+          '<details id="opt"><summary><b>Try the test on this stock Kobo</b></summary>' +
+          "<p>This installs NickelMenu temporarily so you can tap the test. It changes system files and runs with administrator access. A failure could freeze your Kobo, lose data or leave the menu installed. Plan for two restarts and two USB reconnections.</p>" +
+          '<ol><li><a href="https://github.com/pgaskin/NickelMenu/releases/download/v0.6.0/KoboRoot.tgz" target="_blank" rel="noopener noreferrer">Download NickelMenu v0.6.0 from GitHub</a> to your computer. Leave the file compressed.</li>' +
+          "<li>Choose the downloaded <b>KoboRoot.tgz</b> below. The page will verify it before writing.</li></ol>" +
+          '<input type="file" id="archive" aria-label="Select downloaded KoboRoot.tgz"><p id="verified" role="status"></p>' +
+          '<label><input type="checkbox" id="consent"> This is a backed-up spare with no existing menu or modifications. I accept the risk and will finish removal.</label>' +
+          '<button id="action" disabled>Install temporary menu and check</button></details>',
+      );
+      let archive;
+      const update = () => {
+        $("action").disabled = !archive || !$("consent").checked;
+      };
+      $("consent").onchange = update;
+      $("archive").onchange = async (event) => {
+        const field = event.target;
+        const file = field.files[0];
+        archive = null;
+        update();
+        const bytes = await helperBytes(file).catch(() => null);
+        if ($("archive") !== field || field.files[0] !== file) return;
+        archive = bytes;
+        $("verified").textContent = archive
+          ? "NickelMenu verified."
+          : "That file could not be verified. No changes made.";
+        update();
+      };
+      confirmAction(root, info, async (current) => {
+        await stageStock(root, current, archive);
+        show(
+          current,
+          "Let the Kobo restart",
+          "<ol><li>Safely eject and unplug. Wait for the update and restart to finish. Do not turn off the reader during the update.</li>" +
+            "<li>Wait another minute on Home. Open NickelMenu and tap <b>Cobalt Check</b> once. Close the message.</li>" +
+            "<li>Reconnect by USB, tap <b>Connect</b> and choose the drive again below to start removal, even if you saw no result.</li></ol>",
+        );
+      });
+    }
+    function nextRestart(info) {
+      show(
+        info,
+        "Restart to remove NickelMenu",
+        "<p>Removal has been requested. You are not finished yet.</p>" +
+          "<ol><li>Safely eject and unplug. Power the Kobo fully off, then on again. Sleep won’t work.</li>" +
+          "<li>Wait a minute on Home and check whether NickelMenu is gone.</li>" +
+          "<li>Reconnect by USB, tap <b>Connect</b> and choose the drive again to finish cleanup. If the menu remains after restarting, contact the organizer.</li></ol>" +
+          (info.code ? '<output id="result"></output>' : ""),
+      );
+      result(info);
+    }
+    function showFinish(root, info) {
+      const cancel = info.state === "cancel";
+      show(
+        info,
+        cancel ? "The update is still pending" : "Finish cleanup",
+        (cancel
+          ? "<p>The original menu package is still on the drive. Cancel it before ejecting.</p>"
+          : "<p>The uninstall request is gone. USB cannot check the system partition. If NickelMenu is still visible, stop and contact the organizer.</p>" +
+            '<label><input type="checkbox" id="consent"> I restarted the Kobo and NickelMenu is gone from Home.</label>') +
+          '<button id="action" ' +
+          (cancel ? "" : "disabled") +
+          ">" +
+          (cancel ? "Cancel temporary install" : "Remove remaining test files") +
+          "</button>",
+      );
+      if (!cancel)
+        $("consent").onchange = () => {
+          $("action").disabled = !$("consent").checked;
+        };
+      confirmAction(root, info, async (current) => {
+        await finishStock(root, current);
+        show(
+          current,
+          cancel ? "Temporary install cancelled" : "USB cleanup complete",
+          "<p>The test files have been removed from the drive. Safely eject your Kobo.</p>" +
+            (current.code
+              ? '<output id="result"></output><p>Share just this line with your organizer if you wish.</p>'
+              : ""),
+        );
+        result(current);
+      });
+    }
+
     async function inspect(root) {
       const system = await find(root, ".kobo", true);
       const version = await read(await find(system, "version"), 4096);
@@ -221,7 +458,8 @@
       const nm = await find(adds, "nm", true);
       const dir = await find(adds, kit, true);
       const item = await find(nm, kit);
-      const info = { id, firmware, adds, nm, dir, item };
+      const info = { id, firmware, adds, nm, dir, item, system };
+      const update = (await find(system, "upgrade", true)) || (await find(system, "manifest.md5sum"));
       if (dir || item) {
         const probe = await find(dir, "probe");
         const report = await find(dir, "result.txt");
@@ -229,18 +467,24 @@
         const code = text?.split(" ")[2]?.trim();
         const valid = codes.test(code) && text === "CC1 " + id + " " + code + "\n";
         const ours = (!item || (await read(item, 256)) === menu) && (!probe || (await matches(probe)));
-        if (!ours || (!item && !probe && !valid) || (report && !valid))
+        const marker = await find(dir, receipt);
+        if (!ours || (!marker && !item && !probe && !valid) || (report && !valid))
           return { ...info, state: "conflict" };
+        if (marker) {
+          if (update) return { ...info, state: "conflict" };
+          return stockStatus({ ...info, probe, report, code }, marker);
+        }
         return { ...info, state: "collect", probe, report, code };
       }
-      if (!firmware || (await find(system, "KoboRoot.tgz")) || (await find(nm, "uninstall")))
+      if (update || !firmware || (await find(system, "KoboRoot.tgz")) || (await find(nm, "uninstall")))
         return { ...info, state: "pending" };
+      if (!nm && firmware === pilotFirmware) return { ...info, state: "offer" };
       const doc = await read(await find(nm, "doc"), 262144);
       return { ...info, state: doc?.includes("NickelMenu (libnm.so)") ? "ready" : "stock" };
     }
 
     // The browser has no exclusive create. Check again immediately before each write,
-    // keep the menu last, and never recursively remove a directory.
+    // write the launch or update file last, and never recursively remove a directory.
     async function writeNew(dir, name, bytes) {
       if (await find(dir, name)) throw Error();
       const handle = await dir.getFileHandle(name, { create: true });
@@ -280,9 +524,8 @@
       }
     }
     async function remove(info) {
-      if (info.item) await info.nm.removeEntry(kit);
+      await detach(info);
       if (info.report) await info.dir.removeEntry("result.txt");
-      if (info.probe) await info.dir.removeEntry("probe");
       if (info.dir) {
         try {
           await info.adds.removeEntry(kit);
@@ -309,13 +552,14 @@
       choose.disabled = true;
       if ($("action")) $("action").disabled = true;
       if ($("consent")) $("consent").disabled = true;
+      if ($("archive")) $("archive").disabled = true;
       try {
         await action();
       } catch (error) {
         show(
           {},
           "Check paused",
-          "<p>Keep your Kobo connected. Choose the drive again to check for leftover files. If that fails, safely eject and contact the pilot organizer.</p>",
+          "<p>Keep your Kobo connected. Choose the drive again to check for leftover files. If that fails, contact the pilot organizer before ejecting.</p>",
         );
         $("warning").textContent = ["AbortError", "NotAllowedError"].includes(error.name)
           ? "Drive access was cancelled or denied."
@@ -334,9 +578,12 @@
             current.id !== info.id ||
             current.firmware !== info.firmware ||
             current.state !== info.state ||
+            current.temporary !== info.temporary ||
+            current.created !== info.created ||
             current.code !== info.code
           )
             throw Error();
+          $("action").textContent = "Keep your Kobo connected…";
           await run(current);
         });
     }
@@ -363,17 +610,24 @@
             "Pause here",
             "<p>We found a pending update, a pending menu removal or software outside this pilot. No changes made. Safely eject your reader.</p>",
           );
+        case "offer":
+          return offerStock(root, info);
+        case "reboot":
+          return nextRestart(info);
+        case "finish":
+        case "cancel":
+          return showFinish(root, info);
         case "stock":
           return show(
             info,
             "Model check complete",
-            "<p>We couldn't confirm an existing NickelMenu setup. You can share the model name and number above. Please don't install anything for this test. No changes made. Safely eject your reader.</p>",
+            "<p>The temporary menu option needs stock firmware 4.38.23684 and no existing menu folder. Please skip the test on this device. No changes made. Safely eject your reader.</p>",
           );
         case "conflict":
           return show(
             info,
             "Please contact the pilot organizer",
-            "<p>Some files differ from this kit. No changes made. Don't run the menu item. Safely eject and ask for help removing the test.</p>",
+            "<p>Some files differ from this kit. No changes made. Don't run the menu item. Keep your Kobo connected and ask for help before ejecting.</p>",
           );
         case "ready":
           show(
@@ -404,10 +658,16 @@
             info.code ? "Your test result" : "No result yet",
             (summary ||
               "<p>The test may not have run. You can remove it now. Let the organizer know what you saw.</p>") +
-              '<button id="action">Remove temporary check</button>',
+              (info.temporary
+                ? '<p>Remove the check and request removal of the temporary NickelMenu installation. You will need to restart and reconnect.</p><button id="action">Start cleanup</button>'
+                : '<button id="action">Remove temporary check</button>'),
           );
           result(info);
           confirmAction(root, info, async (current) => {
+            if (current.temporary) {
+              await requestRemoval(current);
+              return nextRestart(current);
+            }
             const note = await remove(current);
             show(
               current,

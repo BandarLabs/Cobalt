@@ -222,6 +222,227 @@ async function test(browser) {
     await page.evaluate(async () => read(await find(await find(adds, kit, true), "probe"), 16)),
     "changed",
   );
+  // The upstream artifact is a local test fixture. No plugin code executes.
+  const archivePath = "target/legacy-vm/verify-menu/KoboRoot.tgz";
+  const archive = readFileSync(archivePath);
+  const { createHash } = require("node:crypto");
+  const { execFileSync } = require("node:child_process");
+  const sha = createHash("sha256").update(archive).digest("hex");
+  const installer = readFileSync("crates/kobo-cli/src/menu.rs", "utf8");
+  assert.ok(installer.includes(sha));
+  assert.equal(await page.evaluate(() => helperHash), sha);
+  const entries = execFileSync("tar", ["tzf", archivePath], { encoding: "utf8" })
+    .trim()
+    .split("\n")
+    .sort();
+  assert.deepEqual(entries, ["./mnt/onboard/.adds/nm/doc", "./usr/local/Kobo/imageformats/libnm.so"]);
+  const doc = execFileSync("tar", ["xOf", archivePath, entries[0]], { encoding: "utf8" });
+  async function offer(prefix = "N250", id = 370, existing = false) {
+    await setup(prefix, id, true);
+    if (existing)
+      await page.evaluate(async () => {
+        const extra = await drive.getDirectoryHandle(".adds", { create: true });
+        await file(extra, "unrelated", "keep");
+      });
+    await pick("Model check complete");
+    await page.click("summary");
+    assert.ok(installer.includes(await page.getAttribute("#opt a", "href")));
+    assert.equal(await page.isDisabled("#action"), true);
+    await page.setInputFiles("#archive", archivePath);
+    await page.waitForFunction(
+      () => document.getElementById("verified").textContent === "NickelMenu verified.",
+    );
+  }
+  async function stockStart() {
+    await stage("Let the Kobo restart");
+    assert.ok(
+      await page.evaluate(async () => {
+        window.adds = await find(drive, ".adds", true);
+        window.nm = await find(adds, "nm", true);
+        const dir = await find(adds, kit, true);
+        return (
+          (await verified(await find(system, slotName), 66939, helperHash)) &&
+          (await matches(await find(dir, "probe"))) &&
+          (await read(await find(nm, kit), 256)) === menu
+        );
+      }),
+    );
+  }
+  const simulateInstall = async (id = 370, report = true) =>
+    page.evaluate(
+      async ({ doc, id, report }) => {
+        await system.removeEntry(slotName);
+        await file(nm, "doc", doc);
+        if (report) await file(await find(adds, kit, true), "result.txt", "CC1 " + id + " PASS\n");
+      },
+      { doc, id, report },
+    );
+  async function restart() {
+    await click("action", "Restart to remove NickelMenu");
+    assert.ok(
+      await page.evaluate(async () => {
+        const dir = await find(adds, kit, true);
+        return (
+          (await find(nm, "uninstall")).kind === "file" &&
+          !(await find(nm, kit)) &&
+          !(await find(dir, "probe"))
+        );
+      }),
+    );
+    await pick("Restart to remove NickelMenu");
+    assert.equal(await page.locator("#action").count(), 0);
+    await page.evaluate(() => nm.removeEntry("uninstall"));
+    await pick("Finish cleanup");
+    await stage("USB cleanup complete");
+  }
+  async function restored(existing = false) {
+    const files = await page.evaluate(async () => {
+      async function walk(dir, prefix = "") {
+        const names = [];
+        for await (const [name, entry] of dir.entries()) {
+          names.push(prefix + name);
+          if (entry.kind === "directory") names.push(...(await walk(entry, prefix + name + "/")));
+        }
+        return names.sort();
+      }
+      return walk(drive);
+    });
+    if (existing)
+      assert.equal(await page.evaluate(async () => read(await find(adds, "unrelated"), 16)), "keep");
+    assert.deepEqual(
+      files,
+      existing ? [".adds", ".adds/unrelated", ".kobo", ".kobo/version"] : [".kobo", ".kobo/version"],
+    );
+  }
+  for (const [id, prefix] of models) {
+    const existing = id % 2 === 1;
+    await offer(prefix, id, existing);
+    await stockStart();
+    await simulateInstall(id);
+    await pick("Your test result");
+    await restart();
+    await restored(existing);
+    assert.equal(await page.textContent("#result"), "CC1 " + id + " PASS");
+  }
+  console.log("8 stock workflows restored the original simulated USB trees");
+  await offer();
+  await stockStart();
+  await simulateInstall();
+  await pick("Your test result");
+  await page.evaluate(() => {
+    const original = FileSystemFileHandle.prototype.createWritable;
+    FileSystemFileHandle.prototype.createWritable = function (...args) {
+      if (this.name === waiting) {
+        FileSystemFileHandle.prototype.createWritable = original;
+        throw new DOMException("", "QuotaExceededError");
+      }
+      return original.apply(this, args);
+    };
+  });
+  await click("action", "Check paused");
+  assert.equal(await page.evaluate(async () => await find(nm, "uninstall")), null);
+  await pick("Your test result");
+  await restart();
+  await restored();
+  await offer();
+  await stockStart();
+  await simulateInstall();
+  await pick("Your test result");
+  await click("action", "Restart to remove NickelMenu");
+  await page.evaluate(async () => {
+    await nm.removeEntry("uninstall");
+    await nm.removeEntry("doc");
+  });
+  await pick("Finish cleanup");
+  await page.evaluate(async () => file(nm, "uninstall", ""));
+  await stage("Check paused");
+  await pick("Restart to remove NickelMenu");
+  await page.evaluate(() => nm.removeEntry("uninstall"));
+  await pick("Finish cleanup");
+  await stage("USB cleanup complete");
+  await restored();
+  await offer();
+  await page.evaluate(() => system.getDirectoryHandle("upgrade", { create: true }).then(() => {}));
+  await stage("Check paused");
+  await pick("Pause here");
+  await offer();
+  const changed = Buffer.from(archive);
+  changed[0] ^= 1;
+  await page.setInputFiles("#archive", {
+    name: "KoboRoot.tgz",
+    mimeType: "application/gzip",
+    buffer: changed,
+  });
+  await page.waitForFunction(() =>
+    document.getElementById("verified").textContent.startsWith("That file"),
+  );
+  await page.check("#consent");
+  assert.ok(await page.isDisabled("#action"));
+  await restored();
+  await offer();
+  await page.evaluate(() => {
+    const original = FileSystemFileHandle.prototype.createWritable;
+    FileSystemFileHandle.prototype.createWritable = function (...args) {
+      if (this.name === slotName) {
+        FileSystemFileHandle.prototype.createWritable = original;
+        throw new DOMException("", "QuotaExceededError");
+      }
+      return original.apply(this, args);
+    };
+  });
+  await stage("Check paused");
+  await restored();
+  await offer();
+  await stockStart();
+  await pick("The update is still pending");
+  await click("action", "Temporary install cancelled");
+  await restored();
+  await offer();
+  await stockStart();
+  await simulateInstall(370, false);
+  await pick("No result yet");
+  await restart();
+  await restored();
+  await offer();
+  await stockStart();
+  await page.evaluate(() => file(system, slotName, "someone else's pending update"));
+  await pick("Please contact the pilot organizer");
+  assert.equal(
+    await page.evaluate(async () => read(await find(system, slotName), 128)),
+    "someone else's pending update",
+  );
+  await offer();
+  await stockStart();
+  await simulateInstall();
+  await pick("Your test result");
+  await page.evaluate(() => file(nm, "config", "shared"));
+  await click("action", "Check paused");
+  await pick("Please contact the pilot organizer");
+  assert.ok(
+    await page.evaluate(
+      async () =>
+        !(await find(nm, "uninstall")) && (await read(await find(nm, "config"), 128)) === "shared",
+    ),
+  );
+  await page.evaluate(async () => {
+    await nm.removeEntry("config");
+    await file(nm, "doc", "different");
+  });
+  await pick("Please contact the pilot organizer");
+  await setup("N250", 370, true, "4.37.21586");
+  await pick("Model check complete");
+  assert.equal(await page.locator("#archive").count(), 0);
+  await setup("N250", 370, true);
+  await page.evaluate(async () => {
+    const adds = await drive.getDirectoryHandle(".adds", { create: true });
+    await adds.getDirectoryHandle("nm", { create: true });
+  });
+  await pick("Model check complete");
+  assert.equal(await page.locator("#archive").count(), 0);
+  console.log(
+    "Stock cancellation, failed writes, absent results, digest checks and ownership conflicts passed",
+  );
+
   assert.deepEqual(errors, []);
   console.log("Refusals, consent, rollback, cleanup and report privacy passed");
 }
