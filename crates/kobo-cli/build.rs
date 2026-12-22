@@ -17,7 +17,32 @@ use std::{env, fs, path::PathBuf};
 
 const VARIABLE: &str = "KOBO_BUNDLED_DOCTOR";
 
+// Only the fixed store copy belongs in the browser. The rest of reader.tsv
+// contains several megabytes of app-specific controls and templates.
+fn store_catalog() {
+    use std::collections::HashSet;
+    println!("cargo:rerun-if-changed=../../locales/reader-context.tsv");
+    println!("cargo:rerun-if-changed=../../locales/reader.tsv");
+    let keys: HashSet<_> = include_str!("../../locales/reader-context.tsv")
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(source, apps)| !source.contains('{') && apps.split(',').any(|app| app == "store"))
+        .map(|(source, _)| source)
+        .collect();
+    let rows: Vec<_> = include_str!("../../locales/reader.tsv")
+        .lines()
+        .filter(|line| {
+            line.split_once('\t')
+                .is_some_and(|(source, _)| keys.contains(source))
+        })
+        .collect();
+    let output =
+        PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("store.tsv");
+    fs::write(output, rows.join("\n")).expect("write store translations");
+}
+
 fn main() {
+    store_catalog();
     println!("cargo:rerun-if-env-changed={VARIABLE}");
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"))
         .join("bundled-kobo-doctor");

@@ -252,13 +252,13 @@ private struct FileWell: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Picker("Send it to".cobaltText, selection: Binding(get: { to ?? "" }, set: { store.choose(app: $0) })) {
                     ForEach(choices) { app in
-                        Text(app.purpose.map { InterfaceLanguage.format("{0}, for {1}", "\(app.title)", "\($0)") } ?? app.title).tag(app.name)
+                        Text(app.purpose.map { InterfaceLanguage.format("{0}, for {1}", app.title.storeText, $0.cobaltText) } ?? app.title.storeText).tag(app.name)
                     }
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
                 if let chosen, let replaces = chosen.replaces {
-                    Text(InterfaceLanguage.format("Sending this file replaces the current {0} in {1}.", "\(replaces)", "\(chosen.title)"))
+                    Text(InterfaceLanguage.format("Sending this file replaces the current {0} in {1}.", replaces.cobaltText, chosen.title.storeText))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -271,7 +271,7 @@ private struct FileWell: View {
                 }
             } else if let app = upload.app {
                 let replaces = app.replaces ?? "file"
-                Text(InterfaceLanguage.format("Sending {0} replaces the current {1} in {2}.", "\(upload.name)", "\(replaces)", "\(app.title)"))
+                Text(InterfaceLanguage.format("Sending {0} replaces the current {1} in {2}.", upload.name, replaces.cobaltText, app.title.storeText))
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
@@ -524,8 +524,8 @@ struct SendStatus: View {
     var body: some View {
         if job.running {
             VStack(alignment: .leading, spacing: 8) {
-                Text(job.title).font(.headline)
-                ProgressView().progressViewStyle(.linear).accessibilityLabel(job.title)
+                Text(job.title.cobaltText).font(.headline)
+                ProgressView().progressViewStyle(.linear).accessibilityLabel(job.title.cobaltText)
                 details
             }
         } else if job.ok == true, let kept = store.stillWaiting(job) {

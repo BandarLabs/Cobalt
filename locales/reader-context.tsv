@@ -45,7 +45,6 @@
 1. Pair once	paperterm
 100 newest	readlater
 100% · Not charging	settings
-12.97,77.59,Bengaluru	@shell
 16 December	@shell
 2. Reopen Cobalt once	paperterm
 2. With the reader awake on Wi-Fi, run this on the computer:	syncthing
@@ -55,16 +54,13 @@
 3. Run kobo sync run on the computer, then turn on Sync here. The first sync starts at once.	syncthing
 3. Share a terminal	paperterm
 30 sec	frame
-404 Not Found	@shell
-405 Method Not Allowed	@shell
-411 Length Required	@shell
 50 newest	readlater
 6 hours	frame
 8 to 63 characters	settings
-88888 of 88888	@shell
 A 1-point match has no doubling: the first game decides it.	backgammon
 A 32-puzzle session is ready offline.	lichess
 A Field Guide to Small Hours	fanshelf
+A Kobo score reader with stable stand mode, setlists, and two-stage half-page turns.	launcher,store
 A Lichess game started. Open it from Ongoing games.	lichess
 A Map Made of Starlight	fanshelf
 A Tailscale program did not match its checksum.	@shell
@@ -80,7 +76,6 @@ A copy could not be made, so nothing was replaced. {0}	crossword,logicpack,sudok
 A copy could not be made.	crossword,logicpack,sudoku
 A daily five-letter word puzzle you can play anywhere, with or without Wi-Fi.	launcher,store
 A daily news brief that fetches a fresh one when you open it and keeps every story for offline reading.	launcher,store
-A detailed, source-grounded research brief with inline source URLs.	audiobook
 A different illustrated plant study each day.	@shell
 A different wallpaper on each sleep. Includes your sent pictures.	@shell
 A dot is one second of light, a dash three.	morse
@@ -146,7 +141,6 @@ AO3 returned more data than Fanshelf's safety limit.	fanshelf
 AO3 says this work may contain adult content. Fanshelf will only request the adult view if you explicitly continue.	fanshelf
 API key	zotero-reader
 API token	kitchencard
-Aacute	pubquiz
 Abort	lichess
 Abort?	lichess
 Aborting game	lichess
@@ -321,7 +315,6 @@ Archive puzzle from {0}. Statistics count today's game only.	inkling
 Archived	books,readlater
 Archived articles	books
 Are you sure?	@shell
-Aring	pubquiz
 Arles	@shell
 Armor class	grimoire
 Arrow	@shell,nonograms
@@ -414,7 +407,6 @@ Backups	habits
 Baghdad	@shell
 Banding code {0}	fieldbook
 Bar	backgammon
-Basic {0}	@shell
 Battery & sleep	settings
 Battery details	settings
 Battery details unavailable	settings
@@ -438,9 +430,11 @@ Biological Physics	arxiv
 Biomolecules	arxiv
 Bird track	nonograms
 Birds	birds,launcher,store
+Birds needs BirdNET-Go and Fugleramme running on a Mac or Linux computer with a microphone. Install and start both first, as the Birds README describes.	launcher,store
 Birds shows what BirdNET-Go hears on a computer, drawn by Fugleramme. Start both there, then send the birds here.	birds
 Bishop	lichess
 Black	backgammon,lichess,parlor
+Black takes. {0}	backgammon
 Black text on a white page.	settings
 Black, moves first	parlor
 Black: right spot. Grey: wrong spot. Faint: not in the word.	inkling
@@ -682,6 +676,7 @@ Choose	browser
 Choose Connect on your reader. Open the reader drive on your computer.	panels
 Choose Export a backup in Settings first. The backup stays on this reader and is listed here.	habits
 Choose Export in the app first.	@shell
+Choose Try a sample comic to read offline. CBZ files up to 32 MB are supported; CBR and PDF are not.	launcher,store
 Choose a backup made on this reader. Replace removes the habits here. Merge keeps them and adds days from the backup when the name matches.	habits
 Choose a catalog	gutenbird
 Choose a collection in Stacks. Stacks reads Zotero's indexed text, without the original PDF layout.	launcher,store
@@ -975,6 +970,7 @@ Create	audiobook
 Create a dedicated Zotero API key with read-only access to your personal library.	launcher,store
 Create a long-lived access token on your Home Assistant profile page.	launcher,store
 Create an API client on your Wallabag server (on wallabag.it: Settings, API clients).	launcher,store
+Create an API key with OpenAI, Anthropic or Google Gemini. Save it in a private file named for the service: ~/.openai, ~/.anthropic or ~/.gemini.	launcher,store
 Create an audiobook	audiobook
 Create audiobook	audiobook
 Created date	stash
@@ -996,8 +992,6 @@ Current channel	settings
 Current computer · {0}	deck
 Current values here. Page view keeps original previews.	browser
 Cut	@shell
-DNSName	@shell
-Dagger	pubquiz
 Daily	habits
 Daily Brief	@shell,launcher,store
 Daily brief	brief
@@ -1237,7 +1231,6 @@ Export a backup	habits
 Export results	inkling
 Export to Reader	browser
 Export your subscriptions from the other feed reader as an OPML file, and check it.	launcher,store
-Export {0}	@shell
 Exporting results	inkling
 FSRS, on this Kobo	flashcards
 Failed	deck,terminal
@@ -1273,7 +1266,6 @@ Fetching the latest articles	rss
 Fetching the newest stories	hn
 Fetching the story	brief
 Fewer refreshes, even when plugged in.	settings
-Field	@shell
 Field cleared.	logicpack
 Field notes	nonograms
 Field packs	fieldbook
@@ -1284,7 +1276,6 @@ File	frame
 File name	@shell
 File saved, reader could not open it	browser
 File too large	@shell
-File:{0}	@shell
 Files come to the reader in vault, frame and books, and changes made here never go back. Files in out go to the computer.	syncthing
 Files move with your computer.	syncthing
 Files not synced	syncthing
@@ -1521,7 +1512,6 @@ How often Sync runs	syncthing
 How to play	lichess,nonograms
 Human-Computer Interaction	arxiv
 I declare after all there is no enjoyment like reading!	@shell
-Iacute	pubquiz
 Identifier	gutenbird
 If all nine squares fill without a line, the game is a tie.	tictactoe
 If it is awake and on this Wi-Fi, start its helper again:	books
@@ -1529,7 +1519,6 @@ If taps do not work, press the power button to close.	@shell
 If the browser has no Send to Kobo, run this once on the computer:	books
 If the device shows a code, check that it matches. If it has no screen, check the device name. Then tap Pair.	@shell
 If the first cannot reach this reader, enter the address and code it prints.	deck
-Igrave	pubquiz
 Image	@shell
 Image and Video Processing	arxiv
 Image changed or damaged. Reload the collection.	flashcards
@@ -1644,7 +1633,6 @@ K-Theory and Homology	arxiv
 Kabul	@shell
 Kalah	parlor
 Karachi	@shell
-KbdInteractiveAuthentication no	@shell
 Keep	draft,fanshelf,launcher,musicstand
 Keep Cobalt open until this finishes.	launcher,store
 Keep Kitchen Card open: this reader cannot wake itself for it.	kitchencard
@@ -1864,7 +1852,6 @@ Marked	@shell
 Marked in your library	musicstand
 Marked passages	@shell
 Mars	@shell
-Match User root	@shell
 Match over, {0}–{1}. New game, in the menu at the top, starts another.	parlor
 Match settings	backgammon
 Materials Science	arxiv
@@ -1902,6 +1889,7 @@ Miniflux HTTPS server	rss-miniflux
 Miniflux did not answer. 1 change is kept and goes out on the next sync.	rss-miniflux
 Miniflux did not answer. {0} changes are kept and go out on the next sync.	rss-miniflux
 Miniflux fetched the page and found no article text in it.	rss-miniflux
+Mirror a terminal session from your computer onto e-ink. The shell, credentials, and scrollback stay on the computer; the Kobo renders the session over a paired connection.	launcher,store
 Missing SVG source.	flashcards
 Mistreatment	crossword
 Mode	frame
@@ -1923,7 +1911,8 @@ More results	panels
 More tiles ({0}/{1})	homepanel
 Morning cup	nonograms
 Morning to night	@shell
-Morse has no code for {0}, so it {1} left out.	morse
+Morse has no code for {0}, so it was left out.	morse
+Morse has no code for {0}, so it will be left out.	morse
 Moscow	@shell
 Moss stone	nonograms
 Most newsletters can be followed here too. Enter the address of the newsletter's site.	rss
@@ -2305,7 +2294,6 @@ O goes first. Players take turns tapping an empty square.	tictactoe
 O to play	@shell,tictactoe
 OPML files could not be listed.	rss
 OPML subscription list	rss
-Oacute	pubquiz
 Observatory	@shell
 Oct	@shell,browser,frame,habits,homepanel,rss,syncthing
 October	@shell,inkling
@@ -2325,7 +2313,6 @@ Offline papers	zotero-reader
 Offline since {0}. Readings may be stale.	homepanel
 Offline trivia rounds for one reader or a table passing one Kobo between players.	launcher,store
 Offline · Stockfish 10	lichess
-Ograve	pubquiz
 Oil on canvas, 1874	@shell
 Oil on canvas, 1888	@shell
 Oil on canvas, 1889	@shell
@@ -2375,7 +2362,9 @@ Open	@shell,launcher,parser,store
 Open Audiobooks, tap a book, and connect headphones or a speaker when asked. Tapping a book later carries on where you left it.	launcher,store
 Open Books to find your downloads.	browser
 Open Browse and update Account details, then try again.	panels
+Open Chat. If the key is not for OpenAI, tap Service and choose its service, then tap Type and ask.	launcher,store
 Open Cobalt on a computer on the same Wi-Fi network.	settings
+Open Download on your shelf to retry a paused transfer. A completed download can be added to the shelf offline; saved comics remain available.	launcher,store
 Open Forms to review your selection.	browser
 Open Library	gutenbird
 Open PDF	browser
@@ -2479,7 +2468,6 @@ Orchard blossom	@shell
 Order	flashcards
 Organ that pumps blood	crossword
 Orion	@shell
-Oslash	pubquiz
 Other Computer Science	arxiv
 Other Condensed Matter	arxiv
 Other Quantitative Biology	arxiv
@@ -2554,6 +2542,7 @@ Paper	paperterm
 Paper (current)	paperterm
 Paper Crane	fanshelf
 Paper kite	nonograms
+Paperterm	launcher,store
 Paris	@shell
 Parlor	launcher,parlor,store
 Parser	launcher,parser,store
@@ -2567,7 +2556,6 @@ Pass-around round	pubquiz
 Passcode	@shell
 Password	@shell,settings
 Password for {0}	settings
-PasswordAuthentication no	@shell
 Paste	@shell
 Pattern	needles
 Pattern Formation and Solitons	arxiv
@@ -2632,6 +2620,7 @@ Play a past day. Archive games do not change statistics and are not saved.	inkli
 Play again	pubquiz
 Play an earlier day	inkling
 Play an original interactive story without Wi-Fi.	launcher,store
+Play complete backgammon on one Kobo, solo against a modest computer player or pass-and-play with the board reversed between turns. Full legal-move rules, the doubling cube with the Crawford rule, match play to 7 points, undo, and autosave.	launcher,store
 Play complete solo or pass-and-play backgammon on one Kobo.	launcher,store
 Play four familiar logic games offline.	launcher,store
 Play offline solo or pass-around trivia rounds.	launcher,store
@@ -2644,6 +2633,7 @@ Play the computer	lichess
 Play the computer starts a game on this reader that needs no account. Choose your side and whether to use a clock.	lichess
 Play the computer, or pass the reader between two players.	parlor
 Play the sample	audiobook
+Play tic-tac-toe together on one Kobo.	launcher,store
 Play with friends	pubquiz
 Played	inkling
 Player 1	parlor
@@ -2702,7 +2692,6 @@ Previous results	panels
 Previous version	settings
 Pricing of Securities	arxiv
 Pride and Prejudice	@shell
-Prime	pubquiz
 Print to Kobo	settings
 Printed	books
 Printed pages	@shell
@@ -2777,6 +2766,7 @@ Reach the far side to crown a king. Take every opposing piece to win.	parlor
 Reaching the model	chat
 Reaching your computer.	sidekick
 Read	@shell,fanshelf,gutenbird,parser,stash,zotero-reader
+Read CBZ comics on your Kobo with zoom, spreads and right-to-left reading. Add comics over USB or download them from your Komga library.	launcher,store
 Read Hacker News stories and comments.	@shell
 Read Later	launcher,readlater,store
 Read Later settings	readlater
@@ -2804,7 +2794,9 @@ Read only:	browser
 Read right to left	@shell,panels
 Read sample	gutenbird
 Read state	stash
+Read the About page in the language selected on your Kobo.	launcher,store
 Read the article	hn
+Read the rules in the language selected on your Kobo.	launcher,store
 Read web pages and follow links.	@shell
 Read web pages as pages you turn.	launcher,store
 Read your Miniflux feeds anywhere. Needs an account.	launcher,store
@@ -2869,7 +2861,6 @@ Reconnect	lichess
 Reconnecting	lichess,paperterm
 Reconnecting to Lichess.	lichess
 Redo	@shell
-Reduction	@shell
 Reference	grimoire
 Refresh	@shell,birds,brief,deck,launcher,lichess,linkwarden,readeck,rss,settings,store,zotero-reader
 Refresh all	rss
@@ -2938,7 +2929,6 @@ Request cancelled.	calibre-web
 Requires Cobalt	launcher,store
 Requires Cobalt {0}	launcher,store
 Rescan	draft,settings
-Research this topic for a factual, engaging general-audience audiobook: {0}. Prefer primary and authoritative sources, represent uncertainty, include dates where relevant, and do not copy long passages.	audiobook
 Research, narrate and play an original audiobook about any topic.	@shell
 Researched, written and narrated on this reader	audiobook
 Researchers explain the news, whole articles	rss
@@ -3069,6 +3059,8 @@ Run kobo connect rss-miniflux on your computer to tie the key to your server.	rs
 Run kobo connect zotero-reader on your computer.	zotero-reader
 Run kobo secret set ravelry on your computer.	needles
 Run kobo sidekick init on your computer. It pairs this reader for you.	sidekick
+Run kobo ui --browser and choose Reader tools → Flashcards. On Mac, you can also choose Import Deck in the Cobalt app.	launcher,store
+Run kobo ui --browser and open Reader tools → Deck to add a preset page and choose pad icons. To start with the Build preset from the command line, run this in your project folder.	launcher,store
 Run starts at row {0}, column {1}.	nonograms
 Run this and leave the terminal open:	paperterm
 Run this on the paired computer?	deck
@@ -3083,7 +3075,6 @@ Runs while Cobalt is open.	syncthing,tailscale
 Runs while Cobalt is open. Tap to change.	syncthing
 Russian	gutenbird
 SDK application name is not a safe data directory name	@shell
-SELECT * FROM content LIMIT 0	@shell
 Safe. Keep going.	logicpack
 Sagami Bay, Japan	@shell
 Saint-Rémy, France	@shell
@@ -3219,13 +3210,13 @@ Searching	gutenbird
 Searching for {0}	@shell
 Searching poetry…	verses
 Searching…	verses
-Secret	@shell
 Section	needles
 Sections	browser,needles
 See duration, artwork and chapters before connecting headphones. Tap Play to choose an output when none is connected.	launcher,store
 See every Cobalt UI component on the device in one reference app.	launcher,store
 See every Cobalt UI component on the device.	@shell
 See results	pubquiz
+See the birds BirdNET-Go hears on your computer, drawn as Fugleramme's labelled plates and sent to your Kobo. The last collage stays on screen offline.	launcher,store
 See the board	lichess
 See the word count change as you type and erase. Bluetooth scans now list nearby keyboards first.	launcher,store
 See when Sidekick is retrying a connection to your computer.	launcher,store
@@ -3240,7 +3231,6 @@ Select multiple decks for one review and open larger collections without loading
 Select none	todo
 Select reader	@shell
 Selected	browser
-Self	@shell
 Send	chat,morse,sidekick
 Send PDF scores, page images, or a folder of them. Each push adds to your library.	launcher,store
 Send a .z3, .z5 or .z8 story from a computer. Stories play without Wi-Fi.	parser
@@ -3251,6 +3241,7 @@ Send a folder of Markdown notes. Push again whenever your notes change: only cha
 Send a folder of photos from a computer. New photos appear here on their own.	frame
 Send a pack from a computer with kobo fieldbook push. Sightings logged now stay on this reader and join any pack you import later.	fieldbook
 Send a pattern you own from a computer.	needles
+Send a pattern you own. Each push adds a pattern; the ones already there stay.	launcher,store
 Send a photo or a folder of photos. Each push adds to the frame, and Frame shows new photos the next time it changes photo or you come back to it.	launcher,store
 Send a score from a computer. PDFs are set page by page.	musicstand
 Send again	morse
@@ -3266,6 +3257,7 @@ Send pictures from a computer with the Cobalt app or kobo sleep-picture add, or 
 Send scores from your computer with kobo musicstand push.	musicstand
 Send scores from your computer with kobo musicstand push. Name several files or a folder to send them all at once. Each push adds to your library.	musicstand
 Send the file to the reader. Then open Feeds and choose Import OPML.	launcher,store
+Send the pack. Each push adds packs; the ones already there stay.	launcher,store
 Sending	lichess,post
 Sending this form may change data on the site.	browser
 Sending your answer	sidekick
@@ -3292,6 +3284,8 @@ Set it up by running this once on the computer:	books
 Set up	grimoire
 Set up Sync	syncthing
 Set up the reader once over USB, if you have not already.	launcher,store
+Set up the reader once over USB, if you have not already. Home Assistant must be reachable over HTTPS (Nabu Casa or a reverse proxy with a trusted certificate). Plain http:// addresses do not work.	launcher,store
+Set up the reader once over USB, if you have not already. Linkwarden must be reachable over HTTPS, for example https://cloud.linkwarden.app.	launcher,store
 Set up the reader once over USB, if you have not already. Mealie must be reachable over HTTPS.	launcher,store
 Set up the reader once over USB, if you have not already. Miniflux must be reachable over HTTPS.	launcher,store
 Set up the reader once over USB, if you have not already. PDF patterns also need Poppler on this computer, which kobo needles setup installs.	launcher,store
@@ -3484,6 +3478,7 @@ Start reading	books
 Start review · {0}	flashcards
 Start round	pubquiz
 Start section again	needles
+Start sending what BirdNET-Go hears to the reader. It checks the station and the reader first, and says what to fix if either does not answer.	launcher,store
 Start the helper and leave it running, then open Deck on the reader.	launcher,store
 Start the helper and leave it running, then open Sidekick on the reader.	launcher,store
 Start this computer's side of Sync and leave it running.	launcher,store
@@ -3495,6 +3490,7 @@ Starting a sync.	syncthing
 Starting replaces the game in progress.	parlor
 Starting replaces your {0} game in progress.	parlor
 Starting story…	parser
+Stash	launcher,store
 Stash shelf could not be opened.	stash
 Stash shelf needs re-pushing: {0}	stash
 Stash sync	stash
@@ -3618,7 +3614,6 @@ Syncing {0}…	needles
 Syncing. This takes up to five minutes.	syncthing
 Synthetic Library Stories	fanshelf
 System	settings
-System Volume Information	@shell
 Systems and Control	arxiv
 Tab	@shell
 Table cut short.	@shell
@@ -3993,7 +3988,6 @@ The poetry service would not answer this reader.	verses
 The position changed before your move was confirmed.	lichess
 The puzzle is complete.	sudoku
 The question licence could not be written.	pubquiz
-The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs.	browser
 The reader could not check. Try again.	@shell
 The reader could not finish that. Try again.	draft,settings
 The reader could not open the file. Tap Refresh to try again.	birds
@@ -4302,7 +4296,8 @@ This view belongs to a different board size.	@shell
 This volume has no downloadable comic file.	panels
 This week	arxiv
 This week: nothing was due.	habits
-This week: {0} of {1} due {2} completed, {3} skipped.	habits
+This week: {0} of {1} due day completed, {2} skipped.	habits
+This week: {0} of {1} due days completed, {2} skipped.	habits
 This word is correct.	crossword
 This work includes material taken from the System Reference Document 5.1 and System Reference Document 5.2 by Wizards of the Coast LLC, available under the Creative Commons Attribution 4.0 International License.	grimoire
 Those taps did not line up. Once more, please.	@shell
@@ -4328,6 +4323,7 @@ To add one, run this on your computer with a dictionary file.	@shell
 To change the account, run kobo connect rss-miniflux on your computer. It checks the token, ties it to your server and fills in the address here.	rss-miniflux
 To do	todo
 To get there, tap Kobo reader at the foot of the Cobalt home screen.	books
+To make a book from a topic instead, create an API key with Exa, OpenAI and ElevenLabs, save them in ~/.exa, ~/.openai and ~/.elevenlabs, and install each with its command. It shows the time and cost before anything is spent.	launcher,store
 To read it here, send a PDF you own from your computer with kobo needles push.	needles
 To see what stopped it, run this on the computer:	books
 To see what went wrong, run this on the computer:	books
@@ -4443,7 +4439,6 @@ Type the species you see.	fieldbook
 Type this code on the other device and press Return.	@shell
 Typed	@shell
 Typing paused because your computer is not keeping up. Queued keys were discarded. Check the terminal before continuing.	paperterm
-Uacute	pubquiz
 Ukrainian	gutenbird
 Umbrella	nonograms
 Unable to connect	@shell
@@ -4533,6 +4528,7 @@ Use public library	calibre-web
 Use saved token	linkwarden,readeck
 Use the back arrow to return to the previous setup step.	launcher,store
 Use the code shown on the device or in its instructions.	@shell
+Use the keyboard layout and accented letters for your selected language.	launcher,store
 Use the number at the end of a public work link.	fanshelf
 Use the server's HTTPS address without a sign-in link or query.	@shell
 Use this edition	settings
@@ -4540,11 +4536,9 @@ Use your Mealie address and API token here or on a computer.	kitchencard
 Use {0} characters or fewer.	habits
 Use {0} updates	settings
 User ID	zotero-reader
-User-Agent	fanshelf,verses
 Username	@shell
 Uses Wi-Fi to refresh Cobalt's signed GitHub app catalog.	launcher
 Uses more battery. The Kobo software keeps Wi-Fi on only while the reader is awake. After a restart, open Cobalt once to connect again.	tailscale
-V1.4,CP1,W8,RS300	@shell
 Vault	@shell,launcher,store,syncthing,vault
 Vault, Frame, books and out.	syncthing
 Venus	@shell
@@ -4629,6 +4623,7 @@ Which section are you knitting?	needles
 While the reader was asleep	@shell
 White	backgammon,lichess,parlor
 White birch	nonograms
+White takes. {0}	backgammon
 White text on a black page.	settings
 White, moves second	parlor
 Whole page	@shell
@@ -4681,11 +4676,6 @@ Write on a quiet page with a Bluetooth keyboard or the keys on the panel.	launch
 Writing results…	inkling
 Writing the spoken script	audiobook
 Wrong answer · {0}	sudoku
-X-Auth-Token	rss-miniflux
-X-Cobalt-Line-Stream	lichess
-X-Cobalt-Rate-Limit	lichess
-X-Cobalt-Wait-Until-Cancelled	lichess
-Yacute	pubquiz
 Year in dots	@shell
 Yekaterinburg	@shell
 Yerevan	@shell
@@ -4704,6 +4694,7 @@ You reviewed 1 card today.	flashcards
 You reviewed {0} cards today.	flashcards
 You start each sync with Sync now.	syncthing
 You start each sync. Tap to change.	syncthing
+You take. {0}	backgammon
 You win	parlor,tictactoe
 You {0} · Computer {1}	backgammon,parlor
 You're offline	@shell
@@ -4773,7 +4764,6 @@ Zoom out	browser
 Zotero returned an unreadable item page.	zotero-reader
 Zotero returned unreadable indexed text for this attachment.	zotero-reader
 Zotero user ID	zotero-reader
-Zotero-API-Version	zotero-reader
 Zurich	@shell
 a check for updates was asked for: {0}	@shell
 a day late	todo
@@ -4809,36 +4799,27 @@ astro-ph.GA	arxiv
 astro-ph.HE	arxiv
 astro-ph.IM	arxiv
 astro-ph.SR	arxiv
-at {0}	@shell
 audiobook part not kept for resuming: {0}	audiobook
-author,title,lines	verses
 awake for {0} seconds	@shell
 awake takes a number of seconds from {0} to {1}, such as awake 600.	@shell
 binary is short: expected {0}, found {1}	@shell
 binary length mismatch: manifest says {0}, found {1}	@shell
 bind application socket: {0}	@shell
 bind sandbox application socket: {0}	@shell
-board.cell.{0}	@shell,nonograms
-board.column.{0}	@shell,nonograms
-board.row.{0}	@shell,nonograms
-board.{0}	sidekick
 book refused at {0} bytes, ceiling {1}	gutenbird
 book {0} at {1}	gutenbird
 bottom edge	magnet
 bottom half	musicstand
 bundle has trailing data: expected {0}, found {1}	@shell
 buttons unavailable: {0}	@shell
-byline heading	fanshelf
 cable link could not be taken down: {0}	@shell
 call stack overflow	parser
 capability '{0}' also requires '{1}'	@shell
 chat request failed: {0}	chat
-choice.{0}	sidekick
 claim the Tailscale supervisor: {0}	@shell
 clear the Sync request: {0}	@shell
 cleared {0} leftover session files	@shell
 cobalt-{0}-KoboRoot.tgz	@shell,settings
-cobalt.unusable.{0}	@shell
 command from a computer: {0}	@shell
 commands from a computer will not be heard ({0})	@shell
 compressed swap could not be set up: {0}	@shell
@@ -4861,7 +4842,6 @@ could not record the acceptance: {0}	@shell
 could not show the empty battery screen: {0}	@shell
 could not show the restart notice: {0}	@shell
 could not {0}: {1}	@shell
-cover.{0}	gutenbird
 create Sync app state: {0}	@shell
 create Sync engine: {0}	@shell
 create Sync folders: {0}	@shell
@@ -4875,16 +4855,11 @@ create the Tailscale folder: {0}	@shell
 create {0}: {1}	@shell
 cs.SY	arxiv
 current {0}	@shell
-data:image/svg+xml	browser
-described-v1.{0}	@shell
-details.{0}	fanshelf
 device write refused: {0}	@shell
 digit {0}	@shell
 digit {0}, wrong	@shell
 division by zero	parser
-document.{0}	zotero-reader
 download failed: {0}	@shell
-download-{0}-{1}.epub	browser
 due in {0} days	todo
 due in {0} weeks	todo
 due today	todo
@@ -4894,7 +4869,6 @@ duplicate field '{0}' in {1}	@shell
 econ.EM	arxiv
 econ.GN	arxiv
 econ.TH	arxiv
-edit.{0}	homepanel,todo
 eess.AS	arxiv
 eess.IV	arxiv
 eess.SP	arxiv
@@ -4902,14 +4876,12 @@ eess.SY	arxiv
 either side may double	backgammon
 empty call stack	parser
 empty release asset in {0}	@shell
-entity.{0}	homepanel
 evaluation stack overflow	parser
 evaluation stack underflow	parser
 every {0} days	habits
 expected four answers, found {0}	pubquiz
 failed ({0})	@shell
 failed {0}	@shell,gutenbird
-fandom tags	fanshelf
 feed refused, lanes full: {0}	gutenbird
 field '{0}' has the wrong type	@shell
 fill {0} {1} ({2} lanes busy)	gutenbird
@@ -4923,12 +4895,10 @@ font {0} refused: {1}	@shell
 found {0}	@shell
 four minutes	verses
 frame already exists: {0}	@shell
-freeform tags	fanshelf
 front light recovery failed: {0}	@shell
 frontlight not restored: {0}	@shell
 frontlight refused: {0}	@shell
 generate Sync identity: {0}	@shell
-high {0}	@shell
 home library	panels
 idle handback deferred: {0}	@shell
 in this filter	fanshelf
@@ -4950,8 +4920,6 @@ invalid release signature: {0}	@shell
 invalid story file: {0}	parser
 invalid throw frame	parser
 island {0}	@shell
-it's	parser
-item.{0}	todo
 just now	birds,hn,pubquiz
 keep reading	rss
 keep-awake holds back: battery {0}%{1}	@shell
@@ -4963,8 +4931,6 @@ launch: network recovery finished after {0} ms	@shell
 launch: opening screen painted after {0} ms	@shell
 launch: panel takeover after {0} ms	@shell
 left edge	magnet
-letter.{0}	post
-light {0}	@shell
 line {0}: a change may run to {1} characters and this is longer	launcher
 line {0}: the first line must be the version alone, such as 0.3.41	launcher
 line {0}: the lead before the colon must be one to {1} words	launcher
@@ -4984,8 +4950,6 @@ manifest is not valid JSON	stash
 manifest signature: {0}	@shell
 manifest version is unsupported	frame,stash
 manifest: {0}	@shell
-manual.{0}	homepanel
-mark {0}	@shell
 math.AC	arxiv
 math.AG	arxiv
 math.AP	arxiv
@@ -5018,10 +4982,7 @@ math.RT	arxiv
 math.SG	arxiv
 math.SP	arxiv
 math.ST	arxiv
-memory.{0}	zotero-reader
-meta-inf/container.xml	browser
 missing field '{0}' in {1}	@shell
-next-ann {0}	@shell
 nlin.AO	arxiv
 no answer is marked right	pubquiz
 no application named {0} is installed	@shell
@@ -5047,7 +5008,6 @@ open: {0} first screen painted after {1} ms	@shell
 opened with {0}	backgammon
 oversized save chunk	parser
 paired with {0} browser(s)	@shell
-paper.{0}	arxiv
 pending stylesheet	browser
 photo puzzle	nonograms
 photo puzzles	nonograms
@@ -5055,7 +5015,6 @@ picture {0} chunk refused	@shell
 picture {0} commit refused	@shell
 picture {0} refused	@shell
 picture {0} upload refused	@shell
-place.{0}	arxiv,fanshelf
 platform update: brought {0} item(s) of {1} back from {2}	@shell
 platform update: download failed: {0}	@shell
 platform update: downloaded {0} bytes, unpacking	@shell
@@ -5088,10 +5047,6 @@ q-fin.EC	arxiv
 q-fin.GN	arxiv
 q-fin.PR	arxiv
 q-fin.ST	arxiv
-raster size matches preflight	browser
-rating tags	fanshelf
-raw.tmp-{0}	@shell
-rdf:RDF	rss
 read Sync REST API: {0}	@shell
 read Sync REST key: {0}	@shell
 read Sync device ID: {0}	@shell
@@ -5116,7 +5071,6 @@ ready for {0} of {1}	needles
 recover application {0}: {1}	@shell
 recover interrupted update before launch: {0}	@shell
 refresh Beta catalog: {0}	@shell
-relationship tags	fanshelf
 release manifest has an invalid {0}	@shell
 release manifest has no {0}	@shell
 release manifest must name exactly one {0} host package	@shell
@@ -5150,11 +5104,8 @@ save is not a Quetzal IFZS file	parser
 save original front light before takeover: {0}	@shell
 save reader description: {0}	@shell
 save stack is too large	parser
-scale {0}	@shell
-schedule.{0}	syncthing
 screen {0} of {1}, panel {2} by {3}	@shell
 screen {0} received	@shell
-select.{0}	todo
 server ruling	lichess
 serves {0} · {1} step	kitchencard
 serves {0} · {1} steps	kitchencard
@@ -5164,14 +5115,12 @@ settings: what an earlier setup changed was left as it is: {0}	@shell
 several readers were already running: {0}	@shell
 shelf manifest	vault
 shelf manifest: {0}	fieldbook,musicstand,vault
-shelf:{0}	audiobook
 show the frame: {0}	@shell
 show the restored screen: {0}	@shell
 size unknown	browser
 slacken the hardware watchdog: {0}	@shell
 sleeping again deferred: {0}	@shell
 snapshot the screen: {0}	@shell
-snapshot.{0}	zotero-reader
 socket already exists: {0}	@shell
 stack underflow	parser
 start Sync engine: {0}	@shell
@@ -5189,15 +5138,9 @@ stop the reader: {0}	@shell
 stopping {0} leftover {1} before the reader returns	@shell
 story stopped: {0}	parser
 stream I/O error: {0}	@shell
-summary module	fanshelf
 suspend the freeze watchdog: {0}	@shell
 sync window could not start: {0}	@shell
 sync window started ({0})	@shell
-sync/books	syncthing
-sync/frame	syncthing
-sync/out	syncthing
-sync/vault	syncthing
-tag.{0}	todo
 tailscale could not start: {0}	@shell
 tailscale started ({0})	@shell
 take back the Sync attempt: {0}	@shell
@@ -5240,9 +5183,7 @@ the {0} square	parlor
 the {0} square's {1} {2} corner	parlor
 their move	lichess
 three minutes	verses
-tile.{0}	homepanel
 time unavailable	rss
-title heading	fanshelf
 today at {0}:{1}	browser
 top edge	magnet
 top half	musicstand
@@ -5274,11 +5215,8 @@ verify cached Beta catalog: {0}	@shell
 vs {0}	lichess
 wait for Sync engine: {0}	@shell
 warmth refused: {0}	@shell
-warning tags	fanshelf
 watch the application: {0}	@shell
 welcome: {0}	@shell
-will be	morse
-within {0}	@shell
 word read outside story memory at {0}	parser
 write Sync engine: {0}	@shell
 write outside memory at {0}	parser
@@ -5440,7 +5378,6 @@ your move	lichess
 {0} is turning requests away for now. Wait a minute and try again. If it keeps happening, check the account has credit.	chat
 {0} is uninstalled. Its saved data is still on this reader.	launcher,store
 {0} is updated.	launcher,store
-{0} is {1}.	launcher,store
 {0} islands	logicpack
 {0} jumped along the marked squares and took {1}.	parlor
 {0} leaves the shelf. {1}	fanshelf
@@ -5490,6 +5427,10 @@ your move	lichess
 {0} of {1} · {2}	@shell,musicstand
 {0} of {1}'s {2}	parlor
 {0} of {1}. Keep Cobalt open until this finishes.	launcher,store
+{0} offer the cube at {1}	backgammon
+{0} offer the cube at {1}.	backgammon
+{0} offers the cube at {1}	backgammon
+{0} offers the cube at {1}.	backgammon
 {0} on this page.	browser
 {0} on {1}	fanshelf
 {0} or {1}	audiobook
@@ -5551,7 +5492,8 @@ your move	lichess
 {0} species on this reader.	fieldbook
 {0} squares	@shell,crossword
 {0} starts again at row 0. Undo brings back row {1}.	needles
-{0} still {1} the cube.	backgammon
+{0} still offer the cube.	backgammon
+{0} still offers the cube.	backgammon
 {0} subject	@shell,arxiv
 {0} subjects	arxiv
 {0} success · {1} failure	grimoire
@@ -5604,8 +5546,6 @@ your move	lichess
 {0} {1} clue: {2}	@shell
 {0} {1} for {2}	gutenbird
 {0} {1} more ask for something new. Open each to review and update it.	launcher,store
-{0} {1} the cube at {2}	backgammon
-{0} {1} the cube at {2}.	backgammon
 {0} {1} {2} at {3}	homepanel
 {0} {1} {2} at {3}:{4}	browser
 {0} {1} · {2} {3} · ties {4}	tictactoe
@@ -5652,13 +5592,6 @@ your move	lichess
 {0}, read by {1}	@shell
 {0}. Saving more now.	hn
 {0}. Saving stories for offline reading.	brief
-{0}/export	browser
-{0}/live	browser
-{0}/oauth/v2/token	readlater
-{0}/tags/{1}/feed.atom	fanshelf
-{0}/tags/{1}/works	fanshelf
-{0}/tailscale	@shell
-{0}/tailscaled	@shell
 {0}/{1} appears more than once	@shell
 {0}/{1} squares	crossword
 {0}/{1} unread	stash

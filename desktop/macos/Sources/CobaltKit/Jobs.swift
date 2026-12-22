@@ -214,7 +214,8 @@ public struct JobScene: Equatable, Sendable {
         return text.hasPrefix("Next")
     }
 
-    public static func scene(for job: FollowedJob, state: ServerState?, now: Date) -> JobScene {
+    public static func scene(for job: FollowedJob, state: ServerState?, now: Date,
+                             language: DisplayLanguage = .init()) -> JobScene {
         let reader = state?.readers.first { $0.volume == job.volume }
         if job.failed {
             let heading: String
@@ -270,9 +271,10 @@ public struct JobScene: Equatable, Sendable {
         }
         let silence = now.timeIntervalSince(job.lastHeard)
         if silence >= stuckAfter {
-            scene.quiet = "No progress for \(Said.elapsed(silence)). Keep your Kobo connected. Closing Cobalt won’t stop this operation."
+            scene.quiet = language.format("No progress for {0}. Keep your Kobo connected. Closing Cobalt won’t stop this operation.",
+                                          Said.elapsed(silence))
         } else if silence >= quietAfter {
-            scene.quiet = "Still working. Last update \(Said.elapsed(silence)) ago."
+            scene.quiet = language.format("Still working. Last update {0} ago.", Said.elapsed(silence))
         }
         // An install ejects the reader itself near the end and then waits
         // for it on Wi-Fi, so a reader that has gone is only news when the

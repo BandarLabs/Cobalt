@@ -3,8 +3,9 @@ backgammon	Drop	Abandona	Vzdát hru	Giv op	Aufgeben	Abandonar	Luovuta	Abandonner
 backgammon	New game	Partida nova	Nová hra	Nyt spil	Neues Spiel	Nueva partida	Uusi peli	Nouvelle partie	Nuova partita	Nieuw spel	Nytt spill	Nowa gra	Nova partida	Joc nou	Nytt spel	Yeni oyun
 backgammon	Off	Treu	Odebrat	Tag ud	Ausspielen	Sacar	Poista	Sortir	Fai uscire	Uitspelen	Ta ut	Zdejmij	Retirar	Scoate	Ta ut	Topla
 backgammon	Rules	Regles	Pravidla	Regler	Regeln	Reglas	Säännöt	Règles	Regole	Spelregels	Regler	Zasady	Regras	Reguli	Regler	Kurallar
-backgammon	Take	Accepta	Přijmout	Acceptér	Annehmen	Aceptar	Hyväksy	Accepter	Accetta	Accepteren	Godta	Przyjmij	Aceitar	Acceptă	Acceptera	Kabul et
+backgammon	Take	Accepta	Přijmout	Acceptér	Akzeptieren	Aceptar	Hyväksy	Accepter	Accetta	Accepteren	Godta	Akceptuj	Aceitar	Acceptă	Acceptera	Kabul et
 backgammon	White	Blanques	Bílý	Hvid	Weiß	Blancas	Valkoinen	Blancs	Bianche	Wit	Hvit	Białe	Brancas	Albe	Vit	Beyaz
+books	Sync	Sincronitza	Synchronizovat	Synkroniser	Synchronisieren	Sincronizar	Synkronoi	Synchroniser	Sincronizza	Synchroniseren	Synkroniser	Synchronizuj	Sincronizar	Sincronizează	Synkronisera	Eşitle
 crossword	Clear square	Buida la casella	Vymazat políčko	Ryd felt	Feld leeren	Borrar casilla	Tyhjennä ruutu	Vider la case	Svuota casella	Vakje wissen	Tøm rute	Wyczyść pole	Limpar casa	Golește căsuța	Töm ruta	Kareyi temizle
 crossword	Crossword	Mots encreuats	Křížovka	Krydsord	Kreuzworträtsel	Crucigrama	Ristikko	Mots croisés	Cruciverba	Kruiswoordpuzzel	Kryssord	Krzyżówka	Palavras cruzadas	Cuvinte încrucișate	Korsord	Çengel bulmaca
 crossword	Down	Vertical	Svisle	Lodret	Senkrecht	Vertical	Pystyyn	Vertical	Verticali	Verticaal	Loddrett	Pionowo	Vertical	Vertical	Lodrätt	Dikey
@@ -18,10 +19,30 @@ hn	Ask	Preguntes	Otázky	Spørgsmål	Fragen	Preguntas	Kysymykset	Questions	Doman
 hn	Saved	Desats	Uložené	Gemte	Gespeichert	Guardadas	Tallennetut	Favoris	Salvati	Opgeslagen	Lagret	Zapisane	Salvos	Salvate	Sparade	Kaydedilenler
 hn	Show	Projectes	Projekty	Projekter	Projekte	Proyectos	Projektit	Projets	Progetti	Projecten	Prosjekter	Projekty	Projetos	Proiecte	Projekt	Projeler
 hn	Top	Destacats	Nejlepší	Populære	Beliebt	Destacadas	Suosituimmat	À la une	In evidenza	Populair	Populære	Popularne	Em destaque	Populare	Populära	Popüler
+kitchencard	Sync	Sincronitza	Synchronizovat	Synkroniser	Synchronisieren	Sincronizar	Synkronoi	Synchroniser	Sincronizza	Synchroniseren	Synkroniser	Synchronizuj	Sincronizar	Sincronizează	Synkronisera	Eşitle
+logicpack	Cross	Creu	Křížek	Kryds	Kreuz	Cruz	Rasti	Croix	Croce	Kruis	Kryss	Krzyżyk	Cruz	Cruce	Kryss	Çarpı
+logicpack	Line	Línia	Čára	Linje	Linie	Línea	Viiva	Ligne	Linea	Lijn	Linje	Linia	Linha	Linie	Linje	Çizgi
 nonograms	Cup	Tassa	Hrnek	Kop	Tasse	Taza	Kuppi	Tasse	Tazza	Kopje	Kopp	Kubek	Xícara	Cană	Kopp	Fincan
 nonograms	Key	Clau	Klíč	Nøgle	Schlüssel	Llave	Avain	Clé	Chiave	Sleutel	Nøkkel	Klucz	Chave	Cheie	Nyckel	Anahtar
 nonograms	Tile	Rajola	Dlaždice	Flise	Fliese	Baldosa	Laatta	Carreau	Piastrella	Tegel	Flis	Płytka	Azulejo	Placă	Kakelplatta	Karo
 nonograms	Tree	Arbre	Strom	Træ	Baum	Árbol	Puu	Arbre	Albero	Boom	Tre	Drzewo	Árvore	Copac	Träd	Ağaç
+panels	Volume	Volum	Svazek	Bind	Band	Tomo	Osa	Tome	Volume	Deel	Bind	Tom	Volume	Volum	Volym	Cilt
+parlor	black	negre	černý	sort	schwarz	negro	musta	noir	nero	zwart	svart	czarny	preto	negru	svart	siyah
+parlor	bottom	baix	dole	nederst	unten	abajo	alhaalla	en bas	in basso	onder	nederst	dół	embaixo	jos	nere	alt
+parlor	disc	fitxa	disk	brik	Scheibe	disco	kiekko	disque	disco	schijf	brikke	krążek	disco	disc	bricka	disk
+parlor	discs	fitxes	disky	brikker	Scheiben	discos	kiekot	disques	dischi	schijven	brikker	krążki	discos	discuri	brickor	diskler
+parlor	inner	interior	vnitřní	inderst	innen	interior	sisin	intérieur	interno	binnenste	innerst	wewnętrzny	interno	interior	inre	iç
+parlor	left	esquerra	vlevo	venstre	links	izquierda	vasemmalla	à gauche	a sinistra	links	venstre	lewo	à esquerda	stânga	vänster	sol
+parlor	middle	central	prostřední	midterste	Mitte	central	keskimmäinen	central	centrale	middelste	midterst	środkowy	central	mijlociu	mellersta	orta
+parlor	one	1	1	1	1	1	1	1	1	1	1	1	1	1	1	1
+parlor	outer	exterior	vnější	yderst	außen	exterior	uloin	extérieur	esterno	buitenste	ytterst	zewnętrzny	externo	exterior	yttre	dış
+parlor	piece	peça	kámen	brik	Stein	ficha	nappula	pion	pedina	steen	brikke	pionek	peça	piesă	bricka	taş
+parlor	pieces	peces	kameny	brikker	Steine	fichas	nappulat	pions	pedine	stenen	brikker	pionki	peças	piese	brickor	taşlar
+parlor	right	dreta	vpravo	højre	rechts	derecha	oikealla	à droite	a destra	rechts	høyre	prawo	à direita	dreapta	höger	sağ
+parlor	stones	pedres	kamínky	sten	Steine	piedras	kivet	pierres	pietre	steentjes	steiner	kamienie	pedras	pietre	stenar	taşlar
+parlor	top	dalt	nahoře	øverst	oben	arriba	ylhäällä	en haut	in alto	boven	øverst	góra	em cima	sus	uppe	üst
+parlor	white	blanc	bílý	hvid	weiß	blanco	valkoinen	blanc	bianco	wit	hvit	biały	branco	alb	vit	beyaz
+parser	Light	Encén	Zapálit	Tænd	Anzünden	Encender	Sytytä	Allumer	Accendi	Aansteken	Tenn	Zapal	Acender	Aprinde	Tänd	Yak
 pubquiz	Easy	Fàcil	Lehká	Let	Leicht	Fácil	Helppo	Facile	Facile	Makkelijk	Lett	Łatwy	Fácil	Ușor	Lätt	Kolay
 pubquiz	Hard	Difícil	Těžká	Svær	Schwer	Difícil	Vaikea	Difficile	Difficile	Moeilijk	Vanskelig	Trudny	Difícil	Greu	Svår	Zor
 pubquiz	History	Història	Dějepis	Historie	Geschichte	Historia	Historia	Histoire	Storia	Geschiedenis	Historie	Historia	História	Istorie	Historia	Tarih
@@ -29,6 +50,9 @@ pubquiz	New game	Partida nova	Nová hra	Nyt spil	Neues Spiel	Nueva partida	Uusi 
 pubquiz	Retry saving	Torna a desar	Uložit znovu	Gem igen	Erneut speichern	Volver a guardar	Tallenna uudelleen	Réessayer d’enregistrer	Salva di nuovo	Opnieuw opslaan	Lagre på nytt	Zapisz ponownie	Salvar de novo	Salvează din nou	Spara igen	Yeniden kaydet
 pubquiz	Rules	Regles	Pravidla	Regler	Regeln	Reglas	Säännöt	Règles	Regole	Spelregels	Regler	Zasady	Regras	Reguli	Regler	Kurallar
 pubquiz	Science	Ciència	Věda	Videnskab	Wissenschaft	Ciencia	Tiede	Sciences	Scienza	Wetenschap	Vitenskap	Nauka	Ciência	Știință	Vetenskap	Bilim
+readlater	Sync	Sincronitza	Synchronizovat	Synkroniser	Synchronisieren	Sincronizar	Synkronoi	Synchroniser	Sincronizza	Synchroniseren	Synkroniser	Synchronizuj	Sincronizar	Sincronizează	Synkronisera	Eşitle
+rss-miniflux	Sync	Sincronitza	Synchronizovat	Synkroniser	Synchronisieren	Sincronizar	Synkronoi	Synchroniser	Sincronizza	Synchroniseren	Synkroniser	Synchronizuj	Sincronizar	Sincronizează	Synkronisera	Eşitle
+settings	Current	Intensitat	Proud	Strømstyrke	Stromstärke	Corriente	Virta	Intensité	Corrente	Stroomsterkte	Strømstyrke	Natężenie	Corrente	Curent	Strömstyrka	Akım
 store	App Store	Botiga	Obchod	Appbutik	App-Store	Tienda	Kauppa	Boutique	Negozio	Appwinkel	Appbutikk	Sklep	Loja	Magazin	Appbutik	Mağaza
 sudoku	Easy	Fàcil	Lehká	Let	Leicht	Fácil	Helppo	Facile	Facile	Makkelijk	Lett	Łatwy	Fácil	Ușor	Lätt	Kolay
 sudoku	Erase	Esborra	Smazat	Slet	Löschen	Borrar	Tyhjennä	Effacer	Cancella	Wissen	Slett	Wymaż	Apagar	Șterge	Radera	Sil

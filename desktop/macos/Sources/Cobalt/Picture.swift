@@ -64,7 +64,7 @@ struct Picture: View {
             if let shot { store.wantShot(shot.name) }
         }
         .accessibilityElement()
-        .accessibilityLabel(shot?.caption.isEmpty == false ? shot?.caption ?? title : InterfaceLanguage.format("{0}, no picture", "\(title)"))
+        .accessibilityLabel(shot?.caption.isEmpty == false ? shot?.caption.storeCaption ?? title : InterfaceLanguage.format("{0}, no picture", "\(title)"))
         .accessibilityAddTraits(.isImage)
     }
 

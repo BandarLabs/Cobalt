@@ -178,10 +178,21 @@ const languages = localeData.languages;
 const preferredLanguage = navigator.languages.flatMap(tag => [tag, tag.split("-")[0]])
   .find(tag => languages.some(entry => entry.tag === tag)) ?? "en";
 language = localeData.selected ?? preferredLanguage;
-const messages = new Map(localeData.catalog.trimEnd().split("\n").map(line => {
+const messageTable = data => new Map(data.trimEnd().split("\n").map(line => {
   const row = line.split("\t");
   return [row[0], row];
 }));
+const messages = messageTable(localeData.catalog);
+const storeMessages = messageTable(localeData.storeCatalog);
+const storeCaptions = messageTable(localeData.storeCaptions);
+function storeCaption(source) {
+  const index = languages.findIndex(entry => entry.tag === language);
+  return storeCaptions.get(source)?.[index] ?? source;
+}
+function storeText(source) {
+  const index = languages.findIndex(entry => entry.tag === language);
+  return storeMessages.get(source)?.[index] ?? translated(source);
+}
 function translated(source, tag = language) {
   if (tag === "en") return source;
   const index = languages.findIndex(entry => entry.tag === tag);
@@ -192,6 +203,24 @@ function translated(source, tag = language) {
 function formatMessage(key, ...values) {
   return interpolate(translated(key), ...values);
 }
+// Keep API values intact. Only known status codes have display labels.
+function transferOutcome(outcome) {
+  return outcome === "sent" || outcome === "failed" ? translated(outcome) : outcome ?? "";
+}
+
+function channelLabel(channel) {
+  return channel === "stable" || channel === "beta" ? translated(channel) : channel ?? "";
+}
+
+// A job starts before the first report arrives. Its filename is data, even
+// when it looks like a translation key or contains a placeholder.
+function jobLabel(job) {
+  if (job.fileName) return formatMessage("Sending {0}", job.fileName);
+  if (!job.title) return translated("Working");
+  if (job.title.startsWith("Connecting ")) return formatMessage("Connecting {0}", job.title.slice("Connecting ".length));
+  return translated(job.title);
+}
+
 const fileSize = bytes => renderSize(bytes, formatMessage);
 
 function languageDialog(first) {
@@ -322,7 +351,7 @@ function follow(id, draw, finished) {
 function jobView(job, { done, waiting, extra, after, back, again }) {
   if (!job.running && !job.ok) {
     return [
-      h("h2", null, formatMessage("{0} did not finish.", translated(job.title))),
+      h("h2", null, formatMessage("{0} did not finish.", jobLabel(job))),
       note(whyFailed(job) || translated("The command stopped without saying why."), true),
       after && h("p", { class: "reading" }, translated(after)),
       h("details", { class: "whole" }, h("summary", null, translated("Details")), said(job.text)),
@@ -331,8 +360,8 @@ function jobView(job, { done, waiting, extra, after, back, again }) {
   }
   const { report, next } = afterwards(reflow(job.text));
   return [
-    h("h2", null, job.running ? translated(job.title) || translated("Working") : done),
-    job.running && h("div", { class: "working", role: "progressbar", "aria-label": translated(job.title) }),
+    h("h2", null, job.running ? jobLabel(job) : done),
+    job.running && h("div", { class: "working", role: "progressbar", "aria-label": jobLabel(job) }),
     job.running && h("p", { class: "quiet" }, report.length === 0 ? `${waiting} ` : "", formatMessage("{0} so far.", elapsed(Date.now() - job.started))),
     !job.running && extra,
     said(next),
@@ -525,7 +554,7 @@ function openPanel() {
       const result = await work();
       if (result?.job) {
         const done = await new Promise(resolve => {
-          const job = follow(result.job, () => feedback(job.title), resolve);
+          const job = follow(result.job, () => feedback(jobLabel(job)), resolve);
         });
         if (!done.ok) throw new Error(whyFailed(done) || done.text || translated("The command failed."));
         const summary = success || done.text.trim() || translated("Finished.");
@@ -600,7 +629,7 @@ function openPanel() {
         h("div", { class: "actions" }, file, primary(translated("Add dictionary"), () => file.click()), translated("Choose a .tsv or StarDict .zip file."))];
     }
     if (what === "updates") return [group(
-      pick(translated("Update channel"), "updates.channel", data.channel, [["stable", translated("Stable")], ["beta", "Beta"]]),
+      pick(translated("Update channel"), "updates.channel", data.channel, [["stable", translated("Stable")], ["beta", translated("Beta")]]),
       toggle(translated("Update Cobalt automatically"), "updates.cobalt", data.cobalt),
       toggle(translated("Update apps automatically"), "updates.apps", data.apps)),
       h("div", { class: "actions" }, button(translated("Check for updates"), () => save("updates.now", "")))];
@@ -851,7 +880,7 @@ function oneReader({ reader, among }) {
   const computer = view.state.computer;
   const local = view.reader;
   const standing = readerStanding(reader, computer, formatMessage);
-  const cobalt = reader.cobalt ? formatMessage("{0}, {1} channel", reader.cobalt.cobalt_version, reader.cobalt.channel) : translated("Not installed");
+  const cobalt = reader.cobalt ? formatMessage("{0}, {1} channel", reader.cobalt.cobalt_version, channelLabel(reader.cobalt.channel)) : translated("Not installed");
   const plan = undo => openPlan(reader, undo);
   const locked = reader.writable === false;
   // A reader with Cobalt that this computer never saved is linked by the
@@ -1007,7 +1036,7 @@ function arrivalView(job) {
   }
   const { scene, title: sourceTitle, plugged } = arrivalScene(job, view.state, local.unplugSince ? Date.now() - local.unplugSince : 0);
   const title = scene === "ready" && setup.saved_as ? formatMessage("{0} is ready.", "“" + setup.saved_as + "”")
-    : scene === "failed" ? formatMessage("{0} did not finish.", translated(job.title)) : translated(sourceTitle);
+    : scene === "failed" ? formatMessage("{0} did not finish.", jobLabel(job)) : translated(sourceTitle);
   const back = () => { local.job = null; local.error = ""; local.adding = false; drawReader(); refresh(); };
   const whole = job.text ? h("details", { class: "whole" }, h("summary", null, translated("Details")), said(job.text)) : null;
   const notes = (setup.notes ?? []).map(text => note(text));
@@ -1181,7 +1210,7 @@ function shotFrame(shot, title, tag = "span", eager = false) {
     return frame;
   }
   frame.dataset.shot = shot.name;
-  frame.dataset.alt = shot.caption;
+  frame.dataset.alt = storeCaption(shot.caption);
   if (pictures.known.get(shot.name)?.state === "here") settleFrame(frame);
   else if (eager) pictures.waiting.push(frame);
   else nearWindow.observe(frame);
@@ -1282,7 +1311,7 @@ function lookCloser(index) {
   closer.frame.replaceChildren(shotFrame(shot, closer.title, "span", true));
   closer.scroll.scrollTop = 0;
   fetchPictures();
-  closer.caption.textContent = shot.caption;
+  closer.caption.textContent = storeCaption(shot.caption);
   closer.count.textContent = formatMessage("{0} of {1}", closer.index + 1, closer.shots.length);
   closer.back.disabled = closer.index === 0;
   closer.on.disabled = closer.index === closer.shots.length - 1;
@@ -1337,12 +1366,12 @@ function drawApps() {
   // the button under the app's name could be about the wrong one.
   const naming = reader && (!view.app || reader.wifi || view.state.readers.length > 1);
   appsHead.replaceChildren(...[
-    naming && h("p", { class: "quiet" }, reader.wifi ? `${reader.wifi} · Wi-Fi` : formatMessage("{0}, Cobalt {1}, {2} catalog.", reader.model, reader.cobalt.cobalt_version, reader.cobalt.channel)),
+    naming && h("p", { class: "quiet" }, reader.wifi ? `${reader.wifi} · Wi-Fi` : formatMessage("{0}, Cobalt {1}, {2} catalog.", reader.model, reader.cobalt.cobalt_version, channelLabel(reader.cobalt.channel))),
     needs && h("p", { class: "quiet" }, translated(needs)),
     !view.app && pictureNote([]),
     local.job && h("div", { class: "strip" },
-      h("p", null, h("strong", null, busy ? translated(local.job.title) : local.job.ok ? translated("Finished.") : translated("Not everything was installed."))),
-      busy && h("div", { class: "working", role: "progressbar", "aria-label": local.job.title }),
+      h("p", null, h("strong", null, busy ? jobLabel(local.job) : local.job.ok ? translated("Finished.") : translated("Not everything was installed."))),
+      busy && h("div", { class: "working", role: "progressbar", "aria-label": jobLabel(local.job) }),
       said(local.job.text),
       !busy && h("div", { class: "actions" }, button(translated("Dismiss"), () => { local.job = null; drawApps(); }))),
     !local.job && local.said && note(local.said),
@@ -1376,7 +1405,7 @@ function drawShelves() {
   appsTitle.textContent = translated("Apps");
   if (!view.store) return appsBody.replaceChildren();
   const reader = appsReader();
-  const shelves = storeShelves(view.store, reader ? local.installed : null, reader ? local.catalog : null, local.query, translated);
+  const shelves = storeShelves(view.store, reader ? local.installed : null, reader ? local.catalog : null, local.query, storeText, language);
   const typed = local.query.trim();
   const busy = Boolean(local.job?.running) || local.loading;
   if (typed !== "" && shelves.found === 0) {
@@ -1405,13 +1434,13 @@ function drawAppPage() {
   const local = view.apps;
   if (!view.store) return appsBody.replaceChildren();
   const reader = appsReader();
-  const app = storeApps(view.store, reader ? local.installed : null, reader ? local.catalog : null, translated).get(view.app);
+  const app = storeApps(view.store, reader ? local.installed : null, reader ? local.catalog : null, storeText).get(view.app);
   if (!app) {
     appsTitle.textContent = translated("Apps");
     return appsBody.replaceChildren(h("p", { class: "reading" }, formatMessage("There is no app with the id “{0}”.", view.app)));
   }
   appsTitle.textContent = app.title;
-  document.title = "Cobalt – " + (document.getElementById("title-" + place)?.textContent ?? "Cobalt");
+  document.title = "Cobalt – " + app.title;
   const standing = appStanding(app, reader, Boolean(local.catalog), formatMessage);
   const busy = Boolean(local.job?.running) || local.loading;
   const asking = local.removing === app.id;
@@ -1439,12 +1468,12 @@ function drawAppPage() {
     app.shots.length > 0
       && h("div", { class: "gallery", role: "group", "aria-label": formatMessage("Pictures of {0}", app.title), tabIndex: closerShowsMore ? -1 : 0 },
           app.shots.map((shot, index) => {
-            if (!closerShowsMore) return h("figure", null, shotFrame(shot, app.title, "span", true), h("figcaption", null, shot.caption));
+            if (!closerShowsMore) return h("figure", null, shotFrame(shot, app.title, "span", true), h("figcaption", null, storeCaption(shot.caption)));
             const frame = shotFrame(shot, app.title, "button", true);
             frame.type = "button";
-            frame.setAttribute("aria-label", formatMessage("{0}. Picture {1} of {2}, show at full size", shot.caption, index + 1, app.shots.length));
+            frame.setAttribute("aria-label", formatMessage("{0}. Picture {1} of {2}, show at full size", storeCaption(shot.caption), index + 1, app.shots.length));
             frame.addEventListener("click", () => look(index));
-            return h("figure", null, frame, h("figcaption", { "aria-hidden": "true" }, shot.caption));
+            return h("figure", null, frame, h("figcaption", { "aria-hidden": "true" }, storeCaption(shot.caption)));
           })),
     pictureNote(app.shots.map(shot => shot.name)),
     h("p", { class: "reading about-app" }, app.description),
@@ -1538,13 +1567,14 @@ function drawBrowser() {
   const local = view.browser;
   const rows = (local.list ?? []).map(browser => {
     const step = browserStep(browser.step, browser.title);
+    const instruction = translated(step.instruction);
     const act = verb => setBrowser(browser, verb);
     return h("li", { class: browser.set_up ? "tall" : null },
       h("div", null, h("span", { class: "name" }, browser.title), h("span", { class: "state" }, translated(browserState(browser, step)))),
       browser.set_up && !browser.contacted && h("div", { class: "wide step" },
-        h("p", null, step.paths.length > 0 ? formatMessage("One step is left, in {0} itself. {1}", browser.title, step.instruction) : step.instruction),
+        h("p", null, step.paths.length > 0 ? formatMessage("One step is left, in {0} itself. {1}", browser.title, instruction) : instruction),
         step.paths.map(path => h("p", { class: "row" }, h("span", { class: "path" }, pathText(path)), copyButton(path))),
-        step.notes.map(text => h("p", { class: "quiet" }, text))),
+        step.notes.map(text => h("p", { class: "quiet" }, translated(text)))),
       local.said[browser.id] && h("p", { class: "about wide" }, local.said[browser.id]),
       h("div", { class: "does" }, browser.set_up
         ? button(translated("Remove"), () => act("remove"), { disabled: local.busy !== "" })
@@ -1649,7 +1679,7 @@ function ankiPanel(reader) {
     pick.disabled = busy;
     for (const item of suggestions.querySelectorAll("button")) item.disabled = busy;
     const current = jobFor === "file" && isAnki(job?.fileName || job?.title) ? job : null;
-    const nodes = current ? [current.running && h("p",null,current.title || translated("Sending") + " " + current.fileName + "…"),sendStatus(current)] : !isAnki(file.name) ? [] :
+    const nodes = current ? [current.running && h("p",null,jobLabel(current)),sendStatus(current)] : !isAnki(file.name) ? [] :
       file.stage === "idle" ? [note(file.problem,true)] : fileView(file,null,Boolean(starting));
     status.replaceChildren(...nodes.filter(Boolean));
   };
@@ -1745,7 +1775,7 @@ function drawSend() {
       " ", translated("Keep sending when this page is closed"))),
     note(local.backgroundProblem, true),
     local.info?.history?.length > 0 && h("h3", null, translated("Recent transfers")),
-    (local.info?.history ?? []).map(item => row(item.title, item.note || new Date(item.at * 1000).toLocaleString(language), item.outcome)),
+    (local.info?.history ?? []).map(item => row(item.title, item.note || new Date(item.at * 1000).toLocaleString(language), transferOutcome(item.outcome))),
 
   ].flat().filter(Boolean));
 }
@@ -1784,7 +1814,7 @@ async function setBackground(on) {
 // How a send is going, or how it went, under the form that started it.
 function sendStatus(job) {
   if (!job) return null;
-  if (job.running) return h("div", null, h("div", { class: "working", role: "progressbar", "aria-label": translated(job.title) }), said(job.text));
+  if (job.running) return h("div", null, h("div", { class: "working", role: "progressbar", "aria-label": jobLabel(job) }), said(job.text));
   // Kept and not gone. The command's own last sentence is how to send the
   // queue from a terminal; here that is the list below.
   if (job.ok && keptWaiting(job.text, formatMessage)) return h("p", { class: "reading" }, keptWaiting(job.text, formatMessage));
@@ -1802,7 +1832,7 @@ function sendStatus(job) {
 
 function fileView(file, job, busy) {
   const again = () => { view.send.file = { stage: "idle" }; if (!view.send.job?.running) { view.send.job = null; } drawSend(); };
-  if (job) return [!(job.ok && keptWaiting(job.text, formatMessage)) && h("p", null, h("strong", null, job.running ? translated(job.title) : job.ok ? translated("Sent.") : formatMessage("{0} did not finish.", translated(job.title)))), sendStatus(job), !job.running && h("div", { class: "actions" }, button(translated("Send another file"), again))];
+  if (job) return [!(job.ok && keptWaiting(job.text, formatMessage)) && h("p", null, h("strong", null, job.running ? jobLabel(job) : job.ok ? translated("Sent.") : formatMessage("{0} did not finish.", jobLabel(job)))), sendStatus(job), !job.running && h("div", { class: "actions" }, button(translated("Send another file"), again))];
   if (file.stage === "uploading") {
     if (!file.size) return [h("p",null,translated("Preparing") + " " + file.name + "…"), h("progress",null)];
     return [h("p", null, formatMessage("Handing over {0}, {1}.", file.name, fileSize(file.size))), h("progress", { max: file.size, value: file.sent })];

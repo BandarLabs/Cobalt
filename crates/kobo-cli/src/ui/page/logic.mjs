@@ -327,14 +327,14 @@ export function storeApps(store, installed, catalog, translate = text => text) {
     apps.set(id, {
       id,
       title: translate(offer?.title || shown?.title || here?.title || id),
-      summary,
-      description: shown?.description || summary,
+      summary: translate(summary),
+      description: translate(shown?.description || summary),
       shots: shown?.shots ?? [],
       // The note is about the version the store was built with, so it is
       // dropped when the catalog has moved on to another.
-      release_notes: shown && (!offer || offer.version === shown.version) ? shown.release_notes ?? null : null,
+      release_notes: shown?.release_notes && (!offer || offer.version === shown.version) ? translate(shown.release_notes) : null,
       access: shown ? shown.access ?? [] : null,
-      setup: shown?.setup ?? [],
+      setup: (shown?.setup ?? []).map(step => step.text ? { ...step, text: translate(step.text) } : step),
       version: offer?.version ?? shown?.version ?? here?.version ?? "",
       installed_version: here ? here.installed_version ?? here.version ?? "" : null,
       on_reader: Boolean(here),
@@ -349,14 +349,11 @@ export function storeApps(store, installed, catalog, translate = text => text) {
   return apps;
 }
 
-const byTitle = (left, right) =>
-  left.title.localeCompare(right.title, "en", { sensitivity: "base" }) || left.id.localeCompare(right.id);
-
 // Whether an app is one the words typed are looking for: every word has to
 // be somewhere in its name, its id or what it says about itself.
-function sought(app, query) {
-  const words = String(query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-  const text = [app.title, app.id, app.summary, app.description].join("\n").toLowerCase();
+function sought(app, query, language) {
+  const words = String(query ?? "").toLocaleLowerCase(language).split(/\s+/).filter(Boolean);
+  const text = [app.title, app.id, app.summary, app.description].join("\n").toLocaleLowerCase(language);
   return words.every(word => text.includes(word));
 }
 
@@ -375,9 +372,11 @@ function sought(app, query) {
 //   updates   ids of the ones with an update this reader can take
 //   groups    { id, title, apps } for each group with something to show
 //   found     how many apps are shown at all
-export function storeShelves(store, installed, catalog, query, translate) {
+export function storeShelves(store, installed, catalog, query, translate, language = "en") {
+  const collator = new Intl.Collator(language, { sensitivity: "base" });
+  const byTitle = (left, right) => collator.compare(left.title, right.title) || left.id.localeCompare(right.id);
   const apps = storeApps(store, installed, catalog, translate);
-  const wanted = app => sought(app, query);
+  const wanted = app => sought(app, query, language);
   const grouped = new Set();
   const groups = (store?.groups ?? []).map(group => ({
     id: group.id,

@@ -43,7 +43,11 @@ impl Pattern {
         })
     }
 
-    fn apply(&self, input: &str) -> Option<String> {
+    fn apply(
+        &self,
+        input: &str,
+        translate_field: impl Fn(&str) -> Option<String>,
+    ) -> Option<String> {
         // Anchor both ends and scan in one direction. No regex or repeated
         // substitutions, even when the captured text itself contains "{0}".
         let mut rest = input
@@ -105,7 +109,11 @@ impl Pattern {
             let (index, after) = tail.split_once('}')?;
             let field = fields.get(..n)?.get(index.parse::<usize>().ok()?)?;
             rendered.push_str(before);
-            rendered.push_str(field);
+            if let Some(value) = translate_field(field) {
+                rendered.push_str(&value);
+            } else {
+                rendered.push_str(field);
+            }
             text = after;
         }
         rendered.push_str(text);
@@ -255,7 +263,93 @@ impl Catalog {
                     .flatten()
                     .filter(|_| control),
             )
-            .find_map(|p| p.apply(input))
+            .find_map(|p| {
+                p.apply(input, |field| match app {
+                    "backgammon" => self.backgammon_field(field),
+                    "parlor" => self.parlor_field(field),
+                    // Keep the external console's checkbox name literal, but
+                    // localize the conjunction when a route is also offered.
+                    "tailscale"
+                        if field == "Use as exit node"
+                            || field.starts_with("Use as exit node and ") =>
+                    {
+                        self.lookup(field, "tailscale", false)
+                    }
+                    _ => None,
+                })
+            })
+    }
+
+    // Only the game's own side names, turns and dice are nested captions.
+    // Never run arbitrary captures (e.g. book titles) through the catalog.
+    fn backgammon_field(&self, field: &str) -> Option<String> {
+        match field {
+            "You" | "Computer" | "Black" | "White" | "Your" | "Your roll."
+            | "Computer to roll." | "White to roll." | "Black to roll." => {
+                return self.lookup(field, "backgammon", false);
+            }
+            _ => {}
+        }
+        let dice = field
+            .strip_prefix("rolled ")
+            .or_else(|| field.strip_prefix("opened with "))
+            .unwrap_or(field);
+        let number = |n: &str| matches!(n, "1" | "2" | "3" | "4" | "5" | "6");
+        if let Some((first, last)) = dice.split_once(" and ") {
+            if first.split(", ").all(number) && number(last) {
+                return self.lookup(field, "backgammon", false);
+            }
+        }
+        if dice != field
+            && (number(dice)
+                || dice
+                    .strip_prefix("double ")
+                    .and_then(|n| n.strip_suffix('s'))
+                    .is_some_and(number))
+        {
+            return self.lookup(field, "backgammon", false);
+        }
+        None
+    }
+
+    // Parlor composes turn reports from board coordinates and piece counts.
+    // Restrict nested lookups to those game-generated phrases.
+    fn parlor_field(&self, field: &str) -> Option<String> {
+        if let Some(word) = self
+            .contextual
+            .get("parlor")
+            .and_then(|words| words.get(field))
+        {
+            return Some((*word).to_owned());
+        }
+        if matches!(
+            field,
+            "You" | "Computer" | "Black" | "White" | "The computer" | "Player 1" | "Player 2"
+        ) {
+            return self.lookup(field, "parlor", false);
+        }
+        if field.starts_with("the ") && field.contains(" square") {
+            return self.lookup(field, "parlor", false);
+        }
+        let (count, rest) = field.split_once(' ')?;
+        if count != "one" && count.parse::<u16>().is_err() {
+            return None;
+        }
+        if rest.starts_with("of ") {
+            return self.lookup(field, "parlor", false);
+        }
+        let (side, noun) = rest.split_once(' ')?;
+        if !matches!(side, "black" | "white")
+            || !matches!(noun, "piece" | "pieces" | "disc" | "discs")
+        {
+            return None;
+        }
+        let count = if count == "one" { "1" } else { count };
+        Some(format!(
+            "{} · {} · {count}",
+            self.lookup(side, "parlor", false)?,
+            self.lookup(noun, "parlor", false)?
+        ))
     }
 
     pub(super) fn replace(&self, word: &mut String, app: &str, control: bool) {
@@ -319,12 +413,15 @@ mod tests {
             ("{0} squares", "Fill the white squares"),
             ("{0} match", "414 questions match"),
         ] {
-            assert!(Pattern::new(key, key).unwrap().apply(example).is_none());
+            assert!(Pattern::new(key, key)
+                .unwrap()
+                .apply(example, |_| None)
+                .is_none());
         }
         assert_eq!(
             Pattern::new("{0} of {1}", "{0}/{1}")
                 .unwrap()
-                .apply("2 of 4")
+                .apply("2 of 4", |_| None)
                 .as_deref(),
             Some("2/4")
         );
@@ -334,11 +431,11 @@ mod tests {
     fn parameters_are_opaque_and_may_change_order() {
         let message = Pattern::new("Send {0} to {1}", "{1} erhält {0}").unwrap();
         assert_eq!(
-            message.apply("Send book {1} to Ana").unwrap(),
+            message.apply("Send book {1} to Ana", |_| None).unwrap(),
             "Ana erhält book {1}"
         );
-        assert!(message.apply("Do not Send book to Ana").is_none());
-        assert!(message.apply("Send  to Ana").is_none());
+        assert!(message.apply("Do not Send book to Ana", |_| None).is_none());
+        assert!(message.apply("Send  to Ana", |_| None).is_none());
     }
     #[test]
     fn commands_and_options_remain_copyable() {
@@ -372,6 +469,7 @@ mod tests {
                 "kobo needles setup",
                 "kobo secret set",
                 "kobo clip",
+                "kobo ui --browser",
                 "kobo setup",
                 "kobo send",
                 "kobo sidekick init",
@@ -419,6 +517,80 @@ mod tests {
                     text.contains(number) && !text.contains('{'),
                     "{app}: {text}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn composed_game_messages_translate_only_game_values() {
+        for language in Language::all().skip(1) {
+            let c = Catalog::for_language(language);
+            for (app, input, english) in [
+                (
+                    "habits",
+                    "This week: 1 of 1 due day completed, 0 skipped.",
+                    "day",
+                ),
+                (
+                    "habits",
+                    "This week: 1 of 2 due days completed, 1 skipped.",
+                    "days",
+                ),
+                (
+                    "parlor",
+                    "White: placed on the outer square's top left corner",
+                    "outer",
+                ),
+                (
+                    "parlor",
+                    "White placed the marked disc and turned 2 black discs.",
+                    "black discs",
+                ),
+                (
+                    "parlor",
+                    "You placed the marked disc and turned one of the computer's discs.",
+                    "computer's",
+                ),
+                ("backgammon", "You offer the cube at 2.", "You"),
+                ("backgammon", "White still offers the cube.", "White"),
+                ("backgammon", "You take. Computer to roll.", "to roll"),
+                ("backgammon", "Black takes. White to roll.", "White"),
+                (
+                    "backgammon",
+                    "White rolled 3 and 4 and cannot move.",
+                    "rolled",
+                ),
+                ("backgammon", "1 and 5 left to play.", " and "),
+            ] {
+                let value = c.lookup(input, app, false).expect(input);
+                assert!(!value.contains(english), "{input} -> {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn route_prompt_preserves_console_label_and_route() {
+        for language in Language::all().skip(1) {
+            let catalog = Catalog::for_language(language);
+            let input = "On the page that opens, choose Edit route settings, tick Use as exit node and 192.168.1.0/24 and save.";
+            let output = catalog.lookup(input, "tailscale", false).unwrap();
+            for literal in ["Edit route settings", "Use as exit node", "192.168.1.0/24"] {
+                assert!(output.contains(literal), "{output}");
+            }
+            assert!(!output.contains(" and "), "{output}");
+        }
+    }
+
+    #[test]
+    fn morse_warnings_translate_each_tense_and_keep_the_typed_characters() {
+        for language in Language::all().skip(1) {
+            let catalog = Catalog::for_language(language);
+            for tense in ["was", "will be"] {
+                let input = format!("Morse has no code for !?, so it {tense} left out.");
+                let output = catalog.lookup(&input, "morse", false).unwrap();
+                assert!(output.contains("!?"), "{output}");
+                assert!(!output.contains(&format!(" {tense} ")), "{output}");
+                assert!(!output.contains("left out"), "{output}");
             }
         }
     }

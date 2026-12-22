@@ -23,6 +23,17 @@ enum InterfaceLanguage {
             }
     )
 
+    // Keep manifest copy separate from menu labels with the same spelling.
+    static let storeWords = storeTable(StoreTranslations.table)
+    static let storeCaptions = storeTable(StoreTranslations.captions)
+
+    private static func storeTable(_ table: String) -> [String: [String]] {
+        Dictionary(uniqueKeysWithValues: table.split(separator: "\n").map { line in
+            let row = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            return (row[0], row)
+        })
+    }
+
     static func index(_ tag: String?) -> Int? {
         languages.firstIndex { $0.tag == tag }
     }
@@ -64,6 +75,20 @@ enum InterfaceLanguage {
 }
 
 extension String {
+    var storeCaption: String {
+        let index = InterfaceLanguage.selected
+        guard let row = InterfaceLanguage.storeCaptions[self], row.indices.contains(index) else { return self }
+        return row[index]
+    }
+
+    var storeText: String {
+        let index = InterfaceLanguage.selected
+        guard let row = InterfaceLanguage.storeWords[self], row.indices.contains(index) else {
+            return InterfaceLanguage.text(self, at: index)
+        }
+        return row[index]
+    }
+
     var cobaltText: String { InterfaceLanguage.text(self) }
 }
 

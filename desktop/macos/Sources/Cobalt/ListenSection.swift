@@ -117,7 +117,7 @@ struct ListenSection: View {
             .disabled(busy)
         }
         if let models, models.solo {
-            LabeledContent("Models".cobaltText, value: models.band ? "One instrument, whole band" : "One instrument")
+            LabeledContent("Models".cobaltText, value: (models.band ? "One instrument, whole band" : "One instrument").cobaltText)
                 .contextMenu {
                     Button("Remove Models".cobaltText) {
                         Task { await store.helper(.musicstand, "remove-models") }

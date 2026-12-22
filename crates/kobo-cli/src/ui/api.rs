@@ -671,7 +671,9 @@ fn web_languages(_: &Arc<Shared>, _: &mut Request<'_>) -> Response {
         .map(|l| json!({"tag":l.tag(),"name":l.name()}))
         .collect::<Vec<_>>();
     Response::ok(
-        &json!({"selected":selected,"languages":languages,"catalog":include_str!("../../../../locales/web.tsv")}),
+        &json!({"selected":selected,"languages":languages,"catalog":include_str!("../../../../locales/web.tsv"),
+                "storeCaptions":include_str!("../../../../locales/store-captions.tsv"),
+                "storeCatalog":include_str!(concat!(env!("OUT_DIR"), "/store.tsv"))}),
     )
 }
 

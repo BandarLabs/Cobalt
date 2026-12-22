@@ -1,7 +1,9 @@
+import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { interpolate, waitingFacts, lastReached, keptWaiting, tileStanding, uploadRefusal } from "../crates/kobo-cli/src/ui/page/logic.mjs";
+import { storeApps, storeShelves, interpolate, waitingFacts, lastReached, keptWaiting, tileStanding, uploadRefusal } from "../crates/kobo-cli/src/ui/page/logic.mjs";
 import { onTheKobo } from "../crates/kobo-cli/src/ui/page/path.mjs";
 import { panels } from "../crates/kobo-cli/src/ui/page/panels.mjs";
 
@@ -51,4 +53,50 @@ test("queue ages, app requirements and Kobo menu instructions use the chosen lan
   assert.match(lastReached({ at: 0 }, 1, 120000, words("pl"), "pl"), /2 minuty temu/);
   assert.equal(tileStanding({ offered: true, minimum: "3.2" }, de), "Benötigt Cobalt 3.2");
   assert.match(onTheKobo("top left", false, de).at(-1), /oben links/);
+});
+
+test("store descriptions, setup instructions and release notes follow the selected language", () => {
+  execFileSync(process.execPath, [fileURLToPath(new URL("./generate-store-words.mjs", import.meta.url)), "--check"]);
+  const sources = new Set(rows("reader-context").filter(([, apps]) => apps.split(",").includes("store")).map(([key]) => key));
+  const store = new Map(rows("reader").filter(([key]) => sources.has(key) && !key.includes("{")).map(row => [row[0], row]));
+  const entry = {
+    title: "Deck", summary: "Summary", description: "Description", release_notes: "Changes",
+    setup: [{ text: "Set up", command: "kobo deck init", url: "https://example.com" }],
+  };
+  const source = { apps: { deck: entry } };
+  const app = storeApps(source, null, null, text => "[" + text + "]").get("deck");
+  assert.deepEqual([app.title, app.summary, app.description, app.release_notes],
+    ["[Deck]", "[Summary]", "[Description]", "[Changes]"]);
+  assert.deepEqual(app.setup, [{ ...entry.setup[0], text: "[Set up]" }]);
+  assert.equal(entry.setup[0].text, "Set up");
+  for (const [key, row] of store) {
+    assert.equal(row.length, languages.length, key);
+    for (const token of key.match(/brew install poppler|sudo apt install poppler-utils|~\/(?:\.openai|\.elevenlabs|\.exa|\.gemini|\.anthropic)|kobo ui --browser|kobo needles setup|kobo connect|--ca\b|kobo send|kobo clip|https:\/\/cloud\.linkwarden\.app/g) ?? []) {
+      for (const cell of row) assert.ok(cell.includes(token), cell);
+    }
+  }
+  assert.ok([...store.keys()].some(key => key.includes("kobo ui --browser")));
+});
+
+test("app search and ordering use the selected language", () => {
+  const store = {
+    apps: { a: { title: "a" }, b: { title: "b" } },
+    groups: [{ id: "all", title: "All", apps: ["a", "b"] }],
+  };
+  const tr = storeShelves(store, null, null, "ışık", key => key === "a" ? "IŞIK" : key, "tr");
+  assert.deepEqual(tr.groups[0].apps.map(app => app.id), ["a"]);
+  const sv = storeShelves(store, null, null, "", key => key === "a" ? "Ö" : "Z", "sv");
+  assert.deepEqual(sv.groups[0].apps.map(app => app.id), ["b", "a"]);
+});
+
+test("the store lists every picture caption and group in each interface language", () => {
+  const listing = JSON.parse(read("crates/kobo-cli/src/ui/store-listing.json"));
+  const captions = new Map(rows("store-captions").map(row => [row[0], row]));
+  for (const { title } of listing.groups) assert.ok(catalog.has(title), title);
+  for (const { caption } of Object.values(listing.shots).flat()) {
+    if (!caption) continue;
+    const row = captions.get(caption);
+    assert.equal(row?.length, languages.length, caption);
+    assert.ok(row.every(text => text && text.trim() === text), caption);
+  }
 });

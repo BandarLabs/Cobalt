@@ -209,7 +209,10 @@ private struct Browse: View {
     @State private var category: String?
 
     var body: some View {
-        let front = store.storefront
+        let front = Storefront.arrange(
+            store: store.store.store, installed: store.apps.installed, catalog: store.apps.catalog,
+            query: store.apps.query, locale: InterfaceLanguage.locale, display: { $0.storeText }
+        )
         let available = front.sections(in: desk.scope)
         let selected = available.first { $0.id == category }
         let sections = selected.map { [$0] } ?? available
@@ -365,13 +368,13 @@ private struct AppCell: View {
                 store.open(app: entry.id)
             } label: {
                 HStack(alignment: .center, spacing: 12) {
-                    Picture(shot: entry.shots.first, title: entry.title.cobaltText, width: Self.thumb)
+                    Picture(shot: entry.shots.first, title: entry.title.storeText, width: Self.thumb)
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(entry.title.cobaltText)
+                        Text(entry.title.storeText)
                             .font(.headline)
                             .fixedSize(horizontal: false, vertical: true)
                         if !entry.summary.isEmpty {
-                            Text(entry.summary.cobaltText)
+                            Text(entry.summary.storeText)
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -384,7 +387,7 @@ private struct AppCell: View {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([entry.title.cobaltText, entry.summary.cobaltText, spoken(offer).cobaltText].filter { !$0.isEmpty }.joined(separator: ". "))
+            .accessibilityLabel([entry.title.storeText, entry.summary.storeText, spoken(offer).cobaltText].filter { !$0.isEmpty }.joined(separator: ". "))
             .accessibilityHint("Opens the app’s page")
             action(offer)
         }
@@ -405,7 +408,7 @@ private struct AppCell: View {
             }
             if entry.isInstalled, store.appsTarget != nil {
                 Divider()
-                Button("Remove…".cobaltText, role: .destructive) { Questions.askToRemove(id: entry.id, title: entry.title, store: store) }
+                Button("Remove…".cobaltText, role: .destructive) { Questions.askToRemove(id: entry.id, title: entry.title.storeText, store: store) }
                     .disabled(store.appsBusy || locked)
             }
         }
@@ -423,7 +426,7 @@ private struct AppCell: View {
             ProgressView()
                 .controlSize(.small)
                 .frame(minWidth: 44)
-                .accessibilityLabel(store.apps.removing == entry.id ? InterfaceLanguage.format("Removing {0}", "\(entry.title.cobaltText)") : InterfaceLanguage.format("Installing {0}", "\(entry.title.cobaltText)"))
+                .accessibilityLabel(store.apps.removing == entry.id ? InterfaceLanguage.format("Removing {0}", "\(entry.title.storeText)") : InterfaceLanguage.format("Installing {0}", "\(entry.title.storeText)"))
         } else {
             switch offer {
             case .get:
@@ -432,14 +435,14 @@ private struct AppCell: View {
                     .pill()
                     .controlSize(.small)
                     .disabled(store.appsBusy || locked)
-                    .accessibilityLabel(InterfaceLanguage.format("Install {0}", "\(entry.title.cobaltText)"))
+                    .accessibilityLabel(InterfaceLanguage.format("Install {0}", "\(entry.title.storeText)"))
             case .update:
                 Button("Update".cobaltText) { install() }
                     .buttonStyle(.bordered)
                     .pill()
                     .controlSize(.small)
                     .disabled(store.appsBusy || locked)
-                    .accessibilityLabel(InterfaceLanguage.format("Update {0} to {1}", "\(entry.title.cobaltText)", "\(entry.version)"))
+                    .accessibilityLabel(InterfaceLanguage.format("Update {0} to {1}", "\(entry.title.storeText)", "\(entry.version)"))
             case .installed:
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.secondary)

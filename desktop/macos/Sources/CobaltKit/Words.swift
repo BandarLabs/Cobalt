@@ -218,11 +218,12 @@ public enum FirstRun {
     ]
 
     /// What the owner does with the reader once Cobalt is on it.
-    public static func onTheReader(menuCorner: String?) -> [String] {
+    public static func onTheReader(menuCorner: String?, language: DisplayLanguage = .init()) -> [String] {
         [
             "Unplug your Kobo. If it shows “Updating”, let it restart. Otherwise, restart it with the power button.",
             "Wait one minute on the home screen, then join the same Wi-Fi as this Mac.",
-            "Open the menu at the \(menuCorner ?? "bottom right") of its screen and choose Cobalt.",
+            language.format("Open the menu at the {0} of its screen and choose Cobalt.",
+                            language.text(menuCorner ?? "bottom right")),
         ]
     }
 

@@ -202,7 +202,7 @@ struct JobPane: View {
         // The clock is read through TimelineView so the count of seconds
         // moves while nothing else in the record is changing.
         TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let scene = JobScene.scene(for: job, state: store.state, now: store.clock)
+            let scene = JobScene.scene(for: job, state: store.state, now: store.clock, language: InterfaceLanguage.presentation)
             if let setup = job.setup, setup.stage != .failed, setup.stage != .unknown, !job.failed || setup.stage != .writing {
                 SetupPane(job: job, scene: scene, setup: setup)
             } else {
@@ -342,7 +342,8 @@ private struct OnTheReader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Heading("On the reader")
-            SaidView(blocks: FirstRun.onTheReader(menuCorner: corner).enumerated().map { .step($0.offset + 1, $0.element) })
+            SaidView(blocks: FirstRun.onTheReader(menuCorner: corner, language: InterfaceLanguage.presentation)
+                .enumerated().map { .step($0.offset + 1, $0.element) })
         }
         .padding(.top, 4)
     }
