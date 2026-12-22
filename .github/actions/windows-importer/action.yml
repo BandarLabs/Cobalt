@@ -31,7 +31,7 @@ runs:
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $true
         $manifest = 'crates/kobo-flashcards-import/Cargo.toml'
-        cargo +1.88.0 build --locked --release --manifest-path $manifest --bin flashcards-import --example quality_fixture
+        cargo +1.88.0 build --config .cargo/windows-release.toml --locked --release --manifest-path $manifest --bin flashcards-import --example quality_fixture
         $cli = (Resolve-Path $env:CLI_PATH).Path
         $bin = Split-Path $cli
         $build = 'crates/kobo-flashcards-import/target/release'

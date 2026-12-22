@@ -9,6 +9,11 @@ on:
   pull_request:
     branches: [beta]
   workflow_dispatch:
+    inputs:
+      importer_only:
+        description: Only build the CLI and run the Flashcards import checks
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,7 +35,7 @@ jobs:
           cli: target/debug/kobo.exe
 
   windows-build-test:
-    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')
+    if: "!inputs.importer_only && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/'))"
     runs-on: windows-2022
     # Setup alone takes about twenty minutes, and the whole job has finished
     # between 46 and 59 minutes, so an hour cut off slow runners mid-test.
