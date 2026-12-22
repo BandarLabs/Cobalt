@@ -1,35 +1,14 @@
 //! What a Kaleido 3 panel makes of the colour it is sent.
 //!
-//! Every colour Kobo sold so far, the Clara Colour and the Libra Colour, has
-//! the same display: E Ink's Kaleido 3, which is a greyscale Carta film with a
-//! colour filter printed over it. Three facts about it are published by E Ink
-//! and repeated in every review, and the simulator models exactly those three
-//! and labels the result as a model rather than a measurement.
+//! Clara Colour and Libra Colour resolve monochrome detail at 300 ppi
+//! and colour at 150 ppi. Model the filter by sharing chroma across a 2×2
+//! block while retaining the per-pixel luminance of letter strokes.
 //!
-//! The filter resolves sixteen levels in each of red, green and blue, which is
-//! the "4096 colours" on the box. A channel value that is not one of those
-//! sixteen is rounded to the nearest, so the first thing this model does is
-//! what the controller does: snap every channel to a level.
-//!
-//! Colour is drawn at 150 pixels per inch on a panel that draws grey at 300.
-//! Each filter element sits over one grey pixel, so a full colour takes a
-//! group of them and colour detail is half as fine as grey detail, while a
-//! black letter under the filter stays as sharp as it ever was. The model
-//! keeps luminance per pixel and averages the colour difference over two by
-//! two blocks, which is why coloured small text in a capture comes out soft
-//! and why the palette never asks for any.
-//!
-//! The filter also lets through light that is not its own colour, so every
-//! colour is paler than the value sent. E Ink quotes Kaleido 3 as thirty
-//! percent more saturated than Kaleido Plus and publishes no absolute figure,
-//! and nobody has measured a Cobalt screen against the renderer, so the
-//! factor here is a stated approximation chosen to err towards the panel:
-//! a colour that is legible in the simulator with this applied is legible
-//! on the reader. Replace it with a measured value when there is one; the
-//! capture metadata names the model so a reviewer knows which they have.
+//! Sixteen evenly spaced values per RGB channel approximate the advertised
+//! 4096 colours. The actual gamut, filter pattern, paper reflectance and
+//! saturation need measurements. A preview is a review aid, not calibration.
 
-/// How many levels the panel resolves in each channel: the fourth root of
-/// the 4096 colours E Ink quotes.
+/// Sixteen cubed gives 4096 RGB combinations.
 pub const LEVELS_PER_CHANNEL: u8 = 16;
 
 /// The side of the block colour is averaged over, in grey pixels: 300 pixels
@@ -60,8 +39,8 @@ pub fn level(channel: u8) -> u8 {
 /// and both for the same frame: the renderer keeps them in step, so the grey
 /// plane is the luminance the panel's ink layer shows at full resolution and
 /// the colour plane is what the filter has to make of it. Returns three bytes
-/// a pixel. A frame whose colour plane is grey comes back as that grey in
-/// every channel, so a Clara BW's capture is unchanged by passing through.
+/// a pixel. A grey frame comes back with the same 16-level quantisation
+/// as the monochrome panel view.
 #[must_use]
 pub fn appearance(width: usize, height: usize, rgb: &[u8], grey: &[u8]) -> Vec<u8> {
     let pixels = width.saturating_mul(height);
@@ -97,6 +76,13 @@ pub fn appearance(width: usize, height: usize, rgb: &[u8], grey: &[u8]) -> Vec<u
             for row in y..(y + block).min(height) {
                 for column in x..(x + block).min(width) {
                     let index = row * width + column;
+                    // Pure ink and paper have no chroma headroom. Clamping
+                    // each channel independently here would put a coloured
+                    // fringe on a black stroke or white counter.
+                    if matches!(grey[index], 0 | 255) {
+                        out[index * 3..index * 3 + 3].fill(grey[index]);
+                        continue;
+                    }
                     let luminance = i32::from(grey[index]);
                     for channel in 0..3 {
                         let value = (luminance + difference[channel]).clamp(0, 255);
@@ -169,12 +155,11 @@ mod tests {
         let mut grey = [kobo_ui::luma(tint); 4];
         rgb[..3].copy_from_slice(&[0, 0, 0]);
         grey[0] = 0;
+        rgb[6..9].fill(255);
+        grey[2] = 255;
         let shown = appearance(2, 2, &rgb, &grey);
-        assert!(
-            shown[..3].iter().all(|channel| *channel < 60),
-            "{:?}",
-            &shown[..3]
-        );
+        assert_eq!(&shown[..3], &[0; 3]);
+        assert_eq!(&shown[6..9], &[255; 3]);
         assert!(shown[3] > 150, "the tint around the stroke went dark");
     }
 

@@ -1264,9 +1264,8 @@ pub enum Message {
     /// Requires [`NOTICES_VERSION`].
     Notices(NoticeList),
     /// The runtime asking the application it just brought forward to open
-    /// one library document, by the identifier a library listing uses: the
-    /// article a notice announced. Unsolicited, and sent only to Books, which
-    /// ships with the runtime. Requires [`NOTICES_VERSION`].
+    /// the file announced by a notice, using its library ID. Sent only to
+    /// Books and Audiobooks. Requires [`NOTICES_VERSION`].
     OpenDocument {
         id: String,
     },

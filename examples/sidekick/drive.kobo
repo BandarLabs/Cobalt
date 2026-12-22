@@ -80,7 +80,7 @@ clean
 shot sidekick-not-answering
 scenario network-timeout
 wait 10500
-wait-for Your computer took too long to answer.
+wait-for Wake your computer if it’s asleep.
 # Change pairing reopens the first step with the old address in the field.
 scenario normal
 tap Change pairing

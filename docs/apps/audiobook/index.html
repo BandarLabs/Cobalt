@@ -22,7 +22,7 @@
 <meta name="twitter:description" content="Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Or make one from a topic. Install it on a supported Kobo e-reader with Cobalt.">
 <meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/audiobook.png">
 <meta name="twitter:image:alt" content="An audiobook player with cover art and playback controls on a Kobo">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-2mNBhN6CL0FXA7P5aiNvP7FXhOkKMNeVhwSRmLCTAsc='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-f1XYU4nZCkkcbT0+eGdqjHVdpOkbEuCJTFvivJeEY6o='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
 <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@graph": [
@@ -41,7 +41,7 @@
       "applicationSuite": "Cobalt",
       "applicationCategory": "MultimediaApplication",
       "operatingSystem": "Cobalt on supported Kobo e-readers",
-      "softwareVersion": "2.0.4",
+      "softwareVersion": "2.0.6",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -103,7 +103,7 @@
         <a href="https://github.com/BandarLabs/Cobalt/tree/main/examples/audiobook">Source code on GitHub</a>
       </div>
       <dl class="facts">
-        <div><dt>Version</dt><dd>2.0.4</dd></div>
+        <div><dt>Version</dt><dd>2.0.6</dd></div>
         <div><dt>Needs</dt><dd>Cobalt 0.3.78 or newer</dd></div>
         <div><dt>May use</dt><dd>The network, sound, Bluetooth headphones, Bluetooth control</dd></div>
       </dl>
@@ -128,7 +128,7 @@
     <ol>
       <li>Set up the reader once over USB, if you have not already.
         <code class="setup-command">kobo setup</code></li>
-      <li>Plug the reader in, open its storage and copy audiobooks into a folder called Audiobooks: an .m4b, .m4a, .mp3, .ogg, .opus, .flac or .wav file is one book, and a folder of numbered files is one book with a part per file.</li>
+      <li>Use Send on a computer with audio support, or copy files over USB into Audiobooks. For example, an .m4b, .m4a, .mp3, .ogg, .opus, .flac or .wav file is one book, and a folder of numbered files is one book with a part per file.</li>
       <li>Open Audiobooks, tap a book, and connect headphones or a speaker when asked. Tapping a book later carries on where you left it.</li>
       <li>To make a book from a topic instead, create an API key with Exa, OpenAI and ElevenLabs, save them in ~/.exa, ~/.openai and ~/.elevenlabs, and install each with its command. It shows the time and cost before anything is spent.
         <code class="setup-command">kobo secret set exa</code></li>
@@ -168,8 +168,8 @@
     <p class="status" id="install-status" role="status" aria-live="polite"></p>
   </section>
   <section class="section whats-new">
-    <h2>New in 2.0.4</h2>
-    <p>Audiobook covers keep their original colours on supported readers.</p>
+    <h2>New in 2.0.6</h2>
+    <p>See duration, artwork and chapters before connecting headphones. Tap Play to choose an output when none is connected.</p>
   </section>
   <section class="section">
     <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>

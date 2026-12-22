@@ -789,9 +789,12 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     };
     let receipts_path = receipts::receipts_path();
     let mut ledger = receipts::Receipts::load(&receipts_path)?;
-    if sha
-        .as_ref()
-        .is_some_and(|sha| ledger.find(chosen.name(), &target_label, sha).is_some())
+    // A deck is merged into a mutable collection. A receipt for the input
+    // cannot tell us whether a later replacement still contains that deck.
+    if chosen != detect::Companion::Flashcards
+        && sha
+            .as_ref()
+            .is_some_and(|sha| ledger.find(chosen.name(), &target_label, sha).is_some())
     {
         println!(
             "{file} is unchanged since it was sent to {} on {reader_label}, so there is \
@@ -928,7 +931,12 @@ fn send_to_books(
     let path = Path::new(file);
     let file = original_pdf.unwrap_or(file);
     let (destination, reader_label, target_label) = books_destination(&target.resolve()?, later)?;
-    console::Console::progress(&format!("preparing {file} for Books"));
+    let destination_name = if kobo_policy::audio_library::Kind::from_name(file).is_some() {
+        "Audiobooks"
+    } else {
+        "Books"
+    };
+    console::Console::progress(&format!("preparing {file} for {destination_name}"));
     let sha = if path.is_dir() {
         None
     } else {
@@ -941,7 +949,7 @@ fn send_to_books(
         .is_some_and(|sha| ledger.find("books", &target_label, sha).is_some())
     {
         println!(
-            "{file} is unchanged since it was sent to Books on {reader_label}, so there is \
+            "{file} is unchanged since it was sent to {destination_name} on {reader_label}, so there is \
              nothing to send."
         );
         return Ok(());
@@ -1716,6 +1724,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "update" => update_host(&arguments[1..]),
         "setup" => setup_device(&arguments[1..]),
         "apps" => apps::command(&arguments[1..]),
+        "daemon" => ui::daemon::command(&arguments[1..]),
         "ui" => ui::command(&arguments[1..]),
         "deploy" => deploy_package(&arguments[1..]),
         "secret" => secret_command(&arguments[1..]),
@@ -10316,6 +10325,7 @@ Getting started:
                          on Wi-Fi
   ui                     Open Cobalt in a window: set up a reader, manage its
                          apps, set up your browsers and send things to it
+  daemon start | open | status | stop | enable | disable  Manage the browser companion
   update [--channel stable|beta]  Update this kobo command
 
 Send things to your apps. These go to the reader kobo setup saved; add
@@ -10463,6 +10473,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "sync",
     "trust",
     "ui",
+    "daemon",
     "timezone",
     "update",
     "updates",

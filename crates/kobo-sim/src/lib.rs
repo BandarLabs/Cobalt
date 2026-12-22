@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Localhost-only browser simulator for Kobo grayscale screens.
+//! Localhost-only browser simulator for Kobo monochrome and colour screens.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -205,18 +205,17 @@ pub fn selected_profile() -> &'static DeviceProfile {
 /// A colour panel's captures are in colour, because that is what the panel
 /// shows: the ideal view is the renderer's own RGB, and the panel view is what
 /// the filter makes of the last committed frame, residue and all, by the
-/// model in [`kaleido`]. A greyscale panel's captures are the grey they have
-/// always been. Renderer colour asked for by name, on `/colour-capture`,
-/// answers three bytes a pixel on every profile, luminance in each channel on
-/// a greyscale one, so a script that asks the same question of every profile
-/// gets the same shape back.
+/// model in [`kaleido`]. The greyscale panel view has sixteen levels, while
+/// its ideal view retains the renderer's full range. The `/colour-capture`
+/// endpoint returns renderer RGB on every profile, repeating luminance
+/// across all three channels on greyscale readers.
 fn panel_capture(panel: &PanelPreview, ideal: bool, renderer_rgb: bool) -> (Vec<u8>, bool) {
     if renderer_rgb || (ideal && PROFILE.colour_panel) {
         (panel.ideal_rgb(PROFILE.colour_panel), true)
     } else if PROFILE.colour_panel {
         (panel.panel_rgb(), true)
     } else {
-        (panel.frame(ideal).to_vec(), false)
+        (panel.grey_frame(ideal), false)
     }
 }
 
@@ -424,7 +423,7 @@ impl Simulator {
     }
 
     fn render_frame(&mut self, ideal: bool) -> Vec<u8> {
-        self.panel.frame(ideal).to_vec()
+        self.panel.grey_frame(ideal)
     }
 
     fn capture(&self, ideal: bool, renderer_rgb: bool) -> io::Result<Vec<u8>> {
@@ -3137,8 +3136,7 @@ impl AppSession {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .panel
-            .frame(ideal)
-            .to_vec()
+            .grey_frame(ideal)
     }
 
     fn set_scenario(&self, scenario: Scenario) -> io::Result<()> {

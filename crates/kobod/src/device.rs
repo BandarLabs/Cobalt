@@ -2455,10 +2455,9 @@ fn how_long(span: Duration) -> String {
     }
 }
 
-/// The blue the splash is painted in on a colour panel: the platform's own
-/// accent, defined once in the UI crate so the first frame a reader sees and
-/// the bar over every platform screen are the same colour.
-const COBALT_BLUE: [u8; 3] = kobo_ui::Accent::Cobalt.shades().tint;
+/// The mark carries white letters, so it takes the same deep blue as a
+/// primary control. The light logo tint is intended for dark ink.
+const COBALT_BLUE: [u8; 3] = kobo_ui::Accent::Cobalt.shades().strong;
 const LOGO_WIDTH: i32 = 264;
 const LOGO_HEIGHT: i32 = 111;
 
@@ -2699,7 +2698,7 @@ fn announce_reboot(display: &DisplaySession, whole_screen: Rect) -> Result<(), S
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
-    kobo_ui::draw_restart(&mut surface, scheme_now(), true);
+    kobo_ui::draw_restart_with_appearance(&mut surface, scheme_now(), true, appearance_of(display));
     // A fresh planner, so its idea of what is already on the panel is blank and
     // the whole notice is drawn rather than diffed against the session's last
     // frame.
@@ -9808,17 +9807,32 @@ fn notice_mark(app: &str) -> kobo_ui::Glyph {
     }
 }
 
-/// Asks the application just brought forward to open one library document,
-/// such as the article a notice announced. Only Books is asked, because only
-/// Books ships with this runtime and so is certain to read the message.
+/// Books and Audiobooks receive library IDs. Flashcards only receives the
+/// fixed name of its collection so it can refresh its private shelf.
+fn notice_document(app: &str, protocol: u8, document: String) -> Option<Message> {
+    if protocol < kobo_protocol::NOTICES_VERSION {
+        return None;
+    }
+    match app {
+        "books" => {}
+        "flashcards" if document == "collection.cobfc" => {}
+        "audiobook"
+            if document.starts_with("0/Audiobooks/")
+                && kobo_policy::audio_library::Kind::from_name(&document).is_some() => {}
+        _ => return None,
+    }
+    Some(Message::OpenDocument { id: document })
+}
+
 fn open_document(apps: &mut [Hosted], id: u64, document: String) -> Result<(), String> {
     let Some(index) = index_of(apps, id) else {
         return Ok(());
     };
-    if apps[index].name != "books" || apps[index].protocol < kobo_protocol::NOTICES_VERSION {
-        return Ok(());
+    let app = &mut apps[index];
+    if let Some(message) = notice_document(&app.name, app.protocol, document) {
+        app.send(message)?;
     }
-    apps[index].send(Message::OpenDocument { id: document })
+    Ok(())
 }
 
 /// Keeps platform replacement and app installation behind distinct built-in

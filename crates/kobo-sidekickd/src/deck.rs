@@ -37,6 +37,8 @@ struct KeyFile {
     label: String,
     #[serde(default)]
     detail: String,
+    #[serde(default)]
+    icon: String,
     run: String,
     #[serde(default)]
     confirm: bool,
@@ -53,6 +55,7 @@ struct Key {
     id: String,
     label: String,
     detail: String,
+    icon: String,
     run: String,
     confirm: bool,
 }
@@ -309,8 +312,8 @@ fn parse_config(source: &str) -> Result<Vec<Page>, String> {
             error.message()
         )
     })?;
-    if !(1..=6).contains(&parsed.page.len()) {
-        return Err("deck.toml needs between 1 and 6 pages".to_owned());
+    if !(1..=32).contains(&parsed.page.len()) {
+        return Err("deck.toml needs between 1 and 32 pages".to_owned());
     }
     let mut pages = Vec::with_capacity(parsed.page.len());
     for page in parsed.page {
@@ -343,6 +346,11 @@ fn parse_config(source: &str) -> Result<Vec<Page>, String> {
                 id: stable_id(name, label, run),
                 label: label.to_owned(),
                 detail: detail.to_owned(),
+                icon: if key.icon.is_empty() || key.icon.len() > 32 {
+                    "default".into()
+                } else {
+                    key.icon.clone()
+                },
                 run: run.to_owned(),
                 confirm: key.confirm,
             });
@@ -383,6 +391,7 @@ fn snapshot_json(inner: &Inner) -> String {
                         .set("id", key.id.as_str())
                         .set("label", key.label.as_str())
                         .set("detail", key.detail.as_str())
+                        .set("icon", key.icon.as_str())
                         .set("confirm", key.confirm)
                         .set("state", state)
                         .build()
@@ -775,8 +784,10 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     fn directory() -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "cobalt-deck-{}-{}",
+            "cobalt-deck-{}-{}-{seq}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -798,6 +809,24 @@ run = "{run}"
 confirm = {confirm}
 "#
         )
+    }
+
+    #[test]
+    fn icon_edits_change_the_snapshot_without_changing_the_command() {
+        let directory = directory();
+        let path = directory.join("deck.toml");
+        let config = sample("private_command", true);
+        fs::write(&path, &config).unwrap();
+        let deck = Deck::new(path.clone(), directory.clone());
+        let id = stable_id("Build", "Test", "private_command");
+        let snapshot = deck.snapshot(0, Duration::ZERO).unwrap();
+        assert!(snapshot.contains(&id) && snapshot.contains("default"));
+        fs::write(&path, format!("{config}icon = 'test'\n")).unwrap();
+        deck.refresh(true);
+        let changed = deck.snapshot(0, Duration::ZERO).unwrap();
+        assert!(changed.contains(&id) && changed.contains(r#""icon":"test""#));
+        assert!(!changed.contains("private_command"));
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

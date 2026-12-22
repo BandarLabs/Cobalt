@@ -201,7 +201,17 @@ impl Shelf {
         // the partial being replaced -- an application that cannot re-download
         // a book it already has is an application that cannot repair itself.
         let replaced = if offset == 0 { previous_partial } else { 0 };
-        if usage(root).saturating_sub(replaced).saturating_add(chunk) > MAX_SHELF_BYTES {
+        // Host-installed collections may exceed the application write quota.
+        // Only a bounded grade log can use this allowance.
+        let mut charged = usage(root).saturating_sub(replaced);
+        if root.file_name().is_some_and(|s| s == "flashcards")
+            && name == "cobalt-review-log.ndjson"
+            && so_far.saturating_add(chunk) <= 16 * 1024 * 1024
+        {
+            charged =
+                charged.saturating_sub(size_of(&path_for(root, "collection.cobfc")).unwrap_or(0));
+        }
+        if charged.saturating_add(chunk) > MAX_SHELF_BYTES {
             return StoreResult::Denied(StoreError::TooFull);
         }
         if let Some(fault) = fault {
@@ -619,6 +629,27 @@ mod tests {
                 length,
             })
             .expect("a shelf request")
+    }
+
+    #[test]
+    fn host_collection_does_not_prevent_grading_or_allow_extra_blobs() {
+        let parent = temporary_root();
+        let root = parent.join("flashcards");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::File::create(root.join("collection.cobfc"))
+            .unwrap()
+            .set_len(MAX_SHELF_BYTES + 1)
+            .unwrap();
+        let shelf = Shelf::new(&root);
+        assert!(matches!(
+            write(&shelf, "cobalt-review-log.ndjson", 0, b"grade", true),
+            StoreResult::ShelfWritten { .. }
+        ));
+        assert!(matches!(
+            write(&shelf, "other", 0, b"data", true),
+            StoreResult::Denied(StoreError::TooFull)
+        ));
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]

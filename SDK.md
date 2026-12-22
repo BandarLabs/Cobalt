@@ -982,37 +982,28 @@ impl KoboApp for Hn {
 ```
 
 The set is `Cobalt`, `Red`, `Orange`, `Amber`, `Green`, `Teal`, `Blue`,
-`Purple` and `Brown`. Each carries two shades chosen against the panel: a
-*tint* that carries ink text and a *strong* shade that carries paper text, both
-at seven to one contrast or better before the filter takes its share, and both
-among the 4096 colours the panel resolves so what is sent is what is shown. On a
-colour reader an accent does one thing with several parts:
+`Purple` and `Brown`. Each accent has a *tint* for dark marks and a *strong*
+shade for white labels. Both pairs have at least 7:1 contrast in the
+renderer. A lighter *wash* carries longer passages. On a colour reader
+the accent applies to several parts of a screen.
 
-- the line under the top bar is drawn in the strong shade, a little heavier
-  than the grey rule it replaces; the bar itself stays paper, its title and
-  controls in ink;
-- the primary button is filled with the strong shade, its label in paper;
-- the mark under the current destination, a selected chip or tab, a switch
+- The rule under the top bar, large tile icons and the opening screen's
+  icon use the strong shade. The bar stays on paper and labels stay in ink.
+- The primary button uses the strong shade with a white label.
+- The mark under the current destination, a selected chip or tab, a switch
   that is on, a ticked box, a chosen option, the filled part of a progress bar,
   the steps already taken and the selected cell of a pencil puzzle all take
-  the strong shade;
-- the square in hand on a chess or draughts board, and the word a crossword
+  the strong shade.
+- The square in hand on a chess or draughts board, and the word a crossword
   is solving, take the tint.
 
-An application with no accent keeps the grey rule under its bar and has its
-controls drawn in the platform's own cobalt. Some colours are the platform's whatever the
-application's accent is, the way every phone draws its own red for an error:
-banners are green for success, red for an error and amber for attention, and
-keep their mark and outline; a text field whose value was refused is tinted
-red under the note that says why; the dark squares of a chess or draughts board
-and the shaded points of a backgammon table are brown, because a board should
-look like a board whatever the application's colour; and in the status band the battery
-turns red at twenty percent and green while charging, and the radio turns
-amber when it is on but nothing gets through. Colour is never the only signal,
-so a reader who cannot tell red from green loses nothing. Text is never
-coloured. Colour on this panel is drawn at half the resolution of the greys, so
-a coloured word is a soft word, and the tone of every run of text is decided
-by what it sits on.
+An application with no accent keeps the grey rule and ink icons, with
+controls in Cobalt blue. Success and error notices keep their symbols and
+use pale green and red backgrounds. Attention notices stay on paper with
+a dark amber triangle or a short rule when space is tight. A refused field
+uses the same red wash alongside its explanation. Chess and draughts squares
+and backgammon points use brown. The battery mark turns red at 20% or below
+and green while charging. A disconnected radio uses amber.
 
 Pictures are the one place an application decides about colour itself, because
 only it holds the bytes. `context.panel_shows_colour()` says whether the
@@ -1971,17 +1962,16 @@ KOBO_SIM_PROFILE=clara-colour-393 kobo dev
 The selected profile controls the framebuffer dimensions, density, touch
 transform and runtime layout metrics together; it is not a browser-only scale.
 
-On a colour profile (`clara-colour-393`, `libra-colour-390`) the simulator
-draws the accents and pictures in colour, and its captures are three bytes a
-pixel. The panel view puts the frame through a model of the Kaleido 3 filter,
-sixteen levels per channel, colour averaged over two by two pixels and
-saturation reduced, on top of the usual residue; `--ideal` gives the renderer's
-own RGB. Each capture's metadata names which it is. Neither is a measured
-panel: the quantisation and the colour resolution are the panel's published
-figures, the saturation is a stated approximation chosen to err towards the
-reader, so a colour that is legible in the simulator is legible on the device.
-An application should be checked on both a grey and a colour profile, because
-the grey one is what most readers have.
+The panel view rounds monochrome output to 16 greys. On `clara-colour-393`
+and `libra-colour-390` it models the Kaleido 3 filter with 16 levels per RGB
+channel, sharing colour over two by two pixels at 60% saturation. Black and
+white strokes retain their full resolution. The simulator estimates residue
+on DU and GL16 updates and clears it in regions refreshed with GC16 or colour.
+
+Use **Show ideal pixels** or `--ideal` for the renderer's original output.
+Capture metadata identifies the view. Check both profiles and confirm colours
+on a reader. The model has no calibration for paper reflectance, frontlight,
+colour gamut or actual ghosting.
 
 ## Driving it, and photographing the result
 

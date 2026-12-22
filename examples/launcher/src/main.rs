@@ -79,8 +79,8 @@ const ENTRIES: &[Entry] = &[
         name: "settings",
         title: "Settings",
         label: "Settings",
-        summary: "Connect Wi-Fi, headphones, speakers and keyboards.",
-        needs: "Changes the device's Wi-Fi and Bluetooth radios.",
+        summary: "Adjust display and sleep settings.",
+        needs: "Manages Wi-Fi and Bluetooth.",
         glyph: Glyph::Settings,
         on_tab_bar: true,
     },
@@ -88,8 +88,8 @@ const ENTRIES: &[Entry] = &[
         name: "books",
         title: "Books",
         label: "Books",
-        summary: "The documents already on this device.",
-        needs: "Reads the books already on the card. It does not write.",
+        summary: "Open your library.",
+        needs: "Reads books without changing the files.",
         glyph: Glyph::Book,
         on_tab_bar: true,
     },
@@ -97,7 +97,7 @@ const ENTRIES: &[Entry] = &[
         name: "store",
         title: "App Store",
         label: "App Store",
-        summary: "Install, update and remove public Cobalt apps over Wi-Fi.",
+        summary: "Install, update or remove apps.",
         needs: "Uses Wi-Fi to refresh Cobalt's signed GitHub app catalog.",
         glyph: Glyph::Download,
         on_tab_bar: false,
@@ -106,7 +106,7 @@ const ENTRIES: &[Entry] = &[
         name: "terminal",
         title: "Terminal",
         label: "Terminal",
-        summary: "A shell on the panel, with keys that send rather than collect.",
+        summary: "Open a shell.",
         needs: "Runs commands on this device. File changes can survive a reboot.",
         glyph: Glyph::Terminal,
         on_tab_bar: false,
@@ -427,8 +427,6 @@ impl Launcher {
                 entry.title,
                 format!("{} {}", entry.summary, entry.needs),
             )
-            // A normal recovery action is content-width; the persistent
-            // bottom band is reserved for destinations, not this one verb.
             .button("back", "Back")
             .build()
     }
@@ -436,8 +434,11 @@ impl Launcher {
     fn leaving() -> kobo_sdk::Screen {
         ScreenBuilder::new("launcher-leaving")
             .top_bar("Returning")
-            .heading("Returning to the Kobo reader")
-            .text("The reader takes about half a minute to start and rescan.")
+            .splash(
+                Some(Glyph::Reader),
+                "Returning to the Kobo reader",
+                "The reader takes about half a minute to start and rescan.",
+            )
             .build()
     }
 
@@ -1388,6 +1389,19 @@ mod tests {
                 mark.rect.y > metrics.height / 8,
                 "{name}: the splash was drawn against the top of the panel"
             );
+        }
+    }
+
+    #[test]
+    fn returning_to_the_reader_centres_the_wait_message() {
+        for (name, metrics) in panels() {
+            let layout = Launcher::leaving().layout_with(&metrics, &Chrome::measuring(false));
+            let title = layout
+                .nodes
+                .iter()
+                .find(|node| matches!(node.kind, LayoutKind::SplashTitle))
+                .expect("centred return message");
+            assert!(title.rect.y > metrics.height / 4, "{name}");
         }
     }
 

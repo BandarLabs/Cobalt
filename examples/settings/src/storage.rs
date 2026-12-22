@@ -151,12 +151,14 @@ impl Storage {
             .top_bar("Storage")
             .owns_back(true);
         if self.pending {
-            return head.secondary("Measuring storage…").build();
+            return head
+                .splash(Some(Glyph::Folder), "Measuring storage…", "")
+                .build();
         }
         let Some(r) = &self.report else {
             return head
-                .top_bar_action(RETRY, "Retry")
-                .text("Storage details are unavailable.")
+                .splash(Some(Glyph::Folder), "Storage details are unavailable.", "")
+                .primary_button(RETRY, "Retry")
                 .build();
         };
         if let Some(app) = self.selected.and_then(|i| r.apps.get(i)) {

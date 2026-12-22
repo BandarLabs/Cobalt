@@ -9,7 +9,7 @@ wait-for hill behind the house
 tap-id 4294967295
 wait-idle
 tap-id 4294967295
-wait-for Continue reading
+wait-for Open book
 shot resumed
 tap-id stats
 wait-for Recent books
@@ -23,4 +23,4 @@ shot exported
 tap-id 4294967295
 wait-for Recent books
 tap-id 4294967295
-wait-for Continue reading
+wait-for Open book

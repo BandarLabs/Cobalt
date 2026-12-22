@@ -204,8 +204,23 @@ impl Installation {
     ///
     /// When an installed package cannot be read or does not verify.
     pub fn installed(&self, key: &Ed25519PublicKey) -> Result<Vec<AppInfo>, Failure> {
-        kobod::app_store::installed_using(&self.root, key)
-            .map_err(|error| self.explain(error, "read the apps on the reader"))
+        let apps = kobod::app_store::installed_using(&self.root, key)
+            .map_err(|error| self.explain(error, "read the apps on the reader"))?;
+        // Checking for interrupted swaps opens the existing lock for
+        // writing. On a Mac that can recreate its AppleDouble file on FAT,
+        // even on the first listing after an otherwise tidy installation.
+        #[cfg(target_os = "macos")]
+        {
+            let store = self.root.join("store");
+            let sidecar = store.join("._swap.lock");
+            if store.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+                && sidecar.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                && begins_with(&sidecar, APPLE_DOUBLE)
+            {
+                let _ = fs::remove_file(sidecar);
+            }
+        }
+        Ok(apps)
     }
 
     /// Fetches and verifies the published catalog for the reader's channel

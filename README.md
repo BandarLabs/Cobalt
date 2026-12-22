@@ -221,10 +221,22 @@ The sidebar shows tools for the apps on your Kobo. Send sheet music to
   <sub>Cobalt for Mac in light and dark mode, using sample data.</sub>
 </p>
 
-Open Cobalt from Applications or run `kobo ui`. On Linux and Windows,
-`kobo ui` opens the browser interface. See the
-[companion guide](docs/companion-cli.md#the-companion-window) for more
-screenshots and the matching commands.
+Open Cobalt from Applications or run `kobo ui` on a Mac.
+
+### Browser companion
+
+On Linux and Windows, run `kobo ui` to open Cobalt in your browser.
+On a Mac, use `kobo ui --browser`. The page and service come with the
+CLI. Use **Reader** to check your Kobo, **Apps** to manage apps over
+Wi-Fi, and **Settings** to change the wallpaper or make a backup.
+**Reader tools** includes the Deck editor, app accounts and file imports.
+You can use Cobalt without an account.
+
+Close the terminal and the browser when you’re done. Cobalt keeps
+delivering queued files in the background. Open **Service** to start
+Cobalt at login or quit it. See the [companion guide](docs/companion-cli.md#browser-service)
+for the commands and [Windows support](docs/WINDOWS.md#the-windows-build-is-not-signed)
+for first installation and signing limits.
 
 ## Dynamic wallpapers
 

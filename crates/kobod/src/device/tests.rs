@@ -81,7 +81,10 @@ fn launch_logo_keeps_its_blue_and_a_legible_greyscale_plane() {
         true,
     );
     let at = |x: usize, y: usize| y * surface.width + x;
-    assert_eq!(surface.rgb_at(at(120, 10)), Some(super::COBALT_BLUE));
+    assert_eq!(
+        surface.rgb_at(at(120, 10)),
+        Some(kobo_ui::Accent::Cobalt.shades().strong)
+    );
     assert_eq!(surface.rgb_at(at(8, 8)), Some([255; 3]));
     assert_eq!(surface.rgb_at(at(17, 17)), Some(super::COBALT_BLUE));
     assert_eq!(surface.rgb_at(at(129, 40)), Some([255; 3]));
@@ -124,6 +127,46 @@ fn export_launch_splash_preview() {
     let mut bytes = format!("P5\n{} {}\n255\n", surface.width, surface.height).into_bytes();
     bytes.extend_from_slice(&surface.pixels);
     std::fs::write(path, bytes).expect("write launch preview");
+}
+
+#[test]
+#[ignore = "writes launch and restart frames for colour review"]
+fn export_handoff_previews() {
+    kobo_text::install(crate::device_metrics()).expect("interface fonts");
+    let root = std::path::PathBuf::from(std::env::var_os("COBALT_HANDOFF_PREVIEW").unwrap());
+    for (name, width, height, colour) in [
+        ("clara", 1072, 1448, true),
+        ("libra", 1264, 1680, true),
+        ("bw", 1072, 1448, false),
+    ] {
+        let whole = kobo_hal::Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let mut surface = super::launch_surface(whole, colour);
+        let save = |surface: &kobo_ui::Surface, page: &str| {
+            let mut bytes = format!("P6\n{width} {height}\n255\n").into_bytes();
+            for index in 0..surface.pixels.len() {
+                bytes.extend_from_slice(&surface.rgb_at(index).unwrap());
+            }
+            std::fs::write(root.join(format!("{name}-{page}.ppm")), bytes).unwrap();
+        };
+        save(&surface, "launch");
+        for (scheme, page) in [
+            (kobo_ui::Scheme::Light, "restart"),
+            (kobo_ui::Scheme::Dark, "restart-dark"),
+        ] {
+            let appearance = if colour {
+                kobo_ui::Appearance::Colour
+            } else {
+                kobo_ui::Appearance::Grey
+            };
+            kobo_ui::draw_restart_with_appearance(&mut surface, scheme, true, appearance);
+            save(&surface, page);
+        }
+    }
 }
 
 fn trust_mock_root() {
@@ -2287,4 +2330,34 @@ fn only_a_foreground_network_app_can_forward_a_web_address() {
         "notes",
         &kobo_policy::Declared::default()
     ));
+}
+
+#[test]
+fn audio_notice_forwards_the_file_only_to_a_compatible_reader() {
+    use kobo_protocol::{Message, NOTICES_VERSION};
+    let file = "0/Audiobooks/Cobalt duration check.mp3";
+    let notice = |app, version, path: &str| super::notice_document(app, version, path.to_owned());
+    assert!(
+        matches!(notice("audiobook",NOTICES_VERSION,file),Some(Message::OpenDocument{id}) if id==file)
+    );
+    assert!(notice("audiobook", NOTICES_VERSION - 1, file).is_none());
+    assert!(notice("audiobook", NOTICES_VERSION, "0/Books/novel.epub").is_none());
+    assert!(notice("audiobook", NOTICES_VERSION, "0/Audiobooks/novel.epub").is_none());
+    assert!(notice("other", NOTICES_VERSION, file).is_none());
+    assert!(matches!(
+        notice("books", NOTICES_VERSION, "0/Books/novel.epub"),
+        Some(Message::OpenDocument { .. })
+    ));
+}
+
+#[test]
+fn flashcards_notice_can_only_refresh_its_own_collection() {
+    use kobo_protocol::{Message, NOTICES_VERSION};
+    let notice =
+        |version, path: &str| super::notice_document("flashcards", version, path.to_owned());
+    assert!(
+        matches!(notice(NOTICES_VERSION, "collection.cobfc"), Some(Message::OpenDocument { id }) if id == "collection.cobfc")
+    );
+    assert!(notice(NOTICES_VERSION - 1, "collection.cobfc").is_none());
+    assert!(notice(NOTICES_VERSION, "0/Books/novel.epub").is_none());
 }

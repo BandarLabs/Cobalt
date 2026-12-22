@@ -45,6 +45,35 @@ impl Thumb {
     }
 }
 
+/// Bind a cover to the library ID, so loading metadata, sorting the shelf
+/// or moving the book to the front of a pile never changes its paper.
+pub fn paper(id: &str) -> [u8; 3] {
+    const PAPERS: [[u8; 3]; 8] = [
+        [0x88, 0xBB, 0xEE], // cornflower
+        [0xEE, 0x99, 0x77], // terracotta
+        [0x88, 0xCC, 0xAA], // sage
+        [0xEE, 0xBB, 0x66], // ochre
+        [0xBB, 0xAA, 0xDD], // lilac
+        [0x77, 0xCC, 0xCC], // teal
+        [0xEE, 0xAA, 0xBB], // rose
+        [0xCC, 0xCC, 0x88], // olive
+    ];
+    let hash = kobo_sdk::action_id(id).0;
+    PAPERS[hash as usize % PAPERS.len()]
+}
+
+/// A single swatch fills the exposed part of a book behind the front one.
+/// No text fragments show through and no full-sized thumbnail is needed.
+pub fn board(id: &str) -> Thumb {
+    let rgb = paper(id);
+    Thumb {
+        width: 1,
+        height: 1,
+        grey: vec![kobo_ui::luma(rgb)],
+        colour: Some(rgb.to_vec()),
+    }
+}
+
 /// The smallest picture taken for a cover.
 ///
 /// A publisher's mark or a spacer image is sometimes all a book names as its
@@ -98,7 +127,7 @@ pub fn from_png(bytes: &[u8], colour: bool) -> Option<Thumb> {
 #[must_use]
 pub fn key(id: &str, bytes: u32, listed: &str) -> String {
     let digest = kobo_bookview::positions::identity(&format!("cover:{id}:{bytes}:{listed}"));
-    format!("cover-{}", &digest[..32])
+    kobo_sdk::cache_key(format!("cover-{}", &digest[..32]))
 }
 
 /// A few covers stacked into one picture, the way a pile of books looks.
@@ -364,7 +393,9 @@ pub fn decode_described(bytes: &[u8]) -> BTreeMap<String, Described> {
             let cover = match fields.next()? {
                 "!" => Cover::Missing,
                 "?" => Cover::Unkept,
-                key if key.starts_with("cover-") => Cover::Kept(key.to_owned()),
+                key if key.starts_with("cover-") || key.starts_with("cache.cover-") => {
+                    Cover::Kept(key.to_owned())
+                }
                 _ => return None,
             };
             Some((
@@ -588,6 +619,17 @@ mod tests {
         assert!(rgb.chunks_exact(3).any(|pixel| pixel == ink));
         assert!(rgb.chunks_exact(3).any(|pixel| pixel == [grey.grey[0]; 3]));
         assert!(rgb.chunks_exact(3).any(|pixel| pixel == [super::BOARD; 3]));
+    }
+
+    #[test]
+    fn books_behind_the_front_cover_keep_their_paper_without_title_fragments() {
+        let first = super::board("first.epub");
+        let second = super::board("second.epub");
+        let pile = stack(&[Some(&first), Some(&second)], 240, 160);
+        let rgb = pile.colour.unwrap();
+        for id in ["first.epub", "second.epub"] {
+            assert!(rgb.chunks_exact(3).any(|pixel| pixel == super::paper(id)));
+        }
     }
 
     #[test]

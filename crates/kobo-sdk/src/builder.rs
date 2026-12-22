@@ -3418,7 +3418,8 @@ impl ScreenBuilder {
     /// which is right for reading and wrong for four words -- they land in the
     /// corner and read as a page that failed.
     ///
-    /// Takes the rest of the content area, so put it last.
+    /// Centres itself above the controls that follow. Chain a
+    /// [`Self::primary_button`] for a full-width action at the foot.
     #[must_use]
     pub fn splash(
         mut self,

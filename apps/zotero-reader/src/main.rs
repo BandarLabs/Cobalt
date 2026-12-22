@@ -1512,7 +1512,7 @@ impl KoboApp for ReadingList {
     /// Zotero's mark is red. The bar takes the same colour so the shelf reads
     /// as the reader's Zotero library.
     fn accent(&self) -> Option<kobo_sdk::Accent> {
-        Some(kobo_sdk::Accent::Red)
+        Some(kobo_sdk::Accent::Cobalt)
     }
 
     fn on_foreground(&mut self, context: &mut Context) {
@@ -3085,7 +3085,7 @@ mod tests {
                 super::TaskError::Unreachable,
                 true
             ),
-            "Zotero did not answer, or its certificate is not one this reader trusts."
+            "Zotero did not answer or its certificate could not be verified. Check the server address."
         );
         let refused = super::explain_failure(
             super::Awaiting::Collections,

@@ -627,7 +627,7 @@ export function runningJob(jobs, kind) {
 }
 
 // The four places, in order, and the one an address names.
-export const PLACES = ["reader", "apps", "browser", "send"];
+export const PLACES = ["reader", "apps", "send", "settings", "tools", "browser", "service"];
 
 export function placeFor(hash) {
   return routeFor(hash).place;
