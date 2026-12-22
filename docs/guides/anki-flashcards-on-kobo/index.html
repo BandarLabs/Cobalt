@@ -56,18 +56,23 @@
   </div>
   <div class="wrap guide-body">
     <article class="guide prose">
-<p>Flashcards reviews flashcard decks on a Kobo with no network. You turn an Anki deck into a collection on your computer, send it to the reader, and grade each card Again, Hard, Good or Easy. Each grade sets the day the card comes back, with the FSRS scheduler Anki uses, so cards come due on their own between pushes.</p>
+<p>Review Anki cards offline on your Kobo. Choose one deck or study several together. After you reveal an answer, tap Again, Hard, Good or Easy. Flashcards uses your grade to schedule the next review.</p>
 <p>To try it first, open the app. It offers a built-in sample deck.</p>
 
 <h2>What you need</h2>
 <ul>
   <li>A Kobo with Cobalt installed, set up once over USB with <code>kobo setup</code>.</li>
   <li>The Flashcards app, from the Store on the reader.</li>
-  <li>The import helper, <code>flashcards-import</code>, next to <code>kobo</code> or on your <code>PATH</code>. It is a separate program so the reader app contains no Anki code. <code>KOBO_FLASHCARDS_IMPORT</code> can point to it instead.</li>
+  <li>The <code>kobo</code> command and its <code>flashcards-import</code> helper. The Mac, Windows and Linux packages include both. If you installed the helper separately, use <code>KOBO_FLASHCARDS_IMPORT</code> to set its path.</li>
   <li>Anki, to export your deck.</li>
 </ul>
 
-<h2>Send a deck to the reader</h2>
+<h2>Import a deck in your browser</h2>
+<p>In Anki, export an Anki Deck Package (<code>.apkg</code>). Run <code>kobo ui --browser</code> on your computer. Open <strong>Reader tools → Flashcards</strong>, choose the package and send it to your Kobo.</p>
+<p>A deck package adds cards to your collection. A <code>.colpkg</code> or <code>collection.apkg</code> replaces all decks after you confirm. Your review log stays on the reader.</p>
+<p>Tap the import notice on your Kobo or open Flashcards. Select the decks you want and tap <strong>Start review</strong>.</p>
+
+<h2>Import from the command line</h2>
 <ol>
   <li>In Anki, choose File, Export, Anki Deck Package.</li>
   <li>Check the helper, and see which package types and limits it supports.</li>
@@ -98,7 +103,7 @@ kobo flashcards push combined.cobfc</code></pre>
 <ul>
   <li><strong>Works:</strong> cloze cards, Japanese text, and PNG, JPEG and SVG images. SVG is converted on the computer.</li>
   <li><strong>Listed but not played:</strong> audio and video.</li>
-  <li><strong>Not supported:</strong> GIF and WebP images, more than one image on a card side, and template styles and scripts.</li>
+  <li>The importer converts still GIF and WebP images and combines up to 16 images per side. It rejects animated GIF and WebP files. Template styles and scripts are ignored.</li>
   <li><strong>Newer Anki packages:</strong> a package from an Anki newer than the helper is refused. Tick Support older Anki versions in Anki's export window.</li>
 </ul>
 
@@ -107,12 +112,12 @@ kobo flashcards push combined.cobfc</code></pre>
 <pre><code>kobo flashcards export-review-log --kobo-root MOUNT reviews.ndjson</code></pre>
 <p>New cards beyond the ones due on the day you imported arrive with the next push.</p>
 
-<h2>What has not been tried yet</h2>
-<p>Flashcards has been checked in the simulator. A review session on a reader, and copying the review log back from one, have not been recorded yet. If you try them, report it in the community.</p>
+<h2>What we tested</h2>
+<p>On a Clara BW, we selected two decks and opened the first card without grading it. We tested grading and review history in the simulator. We have yet to test exporting the review log from a physical Kobo.</p><!-- community.</p>
     </article>
     <dl class="guide-facts">
       <div><dt>Apps</dt><dd><a href="../../apps/flashcards/">Flashcards</a></dd></div>
-      <div><dt>Tried on</dt><dd>Not yet tried on a reader. Checked in the simulator.</dd></div>
+      <div><dt>Tried on</dt><dd>Kobo Clara BW for deck selection and review. Simulator for import and grading.</dd></div>
     </dl>
     <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>
   </div>
