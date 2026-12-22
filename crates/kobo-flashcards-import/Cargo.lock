@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-doc"
-version = "0.3.82"
+version = "0.3.83"
 dependencies = [
  "kobo-html",
  "miniz_oxide 0.9.1",
@@ -1615,7 +1615,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-flashcards-format"
-version = "0.3.82"
+version = "0.3.83"
 dependencies = [
  "flate2",
  "kobo-image",
@@ -1657,18 +1657,18 @@ dependencies = [
 
 [[package]]
 name = "kobo-html"
-version = "0.3.82"
+version = "0.3.83"
 
 [[package]]
 name = "kobo-image"
-version = "0.3.82"
+version = "0.3.83"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "kobo-text"
-version = "0.3.82"
+version = "0.3.83"
 dependencies = [
  "fontdue",
  "kobo-ui",
@@ -1679,7 +1679,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-ui"
-version = "0.3.82"
+version = "0.3.83"
 dependencies = [
  "kobo-image",
  "qrcodegen",
