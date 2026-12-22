@@ -4,8 +4,8 @@
   "short_label": "Flashcards",
   "summary": "Review flashcards anywhere, even without Wi-Fi.",
   "page_description": "Study Anki decks with large reveal and answer controls. Cards you grade come back on their own schedule, and missed cards return before the session ends.",
-  "version": "0.2.24",
-  "release_notes": "Select multiple decks for one review and open larger collections without loading all the pictures at once.",
+  "version": "0.2.25",
+  "release_notes": "Choose a whole deck or open its subdecks. Artwork stays large when you reveal the answer.",
   "glyph": "cards",
   "capabilities": [],
   "setup": {
