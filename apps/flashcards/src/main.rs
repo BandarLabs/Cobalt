@@ -4,6 +4,8 @@
 //! HTML is already converted to bounded text and semantic emphasis; no card
 //! can execute script, resolve a path, or open a network socket.
 
+mod decks;
+use decks::Picker;
 mod ranges;
 #[cfg(test)]
 use kobo_flashcards_format::decode;
@@ -167,6 +169,7 @@ struct Flashcards {
     show_details: bool,
     /// Which page of Review settings is showing.
     settings_page: usize,
+    deck_path: Vec<(String, usize)>,
     deck_page: usize,
     deck_pages: Vec<Vec<usize>>,
     card_page: usize,
@@ -214,6 +217,7 @@ impl Default for Flashcards {
             pending_review: None,
             show_details: false,
             settings_page: 0,
+            deck_path: Vec::new(),
             deck_page: 0,
             deck_pages: Vec::new(),
             card_page: 0,
@@ -321,6 +325,20 @@ impl Flashcards {
 
     fn selected_deck_name(&self) -> String {
         if self.selected.len() > 1 {
+            if let Some(study) = &self.study {
+                let mut roots = self.selected.iter().map(|&index| {
+                    study.groups()[index]
+                        .name
+                        .split("::")
+                        .next()
+                        .unwrap_or_default()
+                });
+                if let Some(root) = roots.next() {
+                    if roots.all(|other| other == root) {
+                        return deck_label(root);
+                    }
+                }
+            }
             return format!("{} decks", self.selected.len());
         }
         self.selected
@@ -340,24 +358,25 @@ impl Flashcards {
             .deck_pages
             .get(page)
             .cloned()
-            .unwrap_or_else(|| (0..choices.len()).collect());
+            .unwrap_or_else(|| (0..choices.rows.len()).collect());
         self.picker_page(&choices, &indices, page, page_count)
     }
 
     fn picker_page(
         &self,
-        choices: &[DeckChoice],
+        choices: &Picker,
         indices: &[usize],
         page: usize,
         page_count: usize,
     ) -> Screen {
-        let total: usize = choices
-            .iter()
-            .filter(|c| c.group.is_some())
-            .map(|c| c.due)
-            .sum();
+        let total = choices.due;
+        let title = self.deck_path.last().map_or_else(
+            || "Flashcards".to_owned(),
+            |(path, _)| bounded_label(path.rsplit("::").next().unwrap_or(path), "Flashcards"),
+        );
         let mut screen = ScreenBuilder::new("flashcards-decks")
-            .top_bar("Flashcards")
+            .top_bar(title)
+            .owns_back(!self.deck_path.is_empty())
             .top_bar_overflow(
                 "more",
                 self.menu_open,
@@ -367,18 +386,14 @@ impl Flashcards {
                     ("notices", "Licences & about"),
                 ],
             );
-        if choices.is_empty() {
+        if choices.rows.is_empty() {
             return screen
                 .splash(Some(Glyph::Check), "No cards due", next_due_sentence(None))
                 .bottom_action("retry", "Reload decks")
                 .build();
         }
-        let selected: usize = choices
-            .iter()
-            .filter(|c| c.group.is_some() && c.checked)
-            .map(|c| c.due + c.new)
-            .sum();
-        let available = choices.iter().any(|c| c.due + c.new > 0);
+        let selected = choices.selected;
+        let available = choices.available;
         let title = if available {
             "Choose decks"
         } else {
@@ -390,9 +405,9 @@ impl Flashcards {
         } else {
             format!("{count} selected")
         };
-        let shown: Vec<&DeckChoice> = indices
+        let shown: Vec<_> = indices
             .iter()
-            .filter_map(|index| choices.get(*index))
+            .filter_map(|index| choices.rows.get(*index))
             .collect();
         screen = screen
             .section_with_value(title, status)
@@ -403,9 +418,9 @@ impl Flashcards {
                     choice.summary.clone(),
                     if choice.checked {
                         Glyph::Check
-                    } else if choice.group.is_none() {
+                    } else if choice.folder.is_some() || choice.action == "deck-all" {
                         Glyph::Stack
-                    } else if choice.due + choice.new > 0 {
+                    } else if !choice.members.is_empty() {
                         Glyph::Circle
                     } else {
                         Glyph::Book
@@ -416,7 +431,15 @@ impl Flashcards {
         // fixed width, so a deck name does not rewrap as the count falls
         // through a session. A deck with nothing left carries none; its
         // summary already says how many were done today.
-        for choice in shown.iter().filter(|choice| choice.due > 0) {
+        for choice in &shown {
+            if choice.folder.is_some() {
+                screen =
+                    screen.row_button(&choice.action, format!("open-{}", choice.action), "Open");
+                continue;
+            }
+            if choice.due == 0 {
+                continue;
+            }
             screen = screen.row_badge(
                 &choice.action,
                 u32::try_from(choice.due).unwrap_or(u32::MAX),
@@ -467,53 +490,16 @@ impl Flashcards {
         screen.build()
     }
 
-    fn deck_choices(&self) -> Vec<DeckChoice> {
+    fn deck_choices(&self) -> Picker {
         let (Some(bundle), Some(study)) = (&self.bundle, &self.study) else {
-            return Vec::new();
+            return Picker::default();
         };
-        let stats = study.deck_stats(bundle.manifest());
-        let due_decks = stats.iter().filter(|s| s.due > 0).count();
-        let mut choices = Vec::new();
-        if due_decks > 1 {
-            choices.push(DeckChoice {
-                action: "deck-all".to_owned(),
-                title: "All due cards".to_owned(),
-                summary: format!("Across {due_decks} decks"),
-                due: stats.iter().map(|s| s.due).sum(),
-                group: None,
-                checked: stats
-                    .iter()
-                    .enumerate()
-                    .all(|(i, s)| (s.due > 0) == self.selected.contains(&i)),
-                new: 0,
-            });
-        }
-        for (group, stat) in stats.iter().enumerate() {
-            let checked = self.selected.contains(&group);
-            let progress = if !stat.new.is_empty() {
-                format!("{} new to study", stat.new.len())
-            } else if stat.cleared > 0 {
-                format!("{} done today", stat.cleared)
-            } else if stat.due > 0 {
-                "Due today".to_owned()
-            } else {
-                "None due".to_owned()
-            };
-            choices.push(DeckChoice {
-                action: format!("deck-{group}"),
-                title: deck_label(&study.groups()[group].name),
-                summary: format!(
-                    "{} {} · {progress}",
-                    stat.total,
-                    if stat.total == 1 { "card" } else { "cards" }
-                ),
-                due: stat.due,
-                group: Some(group),
-                new: stat.new.len(),
-                checked,
-            });
-        }
-        choices
+        Picker::new(
+            study.groups(),
+            &study.deck_stats(bundle.manifest()),
+            &self.selected,
+            self.deck_path.last().map_or("", |(name, _)| name.as_str()),
+        )
     }
 
     fn toggle_deck(&mut self, context: &mut Context, action: ActionId) -> bool {
@@ -521,22 +507,32 @@ impl Flashcards {
             return false;
         }
         let choices = self.deck_choices();
-        let Some(choice) = choices.iter().find(|c| action_id(&c.action) == action) else {
-            return false;
-        };
-        if let Some(group) = choice.group {
-            if !self.selected.remove(&group) && choice.due + choice.new > 0 {
-                self.selected.insert(group);
+        for row in choices.rows {
+            if action == action_id(&row.action) {
+                if row.action == "deck-all" {
+                    self.selected.clear();
+                }
+                for i in row.members {
+                    if row.checked {
+                        self.selected.remove(&i);
+                    } else {
+                        self.selected.insert(i);
+                    }
+                }
+                context.set_screen(self.screen(context));
+                return true;
             }
-        } else {
-            self.selected.clear();
-            if !choice.checked {
-                self.selected
-                    .extend(choices.iter().filter(|c| c.due > 0).filter_map(|c| c.group));
+            if let Some(path) = row.folder {
+                if action == action_id(&format!("open-{}", row.action)) {
+                    self.deck_path.push((path, self.deck_page));
+                    self.deck_page = 0;
+                    self.prepare_deck_pages(context);
+                    context.set_screen(self.screen(context));
+                    return true;
+                }
             }
         }
-        context.set_screen(self.screen(context));
-        true
+        false
     }
 
     fn review(&self, context: &Context) -> Screen {
@@ -783,6 +779,7 @@ impl Flashcards {
                 self.bundle_digest = digest_hex(&bytes);
                 self.bundle = Some(bundle);
                 self.selected.clear();
+                self.deck_path.clear();
                 self.deck_page = 0;
                 self.study = None;
                 self.answer = false;
@@ -825,7 +822,7 @@ impl Flashcards {
         let metrics = context.metrics();
         let mut pages = Vec::new();
         let mut current = Vec::new();
-        for index in 0..choices.len() {
+        for index in 0..choices.rows.len() {
             current.push(index);
             if current.len() > 1
                 && (current.len() > 6
@@ -1029,11 +1026,7 @@ impl Flashcards {
         };
         // A picture can be the entire prompt. Give it the review width
         // even when the original is a small thumbnail.
-        let fitted = if self.answer {
-            decoded.fit(900, 480)
-        } else {
-            decoded.fit_enlarging(900, 480)
-        };
+        let fitted = decoded.fit_enlarging(900, 480);
         let Ok(picture) = fitted else {
             self.media_message = Some("Image could not fit the review area.".to_owned());
             return;
@@ -1102,8 +1095,16 @@ impl Flashcards {
         if self.saving || self.current_card().is_none() {
             return;
         }
+        // Many image prompts repeat the same picture on the back. Keep the
+        // published handle and avoid a blank frame while reading it again.
+        let reuse = self.picture.is_some() && self.current_card().is_some_and(repeated_picture);
         self.answer = true;
-        self.prepare_current_card(context);
+        if reuse {
+            self.card_page = 0;
+            self.repaginate_card(context);
+        } else {
+            self.prepare_current_card(context);
+        }
         context.set_screen(self.screen(context));
     }
 
@@ -1432,6 +1433,12 @@ impl KoboApp for Flashcards {
                 context.set_screen(self.screen(context));
             } else if matches!(self.view, View::Settings | View::Notices) {
                 self.close_supporting_screen(context);
+            } else if self.view == View::Decks {
+                if let Some((_, page)) = self.deck_path.pop() {
+                    self.deck_page = page;
+                    self.prepare_deck_pages(context);
+                    context.set_screen(self.screen(context));
+                }
             } else if self.view == View::Review {
                 self.return_to_decks(context);
             }
@@ -1625,18 +1632,6 @@ impl KoboApp for Flashcards {
             }
         }
     }
-}
-
-#[derive(Clone, Debug)]
-struct DeckChoice {
-    group: Option<usize>,
-    checked: bool,
-    new: usize,
-    action: String,
-    title: String,
-    summary: String,
-    /// Cards still due in this deck this session.
-    due: usize,
 }
 
 fn loading_screen(
@@ -1874,6 +1869,82 @@ fn done_screen(
     screen.build()
 }
 
+fn card_words(
+    mut screen: ScreenBuilder,
+    model: &ReviewScreenModel,
+    text: &str,
+    spans: &[CardTextSpan],
+) -> ScreenBuilder {
+    let caption = model.picture.is_some()
+        && text.lines().count() <= 8
+        && text.lines().all(|line| line.chars().count() <= 60);
+    if let Some(question) = &model.question {
+        // Above the answer the question is a reminder, not the thing being
+        // read, so it is set small and muted and the answer under it is the
+        // larger of the two. Japanese has no glyphs in the interface face, so
+        // a Japanese question stays in the face that can draw it.
+        screen = if caption && question.text.chars().count() <= 40 && question.spans.is_empty() {
+            screen.rich_text(
+                question.text.clone(),
+                vec![RichTextSpan {
+                    start: 0,
+                    end: question.text.len(),
+                    presentation: TextPresentation {
+                        muted: true,
+                        ..TextPresentation::default()
+                    },
+                }],
+                DECK_PRESENTATION,
+            )
+        } else if matches!(card_text_font(&question.text), Ok(CardTextFont::Interface)) {
+            screen.secondary(question.text.clone())
+        } else {
+            screen.rich_text(
+                question.text.clone(),
+                ui_spans(&question.spans),
+                CARD_PRESENTATION,
+            )
+        };
+        if !caption {
+            screen = screen.divider();
+        }
+    }
+    let display_text = if text.trim().is_empty() && model.picture.is_none() {
+        "No text was rendered for this side."
+    } else {
+        text
+    };
+    let mut emphasis = ui_spans(spans);
+    if caption && model.answer && model.page == 0 && emphasis.is_empty() {
+        if let Some(first) = text.lines().next().filter(|line| !line.is_empty()) {
+            emphasis.push(RichTextSpan {
+                start: 0,
+                end: first.len(),
+                presentation: TextPresentation {
+                    strong: true,
+                    ..TextPresentation::default()
+                },
+            });
+        }
+    }
+    screen = screen
+        .rich_text(
+            display_text,
+            emphasis,
+            if caption {
+                ParagraphPresentation {
+                    alignment: ParagraphAlignment::Center,
+                    ..CARD_PRESENTATION
+                }
+            } else {
+                CARD_PRESENTATION
+            },
+        )
+        .spacer(Space::Small)
+        .fill();
+    screen
+}
+
 fn review_screen(model: &ReviewScreenModel, text: &str, spans: &[CardTextSpan]) -> Screen {
     let total = model.pages.max(1);
     let page = model.page.min(total - 1);
@@ -1911,33 +1982,9 @@ fn review_screen(model: &ReviewScreenModel, text: &str, spans: &[CardTextSpan]) 
     // count reads as a note about the card rather than its first line.
     screen = screen.spacer(Space::Small);
     if let Some(picture) = model.picture {
-        screen = screen.picture(picture, 38);
+        screen = screen.fill().unframed_picture(picture, 38);
     }
-    if let Some(question) = &model.question {
-        // Above the answer the question is a reminder, not the thing being
-        // read, so it is set small and muted and the answer under it is the
-        // larger of the two. Japanese has no glyphs in the interface face, so
-        // a Japanese question stays in the face that can draw it.
-        screen = if matches!(card_text_font(&question.text), Ok(CardTextFont::Interface)) {
-            screen.secondary(question.text.clone())
-        } else {
-            screen.rich_text(
-                question.text.clone(),
-                ui_spans(&question.spans),
-                CARD_PRESENTATION,
-            )
-        }
-        .divider();
-    }
-    let display_text = if text.trim().is_empty() && model.picture.is_none() {
-        "No text was rendered for this side."
-    } else {
-        text
-    };
-    screen = screen
-        .rich_text(display_text, ui_spans(spans), CARD_PRESENTATION)
-        .spacer(Space::Small)
-        .fill();
+    screen = card_words(screen, model, text, spans);
     screen = if model.answer {
         rating_controls(screen, model.saving)
     } else if model.saving.is_some() {
@@ -2033,6 +2080,17 @@ fn paginate_review_text(
     if text.is_empty() {
         return vec![StyledPage::default()];
     }
+    // Try the whole card before reserving the page controls. Near the
+    // bottom of the page the controls themselves can cause the overflow.
+    if text.len() <= 4096 {
+        let page = StyledPage {
+            text: text.to_owned(),
+            spans: spans.to_vec(),
+        };
+        if review_page_fits(model, &page, metrics, 1) {
+            return vec![page];
+        }
+    }
     let boundaries = text
         .char_indices()
         .map(|(offset, _)| offset)
@@ -2056,7 +2114,7 @@ fn paginate_review_text(
             let middle = low + (high - low) / 2;
             let end = boundaries[middle];
             let page = styled_page(text, spans, start, end);
-            if review_page_fits(model, &page, metrics) {
+            if review_page_fits(model, &page, metrics, 2) {
                 best = end;
                 low = middle + 1;
             } else if middle == 0 {
@@ -2136,10 +2194,11 @@ fn review_page_fits(
     model: &ReviewScreenModel,
     page: &StyledPage,
     metrics: kobo_sdk::DisplayMetrics,
+    pages: usize,
 ) -> bool {
     let mut measured = model.clone();
     measured.page = 0;
-    measured.pages = 2;
+    measured.pages = pages;
     let diagnostics = review_screen(&measured, &page.text, &page.spans)
         .diagnostics(&metrics, &Chrome::measuring(true));
     !diagnostics.issues.iter().any(|issue| {
@@ -2159,7 +2218,7 @@ fn styled_page(text: &str, spans: &[CardTextSpan], start: usize, end: usize) -> 
         .filter_map(|span| {
             let from = span.start.max(start);
             let to = span.end.min(end);
-            (from < to).then_some(CardTextSpan {
+            (from < to).then(|| CardTextSpan {
                 start: from - start,
                 end: to - start,
                 style: span.style,
@@ -2270,6 +2329,14 @@ fn side_attachment_summary(card: &Card, answer: bool) -> Option<String> {
     }
 }
 
+fn repeated_picture(card: &Card) -> bool {
+    image_for_side(card, false).is_some_and(|front| {
+        image_for_side(card, true).is_some_and(|back| {
+            back.name == front.name && back.rendered_name == front.rendered_name
+        })
+    })
+}
+
 fn image_for_side(card: &Card, answer: bool) -> Option<&kobo_flashcards_format::Attachment> {
     if answer {
         card.attachments
@@ -2339,13 +2406,43 @@ fn answer_start(card: &Card) -> Option<usize> {
 fn side_page(card: &Card, answer: bool) -> StyledPage {
     if answer {
         let start = answer_start(card).unwrap_or(0);
-        styled_page(&card.back, &card.back_spans, start, card.back.len())
+        let mut page = styled_page(&card.back, &card.back_spans, start, card.back.len());
+        if image_for_side(card, true).is_some() {
+            compact_caption(&mut page);
+        }
+        page
     } else {
         StyledPage {
             text: card.front.clone(),
             spans: card.front_spans.clone(),
         }
     }
+}
+
+/// Short image captions often arrive as separate HTML blocks with an
+/// empty line between every field. Keep line breaks and emphasis, and
+/// leave longer prose and mixed paragraph structures alone.
+fn compact_caption(page: &mut StyledPage) {
+    let text = &page.text;
+    if text.len() > 512 || !text.contains("\n\n") {
+        return;
+    }
+    let fields: Vec<_> = text.split("\n\n").collect();
+    if !(3..=8).contains(&fields.len())
+        || fields
+            .iter()
+            .any(|field| field.is_empty() || field.contains('\n') || field.chars().count() > 60)
+    {
+        return;
+    }
+    let removed: Vec<_> = text.match_indices("\n\n").map(|(at, _)| at + 1).collect();
+    let adjusted = |offset| offset - removed.partition_point(|&at| at < offset);
+    for span in &mut page.spans {
+        span.start = adjusted(span.start);
+        span.end = adjusted(span.end);
+    }
+    page.spans.retain(|span| span.start < span.end);
+    page.text = fields.join("\n");
 }
 
 fn side_text(card: &Card, answer: bool) -> &str {
@@ -2832,7 +2929,7 @@ mod tests {
         let commands = runner.resume();
         pump_transfers(&mut runner, commands, &mut values, &mut blobs, &mut writes);
         assert_eq!(runner.app().view, View::Decks);
-        assert!(!runner.app().deck_choices().is_empty());
+        assert!(!runner.app().deck_choices().rows.is_empty());
     }
 
     #[test]
@@ -3024,6 +3121,7 @@ mod tests {
         assert!(restarted
             .app()
             .deck_choices()
+            .rows
             .iter()
             .any(|choice| choice.due == 5));
     }
@@ -3422,7 +3520,7 @@ mod tests {
         app.open_study();
         app.grade_now(1, Grade::Good);
         let choices = app.deck_choices();
-        let due: Vec<usize> = choices.iter().map(|choice| choice.due).collect();
+        let due: Vec<usize> = choices.rows.iter().map(|choice| choice.due).collect();
         assert_eq!(due, [1, 0]);
         let badges: Vec<Option<u32>> = app
             .deck_picker()
@@ -3440,6 +3538,7 @@ mod tests {
             "a finished deck carries a count, or a due one does not"
         );
         assert!(choices
+            .rows
             .iter()
             .all(|choice| !choice.summary.contains("1 new")));
         let layout = app
@@ -3785,7 +3884,7 @@ mod tests {
 
     #[test]
     fn answer_only_media_is_never_selected_before_reveal() {
-        let card = Card {
+        let mut card = Card {
             question_media_names: vec!["question.png".to_owned()],
             answer_media_names: vec!["answer.png".to_owned(), "question.png".to_owned()],
             media_names: vec!["answer.png".to_owned(), "question.png".to_owned()],
@@ -3813,6 +3912,9 @@ mod tests {
             image_for_side(&card, true).map(|attachment| attachment.name.as_str()),
             Some("answer.png")
         );
+        assert!(!repeated_picture(&card));
+        card.answer_media_names.remove(0);
+        assert!(repeated_picture(&card));
     }
 
     #[test]
@@ -3870,6 +3972,153 @@ mod tests {
             if let Some(directory) = &capture {
                 fs::write(directory.join(format!("{name}.png")), &png)
                     .expect("write external capture");
+            }
+        }
+    }
+
+    fn nested_decks(first: &str, second: &str) -> Flashcards {
+        install_fonts();
+        let mut manifest = fixture_bundle(true).manifest().clone();
+        manifest.decks[0].name = first.into();
+        manifest.decks[1].name = second.into();
+        let bytes = encode(manifest, BTreeMap::new()).unwrap();
+        let mut app = Flashcards {
+            bundle: Some(decode(&bytes).unwrap()),
+            view: View::Decks,
+            ..Flashcards::default()
+        };
+        app.open_study();
+        app
+    }
+
+    #[test]
+    fn selecting_a_parent_preserves_individual_choices_across_levels() {
+        let app = nested_decks("Arts::Paintings::Artists", "Arts::Paintings::Titles");
+        let mut runner = kobo_sdk::AppRunner::new(app);
+        let root = runner.app().deck_choices();
+        assert_eq!(root.rows.len(), 1);
+        assert_eq!(root.rows[0].title, "Arts");
+        assert_eq!(root.rows[0].due, 2);
+        assert_eq!(root.rows[0].summary, "2 cards · 2 due");
+        runner.action(action_id("branch-0"));
+        assert_eq!(runner.app().selected.len(), 2);
+        assert_eq!(runner.app().selected_deck_name(), "Arts");
+        runner.action(action_id("open-branch-0"));
+        assert_eq!(runner.app().deck_choices().rows[0].title, "Paintings");
+        runner.action(action_id("open-branch-0"));
+        let children = runner.app().deck_choices();
+        assert_eq!(children.rows[0].title, "Artists");
+        assert_eq!(children.rows[1].title, "Titles");
+        runner.action(action_id("deck-1"));
+        runner.action(ActionId::BACK);
+        runner.action(ActionId::BACK);
+        let root = runner.app().deck_choices();
+        assert!(!root.rows[0].checked);
+        assert_eq!(root.selected, 1);
+        assert_eq!(root.rows[0].summary, "1 of 2 selected");
+        runner.action(action_id("start-review"));
+        assert_eq!(runner.app().active_card_ids().len(), 1);
+    }
+
+    #[test]
+    fn a_parent_with_its_own_cards_offers_each_group_once() {
+        let app = nested_decks("Art", "Art::Titles");
+        let mut runner = kobo_sdk::AppRunner::new(app);
+        runner.action(action_id("open-branch-0"));
+        let rows = runner.app().deck_choices().rows;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "In this deck");
+        assert_eq!(rows[1].title, "Titles");
+        assert!(rows.iter().all(|r| r.folder.is_none()));
+        runner.action(action_id("deck-0"));
+        assert_eq!(runner.app().deck_choices().selected, 1);
+        runner.action(ActionId::BACK);
+        runner.action(action_id("branch-0"));
+        assert_eq!(runner.app().deck_choices().selected, 2);
+        runner.action(action_id("branch-0"));
+        assert_eq!(runner.app().deck_choices().selected, 0);
+    }
+
+    #[test]
+    fn opening_a_deck_counts_local_due_cards_and_preserves_other_selections() {
+        let app = nested_decks("Art::Titles", "Music");
+        let mut runner = kobo_sdk::AppRunner::new(app);
+        assert_eq!(runner.app().deck_choices().due, 2);
+        runner.action(action_id("deck-all"));
+        runner.action(action_id("open-branch-0"));
+        let children = runner.app().deck_choices();
+        assert_eq!(children.due, 1);
+        assert_eq!(children.selected, 2);
+        runner.action(action_id("deck-0"));
+        assert_eq!(runner.app().selected_deck_name(), "Music");
+    }
+
+    #[test]
+    fn caption_spacing_preserves_utf8_and_styles_without_rewriting_prose() {
+        let text = "Dalí\n\nGalatea\n\n1952";
+        let start = text.find("Galatea").unwrap();
+        let style = kobo_flashcards_format::CardTextStyle {
+            emphasis: true,
+            ..Default::default()
+        };
+        let mut page = StyledPage {
+            text: text.into(),
+            spans: vec![CardTextSpan {
+                start,
+                end: start + 7,
+                style,
+            }],
+        };
+        compact_caption(&mut page);
+        assert_eq!(page.text, "Dalí\nGalatea\n1952");
+        let span = &page.spans[0];
+        assert_eq!(&page.text[span.start..span.end], "Galatea");
+        assert_eq!(span.style, style);
+        let later = styled_page(&page.text, &page.spans, span.end, page.text.len());
+        assert!(later.spans.is_empty());
+        for text in ["First paragraph.\n\nSecond paragraph.", "A\nB\n\nC\n\nD"] {
+            let mut page = StyledPage {
+                text: text.into(),
+                spans: vec![],
+            };
+            compact_caption(&mut page);
+            assert_eq!(page.text, text);
+        }
+    }
+
+    #[test]
+    fn an_illustrated_answer_keeps_its_controls_and_short_caption_together() {
+        install_fonts();
+        for scale in TextScale::STEPS {
+            let metrics = kobo_ui::DisplayMetrics {
+                text_scale: scale,
+                ..CLARA_BW_METRICS
+            };
+            let mut model = review_model(true);
+            model.picture = Some(TilePicture::new(PICTURE_HANDLE, 900, 319));
+            model.question = Some(StyledPage {
+                text: "Artist?".into(),
+                spans: Vec::new(),
+            });
+            model.hero_scale = hero_scale(scale);
+            let text = "Max Ernst\n(German)\n\"Europe After the Rain II\"\n(1940-42)\nMuseum Link";
+            let pages = paginate_review_text(&model, text, &[], metrics);
+            if scale == TextScale::Default {
+                assert_eq!(pages.len(), 1);
+            }
+            model.pages = pages.len();
+            for (index, page) in pages.iter().enumerate() {
+                model.page = index;
+                if index > 0 {
+                    model.question = None;
+                }
+                let screen = review_screen(&model, &page.text, &page.spans);
+                let diagnostics = screen.diagnostics(&metrics, &Chrome::measuring(true));
+                assert!(
+                    !diagnostics.has_errors(),
+                    "{scale:?} {:?}",
+                    diagnostics.issues
+                );
             }
         }
     }
