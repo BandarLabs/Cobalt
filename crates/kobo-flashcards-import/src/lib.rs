@@ -286,6 +286,7 @@ pub fn stage_for_kobo(
             return Err(ImportError::Interrupted);
         }
     }
+    partial_file.sync_all()?;
     drop(partial_file);
     if digest_hex(&fs::read(&partial)?) != source_digest {
         return Err(ImportError::InvalidPackage(
@@ -295,10 +296,9 @@ pub fn stage_for_kobo(
     // `verify_bundle` also checks the decompressed format and all media
     // digests, not just the outer byte digest.
     let _report = verify_bundle(&partial)?;
-    File::open(&partial)?.sync_all()?;
     fs::rename(&partial, &destination)?;
     let _ignored = fs::remove_file(&journal);
-    File::open(parent)?.sync_all()?;
+    sync_directory(parent)?;
     Ok(StageReport {
         bytes: u64::try_from(source.len()).map_err(|_| ImportError::Interrupted)?,
         sha256: source_digest,
@@ -365,6 +365,16 @@ fn resume_offset(partial: &Path, journal: &Path, source: &[u8], source_digest: &
     offset
 }
 
+// Windows cannot open a directory as a regular file. Flush each writable
+// file before publishing it, and the directory entry where supported.
+fn sync_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 fn write_resume_record(
     journal: &Path,
     source_digest: &str,
@@ -378,9 +388,10 @@ fn write_resume_record(
         .open(&writing)?;
     writeln!(file, "{source_digest}\n{offset}")?;
     file.sync_all()?;
+    drop(file);
     fs::rename(writing, journal)?;
     if let Some(parent) = journal.parent() {
-        File::open(parent)?.sync_all()?;
+        sync_directory(parent)?;
     }
     Ok(())
 }
@@ -3186,12 +3197,13 @@ fn atomic_write(path: &Path, bytes: &[u8], fail_after: Option<usize>) -> Result<
     let written = fail_after.unwrap_or(bytes.len()).min(bytes.len());
     file.write_all(&bytes[..written])?;
     file.sync_all()?;
+    drop(file);
     if written != bytes.len() {
         let _ignored = fs::remove_file(&partial);
         return Err(ImportError::Interrupted);
     }
     fs::rename(&partial, path)?;
-    File::open(parent)?.sync_all()?;
+    sync_directory(parent)?;
     Ok(())
 }
 

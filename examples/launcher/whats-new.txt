@@ -8,9 +8,6 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.81
-Flashcards: choose which Anki decks to review together.
-Deck: add preset pages and pick an icon for each pad.
-On your computer: run kobo ui --browser to manage your Kobo.
-Books: keep the reading controls clear of the page text.
-Browse: reconnect to your computer to open JavaScript pages.
+0.3.82
+Windows: import Anki decks from Reader tools in your browser.
+Flashcards: keep your review history when you add a deck.

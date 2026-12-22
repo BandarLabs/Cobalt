@@ -5,12 +5,21 @@ struct Home(PathBuf);
 
 impl Home {
     fn run(&self, arguments: &[&str]) -> String {
-        let result = Command::new(env!("CARGO_BIN_EXE_kobo"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kobo"));
+        command
             .env("KOBO_CONFIG_DIR", &self.0)
             .env("KOBO_SIDEKICK_CONFIG_DIR", self.0.join("sidekick"))
             .arg("daemon")
-            .args(arguments)
-            .output()
+            .args(arguments);
+        // A daemon that inherits either output pipe keeps output() waiting
+        // for EOF until the daemon stops, even after the launcher exits.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(command.output());
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(40))
+            .expect("daemon command did not close its output pipes")
             .unwrap();
         assert!(
             result.status.success(),

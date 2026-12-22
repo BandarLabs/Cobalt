@@ -2761,6 +2761,43 @@ pub mod process_group {
     pub const SIGTERM: i32 = 15;
     pub const SIGKILL: i32 = 9;
 
+    /// Keep a detached service from holding the caller's pipes open. Redirecting
+    /// the child's standard streams alone still lets Windows pass the original
+    /// inheritable handles to the child. Call only in the short-lived launcher.
+    ///
+    /// # Errors
+    ///
+    /// Returns the system error if a pipe cannot be made private.
+    #[cfg(windows)]
+    pub fn keep_stdio_pipes_private() -> io::Result<()> {
+        use std::os::windows::io::{AsRawHandle as _, RawHandle};
+
+        const FILE_TYPE_PIPE: u32 = 3;
+        const HANDLE_FLAG_INHERIT: u32 = 1;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetFileType(handle: RawHandle) -> u32;
+            fn SetHandleInformation(handle: RawHandle, mask: u32, flags: u32) -> i32;
+        }
+
+        for handle in [
+            io::stdin().as_raw_handle(),
+            io::stdout().as_raw_handle(),
+            io::stderr().as_raw_handle(),
+        ] {
+            // SAFETY: These are process-owned standard handles. Neither call
+            // closes them or retains a pointer. Absent streams are not pipes.
+            unsafe {
+                if GetFileType(handle) == FILE_TYPE_PIPE
+                    && SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Makes `command` the leader of a new process group before exec.
     ///
     /// On Windows there is no POSIX process group; `CREATE_NEW_PROCESS_GROUP`

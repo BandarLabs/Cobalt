@@ -125,6 +125,7 @@ fn launch() -> Result<std::process::Child, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
+        kobo_abi::process_group::keep_stdio_pipes_private().map_err(|e| e.to_string())?;
         // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
         command.creation_flags(0x0000_0008 | 0x0000_0200);
     }

@@ -354,40 +354,35 @@ jobs:
             helper-target: x86_64-apple-darwin
             cc: ""
             exe: ""
-            importer: "yes"
           - platform: macos-arm64
-            runner: macos-15
+            runner: macos-26
             target: aarch64-apple-darwin
             helper-target: aarch64-apple-darwin
             cc: ""
             exe: ""
-            importer: "yes"
           - platform: linux-x86_64
             runner: ubuntu-22.04
             target: x86_64-unknown-linux-musl
             helper-target: x86_64-unknown-linux-musl
             cc: musl-gcc
             exe: ""
-            importer: "yes"
           - platform: linux-arm64
             runner: ubuntu-22.04-arm
             target: aarch64-unknown-linux-musl
             helper-target: aarch64-unknown-linux-musl
             cc: musl-gcc
             exe: ""
-            importer: "yes"
           - platform: windows-x86_64
             runner: windows-2022
             target: x86_64-pc-windows-msvc
             helper-target: x86_64-pc-windows-msvc
             cc: ""
             exe: ".exe"
-            importer: "no"
     runs-on: ${{ matrix.runner }}
     # The slowest leg, the Intel Mac, takes about twenty minutes. With no
     # limit, the 0.3.70 publication sat 65 minutes in one install step and
     # could have held the release for GitHub's six hours.
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The ARM target is for the reader doctor the host command carries.
@@ -415,11 +410,9 @@ jobs:
       # One release built its four host binaries with two different compilers,
       # and neither was chosen. The version here is the one the importer's own
       # CI job already builds and tests with, so what is tested and what is
-      # shipped now agree, and neither moves unless this line moves. The
-      # Windows leg ships no importer, has no pinned protoc, and runs this
-      # step's shell in PowerShell, so it skips the step rather than fail it.
+      # shipped now agree. The Windows action pins the matching win64 archive.
       - name: Install the protoc the importer schema needs
-        if: matrix.importer == 'yes'
+        if: runner.os != 'Windows'
         run: |
           set -eu
           case "${{ runner.os }}-$(uname -m)" in
@@ -487,8 +480,8 @@ jobs:
             --target "${{ matrix.target }}"
           # The importer intentionally owns a separate Rust 1.88 workspace and
           # lockfile so Anki's host-only graph never enters the reader/CLI graph.
-          # It is unix-only for now, so the Windows leg ships the CLI alone.
-          if [ "${{ matrix.importer }}" = "yes" ]; then
+          # Windows builds and exercises the helper against the staged CLI below.
+          if [ "${{ runner.os }}" != Windows ]; then
             cargo +1.88.0 build --locked --release \
               --manifest-path crates/kobo-flashcards-import/Cargo.toml \
               --target "${{ matrix.helper-target }}"
@@ -501,7 +494,7 @@ jobs:
             "host/kobo${{ matrix.exe }}"
           cp "target/${{ matrix.target }}/release/kobo-sidekickd${{ matrix.exe }}" \
             "host/kobo-sidekickd${{ matrix.exe }}"
-          if [ "${{ matrix.importer }}" = "yes" ]; then
+          if [ "${{ runner.os }}" != Windows ]; then
             cp "crates/kobo-flashcards-import/target/${{ matrix.helper-target }}/release/flashcards-import" \
               host/flashcards-import
           fi
@@ -523,6 +516,10 @@ jobs:
           tar -xzf "$round/app.tar.gz" -C "$round"
           codesign --verify --strict "$round/Cobalt.app"
           cp -R "$app" host/Cobalt.app
+      - uses: ./.github/actions/windows-importer
+        if: runner.os == 'Windows'
+        with:
+          cli: host/kobo.exe
       - name: Smoke the staged binaries
         # A file that exists is not a binary that runs: link errors show up
         # here, on CI, instead of on an owner's machine.
@@ -533,10 +530,7 @@ jobs:
           fi
           "host/kobo${{ matrix.exe }}" --version
           "host/kobo-sidekickd${{ matrix.exe }}" --version
-          if [ "${{ matrix.importer }}" = "yes" ]; then
-            file host/flashcards-import
-            host/flashcards-import --version
-          fi
+          "host/flashcards-import${{ matrix.exe }}" --version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: host-${{ matrix.platform }}
@@ -585,13 +579,10 @@ jobs:
             mv "dist/host-binaries/host-${platform}/Cobalt.app" \
               "dist/host-binaries/${platform}/Cobalt.app"
           done
-          test -f "dist/host-binaries/host-windows-x86_64/kobo.exe"
-          test -f "dist/host-binaries/host-windows-x86_64/kobo-sidekickd.exe"
-          mkdir -p "dist/host-binaries/windows-x86_64"
-          mv "dist/host-binaries/host-windows-x86_64/kobo.exe" \
-            "dist/host-binaries/windows-x86_64/kobo.exe"
-          mv "dist/host-binaries/host-windows-x86_64/kobo-sidekickd.exe" \
-            "dist/host-binaries/windows-x86_64/kobo-sidekickd.exe"
+          mkdir -p dist/host-binaries/windows-x86_64
+          for binary in kobo.exe kobo-sidekickd.exe flashcards-import.exe; do
+            mv "dist/host-binaries/host-windows-x86_64/$binary" "dist/host-binaries/windows-x86_64/$binary"
+          done
       - name: Build deterministic host release assets
         env:
           VERSION: ${{ needs.prepare.outputs.version }}

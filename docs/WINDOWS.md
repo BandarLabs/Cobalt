@@ -134,6 +134,12 @@ the archive's name, its length in bytes and its SHA-256, and the digest
 `certutil` prints must be that SHA-256. If either check fails, do not run
 what you downloaded.
 
+After verification, extract the archive and keep the files together.
+From Command Prompt in the extracted folder, run `kobo.exe ui` to open
+Cobalt in your browser. Closing the tab leaves the service running. Use
+`kobo.exe daemon stop` to stop it. Keep `flashcards-import.exe` beside `kobo.exe`. Open
+**Reader tools → Flashcards** to import a deck.
+
 ### Where the host tools keep their files
 
 Keys, saved readers, receipts, the Sync home and the trust roots live under
