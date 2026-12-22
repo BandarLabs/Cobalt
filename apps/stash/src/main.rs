@@ -664,7 +664,7 @@ impl Stash {
                         .splash(
                             Some(Glyph::Note),
                             "No clippings yet",
-                            "Push your Web Clipper vault with the Cobalt Clippings Sync Obsidian plugin.",
+                            "Send your Web Clipper folder from a computer.",
                         )
                         .build();
                 }

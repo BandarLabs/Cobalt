@@ -1,7 +1,7 @@
 # Stash
 
 Read your Obsidian Web Clipper saves on the reader, mark them read, and tag
-them. Your changes go back to your notes.
+them. Your changes stay on the reader until your computer collects them.
 
 <table>
 <tr>
@@ -41,8 +41,7 @@ reader, or `--sim` to try it on the simulator.
 - A note larger than 1 MiB is skipped, with a warning, because the reader will
   not open one that big. The rest of the vault is still pushed.
 - Read state and tags you add on the reader come back with
-  `kobo export --app stash --out DIR`. The Cobalt Clippings Sync Obsidian
-  plugin does the push and the merge for you.
+  `kobo export --app stash --out DIR`.
 
 ## Permissions
 
