@@ -2419,6 +2419,7 @@ mod tests {
         // the panel the clock has to itself.
         let inked = |clock: &str| {
             let chrome = kobo_ui::Chrome {
+                language: kobo_ui::language::Language::ENGLISH,
                 back: false,
                 notice: None,
                 appearance: kobo_ui::Appearance::Grey,

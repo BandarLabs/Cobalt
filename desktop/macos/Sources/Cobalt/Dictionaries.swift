@@ -66,7 +66,7 @@ struct DictionariesSection: View {
             Button("Remove…".cobaltText) { Questions.askToRemove(dictionary: dictionary.name, store: store) }
                 .controlSize(.small)
                 .disabled(busy || plugged?.writable == false)
-                .accessibilityLabel("Remove \(dictionary.name)")
+                .accessibilityLabel(InterfaceLanguage.format("Remove {0}", "\(dictionary.name)"))
         } label: {
             Text(dictionary.name)
             Text(Advice.dictionaryFacts(dictionary))
@@ -87,7 +87,7 @@ struct DictionariesSection: View {
         if let name = desk.adding, desk.job == nil {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Preparing \(name)…")
+                Text(InterfaceLanguage.format("Preparing {0}…", "\(name)"))
             }
         } else if let job = desk.job {
             if job.running {
@@ -111,7 +111,7 @@ struct DictionariesSection: View {
 extension Questions {
     static func removal(ofDictionary name: String) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Remove “\(name)” from this reader?"
+        alert.messageText = InterfaceLanguage.format("Remove “{0}” from this reader?", "\(name)")
         alert.informativeText = "Your Kobo will stop using this dictionary for lookups."
         alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")

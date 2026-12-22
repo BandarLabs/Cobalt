@@ -320,7 +320,7 @@ struct GeneralSettings: View {
         case .busy:
             Text("You can check for updates when the reader check finishes.".cobaltText)
         case .reopen(let update):
-            LabeledContent("Cobalt \(update.installed) is ready to open.") {
+            LabeledContent(InterfaceLanguage.format("Cobalt {0} is ready to open.", "\(update.installed)")) {
                 if update.app != nil {
                     Button("Restart Cobalt".cobaltText) { Relaunch.open(update) }
                 } else {
@@ -340,7 +340,7 @@ struct GeneralSettings: View {
             if let app = desk.installedApp {
                 Text("Switch to the installed copy to check for updates. This window will close.".cobaltText)
                     .foregroundStyle(.secondary)
-                Button("Open Cobalt \(app.version)") { (NSApp.delegate as? AppDelegate)?.relaunch(app.url) }
+                Button(InterfaceLanguage.format("Open Cobalt {0}", "\(app.version)")) { (NSApp.delegate as? AppDelegate)?.relaunch(app.url) }
             } else {
                 Text("Use the Mac installer to get Cobalt and enable updates.".cobaltText)
                     .foregroundStyle(.secondary)
@@ -419,15 +419,15 @@ private struct BrowserSection: View {
                 .disabled(store.browser.busy != nil)
                 // What is being set up is said here, where it is set up,
                 // and nowhere above the list.
-                .help(browser.setUp ? "Remove Send to Kobo from \(browser.title)" : "Send pages, links and selected text from \(browser.title)’s shortcut menu")
-                .accessibilityLabel(browser.setUp ? "Remove Send to Kobo from \(browser.title)" : "Set up Send to Kobo in \(browser.title)")
+                .help(browser.setUp ? InterfaceLanguage.format("Remove Send to Kobo from {0}", "\(browser.title)") : InterfaceLanguage.format("Send pages, links and selected text from {0}’s shortcut menu", "\(browser.title)"))
+                .accessibilityLabel(browser.setUp ? InterfaceLanguage.format("Remove Send to Kobo from {0}", "\(browser.title)") : InterfaceLanguage.format("Set up Send to Kobo in {0}", "\(browser.title)"))
             } label: {
                 BrowserLabel(browser: browser)
                 Text(Chrome.browserState(browser))
             }
             if browser.setUp, !browser.contacted, !step.instruction.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Prose(step.paths.isEmpty ? step.instruction : "In \(browser.title), finish setup. \(step.instruction)")
+                    Prose(step.paths.isEmpty ? step.instruction : InterfaceLanguage.format("In {0}, finish setup. {1}", "\(browser.title)", "\(step.instruction)"))
                     ForEach(step.paths, id: \.self) { path in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             CodeLine(path)

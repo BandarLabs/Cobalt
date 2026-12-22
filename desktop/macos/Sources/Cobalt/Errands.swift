@@ -49,7 +49,7 @@ struct ErrandPane: View {
     @ViewBuilder
     private func asking(_ scene: ErrandScene) -> some View {
         if errand == .update, let update = store.computer?.update {
-            FactGrid(facts: [("Installed", "\(update.installed), \(update.channel) channel")])
+            FactGrid(facts: [("Installed", InterfaceLanguage.format("{0}, {1} channel", "\(update.installed)", "\(update.channel)"))])
         }
         if errand == .check, readers.count > 1 {
             FactGrid(facts: []) {
@@ -85,7 +85,7 @@ struct ErrandPane: View {
         if scene.newer != nil {
             // The window that ran the update is the release it replaced.
             // Nothing is wrong with it; it is only not the new one.
-            Notice("You’re still running Cobalt \(store.computer?.kobo ?? "").")
+            Notice(InterfaceLanguage.format("You’re still running Cobalt {0}.", "\(store.computer?.kobo ?? "")"))
         }
         details(scene)
     }
@@ -127,7 +127,7 @@ struct ErrandPane: View {
                 Button("Not Now".cobaltText) { store.closeErrand() }
                     .keyboardShortcut(.cancelAction)
                 if newer.app != nil {
-                    Button("Open Cobalt \(newer.installed)") { Relaunch.open(newer) }
+                    Button(InterfaceLanguage.format("Open Cobalt {0}", "\(newer.installed)")) { Relaunch.open(newer) }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                 }

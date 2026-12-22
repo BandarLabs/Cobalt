@@ -253,14 +253,14 @@ export function appTool(id, accounts) {
 }
 
 export function renderTasks(ui, tasks, account = false) {
-  const { h, select, primary, change, run, reader, upload, feedback, desk } = ui;
+  const { h, select, primary, change, run, reader, upload, feedback, desk, translated = text => text } = ui;
   const area = h("div");
   const current = account ? desk.account : desk.tasks[desk.tool];
   const chosen = tasks.find((task) => task.id === current) || tasks[0];
   const picker = select(
-    account ? "App account" : "Action",
+    translated(account ? "App account" : "Action"),
     chosen.id,
-    tasks.map((task) => [task.id, task.label]),
+    tasks.map((task) => [task.id, translated(task.label)]),
     (id) => {
       if (account) desk.account = id;
       else desk.tasks[desk.tool] = id;
@@ -271,16 +271,18 @@ export function renderTasks(ui, tasks, account = false) {
   const block = h(
     "div",
     { class: "workbench" },
-    tasks.length > 1 && h("label", { class: "panel-field" }, account ? "App account" : "Action", picker),
+    tasks.length > 1 && h("label", { class: "panel-field" }, translated(account ? "App account" : "Action"), picker),
     area,
   );
   function draw(task) {
     const inputs = {};
-    const fields = Object.entries(task.fields).map(([key, { label, options, choices, ...attrs }]) => {
+    const fields = Object.entries(task.fields).map(([key, { label: source, options, choices, ...attrs }]) => {
+      const label = translated(source);
+      if (attrs.placeholder) attrs.placeholder = translated(attrs.placeholder);
       const mounted = ui.volumes.map((r) => [r.volume, r.model + " · " + r.volume]);
       const input =
         key === "volume"
-          ? select(label, "", [["", "Choose a connected Kobo"], ...mounted])
+          ? select(label, "", [["", translated("Choose a connected Kobo")], ...mounted])
           : options
             ? select(
                 label,
@@ -291,7 +293,7 @@ export function renderTasks(ui, tasks, account = false) {
                 class: attrs.type === "checkbox" ? "check" : "field",
                 "aria-label": label,
                 autoComplete: "off",
-                required: attrs.type !== "checkbox" && !label.includes("(optional)"),
+                required: attrs.type !== "checkbox" && !source.includes("(optional)"),
                 ...attrs,
               });
       if (key === "volume") input.required = true;
@@ -318,7 +320,7 @@ export function renderTasks(ui, tasks, account = false) {
       if (!Object.values(inputs).every((input) => input.reportValidity())) return;
       const warning =
         task.warning || (inputs.replace?.checked && "This will replace existing items on the reader.");
-      if (warning && !confirm(task.label + " · " + (inputs.volume?.value || reader) + "?\n" + warning)) return;
+      if (warning && !confirm(translated(task.label) + " · " + (inputs.volume?.value || reader) + "?\n" + translated(warning))) return;
       const data = { reader };
       const files = [];
       for (const [key, input] of Object.entries(inputs)) {
@@ -414,9 +416,9 @@ export function renderTasks(ui, tasks, account = false) {
       h(
         "div",
         { class: "quiet" },
-        task.hint || (inputs.output ? "Enter a new full path in a folder inside your home folder." : ""),
+        translated(task.hint || (inputs.output ? "Enter a new full path in a folder inside your home folder." : "")),
       ),
-      h("div", { class: "actions" }, primary(account ? "Connect to " + task.service : task.label, submit)),
+      h("div", { class: "actions" }, primary(account ? translated("Connect to ").trimEnd() + " " + task.service : translated(task.label), submit)),
       preview,
     );
   }

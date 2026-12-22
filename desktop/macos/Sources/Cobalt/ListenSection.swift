@@ -234,7 +234,7 @@ private struct PagePreview: View {
         .frame(height: 280)
         .overlay(Rectangle().strokeBorder(Color(nsColor: .separatorColor)))
         .onTapGesture { NSWorkspace.shared.open(url) }
-        .accessibilityLabel("Page \(url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "page-", with: ""))")
+        .accessibilityLabel(InterfaceLanguage.format("Page {0}", "\(url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "page-", with: ""))"))
         .help("Open full size".cobaltText)
     }
 }

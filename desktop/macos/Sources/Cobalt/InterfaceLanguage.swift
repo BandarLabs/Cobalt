@@ -28,6 +28,22 @@ enum InterfaceLanguage {
         return 0
     }
 
+    // Insert values once, even when a name itself contains a placeholder.
+    static func format(_ source: String, _ values: String...) -> String {
+        let parts = text(source).components(separatedBy: "{")
+        var result = parts[0]
+        for part in parts.dropFirst() {
+            guard let close = part.firstIndex(of: "}"), let slot = Int(part[..<close]),
+                  values.indices.contains(slot) else {
+                result += "{" + part
+                continue
+            }
+            result += values[slot]
+            result += part[part.index(after: close)...]
+        }
+        return result
+    }
+
     static func text(_ source: String, at index: Int = selected) -> String {
         if let row = words[source], row.indices.contains(index) { return row[index] }
         if source.hasSuffix("…"), let row = words[String(source.dropLast())],

@@ -153,7 +153,7 @@ struct PanelJobRow: View {
                     Button("OK") { store.dismissPanelJob() }
                 }
             } else {
-                Notice("\(job.title) failed.", detail: job.whyFailed, kind: .caution) {
+                Notice(InterfaceLanguage.format("{0} failed.", "\(job.title)"), detail: job.whyFailed, kind: .caution) {
                     Button("OK") { store.dismissPanelJob() }
                 }
             }
@@ -174,7 +174,7 @@ struct ReadAtRow<Value: Equatable & Sendable>: View {
 
     private func readAt(_ at: Date) -> String {
         let seconds = store.clock.timeIntervalSince(at)
-        return seconds < 60 ? "Updated just now" : "Updated \(Said.elapsed(seconds)) ago"
+        return seconds < 60 ? "Updated just now" : InterfaceLanguage.format("Updated {0} ago", "\(Said.elapsed(seconds))")
     }
 
     var body: some View {
@@ -333,7 +333,7 @@ private struct FramePanel: View {
                 .controlSize(.large)
                 .disabled(busy)
                 if chosen > 0 {
-                    LabeledContent("Selected".cobaltText, value: chosen == 1 ? "1 photo" : "\(chosen) photos")
+                    LabeledContent("Selected".cobaltText, value: chosen == 1 ? "1 photo" : InterfaceLanguage.format("{0} photos", "\(chosen)"))
                     TextField("Album".cobaltText, text: $album, prompt: Text(today))
                     Picker("Scaling".cobaltText, selection: $fit) {
                         Text("Fill Screen".cobaltText).tag("crop")
@@ -345,7 +345,7 @@ private struct FramePanel: View {
                         Button("Preview Changes".cobaltText) { preview() }
                         Spacer(minLength: 0)
                         Button("Cancel".cobaltText) { reset() }
-                        Button(chosen == 1 ? "Send 1 Photo" : "Send \(chosen) Photos") {
+                        Button(chosen == 1 ? "Send 1 Photo" : InterfaceLanguage.format("Send {0} Photos", "\(chosen)")) {
                             if store.sendableReaders.count > 1 {
                                 askingReader = true
                             } else if replace {
@@ -394,7 +394,7 @@ private struct FramePanel: View {
     static func replacing(_ onReader: Int?) -> String {
         switch onReader {
         case .some(1): return "This replaces the current photo with your selection."
-        case .some(let count) where count > 1: return "Only the photos you’re sending will remain. Your Kobo currently has \(count) photos."
+        case .some(let count) where count > 1: return InterfaceLanguage.format("Only the photos you’re sending will remain. Your Kobo currently has {0} photos.", "\(count)")
         default: return "Only the photos you’re sending will remain on your Kobo."
         }
     }
@@ -453,14 +453,14 @@ private struct FrameShelfSection: View {
                 }
                 ForEach(shelf.albums, id: \.name) { album in
                     VStack(alignment: .leading, spacing: 8) {
-                        LabeledContent(album.name, value: album.photos.count == 1 ? "1 photo" : "\(album.photos.count) photos")
+                        LabeledContent(album.name, value: album.photos.count == 1 ? "1 photo" : InterfaceLanguage.format("{0} photos", "\(album.photos.count)"))
                         LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                             ForEach(album.photos) { photo in
                                 FrameTile(photo: photo, data: store.panels.thumbnails[photo.id], selected: selection.contains(photo.id)) {
                                     if selection.contains(photo.id) { selection.remove(photo.id) } else { selection.insert(photo.id) }
                                 }
                                 .contextMenu {
-                                    Button(selection.contains(photo.id) && selection.count > 1 ? "Delete \(selection.count) Photos…" : "Delete…") {
+                                    Button(selection.contains(photo.id) && selection.count > 1 ? InterfaceLanguage.format("Delete {0} Photos…", "\(selection.count)") : "Delete…") {
                                         if !selection.contains(photo.id) { selection = [photo.id] }
                                         confirmingDelete = true
                                     }
@@ -473,17 +473,17 @@ private struct FrameShelfSection: View {
                 }
                 if !selection.isEmpty {
                     HStack {
-                        Text(selection.count == 1 ? "1 photo selected" : "\(selection.count) photos selected")
+                        Text(selection.count == 1 ? "1 photo selected" : InterfaceLanguage.format("{0} photos selected", "\(selection.count)"))
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 8)
                         Button("Deselect All".cobaltText) { selection = [] }
-                        Button(selection.count == 1 ? "Delete 1 Photo…" : "Delete \(selection.count) Photos…") { confirmingDelete = true }
+                        Button(selection.count == 1 ? "Delete 1 Photo…" : InterfaceLanguage.format("Delete {0} Photos…", "\(selection.count)")) { confirmingDelete = true }
                     }
                     .disabled(changing)
                 }
             }
             if let waiting = store.panels.frameWaiting {
-                Text("\(waiting) is queued in Send to Kobo until your Kobo reconnects.")
+                Text(InterfaceLanguage.format("{0} is queued in Send to Kobo until your Kobo reconnects.", "\(waiting)"))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -491,7 +491,7 @@ private struct FrameShelfSection: View {
         } header: {
             Text("On Your Kobo".cobaltText)
         }
-        .confirmationDialog(selection.count == 1 ? "Delete 1 photo from your Kobo?" : "Delete \(selection.count) photos from your Kobo?", isPresented: $confirmingDelete) {
+        .confirmationDialog(selection.count == 1 ? "Delete 1 photo from your Kobo?" : InterfaceLanguage.format("Delete {0} photos from your Kobo?", "\(selection.count)"), isPresented: $confirmingDelete) {
             Button("Delete".cobaltText, role: .destructive) {
                 let chosen = Array(selection)
                 Task { await store.removeFramePhotos(chosen) }
@@ -624,7 +624,7 @@ private struct MusicStandPanel: View {
                         Text("No scores on your Kobo yet.".cobaltText).foregroundStyle(.secondary)
                     }
                     ForEach(shelf.scores) { score in
-                        LabeledContent(score.title, value: score.pages == 1 ? "1 page" : "\(score.pages) pages")
+                        LabeledContent(score.title, value: score.pages == 1 ? "1 page" : InterfaceLanguage.format("{0} pages", "\(score.pages)"))
                             .contextMenu {
                                 Button("Remove from Music Stand".cobaltText) {
                                     Task { await store.changeReader("musicstand.rm", to: score.id) }
@@ -632,7 +632,7 @@ private struct MusicStandPanel: View {
                             }
                     }
                     ForEach(shelf.failures, id: \.input) { failure in
-                        Notice("Couldn’t open \(failure.input).", detail: failure.reason, kind: .caution)
+                        Notice(InterfaceLanguage.format("Couldn’t open {0}.", "\(failure.input)"), detail: failure.reason, kind: .caution)
                     }
                 }
                 ReadAtRow(reading: store.panels.scores) { await store.loadScores() }
@@ -644,8 +644,8 @@ private struct MusicStandPanel: View {
     private var summary: String {
         let pdfs = files.count - pages.count
         var parts: [String] = []
-        if pdfs > 0 { parts.append(pdfs == 1 ? "1 PDF" : "\(pdfs) PDFs") }
-        if !pages.isEmpty { parts.append(pages.count == 1 ? "1 page picture" : "\(pages.count) page pictures") }
+        if pdfs > 0 { parts.append(pdfs == 1 ? "1 PDF" : InterfaceLanguage.format("{0} PDFs", "\(pdfs)")) }
+        if !pages.isEmpty { parts.append(pages.count == 1 ? "1 page picture" : InterfaceLanguage.format("{0} page pictures", "\(pages.count)")) }
         return parts.joined(separator: ", ")
     }
 
@@ -903,10 +903,10 @@ private struct FlashcardsPanel: View {
                     }
                 }
                 if case .uploading(let name, let size, let sent) = store.send.file, Self.isDeck(name) {
-                    ProgressView("Preparing \(name)", value: Double(sent), total: Double(max(size, 1)))
+                    ProgressView(InterfaceLanguage.format("Preparing {0}", "\(name)"), value: Double(sent), total: Double(max(size, 1)))
                 }
                 if case .asking(let upload, _) = store.send.file, upload.app?.name == "flashcards" {
-                    Text("Sending \(upload.name) replaces every deck on your Kobo. Your review log is kept.")
+                    Text(InterfaceLanguage.format("Sending {0} replaces every deck on your Kobo. Your review log is kept.", "\(upload.name)"))
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Button("Cancel".cobaltText, role: .cancel) { store.cancelFile() }
@@ -930,7 +930,7 @@ private struct FlashcardsPanel: View {
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
-                        Notice("\(job.title) failed.", detail: job.whyFailed, kind: .caution)
+                        Notice(InterfaceLanguage.format("{0} failed.", "\(job.title)"), detail: job.whyFailed, kind: .caution)
                     }
                 }
                 if case .idle(let problem) = store.send.file, !problem.isEmpty {
@@ -1102,7 +1102,7 @@ private struct BirdsPanel: View {
         default:
             guard let at = listener.deliveredAt else { return "Listening" }
             let ago = store.clock.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(at)))
-            return "Last sent \(Said.elapsed(ago)) ago"
+            return InterfaceLanguage.format("Last sent {0} ago", "\(Said.elapsed(ago))")
         }
     }
 }
@@ -1134,10 +1134,10 @@ private struct PapertermPanel: View {
                         LabeledContent("Port".cobaltText, value: String(state.port))
                     }
                     if heldByAnother {
-                        Notice("Port \(String(state.port)) is in use. Close the app using it, then refresh.", kind: .caution)
+                        Notice(InterfaceLanguage.format("Port {0} is in use. Close the app using it, then refresh.", "\(String(state.port))"), kind: .caution)
                     }
                     if store.panels.streamInTheWay, state.running != nil {
-                        Notice("A session is using port \(String(state.port)).", detail: "Stop it to open a new one.", kind: .caution) {
+                        Notice(InterfaceLanguage.format("A session is using port {0}.", "\(String(state.port))"), detail: "Stop it to open a new one.", kind: .caution) {
                             Button("Stop Stream".cobaltText) { Task { await store.stopStreamAndOpen() } }
                             Button("Cancel".cobaltText) { store.keepStream() }
                         }
@@ -1180,19 +1180,19 @@ private struct PapertermPanel: View {
         guard state.paired, !state.pairedHosts.isEmpty else { return nil }
         let hosts = state.pairedHosts.joined(separator: ", ")
         if state.reaches { return hosts }
-        guard let now = state.address else { return "Paired at \(hosts)" }
-        return "Paired at \(hosts), this Mac is now at \(now)"
+        guard let now = state.address else { return InterfaceLanguage.format("Paired at {0}", "\(hosts)") }
+        return InterfaceLanguage.format("Paired at {0}, this Mac is now at {1}", "\(hosts)", "\(now)")
     }
 
     private func stream(_ state: PapertermState) -> String {
         guard let listener = state.listener else { return "Not running" }
         guard listener.stream else {
-            return listener.name.map { "In use by \($0)" } ?? "In use"
+            return listener.name.map { InterfaceLanguage.format("In use by {0}", "\($0)") } ?? "In use"
         }
         guard let since = listener.since else { return "Running" }
         let start = Date(timeIntervalSince1970: TimeInterval(since))
         let today = Calendar.current.isDate(start, inSameDayAs: store.clock)
-        return "Running since \(start.formatted(date: today ? .omitted : .abbreviated, time: .shortened))"
+        return InterfaceLanguage.format("Running since {0}", "\(start.formatted(date: today ? .omitted : .abbreviated, time: .shortened))")
     }
 }
 
@@ -1262,7 +1262,7 @@ private struct SyncPanel: View {
         if let at = folder.lastChange {
             parts.append("changed \(Said.elapsed(store.clock.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(at))))) ago")
         }
-        if folder.errors > 0 { parts.append(folder.errors == 1 ? "1 error" : "\(folder.errors) errors") }
+        if folder.errors > 0 { parts.append(folder.errors == 1 ? "1 error" : InterfaceLanguage.format("{0} errors", "\(folder.errors)")) }
         return parts.joined(separator: ", ")
     }
 

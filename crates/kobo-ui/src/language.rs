@@ -13,7 +13,37 @@ pub struct Language(usize);
 
 const INTERFACE: &str = include_str!("../../../locales/interface.tsv");
 
+// Like typography, this is scoped to one layout pass. Simulator sessions
+// can render different languages concurrently without a process-wide locale.
+thread_local! {
+    static ACTIVE: std::cell::Cell<Language> = const { std::cell::Cell::new(Language::ENGLISH) };
+}
+
+pub(super) fn during_layout<T>(language: Language, render: impl FnOnce() -> T) -> T {
+    struct Reset(Language);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ACTIVE.set(self.0);
+        }
+    }
+    let _reset = Reset(ACTIVE.replace(language));
+    render()
+}
+
+pub(super) fn caption(key: &'static str) -> &'static str {
+    ACTIVE.get().label(key).expect("embedded system caption")
+}
+
+pub(super) fn position(current: impl std::fmt::Display, total: impl std::fmt::Display) -> String {
+    if ACTIVE.get() == Language::ENGLISH {
+        format!("{current} of {total}")
+    } else {
+        format!("{current} / {total}")
+    }
+}
+
 impl Language {
+    pub const ENGLISH: Self = Self(0);
     #[must_use]
     pub fn find(tag: &str) -> Option<Self> {
         Self::all().find(|language| language.tag() == tag)
@@ -95,6 +125,14 @@ mod tests {
             for line in catalog.lines() {
                 let key = line.split_once('\t').unwrap().0;
                 assert!(keys.insert(key), "duplicate {key}");
+                if key.contains("{0}") {
+                    for marker in ["{0}", "{1}", "{2}", "{3}", "{4}", "{5}"] {
+                        let expected = key.matches(marker).count();
+                        for word in line.split('\t').skip(1) {
+                            assert_eq!(word.matches(marker).count(), expected, "{key} => {word}");
+                        }
+                    }
+                }
                 assert_eq!(line.split('\t').count(), Language::all().count(), "{key}");
                 assert!(
                     line.split('\t').all(|text| !text.trim().is_empty()),

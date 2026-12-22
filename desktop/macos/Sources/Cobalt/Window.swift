@@ -118,9 +118,9 @@ struct RootView: View {
                         // in a terminal. It is said in every place because
                         // it is true in every place, and left out only
                         // where the finished update is on screen saying it.
-                        Banner(symbol: "arrow.down.circle.fill", caution: false, text: "Reopen Cobalt to use version \(newer.installed).") {
+                        Banner(symbol: "arrow.down.circle.fill", caution: false, text: InterfaceLanguage.format("Reopen Cobalt to use version {0}.", "\(newer.installed)")) {
                             if newer.app != nil {
-                                Button("Open Cobalt \(newer.installed)") { Relaunch.open(newer) }
+                                Button(InterfaceLanguage.format("Open Cobalt {0}", "\(newer.installed)")) { Relaunch.open(newer) }
                                     .fixedSize()
                             }
                         }
@@ -191,7 +191,7 @@ struct DropOverlay: View {
     /// name every first reader gets is spoken of as the reader.
     private var words: String {
         guard let reader, reader.lowercased() != "kobo" else { return "Drop to send to your Kobo" }
-        return "Drop to send to “\(reader)”"
+        return InterfaceLanguage.format("Drop to send to “{0}”", "\(reader)")
     }
 }
 
@@ -310,7 +310,7 @@ struct Sidebar: View {
         }
         if store.reader.onWifi.values.contains(.looking) { return "Searching…" }
         if let name = store.panelReader, store.reader.onWifi[name] == .missing {
-            return "\(name) · Offline"
+            return InterfaceLanguage.format("{0} · Offline", "\(name)")
         }
         return nil
     }

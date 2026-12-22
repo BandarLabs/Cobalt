@@ -98,7 +98,7 @@ enum Questions {
 
     static func removal(of title: String) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Remove \(title) from this reader?"
+        alert.messageText = InterfaceLanguage.format("Remove {0} from this reader?", "\(title)")
         alert.informativeText = "Its data is kept."
         alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")

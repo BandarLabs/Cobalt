@@ -234,7 +234,7 @@ private struct Browse: View {
                             .fixedSize()
                             Spacer()
                             let count = sections.reduce(0) { $0 + $1.entries.count }
-                            Text(count == 1 ? "1 app" : "\(count) apps")
+                            Text(count == 1 ? "1 app" : InterfaceLanguage.format("{0} apps", "\(count)"))
                                 .foregroundStyle(.secondary)
                         }
                         .padding(.top, 18)
@@ -252,7 +252,7 @@ private struct Browse: View {
                                     Button("Update All".cobaltText) { Task { await store.installApps(front.updates) } }
                                         .buttonStyle(.link)
                                         .disabled(store.appsBusy || store.appsReader?.writable == false)
-                                        .accessibilityLabel("Update all \(front.updates.count) apps")
+                                        .accessibilityLabel(InterfaceLanguage.format("Update all {0} apps", "\(front.updates.count)"))
                                 }
                             }
                             .padding(.top, 20)
@@ -423,7 +423,7 @@ private struct AppCell: View {
             ProgressView()
                 .controlSize(.small)
                 .frame(minWidth: 44)
-                .accessibilityLabel(store.apps.removing == entry.id ? "Removing \(entry.title)" : "Installing \(entry.title)")
+                .accessibilityLabel(store.apps.removing == entry.id ? InterfaceLanguage.format("Removing {0}", "\(entry.title)") : InterfaceLanguage.format("Installing {0}", "\(entry.title)"))
         } else {
             switch offer {
             case .get:
@@ -432,14 +432,14 @@ private struct AppCell: View {
                     .pill()
                     .controlSize(.small)
                     .disabled(store.appsBusy || locked)
-                    .accessibilityLabel("Install \(entry.title)")
+                    .accessibilityLabel(InterfaceLanguage.format("Install {0}", "\(entry.title)"))
             case .update:
                 Button("Update".cobaltText) { install() }
                     .buttonStyle(.bordered)
                     .pill()
                     .controlSize(.small)
                     .disabled(store.appsBusy || locked)
-                    .accessibilityLabel("Update \(entry.title) to \(entry.version)")
+                    .accessibilityLabel(InterfaceLanguage.format("Update {0} to {1}", "\(entry.title)", "\(entry.version)"))
             case .installed:
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.secondary)

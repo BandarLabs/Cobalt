@@ -19,7 +19,7 @@ mod notice;
 mod restart;
 pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
 pub use notice::notice_rect;
-pub use restart::{draw_restart, draw_restart_with_appearance};
+pub use restart::{draw_restart, draw_restart_message, draw_restart_with_appearance};
 pub use wallpaper::{
     draw_chosen, draw_chosen_noted, draw_sleeping, draw_sleeping_noted, ChosenPicture, DeskData,
     LogoPlace, NewsEdition, Place as DeskPlace, SleepMoment, SleepScene, Weather as DeskWeather,
@@ -1248,6 +1248,8 @@ impl ActionId {
 /// cannot trap the reader on a screen with no way out.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Chrome {
+    /// The language of system controls, independent of the book being read.
+    pub language: language::Language,
     pub back: bool,
     /// What the runtime knows about the device, drawn above the top bar.
     ///
@@ -1296,6 +1298,7 @@ impl Chrome {
             status: if screen.reading { None } else { status },
             appearance: Appearance::Grey,
             scheme: Scheme::Light,
+            language: language::Language::ENGLISH,
             notice: None,
         }
     }
@@ -1307,8 +1310,15 @@ impl Chrome {
             status: None,
             appearance: Appearance::Grey,
             scheme: Scheme::Light,
+            language: language::Language::ENGLISH,
             notice: None,
         }
+    }
+
+    #[must_use]
+    pub const fn with_language(mut self, language: language::Language) -> Self {
+        self.language = language;
+        self
     }
 
     /// The same, with the runtime's notice card over it.
@@ -1366,6 +1376,7 @@ impl Chrome {
             )),
             appearance: Appearance::Grey,
             scheme: Scheme::Light,
+            language: language::Language::ENGLISH,
         }
     }
 }
@@ -2714,6 +2725,12 @@ impl Screen {
     /// secondary lines at caption size. Both passes run in the application
     /// and in the runtime alike, so the two still agree on what was drawn.
     fn layout_with_selected_font(&self, metrics: &DisplayMetrics, chrome: &Chrome) -> Layout {
+        language::during_layout(chrome.language, || {
+            self.layout_with_language(metrics, chrome)
+        })
+    }
+
+    fn layout_with_language(&self, metrics: &DisplayMetrics, chrome: &Chrome) -> Layout {
         if typography() < Typography::Quiet {
             return self.layout_once(metrics, chrome);
         }
@@ -3062,7 +3079,7 @@ impl Screen {
                 id: NodeId(0),
                 rect: band,
                 kind: LayoutKind::PagePosition,
-                text_lines: vec![format!("{page} of {of}")],
+                text_lines: vec![language::position(page, of)],
             });
             if page > 1 {
                 layout.nodes.push(LayoutNode {
@@ -4310,7 +4327,8 @@ fn layout_top_bar(
         && layout.prose_face == Face::Reading
         && !legacy_typography()
     {
-        let extra = measure_text("Back", FontSize::Body).0 + metrics.space(Space::Medium);
+        let extra = measure_text(language::caption("Back"), FontSize::Body).0
+            + metrics.space(Space::Medium);
         if title_width - extra >= 4 * control && FontSize::Body.line_height() <= height {
             if let Some(back) = layout
                 .nodes
@@ -4319,7 +4337,7 @@ fn layout_top_bar(
                 .find(|n| n.kind == LayoutKind::Back)
             {
                 back.rect.width += extra;
-                back.text_lines.push("Back".into());
+                back.text_lines.push(language::caption("Back").into());
                 title_x += extra;
                 title_width -= extra;
             }
@@ -12805,7 +12823,7 @@ fn layout_node(
             // unknown-length download, and a fabricated percentage is not.
             if let Some((received, total)) = transferred {
                 let text = match total {
-                    Some(total) => format!("{} of {}", byte_size(*received), byte_size(*total)),
+                    Some(total) => language::position(byte_size(*received), byte_size(*total)),
                     None => byte_size(*received),
                 };
                 let height = FontSize::Caption.line_height();
@@ -13210,9 +13228,9 @@ pub fn selection_bar_height(metrics: &DisplayMetrics) -> i32 {
 /// What the selection bar says about its count.
 fn selection_count_text(count: u32) -> String {
     if count == 0 {
-        "None selected".to_owned()
+        language::caption("None selected").to_owned()
     } else {
-        format!("{count} selected")
+        language::caption("{0} selected").replace("{0}", &count.to_string())
     }
 }
 
@@ -13473,7 +13491,7 @@ fn layout_options(
         text_lines: vec![if next == ActionId::from_name(language::NEXT_PAGE) {
             format!("{} / {pages}", page + 1)
         } else {
-            format!("{} of {pages}", page + 1)
+            language::position(page + 1, pages)
         }],
     });
     let side = min(metrics.touch_target_default(), width / 3);
@@ -13532,7 +13550,9 @@ fn code_caption_lines(caption: &str, width: i32) -> Vec<String> {
 /// The words a step indicator sets: "Step 2 of 4", and the step's name after
 /// a colon when it has one.
 fn steps_text(current: u8, total: u8, labels: &[String]) -> String {
-    let position = format!("Step {} of {total}", u16::from(current) + 1);
+    let position = language::caption("Step {0} of {1}")
+        .replace("{0}", &(u16::from(current) + 1).to_string())
+        .replace("{1}", &total.to_string());
     match labels
         .get(usize::from(current))
         .filter(|label| !label.is_empty())

@@ -1983,13 +1983,18 @@ impl AppState {
                         kobod::notices::room_on(Some(&base), self.typing.is_some()),
                     ) == kobod::notices::Room::Show
             })
-            .map(|(_, _, card)| card.clone());
+            .map(|(_, _, card)| {
+                let mut card = card.clone();
+                kobod::language::shell_message(self.language, &mut card.heading);
+                card
+            });
         self.chrome = kobo_ui::Chrome::for_screen(
             &base,
             listing || self.app_name == "launcher",
             Some(status),
         )
         .with_appearance(profile_appearance())
+        .with_language(self.language)
         .with_scheme(profile_scheme())
         .with_notice(notice);
     }
@@ -2026,6 +2031,12 @@ impl AppState {
             &self.app_name,
             self.top_bar,
         );
+        let name = if self.listing() {
+            "@shell"
+        } else {
+            &self.app_name
+        };
+        kobod::language::translate(self.language, &mut self.screen, name);
     }
 
     /// Draws the text field again, or the application's screen once it
@@ -2291,7 +2302,6 @@ impl AppState {
     }
 
     fn set_screen(&mut self, mut screen: Screen) {
-        kobod::language::translate(self.language, &mut screen, &self.app_name);
         screen.reading_font = screen
             .reading_font
             .and_then(|local| self.fonts.resolve(local));

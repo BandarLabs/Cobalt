@@ -68,8 +68,8 @@ struct PlanPane: View {
     private var verb: String {
         if plan.undo { return "Remove Cobalt" }
         if linking { return "Pair This Mac" }
-        guard reader.cobalt != nil else { return "Install Cobalt \(release)" }
-        return reader.standing == .current ? "Install Again" : "Update to \(release)"
+        guard reader.cobalt != nil else { return InterfaceLanguage.format("Install Cobalt {0}", "\(release)") }
+        return reader.standing == .current ? "Install Again" : InterfaceLanguage.format("Update to {0}", "\(release)")
     }
 
     var body: some View {
@@ -370,7 +370,7 @@ struct StageList: View {
                         .foregroundStyle(stage.state == .waiting ? .secondary : .primary)
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Step \(index + 1), \(stage.title), \(stage.state == .done ? "done" : stage.state == .current ? "in progress" : "not started")")
+                .accessibilityLabel(InterfaceLanguage.format("Step {0}, {1}, {2}", "\(index + 1)", "\(stage.title)", "\(stage.state == .done ? "done" : stage.state == .current ? "in progress" : "not started")"))
             }
         }
     }
@@ -432,7 +432,7 @@ struct SetupPane: View {
         guard let name = setup.savedAs, name.lowercased() != "kobo" else {
             return "Your Kobo is ready."
         }
-        return "\(name) is ready."
+        return InterfaceLanguage.format("{0} is ready.", "\(name)")
     }
 
     var body: some View {

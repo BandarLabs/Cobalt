@@ -93,7 +93,7 @@ struct ReaderPlace: View {
                     } label: {
                         Label("Eject".cobaltText, systemImage: "eject")
                     }
-                    .help("Eject the \(reader.model) so it can be unplugged")
+                    .help(InterfaceLanguage.format("Eject the {0} so it can be unplugged", "\(reader.model)"))
                     .disabled(store.reader.ejecting || store.running.contains { $0.kind == .reader })
                 }
             }
@@ -139,7 +139,7 @@ private struct SeveralReaders: View {
 
     var body: some View {
         Page {
-            Masthead("\(readers.count) readers are connected.") {
+            Masthead(InterfaceLanguage.format("{0} readers are connected.", "\(readers.count)")) {
                 HStack(alignment: .top, spacing: 20) {
                     ForEach(readers) { reader in
                         ReaderShell(screen: shellScreen(of: reader), width: 104)
@@ -153,7 +153,7 @@ private struct SeveralReaders: View {
                     ForEach(readers) { reader in
                         LabeledContent {
                             Button("Choose".cobaltText) { store.choose(volume: reader.volume) }
-                                .accessibilityLabel("Choose the \(reader.model), \(diskName(of: reader))")
+                                .accessibilityLabel(InterfaceLanguage.format("Choose the {0}, {1}", "\(reader.model)", "\(diskName(of: reader))"))
                         } label: {
                             Text(reader.model)
                             Text(summary(of: reader))
@@ -189,7 +189,7 @@ private struct OneReader: View {
                 Label("Connected via USB".cobaltText, systemImage: "cable.connector")
                     .font(.headline)
                 if let name = reader.savedAs {
-                    Text("Saved as “\(name)”").foregroundStyle(.secondary)
+                    Text(InterfaceLanguage.format("Saved as “{0}”", "\(name)")).foregroundStyle(.secondary)
                 }
                 if advice.primary == .install, reader.cobalt == nil, !locked {
                     Text("Review what Cobalt will install before making changes.".cobaltText)
@@ -365,7 +365,7 @@ private struct OneReader: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(locked)
             case .update:
-                Button("Update to \(store.computer?.release ?? "")…") { plan(false) }
+                Button(InterfaceLanguage.format("Update to {0}…", "\(store.computer?.release ?? "")")) { plan(false) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(locked)
@@ -419,8 +419,8 @@ struct SavedReaders: View {
                                 Image(systemName: "gearshape")
                             }
                             .buttonStyle(.borderless)
-                            .help("Settings for “\(link.name)”")
-                            .accessibilityLabel("Settings for \(link.name)")
+                            .help(InterfaceLanguage.format("Settings for “{0}”", "\(link.name)"))
+                            .accessibilityLabel(InterfaceLanguage.format("Settings for {0}", "\(link.name)"))
                             Menu {
                                 choices(for: link)
                             } label: {
@@ -429,8 +429,8 @@ struct SavedReaders: View {
                             .menuStyle(.borderlessButton)
                             .menuIndicator(.hidden)
                             .fixedSize()
-                            .help("Rename or forget “\(link.name)”")
-                            .accessibilityLabel("Options for \(link.name)")
+                            .help(InterfaceLanguage.format("Rename or forget “{0}”", "\(link.name)"))
+                            .accessibilityLabel(InterfaceLanguage.format("Options for {0}", "\(link.name)"))
                         }
                     } label: {
                         Text(link.name)
@@ -472,7 +472,7 @@ struct SavedReaders: View {
         switch store.reader.onWifi[link.name] {
         case .looking: return "Looking for your Kobo…"
         case .at(_, _, .cable): return "Connected via USB"
-        case .at(let address, _, let route): return "On \(route.name) at \(address)"
+        case .at(let address, _, let route): return InterfaceLanguage.format("On {0} at {1}", "\(route.name)", "\(address)")
         case .missing: return "Offline"
         case nil: return nil
         }
@@ -554,9 +554,9 @@ struct BatteryLevel: View {
                 .monospacedDigit()
         }
         .foregroundStyle(battery.charging ? Color.green : battery.percent <= 15 ? Color.red : Color.secondary)
-        .help("Battery \(Chrome.battery(battery)), when last connected")
+        .help(InterfaceLanguage.format("Battery {0}, when last connected", "\(Chrome.battery(battery))"))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Battery \(Chrome.battery(battery))")
+        .accessibilityLabel(InterfaceLanguage.format("Battery {0}", "\(Chrome.battery(battery))"))
     }
 }
 
@@ -571,7 +571,7 @@ extension Companion {
 extension Questions {
     static func renaming(_ name: String) -> (NSAlert, NSTextField) {
         let alert = NSAlert()
-        alert.messageText = "Rename “\(name)”"
+        alert.messageText = InterfaceLanguage.format("Rename “{0}”", "\(name)")
         alert.addButton(withTitle: "Rename")
         alert.addButton(withTitle: "Cancel")
         let field = NSTextField(string: name)
@@ -584,7 +584,7 @@ extension Questions {
 
     static func forgetting(_ name: String) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Forget “\(name)”?"
+        alert.messageText = InterfaceLanguage.format("Forget “{0}”?", "\(name)")
         alert.informativeText = "This Mac will stop sending files to your Kobo. Cobalt will stay installed."
         alert.addButton(withTitle: "Forget")
         alert.addButton(withTitle: "Cancel")

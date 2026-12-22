@@ -81,7 +81,7 @@ struct SidekickPanel: View {
                 do { try await Task.sleep(for: .seconds(8)) } catch { return }
             } while !Task.isCancelled
         }
-        .alert("Connect \(agent == "codex" ? "Codex" : "Claude Code") to Sidekick?", isPresented: $installing) {
+        .alert(InterfaceLanguage.format("Connect {0} to Sidekick?", "\(agent == "codex" ? "Codex" : "Claude Code")"), isPresented: $installing) {
             Button("Cancel".cobaltText, role: .cancel) {}
             Button("Connect".cobaltText) {
                 session.submit(target, "Connecting…", ToolCommand(["sidekick", "setup", agent]),
@@ -111,7 +111,7 @@ struct SidekickPanel: View {
             let output = String(decoding: try await command.run(), as: UTF8.self)
             guard on else { return ("Browse no longer renders web pages through this Mac.", nil) }
             if output.contains("not found just now") {
-                return ("Rendering is on. \(target.reader) is paired for it when it is next found.", nil)
+                return (InterfaceLanguage.format("Rendering is on. {0} is paired for it when it is next found.", "\(target.reader)"), nil)
             }
             var text = "Browse renders web pages through this Mac."
             if output.contains("Close Cobalt") { text += " Reopen Cobalt on your Kobo." }
@@ -139,10 +139,10 @@ struct PairSidekick: View {
     @State private var tailnet = false
 
     var body: some View {
-        Button("Pair \(target.reader)…") { pairing = true }
+        Button(InterfaceLanguage.format("Pair {0}…", "\(target.reader)")) { pairing = true }
             .sheet(isPresented: $pairing) {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Pair \(target.reader) with this Mac?").font(.title2.bold())
+                    Text(InterfaceLanguage.format("Pair {0} with this Mac?", "\(target.reader)")).font(.title2.bold())
                     Text("This updates the connection for Sidekick, Deck, Books and Paperterm. It replaces any previous Mac pairing for these apps.".cobaltText)
                         .fixedSize(horizontal: false, vertical: true)
                     Toggle("Use Tailscale only".cobaltText, isOn: $tailnet)
@@ -154,9 +154,9 @@ struct PairSidekick: View {
                         Button("Pair".cobaltText) {
                             pairing = false
                             let command = ToolCommand(["sidekick", "init"] + (tailnet ? ["--tailnet"] : []), reader: target.reader)
-                            session.perform(target, "Pairing \(target.reader)…") {
+                            session.perform(target, InterfaceLanguage.format("Pairing {0}…", "\(target.reader)")) {
                                 let output = String(decoding: try await command.run(), as: UTF8.self)
-                                var text = "Paired with \(target.reader)."
+                                var text = InterfaceLanguage.format("Paired with {0}.", "\(target.reader)")
                                 if output.contains("Close Cobalt") { text += " Reopen Cobalt on your Kobo." }
                                 if output.contains("earlier certificate") { text += " Stop and restart Sidekick on your Mac." }
                                 return (text, nil)

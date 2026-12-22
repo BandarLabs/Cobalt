@@ -7,7 +7,7 @@ extension ToolSession {
     /// ignore an unfamiliar option on a push, which must never send a preview.
     func previewChanges(_ app: PanelApp, reader: String, options: [String],
                         prepare: @escaping @Sendable (URL) async throws -> [String]) {
-        perform(ToolTarget(app: app, reader: reader), "Comparing with \(reader)…") {
+        perform(ToolTarget(app: app, reader: reader), InterfaceLanguage.format("Comparing with {0}…", "\(reader)")) {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: directory) }
@@ -40,7 +40,7 @@ struct LibraryActions: View {
                                        success: "Album preview saved.", show: out.appendingPathComponent("index.html"))
                     }
                     Button("Restore Previous Photos…".cobaltText) { restore = true }
-                        .confirmationDialog("Restore the previous photos on \(target.reader)?", isPresented: $restore) {
+                        .confirmationDialog(InterfaceLanguage.format("Restore the previous photos on {0}?", "\(target.reader)"), isPresented: $restore) {
                             Button("Restore Photos".cobaltText, role: .destructive) {
                                 session.perform(target, "Restoring photos…") {
                                     _ = try await ToolCommand(["frame", "restore"], reader: target.reader).run()
@@ -59,10 +59,10 @@ struct LibraryActions: View {
                         if let url = chooseFiles([.png], many: false).first { picture = url }
                     }
                     if let snapshot, let picture {
-                        Button("Send to \(target.reader)") {
+                        Button(InterfaceLanguage.format("Send to {0}", "\(target.reader)")) {
                             session.submit(target, "Sending sighting…",
                                            ToolCommand(["birds", "push", snapshot.path, picture.path], reader: target.reader),
-                                           success: "Sighting sent to \(target.reader).")
+                                           success: InterfaceLanguage.format("Sighting sent to {0}.", "\(target.reader)"))
                         }
                     }
                 }
@@ -100,7 +100,7 @@ struct LibraryActions: View {
                     if let synced {
                         Text("This updates the separate synced shelf. It leaves notes sent above alone.".cobaltText)
                             .foregroundStyle(.secondary)
-                        Button("Update Synced Shelf on \(target.reader)") {
+                        Button(InterfaceLanguage.format("Update Synced Shelf on {0}", "\(target.reader)")) {
                             session.submit(target, "Updating synced notes…",
                                            ToolCommand(["vault", "ingest", synced.path], reader: target.reader),
                                            success: "Synced notes updated.")
@@ -149,7 +149,7 @@ private struct CollectionActions: View {
                 Spacer()
                 Button("Send over Wi-Fi…".cobaltText) { useCable = false; replacing = true }
                 if mount != nil { Button("Copy over USB…".cobaltText) { useCable = true; replacing = true } }
-            }.confirmationDialog("Replace the collection on \(target.reader)?", isPresented: $replacing) {
+            }.confirmationDialog(InterfaceLanguage.format("Replace the collection on {0}?", "\(target.reader)"), isPresented: $replacing) {
                 Button("Replace Collection".cobaltText, role: .destructive) {
                     let command: ToolCommand
                     if useCable {
@@ -158,7 +158,7 @@ private struct CollectionActions: View {
                     } else {
                         command = ToolCommand(["flashcards", "push", collection.path], reader: target.reader)
                     }
-                    session.submit(target, "Copying collection…", command, success: "Collection copied to \(target.reader).")
+                    session.submit(target, "Copying collection…", command, success: InterfaceLanguage.format("Collection copied to {0}.", "\(target.reader)"))
                 }
             } message: { Text("This replaces every deck on the reader. Grades are kept.".cobaltText) }
         }
@@ -171,7 +171,7 @@ private struct CollectionActions: View {
                                success: "Review log saved.", show: out)
             }.disabled(mount == nil)
         }
-        if mount == nil { Text("Connect \(target.reader) over USB to save its review log.").foregroundStyle(.secondary) }
+        if mount == nil { Text(InterfaceLanguage.format("Connect {0} over USB to save its review log.", "\(target.reader)")).foregroundStyle(.secondary) }
     }
 
     private func convert(merge: Bool) {
@@ -211,7 +211,7 @@ private struct RemoveNote: View {
     var body: some View {
         let matches = notes.filter { query.isEmpty || $0.path.localizedCaseInsensitiveContains(query) }
         VStack(alignment: .leading, spacing: 12) {
-            Text("Notes on \(target.reader)").font(.title2.weight(.semibold))
+            Text(InterfaceLanguage.format("Notes on {0}", "\(target.reader)")).font(.title2.weight(.semibold))
             TextField("Find a note".cobaltText, text: $query)
             List(matches, selection: $selection) { note in Text(note.path).tag(note.id) }
             HStack {
@@ -219,12 +219,12 @@ private struct RemoveNote: View {
                 Button("Cancel".cobaltText) { dismiss() }.keyboardShortcut(.cancelAction)
                 if let note = matches.first(where: { $0.id == selection }) {
                     Button("Remove…".cobaltText, role: .destructive) { confirming = true }
-                        .confirmationDialog("Remove “\(note.path)” from \(target.reader)?", isPresented: $confirming) {
+                        .confirmationDialog(InterfaceLanguage.format("Remove “{0}” from {1}?", "\(note.path)", "\(target.reader)"), isPresented: $confirming) {
                             Button("Remove Note".cobaltText, role: .destructive) {
                                 session.perform(target, "Removing note…") {
                                     _ = try await ToolCommand(["vault", "rm", note.id], reader: target.reader).run()
                                     if store.panelReader == target.reader { await store.loadNotes() }
-                                    return ("Removed \(note.path).", nil)
+                                    return (InterfaceLanguage.format("Removed {0}.", "\(note.path)"), nil)
                                 }
                                 dismiss()
                             }

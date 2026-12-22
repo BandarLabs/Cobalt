@@ -109,7 +109,7 @@ final class Listener: ObservableObject {
             }
         } catch {
             stopEverything()
-            problem = (error as? ListeningError)?.sentence ?? "Recording could not start: \(error.localizedDescription)"
+            problem = (error as? ListeningError)?.sentence ?? InterfaceLanguage.format("Recording could not start: {0}", "\(error.localizedDescription)")
             return
         }
         clip = nil

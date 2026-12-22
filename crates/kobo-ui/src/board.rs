@@ -26,13 +26,14 @@ impl BoardMark {
     #[must_use]
     pub fn description(self) -> String {
         match self {
-            Self::Empty => "empty".into(),
-            Self::Filled => "filled".into(),
-            Self::Crossed => "crossed out".into(),
-            Self::Dot => "dot".into(),
+            Self::Empty => crate::language::caption("empty").into(),
+            Self::Filled => crate::language::caption("filled").into(),
+            Self::Crossed => crate::language::caption("crossed out").into(),
+            Self::Dot => crate::language::caption("dot").into(),
             Self::Value(value) => value.to_string(),
             Self::Notes(bits) => format!(
-                "notes {}",
+                "{} {}",
+                crate::language::caption("notes"),
                 (0..32)
                     .filter(|bit| bits & (1 << bit) != 0)
                     .map(|bit| (bit + 1).to_string())
@@ -175,11 +176,17 @@ pub(super) fn layout(
             height: cell,
         };
         let description = format!(
-            "Row {}, column {}, {}{}",
+            "{} {}, {} {}, {}{}",
+            crate::language::caption("Row"),
             i32::from(board.row_start) + row + 1,
+            crate::language::caption("column"),
             i32::from(board.column_start) + column + 1,
             value.mark.description(),
-            if value.given { ", given" } else { "" }
+            if value.given {
+                format!(", {}", crate::language::caption("given"))
+            } else {
+                String::new()
+            }
         );
         layout.nodes.push(LayoutNode {
             id,
@@ -214,7 +221,11 @@ pub(super) fn layout(
                     height: cell,
                 }
             };
-            let axis = if vertical { "Column" } else { "Row" };
+            let axis = if vertical {
+                "Column"
+            } else {
+                crate::language::caption("Row")
+            };
             let start = if vertical {
                 board.column_start
             } else {
@@ -381,7 +392,10 @@ pub(super) fn draw_mark(
         }
         BoardMark::Notes(bits) => draw_centered(
             surface,
-            &[bits.count_ones().to_string(), "notes".into()],
+            &[
+                bits.count_ones().to_string(),
+                crate::language::caption("notes").into(),
+            ],
             rect,
             FontSize::Caption,
             tone::INK,

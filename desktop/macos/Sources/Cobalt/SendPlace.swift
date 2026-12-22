@@ -127,7 +127,7 @@ struct SendPlace: View {
                     .disabled(busy)
                     .frame(maxWidth: 320)
                 } else if let reader = info.readers.first {
-                    Text(reader.name.lowercased() == "kobo" ? "Send to your Kobo" : "Send to \(reader.name)").font(Faces.reader(22))
+                    Text(reader.name.lowercased() == "kobo" ? "Send to your Kobo" : InterfaceLanguage.format("Send to {0}", "\(reader.name)")).font(Faces.reader(22))
                 }
                 Spacer(minLength: 0)
             }
@@ -198,10 +198,10 @@ private struct FileWell: View {
                     idle(problem)
                 case .uploading(let name, let size, let sent):
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Preparing \(name), \(Advice.fileSize(size))")
+                        Text(InterfaceLanguage.format("Preparing {0}, {1}", "\(name)", "\(Advice.fileSize(size))"))
                             .font(.headline)
                         ProgressView(value: Double(sent), total: Double(max(size, 1)))
-                            .accessibilityLabel("Preparing \(name)")
+                            .accessibilityLabel(InterfaceLanguage.format("Preparing {0}", "\(name)"))
                     }
                 case .asking(let upload, let to):
                     ask(upload, to: to)
@@ -247,18 +247,18 @@ private struct FileWell: View {
         VStack(alignment: .leading, spacing: 10) {
             if let choices = upload.choices, !choices.isEmpty {
                 let chosen = choices.first { $0.name == to }
-                Text("\(upload.name) could go to more than one app.")
+                Text(InterfaceLanguage.format("{0} could go to more than one app.", "\(upload.name)"))
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                 Picker("Send it to".cobaltText, selection: Binding(get: { to ?? "" }, set: { store.choose(app: $0) })) {
                     ForEach(choices) { app in
-                        Text(app.purpose.map { "\(app.title), for \($0)" } ?? app.title).tag(app.name)
+                        Text(app.purpose.map { InterfaceLanguage.format("{0}, for {1}", "\(app.title)", "\($0)") } ?? app.title).tag(app.name)
                     }
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
                 if let chosen, let replaces = chosen.replaces {
-                    Text("Sending this file replaces the current \(replaces) in \(chosen.title).")
+                    Text(InterfaceLanguage.format("Sending this file replaces the current {0} in {1}.", "\(replaces)", "\(chosen.title)"))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -271,7 +271,7 @@ private struct FileWell: View {
                 }
             } else if let app = upload.app {
                 let replaces = app.replaces ?? "file"
-                Text("Sending \(upload.name) replaces the current \(replaces) in \(app.title).")
+                Text(InterfaceLanguage.format("Sending {0} replaces the current {1} in {2}.", "\(upload.name)", "\(replaces)", "\(app.title)"))
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
@@ -348,7 +348,7 @@ private struct WaitingSection: View {
                 .buttonStyle(.borderless)
                 .disabled(busy || store.send.removing != nil)
                 .help("Remove this item without sending it.".cobaltText)
-                .accessibilityLabel("Remove \(item.title) from the queue")
+                .accessibilityLabel(InterfaceLanguage.format("Remove {0} from the queue", "\(item.title)"))
             }
         }
         .contextMenu {

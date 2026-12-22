@@ -112,7 +112,7 @@ struct ReaderSettingsSheet: View {
             HStack {
                 if store.panels.changing != nil {
                     ProgressView().controlSize(.small)
-                    Text(store.panels.changing == Companion.updateNow ? "Checking for updates…" : "Saving on \(name)…").foregroundStyle(.secondary)
+                    Text(store.panels.changing == Companion.updateNow ? "Checking for updates…" : InterfaceLanguage.format("Saving on {0}…", "\(name)")).foregroundStyle(.secondary)
                 } else if !store.panels.problem.isEmpty {
                     ProblemRow(text: store.panels.problem)
                 } else if !unanswered, let status = syncStatus {
@@ -256,7 +256,7 @@ private struct SleepSection: View {
                         set: { minutes in Task { await store.changeReader("sleep.after", to: String(minutes)) } }
                     )) {
                         ForEach(sleep.afterChoices, id: \.self) { minutes in
-                            Text(minutes == 60 ? "1 hour" : "\(minutes) minutes").tag(minutes)
+                            Text(minutes == 60 ? "1 hour" : InterfaceLanguage.format("{0} minutes", "\(minutes)")).tag(minutes)
                         }
                     }
                     .disabled(changing)
@@ -587,10 +587,10 @@ private struct SoftwareUpdateSection: View {
             if asking { ProgressView().controlSize(.small) }
             Button("Check and Update…".cobaltText) { confirmingUpdate = true }
                 .disabled(reading.busy || store.panels.changing != nil || store.panels.updates.busy || !store.panels.updates.problem.isEmpty)
-                .confirmationDialog("Update \(store.panels.reader) from the \(channel) channel?", isPresented: $confirmingUpdate) {
+                .confirmationDialog(InterfaceLanguage.format("Update {0} from the {1} channel?", "\(store.panels.reader)", "\(channel)"), isPresented: $confirmingUpdate) {
                     Button("Check and Update".cobaltText) { Task { await store.askForUpdate() } }
                 } message: {
-                    Text("If a newer \(channel) release is available, your Kobo will download it when idle and use it the next time Cobalt starts. This works even if automatic updates are off.")
+                    Text(InterfaceLanguage.format("If a newer {0} release is available, your Kobo will download it when idle and use it the next time Cobalt starts. This works even if automatic updates are off.", "\(channel)"))
                 }
         }
         if !store.panels.updateSaid.isEmpty { Notice(store.panels.updateSaid) }
@@ -646,7 +646,7 @@ private struct ReleaseNotesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Cobalt \(release.version) available").font(.headline)
+                Text(InterfaceLanguage.format("Cobalt {0} available", "\(release.version)")).font(.headline)
                 Spacer()
                 if let url = URL(string: release.url), !release.url.isEmpty {
                     Link("Release Page", destination: url)
@@ -728,7 +728,7 @@ private struct BackupSection: View {
             }
         } message: {
             if asking == "restore" {
-                Text("Restore app data from \(backup?.takenDate?.formatted(date: .abbreviated, time: .shortened) ?? "before"). Close Cobalt on your Kobo and leave Wi-Fi on. Cobalt will back up the current data before restoring.")
+                Text(InterfaceLanguage.format("Restore app data from {0}. Close Cobalt on your Kobo and leave Wi-Fi on. Cobalt will back up the current data before restoring.", "\(backup?.takenDate?.formatted(date: .abbreviated, time: .shortened) ?? "before")"))
             } else {
                 Text("Repair restores the Cobalt shortcut in the Kobo menu. Cobalt backs up your data first and leaves app data intact.".cobaltText)
             }

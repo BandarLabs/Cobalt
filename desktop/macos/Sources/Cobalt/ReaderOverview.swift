@@ -20,7 +20,7 @@ struct ReaderOverview: View {
                     if let nearby {
                         let route = store.reader.onWifi[nearby]?.route ?? .wifi
                         let connection = route.name
-                        Label(single == nil ? "\(nearby) via \(connection)" : "Connected via \(connection)",
+                        Label(single == nil ? InterfaceLanguage.format("{0} via {1}", "\(nearby)", "\(connection)") : InterfaceLanguage.format("Connected via {0}", "\(connection)"),
                               systemImage: route.symbol)
                         if case .at(_, let battery?, _) = store.reader.onWifi[nearby] {
                             BatteryLevel(battery: battery)
@@ -31,7 +31,7 @@ struct ReaderOverview: View {
                     } else if !store.reader.scanError.isEmpty {
                         Label("Couldn’t find readers".cobaltText, systemImage: "wifi.exclamationmark")
                     } else if single == nil, let name = store.panelReader, store.reader.onWifi[name] == .missing {
-                        Label("\(name) is offline", systemImage: "wifi.slash")
+                        Label(InterfaceLanguage.format("{0} is offline", "\(name)"), systemImage: "wifi.slash")
                     } else {
                         Label("Offline".cobaltText, systemImage: "wifi.slash")
                     }
@@ -95,7 +95,7 @@ struct ReaderOverview: View {
                     }
                     Section("Connection".cobaltText) {
                         if case .at(let address, _, let route) = store.reader.onWifi[single.name], route != .cable {
-                            LabeledContent("\(route.name) address") { Text(address).textSelection(.enabled) }
+                            LabeledContent(InterfaceLanguage.format("{0} address", "\(route.name)")) { Text(address).textSelection(.enabled) }
                         }
                         HStack {
                             Menu("More Actions".cobaltText) {
@@ -114,7 +114,7 @@ struct ReaderOverview: View {
                         LabeledContent {
                             Button("View Queue".cobaltText) { store.place = .send }
                         } label: {
-                            Text(info.waiting.count == 1 ? "1 item waiting" : "\(info.waiting.count) items waiting")
+                            Text(info.waiting.count == 1 ? "1 item waiting" : InterfaceLanguage.format("{0} items waiting", "\(info.waiting.count)"))
                             Text("Open Cobalt on your Kobo to receive queued items.".cobaltText)
                         }
                     }

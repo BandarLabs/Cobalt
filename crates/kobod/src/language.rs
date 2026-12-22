@@ -40,18 +40,34 @@ pub fn save(
     Some(result)
 }
 
-/// Translate UI control captions only. The text in a paragraph, input, book,
-/// terminal, quotation or selection is data, even when it matches a label.
+mod catalog;
+use catalog::Catalog;
+
+/// Translate a shell message without touching associated data such as a book title.
+pub fn shell_message(language: Language, text: &mut String) {
+    if language != Language::default() {
+        Catalog::for_language(language).replace(text, "@shell", false);
+    }
+}
+
+/// Translate the temporary display copy. The app and the retained screen keep
+/// their original values, so returning to an app after a language change is safe.
 pub fn translate(language: Language, screen: &mut kobo_ui::Screen, app: &str) {
     if language == Language::default()
         || screen.id == kobo_ui::ActionId::from_name("cobalt-language").0
     {
         return;
     }
-    let words = Catalog::for_language(language);
+    let keyboard = screen.id == kobo_ui::ActionId::from_name("cobalt.keyboard").0;
+    let words = Captions {
+        catalog: Catalog::for_language(language),
+        app: if keyboard { "@shell" } else { app },
+    };
     if let Some(bar) = &mut screen.top_bar {
-        if matches!(app, "settings" | "launcher" | "store") {
+        if keyboard {
             words.replace(&mut bar.title);
+        } else if !screen.reading {
+            words.owned(&mut bar.title);
         }
         for item in &mut bar.actions {
             words.replace(&mut item.label);
@@ -71,38 +87,46 @@ pub fn translate(language: Language, screen: &mut kobo_ui::Screen, app: &str) {
     // Only the Settings home list is entirely made of fixed control titles.
     // Subpages can include network names and other owner data.
     let home = app == "settings" && screen.id == kobo_ui::ActionId::from_name("settings").0;
-    words.nodes(&mut screen.nodes, home);
+    words.nodes(&mut screen.nodes, home, screen.reading);
     if let Some(overlay) = &mut screen.overlay {
-        words.nodes(&mut overlay.nodes, false);
+        words.replace(&mut overlay.title);
+        words.nodes(&mut overlay.nodes, false, false);
     }
 }
 
-struct Catalog {
-    labels: std::collections::HashMap<&'static str, &'static str>,
+struct Captions<'a> {
+    catalog: std::sync::Arc<Catalog>,
+    app: &'a str,
 }
 
-impl Catalog {
-    fn for_language(language: Language) -> &'static Self {
-        use std::sync::OnceLock;
-        static TABLES: OnceLock<Vec<OnceLock<Catalog>>> = OnceLock::new();
-        let tables = TABLES.get_or_init(|| Language::all().map(|_| OnceLock::new()).collect());
-        let index = Language::all()
-            .position(|item| item == language)
-            .expect("supported language");
-        tables[index].get_or_init(|| Self {
-            labels: include_str!("../../../locales/reader.tsv")
-                .lines()
-                .filter_map(|line| {
-                    let key = line.split_once('\t')?.0;
-                    Some((key, line.split('\t').nth(index)?))
-                })
-                .collect(),
-        })
+impl Captions<'_> {
+    // The role identifies these as controls. Labels shared by all apps are OK.
+    fn replace(&self, value: &mut String) {
+        self.catalog.replace(value, self.app, true);
     }
 
-    fn replace(&self, word: &mut String) {
-        if let Some(&value) = self.labels.get(word.as_str()) {
-            value.clone_into(word);
+    // Text mixed with content must be a known message from this specific app.
+    fn owned(&self, value: &mut String) {
+        self.catalog.replace(value, self.app, false);
+    }
+
+    fn keyboard(&self, label: &mut String) {
+        let key = match label.as_str() {
+            "space" => "Space",
+            "shift" => "Shift",
+            "enter" => "Enter",
+            "back" => "Back",
+            "left" => "Left",
+            "right" => "Right",
+            "up" => "Up",
+            "down" => "Down",
+            "esc" => "Escape",
+            "ctrl" => "Control",
+            "tab" => "Tab",
+            _ => label.as_str(),
+        };
+        if let Some(word) = self.catalog.literal(key) {
+            word.clone_into(label);
         }
     }
 
@@ -120,10 +144,10 @@ impl Catalog {
         if action == ActionId::from_name("light") || action == ActionId::from_name("battery") {
             if let Some((level, status)) = value.split_once(" · ") {
                 if let Some(scale) = status.strip_prefix("Warmth ") {
-                    if let Some(word) = self.labels.get("Warmth") {
+                    if let Some(word) = self.catalog.literal("Warmth") {
                         *value = format!("{level} · {word} {}", scale.replace(" of ", "/"));
                     }
-                } else if let Some(word) = self.labels.get(status) {
+                } else if let Some(word) = self.catalog.literal(status) {
                     *value = format!("{level} · {word}");
                 }
                 return;
@@ -132,17 +156,127 @@ impl Catalog {
         self.replace(value);
     }
 
-    fn nodes(&self, nodes: &mut [kobo_ui::Node], home: bool) {
+    fn rows(&self, rows: &mut [kobo_ui::Row], home: bool) {
+        for row in rows {
+            if let Some(button) = &mut row.button {
+                self.replace(&mut button.label);
+            }
+            if home {
+                self.replace(&mut row.title);
+                self.setting(row.action, &mut row.summary);
+                if let Some(value) = &mut row.trailing {
+                    self.setting(row.action, value);
+                }
+            } else {
+                self.owned(&mut row.title);
+                self.owned(&mut row.summary);
+                if let Some(value) = &mut row.trailing {
+                    self.owned(value);
+                }
+            }
+        }
+    }
+
+    fn rich(&self, text: &mut String, spans: &mut [kobo_ui::RichTextSpan]) {
+        // Ranges are byte offsets in the source. Only remap a full run or
+        // the emphasized lead of a release note, never a book's annotations.
+        match spans {
+            [] => self.owned(text),
+            [span] if span.start == 0 && span.end == text.len() => {
+                self.owned(text);
+                span.end = text.len();
+            }
+            [span] if self.app == "launcher" && span.start == 0 => {
+                self.owned(text);
+                span.end = text.find(':').map_or(text.len(), |end| end + 1);
+            }
+            _ => {}
+        }
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one traversal of the screen's controls"
+    )]
+    fn nodes(&self, nodes: &mut [kobo_ui::Node], home: bool, reading: bool) {
         use kobo_ui::Node;
         for node in nodes {
             match node {
-                Node::Button { label, .. }
-                | Node::Activity { label, .. }
-                | Node::Stepper { label, .. } => self.replace(label),
-                Node::Card { children, .. } => self.nodes(children, home),
+                Node::Button { label, .. } => self.replace(label),
+                Node::Stepper {
+                    label, less, more, ..
+                } => {
+                    self.replace(label);
+                    self.replace(&mut less.label);
+                    self.replace(&mut more.label);
+                }
+                Node::Activity {
+                    label,
+                    cancel,
+                    failure,
+                    ..
+                } => {
+                    self.replace(label);
+                    if let Some(cancel) = cancel {
+                        self.replace(&mut cancel.label);
+                    }
+                    if let Some(failure) = failure {
+                        self.replace(&mut failure.reason);
+                    }
+                }
+                Node::Splash { title, summary, .. } => {
+                    self.replace(title);
+                    self.replace(summary);
+                }
+                Node::Code { caption, .. } => self.replace(caption),
+                Node::Grid { cells, .. }
+                    if !reading
+                        || matches!(self.app, "draft" | "@shell" | "terminal" | "paperterm") =>
+                {
+                    for cell in cells {
+                        if cell.label.len() > 1 {
+                            if matches!(
+                                self.app,
+                                "terminal" | "paperterm" | "draft" | "morse" | "@shell"
+                            ) {
+                                self.keyboard(&mut cell.label);
+                            } else {
+                                self.owned(&mut cell.label);
+                            }
+                        }
+                    }
+                }
+                Node::Table { rows, .. } if !reading => {
+                    for row in rows
+                        .iter_mut()
+                        .filter(|row| row.header && row.spans.is_empty())
+                    {
+                        for cell in &mut row.cells {
+                            self.owned(cell);
+                        }
+                    }
+                }
+                Node::TileGrid { tiles, .. } => {
+                    for tile in tiles {
+                        if self.app == "launcher" {
+                            self.replace(&mut tile.label);
+                        } else {
+                            self.owned(&mut tile.label);
+                        }
+                        self.owned(&mut tile.badge);
+                        self.owned(&mut tile.subtitle);
+                        self.owned(&mut tile.value);
+                    }
+                }
+                Node::PagedList { items, .. } if !reading => {
+                    for item in items {
+                        self.owned(item);
+                    }
+                }
+                Node::Card { children, .. } => self.nodes(children, home, reading),
                 Node::Band { slots, .. } => {
                     for slot in slots {
-                        self.nodes(&mut slot.nodes, home);
+                        self.nodes(&mut slot.nodes, home, reading);
                     }
                 }
                 Node::Chips { chips, .. } | Node::Tabs { tabs: chips, .. } => {
@@ -162,7 +296,12 @@ impl Catalog {
                         self.replace(value);
                     }
                 }
-                Node::Section { title, link, .. } => {
+                Node::Section {
+                    title, value, link, ..
+                } => {
+                    if let Some(v) = value {
+                        self.owned(v);
+                    }
                     self.replace(title);
                     if let Some(link) = link {
                         self.replace(&mut link.label);
@@ -175,22 +314,19 @@ impl Catalog {
                     }
                 }
                 Node::Facts { entries, .. } => {
-                    for (key, _) in entries {
+                    for (key, value) in entries {
                         self.replace(key);
+                        self.owned(value);
                     }
                 }
-                Node::Rows { rows, .. } => {
-                    for row in rows {
-                        if let Some(button) = &mut row.button {
-                            self.replace(&mut button.label);
-                        }
-                        if home {
-                            self.replace(&mut row.title);
-                            self.setting(row.action, &mut row.summary);
-                            if let Some(value) = &mut row.trailing {
-                                self.setting(row.action, value);
-                            }
-                        }
+                Node::Rows { rows, .. } => self.rows(rows, home),
+                Node::Options {
+                    prompt, options, ..
+                } => {
+                    self.replace(prompt);
+                    for option in options {
+                        self.owned(&mut option.label);
+                        self.owned(&mut option.summary);
                     }
                 }
                 Node::Toggle { label, summary, .. } => {
@@ -203,8 +339,14 @@ impl Catalog {
                     }
                 }
                 Node::Choice {
-                    prompt, options, ..
+                    prompt,
+                    options,
+                    freeform,
+                    ..
                 } => {
+                    if let Some(input) = freeform {
+                        self.replace(&mut input.placeholder);
+                    }
                     self.replace(prompt);
                     for item in options {
                         self.replace(&mut item.label);
@@ -217,6 +359,24 @@ impl Catalog {
                 }
                 Node::Heading { text, .. } | Node::Secondary { text, .. } if home => {
                     self.replace(text);
+                }
+                Node::Heading { text, .. } | Node::Secondary { text, .. } if !reading => {
+                    self.owned(text);
+                }
+                Node::Text { text, links, .. } if !reading && links.is_empty() => self.owned(text),
+                Node::RichText {
+                    text,
+                    spans,
+                    links,
+                    selection,
+                    formulae,
+                    ..
+                } if (!reading || self.app == "draft")
+                    && links.is_empty()
+                    && selection.is_none()
+                    && formulae.is_empty() =>
+                {
+                    self.rich(text, spans);
                 }
                 _ => {}
             }
@@ -273,5 +433,57 @@ mod tests {
         assert_eq!(source, screen);
         translate(german, &mut screen, "settings");
         assert!(matches!(&screen.nodes[0],Node::Secondary{text,..} if text=="Sprache"));
+    }
+    #[test]
+    fn app_labels_and_nested_counters_follow_the_selected_language() {
+        use super::catalog::Catalog;
+        let german = Catalog::for_language(Language::find("de").unwrap());
+        for (app, source, expected) in [
+            ("sudoku", "Sudoku · Easy 1", "Sudoku · Leicht 1"),
+            (
+                "sudoku",
+                "Choose a square · 53 left",
+                "Feld auswählen · Noch 53",
+            ),
+            (
+                "logicpack",
+                "One loop · 0 of 105 solved",
+                "Eine Schleife · Gelöst: 0/105",
+            ),
+            ("store", "Installed 52", "Installiert: 52"),
+            ("settings", "News from my book", "News from my book"),
+        ] {
+            let mut word = source.to_string();
+            german.replace(&mut word, app, app == "store");
+            assert_eq!(word, expected);
+        }
+    }
+
+    #[test]
+    fn every_language_covers_launcher_and_app_controls() {
+        for lang in Language::all().skip(1) {
+            let catalog = Catalog::for_language(lang);
+            for key in [
+                "App Store",
+                "Settings",
+                "Choose a language",
+                "Open apps",
+                "Add",
+                "Save",
+                "Cancel",
+                "Delete",
+                "Choose a square",
+                "How to play",
+                "Search",
+                "Remove",
+                "Try again",
+                "Return to Kobo",
+            ] {
+                let word = catalog
+                    .literal(key)
+                    .unwrap_or_else(|| panic!("missing {key}"));
+                assert_ne!(word, key, "{}: {key}", lang.tag());
+            }
+        }
     }
 }

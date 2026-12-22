@@ -76,9 +76,9 @@ struct DeckPanel: View {
                 HStack {
                     Button("Reload".cobaltText) { Task { await load() } }
                     Spacer()
-                    Button("Send Layout to \(target.reader)") {
+                    Button(InterfaceLanguage.format("Send Layout to {0}", "\(target.reader)")) {
                         session.submit(target, "Sending layout…", ToolCommand(["deck", "push"], reader: target.reader),
-                                       success: "Layout sent to \(target.reader).")
+                                       success: InterfaceLanguage.format("Layout sent to {0}.", "\(target.reader)"))
                     }.disabled(page == nil)
                 }
             }

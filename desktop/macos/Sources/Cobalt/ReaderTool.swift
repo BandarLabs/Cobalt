@@ -56,7 +56,7 @@ extension ToolSession {
         perform(target, progress) {
             let data = try await command.run()
             let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if Advice.keptWaiting(text) != nil { return ("Queued for \(target.reader). Open Send to Kobo to see progress.", nil) }
+            if Advice.keptWaiting(text) != nil { return (InterfaceLanguage.format("Queued for {0}. Open Send to Kobo to see progress.", "\(target.reader)"), nil) }
             return (success ?? (text.isEmpty ? "Done." : String(text.prefix(1000))), show)
         }
     }

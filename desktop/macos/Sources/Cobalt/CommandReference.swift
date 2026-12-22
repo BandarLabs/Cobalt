@@ -76,9 +76,9 @@ struct CommandReference: View {
             HStack {
                 if let entry {
                     if let panel = panel(for: entry.id), store.readerTools.contains(panel) {
-                        Button("Open \(panel.title)") { desk.showCommands = false; store.panel = panel }
+                        Button(InterfaceLanguage.format("Open {0}", "\(panel.title)")) { desk.showCommands = false; store.panel = panel }
                     } else if let place = place(for: entry.id) {
-                        Button("Open \(place.title)") {
+                        Button(InterfaceLanguage.format("Open {0}", "\(place.title)")) {
                             desk.showCommands = false
                             store.panel = nil
                             store.place = place
@@ -106,7 +106,7 @@ struct CommandReference: View {
                 commands = CommandGuide.parse(try await CommandGuide.help(at: executable))
                 if commands.isEmpty { problem = "This version of kobo has no command reference." }
                 selected = commands.first?.id
-            } catch { problem = "Couldn’t read help from \(executable.path)." }
+            } catch { problem = InterfaceLanguage.format("Couldn’t read help from {0}.", "\(executable.path)") }
         }
         .onChange(of: query) { _ in selected = entry?.id }
         .task(id: entry?.id) {

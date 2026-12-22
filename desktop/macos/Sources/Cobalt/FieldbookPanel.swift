@@ -34,10 +34,10 @@ struct FieldbookPanel: View {
                         }
                     }
                     Toggle("Replace all field packs on your Kobo".cobaltText, isOn: $replace)
-                    Button(replace ? "Review and Send…" : "Send to \(target.reader)") {
+                    Button(replace ? "Review and Send…" : InterfaceLanguage.format("Send to {0}", "\(target.reader)")) {
                         if replace { confirming = true } else { send(pack) }
                     }.buttonStyle(.borderedProminent)
-                        .confirmationDialog("Replace all field packs on \(target.reader)?", isPresented: $confirming) {
+                        .confirmationDialog(InterfaceLanguage.format("Replace all field packs on {0}?", "\(target.reader)"), isPresented: $confirming) {
                             Button("Replace and Send".cobaltText, role: .destructive) { send(pack) }
                         }
                 }
@@ -89,6 +89,6 @@ struct FieldbookPanel: View {
     private func send(_ pack: URL) {
         session.submit(target, "Sending field pack…",
                        ToolCommand(["fieldbook", "push", pack.path] + (replace ? ["--replace"] : []), reader: target.reader),
-                       success: "Field pack sent to \(target.reader).")
+                       success: InterfaceLanguage.format("Field pack sent to {0}.", "\(target.reader)"))
     }
 }

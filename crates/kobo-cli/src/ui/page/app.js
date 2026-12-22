@@ -139,12 +139,12 @@ function upload(path, file, progressed) {
     request.setRequestHeader("X-Kobo-Token", token);
     request.setRequestHeader("Content-Type", "application/octet-stream");
     request.upload.onprogress = event => progressed(event.loaded, event.total);
-    request.onerror = () => reject(new Refused("The file could not be handed over. Check that it is still where it was and try again.", 0));
+    request.onerror = () => reject(new Refused(translated("The file could not be handed over. Check that it is still where it was and try again."), 0));
     request.onload = () => {
       let body = null;
       try { body = JSON.parse(request.responseText); } catch { body = null; }
       if (request.status === 200) resolve(body ?? {});
-      else reject(new Refused(body?.error || `The file was refused (${request.status}).`, request.status));
+      else reject(new Refused(body?.error || formatMessage("The file was refused ({0}).", request.status), request.status));
     };
     request.send(file);
   });
@@ -185,6 +185,11 @@ function translated(source, tag = language) {
   return messages.get(source)?.[index] ?? source;
 }
 
+// Use a callback so braces and replacement characters in filenames stay literal.
+function formatMessage(key, ...values) {
+  return translated(key).replace(/\{(\d+)\}/g, (_, index) => String(values[index]));
+}
+
 function languageDialog(first) {
   let draft = language;
   const heading = h("h2", { id: "language-title" });
@@ -197,6 +202,9 @@ function languageDialog(first) {
       await change("/api/language/set", { tag: draft });
       language = draft;
       applyLanguage();
+      search.placeholder = translated("Name or what it is for");
+      appsTools.querySelector("label").textContent = translated("Find an app");
+      appsBack.querySelector("a").textContent = translated("All apps");
       dialog.close();
       show(view);
     } catch {
@@ -244,7 +252,7 @@ applyLanguage();
 
 // A sentence with any web address in it made a link that opens outside.
 const prose = text =>
-  linked(text).map(part => (part.href ? h("a", { href: part.href, target: "_blank", rel: "noopener noreferrer" }, part.text) : part.text));
+  linked(translated(text)).map(part => (part.href ? h("a", { href: part.href, target: "_blank", rel: "noopener noreferrer" }, part.text) : part.text));
 
 // A path, allowed to wrap after each of its slashes and nowhere stranger.
 const pathText = path => path.split("/").flatMap((piece, index) => (index === 0 ? [piece] : ["/", h("wbr"), piece]));
@@ -304,7 +312,7 @@ function follow(id, draw, finished) {
 function jobView(job, { done, waiting, extra, after, back, again }) {
   if (!job.running && !job.ok) {
     return [
-      h("h2", null, `${job.title} did not finish.`),
+      h("h2", null, formatMessage("{0} did not finish.", job.title)),
       note(whyFailed(job) || translated("The command stopped without saying why."), true),
       after && h("p", { class: "reading" }, after),
       h("details", { class: "whole" }, h("summary", null, translated("Details")), said(job.text)),
@@ -315,7 +323,7 @@ function jobView(job, { done, waiting, extra, after, back, again }) {
   return [
     h("h2", null, job.running ? job.title || translated("Working") : done),
     job.running && h("div", { class: "working", role: "progressbar", "aria-label": job.title }),
-    job.running && h("p", { class: "quiet" }, report.length === 0 ? `${waiting} ` : "", `${elapsed(Date.now() - job.started)} so far.`),
+    job.running && h("p", { class: "quiet" }, report.length === 0 ? `${waiting} ` : "", formatMessage("{0} so far.", elapsed(Date.now() - job.started))),
     !job.running && extra,
     said(next),
     report.length > 0 && h("details", { class: "whole" }, h("summary", null, translated("What was done to the reader")), said(report)),
@@ -430,12 +438,12 @@ function dashboard() {
           ? translated("Connected via ") + (reader.via === "wifi" ? "Wi-Fi" : reader.via === "tailscale" ? "Tailscale" : "USB") : translated("Waiting for reader")),
       h("h2", null, view.state.saved.length > 1 ? readerPicker(name) : name),
       Number.isFinite(battery) && h("p", { class: "charge" },
-        h("meter", { min: 0, max: 100, value: battery, "aria-label": translated("Battery") }), battery + (reader.battery.charging ? "% · Charging" : "% battery")),
-      !connected && !desk.looking && h("p", null, "Wake your Kobo and connect to Wi-Fi."),
+        h("meter", { min: 0, max: 100, value: battery, "aria-label": translated("Battery") }), battery + (reader.battery.charging ? translated("% · Charging") : translated("% battery"))),
+      !connected && !desk.looking && h("p", null, translated("Wake your Kobo and connect to Wi-Fi.")),
       h("div", { class: "actions" }, link([symbol("send"),translated("Send to Kobo")], "send", "button primary"),
         button([symbol("scan"),translated("Find readers")], locate, { disabled: desk.looking })))),
     note(desk.problem, true),
-    h("h3", null, "Quick access"),
+    h("h3", null, translated("Quick access")),
     h("div",{class:"shortcuts"},[
       [translated("Apps"), translated("Browse and install apps"), "apps","apps"],
       [translated("Display & sleep"), translated("Wallpaper and sleep timer"), "settings", "sleep"],
@@ -539,7 +547,7 @@ function openPanel() {
         query.set("fit", fit.value);
         query.set("album", album.value);
       }
-      run(() => upload(`/api/app/file?${query}`, file, sent => feedback(`Uploading ${fileSize(sent)}`)));
+      run(() => upload(`/api/app/file?${query}`, file, sent => feedback(formatMessage("Uploading {0}", fileSize(sent)))));
     } });
     return h("div", { class: "actions" }, app === "frame" && [album, fit], field, primary(title, () => field.click()));
   };
@@ -550,7 +558,7 @@ function openPanel() {
     const current = pictures.find(p => p.name === paper.chosen);
     return [
       group(pick(translated("Appearance"), "sleep.appearance", data.appearance, [["light", translated("Light")], ["dark", translated("Dark")], ["auto", translated("Automatic")]]),
-        pick(translated("Sleep after"), "sleep.after", data.after_minutes, data.after_choices.map(n => [n, `${n} minutes`])),
+        pick(translated("Sleep after"), "sleep.after", data.after_minutes, data.after_choices.map(n => [n, formatMessage("{0} minutes", n)])),
         toggle(translated("Stay in Cobalt when asleep"), "sleep.stay", data.stay)),
       h("h3", null, translated("Sleep wallpaper")),
       group(pick(translated("Wallpaper"), "wallpaper.choose", paper.chosen, pictures.map(p => [p.name, p.title || p.name]), current?.hint),
@@ -571,13 +579,13 @@ function openPanel() {
         if (!source) return;
         run(async () => {
           const got = await upload(`/api/dictionaries/file?name=${encodeURIComponent(source.name)}`, source,
-            sent => feedback(`Uploading ${fileSize(sent)}`));
+            sent => feedback(formatMessage("Uploading {0}", fileSize(sent))));
           return change("/api/dictionaries/install", { reader, upload: got.upload });
         });
       } });
-      return [h("p", { class: "quiet" }, `${data.files} of ${data.most_files} files · ${fileSize(data.bytes)} used`),
+      return [h("p", { class: "quiet" }, formatMessage("{0} of {1} files · {2} used", data.files, data.most_files, fileSize(data.bytes))),
         group(data.dictionaries.map(item => row(item.name, fileSize(item.bytes), button(translated("Remove"), () => {
-          if (confirm(`Remove ${item.name} from ${reader}?`)) run(() => change("/api/dictionaries/remove", { reader, name: item.name }, 250_000));
+          if (confirm(formatMessage("Remove {0} from {1}?", item.name, reader))) run(() => change("/api/dictionaries/remove", { reader, name: item.name }, 250_000));
         })))),
         h("div", { class: "actions" }, file, primary(translated("Add dictionary"), () => file.click()), translated("Choose a .tsv or StarDict .zip file."))];
     }
@@ -592,8 +600,8 @@ function openPanel() {
       button(translated("Repair reader"), () => {
         if (confirm(translated("Back up and repair ") + reader + "?")) helper("repair",{what:"reader"});
       }),
-      data.taken && button("Restore backup", () => {
-        if (confirm(`Restore the latest backup to ${reader}? This replaces the current data on the Kobo.`)) helper("restore", { what: "reader" });
+      data.taken && button(translated("Restore backup"), () => {
+        if (confirm(formatMessage("Restore the latest backup to {0}? This replaces the current data on the Kobo.", reader))) helper("restore", { what: "reader" });
       }))];
     if (what === "timezone") {
       const [zone, list, wifi] = data;
@@ -613,7 +621,7 @@ function openPanel() {
       row(translated("Sidekick helper"), data.running ? (data.watching ? translated("Reader connected") : translated("Running")) : translated("Stopped"),
         data.running ? button(translated("Stop"), () => helper("stop")) : primary(translated("Start"), () => helper("run"))),
       row(translated("Reader pairing"), translated("Connect Sidekick, Deck, Books, Paperterm and Browse to this computer."), button(translated("Pair"), () => {
-        if (confirm(`Use this computer for Sidekick, Deck, Books, Paperterm and Browse on ${reader}?`)) helper("pair");
+        if (confirm(formatMessage("Use this computer for Sidekick, Deck, Books, Paperterm and Browse on {0}?", reader))) helper("pair");
       })),
       data.running && row(translated("Check the connection"), translated("Open Sidekick on your paired Kobo."), button(translated("Send test question"), () => helper("test"))))];
     if (what === "paperterm") return [group(row("Paperterm", data.listener?.stream ? translated("Streaming") :
@@ -621,36 +629,36 @@ function openPanel() {
       button(translated("Pair"), () => helper("pair")), data.listener?.stream && button(translated("Stop stream"), () => helper("stop"))))];
     const folder = h("input", { class: "field", placeholder: translated("Folder path inside your home folder"), "aria-label": translated("Folder path") });
     if (what === "sync") {
-      const which = select(translated("Sync folder"), "vault", [["vault", "Vault"], ["frame", translated("Frame")], ["books", translated("Books")], ["out", translated("Out")]]);
+      const which = select(translated("Sync folder"), "vault", [["vault", translated("Vault")], ["frame", translated("Frame")], ["books", translated("Books")], ["out", translated("Out")]]);
       return [group(row(translated("Folder sync"), data.running ? translated("Running") : data.set_up === false ? translated("Not set up") : translated("Stopped"),
         data.running ? [button(translated("Pause"), () => helper("pause")), button(translated("Resume"), () => helper("resume")), button(translated("Stop"), () => helper("stop"))]
           : data.set_up !== false && button(translated("Start"), () => helper("run"))),
         (data.folders ?? []).map(f => row(f.path, f.state))),
-        h("div", { class: "actions" }, folder, which, primary("Set up sync", () => helper("setup", { folder: folder.value, which: which.value })))];
+        h("div", { class: "actions" }, folder, which, primary(translated("Set up sync"), () => helper("setup", { folder: folder.value, which: which.value })))];
     }
     const items = data.photos || data.scores || data.notes || [];
     return [
       what === "vault" ? h("div", { class: "actions" }, folder,
-        ...["Compare", translated("Send notes")].map(label => button(label, () => run(() =>
+        ...["Compare", "Send notes"].map(label => button(translated(label), () => run(() =>
           change("/api/app/push", { reader, app: "vault", folder: folder.value, plan: label === "Compare" })))))
         : chooseFile(what, what === "frame" ? translated("Add photo") : translated("Add score"), what === "frame" ? "image/jpeg,image/png" : "application/pdf,image/jpeg,image/png"),
-      h("h3", null, `On ${reader} · ${items.length}`),
+      h("h3", null, formatMessage("On {0} · {1}", reader, items.length)),
       group(items.map(item => row(item.title || item.name || item.path || item.id,
-        item.album || (item.pages ? `${item.pages} pages` : item.synced ? translated("Synced") : null),
+        item.album || (item.pages ? formatMessage("{0} pages", item.pages) : item.synced ? translated("Synced") : null),
         !item.synced && button(translated("Remove"), () => {
-          if (confirm(`Remove ${item.title || item.name || item.path || item.id} from ${reader}?`)) save(`${what}.rm`, item.id);
+          if (confirm(formatMessage("Remove {0} from {1}?", item.title || item.name || item.path || item.id, reader))) save(`${what}.rm`, item.id);
         })))),
     ];
   }
 
-  const ui = { h, shape, button, primary, select, reader, desk, change, upload, feedback, run, openPanel, volumes:view.state.readers };
+  const ui = { h, translated, shape, button, primary, select, reader, desk, change, upload, feedback, run, openPanel, volumes:view.state.readers };
   async function load(result = "", failed = false) {
     try {
       if (service) {
         const send = await ask("/api/send");
         const state = view.state.daemon ? await change("/api/service", { action: "status" }) : null;
         content.replaceChildren(group(
-          row("Cobalt", state ? `Running in the background · PID ${state.pid}` : translated("Running in this window"), state && button(translated("Stop service"), async () => {
+          row("Cobalt", state ? formatMessage("Running in the background · PID {0}", state.pid) : translated("Running in this window"), state && button(translated("Stop service"), async () => {
             if (!confirm(translated("Stop Cobalt after current work finishes? Background delivery by this service will stop."))) return;
             try {
               await change("/api/service", { action: "stop" });
@@ -681,7 +689,7 @@ function openPanel() {
           row(translated("Companion version"), view.state.computer.kobo,button(translated("Update"),() => {
             if (confirm(translated("Update Cobalt on this computer? Reopen the service after updating."))) run(() => change("/api/update"));
           })),
-          row(translated("File delivery"), `${send.waiting.length} waiting`, link(translated("Transfers"), "send")),
+          row(translated("File delivery"), formatMessage("{0} waiting", send.waiting.length), link(translated("Transfers"), "send")),
           row(translated("Sidekick"), send.helper?.said || translated("Checks pairing while Cobalt runs."),
             h("a", { href: "#tools", class: "button", onclick: () => { desk.tool = "sidekick"; } }, translated("Manage"))),
 
@@ -729,7 +737,7 @@ function openPanel() {
       content.replaceChildren(button(translated("Try again"), () => openPanel()));
     }
   }
-  feedback(service ? translated("Checking the service…") : `Reading from ${reader}…`);
+  feedback(service ? translated("Checking the service…") : formatMessage("Reading from {0}…", reader));
   load();
 }
 
@@ -764,7 +772,7 @@ function drawReader() {
       again: local.job.again,
     }).filter(Boolean));
   }
-  if (!view.state) return slot.replaceChildren(h("p", { class: "quiet" }, "Looking for a reader."));
+  if (!view.state) return slot.replaceChildren(h("p", { class: "quiet" }, translated("Looking for a reader.")));
   const chosen = chosenReader(view.state.readers, view.volume);
   if (chosen.kind === "none") return slot.replaceChildren(...awayView());
   if (chosen.kind === "several") return slot.replaceChildren(...severalReaders(chosen.readers));
@@ -779,7 +787,7 @@ function noReader() {
   if (missing.kind === "blocked") {
     return [
       h("h2", null, translated("This computer is not letting Cobalt read the reader.")),
-      !mac && h("p", { class: "reading" }, "Check that your account may open the Kobo’s drive, then unplug it and plug it in again."),
+      !mac && h("p", { class: "reading" }, translated("Check that your account may open the Kobo’s drive, then unplug it and plug it in again.")),
       mac && h("ol", { class: "steps reading" },
         h("li", null, translated("Open System Settings, then Privacy & Security, then Files and Folders.")),
         h("li", null, translated("Find the terminal app you ran kobo ui from and turn on Removable Volumes.")),
@@ -805,7 +813,7 @@ function noReader() {
     h("div", { class: "hero" }, cover(), h("div", null,
       h("div", { class: "signal", role: "status" }, translated("Waiting for USB")),
       h("h2", null, translated("Set up your Kobo")),
-      h("p", null, "Plug in your Kobo with a USB data cable and tap Connect on its screen."))),
+      h("p", null, translated("Plug in your Kobo with a USB data cable and tap Connect on its screen.")))),
     view.state.computer.os === "windows" && !view.state.computer.release &&
       h("p", { class: "service-note" }, "This Windows package needs the ",
         h("a", { href: "https://bandarlabs.github.io/Cobalt/install/", target: "_blank", rel: "noopener noreferrer" }, "browser installer"),
@@ -818,7 +826,7 @@ function noReader() {
 
 function severalReaders(readers) {
   return [
-    h("h2", null, `${readers.length} readers are connected.`),
+    h("h2", null, formatMessage("{0} readers are connected.", readers.length)),
     h("ul", { class: "entries" }, readers.map(reader =>
       h("li", null,
         h("div", null, h("span", { class: "name" }, reader.model), h("span", { class: "version" }, `firmware ${reader.firmware}`)),
@@ -834,7 +842,7 @@ function oneReader({ reader, among }) {
   const computer = view.state.computer;
   const local = view.reader;
   const standing = readerStanding(reader, computer);
-  const cobalt = reader.cobalt ? `${reader.cobalt.cobalt_version}, ${reader.cobalt.channel} channel` : translated("Not installed");
+  const cobalt = reader.cobalt ? formatMessage("{0}, {1} channel", reader.cobalt.cobalt_version, reader.cobalt.channel) : translated("Not installed");
   const plan = undo => openPlan(reader, undo);
   const locked = reader.writable === false;
   // A reader with Cobalt that this computer never saved is linked by the
@@ -855,13 +863,13 @@ function oneReader({ reader, among }) {
     note(local.error, true),
     h("div", { class: "actions" },
       !locked && standing.primary === "install" && primary(translated("Install Cobalt"), () => plan(false)),
-      !locked && standing.primary === "update" && primary(`Update to ${computer.release}`, () => plan(false)),
+      !locked && standing.primary === "update" && primary(formatMessage("Update to {0}", computer.release), () => plan(false)),
       linking && primary(translated("Link this computer"), () => plan(false)),
-      !locked && standing.repair && !linking && button("Install again", () => plan(false)),
+      !locked && standing.repair && !linking && button(translated("Install again"), () => plan(false)),
       !locked && standing.removable && button(translated("Remove Cobalt"), () => plan(true)),
       computer.ejects && button(translated("Eject"), () => eject(reader))),
     (reader.cobalt || among) && h("p", { class: "after" },
-      reader.cobalt && h("a", { href: "#apps" }, "The apps on this reader"),
+      reader.cobalt && h("a", { href: "#apps" }, translated("The apps on this reader")),
       among && plain(translated("Choose another reader"), () => { view.volume = null; drawReader(); drawApps(); })),
   ];
 }
@@ -881,10 +889,10 @@ async function openPlan(reader, undo) {
 function planView(reader, plan) {
   const local = view.reader;
   const release = view.state.computer.release;
-  const verb = plan.undo ? translated("Remove Cobalt") : needsLinking(reader) && reader.standing === "current" ? translated("Link this computer") : reader.cobalt ? `Update to ${release}` : `Install Cobalt ${release}`;
+  const verb = plan.undo ? translated("Remove Cobalt") : needsLinking(reader) && reader.standing === "current" ? translated("Link this computer") : reader.cobalt ? formatMessage("Update to {0}", release) : formatMessage("Install Cobalt {0}", release);
   const path = plan.undo ? "/api/reader/remove" : "/api/reader/install";
   return [
-    h("h2", null, plan.undo ? translated("What removing Cobalt changes") : `What installing Cobalt ${release} changes`),
+    h("h2", null, plan.undo ? translated("What removing Cobalt changes") : formatMessage("What installing Cobalt {0} changes", release)),
     h("p", { class: "quiet" }, reader.model),
     h("ul", { class: "reading causes" }, plainPlan(reader, view.state.computer, plan.undo).map(line => h("li", null, line))),
     note(sentence(plan.untested)),
@@ -921,7 +929,7 @@ async function eject(reader) {
   local.error = "";
   try {
     await change("/api/reader/eject", { volume: reader.volume });
-    local.notice = `The ${reader.model} is ejected and can be unplugged.`;
+    local.notice = formatMessage("The {0} is ejected and can be unplugged.", reader.model);
     view.apps.changed = false;
     await refresh();
   } catch (error) {
@@ -1009,7 +1017,7 @@ function arrivalView(job) {
       h("h2", null, title),
       h("div", { class: "working", role: "progressbar", "aria-label": title }),
       steps,
-      h("p", { class: "quiet" }, job.title === "Looking for the reader" ? "" : `${copying(Date.now() - job.started)} `, `${elapsed(Date.now() - job.started)} so far.`),
+      h("p", { class: "quiet" }, job.title === "Looking for the reader" ? "" : `${copying(Date.now() - job.started)} `, formatMessage("{0} so far.", elapsed(Date.now() - job.started))),
       whole,
     ];
   }
@@ -1025,7 +1033,7 @@ function arrivalView(job) {
       note(local.error, true),
       computer.ejects
         ? h("div", { class: "actions" }, primary(translated("Eject"), () => ejectThenFind(job.volume)))
-        : h("p", { class: "reading" }, "Eject it the way this computer ejects a USB drive. This page carries on when it has gone."),
+        : h("p", { class: "reading" }, translated("Eject it the way this computer ejects a USB drive. This page carries on when it has gone.")),
       whole,
     ];
   }
@@ -1037,7 +1045,7 @@ function arrivalView(job) {
       notes,
       h("ol", { class: "steps reading" }, onTheKobo(local.corner, plugged).map(step => h("li", null, step))),
       h("progress", { max: search.limit, value: search.waited, "aria-label": translated("Looking for the Kobo on Wi-Fi") }),
-      h("p", { class: "quiet" }, `Looking for it on Wi-Fi, ${search.text}.`),
+      h("p", { class: "quiet" }, formatMessage("Looking for it on Wi-Fi, {0}.", search.text)),
       note(stillLooking(setup)),
       whole,
     ];
@@ -1048,7 +1056,7 @@ function arrivalView(job) {
       h("h2", null, title),
       notes,
       h("ul", { class: "entries next" }, NEXT_THINGS.map(thing =>
-        h("li", null, h("div", null, h("a", { class: "name", href: thing.href, onclick: () => { local.job = null; } }, thing.label))))),
+        h("li", null, h("div", null, h("a", { class: "name", href: thing.href, onclick: () => { local.job = null; } }, translated(thing.label)))))),
       h("div", { class: "actions" }, button(translated("Done"), back)),
       whole,
     ].flat();
@@ -1100,11 +1108,11 @@ function awayView() {
       note(local.notice),
       dashboard(),
       h("div", {class:"reader-heading"},h("h3", null, translated("Saved readers")),
-        button("+ Add reader", () => { local.adding = true; drawReader(); })),
+        button(translated("+ Add reader"), () => { local.adding = true; drawReader(); })),
       note(local.error, true),
       h("ul", { class: "entries level" }, view.state.saved.map(reader => {
         if (local.renaming === reader.name) {
-          const field = h("input", { class: "field", value: reader.name, maxLength: 40, "aria-label": `A new name for ${reader.name}` });
+          const field = h("input", { class: "field", value: reader.name, maxLength: 40, "aria-label": formatMessage("A new name for {0}", reader.name) });
           return h("li", null,
             h("form", { class: "row", onsubmit: event => { event.preventDefault(); act("/api/readers/rename", { name: reader.name, to: field.value.trim() }); } },
               field, h("button", { type: "submit", class: "button primary" }, translated("Save"))),
@@ -1113,7 +1121,7 @@ function awayView() {
         const asking = local.forgetting === reader.name;
         return h("li", null,
           h("div", {class:"row"}, symbol("reader"), h("span", { class: "name" }, reader.name)),
-          asking && h("p", { class: "about" }, `Forget “${reader.name}”? Nothing on the Kobo changes.`),
+          asking && h("p", { class: "about" }, formatMessage("Forget “{0}”? Nothing on the Kobo changes.", reader.name)),
           h("div", { class: "does" }, asking
             ? [button(translated("Forget"), () => act("/api/readers/forget", { name: reader.name })), button(translated("Keep"), () => { local.forgetting = null; drawReader(); })]
             : [button(translated("Rename"), () => { Object.assign(local, { renaming: reader.name, forgetting: null, error: "" }); drawReader(); }),
@@ -1219,7 +1227,7 @@ function notePictures() {
   }
 }
 
-const pictureNote = names => h("p", { class: "quiet", hidden: true, "data-pictures": names.join(" ") }, "The pictures could not be fetched.");
+const pictureNote = names => h("p", { class: "quiet", hidden: true, "data-pictures": names.join(" ") }, translated("The pictures could not be fetched."));
 
 // One picture at a time, at its full size, for reading what is on the
 // screen in it. The arrow keys move through an app's pictures and stop at
@@ -1256,13 +1264,13 @@ const shownWidth = () => (matchMedia("(max-width: 760px)").matches ? 268 : 536);
 function lookCloser(index) {
   closer.index = galleryStep(index, 0, closer.shots.length);
   const shot = closer.shots[closer.index];
-  closer.dialog.setAttribute("aria-label", `${closer.title}, picture ${closer.index + 1} of ${closer.shots.length}`);
+  closer.dialog.setAttribute("aria-label", formatMessage("{0}, picture {1} of {2}", closer.title, closer.index + 1, closer.shots.length));
   closer.frame.style.width = `${fullWidth(shot)}px`;
   closer.frame.replaceChildren(shotFrame(shot, closer.title, "span", true));
   closer.scroll.scrollTop = 0;
   fetchPictures();
   closer.caption.textContent = shot.caption;
-  closer.count.textContent = `${closer.index + 1} of ${closer.shots.length}`;
+  closer.count.textContent = formatMessage("{0} of {1}", closer.index + 1, closer.shots.length);
   closer.back.disabled = closer.index === 0;
   closer.on.disabled = closer.index === closer.shots.length - 1;
   closer.back.hidden = closer.on.hidden = closer.count.hidden = closer.shots.length < 2;
@@ -1277,7 +1285,7 @@ function lookCloser(index) {
 // is where anything is done to it.
 
 const appsTitle = document.getElementById("title-apps");
-const appsBack = h("p", { class: "back", hidden: true }, h("a", { href: "#apps" }, "All apps"));
+const appsBack = h("p", { class: "back", hidden: true }, h("a", { href: "#apps" }, translated("All apps")));
 appsTitle.before(appsBack);
 
 const search = h("input", {
@@ -1316,11 +1324,11 @@ function drawApps() {
   // the button under the app's name could be about the wrong one.
   const naming = reader && (!view.app || reader.wifi || view.state.readers.length > 1);
   appsHead.replaceChildren(...[
-    naming && h("p", { class: "quiet" }, reader.wifi ? `${reader.wifi} · Wi-Fi` : `${reader.model}, Cobalt ${reader.cobalt.cobalt_version}, ${reader.cobalt.channel} catalog.`),
+    naming && h("p", { class: "quiet" }, reader.wifi ? `${reader.wifi} · Wi-Fi` : formatMessage("{0}, Cobalt {1}, {2} catalog.", reader.model, reader.cobalt.cobalt_version, reader.cobalt.channel)),
     needs && h("p", { class: "quiet" }, needs),
     !view.app && pictureNote([]),
     local.job && h("div", { class: "strip" },
-      h("p", null, h("strong", null, busy ? local.job.title : local.job.ok ? translated("Finished.") : "Not everything was installed.")),
+      h("p", null, h("strong", null, busy ? local.job.title : local.job.ok ? translated("Finished.") : translated("Not everything was installed."))),
       busy && h("div", { class: "working", role: "progressbar", "aria-label": local.job.title }),
       said(local.job.text),
       !busy && h("div", { class: "actions" }, button(translated("Dismiss"), () => { local.job = null; drawApps(); }))),
@@ -1329,7 +1337,7 @@ function drawApps() {
     local.changed && !busy && reader && h("div", { class: "note" },
       h("p", null, "Eject the reader before you unplug it. ",
         view.state.computer.ejects && plain(translated("Eject it now"), () => eject(reader)))),
-    reader && !local.catalog && !local.problem && h("p", { class: "quiet" }, local.installed === null ? "Reading the apps on the reader." : "Fetching the signed app catalog."),
+    reader && !local.catalog && !local.problem && h("p", { class: "quiet" }, local.installed === null ? translated("Reading the apps on the reader.") : translated("Fetching the signed app catalog.")),
   ].filter(Boolean));
   appsBack.hidden = !view.app;
   appsTools.hidden = Boolean(view.app) || !view.store;
@@ -1359,20 +1367,20 @@ function drawShelves() {
   const typed = local.query.trim();
   const busy = Boolean(local.job?.running) || local.loading;
   if (typed !== "" && shelves.found === 0) {
-    return appsBody.replaceChildren(h("p", { class: "reading" }, `No app matches “${typed}”.`));
+    return appsBody.replaceChildren(h("p", { class: "reading" }, formatMessage("No app matches “{0}”.", typed)));
   }
   const held = shelves.onReader;
   appsBody.replaceChildren(...[
-    typed === "" && h("nav", { class: "jump", "aria-label": "Kinds of app" },
-      shelves.groups.map(group => plain(group.title, () => document.getElementById(`group-${group.id}`)?.scrollIntoView({ block: "start" })))),
+    typed === "" && h("nav", { class: "jump", "aria-label": translated("Kinds of app") },
+      shelves.groups.map(group => plain(translated(group.title), () => document.getElementById(`group-${group.id}`)?.scrollIntoView({ block: "start" })))),
     held && !(typed !== "" && held.length === 0) && h("section", { class: "part" },
       h("h2", null, translated("On this reader")),
-      shelves.updates.length > 1 && typed === "" && h("p", null, button(`Update all ${shelves.updates.length}`, () => installApps(reader, shelves.updates), { disabled: busy })),
+      shelves.updates.length > 1 && typed === "" && h("p", null, button(formatMessage("Update all {0}", shelves.updates.length), () => installApps(reader, shelves.updates), { disabled: busy })),
       held.length > 0
         ? h("ul", { class: "shelf" }, held.map(app => tile(app, app.update ? tileStanding(app) : app.installed_version)))
         : h("p", { class: "quiet" }, "No apps are on this reader yet; open one below to install it.")),
     shelves.groups.map(group => h("section", { class: "part", id: `group-${group.id}` },
-      h("h2", null, group.title),
+      h("h2", null, translated(group.title)),
       h("ul", { class: "shelf" }, group.apps.map(app => tile(app, tileStanding(app)))))),
   ].flat().filter(Boolean));
   notePictures();
@@ -1387,7 +1395,7 @@ function drawAppPage() {
   const app = storeApps(view.store, reader ? local.installed : null, reader ? local.catalog : null).get(view.app);
   if (!app) {
     appsTitle.textContent = translated("Apps");
-    return appsBody.replaceChildren(h("p", { class: "reading" }, `There is no app with the id “${view.app}”.`));
+    return appsBody.replaceChildren(h("p", { class: "reading" }, formatMessage("There is no app with the id “{0}”.", view.app)));
   }
   appsTitle.textContent = app.title;
   document.title = "Cobalt – " + (document.getElementById("title-" + place)?.textContent ?? "Cobalt");
@@ -1404,36 +1412,36 @@ function drawAppPage() {
     !asking && toolLink(app.id,reader),
     asking
       ? h("div", { class: "note" },
-          h("p", null, `Remove ${app.title} from this reader? Its data is kept.`),
+          h("p", null, formatMessage("Remove {0} from this reader? Its data is kept.", app.title)),
           h("div", { class: "actions" },
             button(translated("Remove"), () => removeApp(reader, app), { disabled: busy }),
             button(translated("Keep"), () => { local.removing = null; drawApps(); })))
       : (standing.primary || standing.removable) && h("div", { class: "actions first" },
           standing.primary === "install" && primary(translated("Install"), () => installApps(reader, [app.id]), { disabled: busy }),
-          standing.primary === "update" && primary(`Update to ${app.version}`, () => installApps(reader, [app.id]), { disabled: busy }),
+          standing.primary === "update" && primary(formatMessage("Update to {0}", app.version), () => installApps(reader, [app.id]), { disabled: busy }),
           standing.removable && button(translated("Remove"), () => { local.removing = app.id; drawApps(); }, { disabled: busy })),
     standing.reason && h("p", { class: "quiet" }, standing.reason),
     // An app with no pictures has no row of them: an empty frame the size
     // of a screen would be the largest thing on its page.
     app.shots.length > 0
-      && h("div", { class: "gallery", role: "group", "aria-label": `Pictures of ${app.title}`, tabIndex: closerShowsMore ? -1 : 0 },
+      && h("div", { class: "gallery", role: "group", "aria-label": formatMessage("Pictures of {0}", app.title), tabIndex: closerShowsMore ? -1 : 0 },
           app.shots.map((shot, index) => {
             if (!closerShowsMore) return h("figure", null, shotFrame(shot, app.title, "span", true), h("figcaption", null, shot.caption));
             const frame = shotFrame(shot, app.title, "button", true);
             frame.type = "button";
-            frame.setAttribute("aria-label", `${shot.caption}. Picture ${index + 1} of ${app.shots.length}, show at full size`);
+            frame.setAttribute("aria-label", formatMessage("{0}. Picture {1} of {2}, show at full size", shot.caption, index + 1, app.shots.length));
             frame.addEventListener("click", () => look(index));
             return h("figure", null, frame, h("figcaption", { "aria-hidden": "true" }, shot.caption));
           })),
     pictureNote(app.shots.map(shot => shot.name)),
     h("p", { class: "reading about-app" }, app.description),
     facts.length > 0 && h("dl", { class: "facts" }, facts.map(([name, value]) => [h("dt", null, name), h("dd", null, value)])),
-    app.release_notes && [h("h3", null, `New in ${app.version}`), h("p", { class: "reading" }, app.release_notes)],
+    app.release_notes && [h("h3", null, formatMessage("New in {0}", app.version)), h("p", { class: "reading" }, app.release_notes)],
     app.access && [
       h("h3", null, translated("What it can use")),
       app.access.length > 0
         ? h("ul", { class: "reading uses" }, app.access.map(phrase => h("li", null, phrase)))
-        : h("p", { class: "reading" }, "Nothing beyond its own storage."),
+        : h("p", { class: "reading" }, translated("Nothing beyond its own storage.")),
     ],
     app.setup.length > 0 && [
       h("h3", null, translated("Setup")),
@@ -1502,7 +1510,7 @@ async function removeApp(reader, app) {
     const left = await change("/api/apps/remove", { ...appTarget(reader), id: app.id });
     if (local.key !== key) return;
     local.installed = left.apps;
-    local.said = `${app.title} is removed.`;
+    local.said = formatMessage("{0} is removed.", app.title);
     local.changed = true;
     loadApps();
   } catch (error) {
@@ -1521,7 +1529,7 @@ function drawBrowser() {
     return h("li", { class: browser.set_up ? "tall" : null },
       h("div", null, h("span", { class: "name" }, browser.title), h("span", { class: "state" }, browserState(browser, step))),
       browser.set_up && !browser.contacted && h("div", { class: "wide step" },
-        h("p", null, step.paths.length > 0 ? `One step is left, in ${browser.title} itself. ${step.instruction}` : step.instruction),
+        h("p", null, step.paths.length > 0 ? formatMessage("One step is left, in {0} itself. {1}", browser.title, step.instruction) : step.instruction),
         step.paths.map(path => h("p", { class: "row" }, h("span", { class: "path" }, pathText(path)), copyButton(path))),
         step.notes.map(text => h("p", { class: "quiet" }, text))),
       local.said[browser.id] && h("p", { class: "about wide" }, local.said[browser.id]),
@@ -1531,8 +1539,8 @@ function drawBrowser() {
   });
   slots.browser.replaceChildren(...[
     note(local.problem, true),
-    local.list === null && h("p", { class: "quiet" }, "Looking for browsers."),
-    local.list?.length === 0 && h("p", { class: "reading" }, "Install Chrome, Edge, Brave, Chromium or Firefox to use Send to Kobo."),
+    local.list === null && h("p", { class: "quiet" }, translated("Looking for browsers.")),
+    local.list?.length === 0 && h("p", { class: "reading" }, translated("Install Chrome, Edge, Brave, Chromium or Firefox to use Send to Kobo.")),
     rows.length > 0 && h("ul", { class: "entries" }, rows),
   ].filter(Boolean));
 }
@@ -1569,7 +1577,7 @@ async function setBrowser(browser, verb) {
     // What Send to Kobo is, said once, to the owner who has just asked for
     // it; and after a removal, the one thing that is left for them to do.
     local.said[browser.id] = verb === "remove"
-      ? `Remove the extension on ${browser.title}’s own extensions page too.`
+      ? formatMessage("Remove the extension on {0}’s own extensions page too.", browser.title)
       : translated("Send to Kobo adds Send page, Send link and Send selection to the right-click menu.");
   } catch (error) {
     local.problem = error.message;
@@ -1588,9 +1596,9 @@ const addressSaid = h("div");
 const queueArea = h("div");
 slots.send.append(
   sendTo,
-  h("div", { class: "part" }, h("h2", null, "A file"), picker, fileArea),
+  h("div", { class: "part" }, h("h2", null, translated("A file")), picker, fileArea),
   h("div", { class: "part" },
-    h("h2", null, "A web article"),
+    h("h2", null, translated("A web article")),
     h("form", { noValidate: true, onsubmit: event => { event.preventDefault(); sendAddress(); } },
       h("label", { class: "over", htmlFor: "web-address" }, translated("The page’s address")),
       h("div", { class: "row" }, address, h("button", { type: "submit", class: "button primary", id: "send-address" }, translated("Send")))),
@@ -1610,7 +1618,7 @@ function ankiPanel(reader) {
   const status = h("div", { role:"status" });
   const pick = primary(translated("Import deck…"), () => chooser.click());
   const search = h("input", { class:"field", type:"search", placeholder:translated("Search decks by topic"), "aria-label":translated("Search AnkiWeb") });
-  const find = h("a", { class:"button", href:ankiLink(""), target:"_blank", rel:"noopener noreferrer" }, "Search AnkiWeb ↗");
+  const find = h("a", { class:"button", href:ankiLink(""), target:"_blank", rel:"noopener noreferrer" }, translated("Search AnkiWeb ↗"));
   search.addEventListener("input", () => { find.href = ankiLink(search.value); });
   search.addEventListener("keydown", event => {
     if (event.key === "Enter") { event.preventDefault(); find.click(); }
@@ -1670,7 +1678,7 @@ function ankiPanel(reader) {
     h("section",{class:"workbench"},
       h("h3",null,translated("Find decks")),
       h("div",{class:"row anki-search"},search,find),
-      h("p",{class:"quiet"},"Download a deck from AnkiWeb, then choose Import deck."),
+      h("p",{class:"quiet"},translated("Download a deck from AnkiWeb, then choose Import deck.")),
       h("label",{class:"tick"},enabled,translated("Suggest decks from Downloads"))),
   ];
 }
@@ -1686,9 +1694,9 @@ function drawSend() {
   if (saved.length > 1 && !saved.some(reader => reader.name === local.reader)) local.reader = saved[0].name;
   if (saved.length <= 1) local.reader = "";
   sendTo.replaceChildren(...[
-    !local.info && h("p", { class: "quiet" }, "Looking for saved readers."),
+    !local.info && h("p", { class: "quiet" }, translated("Looking for saved readers.")),
     local.info && saved.length === 0 && note(translated("No reader is saved on this computer yet; set one up in Reader first.")),
-    saved.length === 1 && h("p", { class: "quiet" }, `To “${saved[0].name}”, over Wi-Fi.`),
+    saved.length === 1 && h("p", { class: "quiet" }, formatMessage("To “{0}”, over Wi-Fi.", saved[0].name)),
     saved.length > 0 && local.info?.reached && h("p", { class: "quiet" }, lastReached(local.info.reached, saved.length, Date.now())),
     saved.length > 1 && h("p", null,
       h("label", { class: "over", htmlFor: "send-to" }, translated("Send to")),
@@ -1704,18 +1712,18 @@ function drawSend() {
   const waiting = local.info?.waiting ?? [];
   const background = local.info?.background;
   queueArea.replaceChildren(...[
-    waiting.length === 0 && h("p", { class: "quiet" }, "Nothing is waiting."),
+    waiting.length === 0 && h("p", { class: "quiet" }, translated("Nothing is waiting.")),
     waiting.length > 0 && h("ul", { class: "entries" }, waiting.map(item =>
       h("li", null,
         h("div", null, h("span", { class: "name" }, item.title)),
         h("p", { class: "about" }, waitingFacts(item, saved.length, Date.now())),
         // A kobo command from before things could be removed gives them no
         // name to remove them by, and then nothing is offered.
-        item.id && h("div", { class: "does" }, button(translated("Remove"), () => forgetWaiting(item), { disabled: busy || local.removing, "aria-label": `Remove ${item.title} from the queue` }))))),
+        item.id && h("div", { class: "does" }, button(translated("Remove"), () => forgetWaiting(item), { disabled: busy || local.removing, "aria-label": formatMessage("Remove {0} from the queue", item.title) }))))),
     waiting.length > 0 && h("div", { class: "actions" }, primary(translated("Send now"), () => startSend("queue", "/api/send/queue", {}), { disabled: busy })),
     note(local.queueProblem, true),
     sendStatus(mine("queue")),
-    view.state?.daemon && h("p", { class: "quiet" }, "Cobalt keeps sending while the service runs."),
+    view.state?.daemon && h("p", { class: "quiet" }, translated("Cobalt keeps sending while the service runs.")),
     !view.state?.daemon && background?.supported && h("p", null, h("label", null,
       h("input", { type: "checkbox", checked: background.on, disabled: local.settingBackground, onchange: event => setBackground(event.target.checked) }),
       " Keep sending when this page is closed")),
@@ -1767,7 +1775,7 @@ function sendStatus(job) {
   if (job.ok && isAnki(job.fileName || job.title)) {
     const {summary,study} = ankiSummary(job.text);
     return h("div", {class:"reading"},h("p",null,h("strong",null,summary)),
-      h("p",null,"Open Flashcards, select your decks and tap Start review."),
+      h("p",null,translated("Open Flashcards, select your decks and tap Start review.")),
       study && h("p",{class:"quiet"},study),
       h("details",{class:"whole"},h("summary",null,translated("Details")),said(job.text)));
   }
@@ -1778,10 +1786,10 @@ function sendStatus(job) {
 
 function fileView(file, job, busy) {
   const again = () => { view.send.file = { stage: "idle" }; if (!view.send.job?.running) { view.send.job = null; } drawSend(); };
-  if (job) return [!(job.ok && keptWaiting(job.text)) && h("p", null, h("strong", null, job.running ? job.title : job.ok ? "Sent." : `${job.title} did not finish.`)), sendStatus(job), !job.running && h("div", { class: "actions" }, button("Send another file", again))];
+  if (job) return [!(job.ok && keptWaiting(job.text)) && h("p", null, h("strong", null, job.running ? job.title : job.ok ? translated("Sent.") : formatMessage("{0} did not finish.", job.title))), sendStatus(job), !job.running && h("div", { class: "actions" }, button(translated("Send another file"), again))];
   if (file.stage === "uploading") {
     if (!file.size) return [h("p",null,"Preparing "+file.name+"…"), h("progress",null)];
-    return [h("p", null, `Handing over ${file.name}, ${fileSize(file.size)}.`), h("progress", { max: file.size, value: file.sent })];
+    return [h("p", null, formatMessage("Handing over {0}, {1}.", file.name, fileSize(file.size))), h("progress", { max: file.size, value: file.sent })];
   }
   if (file.stage === "asking") {
     const go = more => startSend("file", "/api/send/start", { upload: file.upload, reader:file.reader, ...more });
@@ -1791,22 +1799,22 @@ function fileView(file, job, busy) {
     ];
     if (file.choices) {
       return [
-        h("p", { class: "reading" }, `${file.name} could go to more than one app.`),
+        h("p", { class: "reading" }, formatMessage("{0} could go to more than one app.", file.name)),
         h("ul", { class: "choices" }, file.choices.map(app =>
           h("li", null, h("label", null,
             h("input", { type: "radio", name: "send-app", value: app.name, checked: file.to === app.name, onchange: () => { file.to = app.name; drawSend(); } }),
-            h("span", null, h("strong", null, app.title), `, for ${app.purpose}`))))),
+            h("span", null, h("strong", null, app.title), formatMessage(", for {0}", app.purpose)))))),
         h("div", { class: "actions" }, primary(translated("Send"), () => go({ to: file.to }), { disabled: !file.to || busy }), button(translated("Cancel"), again)),
       ];
     }
     return [
-      h("p", { class: "reading" }, `${file.app.title} keeps one ${file.app.replaces} at a time, so sending ${file.name} replaces the ${file.app.replaces} on the reader.`),
+      h("p", { class: "reading" }, formatMessage("{0} keeps one {1} at a time, so sending {2} replaces the {3} on the reader.", file.app.title, file.app.replaces, file.name, file.app.replaces)),
       h("div", { class: "actions" }, primary(translated("Replace it and send"), () => go({ to: file.app.name, replace: true }), { disabled: busy }), button(translated("Cancel"), again)),
     ];
   }
   const zone = h("div", { class: "drop" },
     note(file.problem, true),
-    h("p", null, button("Choose a file", () => picker.click(), { disabled: busy }), " or drag one onto this box."));
+    h("p", null, button(translated("Choose a file"), () => picker.click(), { disabled: busy }), " or drag one onto this box."));
   zone.addEventListener("dragover", event => { event.preventDefault(); zone.classList.add("over"); });
   zone.addEventListener("dragleave", () => zone.classList.remove("over"));
   zone.addEventListener("drop", event => { event.preventDefault(); zone.classList.remove("over"); if (event.dataTransfer.files[0] && !busy) receive(event.dataTransfer.files[0]); });

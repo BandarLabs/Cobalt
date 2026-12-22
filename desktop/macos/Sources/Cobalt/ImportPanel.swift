@@ -96,12 +96,12 @@ struct ImportPanel: View {
                     if app != .feeds { Toggle(replacement, isOn: $replace) }
                     HStack {
                         Spacer()
-                        Button(replace ? "Review and Send…" : "Send to \(target.reader)") {
+                        Button(replace ? "Review and Send…" : InterfaceLanguage.format("Send to {0}", "\(target.reader)")) {
                             if replace { confirming = true } else { send(file) }
                         }.buttonStyle(.borderedProminent)
                             .disabled(checkedOptions == nil || (app == .needles && checkedOptions != options)
                                       || (app == .nonograms && (size == 0 || name.isEmpty || name.count > 48)))
-                            .confirmationDialog("\(replacement) on \(target.reader)?", isPresented: $confirming) {
+                            .confirmationDialog(InterfaceLanguage.format("{0} on {1}?", "\(replacement)", "\(target.reader)"), isPresented: $confirming) {
                                 Button("Replace and Send".cobaltText, role: .destructive) { send(file) }
                             } message: {
                                 Text(app == .parser ? "Other stories will stay on your Kobo." :
@@ -139,8 +139,8 @@ struct ImportPanel: View {
 
     private func send(_ file: URL) {
         let args = [command, "push", file.path] + options + (replace ? ["--replace"] : [])
-        let done = app == .feeds ? "Sent to \(target.reader). Open Feeds and choose Import OPML." : "Sent to \(target.reader)."
-        session.submit(target, "Sending to \(target.reader)…", ToolCommand(args, reader: target.reader), success: done)
+        let done = app == .feeds ? InterfaceLanguage.format("Sent to {0}. Open Feeds and choose Import OPML.", "\(target.reader)") : InterfaceLanguage.format("Sent to {0}.", "\(target.reader)")
+        session.submit(target, InterfaceLanguage.format("Sending to {0}…", "\(target.reader)"), ToolCommand(args, reader: target.reader), success: done)
     }
 
     private func preview(_ url: URL) {
@@ -149,7 +149,7 @@ struct ImportPanel: View {
         cover = nil
         puzzles = nil
         size = 0
-        session.perform(target, "Checking \(url.lastPathComponent)…") {
+        session.perform(target, InterfaceLanguage.format("Checking {0}…", "\(url.lastPathComponent)")) {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: folder) }
             switch app {
@@ -188,6 +188,6 @@ private struct PuzzlePreview: View {
                 context.fill(Path(rect.insetBy(dx: 0.4, dy: 0.4)), with: .color(.primary))
             }
         }.frame(width: 184, height: 184).frame(maxWidth: .infinity).padding(.vertical, 8)
-            .accessibilityLabel("Solution preview, \(side) rows and columns")
+            .accessibilityLabel(InterfaceLanguage.format("Solution preview, {0} rows and columns", "\(side)"))
     }
 }

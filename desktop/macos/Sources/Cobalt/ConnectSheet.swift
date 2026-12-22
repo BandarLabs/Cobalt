@@ -49,8 +49,8 @@ struct ConnectSheet: View {
 
     private func heading(_ desk: ConnectDesk, _ entry: StoreEntry, _ form: AccountForm) -> String {
         if let job = desk.job, job.running { return job.title }
-        if desk.job?.ok == true { return "\(entry.title) is connected." }
-        return "Connect \(entry.title) to \(form.service)"
+        if desk.job?.ok == true { return InterfaceLanguage.format("{0} is connected.", "\(entry.title)") }
+        return InterfaceLanguage.format("Connect {0} to {1}", "\(entry.title)", "\(form.service)")
     }
 
     private var nobody: Bool { store.send.info != nil && readers.isEmpty }
@@ -106,7 +106,7 @@ struct ConnectSheet: View {
             Section {
                 if form.asksServer {
                     TextField("Server".cobaltText, text: $server, prompt: Text(form.serverExample))
-                        .accessibilityLabel("The address of your \(form.service) server")
+                        .accessibilityLabel(InterfaceLanguage.format("The address of your {0} server", "\(form.service)"))
                 }
                 if form.asksUsername {
                     TextField("Username".cobaltText, text: $username)

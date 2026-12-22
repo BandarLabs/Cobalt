@@ -31,7 +31,7 @@ struct WallabagPanel: View {
                                                   reader: target.reader, input: try? JSONEncoder().encode([secret, password]))
                         password = ""
                         secret = ""
-                        session.submit(target, "Signing in…", command, success: "Signed in. Open Read Later on \(target.reader).")
+                        session.submit(target, "Signing in…", command, success: InterfaceLanguage.format("Signed in. Open Read Later on {0}.", "\(target.reader)"))
                     }.buttonStyle(.borderedProminent)
                         .disabled([secret, password, username, client].contains("") || !server.hasPrefix("https://") || URL(string: server)?.host == nil)
                 }
@@ -90,24 +90,24 @@ struct AccessPanel: View {
                         .disabled(!validName || (certificate ? pem == nil : value.isEmpty))
                 }
             }
-            Section("On \(target.reader)") {
+            Section(InterfaceLanguage.format("On {0}", "\(target.reader)")) {
                 Button(certificate ? "List Trusted Certificates" : "List Key Names") {
-                    session.submit(target, "Checking \(target.reader)…", ToolCommand([command, "list"], reader: target.reader))
+                    session.submit(target, InterfaceLanguage.format("Checking {0}…", "\(target.reader)"), ToolCommand([command, "list"], reader: target.reader))
                 }
             }
         }
         .onChange(of: certificate) { _ in name = ""; value = ""; pem = nil; session.clear(target) }
         .onChange(of: name) { _ in value = "" }
-        .alert("Save “\(name)” on \(target.reader)?", isPresented: $installing) {
+        .alert(InterfaceLanguage.format("Save “{0}” on {1}?", "\(name)", "\(target.reader)"), isPresented: $installing) {
             Button("Cancel".cobaltText, role: .cancel) {}
             Button(certificate ? "Trust" : "Save") { save() }
         } message: {
             Text(certificate ? "Your Kobo will trust this certificate for secure connections. This replaces any certificate with the same name." : "This replaces any existing key with the same name.")
         }
-        .alert("Remove “\(name)” from \(target.reader)?", isPresented: $removing) {
+        .alert(InterfaceLanguage.format("Remove “{0}” from {1}?", "\(name)", "\(target.reader)"), isPresented: $removing) {
             Button("Cancel".cobaltText, role: .cancel) {}
             Button("Remove".cobaltText, role: .destructive) {
-                session.submit(target, "Removing…", ToolCommand([command, "remove", name], reader: target.reader), success: "Removed \(name).")
+                session.submit(target, "Removing…", ToolCommand([command, "remove", name], reader: target.reader), success: InterfaceLanguage.format("Removed {0}.", "\(name)"))
             }
         } message: { Text("Apps that use it may stop connecting.".cobaltText) }
     }
@@ -121,7 +121,7 @@ struct AccessPanel: View {
             request = ToolCommand(["secret", "set", name, "--stdin"], reader: target.reader, input: Data(value.utf8))
             value = ""
         }
-        session.submit(target, "Saving…", request, success: "Saved \(name) on \(target.reader).")
+        session.submit(target, "Saving…", request, success: InterfaceLanguage.format("Saved {0} on {1}.", "\(name)", "\(target.reader)"))
     }
 }
 
@@ -141,7 +141,7 @@ struct ReceivePanel: View {
 
     var body: some View {
         Sections {
-            Section("From \(target.reader)") {
+            Section(InterfaceLanguage.format("From {0}", "\(target.reader)")) {
                 Picker("App".cobaltText, selection: $app) {
                     Text("Choose an app".cobaltText).tag("")
                     ForEach(candidates, id: \.self) { id in Text(title(id)).tag(id) }
@@ -154,9 +154,9 @@ struct ReceivePanel: View {
                     Spacer()
                     Button("Save a Copy…".cobaltText) {
                         guard let folder = chooseFiles([], many: false, folders: true, prompt: "Save Here").first else { return }
-                        session.submit(target, "Receiving from \(title(app))…",
+                        session.submit(target, InterfaceLanguage.format("Receiving from {0}…", "\(title(app))"),
                                        ToolCommand(["export", "--app", app, "--out", folder.path], reader: target.reader),
-                                       success: "Saved a copy in \(folder.lastPathComponent).", show: folder)
+                                       success: InterfaceLanguage.format("Saved a copy in {0}.", "\(folder.lastPathComponent)"), show: folder)
                     }.buttonStyle(.borderedProminent).disabled(!candidates.contains(app))
                 }
             }
