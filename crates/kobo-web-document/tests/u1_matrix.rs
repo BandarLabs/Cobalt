@@ -17,6 +17,7 @@ fn m(x: Margin) -> String {
         Margin::Auto => "auto".into(),
         Margin::Percent(p) => format!("pct({p})"),
         Margin::Em(e) => format!("em({e})"),
+        Margin::Subpixel(n) => format!("subpixel({n}/64)"),
     }
 }
 fn d(x: Display) -> &'static str {
@@ -28,8 +29,14 @@ fn d(x: Display) -> &'static str {
         Display::ListItem => "list-item",
         Display::Flex => "flex",
         Display::InlineFlex => "inline-flex",
+        Display::Grid => "grid",
+        Display::InlineGrid => "inline-grid",
+        Display::Contents => "contents",
+        Display::InlineTable => "inline-table",
         Display::Table => "table",
         Display::TableRowGroup => "table-row-group",
+        Display::TableHeaderGroup => "table-header-group",
+        Display::TableFooterGroup => "table-footer-group",
         Display::TableRow => "table-row",
         Display::TableCell => "table-cell",
         Display::TableCaption => "table-caption",

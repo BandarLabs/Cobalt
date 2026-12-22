@@ -447,7 +447,7 @@ impl Calibre {
                 .steps(1, 3, STEPS)
                 .text("Does this library require a username and password?")
                 .primary_button("sign-in", "Sign in")
-                .button("public-library", "Use public library")
+                .outlined_button("public-library", "Use public library")
                 .build(),
             View::Library => self.library_screen(c),
             View::Book => {

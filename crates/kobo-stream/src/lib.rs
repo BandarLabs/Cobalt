@@ -906,6 +906,10 @@ pub fn init(hosts: &[String]) -> Result<(), String> {
                 "/CN=kobo-stream authority",
                 "-addext",
                 "basicConstraints=critical,CA:TRUE",
+                "-addext",
+                "keyUsage=critical,keyCertSign",
+                "-addext",
+                "subjectKeyIdentifier=hash",
             ])
             .output()
             .map_err(|error| format!("run openssl: {error}"))?;
@@ -969,7 +973,7 @@ fn mint_leaf(directory: &std::path::Path, hosts: &[String]) -> Result<(), String
     std::fs::write(
         &extensions,
         format!(
-            "subjectAltName={}\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n",
+            "subjectAltName={}\nauthorityKeyIdentifier=keyid,issuer\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n",
             names.join(",")
         ),
     )

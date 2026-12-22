@@ -1,19 +1,12 @@
 # sweep: --seed-root examples/audiobook/fixtures/formats
-# One book in each format the reader plays. The list runs onto a second
-# page, and every format opens and plays. Coming back to the list with a
-# book playing adds a Now playing row, and the page must still fit.
-wait-for Audiobooks
-wait-for 1 of 2
+# All nine formats and fixtures fit on one Clara shelf.
+wait-for 9 titles
 expect OPUS
 expect OGG
 expect FLAC
 clean
 shot audiobook-formats
-tap-id library-next
-wait-for 2 of 2
 expect Two Tones
-tap-id library-back
-wait-for 1 of 2
 tap An Opus Book
 wait-for Quieter
 expect Opus Tone
@@ -33,7 +26,7 @@ tap-id 4294967295
 wait-for Audiobooks
 clean
 shot audiobook-list-while-playing
-tap Stereo Reading
+tap-paged Stereo Reading
 wait-for Quieter
 expect Stereo Tone
 tap-id 4294967295

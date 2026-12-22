@@ -143,20 +143,13 @@ pub enum Kind {
     Markdown,
     Html,
     Text,
-    /// Listed, and not openable on this device.
-    ///
-    /// Nothing here parses PDF, and the honest answer on a shelf is to show
-    /// the book with the reason rather than to hide it or to open something
-    /// that is not it.
+    /// Opened one page at a time by the runtime PDF worker.
     Pdf,
     /// A Kobo Store book, listed and not openable yet.
     ///
     /// Kepub is EPUB with the stock reader's own spans threaded through the
     /// markup. Opening one as plain EPUB shows the spans, so it is listed with
-    /// its real title from the database and refused on a tap, which is the
-    /// same answer PDF already gives. These are the books most readers own
-    /// most of, so hiding them would make the shelf look empty rather than
-    /// honest.
+    /// its real title from the database and opened in the Kobo reader.
     Kepub,
 }
 
@@ -177,7 +170,7 @@ impl Kind {
     /// Whether the built-in reader can page this.
     #[must_use]
     pub const fn is_readable(self) -> bool {
-        !matches!(self, Self::Pdf | Self::Kepub)
+        !matches!(self, Self::Kepub)
     }
 
     /// The kind a file name implies, if it implies one.
@@ -416,7 +409,7 @@ pub fn read_range_with_stock_in(
     range_of(&path, offset, length)
 }
 
-fn locate_with_stock_in(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
+pub(crate) fn locate_with_stock_in(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
     let Some(path) = id.strip_prefix("n/") else {
         return resolve_in(roots, id);
     };
@@ -834,6 +827,42 @@ mod nickel {
         merge_from(listing, Path::new(DATABASE), &roots, None);
     }
 
+    fn volume_path(
+        content_id: &str,
+        mime: &str,
+        downloaded: bool,
+        card: Option<&Path>,
+    ) -> Option<PathBuf> {
+        let named =
+            content_id
+                .strip_prefix("file://")
+                .map(|path| match (card, path.strip_prefix(CARD)) {
+                    (Some(card), Some(inside)) => card.join(inside),
+                    _ => PathBuf::from(path),
+                });
+        // Store rows can carry a bare volume id instead of a file URL.
+        // Restrict this lookup to a single ASCII identifier, and never
+        // follow links from a copied database into another directory.
+        named.or_else(|| {
+            if !downloaded
+                || !mime.eq_ignore_ascii_case("application/x-kobo-epub+zip")
+                || content_id.is_empty()
+                || content_id.len() > 128
+                || !content_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return None;
+            }
+            let root = card.unwrap_or_else(|| Path::new(CARD));
+            let dir = root.join(".kobo/kepub");
+            let path = dir.join(content_id);
+            (path.symlink_metadata().ok()?.is_file()
+                && dir.canonicalize().ok()? == root.canonicalize().ok()?.join(".kobo/kepub"))
+            .then_some(path)
+        })
+    }
+
     /// Adds the stock library's titles to a walk of `roots`.
     ///
     /// `card` is where a copy of the card is kept, when the database came off
@@ -853,11 +882,35 @@ mod nickel {
         ) else {
             return;
         };
-        let Ok(mut statement) = connection.prepare(
+        // Nickel also stores recommendations, previews and chapter records in
+        // content. A title and ContentType alone do not establish membership.
+        // Older cards lack some of these columns. Only use predicates the
+        // database supports, without reading account or reading-history data.
+        let Ok(schema) = connection.prepare("SELECT * FROM content LIMIT 0") else {
+            return;
+        };
+        let mut query = String::from(
             "SELECT ContentID, Title, MimeType, IsDownloaded, ___FileSize
              FROM content
              WHERE ContentType = '6' AND Title IS NOT NULL AND Title != ''",
-        ) else {
+        );
+        if schema.column_index("BookID").is_ok() {
+            query.push_str(" AND BookID IS NULL");
+        }
+        if schema.column_index("Accessibility").is_ok() {
+            // Nickel's library access codes include purchases and loans.
+            // Keep owned cloud books even when they are not downloaded.
+            // A -1 row without a local book can be a recommendation.
+            query.push_str(
+                " AND (Accessibility IN (1, 2, 8, 9)
+                    OR ((Accessibility IS NULL OR Accessibility = -1)
+                        AND (lower(IsDownloaded) IN ('true', '1') OR ContentID LIKE 'file://%')))",
+            );
+        }
+        if schema.column_index("___ExpirationStatus").is_ok() {
+            query.push_str(" AND (___ExpirationStatus IS NULL OR ___ExpirationStatus <> 3)");
+        }
+        let Ok(mut statement) = connection.prepare(&query) else {
             return;
         };
         let Ok(rows) = statement.query_map([], |row| {
@@ -880,12 +933,7 @@ mod nickel {
             if mime.to_ascii_lowercase().contains("mp3") {
                 continue;
             }
-            let named = content_id.strip_prefix("file://").map(|path| {
-                match (card, path.strip_prefix(CARD)) {
-                    (Some(card), Some(inside)) => card.join(inside),
-                    _ => PathBuf::from(path),
-                }
-            });
+            let named = volume_path(&content_id, &mime, downloaded, card);
             if named.as_deref().is_some_and(skipped_internal) {
                 continue;
             }
@@ -1494,10 +1542,8 @@ mod tests {
     }
 
     #[test]
-    fn pdfs_are_listed_and_declared_unreadable() {
-        // Nothing on the device parses PDF. Hiding them would lose books the
-        // owner can see over USB; claiming they open would be a lie.
-        assert!(!Kind::Pdf.is_readable());
+    fn pdfs_are_opened_a_page_at_a_time() {
+        assert!(Kind::Pdf.is_readable());
         assert_eq!(Kind::Pdf.badge(), "PDF");
         for kind in [Kind::Epub, Kind::Markdown, Kind::Html, Kind::Text] {
             assert!(kind.is_readable(), "{kind:?} should page in the reader");
@@ -1858,6 +1904,63 @@ mod tests {
             .map(|entry| entry.title.as_str())
             .collect();
         assert_eq!(titles, ["Cloud Atlas"]);
+    }
+
+    #[test]
+    fn the_stock_shelf_omits_catalog_entries_but_keeps_owned_cloud_books() {
+        let card = scratch("stock-membership");
+        let database = card.join("KoboReader.sqlite");
+        let kepubs = card.join(".kobo/kepub");
+        fs::create_dir_all(&kepubs).unwrap();
+        fs::write(kepubs.join("local"), b"local book").unwrap();
+        fs::write(kepubs.join("abc-123"), b"store book").unwrap();
+        fs::write(kepubs.join("preview"), b"sample").unwrap();
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE content (
+                    ContentID TEXT, Title TEXT, MimeType TEXT DEFAULT 'application/x-kobo-epub+zip',
+                    IsDownloaded TEXT, ___FileSize INTEGER DEFAULT 0, ContentType TEXT DEFAULT '6',
+                    Accessibility INTEGER, BookID TEXT, ___ExpirationStatus INTEGER
+                );
+                INSERT INTO content (ContentID, Title, IsDownloaded, Accessibility, BookID, ___ExpirationStatus) VALUES
+                    ('abc-123', 'Bare volume', 'true', 1, NULL, 0),
+                    ('a', 'Owned', 'false', 1, NULL, 0),
+                    ('b', 'Purchased', '0', 2, NULL, NULL),
+                    ('c', 'Borrowed', '1', 8, NULL, 0),
+                    ('d', 'Subscription', 'true', 9, NULL, 0),
+                    ('e', 'Recommendation', 'false', 4, NULL, 0),
+                    ('f', 'Preview', 'true', 6, NULL, 0),
+                    ('g', 'Chapter', 'true', 1, 'a', 0),
+                    ('h', 'Expired', 'false', 1, NULL, 3),
+                    ('i', 'Suggestion', 'false', -1, NULL, 0),
+                    ('file:///mnt/onboard/.kobo/kepub/local', 'Local', 'true', -1, NULL, 0),
+                    ('file:///mnt/onboard/.kobo/kepub/preview', 'Sample', 'true', 6, NULL, 0);",
+            )
+            .unwrap();
+        let mut listing = super::Listing::default();
+        super::nickel::merge_from(
+            &mut listing,
+            &database,
+            std::slice::from_ref(&card),
+            Some(&card),
+        );
+        let titles: Vec<_> = listing
+            .entries
+            .iter()
+            .map(|entry| (entry.title.as_str(), entry.on_card))
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("Bare volume", true),
+                ("Borrowed", false),
+                ("Local", true),
+                ("Owned", false),
+                ("Purchased", false),
+                ("Subscription", false),
+            ]
+        );
     }
 
     #[test]

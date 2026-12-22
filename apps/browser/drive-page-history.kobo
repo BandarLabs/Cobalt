@@ -5,7 +5,7 @@ wait-for 1 of
 tap-id browser-zoom
 tap-id zoom-more
 tap-id zoom-done
-tap-id next-page
+page next
 shot-colour history-before
 tap-id back
 tap-id forward

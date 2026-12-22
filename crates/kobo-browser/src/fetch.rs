@@ -59,6 +59,7 @@ pub fn sniff(body: &[u8]) -> Kind {
         b"<html",
         b"<head",
         b"<body",
+        b"<form",
         b"<title",
         b"<meta",
         b"<p",
@@ -72,7 +73,13 @@ pub fn sniff(body: &[u8]) -> Kind {
         b"<script",
         b"<style",
     ];
-    if markup.iter().any(|tag| lower.starts_with(tag)) {
+    let math_or_quote = [&b"<math"[..], b"<blockquote"].iter().any(|tag| {
+        lower
+            .strip_prefix(*tag)
+            .and_then(|s| s.first())
+            .is_some_and(|c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'))
+    });
+    if math_or_quote || markup.iter().any(|tag| lower.starts_with(tag)) {
         return Kind::Html;
     }
     if lower
@@ -128,8 +135,8 @@ impl Failure {
                 "Network access for Browse is turned off in Settings.".into(),
             ),
             Self::Refused => (
-                "The site wants you to sign in",
-                "This page is only shown to signed-in visitors, and Browse cannot sign in yet.".into(),
+                "The site refused access",
+                "The site may require sign-in or a browser check.".into(),
             ),
             Self::Busy { retry_after_seconds } => (
                 "The site asked to wait",
@@ -170,6 +177,8 @@ mod tests {
             b"<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\">",
             b"<!-- generated --><html>",
             b"<p>A fragment of a page",
+            b"<math display='block'><mi>x</mi></math>",
+            b"<BLOCKQUOTE>Given a number</BLOCKQUOTE>",
             b"Server banner\n<html><body>late start",
         ] {
             assert_eq!(
@@ -183,6 +192,7 @@ mod tests {
 
     #[test]
     fn text_without_markup_is_plain() {
+        assert_eq!(sniff(b"<mathematical expression>"), Kind::Plain);
         assert_eq!(sniff(b"RFC 9110\n\nHTTP Semantics"), Kind::Plain);
         assert_eq!(sniff(b"{\"ok\": true}"), Kind::Plain);
         assert_eq!(sniff(b""), Kind::Plain);

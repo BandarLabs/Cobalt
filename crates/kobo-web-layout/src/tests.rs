@@ -343,14 +343,15 @@ fn an_image_with_a_declared_size_gets_room_and_keeps_its_description() {
                 image,
                 width,
                 height,
+                ..
             } => Some((*image, *width, *height)),
             _ => None,
         })
         .collect();
     assert_eq!(
         pictures,
-        vec![(0, 640, 480)],
-        "only the sized, visible image"
+        vec![(0, 640, 480), (1, 800, 450)],
+        "keep the declared size and reserve a slot for the unsized photo"
     );
     let text: Vec<String> = pieces.iter().map(text_of_piece).collect();
     assert!(text.contains(&"Image: A chart".to_owned()));
@@ -375,7 +376,9 @@ fn a_picture_is_never_squeezed_into_the_foot_of_a_page() {
             let alone = page_screen(
                 "Plates",
                 &[Piece::Picture {
+                    framed: true,
                     image: 0,
+                    link: None,
                     width: 800,
                     height: 600,
                 }],
@@ -1179,4 +1182,117 @@ fn a_large_panel_can_fit_more_than_the_initial_probe() {
         [6000, 6000, 3000]
     );
     assert_eq!(pages.concat(), text);
+}
+
+#[test]
+fn repeated_titles_share_a_line_but_keep_their_anchors_and_links() {
+    let doc = html(
+        r#"<h1 id="accessible">The story</h1><h1 id="visible">The story</h1>
+        <h1><a href="/more">The story</a></h1><h2>The story</h2>"#,
+    );
+    let (flat, anchors) = pieces(&doc);
+    assert_eq!(flat.len(), 3);
+    assert_eq!(anchors, [("accessible".into(), 0), ("visible".into(), 0)]);
+    assert_eq!(flat[1].all_links(), [0]);
+}
+
+#[test]
+fn linked_thumbnail_can_point_at_a_differently_named_full_image() {
+    let doc =
+        html(r#"<a href="/original/12.JPG"><img src="/thumb/landscape.webp" alt="Hills"></a>"#);
+    let (flat, _) = pieces(&doc);
+    assert!(matches!(
+        flat.first(),
+        Some(Piece::Picture { image: 0, .. })
+    ));
+    assert_eq!(flat[1].links(), [0]);
+}
+
+#[test]
+fn a_fallback_description_stays_with_the_picture_at_a_page_break() {
+    let doc = html("<p>Above</p><img width=200 height=120 src=/img.png alt='A chart'><p>Below</p>");
+    let (list, anchors) = pieces(&doc);
+    let mut pager = Paginator::new(list, anchors);
+    while pager.next_page(&mut |page| page.len() <= 2) {}
+    assert!(
+        matches!(pager.pages()[1].as_slice(), [Piece::Picture { .. }, Piece::Note(text)] if text == "Image: A chart")
+    );
+}
+
+#[test]
+fn a_separate_code_gutter_does_not_turn_into_pages_of_numbers() {
+    let doc = html("<table><tr><td><pre><code><span>1\n</span><span>2\n</span><span>3\n</span></code></pre></td><td><pre><code>one\ntwo\nthree</code></pre></td></tr></table><pre><code>7\n8\n9</code></pre>");
+    let text = doc.visible_text();
+    assert!(!text.contains("1\n2\n3"), "{text}");
+    assert!(
+        text.contains("one\ntwo\nthree") && text.contains("7\n8\n9"),
+        "{text}"
+    );
+}
+
+#[test]
+fn inline_formula_is_atomic_for_word_character_and_probe_breaks() {
+    let prefix = "é".repeat(PROBE_BYTES / 2 - 1);
+    let formula = r"\frac{a + b}{x}";
+    let doc = parse_document(
+        format!("<p>{prefix} ${formula}$, next.</p>").as_bytes(),
+        &Url::parse("https://example.com").unwrap(),
+        &Limits::DEFAULT,
+    );
+    let (pieces, _) = pieces(&doc);
+    let piece = &pieces[0];
+    let start = prefix.len() + 1;
+    let end = start + formula.len();
+    assert_eq!(probe_end(piece), Some(start));
+    for points in [cut_points(piece), char_points(piece)] {
+        assert!(points.contains(&start));
+        assert!(points.iter().all(|&at| at <= start || at >= end));
+    }
+    let (_, tail) = split_at(piece, start);
+    assert!(
+        matches!(tail, Piece::Prose(ref runs) if runs[0].formula.is_some() && runs[0].text == formula)
+    );
+}
+
+#[test]
+fn display_equations_keep_source_order_and_only_photos_get_frames() {
+    for math in [
+        r"<math display='block'><mfrac><mi>a</mi><mi>b</mi></mfrac></math>",
+        r"<img class='latex' alt='\displaystyle{x^2}'>",
+        r"<img class='math' style='display:block' alt='x'>",
+        r"$$\sqrt{2}$$",
+    ] {
+        let doc = html(&format!(
+            "<p>Before {math} after</p><img src='a.jpg' width='400' height='300'>"
+        ));
+        let (flat, _) = pieces(&doc);
+        assert!(
+            matches!(&flat[0], Piece::Prose(r) if r[0].text == "Before"),
+            "{flat:?}"
+        );
+        assert!(matches!(flat[1], Piece::Picture { framed: false, .. }));
+        assert!(flat
+            .iter()
+            .any(|p| matches!(p, Piece::Prose(r) if r[0].text == "after")));
+        assert!(flat
+            .iter()
+            .any(|p| matches!(p, Piece::Picture { framed: true, .. })));
+    }
+}
+
+#[test]
+fn a_paragraph_does_not_silently_lose_late_formulae() {
+    let count = kobo_ui::MAX_INLINE_FORMULAE + 1;
+    let input = r"\(\sqrt{x}\) ".repeat(count);
+    let (flat, _) = pieces(&html(&format!("<p>{input}</p>")));
+    let counts: Vec<usize> = flat
+        .iter()
+        .filter_map(|piece| {
+            let Piece::Prose(runs) = piece else {
+                return None;
+            };
+            Some(runs.iter().filter(|r| r.formula.is_some()).count())
+        })
+        .collect();
+    assert_eq!(counts, [kobo_ui::MAX_INLINE_FORMULAE, 1]);
 }

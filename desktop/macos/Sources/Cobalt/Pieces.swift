@@ -23,6 +23,7 @@ enum Metrics {
 @MainActor
 final class Desk: ObservableObject {
     let tools = ToolSession()
+    let availability = MacAvailability()
     /// The owner has asked to add another reader and is being shown how.
     @Published var arrival: ReaderArrival?
     var addingReader: Bool { arrival != nil }
@@ -32,6 +33,7 @@ final class Desk: ObservableObject {
         store.place = .reader
     }
 
+    @Published var installedApp: InstalledCommand.InstalledApp?
     @Published var showCommands = false
     @Published var settingsTab = ReaderSettingsTab.display
     /// The saved Kobo whose settings are open over the window, by name.

@@ -64,11 +64,14 @@ struct Converter<'a> {
     links: Vec<Link>,
     blocks_made: usize,
     images: usize,
+    local_bytes: usize,
+    svg_styles: Option<String>,
     active_removed: usize,
     unsupported_links: usize,
     warnings: Vec<Warning>,
     pending_anchor: Option<String>,
     title: Option<String>,
+    icon: Option<Url>,
     main: Main,
     /// Where the first "skip to content" link points, for a page without
     /// `<main>`.
@@ -188,6 +191,8 @@ fn convert_with_colours(
         links: Vec::new(),
         blocks_made: 0,
         images: 0,
+        local_bytes: 0,
+        svg_styles: None,
         active_removed: 0,
         unsupported_links: 0,
         warnings,
@@ -195,6 +200,7 @@ fn convert_with_colours(
         in_form: false,
         forms: 0,
         title: None,
+        icon: None,
         main: Main::Looking,
         skip_target: None,
         in_main: false,
@@ -220,8 +226,9 @@ fn convert_with_colours(
     }
     // Some blogs have neither <main> nor a skip link. Only skip a prefix
     // when the document title identifies a heading followed by real prose.
+    let headline = article_start(&blocks, converter.title.as_deref());
     if converter.main == Main::Looking && converter.skip_target.is_none() {
-        if let Some(start) = article_start(&blocks, converter.title.as_deref()) {
+        if let Some(start) = headline {
             if let Block::Heading { anchor, .. } = &mut blocks[start] {
                 converter.main = Main::Found(
                     anchor
@@ -246,9 +253,11 @@ fn convert_with_colours(
             reader.insert(0, before);
         }
     }
+    trim_reader_prefix(&blocks, &mut reader, headline);
     converter.warnings.sort();
     converter.warnings.dedup();
     crate::Document {
+        icon: converter.icon,
         title: converter.title,
         base: Some(converter.base),
         blocks,
@@ -264,10 +273,43 @@ fn convert_with_colours(
     }
 }
 
+fn trim_reader_prefix(blocks: &[Block], reader: &mut Vec<usize>, headline: Option<usize>) {
+    // <main> can begin with a second copy of the navigation, a list
+    // of sponsors, or a repository file table. Within it, prefer a
+    // title-matched story over that furniture. Leave any prose before
+    // the heading in place, and keep all blocks in the full-page view.
+    if let (Some(&first), Some(start)) = (reader.first(), headline) {
+        if start > first && reader.contains(&start) {
+            let prefix = &blocks[first..start];
+            let mut text = String::new();
+            if (prefix.len() >= 4
+                || prefix
+                    .iter()
+                    .any(|b| matches!(b, Block::List { .. } | Block::Table(_))))
+                && !prefix.iter().any(|b| {
+                    let Block::Paragraph { content, .. } = b else {
+                        return false;
+                    };
+                    text.clear();
+                    flatten(content, &mut text);
+                    !content.iter().any(|p| matches!(p, Inline::Link { .. }))
+                        && text.chars().count() > 160
+                })
+            {
+                reader.retain(|&index| index >= start);
+            }
+        }
+    }
+}
+
 fn article_start(blocks: &[Block], title: Option<&str>) -> Option<usize> {
-    let title = title?.to_lowercase();
+    let title = title?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
     let mut text = String::new();
-    for (i, block) in blocks.iter().enumerate().take(160).skip(2) {
+    for (i, block) in blocks.iter().enumerate().take(320).skip(2) {
         let Block::Heading {
             level: 1 | 2,
             content,
@@ -278,11 +320,30 @@ fn article_start(blocks: &[Block], title: Option<&str>) -> Option<usize> {
         };
         text.clear();
         flatten(content, &mut text);
-        let heading = text.trim();
-        if heading.chars().count() < 8 || !title.contains(&heading.to_lowercase()) {
+        let heading = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let heading = heading.to_lowercase();
+        if heading.chars().count() < 8 {
             continue;
         }
-        if blocks[i + 1..].iter().take(12).any(|block| {
+        // A publisher may shorten an updated headline in the title tag.
+        let exact = title.contains(&heading);
+        let prefix = heading
+            .split_once(':')
+            .is_some_and(|(lead, _)| lead.chars().count() >= 14 && title.starts_with(lead));
+        if !exact && !prefix {
+            continue;
+        }
+        if exact
+            && heading.chars().count() >= 30
+            && blocks[..i]
+                .iter()
+                .rev()
+                .take(4)
+                .any(|b| matches!(b, Block::List { .. }))
+        {
+            return Some(i);
+        }
+        if blocks[i + 1..].iter().take(16).any(|block| {
             let Block::Paragraph { content, .. } = block else {
                 return false;
             };
@@ -327,6 +388,8 @@ fn reader_blocks(marks: &[Mark], blocks: &[Block], skip_target: Option<&str>) ->
 
 impl Converter<'_> {
     fn push_source_text(&self, inlines: &mut Vec<Inline>, text: &str, handle: Handle) {
+        let formatted = inline_tex(text);
+        let text = formatted.as_deref().unwrap_or(text);
         let Some(Some((foreground, background))) = self
             .colours
             .as_ref()
@@ -440,6 +503,16 @@ impl Converter<'_> {
                         self.title = Some(text);
                     }
                 }
+                Some("link")
+                    if self.icon.is_none()
+                        && self
+                            .attr(child, "rel")
+                            .is_some_and(|rel| rel.eq_ignore_ascii_case("image_src")) =>
+                {
+                    self.icon = self
+                        .attr(child, "href")
+                        .and_then(|s| self.base.join(s).ok());
+                }
                 Some("head" | "html") => self.read_head(child, depth + 1),
                 _ => {}
             }
@@ -457,6 +530,18 @@ impl Converter<'_> {
 
     fn hidden(&self, handle: Handle) -> bool {
         if self.attr(handle, "hidden").is_some() || self.attr(handle, "aria-hidden") == Some("true")
+        {
+            return true;
+        }
+        // Bing hides the empty query's clear button and alternate sign-in
+        // label in its external stylesheet, which Reader does not fetch.
+        if self.base.host() == "www.bing.com"
+            && self.base.path() == "/"
+            && self.attr(handle, "class").is_some_and(|classes| {
+                classes
+                    .split_ascii_whitespace()
+                    .any(|class| matches!(class, "hidden" | "b_hide"))
+            })
         {
             return true;
         }
@@ -491,6 +576,60 @@ impl Converter<'_> {
             }
         }
         out
+    }
+
+    // A syntax highlighter can put its line numbers in a separate
+    // table cell. Reflowing that gutter as code produces pages of digits.
+    // Require consecutive numbers and the adjacent source block. A
+    // numeric listing on its own is content.
+    fn is_code_gutter(&self, handle: Handle, text: &str) -> bool {
+        let Some(cell) = self.nodes[handle]
+            .parent
+            .filter(|&p| self.tag(p) == Some("td"))
+        else {
+            return false;
+        };
+        let Some(row) = self.nodes[cell].parent else {
+            return false;
+        };
+        let mut cells = self.nodes[row]
+            .children
+            .iter()
+            .copied()
+            .filter(|&n| self.tag(n) == Some("td"));
+        if cells.next() != Some(cell) {
+            return false;
+        }
+        let Some(next) = cells.next() else {
+            return false;
+        };
+        if cells.next().is_some()
+            || !self.nodes[next]
+                .children
+                .iter()
+                .any(|&c| self.tag(c) == Some("pre"))
+        {
+            return false;
+        }
+        let mut lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
+        let Some(first) = lines.next().and_then(|n| n.parse::<usize>().ok()) else {
+            return false;
+        };
+        let mut count = 1;
+        for line in lines {
+            if first
+                .checked_add(count)
+                .is_none_or(|n| Some(n) != line.parse::<usize>().ok())
+            {
+                return false;
+            }
+            count += 1;
+        }
+        count >= 3
+            && self.nodes[handle]
+                .children
+                .iter()
+                .any(|&c| self.tag(c) == Some("code"))
     }
 
     fn preformatted_runs(&self, handle: Handle) -> Vec<Inline> {
@@ -564,6 +703,17 @@ impl Converter<'_> {
             .collect()
     }
 
+    fn remember_anchor(&mut self, handle: Handle) {
+        // Nested wrappers can each have an id. Keep the destination of a
+        // skip link until there is visible content to attach it to.
+        if self.pending_anchor.is_some() && self.pending_anchor == self.skip_target {
+            return;
+        }
+        if let Some(anchor) = self.attr(handle, "id") {
+            self.pending_anchor = Some(anchor.to_owned());
+        }
+    }
+
     fn take_anchor(&mut self, handle: Handle) -> Option<String> {
         self.attr(handle, "id")
             .or_else(|| self.attr(handle, "name"))
@@ -580,6 +730,19 @@ impl Converter<'_> {
             if let Block::Heading { anchor, .. } | Block::Paragraph { anchor, .. } = &mut block {
                 let name = anchor.get_or_insert_with(|| crate::MAIN_ANCHOR.to_owned());
                 self.main = Main::Found(name.clone());
+            }
+        }
+        if let Block::Paragraph {
+            content,
+            anchor: None,
+        } = &block
+        {
+            if let [Inline::Text(text)] = content.as_slice() {
+                if let Some(formula) = displayed(text) {
+                    if let Some(image) = self.formula(formula, formula) {
+                        block = Block::Image(image);
+                    }
+                }
             }
         }
         self.blocks_made += 1;
@@ -689,6 +852,86 @@ impl Converter<'_> {
         }
     }
 
+    // Simple symbols use the text face. Keep structured expressions at the
+    // original byte position, reserving separate blocks for display math.
+    fn paragraph_text(
+        &mut self,
+        handle: Handle,
+        text: &str,
+        mut blocks: Option<&mut Vec<Block>>,
+        gather: &mut Gather,
+    ) {
+        let mut rest = text;
+        if text.len() <= 16384 {
+            let mut scan = 0;
+            while let Some(at) = rest[scan..].find(['$', '\\']) {
+                let start = scan + at;
+                let (open, close) = if rest[start..].starts_with(r"\[") {
+                    (r"\[", r"\]")
+                } else if rest[start..].starts_with("$$") && !rest[..start].ends_with('\\') {
+                    ("$$", "$$")
+                } else if rest[start..].starts_with(r"\(") {
+                    (r"\(", r"\)")
+                } else if rest[start..].starts_with('$') && !rest[..start].ends_with('\\') {
+                    ("$", "$")
+                } else {
+                    scan = start + 1;
+                    continue;
+                };
+                let after = &rest[start + open.len()..];
+                let Some((inner, tail)) = after.split_once(close) else {
+                    break;
+                };
+                scan = rest.len() - tail.len();
+                let display = matches!(open, "$$" | r"\[");
+                let inner = inner.trim();
+                if inner.len() > 380
+                    || inner.is_empty()
+                    || inner.contains('$')
+                    || !(display
+                        || inner.contains(r"\frac{")
+                        || inner.contains(r"\sqrt{")
+                        || (inner.contains("^{") && inner.matches('^').count() > 1))
+                {
+                    continue;
+                }
+                if !display {
+                    let Some(image) = self.formula(inner, inner) else {
+                        break;
+                    };
+                    self.push_source_text(&mut gather.inlines, &rest[..start], handle);
+                    if let Some(crate::LocalPicture::Formula(tex)) = image.local {
+                        gather.inlines.push(Inline::Formula {
+                            tex,
+                            text: image.alt,
+                        });
+                    }
+                    rest = tail;
+                    scan = 0;
+                    continue;
+                }
+                let punct = tail
+                    .chars()
+                    .next()
+                    .filter(|c| matches!(c, '.' | ',' | ';' | ':'));
+                let source = punct.map_or_else(|| inner.to_owned(), |c| format!("{inner}{c}"));
+                let Some(image) = self.formula(&source, &source) else {
+                    break;
+                };
+                self.push_source_text(&mut gather.inlines, &rest[..start], handle);
+                if let Some(blocks) = blocks.as_deref_mut() {
+                    self.flush(blocks, gather);
+                    self.push_block(blocks, Block::Image(image));
+                } else {
+                    gather.images.push(image);
+                }
+                rest = &tail[usize::from(punct.is_some())..];
+                scan = 0;
+            }
+        }
+        self.push_source_text(&mut gather.inlines, rest, handle);
+    }
+
     #[allow(clippy::too_many_lines)]
     fn block_content(
         &mut self,
@@ -698,11 +941,17 @@ impl Converter<'_> {
         gather: &mut Gather,
     ) {
         if let Data::Text(text) = &self.nodes[handle].data {
-            self.push_source_text(&mut gather.inlines, text, handle);
+            self.paragraph_text(handle, text, Some(blocks), gather);
             return;
         }
         let Some(tag) = self.tag(handle) else { return };
         let tag = tag.to_owned();
+        if matches!(tag.as_str(), "svg" | "math") {
+            if !self.hidden(handle) && self.attr(handle, "aria-hidden") != Some("true") {
+                self.foreign_image(handle, &tag, gather, Some(blocks));
+            }
+            return;
+        }
         if DROPPED.contains(&tag.as_str()) {
             if matches!(
                 tag.as_str(),
@@ -750,9 +999,7 @@ impl Converter<'_> {
             }
             "p" => {
                 self.flush(blocks, gather);
-                if let Some(anchor) = self.attr(handle, "id") {
-                    self.pending_anchor = Some(anchor.to_owned());
-                }
+                self.remember_anchor(handle);
                 self.blocks_in(handle, depth, blocks, gather);
                 self.flush(blocks, gather);
             }
@@ -814,7 +1061,7 @@ impl Converter<'_> {
                     .unwrap_or(&text)
                     .trim_end()
                     .to_owned();
-                if !text.is_empty() {
+                if !text.is_empty() && !self.is_code_gutter(handle, &text) {
                     if self.colours.is_some() {
                         self.push_block(
                             blocks,
@@ -831,7 +1078,7 @@ impl Converter<'_> {
             }
             "img" => {
                 if let Some(image) = self.image(handle, None) {
-                    gather.images.push(image);
+                    self.gather_image(handle, image, gather, Some(blocks));
                 } else if let Some(alt) = self.attr(handle, "alt") {
                     push_text(&mut gather.inlines, alt);
                 }
@@ -863,11 +1110,13 @@ impl Converter<'_> {
                 }
             }
             "br" => gather.inlines.push(Inline::LineBreak),
+            // Web components often wrap an entire article, table or form.
+            // Walking them as inlines flattens all their descendants into one
+            // paragraph. Transparent wrappers must still visit block children.
+            tag if tag.contains('-') => self.blocks_in(handle, depth, blocks, gather),
             tag if CONTAINERS.contains(&tag) => {
                 self.flush(blocks, gather);
-                if let Some(anchor) = self.attr(handle, "id") {
-                    self.pending_anchor = Some(anchor.to_owned());
-                }
+                self.remember_anchor(handle);
                 self.blocks_in(handle, depth, blocks, gather);
                 self.flush(blocks, gather);
             }
@@ -879,7 +1128,7 @@ impl Converter<'_> {
         for index in 0..self.nodes[handle].children.len() {
             let child = self.nodes[handle].children[index];
             match &self.nodes[child].data {
-                Data::Text(text) => self.push_source_text(&mut gather.inlines, text, child),
+                Data::Text(text) => self.paragraph_text(child, text, None, gather),
                 Data::Element { .. } => self.inline(child, depth + 1, gather),
                 _ => {}
             }
@@ -890,6 +1139,12 @@ impl Converter<'_> {
     fn inline(&mut self, handle: Handle, depth: usize, gather: &mut Gather) {
         let Some(tag) = self.tag(handle) else { return };
         let tag = tag.to_owned();
+        if matches!(tag.as_str(), "svg" | "math") {
+            if !self.hidden(handle) && self.attr(handle, "aria-hidden") != Some("true") {
+                self.foreign_image(handle, &tag, gather, None);
+            }
+            return;
+        }
         if DROPPED.contains(&tag.as_str()) {
             if matches!(
                 tag.as_str(),
@@ -906,6 +1161,13 @@ impl Converter<'_> {
             self.warnings.push(Warning::TooDeep);
             push_text(&mut gather.inlines, &self.text_of(handle));
             return;
+        }
+        // Reader removes the line boxes separating metadata from its
+        // value. Keep the boundary while preserving emphasis and links.
+        let block_label = matches!(tag.as_str(), "small" | "strong" | "b" | "span" | "time")
+            && self.styles.is_block(self.nodes, handle);
+        if block_label && !gather.inlines.is_empty() && !inline_tail_space(&gather.inlines) {
+            push_text(&mut gather.inlines, " ");
         }
         match tag.as_str() {
             "em" | "i" | "cite" | "dfn" | "var" | "strong" | "b"
@@ -945,7 +1207,7 @@ impl Converter<'_> {
             "img" => {
                 let link = None;
                 if let Some(image) = self.image(handle, link) {
-                    gather.images.push(image);
+                    self.gather_image(handle, image, gather, None);
                 } else if let Some(alt) = self.attr(handle, "alt") {
                     push_text(&mut gather.inlines, alt);
                 }
@@ -969,7 +1231,84 @@ impl Converter<'_> {
                 self.inlines_in(handle, depth, gather);
                 push_text(&mut gather.inlines, " ");
             }
+            "span" | "time" => self.inline_label(handle, depth, gather),
             _ => self.inlines_in(handle, depth, gather),
+        }
+        if block_label && !inline_tail_space(&gather.inlines) {
+            push_text(&mut gather.inlines, " ");
+        }
+    }
+
+    // When Reader flattens a short row of fields, keep the separation
+    // between its date, label, description and value. Never walk an
+    // unbounded sibling list or split ordinary inline word fragments.
+    fn metadata_boundary(&self, handle: Handle) -> bool {
+        let Some(parent) = self.nodes[handle].parent else {
+            return false;
+        };
+        let fields = &self.nodes[parent].children;
+        if !(2..=12).contains(&fields.len())
+            || fields.first() == Some(&handle)
+            || !matches!(self.tag(parent), Some("div" | "span"))
+            || !fields.iter().all(|&field| self.tag(field).is_some())
+        {
+            return false;
+        }
+        if self.tag(parent) == Some("div")
+            && fields.len() == 2
+            && self.tag(fields[0]) == Some("strong")
+        {
+            return true;
+        }
+        fields.iter().any(|&field| {
+            self.tag(field) == Some("time")
+                || self.attr(field, "role") == Some("status")
+                || self.attr(field, "class").is_some_and(|classes| {
+                    classes.split_ascii_whitespace().any(|c| {
+                        matches!(
+                            c.rsplit(['-', '_']).next(),
+                            Some("status" | "meta" | "metadata")
+                        )
+                    })
+                })
+        })
+    }
+
+    // Preserve metadata spacing when a page relies on utility classes.
+    fn inline_label(&mut self, handle: Handle, depth: usize, gather: &mut Gather) {
+        let classes = self.attr(handle, "class").unwrap_or("");
+        let margin = classes
+            .split_ascii_whitespace()
+            .any(|c| c.starts_with("mr-") && c != "mr-0");
+        let gap = self.nodes[handle]
+            .parent
+            .and_then(|p| self.attr(p, "class"))
+            .is_some_and(|s| {
+                s.split_ascii_whitespace()
+                    .any(|c| c.starts_with("gap-") && !c.ends_with("-0"))
+            });
+        let chip = classes.split_ascii_whitespace().any(|c| {
+            c == "chip" || c.ends_with("_chip") || c.ends_with("-chip") || c == "inline-flex"
+        });
+        // A standalone badge often relies on CSS padding to separate it
+        // from a heading or a link. Reader removes that visual boundary.
+        let badge = classes
+            .split_ascii_whitespace()
+            .any(|c| c == "badge" || c.ends_with("_badge") || c.ends_with("-badge"));
+        let description = self.metadata_boundary(handle);
+        if (gap || chip || badge || description)
+            && !gather.inlines.is_empty()
+            && !inline_tail_space(&gather.inlines)
+        {
+            push_text(&mut gather.inlines, " ");
+        }
+        self.inlines_in(handle, depth, gather);
+        if margin || (badge && !inline_tail_space(&gather.inlines))
+            || gather.inlines.last().is_some_and(|i| {
+                matches!(i, Inline::Text(t) | Inline::ColouredText { text: t, .. } if t.ends_with(':'))
+            })
+        {
+            push_text(&mut gather.inlines, " ");
         }
     }
 
@@ -1046,7 +1385,240 @@ impl Converter<'_> {
         }
     }
 
+    fn local_image(
+        &mut self,
+        local: crate::LocalPicture,
+        alt: &str,
+        size: (u32, u32),
+        bytes: usize,
+    ) -> Option<ImageRef> {
+        if self.images >= self.limits.max_images
+            || self.local_bytes.saturating_add(bytes) > 256 * 1024
+        {
+            return None;
+        }
+        self.local_bytes += bytes;
+        self.images += 1;
+        Some(ImageRef {
+            src: self.base.clone(),
+            local: Some(local),
+            alt: alt.chars().take(512).collect(),
+            width: Some(size.0),
+            height: Some(size.1),
+            link: None,
+        })
+    }
+
+    fn formula(&mut self, tex: &str, alt: &str) -> Option<ImageRef> {
+        let tex = tex.trim();
+        if tex.is_empty() || tex.len() > 512 {
+            return None;
+        }
+        let height = if tex.contains("frac") || tex.contains("sum") || tex.contains("int_") {
+            148
+        } else {
+            78
+        };
+        self.local_image(
+            crate::LocalPicture::Formula(tex.into()),
+            alt,
+            (880, height),
+            tex.len(),
+        )
+    }
+
+    fn gather_image(
+        &mut self,
+        handle: Handle,
+        image: ImageRef,
+        gather: &mut Gather,
+        blocks: Option<&mut Vec<Block>>,
+    ) {
+        let Some(crate::LocalPicture::Formula(tex)) = &image.local else {
+            gather.images.push(image);
+            return;
+        };
+        let display = self.styles.is_block(self.nodes, handle)
+            || self.attr(handle, "display") == Some("block")
+            || self.attr(handle, "class").is_some_and(|classes| {
+                classes
+                    .split_ascii_whitespace()
+                    .any(|c| c == "mwe-math-fallback-image-display")
+            })
+            || tex
+                .trim_start_matches('{')
+                .trim_start()
+                .starts_with(r"\displaystyle");
+        if display {
+            if let Some(blocks) = blocks {
+                self.flush(blocks, gather);
+                self.push_block(blocks, Block::Image(image));
+            } else {
+                gather.images.push(image);
+            }
+        } else if let Some(simple) = simple_math(tex) {
+            push_text(&mut gather.inlines, &simple);
+        } else {
+            let text = if image.alt.trim().is_empty() {
+                tex.to_string()
+            } else {
+                image.alt
+            };
+            gather.inlines.push(Inline::Formula {
+                tex: tex.clone(),
+                text,
+            });
+        }
+    }
+
+    fn foreign_image(
+        &mut self,
+        handle: Handle,
+        tag: &str,
+        gather: &mut Gather,
+        blocks: Option<&mut Vec<Block>>,
+    ) {
+        if tag != "math"
+            && (self.images >= self.limits.max_images || self.local_bytes >= 256 * 1024)
+        {
+            return;
+        }
+        if tag == "svg" && (self.chrome > 0 || self.attr(handle, "role") == Some("presentation")) {
+            return;
+        }
+        let mut xml = String::new();
+        let mut left = 1024;
+        if serialize(&mut xml, self.nodes, handle, 0, &mut left).is_none() {
+            return;
+        }
+        if tag == "math" {
+            let (text, tex) = kobo_html::math::with_presentation(&xml);
+            if let Some(image) = tex.as_deref().and_then(|t| self.formula(t, &text)) {
+                self.gather_image(handle, image, gather, blocks);
+            } else {
+                push_text(&mut gather.inlines, &text);
+            }
+            return;
+        }
+        let dimension = |s: &str| s.trim_end_matches("px").parse::<u32>().ok();
+        let size = self
+            .attr(handle, "width")
+            .and_then(dimension)
+            .zip(self.attr(handle, "height").and_then(dimension))
+            .or_else(|| {
+                let mut v = self
+                    .attr(handle, "viewBox")
+                    .or_else(|| self.attr(handle, "viewbox"))?
+                    .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                    .filter(|s| !s.is_empty())
+                    .skip(2);
+                Some((dimension(v.next()?)?, dimension(v.next()?)?))
+            });
+        let Some((w, h)) = size else { return };
+        if w < 64 || h < 40 || w > 16384 || h > 16384 {
+            return;
+        }
+        let alt = self.attr(handle, "aria-label").unwrap_or("").to_owned();
+        // Inline SVG inherits selectors from styles in the containing page.
+        // Collect a bounded rule prefix once, only on pages with diagrams.
+        if self.svg_styles.is_none() {
+            let mut css = String::new();
+            for node in self.nodes {
+                if let Data::Element { name, .. } = &node.data {
+                    if name.local == local_name!("style") && name.ns == ns!(html) {
+                        for &c in &node.children {
+                            if let Data::Text(t) = &self.nodes[c].data {
+                                if css.len() + t.len() <= 96 * 1024 {
+                                    css.push_str(t);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.svg_styles = Some(css);
+        }
+        if let Some(css) = &self.svg_styles {
+            include_rules(&mut xml, css);
+        }
+        let asset = svg_asset(&mut xml, &self.base);
+        if let Some(parent) = self.nodes[handle].parent {
+            if let Data::Element { attrs, .. } = &self.nodes[parent].data {
+                // Keep the immediate HTML context for descendant selectors
+                // such as [data-mode="dark"] .chart .label. The standalone
+                // drawing otherwise loses the author's selected state.
+                let mut scope = String::new();
+                for (key, value) in attrs.iter().take(32) {
+                    let key = &**key;
+                    if (key == "class" || key.starts_with("data-"))
+                        && key.len() <= 64
+                        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                        && value.len() <= 256
+                        && !value.contains(['"', '<', '&'])
+                    {
+                        scope.push_str(&format!(r#" {key}="{value}""#));
+                    }
+                }
+                if !scope.is_empty() && xml.contains("<style") {
+                    xml = format!(
+                        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><g{scope}>{xml}</g></svg>"#
+                    );
+                }
+            }
+        }
+        let bytes = xml.len();
+        if bytes > 65536 {
+            return;
+        }
+        if let Some(image) = self.local_image(
+            crate::LocalPicture::Svg(xml.into(), asset),
+            &alt,
+            (w, h.max(48)),
+            bytes,
+        ) {
+            gather.images.push(image);
+        }
+    }
+
     fn image(&mut self, handle: Handle, link: Option<usize>) -> Option<ImageRef> {
+        // Decorative CSS sprites (such as a whole strip of switch states)
+        // have no standalone content in Reader. Preserve links and captions.
+        if link.is_none()
+            && self
+                .attr(handle, "alt")
+                .is_none_or(|alt| alt.trim().is_empty())
+            && self.attr(handle, "role").is_some_and(|role| {
+                role.eq_ignore_ascii_case("presentation") || role.eq_ignore_ascii_case("none")
+            })
+        {
+            return None;
+        }
+        // A lazy-loading placeholder can precede the actual no-script image.
+        if self.attr(handle, "class").is_some_and(|classes| {
+            classes
+                .split_ascii_whitespace()
+                .any(|class| matches!(class, "hide-when-no-script" | "hide-no-js" | "requires-js"))
+        }) {
+            return None;
+        }
+        if self.attr(handle, "class").is_some_and(|s| {
+            s.split_ascii_whitespace().any(|c| {
+                matches!(
+                    c,
+                    "latex"
+                        | "tex"
+                        | "math"
+                        | "mwe-math-fallback-image-inline"
+                        | "mwe-math-fallback-image-display"
+                )
+            })
+        }) {
+            let alt = self.attr(handle, "alt").unwrap_or("").trim().to_owned();
+            if let Some(mut formula) = self.formula(&alt, &alt) {
+                formula.link = link;
+                return Some(formula);
+            }
+        }
         let src = self
             .attr(handle, "src")
             .filter(|s| !s.trim().is_empty() && !s.trim_start().starts_with("data:"))
@@ -1054,24 +1626,9 @@ impl Converter<'_> {
         let src = self.base.join(src).ok()?;
         // Prefer a bounded, same-origin variant of responsive photographs.
         // Leave density lists and data URLs to the ordinary src fallback.
-        let responsive = self.attr(handle, "srcset").and_then(|list| {
-            if list.contains("data:") {
-                return None;
-            }
-            list.split(',')
-                .take(24)
-                .filter_map(|item| {
-                    let mut words = item.split_ascii_whitespace();
-                    let href = words.next()?;
-                    let width = words.next()?.strip_suffix('w')?.parse::<u32>().ok()?;
-                    if words.next().is_some() || !(320..=1280).contains(&width) {
-                        return None;
-                    }
-                    let url = self.base.join(href).ok()?;
-                    (url.origin() == src.origin()).then_some((width, url))
-                })
-                .max_by_key(|(width, _)| *width)
-        });
+        let responsive = self
+            .attr(handle, "srcset")
+            .and_then(|list| self.base.responsive_image(&src, list, 1280));
         let dimension = |value: Option<&str>| {
             value.and_then(|v| v.trim().trim_end_matches("px").parse::<u32>().ok())
         };
@@ -1096,6 +1653,7 @@ impl Converter<'_> {
         };
         self.images += 1;
         Some(ImageRef {
+            local: None,
             src,
             alt: collapse(self.attr(handle, "alt").unwrap_or("")),
             width,
@@ -1110,8 +1668,10 @@ impl Converter<'_> {
         }
         for &child in &self.nodes[handle].children {
             match self.tag(child) {
-                Some("tr") => out.push(child),
-                Some("thead" | "tbody" | "tfoot") => self.rows(child, out, depth + 1),
+                Some("tr") if !self.hidden(child) => out.push(child),
+                Some("thead" | "tbody" | "tfoot") if !self.hidden(child) => {
+                    self.rows(child, out, depth + 1);
+                }
                 _ => {}
             }
         }
@@ -1122,7 +1682,7 @@ impl Converter<'_> {
             .children
             .iter()
             .copied()
-            .filter(|&c| matches!(self.tag(c), Some("td" | "th")))
+            .filter(|&c| matches!(self.tag(c), Some("td" | "th")) && !self.hidden(c))
             .collect()
     }
 
@@ -1169,10 +1729,28 @@ impl Converter<'_> {
                 clipped = true;
             }
             let mut out = Vec::new();
-            for cell in cells {
+            let mut cells = cells.into_iter().peekable();
+            while let Some(cell) = cells.next() {
+                if out.len() == self.limits.max_table_columns {
+                    clipped = true;
+                    break;
+                }
                 let mut gather = Gather::default();
                 self.inlines_in(cell, depth + 2, &mut gather);
                 out.push(trim_inlines(gather.inlines));
+                if cells.peek().is_none() {
+                    break;
+                }
+                // Keep following columns aligned when a label spans cells.
+                // Reserve the covered slots without duplicating text or links.
+                let extra = self
+                    .attr(cell, "colspan")
+                    .and_then(|n| n.trim().parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .saturating_sub(1);
+                let room = self.limits.max_table_columns - out.len();
+                clipped |= extra > room;
+                out.resize_with(out.len() + extra.min(room), Vec::new);
             }
             if out.iter().any(|cell| !cell.is_empty()) {
                 rows.push(out);
@@ -1214,6 +1792,38 @@ impl Converter<'_> {
             }
             self.flush(blocks, gather);
         }
+    }
+
+    fn checkbox_image(&mut self, form: Handle, input: Handle) -> Option<ImageRef> {
+        // The semantic pass skips label contents to avoid duplicating their text.
+        // Associate a picture with its control before that pass, never with a
+        // neighbouring field or with the page's ordinary image sequence.
+        let id = self.attr(input, "id");
+        let mut stack = vec![form];
+        while let Some(node) = stack.pop() {
+            if self.hidden(node) || self.tag(node).is_some_and(|t| DROPPED.contains(&t)) {
+                continue;
+            }
+            if self.tag(node) == Some("label")
+                && self.attr(node, "for").map_or_else(
+                    || self.contains(node, input),
+                    |target| !target.is_empty() && Some(target) == id,
+                )
+            {
+                let mut children = vec![node];
+                while let Some(child) = children.pop() {
+                    if self.hidden(child) || self.tag(child).is_some_and(|t| DROPPED.contains(&t)) {
+                        continue;
+                    }
+                    if self.tag(child) == Some("img") {
+                        return self.image(child, None);
+                    }
+                    children.extend(self.nodes[child].children.iter().rev().copied());
+                }
+            }
+            stack.extend(self.nodes[node].children.iter().rev().copied());
+        }
+        None
     }
 
     /// The words of the `<label>` that names an input: one pointing at its
@@ -1466,14 +2076,34 @@ impl Converter<'_> {
                 }
                 continue;
             }
-            if self.tag(node) == Some("input") {
+            if matches!(self.tag(node), Some("input" | "button")) {
+                let button = self.tag(node) == Some("button");
                 let kind = self
                     .attr(node, "type")
-                    .unwrap_or("text")
+                    .unwrap_or(if button { "submit" } else { "text" })
                     .to_ascii_lowercase();
+                if button && kind != "submit" {
+                    continue;
+                }
+                if kind == "submit"
+                    && (["formaction", "formmethod", "formenctype"]
+                        .iter()
+                        .any(|k| self.attr(node, k).is_some())
+                        || self
+                            .attr(node, "form")
+                            .is_some_and(|owner| self.attr(handle, "id") != Some(owner)))
+                {
+                    // Do not send a different request from the button's declared action.
+                    return None;
+                }
                 let name = self.attr(node, "name").map(str::to_owned);
                 let value = self.attr(node, "value").unwrap_or("").to_owned();
-                if name.as_ref().is_some_and(|n| n.len() > 128) || value.len() > 512 {
+                // Opaque form tokens can be longer than editable text.
+                let limit = if kind == "hidden" { 4096 } else { 512 };
+                if name.as_ref().is_some_and(|n| n.len() > 128) || value.len() > limit {
+                    if method == Method::Post {
+                        return None;
+                    }
                     continue;
                 }
                 let before = fields.len();
@@ -1503,26 +2133,42 @@ impl Converter<'_> {
                         });
                     }
                     ("hidden", Some(name)) => fields.push(Field::Hidden { name, value }),
-                    ("checkbox", Some(name)) => fields.push(Field::Checkbox {
-                        label: self.field_label(handle, node, &name),
-                        name,
-                        value: if value.is_empty() {
-                            "on".to_owned()
-                        } else {
-                            value
-                        },
-                        checked: self.attr(node, "checked").is_some(),
-                    }),
+                    ("checkbox", Some(name)) => {
+                        let image = self.checkbox_image(handle, node).map(Box::new);
+                        let fallback = image.as_ref().map_or_else(
+                            || name.clone(),
+                            |im| {
+                                if im.alt.trim().is_empty() {
+                                    let index = 1 + fields
+                                        .iter()
+                                        .filter(|f| matches!(f, Field::Checkbox { .. }))
+                                        .count();
+                                    format!("Image {index}")
+                                } else {
+                                    im.alt.clone()
+                                }
+                            },
+                        );
+                        fields.push(Field::Checkbox {
+                            image,
+                            label: self.field_label(handle, node, &fallback),
+                            name,
+                            value: if value.is_empty() {
+                                "on".to_owned()
+                            } else {
+                                value
+                            },
+                            checked: self.attr(node, "checked").is_some(),
+                        });
+                    }
                     ("radio", Some(name)) => {
                         self.radio_field(handle, node, name, value, &mut fields);
                     }
                     ("submit", name) => fields.push(Field::Submit {
                         name,
-                        value: if value.is_empty() {
-                            "Submit".to_owned()
-                        } else {
-                            value
-                        },
+                        // A fallback caption is presentation only. An empty
+                        // named button must still serialize as name=.
+                        value,
                     }),
                     _ => {}
                 }
@@ -1569,9 +2215,10 @@ impl Converter<'_> {
 /// Look through semantic wrappers without changing their ranges or identity.
 fn inline_tail_space(inlines: &[Inline]) -> bool {
     inlines.last().is_some_and(|inline| match inline {
-        Inline::Text(text) | Inline::Code(text) | Inline::ColouredText { text, .. } => {
-            text.ends_with(' ')
-        }
+        Inline::Formula { text, .. }
+        | Inline::Text(text)
+        | Inline::Code(text)
+        | Inline::ColouredText { text, .. } => text.ends_with(' '),
         Inline::Emphasis(inner) | Inline::Strong(inner) | Inline::Inert(inner) => {
             inline_tail_space(inner)
         }
@@ -1581,6 +2228,443 @@ fn inline_tail_space(inlines: &[Inline]) -> bool {
 }
 
 /// Appends text with HTML whitespace collapsed to single spaces.
+// Resolve a single same-origin raster asset. Only permit local use of that
+// image, never an expanding chain of group references.
+fn svg_asset(xml: &mut String, base: &Url) -> Option<Url> {
+    if !xml.contains("<image") && !xml.contains("<use") {
+        return None;
+    }
+    let mut first = None;
+    let mut id = None;
+    let mut clean = String::new();
+    let mut refs = 0;
+    for (n, part) in xml.split('<').enumerate() {
+        if n == 0 {
+            continue;
+        }
+        let tag = part.split_once('>').map_or(part, |(t, _)| t);
+        let attr = |key: &str| tag.split_once(key)?.1.split_once('"').map(|(v, _)| v);
+        if tag.starts_with("image ") {
+            if first.is_some() {
+                continue;
+            }
+            let url = attr(" href=\"").and_then(|v| base.join(&v.replace("&amp;", "&")).ok());
+            let Some(url) = url.filter(|url| {
+                url.origin() == base.origin() && url.to_string().starts_with("https://")
+            }) else {
+                continue;
+            };
+            id = attr(" id=\"").map(str::to_owned);
+            first = Some(url);
+        } else if tag.starts_with("use ") {
+            if refs >= 4
+                || id.is_none()
+                || attr(" href=\"").and_then(|s| s.strip_prefix('#')) != id.as_deref()
+            {
+                continue;
+            }
+            refs += 1;
+        } else if matches!(tag, "/image" | "/use") {
+            continue;
+        }
+        clean.push('<');
+        if tag.starts_with("image ") || tag.starts_with("use ") {
+            clean.push_str(tag);
+            clean.push_str("/>");
+        } else {
+            clean.push_str(part);
+        }
+    }
+    *xml = clean;
+    first
+}
+
+fn include_rules(xml: &mut String, css: &str) {
+    let Some((tag, _)) = xml.split_once('>') else {
+        return;
+    };
+    let classes = tag
+        .split_once(" class=\"")
+        .and_then(|(_, s)| s.split_once('"'))
+        .map_or("", |(s, _)| s);
+    let mut rules = String::new();
+    let mut tokens = classes
+        .split_ascii_whitespace()
+        .take(6)
+        .map(|c| format!(".{c}"))
+        .collect::<Vec<_>>();
+    tokens.push("svg".to_owned());
+    // Layout has already decided whether to include the root. Only
+    // transfer painting rules for the contents into the standalone SVG.
+    for part in xml.split(" class=\"").skip(1).take(128) {
+        if let Some((names, _)) = part.split_once('"') {
+            for name in names.split_ascii_whitespace().take(4) {
+                if tokens.len() < 96 {
+                    tokens.push(format!(".{name}"));
+                }
+            }
+        }
+    }
+    for block in css.split('}').take(1600) {
+        let Some((sel, body)) = block.rsplit_once('{') else {
+            continue;
+        };
+        if !tokens.iter().any(|s| sel.contains(s))
+            || sel.contains(['<', '>', '@'])
+            || body.contains(['<', '>', '@'])
+            || body.contains("url(")
+        {
+            continue;
+        }
+        if rules.len() + block.len() > 16 * 1024 {
+            break;
+        }
+        if sel.split_ascii_whitespace().count() == 1
+            && body.contains("display:none")
+            && (sel.trim() == "svg"
+                || classes
+                    .split_ascii_whitespace()
+                    .any(|c| sel.trim().strip_prefix('.') == Some(c)))
+        {
+            continue;
+        }
+        rules.push_str(sel);
+        rules.push('{');
+        for decl in body.split(';') {
+            if let Some((key, v)) = decl.split_once(':') {
+                if v.trim().starts_with("var(") {
+                    // A missing theme colour must not obscure labels with
+                    // an opaque black background on a monochrome panel.
+                    let name = v
+                        .trim()
+                        .trim_start_matches("var(")
+                        .trim_end_matches(')')
+                        .trim();
+                    let val = css
+                        .split_once(&format!("{name}:"))
+                        .and_then(|(_, v)| v.split([';', '}']).next())
+                        .map(str::trim)
+                        .filter(|s| {
+                            s.starts_with('#')
+                                && s.len() <= 9
+                                && s[1..].bytes().all(|c| c.is_ascii_hexdigit())
+                        });
+                    rules.push_str(key);
+                    rules.push(':');
+                    rules.push_str(val.unwrap_or(
+                        if key.trim() == "fill"
+                            && (name.contains("surface")
+                                || name.contains("background")
+                                || name == "--bg"
+                                || name.ends_with("-bg"))
+                        {
+                            "white"
+                        } else {
+                            "#303030"
+                        },
+                    ));
+                    rules.push(';');
+                    continue;
+                }
+            }
+            rules.push_str(decl);
+            rules.push(';');
+        }
+        rules.push('}');
+    }
+    if !rules.is_empty() {
+        xml.insert_str(
+            tag.len() + 1,
+            &format!("<style>{}</style>", rules.replace('&', "&amp;")),
+        );
+    }
+}
+
+fn math_symbol(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "pi" => "π",
+        "phi" => "φ",
+        "varphi" => "ϕ",
+        "theta" => "θ",
+        "alpha" => "α",
+        "beta" => "β",
+        "gamma" => "γ",
+        "delta" => "δ",
+        "epsilon" => "ε",
+        "lambda" => "λ",
+        "sigma" => "σ",
+        "infty" => "∞",
+        "cdot" => "·",
+        "pm" => "±",
+        "times" => "×",
+        "dots" | "ldots" => "…",
+        "approx" => "≈",
+        "le" | "leq" => "≤",
+        "ge" | "geq" => "≥",
+        "ne" | "neq" => "≠",
+        "equiv" => "≡",
+        "ln" => "ln",
+        "sin" => "sin",
+        "cos" => "cos",
+        "log" => "log",
+        "exp" => "exp",
+        "bmod" | "mod" => "mod",
+        "to" => "→",
+        _ => return None,
+    })
+}
+
+// Keep short symbols in the sentence they belong to. A display equation
+// takes the typesetting path instead, including fractions and limits.
+fn simple_math(tex: &str) -> Option<String> {
+    if tex.len() > 96 || tex.contains("displaystyle") {
+        return None;
+    }
+    let mut output = String::new();
+    let mut chars = tex.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let mut name = String::new();
+                while chars.peek().is_some_and(char::is_ascii_alphabetic) {
+                    name.push(chars.next()?);
+                }
+                output.push_str(math_symbol(&name)?);
+            }
+            '_' | '^' => {
+                // A nested power cannot use flat Unicode superscripts
+                // without changing the meaning. Keep its grouping visible.
+                if c == '^' && chars.peek() == Some(&'{') {
+                    let mut rest = chars.clone();
+                    rest.next();
+                    let mut level = 1;
+                    let mut inner = String::new();
+                    while level > 0 {
+                        let next = rest.next()?;
+                        match next {
+                            '{' => level += 1,
+                            '}' => level -= 1,
+                            _ => {}
+                        }
+                        if level != 0 {
+                            inner.push(next);
+                        }
+                    }
+                    if inner.contains('^') {
+                        output.push_str("^(");
+                        output.push_str(&simple_math(&inner)?);
+                        output.push(')');
+                        chars = rest;
+                        continue;
+                    }
+                }
+                let grouped = chars.peek() == Some(&'{');
+                if grouped {
+                    chars.next();
+                }
+                loop {
+                    let ch = chars.next()?;
+                    if grouped && ch == '}' {
+                        break;
+                    }
+                    let digits = if c == '_' {
+                        "₀₁₂₃₄₅₆₇₈₉"
+                    } else {
+                        "⁰¹²³⁴⁵⁶⁷⁸⁹"
+                    };
+                    output.push(match (c, ch) {
+                        ('_', 'i') => 'ᵢ',
+                        ('_', 'n') => 'ₙ',
+                        ('_', '+') => '₊',
+                        ('_', '-') => '₋',
+                        ('_', 'k') => 'ₖ',
+                        ('^', 'k') => 'ᵏ',
+                        ('^', '+') => '⁺',
+                        ('^', '-') => '⁻',
+                        ('^', 'x') => 'ˣ',
+                        ('^', 'e') => 'ᵉ',
+                        ('^', 'n') => 'ⁿ',
+                        ('^', 'i') => 'ⁱ',
+                        _ => digits
+                            .chars()
+                            .nth(usize::try_from(ch.to_digit(10)?).ok()?)?,
+                    });
+                    if !grouped {
+                        break;
+                    }
+                }
+            }
+            '{' | '}' | '$' => return None,
+            _ => output.push(c),
+        }
+    }
+    Some(output)
+}
+
+fn inline_tex(input: &str) -> Option<String> {
+    if input.contains("$$")
+        || input.len() > 16384
+        || !(input.contains('$') || input.contains(r"\("))
+    {
+        return None;
+    }
+    let mut rest = input;
+    let mut out = String::new();
+    while let Some(at) = rest.find(['$', '\\']) {
+        let prefix = &rest[..at];
+        let (start, end) = if rest[at..].starts_with(r"\(") {
+            (r"\(", r"\)")
+        } else if rest[at..].starts_with('$') && !prefix.ends_with('\\') {
+            ("$", "$")
+        } else {
+            out.push_str(&rest[..=at]);
+            rest = &rest[at + 1..];
+            continue;
+        };
+        out.push_str(prefix);
+        let after = &rest[at + start.len()..];
+        let Some((inner, tail)) = after.split_once(end) else {
+            out.push_str(&rest[at..]);
+            rest = "";
+            break;
+        };
+        // Accept padded markup like $ \phi$ or $b = 0.18 $, but do not
+        // consume the gap between two currency amounts.
+        let term = inner.trim();
+        if term.is_empty()
+            || (term != inner && start == "$" && !term.contains(['\\', '=', '^', '_']))
+            || (start == "$"
+                && (term.starts_with(|c: char| c.is_ascii_digit()) && inner.contains(' ')
+                    || inner
+                        .split_whitespace()
+                        .any(|w| w.len() > 3 && w.chars().all(char::is_alphabetic))))
+        {
+            out.push_str(start);
+            rest = after;
+            continue;
+        }
+        if let Some(text) = simple_math(term) {
+            out.push_str(&text);
+        } else {
+            out.push_str(start);
+            out.push_str(inner);
+            out.push_str(end);
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
+    (out != input).then_some(out)
+}
+
+fn displayed(s: &str) -> Option<&str> {
+    let s = s.trim();
+    s.strip_prefix("$$")
+        .and_then(|t| t.strip_suffix("$$"))
+        .or_else(|| s.strip_prefix(r"\[").and_then(|t| t.strip_suffix(r"\]")))
+}
+
+// Serialize the bounded HTML5 tree, never the original untrusted byte range.
+// Only static drawing nodes are admitted. No scripts, file references,
+// foreign HTML, animations, external stylesheets or recursive use elements.
+fn serialize(
+    out: &mut String,
+    nodes: &[Node],
+    handle: Handle,
+    depth: usize,
+    left: &mut usize,
+) -> Option<()> {
+    if depth > 32 || out.len() > 64 * 1024 || *left == 0 {
+        return None;
+    }
+    *left -= 1;
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;")
+    };
+    match &nodes[handle].data {
+        Data::Text(s) => {
+            if s.len() > 8192 {
+                return None;
+            }
+            out.push_str(&esc(s));
+        }
+        Data::Element { name, attrs, .. } => {
+            let tag = &*name.local;
+            if name.ns == ns!(svg) {
+                if !matches!(
+                    tag,
+                    "svg"
+                        | "g"
+                        | "rect"
+                        | "line"
+                        | "circle"
+                        | "path"
+                        | "ellipse"
+                        | "polygon"
+                        | "polyline"
+                        | "text"
+                        | "tspan"
+                        | "title"
+                        | "desc"
+                        | "defs"
+                        | "linearGradient"
+                        | "radialGradient"
+                        | "stop"
+                        | "clipPath"
+                        | "style"
+                        | "marker"
+                        | "image"
+                        | "use"
+                ) {
+                    return Some(());
+                }
+            } else if name.ns != ns!(mathml) {
+                return Some(());
+            }
+            out.push('<');
+            out.push_str(tag);
+            if depth == 0 && tag == "svg" {
+                out.push_str(r#" xmlns="http://www.w3.org/2000/svg""#);
+            }
+            for (key, value) in attrs {
+                let k = &**key;
+                if k == "href"
+                    && (tag == "image" || (tag == "use" && value.starts_with('#')))
+                    && value.len() <= 2048
+                {
+                    out.push_str(" href=\"");
+                    out.push_str(&esc(value));
+                    out.push('"');
+                }
+                if k.starts_with("on")
+                    || matches!(k, "xmlns" | "href" | "src" | "filter" | "mask")
+                    || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    continue;
+                }
+                if value.len() > 32768 {
+                    return None;
+                }
+                out.push(' ');
+                out.push_str(k);
+                out.push_str("=\"");
+                out.push_str(&esc(value));
+                out.push('"');
+            }
+            out.push('>');
+            for &child in &nodes[handle].children {
+                serialize(out, nodes, child, depth + 1, left)?;
+            }
+            out.push_str("</");
+            out.push_str(tag);
+            out.push('>');
+        }
+        _ => {}
+    }
+    (out.len() <= 64 * 1024).then_some(())
+}
+
 fn push_text(inlines: &mut Vec<Inline>, text: &str) {
     let collapsed = collapse_keep_edges(text);
     if collapsed.is_empty() {
@@ -1624,7 +2708,10 @@ fn trim_inlines(mut inlines: Vec<Inline>) -> Vec<Inline> {
 pub fn flatten(inlines: &[Inline], out: &mut String) {
     for inline in inlines {
         match inline {
-            Inline::Text(text) | Inline::Code(text) | Inline::ColouredText { text, .. } => {
+            Inline::Formula { text, .. }
+            | Inline::Text(text)
+            | Inline::Code(text)
+            | Inline::ColouredText { text, .. } => {
                 out.push_str(text);
             }
             Inline::Emphasis(inner) | Inline::Strong(inner) | Inline::Inert(inner) => {
@@ -1714,4 +2801,63 @@ fn is_skip_link(text: &str) -> bool {
     let text = text.to_lowercase();
     (text.contains("skip") || text.contains("jump"))
         && (text.contains("content") || text.contains("main"))
+}
+
+#[cfg(test)]
+mod local_math_tests {
+    use super::inline_tex;
+
+    #[test]
+    fn inline_symbols_keep_their_grouping_and_leave_prices_alone() {
+        assert_eq!(
+            inline_tex(r"Given $x_{i+1}$ and $2^k$, use $\phi$.").as_deref(),
+            Some("Given xᵢ₊₁ and 2ᵏ, use φ.")
+        );
+        assert_eq!(inline_tex(r"mod $2^{2^i}$").as_deref(), Some("mod 2^(2ⁱ)"));
+        assert_eq!(
+            inline_tex(r"where $ \phi$ and $b = 0.18 $.").as_deref(),
+            Some("where φ and b = 0.18.")
+        );
+        assert!(inline_tex("Between $5 and $20.").is_none());
+        assert!(inline_tex("Save $5 on each $20 purchase.").is_none());
+        assert!(inline_tex(r"$$\frac{x}{y}$$").is_none());
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+    #[test]
+    fn reader_separates_badges_without_splitting_inline_words() {
+        let url = Url::parse("https://example.org/").unwrap();
+        let doc = crate::parse_styled_document(
+            br#"<style>.metric small { display:block }</style>
+                <h2><span class="entry__badge">Security</span><a href="/news">Release</a></h2>
+                <p>pre<span>fix</span></p>
+                <div><strong>Service</strong><span>Healthy</span></div>
+                <div><span class="job-status">Ready</span><span>12 ms</span></div>
+                <div><span role="status">Waiting</span><span>3 s</span></div>
+                <div><time>May 1</time><span><span>Complete</span><span class="task-meta">Batch</span></span><span>2 min</span></div>
+                <div><span>fire</span><span>fly</span></div>
+                <div class="metric"><small>Count</small><strong>123</strong></div>
+                <div><span class="meta-chip">Red</span><span class="inline-flex">Blue</span></div>"#,
+            &url, &Limits::DEFAULT,
+        );
+        let mut text = String::new();
+        visible_text(&doc.blocks, &mut text);
+        assert!(text.contains("Security Release"), "{text:?}");
+        assert!(text.contains("prefix"));
+        for pair in [
+            "Service Healthy",
+            "Ready 12 ms",
+            "Waiting 3 s",
+            "firefly",
+            "May 1 Complete Batch 2 min",
+            "Count 123",
+            "Red Blue",
+        ] {
+            assert!(text.contains(pair), "{text:?}");
+        }
+        assert_eq!(doc.links.len(), 1);
+    }
 }

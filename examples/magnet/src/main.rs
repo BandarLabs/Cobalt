@@ -346,14 +346,14 @@ impl Magnet {
     /// no control at all: pressing it costs a refresh and returns the same
     /// screen, which reads as the application having missed the tap.
     fn controls(&self, builder: ScreenBuilder) -> Screen {
-        let builder = builder.button(
+        let builder = builder.compact_primary(
             NEXT_EDGE,
             format!("Sweep the {}", self.sweeping.next().label()),
         );
         if self.changes == 0 {
             builder.build()
         } else {
-            builder.button(RESET, "Reset the count").build()
+            builder.bottom_action(RESET, "Reset the count").build()
         }
     }
 }

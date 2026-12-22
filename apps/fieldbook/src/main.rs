@@ -720,9 +720,9 @@ impl Fieldbook {
                     species,
                     bird_count(birds)
                 ))
-                .buttons([("resume", "Resume tally"), ("finish", "Finish outing")]);
+                .action_pair(("finish", "Finish outing"), ("resume", "Resume tally"));
         } else {
-            screen = screen.buttons([("new-outing", "Start an outing")]);
+            screen = screen.compact_primary("new-outing", "Start an outing");
         }
         let rows = self
             .outings
@@ -881,7 +881,7 @@ impl Fieldbook {
                 species,
                 bird_count(individuals)
             ))
-            .buttons([
+            .choices([
                 ("type-species", "Type a species"),
                 ("sightings", "Review sightings"),
             ]);
@@ -1059,7 +1059,7 @@ impl Fieldbook {
                 ),
             ),
         };
-        screen.confirm(
+        screen.confirm_loss(
             title,
             body,
             ("delete-sighting", "Delete"),

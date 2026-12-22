@@ -52,17 +52,21 @@ const DEVICE_STATE: &str = "/mnt/onboard/.adds/cobalt/state";
 
 const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --browser-live | --no-browser]\n\
                      \x20      kobo sidekick setup [AGENT] | run [--foreground] | status [--json] | stop | sample | test [--json]\n\
-                     \x20      kobo sidekick keep [--once]\n\
+                     \x20      kobo sidekick keep [--once | --stay-awake] | background [on | off | status]\n\
+                     \x20      kobo sidekick browser [on [--reader NAME] | off | status] | revoke-browser\n\
                      \n\
                      The helper on this computer that the reader's Sidekick and Deck apps talk to: a\n\
-                     coding agent's questions are answered from the reader, and Deck's pads run here.\n\
+                     coding agent's questions are answered from the reader, Deck's pads run here, and\n\
+                     Browse renders web pages here.\n\
                      \n\
-                     \x20 init     Pair Sidekick, Deck, Books and Paperterm on the reader with this\n\
-                     \x20          computer. kobo sidekick init --help says how the address is chosen.\n\
+                     \x20 init     Pair Sidekick, Deck, Books, Paperterm and Browse on the reader with\n\
+                     \x20          this computer. kobo sidekick init --help says how the address is\n\
+                     \x20          chosen and what Browse is paired for.\n\
                      \x20 setup    Add the helper's hook to an agent, claude when none is named.\n\
                      \x20 run      Start the helper in the background. --foreground keeps it in this\n\
                      \x20          terminal and shows what it says.\n\
-                     \x20 status   Whether the helper is running and whether a reader is watching.\n\
+                     \x20 status   Whether the helper is running, whether a reader is watching, and\n\
+                     \x20          whether Browse can render pages here.\n\
                      \x20 stop     Stop the helper this command started. The Cobalt window then\n\
                      \x20          leaves it stopped until kobo sidekick run.\n\
                      \x20 keep     Keep the helper running, which Sync on the reader's Articles\n\
@@ -72,35 +76,67 @@ const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader
                      \x20          When this computer's network address changes, the reader paired\n\
                      \x20          by kobo sidekick init is paired again at the new address, keeping\n\
                      \x20          its Tailscale name, once that reader is found on the same network\n\
-                     \x20          and proves it is the saved one. The Cobalt window does this while\n\
-                     \x20          it is open. --once looks once and stops.\n\
+                     \x20          and proves it is the saved one. A saved reader that Browse is not\n\
+                     \x20          paired on yet is paired once it is found, as init would, unless\n\
+                     \x20          Browse rendering is off; a reader that is asleep or away is looked\n\
+                     \x20          for again after 15 minutes, then every 30. The Cobalt window does\n\
+                     \x20          all of this while it is open. --once looks once and stops.\n\
+                     \x20          It also watches the send queue, as kobo queue watch does, so\n\
+                     \x20          this one command keeps everything the reader asks this computer\n\
+                     \x20          for working. On Windows, which has no login item for it, keep\n\
+                     \x20          it running in a terminal.\n\
+                     \x20          On macOS, --stay-awake prevents system sleep on AC power\n\
+                     \x20          while this command runs. The display can still sleep.\n\
+                     \x20 background  Whether keep starts by itself at login: a launch agent on\n\
+                     \x20          a Mac, a systemd user unit on Linux. It is set up the first time\n\
+                     \x20          Sidekick is, unless turned off here.\n\
+                     \x20          on      Set it up and start it now.\n\
+                     \x20          off     Stop it and remove it; it is not set up again by\n\
+                     \x20                  itself until background on.\n\
+                     \x20          status  Say whether it is set up and running. The same as\n\
+                     \x20                  no word.\n\
+                     \x20 browser  Whether Browse on the reader renders web pages through this\n\
+                     \x20          computer. It is on unless turned off here.\n\
+                     \x20          on      Turn it on and pair the saved reader, or the one named,\n\
+                     \x20                  for it now. A reader that is not found is paired when\n\
+                     \x20                  the Cobalt window or keep next finds it.\n\
+                     \x20          off     Turn it off: this computer stops rendering for every\n\
+                     \x20                  reader at once, and init and keep leave it off.\n\
+                     \x20          status  Say whether it is on, and where Node.js and a Chromium\n\
+                     \x20                  browser were found. The same as no word.\n\
+                     \x20 revoke-browser  The same as browser off, kept for scripts that use it.\n\
                      \x20 sample   Run the helper with made-up questions, to see the reader's side\n\
                      \x20          with no agent set up.\n\
                      \x20 test     Send the running helper one harmless question and print the answer\n\
                      \x20          the reader gives.";
 
-/// What `kobo sidekick init --help` prints: the usage, and what each way of
-/// choosing this computer's address means for where the pairing works.
+/// What `kobo sidekick init --help` prints: the usage, what each way of
+/// choosing this computer's address means for where the pairing works, and
+/// what Browse is paired for.
 const INIT_HELP: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --browser-live | --no-browser]
 
-Pairs Sidekick, Deck, Books and Paperterm on the reader with this computer.
-Each is given where to reach this computer:
-  (neither)       This computer's address on the network it is on, which works
-                  while the reader is on the same network. When this computer is
-                  on a tailnet, its Tailscale name as well, which works from any
-                  network while Tailscale is on here and on the reader. Each app
-                  tries the one that last answered first, then the other.
-  --browser       Pair Browse for on-demand rendering. Selected page URLs go to this
-                  computer over TLS. Requires Node.js and Chrome or Chromium.
-  --browser-live  Also enable interactive tabs via Render with JavaScript.
-                  Taps and text sent in these tabs go through this computer.
-  --no-browser    Remove this reader’s Browse pairing.
+Pairs Sidekick, Deck, Books, Paperterm and Browse on the reader with this
+computer. Each is given where to reach this computer:
+  (neither)       If Tailscale is on, try this computer’s tailnet name first,
+                  then its local address. Each app remembers which worked last.
+                  For use away from home, turn on Tailscale on both devices
+                  before pairing.
   --tailnet       This computer's Tailscale name only.
   --host ADDRESS  The address or name you give, only. Repeat it to name more in
                   the certificates; the reader is given the first, or the
                   Tailscale name when --tailnet is given too.
 When this computer is on a tailnet, the certificates name its tailnet name and
-address either way, unless you name the hosts yourself with --host.";
+address either way, unless you name the hosts yourself with --host.
+
+Browse renders web pages through this computer, which needs Node.js and Google
+Chrome, Chromium, Edge or Brave installed here. The pages it asks for, and taps
+and text in its live tabs, go to this computer over TLS.
+  (no flag)       Pair Browse for rendered pages and live tabs, unless
+                  rendering was turned off with kobo sidekick browser off.
+  --browser       Pair Browse for rendered pages only, without live tabs.
+  --browser-live  Pair Browse for rendered pages and live tabs.
+  --no-browser    Turn rendering off, as kobo sidekick browser off does, and
+                  remove Browse's pairing from the reader.";
 
 pub fn command(arguments: &[String]) -> Result<(), String> {
     // Asked here, before any verb runs, so that `run --help` describes the
@@ -125,12 +161,18 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             ("run", extra) => run(extra),
             ("status", [flag]) if flag == "--json" => {
                 let running = listening();
+                let programs = Programs::here();
                 crate::console::Console::print_json(
                     "sidekick status",
                     &serde_json::json!({
                         "running": running,
                         "watching": if running { reader_watching() } else { None },
                         "managed": read_pid().is_some(),
+                        "browse": {
+                            "on": !config().is_ok_and(|root| keep::browse_is_off(&root)),
+                            "node": programs.node,
+                            "chromium": programs.chromium,
+                        },
                     }),
                 );
                 Ok(())
@@ -140,9 +182,26 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
                 Ok(())
             }
             ("stop", []) => stop(),
+            ("browser", extra) => browser(extra),
+            ("background", extra) => background(extra),
+            ("revoke-browser", []) => browse_off(),
             ("keep", []) => {
                 keep::command(false);
                 Ok(())
+            }
+            ("keep", [flag]) if flag == "--stay-awake" => {
+                #[cfg(target_os = "macos")]
+                {
+                    // Bound to this PID even if the terminal closes abruptly.
+                    let _assertion = Command::new("/usr/bin/caffeinate")
+                        .args(["-s", "-w", &std::process::id().to_string()])
+                        .spawn()
+                        .map_err(|error| format!("Couldn’t keep this Mac awake: {error}"))?;
+                    keep::command(false);
+                    Ok(())
+                }
+                #[cfg(not(target_os = "macos"))]
+                Err("--stay-awake is available only on macOS.".to_owned())
             }
             ("keep", [once]) if once == "--once" => {
                 keep::command(true);
@@ -154,6 +213,344 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         },
         None => Err(USAGE.to_owned()),
     }
+}
+
+/// What `init` says about Browse once the reader is paired.
+fn print_browser_status((enable, live): (bool, bool), asked: bool) {
+    println!(
+        "{}",
+        if live {
+            "Interactive browsing enabled. This computer receives taps and text in live tabs, including Google Maps."
+        } else if enable {
+            "In Browse, choose More → Render with JavaScript to request a snapshot."
+        } else if asked {
+            "Removed the Browse pairing."
+        } else {
+            "Browse rendering is off, so Browse was not paired. kobo sidekick browser on turns it on."
+        }
+    );
+    if enable {
+        if let Some(needs) = Programs::here().needs() {
+            println!("{needs}");
+        }
+    }
+}
+
+/// What `init` pairs Browse for: what the owner asked for, or, with no
+/// flag, rendered pages and live tabs unless rendering was turned off.
+///
+/// On by default because the people pairing a reader from the Mac app are
+/// not the people who would know to add a flag, and a Browse that cannot
+/// render the pages it opens looks broken rather than unconfigured.
+fn browse_choice(flag: Option<(bool, bool)>, off: bool) -> (bool, bool) {
+    match flag {
+        Some(choice) => choice,
+        None if off => (false, false),
+        None => (true, true),
+    }
+}
+
+/// The programs Browse's rendering runs on this computer, as the helper
+/// will find them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct Programs {
+    node: Option<String>,
+    chromium: Option<String>,
+}
+
+impl Programs {
+    fn here() -> Self {
+        let shown = |path: std::path::PathBuf| path.display().to_string();
+        Self {
+            node: kobo_abi::programs::node().map(shown),
+            chromium: kobo_abi::programs::chromium().map(shown),
+        }
+    }
+
+    /// What is missing, in one sentence, or `None` when nothing is.
+    fn needs(&self) -> Option<&'static str> {
+        match (self.node.is_some(), self.chromium.is_some()) {
+            (true, true) => None,
+            (false, true) => Some("Browse needs Node.js on this computer to render pages."),
+            (true, false) => Some(
+                "Browse needs Google Chrome, or another Chromium browser, on this computer to render pages.",
+            ),
+            (false, false) => {
+                Some("Browse needs Node.js and Google Chrome on this computer to render pages.")
+            }
+        }
+    }
+}
+
+/// `kobo sidekick background`.
+fn background(arguments: &[String]) -> Result<(), String> {
+    use crate::queue::{Agent, Background, SIDEKICK};
+    let agent = Agent::here_for(&SIDEKICK);
+    let wanted = match arguments {
+        [word] if word == "on" => Some(true),
+        [word] if word == "off" => Some(false),
+        [] => None,
+        [word] if word == "status" => None,
+        _ => return Err(USAGE.to_owned()),
+    };
+    let state = match wanted {
+        Some(on) => {
+            if let Background::Unsupported(why) = agent.state() {
+                return Err(crate::console::unsupported(why));
+            }
+            agent.set(on)?
+        }
+        None => agent.state(),
+    };
+    match state {
+        Background::On => println!(
+            "The Sidekick keeper starts at login{}. It keeps the helper running, the reader \
+             paired and the send queue watched while this computer is on.",
+            if agent.running() {
+                " and is running"
+            } else {
+                ""
+            }
+        ),
+        Background::Off => println!(
+            "The Sidekick keeper does not start at login. Browse, Sync and Deck work while the \
+             Cobalt window is open or kobo sidekick keep runs."
+        ),
+        Background::Unsupported(why) => println!("{why}"),
+    }
+    Ok(())
+}
+
+/// Sets up the login items that keep the reader served, the first time
+/// Sidekick is set up, unless the owner turned them off. Returns what to
+/// say when one was set up.
+///
+/// A reader that renders pages, syncs articles and gets its books only
+/// while a window is open looks broken to an owner who closed it. So the
+/// keeper is set up to start at login with no question asked, and `kobo
+/// sidekick background off` is how it is stopped for good. Where there is
+/// no login item, on Windows, nothing is set up and nothing is said.
+pub(crate) fn background_by_default() -> Option<&'static str> {
+    use crate::queue::{Agent, SIDEKICK};
+    // Background sending is set up with it: the reader that was just paired
+    // is the one books and articles wait for.
+    let sending = crate::queue::watch_by_default();
+    let keeper = matches!(Agent::here_for(&SIDEKICK).on_by_default(), Ok(Some(_)));
+    match (keeper, sending) {
+        (true, _) => Some(
+            "The Sidekick keeper now starts at login, so the reader is served whenever this \
+             computer is on. kobo sidekick background off stops that.",
+        ),
+        (false, true) => Some(
+            "Background sending is now on, so what waits for the reader goes when it is next \
+             on Wi-Fi. kobo queue background off stops that.",
+        ),
+        (false, false) => None,
+    }
+}
+
+/// `kobo sidekick browser`.
+fn browser(arguments: &[String]) -> Result<(), String> {
+    let (target, rest) = super::targets::TargetArgs::parse(arguments)?;
+    match rest.as_slice() {
+        [word] if word == "on" => browse_on(&target),
+        [word] if word == "off" && target.is_empty() => browse_off(),
+        [] => browse_status(),
+        [word] if word == "status" && target.is_empty() => browse_status(),
+        _ => Err(USAGE.to_owned()),
+    }
+}
+
+/// Turns rendering off for good: every grant on this computer is revoked,
+/// so no reader is served from the next request, and the mark left behind
+/// keeps `init` and the keeper from pairing Browse again.
+fn browse_off() -> Result<(), String> {
+    let root = config()?;
+    keep::turn_browse_off(&root)?;
+    revoke_browser(&root, None, None)?;
+    println!(
+        "Browse rendering is off. This computer no longer renders pages for any reader, and \
+         stays that way until kobo sidekick browser on."
+    );
+    Ok(())
+}
+
+/// Turns rendering on and pairs the reader for it now when it can be
+/// found. One that cannot is left to the keeper, so turning it on never
+/// fails for a reader that is asleep.
+fn browse_on(target: &super::targets::TargetArgs) -> Result<(), String> {
+    let root = config()?;
+    keep::turn_browse_on(&root)?;
+    let later = "Browse rendering is on. The reader was not found just now, so it is paired for \
+                 Browse when the Cobalt window, or kobo sidekick keep, next finds it.";
+    let outcome = match destination(target) {
+        Ok(None) => {
+            println!("Browse rendering is on. No reader is saved on this computer yet.");
+            return Ok(());
+        }
+        Ok(Some(Destination::Simulator)) => return init(&["--sim".to_owned()]),
+        Ok(Some(Destination::Reader(host, name))) => {
+            let reader = browser_reader(Some(&Destination::Reader(host.clone(), name.clone())))?;
+            pair_browse(&host, &reader).inspect(|_| {
+                keep::remember_paired_reader(&host, name.as_deref());
+            })
+        }
+        Err(error) => Err(error),
+    };
+    match outcome {
+        Ok(changed) => {
+            println!("Browse on the reader renders web pages through this computer.");
+            if changed {
+                println!("{RESTART_ONCE}");
+            }
+        }
+        Err(error) => println!(
+            "{later}\n({})",
+            crate::console::display(&error)
+                .lines()
+                .next()
+                .unwrap_or_default()
+        ),
+    }
+    if let Some(needs) = Programs::here().needs() {
+        println!("{needs}");
+    }
+    Ok(())
+}
+
+/// `kobo sidekick browser status`.
+fn browse_status() -> Result<(), String> {
+    let off = keep::browse_is_off(&config()?);
+    let programs = Programs::here();
+    let found = |path: &Option<String>| path.clone().unwrap_or_else(|| "not found".to_owned());
+    println!(
+        "Browse rendering: {}\n  node      {}\n  browser   {}",
+        if off { "off" } else { "on" },
+        found(&programs.node),
+        found(&programs.chromium),
+    );
+    if !off {
+        if let Some(needs) = programs.needs() {
+            println!("{needs}");
+        }
+    }
+    Ok(())
+}
+
+/// Saved readers keep one identity across address and nickname changes.
+/// Old grants remain usable until a replacement reaches the reader.
+struct BrowseReader {
+    id: String,
+    former: Vec<String>,
+}
+
+impl BrowseReader {
+    fn new(id: String) -> Self {
+        Self {
+            id,
+            former: Vec::new(),
+        }
+    }
+
+    fn saved(reader: &crate::readers::SavedReader) -> Self {
+        let mut former = vec![format!("reader:{}", reader.nickname)];
+        former.extend(
+            reader
+                .addresses
+                .iter()
+                .map(|address| format!("host:{address}")),
+        );
+        if let Some(address) = reader.tailscale {
+            former.push(format!("host:{address}"));
+        }
+        Self {
+            id: format!("serial:{}", reader.serial),
+            former,
+        }
+    }
+
+    fn at(store: &crate::readers::Store, host: &str, name: Option<&str>) -> Self {
+        let reader = match name {
+            Some(name) => store.find(name),
+            None => store.readers.iter().find(|reader| {
+                reader.tunnel_at(host) || reader.addresses.iter().any(|a| a == host)
+            }),
+        };
+        reader.map_or_else(
+            || Self::new(name.map_or_else(|| format!("host:{host}"), |n| format!("reader:{n}"))),
+            Self::saved,
+        )
+    }
+
+    fn mode(&self, root: &Path) -> Option<bool> {
+        // If old records disagree, never silently widen a snapshot grant.
+        std::iter::once(&self.id)
+            .chain(&self.former)
+            .filter_map(|name| browse_grant(root, name))
+            .min()
+    }
+
+    fn mint(
+        &self,
+        root: &Path,
+        live: bool,
+        computers: &[String],
+        simulator: bool,
+    ) -> Result<BrowseGrant, String> {
+        let mut grant = BrowseGrant::mint(root, &self.id, live, computers, simulator)?;
+        grant.former.clone_from(&self.former);
+        Ok(grant)
+    }
+}
+
+fn browser_reader(destination: Option<&Destination>) -> Result<BrowseReader, String> {
+    match destination {
+        Some(Destination::Simulator) => Ok(BrowseReader::new("simulator".into())),
+        Some(Destination::Reader(host, name)) => {
+            let store = crate::readers::Store::load(&crate::readers::store_path())?;
+            Ok(BrowseReader::at(&store, host, name.as_deref()))
+        }
+        None => Err("Choose a saved reader, --device or --sim to pair Browse.".into()),
+    }
+}
+
+/// Prepare the record to send, keeping the current grant until delivery.
+fn prepare_browse(
+    root: &Path,
+    destination: Option<&Destination>,
+    browser: Option<(bool, bool)>,
+    computers: &[String],
+    pairing: &mut Pairing,
+) -> Result<((bool, bool), Option<BrowseGrant>), String> {
+    match browser {
+        Some((false, _)) => {
+            keep::turn_browse_off(root)?;
+            revoke_browser(root, None, None)?;
+        }
+        Some((true, _)) => keep::turn_browse_on(root)?,
+        None => {}
+    }
+    let mut browse = browse_choice(browser, keep::browse_is_off(root));
+    let simulator = matches!(destination, Some(Destination::Simulator));
+    let mut grant = None;
+    if destination.is_some() || browser.is_some_and(|(enable, _)| enable) {
+        let reader = browser_reader(destination)?;
+        if browse.0 {
+            if browser.is_none() {
+                browse.1 = reader.mode(root).unwrap_or(browse.1);
+            }
+            let pending = reader.mint(root, browse.1, computers, simulator)?;
+            pairing.apps.push(pending.pairing.clone());
+            grant = Some(pending);
+        } else {
+            pairing.apps.push(AppPairing {
+                app: "browser",
+                key: "chromium",
+                value: None,
+            });
+        }
+    }
+    Ok((browse, grant))
 }
 
 /// Mints the helper's identity and Paperterm's, then pairs the reader.
@@ -189,14 +586,14 @@ fn init(arguments: &[String]) -> Result<(), String> {
         helper_is_stale,
     } = mint(&helper, &hosts, prefer_tailnet, simulator)?;
     let mut pairing = Pairing::gather(&computers)?;
-    if let Some((enable, live)) = browser {
-        if destination.is_none() {
-            return Err("Choose a saved reader, --device or --sim to pair Browse.".into());
-        }
-        pairing
-            .apps
-            .push(browser_pairing(enable, live, &computers, simulator)?);
-    }
+    let root = config()?;
+    let (browse, grant) = prepare_browse(
+        &root,
+        destination.as_ref(),
+        browser,
+        &computers,
+        &mut pairing,
+    )?;
     let Some(destination) = destination else {
         println!(
             "No reader is saved on this computer, so nothing was written to one.\n\
@@ -211,20 +608,21 @@ fn init(arguments: &[String]) -> Result<(), String> {
     };
     let restart = match &destination {
         Destination::Simulator => {
-            pairing.write_simulator()?;
+            finish_browse(&root, grant, pairing.write_simulator())?;
             println!(
                 "Paired Sidekick, Deck, Books and Paperterm in the simulator with this computer."
             );
             false
         }
         Destination::Reader(host, name) => {
-            let changed = deliver(host, &pairing.roots, &pairing.apps).map_err(|error| {
-                format!(
-                    "{error}\n\nThis computer is ready. Run kobo sidekick init again once the \
+            let changed = finish_browse(&root, grant, deliver(host, &pairing.roots, &pairing.apps))
+                .map_err(|error| {
+                    format!(
+                        "{error}\n\nThis computer is ready. Run kobo sidekick init again once the \
                      reader is awake, or enter these on the reader:\n\n{}",
-                    pairing.by_hand()
-                )
-            })?;
+                        pairing.by_hand()
+                    )
+                })?;
             println!(
                 "Paired Sidekick, Deck, Books and Paperterm on {host} with this computer at {}.\n\
                  There is nothing to type on the reader.",
@@ -239,21 +637,13 @@ fn init(arguments: &[String]) -> Result<(), String> {
             // Which reader holds this pairing, so it is that reader, and no
             // other, that is paired again when this computer moves.
             keep::remember_paired_reader(host, name.as_deref());
+            if let Some(said) = background_by_default() {
+                println!("{said}");
+            }
             changed
         }
     };
-    if let Some((enable, live)) = browser {
-        println!(
-            "{}",
-            if live {
-                "Interactive browsing enabled. This computer receives taps and text in live tabs, including Google Maps."
-            } else if enable {
-                "In Browse, choose More → Render with JavaScript to request a snapshot."
-            } else {
-                "Removed the Browse pairing."
-            }
-        );
-    }
+    print_browser_status(browse, browser.is_some());
     if restart {
         println!("{RESTART_ONCE}");
     }
@@ -463,29 +853,88 @@ pub(crate) struct AppPairing {
     value: Option<String>,
 }
 
-// A separate random credential keeps the browser out of Sidekick's other routes.
-fn browser_pairing(
-    enable: bool,
-    live: bool,
-    computers: &[String],
-    simulator: bool,
-) -> Result<AppPairing, String> {
-    let mut pairing = AppPairing {
-        app: "browser",
-        key: "chromium",
-        value: None,
+/// Removes Browse grants on this computer: every one, or only `reader`'s
+/// (its hashed identity), keeping the grant at `except`.
+///
+/// The old credential was shared, so it cannot be revoked for just one reader.
+fn revoke_browser(root: &Path, reader: Option<&str>, except: Option<&Path>) -> Result<(), String> {
+    let missing = |error: std::io::Error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Ok(())
+        } else {
+            Err(error.to_string())
+        }
     };
-    if !enable {
-        return Ok(pairing);
+    fs::remove_file(root.join("browser-token")).or_else(missing)?;
+    let entries = match fs::read_dir(root.join("browser-pairings")) {
+        Ok(entries) => entries,
+        Err(error) => return missing(error),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        if except.is_some_and(|kept| kept == entry.path()) {
+            continue;
+        }
+        if let Some(reader) = reader {
+            let grant = fs::read_to_string(entry.path()).map_err(|e| e.to_string())?;
+            if grant.lines().nth(1) != Some(reader) {
+                continue;
+            }
+        }
+        fs::remove_file(entry.path()).or_else(missing)?;
     }
-    let file = config()?.join("browser-token");
-    let token = if file.exists() {
-        fs::read_to_string(&file).map_err(|e| e.to_string())?
-    } else {
-        use std::io::Write;
+    Ok(())
+}
+
+/// Whether `reader` holds a Browse grant from this computer, and if so
+/// whether it is for live tabs too. `reader` is the unhashed identity,
+/// such as `reader:Clara`.
+pub(crate) fn browse_grant(root: &Path, reader: &str) -> Option<bool> {
+    let identity = crate::sha256::hex_digest(reader.as_bytes());
+    fs::read_dir(root.join("browser-pairings"))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| fs::read_to_string(entry.path()).ok())
+        .filter_map(|grant| {
+            let (mode, id) = grant.split_once('\n')?;
+            (id.trim() == identity).then_some(mode == "live")
+        })
+        .min()
+}
+
+/// A Browse grant written on this computer and not yet known to hold.
+///
+/// It is minted beside the reader's current grant rather than in its
+/// place, so a visit to the reader that fails leaves the reader's record
+/// working. Once the reader has the new record, [`BrowseGrant::settle`]
+/// removes the old grant; if it never gets it, [`BrowseGrant::withdraw`]
+/// removes the new one, so no grant is left that no reader holds.
+pub(crate) struct BrowseGrant {
+    pub(crate) pairing: AppPairing,
+    identity: String,
+    former: Vec<String>,
+    file: PathBuf,
+}
+
+impl BrowseGrant {
+    pub(crate) fn mint(
+        root: &Path,
+        reader: &str,
+        live: bool,
+        computers: &[String],
+        simulator: bool,
+    ) -> Result<Self, String> {
+        let identity = crate::sha256::hex_digest(reader.as_bytes());
         let mut bytes = [0_u8; 32];
         kobo_abi::entropy::random_bytes(&mut bytes).map_err(|e| e.to_string())?;
         let token = super::base64_encode(&bytes);
+        let grants = root.join("browser-pairings");
+        fs::create_dir_all(&grants).map_err(|e| e.to_string())?;
         let mut options = fs::OpenOptions::new();
         options.create_new(true).write(true);
         #[cfg(unix)]
@@ -493,31 +942,110 @@ fn browser_pairing(
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
+        let mode = if live { "live" } else { "snapshot" };
+        let file = grants.join(crate::sha256::hex_digest(token.as_bytes()));
         options
             .open(&file)
-            .and_then(|mut f| f.write_all(token.as_bytes()))
+            .and_then(|mut f| write!(f, "{mode}\n{identity}"))
             .map_err(|e| e.to_string())?;
-        token
-    };
-    if token.len() != 44 {
-        return Err("Invalid Browse pairing file".into());
+        let mut lines = vec![token];
+        if simulator {
+            lines.push(host_port("127.0.0.1", READER_PORT));
+        } else {
+            lines.extend(
+                computers
+                    .iter()
+                    .take(2)
+                    .map(|host| host_port(host, READER_PORT)),
+            );
+        }
+        if live {
+            lines.push("live".to_owned());
+        }
+        Ok(Self {
+            pairing: AppPairing {
+                app: "browser",
+                key: "chromium",
+                value: Some(lines.join("\n")),
+            },
+            identity,
+            former: Vec::new(),
+            file,
+        })
     }
-    let mut lines = vec![token];
-    if simulator {
-        lines.push(host_port("127.0.0.1", READER_PORT));
+
+    /// The reader has the new record: its earlier grants go.
+    pub(crate) fn settle(&self, root: &Path) -> Result<(), String> {
+        revoke_browser(root, Some(&self.identity), Some(&self.file))?;
+        for alias in &self.former {
+            revoke_browser(
+                root,
+                Some(&crate::sha256::hex_digest(alias.as_bytes())),
+                Some(&self.file),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The reader never got the new record: the new grant goes.
+    pub(crate) fn withdraw(&self) {
+        let _ = fs::remove_file(&self.file);
+    }
+}
+
+/// Rotate only after delivery. A failed transfer leaves the old token usable.
+fn finish_browse<T>(
+    root: &Path,
+    grant: Option<BrowseGrant>,
+    result: Result<T, String>,
+) -> Result<T, String> {
+    if let Some(grant) = grant {
+        if result.is_ok() {
+            grant.settle(root)?;
+        } else {
+            grant.withdraw();
+        }
+    }
+    result
+}
+
+/// Pairs Browse on the reader at `address`, as `init` with no flag does,
+/// for the keeper and for `kobo sidekick browser on`. `reader` is the
+/// identity the grant is kept under. Returns whether a trust root was new.
+///
+/// When this computer is already set up and knows the hosts it gave the
+/// reader, only the trust roots and Browse's record travel, so the other
+/// apps' pairings stay exactly as they were. On a computer never set up,
+/// everything `init` mints is minted and written, so the keeper can pair a
+/// saved reader nobody ran `init` for.
+fn pair_browse(address: &str, reader: &BrowseReader) -> Result<bool, String> {
+    let root = config()?;
+    let paired = kobo_stream::pairing_state()
+        .map(|state| state.paired)
+        .unwrap_or_default();
+    let set_up = root.join("ca-cert.pem").is_file() && root.join("pairing").is_file();
+    let (computers, fresh) = if set_up && !paired.is_empty() {
+        (paired, false)
     } else {
-        lines.extend(
-            computers
-                .iter()
-                .take(2)
-                .map(|host| host_port(host, READER_PORT)),
-        );
+        let helper = locate()?;
+        let local = super::connect::local_address();
+        let plan = super::tailnet::plan(&[], local.as_deref(), false, &super::tailnet::Installed)?;
+        let minted = mint_planned(&helper, plan, local.as_deref(), false)?;
+        (minted.computers, true)
+    };
+    let pairing = Pairing::gather(&computers)?;
+    let grant = reader.mint(&root, reader.mode(&root).unwrap_or(true), &computers, false)?;
+    let mut apps = if fresh {
+        pairing.apps.clone()
+    } else {
+        Vec::new()
+    };
+    apps.push(grant.pairing.clone());
+    let changed = finish_browse(&root, Some(grant), deliver(address, &pairing.roots, &apps))?;
+    if fresh {
+        let _ = kobo_stream::record_paired_hosts(&computers);
     }
-    if live {
-        lines.push("live".to_owned());
-    }
-    pairing.value = Some(lines.join("\n"));
-    Ok(pairing)
+    Ok(changed)
 }
 
 impl AppPairing {
@@ -885,6 +1413,18 @@ fn status() {
     if let Some(pid) = read_pid() {
         println!("  started  PID {pid} by this companion");
     }
+    // Said whether or not the helper runs: what Browse needs is on this
+    // computer either way, and it is worth knowing before starting it.
+    let programs = Programs::here();
+    let browse_on = !config().is_ok_and(|root| keep::browse_is_off(&root));
+    println!(
+        "  browse   {}",
+        match (browse_on, programs.needs()) {
+            (false, _) => "rendering off",
+            (true, None) => "renders pages with Node.js and a Chromium browser",
+            (true, Some(needs)) => needs,
+        }
+    );
     if !running {
         if keep::held() {
             println!(
@@ -1228,6 +1768,193 @@ fn clear_pid() {
 mod tests {
     use super::{command, USAGE};
 
+    #[test]
+    fn browse_credentials_rotate_per_reader_and_can_be_revoked_offline() {
+        let dir = std::env::temp_dir().join(format!("browse-grants-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("browser-token"), "legacy").unwrap();
+        let grant = |reader, live| {
+            let grant = super::BrowseGrant::mint(&dir, reader, live, &[], true).unwrap();
+            grant.settle(&dir).unwrap();
+            grant.file
+        };
+        let old = grant("one", true);
+        assert!(!dir.join("browser-token").exists());
+        let other = grant("two", true);
+        let next = grant("one", false);
+        assert!(!old.exists());
+        assert!(std::fs::read_to_string(&next)
+            .unwrap()
+            .starts_with("snapshot\n"));
+        super::revoke_browser(&dir, Some(&crate::sha256::hex_digest(b"one")), None).unwrap();
+        assert!(!next.exists());
+        assert!(other.exists());
+        super::revoke_browser(&dir, None, None).unwrap();
+        assert!(!other.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "kobo-browse-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos())
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn pairing_a_reader_pairs_browse_for_live_tabs_without_being_asked() {
+        assert_eq!(super::browse_choice(None, false), (true, true));
+        assert_eq!(
+            super::browse_choice(Some((true, false)), false),
+            (true, false)
+        );
+        assert_eq!(super::browse_choice(Some((true, true)), true), (true, true));
+        assert_eq!(
+            super::browse_choice(Some((false, false)), false),
+            (false, false)
+        );
+    }
+
+    /// A computer connected to a tailnet, standing in for the tool.
+    struct OnATailnet;
+
+    impl crate::tailnet::StatusSource for OnATailnet {
+        fn status(&self) -> Option<String> {
+            Some(
+                r#"{"BackendState":"Running","Self":{"DNSName":"studio.example.ts.net.",
+                "TailscaleIPs":["100.101.102.103"]}}"#
+                    .to_owned(),
+            )
+        }
+    }
+
+    #[test]
+    fn browse_is_given_the_tailnet_name_beside_the_home_address_so_it_works_away_from_home() {
+        let root = scratch("tailnet");
+        let record = |prefer_tailnet: bool| {
+            let plan = crate::tailnet::plan(&[], Some("192.168.1.40"), prefer_tailnet, &OnATailnet)
+                .expect("a plan");
+            super::BrowseGrant::mint(&root, "reader:Clara", true, &plan.written, false)
+                .expect("a grant")
+                .pairing
+                .value
+                .expect("a record")
+        };
+        let both = record(false);
+        let lines: Vec<&str> = both.lines().skip(1).collect();
+        assert_eq!(
+            lines,
+            ["studio.example.ts.net:9331", "192.168.1.40:9331", "live"]
+        );
+        let tailnet_only = record(true);
+        let lines: Vec<&str> = tailnet_only.lines().skip(1).collect();
+        assert_eq!(lines, ["studio.example.ts.net:9331", "live"]);
+        // Without a tailnet it is the home address alone, as before.
+        let plan =
+            crate::tailnet::plan(&[], Some("192.168.1.40"), false, &crate::tailnet::NotAsked)
+                .expect("a plan");
+        assert_eq!(plan.written, words(&["192.168.1.40"]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pairing_again_leaves_browse_off_once_the_owner_turned_it_off() {
+        assert_eq!(super::browse_choice(None, true), (false, false));
+    }
+
+    #[test]
+    fn a_snapshot_grant_survives_a_failed_delivery_and_moves_with_the_saved_reader() {
+        let root = scratch("snapshot-move");
+        let host = "192.168.1.40";
+        let mut store = crate::readers::Store::default();
+        store.remember("serial1", host, Some("Clara"));
+        let old =
+            super::BrowseGrant::mint(&root, &format!("host:{host}"), false, &[], true).unwrap();
+        let by_address = super::BrowseReader::at(&store, host, None);
+        let by_name = super::BrowseReader::at(&store, host, Some("Clara"));
+        assert_eq!(by_address.id, by_name.id);
+        assert_eq!(by_name.mode(&root), Some(false));
+        let pending = by_name.mint(&root, true, &[], true).unwrap();
+        let path = pending.file.clone();
+        assert!(super::finish_browse::<()>(&root, Some(pending), Err("offline".into())).is_err());
+        assert!(!path.exists());
+        assert!(old.file.exists());
+        let next = by_address.mint(&root, false, &[], true).unwrap();
+        super::finish_browse(&root, Some(next), Ok(())).unwrap();
+        assert!(!old.file.exists());
+        store.readers[0].addresses = vec!["192.168.2.60".into()];
+        store.readers[0].nickname = "Library".into();
+        let moved = super::BrowseReader::at(&store, "192.168.2.60", None);
+        assert_eq!(moved.mode(&root), Some(false));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_new_browse_grant_replaces_the_old_one_only_once_the_reader_has_it() {
+        let root = scratch("grant");
+        let identity = "reader:Clara";
+        let held = |grant: &super::BrowseGrant| {
+            let token = grant
+                .pairing
+                .value
+                .as_deref()
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap();
+            root.join("browser-pairings")
+                .join(crate::sha256::hex_digest(token.as_bytes()))
+        };
+        let first =
+            super::BrowseGrant::mint(&root, identity, false, &words(&["192.168.1.10"]), false)
+                .unwrap();
+        first.settle(&root).unwrap();
+        assert_eq!(super::browse_grant(&root, identity), Some(false));
+        // A visit that failed: the reader still holds the first grant.
+        let lost = super::BrowseGrant::mint(&root, identity, true, &[], false).unwrap();
+        lost.withdraw();
+        assert!(held(&first).exists() && !held(&lost).exists());
+        assert_eq!(super::browse_grant(&root, identity), Some(false));
+        // A visit that worked: only the new grant is left.
+        let second = super::BrowseGrant::mint(&root, identity, true, &[], false).unwrap();
+        second.settle(&root).unwrap();
+        assert!(!held(&first).exists() && held(&second).exists());
+        assert_eq!(super::browse_grant(&root, identity), Some(true));
+        assert_eq!(super::browse_grant(&root, "reader:Other"), None);
+        let record = second.pairing.value.unwrap();
+        assert!(record.ends_with("\nlive"), "{record}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn what_browse_still_needs_is_named_in_one_plain_sentence() {
+        let programs = |node: bool, chromium: bool| super::Programs {
+            node: node.then(|| "/opt/homebrew/bin/node".to_owned()),
+            chromium: chromium.then(|| "/Applications/Google Chrome.app".to_owned()),
+        };
+        assert_eq!(programs(true, true).needs(), None);
+        assert!(programs(false, true).needs().unwrap().contains("Node.js"));
+        assert!(programs(true, false)
+            .needs()
+            .unwrap()
+            .contains("Google Chrome"));
+        let both = programs(false, false).needs().unwrap();
+        assert!(both.contains("Node.js") && both.contains("Google Chrome"));
+        for needs in [
+            programs(false, true),
+            programs(true, false),
+            programs(false, false),
+        ] {
+            let line = needs.needs().unwrap();
+            assert!(!line.contains('\n') && !line.contains('\u{2014}'), "{line}");
+        }
+    }
+
     fn words(input: &[&str]) -> Vec<String> {
         input.iter().map(|word| (*word).to_owned()).collect()
     }
@@ -1236,14 +1963,31 @@ mod tests {
     fn every_verb_is_one_the_other_helpers_already_use() {
         // Sync established setup, run, status and stop, and an owner who has
         // used one helper should not have to learn another vocabulary.
-        for verb in ["setup", "run", "status", "stop", "sample", "test", "keep"] {
+        for verb in [
+            "setup",
+            "run",
+            "status",
+            "stop",
+            "sample",
+            "test",
+            "keep",
+            "browser",
+            "background",
+        ] {
             assert!(USAGE.contains(verb), "{verb} is not in the usage line");
         }
     }
 
     #[test]
     fn an_unknown_verb_prints_the_usage_rather_than_guessing() {
-        for arguments in [vec![], words(&["restart"]), words(&["status", "--unknown"])] {
+        for arguments in [
+            vec![],
+            words(&["restart"]),
+            words(&["status", "--unknown"]),
+            words(&["browser", "sometimes"]),
+            words(&["browser", "on", "off"]),
+            words(&["background", "sometimes"]),
+        ] {
             let error = command(&arguments).expect_err("refused");
             assert_eq!(error, USAGE, "{arguments:?}");
         }

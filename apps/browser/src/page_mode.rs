@@ -83,6 +83,51 @@ fn has_page_detail(rgb: &[u8], width: u32) -> bool {
         >= required_rows
 }
 
+// A solid diagram may have only one or two horizontal transitions.
+// Require a sustained interior run, contrast within the same row and
+// a bounded width. A full-width banner or page border is insufficient.
+fn has_figure(rgb: &[u8], width: u32) -> bool {
+    let w = width as usize;
+    if w < 16 {
+        return false;
+    }
+    let edge = (w / 50).max(2);
+    let mut rows = 0;
+    for row in rgb.chunks_exact(w * 3) {
+        let mut span = 0;
+        let mut largest = 0;
+        let mut light = false;
+        for pixel in row[edge * 3..(w - edge) * 3].chunks_exact(3) {
+            if pixel.iter().all(|&channel| channel >= 240) {
+                light = true;
+                span = 0;
+            } else {
+                span += 1;
+                largest = largest.max(span);
+            }
+        }
+        if light && largest >= 8 && largest < w * 9 / 10 {
+            rows += 1;
+            if rows >= 8 {
+                return true;
+            }
+        } else {
+            rows = 0;
+        }
+    }
+    false
+}
+
+#[test]
+fn solid_figures_have_visible_area_even_without_text() {
+    let mut pixels = vec![255; 64 * 64 * 3];
+    for row in pixels.chunks_exact_mut(64 * 3).take(16) {
+        row[..16 * 3].fill(0);
+    }
+    assert!(!has_page_detail(&pixels, 64));
+    assert!(has_figure(&pixels, 64));
+    assert!(!has_figure(&[0; 64 * 64 * 3], 64));
+}
 #[test]
 fn a_border_and_banner_alone_do_not_make_a_readable_screen() {
     let mut pixels = vec![255; 30 * 30 * 3];
@@ -92,6 +137,7 @@ fn a_border_and_banner_alone_do_not_make_a_readable_screen() {
         row[87..].fill(0);
     }
     assert!(!has_page_detail(&pixels, 30));
+    assert!(!has_figure(&pixels, 30));
     for row in pixels.chunks_exact_mut(90).skip(10).take(6) {
         row[12..21].fill(0);
         row[30..39].fill(0);
@@ -113,9 +159,31 @@ impl PageMode {
         Self::build_zoom_with_sheets(bytes, &[], title, metrics, zoom)
     }
 
+    /// Keep the rightmost text and links clear of the scroll thumb. The
+    /// picture itself remains full bleed, so the host never rescales it.
+    fn page_width(metrics: &DisplayMetrics) -> Option<u32> {
+        let panel = u32::try_from(metrics.width).ok()?;
+        let margin = u32::try_from(metrics.screen_margin()).ok()?;
+        let rail = (margin / 5).max(3);
+        panel
+            .checked_sub(rail + rail / 2 + 4)
+            .map(|w| w & !1)
+            .filter(|&w| w > 0)
+    }
+
+    fn content_width(&self) -> u32 {
+        if self.view.is_capture() {
+            self.viewport.0
+        } else {
+            Self::page_width(&self.metrics)
+                .unwrap_or(self.viewport.0)
+                .min(self.viewport.0)
+        }
+    }
+
     /// CSS pixel width the painter uses at `zoom`; the sheet census must be evaluated at exactly this width.
     pub(crate) fn css_width(metrics: &DisplayMetrics, zoom: u16) -> Option<u32> {
-        let room_width = u32::try_from(metrics.width).ok()?;
+        let room_width = Self::page_width(metrics)?;
         (zoom != 0).then(|| room_width * 100 / u32::from(zoom) / 2)
     }
 
@@ -245,7 +313,7 @@ impl PageMode {
             bytes,
             sheets,
             external,
-            room_width * 100 / u32::from(zoom) / 2,
+            Self::css_width(metrics, zoom)?,
             room_height * 100 / u32::from(zoom) / 2,
             2,
             &face,
@@ -369,12 +437,18 @@ impl PageMode {
     ) -> ScreenBuilder {
         let (width, _) = self.viewport;
         let height = self.visible_height(keyboard);
+        let content_width = self.content_width();
         let regions = if self.scroll_top.is_some() {
-            self.view
-                .window_links(self.top(), self.bottom(), width, height, self.viewport.1)
+            self.view.window_links(
+                self.top(),
+                self.bottom(),
+                content_width,
+                height,
+                self.viewport.1,
+            )
         } else {
             self.view
-                .picture_links(self.page, width, height, self.viewport.1)
+                .picture_links(self.page, content_width, height, self.viewport.1)
         };
         let mut links: Vec<_> = regions
             .into_iter()
@@ -383,7 +457,12 @@ impl PageMode {
                 Some(region)
             })
             .collect();
-        pad_link_targets(&mut links, width, height, self.metrics.pixels_per_inch);
+        pad_link_targets(
+            &mut links,
+            content_width,
+            height,
+            self.metrics.pixels_per_inch,
+        );
         let screen = frame(
             title,
             width,
@@ -415,7 +494,9 @@ impl PageMode {
         } else {
             self.view.page_bottom(self.page)
         };
-        let mut source = self.view.raster_at(self.top(), bottom, self.viewport);
+        let mut source =
+            self.view
+                .raster_content(self.top(), bottom, self.viewport, self.content_width());
         if self.top() == 0 && keyboard.is_none() {
             // A footer or floating promotion at the bottom of an otherwise
             // empty first screen must not hide the readable document.
@@ -424,7 +505,18 @@ impl PageMode {
             } else {
                 height
             };
-            if !has_page_detail(&source[..rows as usize * width as usize * 3], width) {
+            let visible = &source[..rows as usize * width as usize * 3];
+            // A skip link or menu glyph at the top is not article content.
+            // Retain Reader if the rest of the opening viewport is empty.
+            let body_start = (rows / 3) as usize * width as usize * 3;
+            if self.view.pages() > 2 && !has_page_detail(&visible[body_start..], width) {
+                return false;
+            }
+            if !(has_page_detail(visible, width)
+                || (self.view.pages() == 1
+                    && self.view.stats().text_blocks_painted == 0
+                    && has_figure(visible, width)))
+            {
                 return false;
             }
         }
@@ -713,6 +805,33 @@ fn zoom_publishes_the_whole_panel_without_stretching_a_shorter_picture() {
                 if (*w, *h) == (width, height) && pixels.len() == width as usize * height as usize
             )),
             "incomplete raster at {zoom}%"
+        );
+    }
+}
+
+#[test]
+fn native_page_keeps_right_aligned_ink_and_links_out_of_the_scrollbar() {
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    kobo_text::install(metrics).unwrap();
+    let html=br#"<!doctype html><style>body{margin:0;text-align:right;background:#ddd}div{height:1800px}</style><a href="/about">About</a><div></div>"#;
+    for zoom in [75, 100, 125, 200] {
+        let mode = PageMode::build_zoom(html, "Page", &metrics, zoom).unwrap();
+        let (width, height) = mode.viewport;
+        let room = mode.content_width();
+        assert!(width - room >= 13 && width - room < 32);
+        let rgb = mode
+            .view
+            .raster_content(mode.top(), mode.bottom(), mode.viewport, room);
+        assert!(rgb
+            .chunks_exact(3 * width as usize)
+            .all(|row| row[3 * room as usize..].iter().all(|&v| v == 255)));
+        let links = mode.view.picture_links(0, room, height, height);
+        assert!(!links.is_empty());
+        assert!(
+            links.iter().all(|(region, id)| *id == 0
+                && region.x + region.width <= room
+                && region.x > room / 2),
+            "{links:?}"
         );
     }
 }

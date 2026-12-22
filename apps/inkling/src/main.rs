@@ -1077,14 +1077,15 @@ impl Game {
         } else if playing {
             builder.primary_button("enter", "Type a guess").build()
         } else {
-            let builder = builder.spacer(Space::Small).button("stats", "Statistics");
-            if self.archive {
-                builder.button("today", "Today's puzzle").build()
+            let other = if self.archive {
+                ("today", "Today's puzzle")
             } else {
-                builder
-                    .button(kobo_sdk::game::NEW_GAME, "Play an earlier day")
-                    .build()
-            }
+                (kobo_sdk::game::NEW_GAME, "Play an earlier day")
+            };
+            builder
+                .spacer(Space::Small)
+                .choices([("stats", "Statistics"), other])
+                .build()
         }
     }
 

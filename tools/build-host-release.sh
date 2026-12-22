@@ -89,7 +89,8 @@ done
 for platform in macos-x86_64 macos-arm64; do
     bundle="$DIST/host-binaries/$platform/Cobalt.app"
     for required in Contents/Info.plist Contents/MacOS/Cobalt \
-        Contents/Resources/Cobalt.icns Contents/_CodeSignature/CodeResources; do
+        Contents/MacOS/cobalt-extract Contents/Resources/Cobalt.icns \
+        Contents/_CodeSignature/CodeResources; do
         [ -f "$bundle/$required" ] || {
             echo "missing Mac app file $bundle/$required" >&2
             exit 1
@@ -104,7 +105,8 @@ for platform in macos-x86_64 macos-arm64; do
     cp -R "$bundle" "$package/Cobalt.app"
     find "$package" -type d -exec chmod 755 {} +
     find "$package" -type f -exec chmod 644 {} +
-    chmod 755 "$package/Cobalt.app/Contents/MacOS/Cobalt"
+    chmod 755 "$package/Cobalt.app/Contents/MacOS/Cobalt" \
+        "$package/Cobalt.app/Contents/MacOS/cobalt-extract"
     asset="$DIST/cobalt-app-$VERSION-$platform.tar.gz"
     tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
         -cf - -C "$package" . | gzip -n -9 > "$asset"

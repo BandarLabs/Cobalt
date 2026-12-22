@@ -4,8 +4,8 @@
   "short_label": "Deck",
   "summary": "Turn your Kobo into a remote control for your computer. Needs your computer.",
   "page_description": "Pair with your computer and run favorite actions from large, clear controls.",
-  "version": "0.2.18",
-  "release_notes": "If your computer rejects a pairing code, Deck shows its address and how to reconnect without saying it is paired.",
+  "version": "0.2.19",
+  "release_notes": "Choose a page from the toolbar. Keys grow to fit smaller layouts and display the icons you choose on your computer.",
   "glyph": "remote",
   "capabilities": [
     "network"

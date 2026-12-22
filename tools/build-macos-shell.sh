@@ -48,6 +48,8 @@ app="$out/Cobalt.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$built" "$app/Contents/MacOS/Cobalt"
+swiftc -O -target "$(uname -m)-apple-macosx13.0" "$package/../../tools/pdf/Extract.swift" -o "$app/Contents/MacOS/cobalt-extract"
+codesign --force --sign - "$app/Contents/MacOS/cobalt-extract"
 sed "s/@VERSION@/$version/g" "$package/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" > /dev/null
 
@@ -100,10 +102,11 @@ cp "$root/assets/wallpapers/great-wave.jpg" "$app/Contents/Resources/great-wave.
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
-# The bundle is an executable, a list, an icon, the reader's book face, the
+# The bundle has the app, PDF extractor, plist, icon, book face,
 # launcher and sleep pictures and the signature over them. Anything else
 # in it arrived by accident and would ship.
 extra=$(cd "$app" && find . ! -type d \
+    ! -path ./Contents/MacOS/cobalt-extract \
     ! -path ./Contents/MacOS/Cobalt \
     ! -path ./Contents/Info.plist \
     ! -path ./Contents/Resources/Cobalt.icns \

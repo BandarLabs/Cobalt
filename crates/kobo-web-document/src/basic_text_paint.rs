@@ -5,9 +5,264 @@ use crate::css_text_page::FontProvider;
 use crate::display_list::{Command, Rect, Rgb, Source};
 use crate::inline_lines::GlyphBitmap;
 
-/// Source text, weight, colour, CSS size, optional inline chip background
-/// as (background, horizontal padding left, horizontal padding right), and
-/// the leaf's resolved generic font family (None follows the block face).
+pub(crate) enum Decoration {
+    Background((u32, u32, u32)),
+    Empty(Box<EmptyInline>),
+    Cloned(Box<Fragment>),
+}
+
+/// An empty inline contributes its padding and borders to the line even
+/// though it has no glyphs. Only these uncommon runs allocate edge data.
+#[derive(Clone)]
+pub(crate) struct EmptyInline {
+    pub width: u32,
+    top: u32,
+    bottom: u32,
+    border: [u32; 4],
+    colors: [Option<u32>; 4],
+    background: Option<u32>,
+}
+
+impl EmptyInline {
+    pub fn new(style: &crate::computed_style::Computed) -> Self {
+        use crate::computed_style::BorderColor;
+        Self {
+            width: style.padding_left.saturating_add(style.padding_right),
+            top: style.padding_top,
+            bottom: style.padding_bottom,
+            border: style.decor.used_border(),
+            colors: style.decor.border_color.map(|color| match color {
+                BorderColor::CurrentColor => Some(style.color),
+                BorderColor::Opaque(rgb) => Some(rgb),
+                BorderColor::Transparent => None,
+            }),
+            background: style.used_background_color(),
+        }
+    }
+    fn paint(
+        &self,
+        commands: &mut Vec<Command>,
+        node: Option<usize>,
+        x: i64,
+        y: i64,
+        line_height: u32,
+    ) -> Result<(), &'static str> {
+        let y = y - i64::from(self.top);
+        let w = self.width;
+        let h = line_height
+            .saturating_add(self.top)
+            .saturating_add(self.bottom);
+        let mut fill = |dx: u32,
+                        dy: u32,
+                        width: u32,
+                        height: u32,
+                        color: Option<u32>|
+         -> Result<(), &'static str> {
+            if let Some(c) = color.filter(|_| width > 0 && height > 0) {
+                commands.push(Command::Fill {
+                    rect: Rect {
+                        x: i32::try_from(x + i64::from(dx)).map_err(|_| "inline-x")?,
+                        y: i32::try_from(y + i64::from(dy)).map_err(|_| "inline-y")?,
+                        width,
+                        height,
+                    },
+                    color: crate::basic_page::rgb(c),
+                    source: Source {
+                        node,
+                        action: None,
+                        text_range: None,
+                    },
+                });
+            }
+            Ok(())
+        };
+        let [top, right, bottom, left] = self.border;
+        fill(0, 0, w, h, self.background)?;
+        fill(0, 0, w, top, self.colors[0])?;
+        fill(0, h.saturating_sub(bottom), w, bottom, self.colors[2])?;
+        fill(0, 0, left, h, self.colors[3])?;
+        fill(w.saturating_sub(right), 0, right, h, self.colors[1])
+    }
+}
+
+pub(crate) struct Fragment {
+    edges: EmptyInline,
+    operator: Option<(i16, Option<u32>, bool)>,
+    left: u32,
+    before: u32,
+    after: u32,
+}
+
+pub(crate) fn cloned_run(style: &crate::computed_style::Computed) -> Decoration {
+    use crate::computed_style::Margin;
+    let margin = |v| match v {
+        Margin::Px(n) => u32::try_from(n).unwrap_or(0),
+        _ => 0,
+    };
+    let mut edges = EmptyInline::new(style);
+    let operator = style
+        .page
+        .operator_shift
+        .map(|shift| (shift, edges.background.take(), style.positioned.hidden));
+    Decoration::Cloned(Box::new(Fragment {
+        edges,
+        operator,
+        left: style.padding_left,
+        before: margin(style.margin_left).saturating_add(style.padding_left),
+        after: margin(style.margin_right).saturating_add(style.padding_right),
+    }))
+}
+
+// A single logical run can occupy disjoint regions after bidi reordering.
+// Shift a visual fragment as a unit, preserving the original source order
+// for shaping, hit testing and selection. Allocate only on decorated lines.
+fn clone_fragments(
+    lines: &mut crate::inline_lines::Lines,
+    runs: &[Run],
+    widths: &mut [u32],
+) -> Vec<(usize, usize, u32, u32)> {
+    let mut fragments = Vec::new();
+    if !runs
+        .iter()
+        .any(|r| matches!(r.8, Some(Decoration::Cloned(_))))
+    {
+        return fragments;
+    }
+    let mut start = 0;
+    while start < lines.glyphs.len() {
+        let line = lines.glyphs[start].line as usize;
+        let mut end = start + 1;
+        while end < lines.glyphs.len() && lines.glyphs[end].line as usize == line {
+            end += 1;
+        }
+        let glyphs = &mut lines.glyphs[start..end];
+        start = end;
+        if !glyphs
+            .iter()
+            .any(|g| matches!(runs[g.leaf].8, Some(Decoration::Cloned(_))))
+        {
+            continue;
+        }
+        let mut order: Vec<_> = (0..glyphs.len())
+            .filter(|&i| !bidi_control(glyphs[i].character))
+            .collect();
+        order.sort_by_key(|&i| glyphs[i].x);
+        let mut extra = 0u32;
+        let mut rest = order.as_slice();
+        while let Some(&index) = rest.first() {
+            let leaf = glyphs[index].leaf;
+            let length = rest
+                .iter()
+                .take_while(|&&id| glyphs[id].leaf == leaf)
+                .count();
+            let (indices, remaining) = rest.split_at(length);
+            rest = remaining;
+            let first = glyphs[indices[0]];
+            let decor = match &runs[first.leaf].8 {
+                Some(Decoration::Cloned(f)) => Some(f),
+                _ => None,
+            };
+            if let Some(f) = decor {
+                extra = extra.saturating_add(f.before);
+            }
+            let left = first.x.saturating_add(extra);
+            let mut right = left;
+            for &i in indices {
+                let g = &mut glyphs[i];
+                g.x = g.x.saturating_add(extra);
+                right = right.max(g.x.saturating_add(g.advance));
+            }
+            if let Some(f) = decor {
+                fragments.push((line, first.leaf, left.saturating_sub(f.left), right - left));
+                extra = extra.saturating_add(f.after);
+            }
+        }
+        widths[line] = widths[line].saturating_add(extra);
+    }
+    fragments
+}
+
+/// Intrinsic line measurement must reserve the same edges as the visual
+/// paint pass. Only a decorated inline needs the extra bidi pass here.
+pub(crate) fn decorated_width<F: FontProvider>(
+    runs: &[Run],
+    font: &F,
+    style: &crate::computed_style::Computed,
+) -> Option<u32> {
+    if !runs
+        .iter()
+        .any(|r| matches!(r.8, Some(Decoration::Cloned(_))))
+    {
+        return None;
+    }
+    let refs: Vec<_> = runs.iter().map(|r| (r.0.as_str(), r.1)).collect();
+    let scopes: Vec<_> = runs.iter().map(|r| r.7.as_slice()).collect();
+    let mut lines = crate::basic_text::place(&refs, 1 << 24, style.white_space_pre, |c, leaf| {
+        let r = &runs[leaf];
+        let size = if r.3 == 0 { style.font_size } else { r.3 };
+        if bidi_control(c) {
+            Some(0)
+        } else {
+            Some(font.page_advance(c, size, r.1, r.4).unwrap_or(size / 2))
+        }
+    })
+    .ok()?;
+    crate::basic_bidi::reorder_flow(
+        &mut lines,
+        &refs,
+        style.direction,
+        &scopes,
+        style.white_space_pre,
+    );
+    let mut widths = vec![0; lines.count as usize];
+    for g in &lines.glyphs {
+        let w = &mut widths[g.line as usize];
+        *w = (*w).max(g.x.saturating_add(g.advance));
+    }
+    clone_fragments(&mut lines, runs, &mut widths);
+    widths.into_iter().max()
+}
+
+fn bidi_control(c: char) -> bool {
+    matches!(c, '\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+}
+
+pub(crate) fn border_run(node: &crate::box_tree::CssBox, size: u32) -> Run {
+    // The object replacement character participates in line breaking
+    // and bidi ordering, but never enters shaping.
+    (
+        "\u{fffc}".into(),
+        false,
+        node.style.color,
+        size,
+        false,
+        false,
+        node.source,
+        Vec::new(),
+        Some(Decoration::Empty(Box::new(EmptyInline::new(&node.style)))),
+        node.style.font_family,
+    )
+}
+
+pub(crate) fn same_face(a: &Run, b: &Run) -> bool {
+    !matches!(a.8, Some(Decoration::Cloned(_)))
+        && !matches!(b.8, Some(Decoration::Cloned(_)))
+        && empty_inline(a).is_none()
+        && empty_inline(b).is_none()
+        && a.1 == b.1
+        && a.3 == b.3
+        && a.4 == b.4
+        && a.7 == b.7
+        && a.9 == b.9
+}
+
+pub(crate) fn empty_inline(run: &Run) -> Option<&EmptyInline> {
+    match &run.8 {
+        Some(Decoration::Empty(edges)) => Some(edges),
+        _ => None,
+    }
+}
+
 pub(crate) type Run = (
     String,
     bool,
@@ -17,23 +272,69 @@ pub(crate) type Run = (
     bool,
     Option<usize>,
     Vec<crate::basic_bidi::Scope>,
-    Option<(u32, u32, u32)>,
+    Option<Decoration>,
     Option<crate::computed_style::GenericFamily>,
 );
 
 pub(crate) struct Style {
     pub size: u32,
     pub line_height: u32,
+    pub explicit_height: bool,
     pub align: TextAlign,
+    pub align_last: TextAlign,
+    pub tabular_numbers: bool,
     pub direction: Direction,
     pub pre: bool,
     pub background: u32,
+    pub indent: i64,
+    pub first_line_color: Option<(u32, u32)>,
+}
+
+// The bundled face uses proportional digits. Centre single digit clusters
+// in the widest digit advance when tabular figures are requested. Both
+// intrinsic measurement and painting must use the same advances.
+pub(super) fn tabular<F: FontProvider>(
+    face: &F,
+    text: &str,
+    size: u32,
+    bold: bool,
+    italic: bool,
+    clusters: &mut [crate::css_text_page::PageCluster],
+) {
+    if !text.bytes().any(|c| c.is_ascii_digit()) {
+        return;
+    }
+    let Some(advance) = ('0'..='9')
+        .filter_map(|ch| face.page_advance(ch, size, bold, italic))
+        .max()
+    else {
+        return;
+    };
+    for cluster in clusters {
+        if cluster.end == cluster.start.saturating_add(1)
+            && text
+                .as_bytes()
+                .get(cluster.start)
+                .is_some_and(u8::is_ascii_digit)
+        {
+            let gap = advance.saturating_sub(cluster.advance);
+            cluster.bitmap.left = cluster
+                .bitmap
+                .left
+                .saturating_add(i32::try_from(gap / 2).unwrap_or(0));
+            cluster.advance = cluster.advance.max(advance);
+        }
+    }
 }
 
 /// Darken neutral low-contrast foregrounds against a light e-ink background.
 /// Authored chromatic colours must retain their RGB values on colour panels;
 /// replacing them with a neutral floor silently discarded their hue.
 fn contrast_floor(color: u32, background: u32) -> u32 {
+    // Matching colours deliberately suppress the ink while retaining layout.
+    if color == background {
+        return color;
+    }
     let luminance = |c: u32| -> u32 {
         (((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000
     };
@@ -130,26 +431,34 @@ pub(crate) fn paint<F: FontProvider>(
         (0..runs.len()).map(|_| None).collect();
     let mut group_start = 0;
     while group_start < runs.len() {
+        if empty_inline(&runs[group_start]).is_some() {
+            group_start += 1;
+            continue;
+        }
         let mut group_end = group_start + 1;
-        while group_end < runs.len()
-            && runs[group_end].1 == runs[group_start].1
-            && runs[group_end].3 == runs[group_start].3
-            && runs[group_end].4 == runs[group_start].4
-            && runs[group_end].7 == runs[group_start].7
-            && runs[group_end].9 == runs[group_start].9
-        {
+        while group_end < runs.len() && same_face(&runs[group_start], &runs[group_end]) {
             group_end += 1;
         }
         let text: String = runs[group_start..group_end]
             .iter()
             .map(|r| r.0.as_str())
             .collect();
-        if let Some(clusters) = face_of(group_start).page_shape(
+        if let Some(mut clusters) = face_of(group_start).page_shape(
             &text,
             runs[group_start].3.clamp(1, 256),
             runs[group_start].1,
             runs[group_start].4,
         ) {
+            if style.tabular_numbers {
+                tabular(
+                    face_of(group_start),
+                    &text,
+                    size_of(group_start),
+                    runs[group_start].1,
+                    runs[group_start].4,
+                    &mut clusters,
+                );
+            }
             let mut base = 0;
             for leaf in group_start..group_end {
                 let end = base + runs[leaf].0.len();
@@ -191,8 +500,14 @@ pub(crate) fn paint<F: FontProvider>(
     }
     let mut measure_offsets = vec![0_usize; runs.len()];
     let glyph_width = |ch: char, leaf: usize| {
+        if let Some(edges) = empty_inline(&runs[leaf]) {
+            return Some(edges.width);
+        }
         let size = size_of(leaf);
         let byte = next_occurrence(&runs[leaf].0, &mut measure_offsets[leaf], ch);
+        if bidi_control(ch) {
+            return Some(0);
+        }
         // A space collapsed from a newline or tab is measured and painted as
         // a real space, never as the shaped control-character cluster.
         let collapsed_space = ch == ' '
@@ -225,12 +540,27 @@ pub(crate) fn paint<F: FontProvider>(
                 .unwrap_or((size / 2).max(3)),
         )
     };
-    let mut lines = crate::basic_text::place(&refs, width, style.pre, glyph_width)
-        .map_err(|_| "text-layout-bounded")?;
+    let first_width = u32::try_from((i64::from(width) - style.indent).max(1)).unwrap_or(u32::MAX);
+    let mut lines =
+        crate::basic_text::place_indented(&refs, width, first_width, style.pre, glyph_width)
+            .map_err(|_| "text-layout-bounded")?;
     let scopes: Vec<_> = runs.iter().map(|r| r.7.as_slice()).collect();
-    let mirrored = crate::basic_bidi::reorder_scoped(&mut lines, &refs, style.direction, &scopes);
+    let mirrored =
+        crate::basic_bidi::reorder_flow(&mut lines, &refs, style.direction, &scopes, style.pre);
     if lines.glyphs.is_empty() {
-        return Ok((Vec::new(), 0, 0, 0, 0, 0, None));
+        let breaks = runs
+            .iter()
+            .map(|r| r.0.matches('\u{2028}').count())
+            .sum::<usize>();
+        return Ok((
+            Vec::new(),
+            i64::try_from(breaks).unwrap_or(0) * i64::from(style.line_height),
+            0,
+            0,
+            0,
+            0,
+            None,
+        ));
     }
     let mut struts = vec![(0_u32, 0_u32); lines.count as usize];
     for g in &lines.glyphs {
@@ -248,10 +578,18 @@ pub(crate) fn paint<F: FontProvider>(
     let mut line_tops = Vec::with_capacity(struts.len());
     let mut line_heights = Vec::with_capacity(struts.len());
     let mut total_height = 0_i64;
+    let honor_height =
+        style.explicit_height && style.line_height > 0 && runs.iter().all(|r| r.3 <= style.size);
     for strut in &mut struts {
         let natural = strut.0.saturating_add(strut.1).max(style.size + 4);
-        let height = style.line_height.max(natural);
-        strut.0 += (height - strut.0 - strut.1) / 2;
+        let height = if honor_height {
+            style.line_height
+        } else {
+            style.line_height.max(natural)
+        };
+        // Author line-height may be smaller than the font's line box.
+        let leading = i64::from(height) - i64::from(strut.0) - i64::from(strut.1);
+        strut.0 = u32::try_from((i64::from(strut.0) + leading / 2).max(0)).unwrap_or(height);
         line_tops.push(total_height);
         line_heights.push(height);
         total_height += i64::from(height);
@@ -261,7 +599,46 @@ pub(crate) fn paint<F: FontProvider>(
         line_widths[g.line as usize] =
             line_widths[g.line as usize].max(g.x.saturating_add(g.advance));
     }
+    let fragments = clone_fragments(&mut lines, runs, &mut line_widths);
+    let line_offset = |line: u32| {
+        let measure = if line == 0 { first_width } else { width };
+        let available = measure.saturating_sub(line_widths[line as usize]);
+        let align =
+            if style.align_last != TextAlign::Initial && line as usize + 1 == line_widths.len() {
+                style.align_last
+            } else {
+                style.align
+            };
+        let offset = match align {
+            TextAlign::Center => available / 2,
+            TextAlign::Right => available,
+            TextAlign::Initial if style.direction == Direction::Rtl => available,
+            _ => 0,
+        };
+        i64::from(offset)
+            + if line == 0 && style.direction == Direction::Ltr {
+                style.indent
+            } else {
+                0
+            }
+    };
     let mut commands = Vec::new();
+    for (line, leaf, x, extent) in fragments {
+        if let Some(Decoration::Cloned(f)) = &runs[leaf].8 {
+            let mut edges = f.edges.clone();
+            edges.width = edges.width.saturating_add(extent);
+            edges.paint(
+                &mut commands,
+                runs[leaf].6,
+                origin.0
+                    + i64::from(x)
+                    + line_offset(u32::try_from(line).map_err(|_| "inline-line")?),
+                origin.1 + line_tops[line],
+                line_heights[line],
+            )?;
+        }
+    }
+
     let mut missing = 0;
     let mut chips = 0u32;
     let mut chips_padded = 0u32;
@@ -279,13 +656,22 @@ pub(crate) fn paint<F: FontProvider>(
         }
         let glyphs = &lines.glyphs[from..to];
         let size = size_of(first.leaf);
-        let available = width.saturating_sub(line_widths[first.line as usize]);
-        let offset = match style.align {
-            TextAlign::Center => available / 2,
-            TextAlign::Right => available,
-            TextAlign::Initial if style.direction == Direction::Rtl => available,
-            _ => 0,
-        };
+        let foreground = style
+            .first_line_color
+            .filter(|(inherited, _)| first.line == 0 && *inherited == runs[first.leaf].2)
+            .map_or(runs[first.leaf].2, |(_, color)| color);
+        let offset = line_offset(first.line);
+        if let Some(edges) = empty_inline(&runs[first.leaf]) {
+            edges.paint(
+                &mut commands,
+                runs[first.leaf].6,
+                origin.0 + i64::from(first.x) + offset,
+                origin.1 + line_tops[first.line as usize],
+                line_heights[first.line as usize],
+            )?;
+            from = to;
+            continue;
+        }
         let mut text_start = usize::MAX;
         let mut text_end = 0;
         let missing_before = missing;
@@ -312,11 +698,12 @@ pub(crate) fn paint<F: FontProvider>(
                         }
                     }
                 }
-                if g.character == ' '
-                    && runs[g.leaf].0[byte..]
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c != ' ')
+                if bidi_control(g.character)
+                    || g.character == ' '
+                        && runs[g.leaf].0[byte..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c != ' ')
                 {
                     // Collapsed newline or tab: a space has no ink.
                     return GlyphBitmap {
@@ -362,7 +749,16 @@ pub(crate) fn paint<F: FontProvider>(
                 placeholder(size)
             })
             .collect();
-        let baseline = i64::from(struts[first.line as usize].0);
+        let operator = match &runs[first.leaf].8 {
+            Some(Decoration::Cloned(f)) => f.operator,
+            _ => None,
+        };
+        if matches!(operator, Some((_, _, true))) {
+            from = to;
+            continue;
+        }
+        let baseline =
+            i64::from(struts[first.line as usize].0) + i64::from(operator.map_or(0, |op| op.0));
         let seg_left = glyphs.iter().map(|g| g.x).min().unwrap_or(first.x);
         let seg_extent = glyphs
             .iter()
@@ -375,13 +771,13 @@ pub(crate) fn paint<F: FontProvider>(
             // inline code in a prose paragraph): counted, never refused.
             inline_family += 1;
         }
-        if let Some((chip, pad_left, pad_right)) = runs[first.leaf].8 {
+        if let Some(Decoration::Background((chip, pad_left, pad_right))) = runs[first.leaf].8 {
             // Inline-element background (e.g. `code { background: ... }`): one
             // fill per (line, run) segment under the glyphs, covering the
             // glyph-advance extent plus the inline's horizontal padding over
             // the full line height. Vertical padding is not expanded: the
             // chip already spans the line box.
-            if seg_extent > 0 {
+            if seg_extent > 0 && (chip != style.background || pad_left != 0 || pad_right != 0) {
                 chips += 1;
                 if pad_left != 0 || pad_right != 0 {
                     chips_padded += 1;
@@ -389,8 +785,7 @@ pub(crate) fn paint<F: FontProvider>(
                 commands.push(Command::Fill {
                     rect: Rect {
                         x: i32::try_from(
-                            origin.0 + i64::from(seg_left) - i64::from(pad_left)
-                                + i64::from(offset),
+                            origin.0 + i64::from(seg_left) - i64::from(pad_left) + offset,
                         )
                         .map_err(|_| "chip-x")?,
                         y: i32::try_from(origin.1 + line_tops[first.line as usize])
@@ -460,13 +855,24 @@ pub(crate) fn paint<F: FontProvider>(
                 }
             }
             let rect = Rect {
-                x: i32::try_from(origin.0 + left + i64::from(offset)).map_err(|_| "text-x")?,
+                x: i32::try_from(origin.0 + left + offset).map_err(|_| "text-x")?,
                 y: i32::try_from(origin.1 + line_tops[first.line as usize] + ink_top)
                     .map_err(|_| "text-y")?,
                 width: w,
                 height: h,
             };
-            let color = contrast_floor(runs[first.leaf].2, style.background);
+            if let Some((_, Some(bg), _)) = operator {
+                commands.push(Command::Fill {
+                    rect,
+                    color: crate::basic_page::rgb(bg),
+                    source: Source {
+                        node: runs[first.leaf].6,
+                        action: None,
+                        text_range: None,
+                    },
+                });
+            }
+            let color = contrast_floor(foreground, style.background);
             let text = if keep_text && missing == missing_before {
                 runs[first.leaf]
                     .0
@@ -514,10 +920,10 @@ pub(crate) fn paint<F: FontProvider>(
             });
         }
         if runs[first.leaf].5 {
-            let color = contrast_floor(runs[first.leaf].2, style.background);
+            let color = contrast_floor(foreground, style.background);
             commands.push(Command::Fill {
                 rect: Rect {
-                    x: i32::try_from(origin.0 + i64::from(seg_left) + i64::from(offset))
+                    x: i32::try_from(origin.0 + i64::from(seg_left) + offset)
                         .map_err(|_| "underline-x")?,
                     y: i32::try_from(origin.1 + line_tops[first.line as usize] + baseline + 1)
                         .map_err(|_| "underline-y")?,
@@ -596,6 +1002,7 @@ mod tests {
 
     #[test]
     fn light_text_on_light_paper_is_darkened() {
+        assert_eq!(contrast_floor(0x00ff_ffff, 0x00ff_ffff), 0x00ff_ffff);
         assert!(contrast_floor(0x00aa_aaaa, 0x00ff_ffff) <= 0x007f_7f7f);
         assert_eq!(contrast_floor(0x0011_2233, 0x00ff_ffff), 0x0011_2233);
         assert_eq!(contrast_floor(0x00ff_ffff, 0x0011_1111), 0x00ff_ffff);

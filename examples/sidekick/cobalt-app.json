@@ -3,12 +3,12 @@
   "display_name": "Sidekick",
   "short_label": "Sidekick",
   "summary": "Answer coding-agent permission prompts from your Kobo. Needs your computer.",
-  "version": "1.0.19",
+  "version": "1.0.21",
   "glyph": "key",
   "capabilities": [
     "network"
   ],
-  "release_notes": "A pairing reads Not confirmed yet until your computer answers.",
+  "release_notes": "See when Sidekick is retrying a connection to your computer.",
   "setup": {
     "steps": [
       {

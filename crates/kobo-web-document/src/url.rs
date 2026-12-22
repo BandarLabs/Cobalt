@@ -256,6 +256,29 @@ impl Url {
         }
     }
 
+    /// Choose the smallest same-origin width candidate that covers the slot,
+    /// or the widest available below it. Keep Reader's source and work bounds.
+    #[must_use]
+    pub fn responsive_image(&self, src: &Self, list: &str, slot: u32) -> Option<(u32, Self)> {
+        if list.contains("data:") {
+            return None;
+        }
+        list.split(',')
+            .take(24)
+            .filter_map(|item| {
+                let mut words = item.split_ascii_whitespace();
+                let href = words.next()?;
+                let width = words.next()?.strip_suffix('w')?.parse::<u32>().ok()?;
+                if words.next().is_some() || !(320..=1280).contains(&width) {
+                    return None;
+                }
+                let url = self.join(href).ok()?;
+                (url.scheme == src.scheme && url.host == src.host && url.port == src.port)
+                    .then_some((width, url))
+            })
+            .max_by_key(|(width, _)| (*width >= slot, std::cmp::Reverse(width.abs_diff(slot))))
+    }
+
     /// Whether two addresses name the same document, ignoring fragments.
     #[must_use]
     pub fn same_document(&self, other: &Self) -> bool {

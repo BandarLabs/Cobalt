@@ -159,11 +159,9 @@ impl Notice {
 fn refresh_failure(error: DeviceError) -> String {
     match error {
         DeviceError::Unreachable | DeviceError::NotFound | DeviceError::TimedOut => {
-            "The list could not be updated, so it may be out of date. Connect to Wi-Fi and refresh."
-                .to_owned()
+            "Showing the last saved catalog. Connect to Wi-Fi and refresh.".to_owned()
         }
-        _ => "The list could not be updated, so it may be out of date. Refresh again later."
-            .to_owned(),
+        _ => "Showing the last saved catalog. Try refreshing later.".to_owned(),
     }
 }
 
@@ -930,7 +928,7 @@ impl Store {
             .find(|entry| entry.id == id)
             .map_or(id, |entry| entry.title.as_str());
         self.detail_builder(context, id)
-            .confirm(
+            .confirm_loss(
                 format!("Uninstall {title}?"),
                 "Its saved data stays on this reader, so installing it again picks up where you left off.",
                 (CONFIRM_REMOVE, "Uninstall"),

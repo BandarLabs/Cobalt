@@ -9,12 +9,16 @@ offline.
 <td width="50%" valign="top"><img width="300" src="screenshots/game.png" alt="A live game"><br>A live game</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/computer-selection.png" alt="Offline play, with legal moves marked"><br>Offline play, with legal moves marked</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/pairing.png" alt="Looking for a rated opponent"><br>Looking for a rated opponent</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/computer-selection.png" alt="Offline play in light mode (simulator)"><br>Offline play in light mode (simulator)</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/computer-selection-dark.png" alt="Black and white pieces keep their colours in dark mode"><br>Offline play in dark mode (simulator)</td>
 </tr>
 <tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/pairing.png" alt="Looking for a rated opponent"><br>Looking for a rated opponent</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/challenge.png" alt="An incoming challenge"><br>An incoming challenge</td>
+</tr>
+<tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/reconnecting.png" alt="Reconnecting after the connection drops"><br>Reconnecting after the connection drops</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/computer-black-clocked.png" alt="A clocked game from Black’s side with large text"><br>Playing Black at the largest text size (simulator)</td>
 </tr>
 </table>
 
@@ -25,7 +29,7 @@ offline.
   times.
 - Casual challenges to a player by username, with time control and side.
 - Accept or decline incoming challenges with standard clocks.
-- Offline play against the computer, with no account needed. Play White,
+- Offline play against Stockfish 10, with no account needed. Play White,
   Black or a random side, with no clock or a 10 or 30 minute clock. While
   the app is open, **Resume your game** on the home screen returns to an
   unfinished game.
@@ -83,16 +87,23 @@ newer Cobalt, and the app says so if yours is too old.
 - Casual time tiles and challenges to a player need a Cobalt newer than 0.3.30.
   On an older Cobalt the app says so, and Rated still works.
 - Only lichess.org is supported, not other servers.
-- The offline computer is modest: it searches four moves ahead. Its games
-  are not saved when the app closes.
+- Offline games end when the app closes. Stockfish runs only in computer
+  games. It never suggests moves against people or solves puzzles for you.
+- The board keeps its colours in dark mode. Solid black pieces and white
+  pieces with black outlines need an updated Cobalt runtime.
 
 ## Permissions
 
 - `network`: talks to the Lichess Board API.
-- `hold-wifi`: keeps Wi-Fi connected during a game.
-- `keep-awake`: keeps the screen on during a game.
+- `hold-wifi`: keeps Wi-Fi connected during an online game.
+- `keep-awake`: keeps the screen on during an online game.
 
 ## Development
+
+The [engine build notes](../../third_party/stockfish/README.md) cover the host
+C++14 compiler and device toolchain. Opening replies and forced moves skip
+search. Other moves stop at about 20,000 nodes or 150 ms, whichever comes
+first. The engine uses one thread and a 1 MiB hash, with no pondering.
 
 ```sh
 cargo test -p kobo-lichess
@@ -112,3 +123,7 @@ never contacts Lichess. Longer simulator checks, each taking `--output DIR`:
 ## Credits
 
 This is an unofficial client, not affiliated with Lichess.
+
+[Stockfish 10](../../third_party/stockfish/README.md) is modified for Cobalt
+and distributed under the [GNU GPL v3 or later](../../licenses/LICENSE-Stockfish.txt).
+For the source of your Store build, open **Play the computer → Licences and source**.

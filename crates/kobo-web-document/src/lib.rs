@@ -138,6 +138,11 @@ pub enum Block {
 /// Text inside a block.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Inline {
+    /// The accessible text stays in reading order even without a typesetter.
+    Formula {
+        tex: std::sync::Arc<str>,
+        text: String,
+    },
     Text(String),
     /// Opt-in authored colour from the same DOM's computed style. Unstyled
     /// parse entries never construct this variant. Browser-generated labels
@@ -172,7 +177,17 @@ pub struct Table {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LocalPicture {
+    Svg(std::sync::Arc<str>, Option<Url>),
+    Formula(std::sync::Arc<str>),
+    /// Two grey samples per byte, decoded one strip at a time.
+    Strip(std::sync::Arc<[u8]>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImageRef {
+    /// Local artwork bypasses the picture cache. A diagram may request one raster asset.
+    pub local: Option<LocalPicture>,
     pub src: Url,
     pub alt: String,
     pub width: Option<u32>,
@@ -234,6 +249,8 @@ pub enum Field {
         radio: bool,
     },
     Checkbox {
+        /// The image in an associated label, in control order, even without HTML dimensions.
+        image: Option<Box<ImageRef>>,
         name: String,
         value: String,
         label: String,
@@ -278,6 +295,8 @@ pub enum Warning {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Document {
+    /// Explicit page image or touch icon for search and link previews.
+    pub icon: Option<Url>,
     pub title: Option<String>,
     /// Where relative references were resolved from: `<base href>` if the
     /// page gave a usable one, otherwise the page's own address.
@@ -320,6 +339,7 @@ impl Document {
             return None;
         }
         Some(Document {
+            icon: self.icon.clone(),
             title: self.title.clone(),
             base: self.base.clone(),
             blocks: self
@@ -366,21 +386,80 @@ impl Document {
 /// Parses a page fetched from `url`.
 #[must_use]
 pub fn parse_document(bytes: &[u8], url: &Url, limits: &Limits) -> Document {
-    parse_with_styles(bytes, url, limits, false, false)
+    parse_with_styles(bytes, url, limits, false, false, None)
 }
 
 /// Parse inline author stylesheets for the bounded CSS visibility subset.
 /// The unstyled entry point remains stable for reader and corpus expectations.
 #[must_use]
 pub fn parse_styled_document(bytes: &[u8], url: &Url, limits: &Limits) -> Document {
-    parse_with_styles(bytes, url, limits, true, false)
+    parse_with_styles(bytes, url, limits, true, false, None)
 }
 
 /// Semantic native text with same-DOM authored RGB. Forms and anchors retain
 /// their existing semantic model. Linked stylesheets are not fetched here.
 #[must_use]
 pub fn parse_coloured_document(bytes: &[u8], url: &Url, limits: &Limits) -> Document {
-    parse_with_styles(bytes, url, limits, true, true)
+    parse_with_styles(bytes, url, limits, true, true, None)
+}
+
+/// Read an immediate HTML refresh with scripting disabled, including a
+/// noscript fallback in the body. Ignore script strings and comments.
+#[must_use]
+pub fn immediate_refresh(bytes: &[u8], current: &Url) -> Option<Url> {
+    let head = &bytes[..bytes.len().min(32 * 1024)];
+    if !head.windows(7).any(|s| s.eq_ignore_ascii_case(b"refresh")) {
+        return None;
+    }
+    let options = html5ever::ParseOpts {
+        tree_builder: html5ever::tree_builder::TreeBuilderOpts {
+            scripting_enabled: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let tree = html5ever::parse_document(dom::Sink::new(head.len()), options)
+        .one(String::from_utf8_lossy(head).as_ref())
+        .into_nodes();
+    let tag = |i: usize| match &tree[i].data {
+        dom::Data::Element { name, .. } => name.local.as_ref(),
+        _ => "",
+    };
+    for (i, node) in tree.iter().enumerate() {
+        if tag(i) != "meta"
+            || !css::attribute(&tree, i, "http-equiv")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh"))
+        {
+            continue;
+        }
+        let parent = node.parent?;
+        if tag(parent) != "head" && tag(parent) != "noscript" {
+            continue;
+        }
+        let (delay, target) = css::attribute(&tree, i, "content")?.split_once(';')?;
+        if delay.trim() != "0" {
+            return None;
+        }
+        let (name, value) = target.split_once('=')?;
+        if !name.trim().eq_ignore_ascii_case("url") {
+            return None;
+        }
+        let url = current.join(value.trim().trim_matches(['\'', '"'])).ok()?;
+        return (url.scheme() == Scheme::Https && !current.same_document(&url)).then_some(url);
+    }
+    None
+}
+
+/// Reader conversion with the screen width and colour profile used by Browse.
+#[must_use]
+pub fn parse_reader_document(
+    bytes: &[u8],
+    url: &Url,
+    limits: &Limits,
+    coloured: bool,
+    media: Option<MediaContext>,
+) -> Document {
+    parse_with_styles(bytes, url, limits, true, coloured, media)
 }
 
 fn parse_with_styles(
@@ -389,6 +468,7 @@ fn parse_with_styles(
     limits: &Limits,
     styled: bool,
     coloured: bool,
+    media: Option<MediaContext>,
 ) -> Document {
     let mut warnings = Vec::new();
     let input = if bytes.len() > limits.max_input_bytes {
@@ -441,7 +521,7 @@ fn parse_with_styles(
     let nodes = sink.into_nodes();
     facts.scan(&nodes);
     let author_styles = if styled {
-        css::Styles::from_dom(&nodes)
+        css::Styles::from_dom(&nodes, media)
     } else {
         css::Styles::default()
     };
@@ -776,41 +856,48 @@ fn parse_style_tree_in(
     let input = &bytes[..bytes.len().min(limits.max_input_bytes)];
     let mut warnings = Vec::new();
     let text = decode(input, &mut warnings);
-    let sink = dom::Sink::new(limits.max_text_bytes);
-    if inline_sheets {
-        // Barrier-B: ext parse entries opt in to the resource-reference
-        // retention budget; the default entry stays (0, 0) byte-identical.
-        sink.set_resource_attr_caps(dom::RESOURCE_ATTR_PER_VALUE, dom::RESOURCE_ATTR_AGGREGATE);
-    }
-    let options = html5ever::ParseOpts {
-        tree_builder: html5ever::tree_builder::TreeBuilderOpts {
-            scripting_enabled: false,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut parser = html5ever::parse_document(sink, options);
-    let mut rest: &str = &text;
     let mut input_truncated = bytes.len() > limits.max_input_bytes;
     let mut diagnostics = style_diagnostics::StyleDiagnostics::default();
     diagnostics.input_bytes = bytes.len();
     if input_truncated {
         diagnostics.record(style_diagnostics::RefusalReason::InputBytes);
     }
-    while !rest.is_empty() {
-        let mut end = rest.len().min(16 * 1024);
-        while !rest.is_char_boundary(end) {
-            end += 1;
+    let xml = page_tables
+        .then(|| dom::xhtml(&text, limits, inline_sheets))
+        .flatten();
+    let sink = if let Some(sink) = xml {
+        sink
+    } else {
+        let sink = dom::Sink::new(limits.max_text_bytes);
+        if inline_sheets {
+            // Barrier-B: ext parse entries opt in to the resource-reference
+            // retention budget; the default entry stays (0, 0) byte-identical.
+            sink.set_resource_attr_caps(dom::RESOURCE_ATTR_PER_VALUE, dom::RESOURCE_ATTR_AGGREGATE);
         }
-        parser.process(rest[..end].into());
-        rest = &rest[end..];
-        if parser.tokenizer.sink.sink.len() > limits.max_nodes {
-            input_truncated = true;
-            diagnostics.record(style_diagnostics::RefusalReason::DomNodes);
-            break;
+        let options = html5ever::ParseOpts {
+            tree_builder: html5ever::tree_builder::TreeBuilderOpts {
+                scripting_enabled: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut parser = html5ever::parse_document(sink, options);
+        let mut rest: &str = &text;
+        while !rest.is_empty() {
+            let mut end = rest.len().min(16 * 1024);
+            while !rest.is_char_boundary(end) {
+                end += 1;
+            }
+            parser.process(rest[..end].into());
+            rest = &rest[end..];
+            if parser.tokenizer.sink.sink.len() > limits.max_nodes {
+                input_truncated = true;
+                diagnostics.record(style_diagnostics::RefusalReason::DomNodes);
+                break;
+            }
         }
-    }
-    let sink = parser.finish();
+        parser.finish()
+    };
     let inert_drops = sink.inert_drops.get();
     let inert_names: Vec<String> = sink.inert_names.borrow().clone();
     diagnostics.dropped_attributes = sink
@@ -954,10 +1041,70 @@ fn parse_style_tree_in(
     tree
 }
 
-/// Bytes to text. UTF-8 (with or without a byte-order mark) is read as is.
-/// Anything else is read as Windows-1252, which is what browsers fall back to
-/// for Western pages and which cannot fail.
+// Only inspect the beginning of the document, before decoding any text.
+// Limit legacy decoders to Reader mode. Page view requires verified UTF-8.
+fn declared_encoding(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]).to_ascii_lowercase();
+    let mut rest = head.as_str();
+    while let Some((_, after)) = rest.split_once('<') {
+        if let Some(comment) = after.strip_prefix("!--") {
+            rest = comment.split_once("-->")?.1;
+            continue;
+        }
+        let (tag, tail) = after.split_once('>')?;
+        rest = tail;
+        match kobo_html::element_name(tag).as_str() {
+            "body" => break,
+            "script" | "style" => {
+                rest = kobo_html::skip_element(rest, &kobo_html::element_name(tag));
+                continue;
+            }
+            "meta" => {}
+            _ => continue,
+        }
+        let label = kobo_html::attribute(tag, "charset").or_else(|| {
+            if kobo_html::attribute(tag, "http-equiv")? != "content-type" {
+                return None;
+            }
+            let content = kobo_html::attribute(tag, "content")?;
+            let (_, label) = content.split_once("charset=")?;
+            label.split(';').next()
+        });
+        if let Some(enc) =
+            label.and_then(|l| encoding_rs::Encoding::for_label_no_replacement(l.trim().as_bytes()))
+        {
+            return Some(enc);
+        }
+    }
+    None
+}
+
+#[test]
+fn declared_legacy_text_decodes_before_the_western_fallback() {
+    for (label, word) in [
+        ("windows-1251", "Привет"),
+        ("shift_jis", "日本語"),
+        ("gbk", "你好"),
+    ] {
+        let mut input =
+            format!("<!-- <meta charset=wrong> --><META charset='{label}'><p>").into_bytes();
+        input.extend_from_slice(
+            &encoding_rs::Encoding::for_label(label.as_bytes())
+                .unwrap()
+                .encode(word)
+                .0,
+        );
+        assert!(decode(&input, &mut vec![]).ends_with(word));
+    }
+}
+
 fn decode(bytes: &[u8], warnings: &mut Vec<Warning>) -> String {
+    if !bytes.starts_with(b"\xef\xbb\xbf") && std::str::from_utf8(bytes).is_err() {
+        if let Some(encoding) = declared_encoding(bytes) {
+            warnings.push(Warning::NotUtf8);
+            return encoding.decode_without_bom_handling(bytes).0.into_owned();
+        }
+    }
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),

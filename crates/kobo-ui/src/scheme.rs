@@ -16,7 +16,7 @@
 
 use std::cell::RefCell;
 
-use crate::{luma, CellStyle, LayoutKind, LayoutNode, PicturePixels, Rect, Surface};
+use crate::{luma, CellStyle, LayoutKind, LayoutNode, Paint, PicturePixels, Rect, Surface};
 
 /// Whether a screen is ink on paper or paper on ink.
 ///
@@ -63,6 +63,25 @@ pub(crate) fn keep(rect: Rect) {
             kept.push(rect);
         }
     });
+}
+
+/// The grey under a highlight on a screen that is about to be reversed.
+///
+/// Reversed, the surface grey a highlight takes on paper lies a few steps off
+/// black, and on an e-ink panel a wash that close to the ground beside it is
+/// lost: the words read as unmarked. So a grey highlight is painted darker
+/// while a dark screen is drawn, and the reversal turns it into a mid grey that
+/// the light type still stands well clear of. A colour wash needs none of
+/// this, because its hue carries it.
+pub(crate) const REVERSED_WASH: u8 = 187;
+
+/// The paint for a highlight, given the paint a light screen would use.
+pub(crate) fn highlight(paint: Paint) -> Paint {
+    let reversing = KEPT.with(|kept| kept.borrow().is_some());
+    match paint {
+        Paint::Grey(_) if reversing => Paint::Grey(REVERSED_WASH),
+        other => other,
+    }
 }
 
 /// Keeps every game board on the screen as it is drawn.

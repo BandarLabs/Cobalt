@@ -3,8 +3,8 @@
   "display_name": "Lichess",
   "short_label": "Lichess",
   "summary": "Play Lichess games, challenge players, solve puzzles, or play offline.",
-  "version": "1.0.30",
-  "release_notes": "Play the computer and Play online now sit together, with offline play clearly marked.",
+  "version": "1.0.34",
+  "release_notes": "When you play offline, your move appears on the board while Stockfish thinks.",
   "glyph": "chess-white-knight",
   "capabilities": [
     "network",

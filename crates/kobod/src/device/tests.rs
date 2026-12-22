@@ -81,7 +81,10 @@ fn launch_logo_keeps_its_blue_and_a_legible_greyscale_plane() {
         true,
     );
     let at = |x: usize, y: usize| y * surface.width + x;
-    assert_eq!(surface.rgb_at(at(120, 10)), Some(super::COBALT_BLUE));
+    assert_eq!(
+        surface.rgb_at(at(120, 10)),
+        Some(kobo_ui::Accent::Cobalt.shades().strong)
+    );
     assert_eq!(surface.rgb_at(at(8, 8)), Some([255; 3]));
     assert_eq!(surface.rgb_at(at(17, 17)), Some(super::COBALT_BLUE));
     assert_eq!(surface.rgb_at(at(129, 40)), Some([255; 3]));
@@ -124,6 +127,46 @@ fn export_launch_splash_preview() {
     let mut bytes = format!("P5\n{} {}\n255\n", surface.width, surface.height).into_bytes();
     bytes.extend_from_slice(&surface.pixels);
     std::fs::write(path, bytes).expect("write launch preview");
+}
+
+#[test]
+#[ignore = "writes launch and restart frames for colour review"]
+fn export_handoff_previews() {
+    kobo_text::install(crate::device_metrics()).expect("interface fonts");
+    let root = std::path::PathBuf::from(std::env::var_os("COBALT_HANDOFF_PREVIEW").unwrap());
+    for (name, width, height, colour) in [
+        ("clara", 1072, 1448, true),
+        ("libra", 1264, 1680, true),
+        ("bw", 1072, 1448, false),
+    ] {
+        let whole = kobo_hal::Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let mut surface = super::launch_surface(whole, colour);
+        let save = |surface: &kobo_ui::Surface, page: &str| {
+            let mut bytes = format!("P6\n{width} {height}\n255\n").into_bytes();
+            for index in 0..surface.pixels.len() {
+                bytes.extend_from_slice(&surface.rgb_at(index).unwrap());
+            }
+            std::fs::write(root.join(format!("{name}-{page}.ppm")), bytes).unwrap();
+        };
+        save(&surface, "launch");
+        for (scheme, page) in [
+            (kobo_ui::Scheme::Light, "restart"),
+            (kobo_ui::Scheme::Dark, "restart-dark"),
+        ] {
+            let appearance = if colour {
+                kobo_ui::Appearance::Colour
+            } else {
+                kobo_ui::Appearance::Grey
+            };
+            kobo_ui::draw_restart_with_appearance(&mut surface, scheme, true, appearance);
+            save(&surface, page);
+        }
+    }
 }
 
 fn trust_mock_root() {
@@ -348,6 +391,7 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         .unwrap();
     let child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
     let mut apps = vec![Hosted {
+        web_source: None,
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol: kobo_protocol::VERSION,
@@ -501,6 +545,7 @@ fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, 
         .spawn()
         .expect("a stand-in process");
     let hosted = Hosted {
+        web_source: None,
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol,
@@ -1392,7 +1437,7 @@ fn landscape_taps_reach_the_same_control_from_either_physical_side() {
 }
 
 #[test]
-fn a_pressed_row_button_is_drawn_on_the_outline_the_painter_strokes() {
+fn a_pressed_row_button_covers_the_label_and_ends_at_its_underline() {
     let mut row = kobo_ui::Row::new(
         kobo_ui::ActionId(3),
         "Home Panel",
@@ -1440,23 +1485,25 @@ fn a_pressed_row_button_is_drawn_on_the_outline_the_painter_strokes() {
             usize::try_from(metrics.height).unwrap(),
         );
         kobo_ui::render_with(&screen, &metrics, &chrome, &mut surface, None);
-        // Down the middle of the button: the label sits between the top and
-        // bottom strokes, so the first and last ink are the stroke itself.
-        // The sides would not do, as the rounded corners stop them short.
-        let column = usize::try_from(pressed.x + pressed.width / 2).unwrap();
-        let inked: Vec<i32> = (target.y + 1..target.y + target.height - 1)
-            .filter(|&row| {
-                let row = usize::try_from(row).unwrap();
-                surface.pixels[row * surface.width + column] < 0x80
-            })
-            .collect();
-        let (first, last) = (inked[0], inked[inked.len() - 1]);
-        let bottom = pressed.y + pressed.height - 1;
+        // Inspect the painted label and rule across the target, excluding
+        // the row separators. The whole word must fit inside the feedback.
+        let inked = |y: i32| {
+            let start =
+                usize::try_from(y).unwrap() * surface.width + usize::try_from(target.x).unwrap();
+            surface.pixels[start..start + usize::try_from(target.width).unwrap()]
+                .iter()
+                .filter(|&&pixel| pixel < 0x80)
+                .count()
+        };
+        let mut rows = (target.y + 1..target.y + target.height - 1).filter(|&y| inked(y) > 0);
+        let first = rows.next().expect("label");
+        let last = rows.next_back().expect("underline");
         assert!(
-            (first - pressed.y).abs() <= 1 && (last - bottom).abs() <= 1,
-            "{scale:?}: the stroke runs from {first} to {last}, the press from {} to {bottom}",
-            pressed.y
+            first >= pressed.y,
+            "{scale:?}: the label starts above the press"
         );
+        assert_eq!(last, pressed.y + pressed.height - 1, "{scale:?}: underline");
+        assert!(inked(last) > inked(first), "{scale:?}: missing underline");
     }
 }
 
@@ -2247,4 +2294,70 @@ fn how_long_a_reader_slept_is_said_in_plurals_as_a_sentence_says_it() {
     assert_eq!(said(3272), "54 minutes 32 seconds");
     assert_eq!(said(7200), "2 hours");
     assert_eq!(said(7505), "2 hours 5 minutes");
+}
+
+#[test]
+fn a_grabbed_scrollbar_keeps_the_release_even_beyond_the_track() {
+    use super::{clamp_scroll_release, TouchEvent as Touch};
+    let r = kobo_ui::Rect {
+        x: 1025,
+        y: 120,
+        width: 47,
+        height: 1224,
+    };
+    assert!(matches!(
+        clamp_scroll_release(Touch::Up { x: 994, y: 44 }, r),
+        Touch::Up { x: 1025, y: 120 }
+    ));
+    assert!(matches!(
+        clamp_scroll_release(Touch::Up { x: 1060, y: 1400 }, r),
+        Touch::Up { x: 1060, y: 1343 }
+    ));
+}
+
+#[test]
+fn only_a_foreground_network_app_can_forward_a_web_address() {
+    let network = kobo_policy::Declared::parse(["network"]).unwrap();
+    assert!(super::may_open_web_link(true, "news", &network));
+    assert!(!super::may_open_web_link(false, "news", &network));
+    assert!(!super::may_open_web_link(
+        true,
+        kobo_protocol::WEB_BROWSER,
+        &network
+    ));
+    assert!(!super::may_open_web_link(
+        true,
+        "notes",
+        &kobo_policy::Declared::default()
+    ));
+}
+
+#[test]
+fn audio_notice_forwards_the_file_only_to_a_compatible_reader() {
+    use kobo_protocol::{Message, NOTICES_VERSION};
+    let file = "0/Audiobooks/Cobalt duration check.mp3";
+    let notice = |app, version, path: &str| super::notice_document(app, version, path.to_owned());
+    assert!(
+        matches!(notice("audiobook",NOTICES_VERSION,file),Some(Message::OpenDocument{id}) if id==file)
+    );
+    assert!(notice("audiobook", NOTICES_VERSION - 1, file).is_none());
+    assert!(notice("audiobook", NOTICES_VERSION, "0/Books/novel.epub").is_none());
+    assert!(notice("audiobook", NOTICES_VERSION, "0/Audiobooks/novel.epub").is_none());
+    assert!(notice("other", NOTICES_VERSION, file).is_none());
+    assert!(matches!(
+        notice("books", NOTICES_VERSION, "0/Books/novel.epub"),
+        Some(Message::OpenDocument { .. })
+    ));
+}
+
+#[test]
+fn flashcards_notice_can_only_refresh_its_own_collection() {
+    use kobo_protocol::{Message, NOTICES_VERSION};
+    let notice =
+        |version, path: &str| super::notice_document("flashcards", version, path.to_owned());
+    assert!(
+        matches!(notice(NOTICES_VERSION, "collection.cobfc"), Some(Message::OpenDocument { id }) if id == "collection.cobfc")
+    );
+    assert!(notice(NOTICES_VERSION - 1, "collection.cobfc").is_none());
+    assert!(notice(NOTICES_VERSION, "0/Books/novel.epub").is_none());
 }

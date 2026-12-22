@@ -84,8 +84,28 @@ shortened to fit, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-s
 Change the final two path components to the displayed month and day for
 the events and linked articles. Excerpts retain that licence.
 
+The picture beside an excerpt is a Wikimedia Commons file from one of the
+event's linked articles. Cobalt asks Commons for each file's licence and
+author and shows the first picture marked public domain, CC0,
+[CC BY](https://creativecommons.org/licenses/by/4.0/) or
+[CC BY-SA](https://creativecommons.org/licenses/by-sa/4.0/), any version,
+including versions ported to a jurisdiction. The picture is resized, cropped
+and dithered for the panel, and greyed on a black-and-white one. The screen
+names the author, as Commons gives it, and the licence, for example
+"Photo: Djuradj Vujcic, CC BY 2.0"; an author too long for the line ends
+in an ellipsis. A CC BY or CC BY-SA file with no named
+author is skipped. Non-commercial, no-derivatives and GFDL-only files are
+never shown, nor is a file whose licence is not recognised. Each file's
+Commons page, `https://commons.wikimedia.org/wiki/File:` followed by its name,
+holds the full terms.
+
 NASA News reads [NASA’s news feed](https://www.nasa.gov/feed/).
-Morning paper is an opt-in personal reader for [Google News RSS](https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en).
+The Cobalt Times masthead is a fixed wordmark typeset in
+[Chomsky by Fredrick R. Brennan](https://github.com/ctrlcctrlv/chomsky/tree/30d941bc825bdb488e36622e86ed913271fe1837)
+([SIL Open Font License 1.1](https://github.com/ctrlcctrlv/chomsky/blob/30d941bc825bdb488e36622e86ed913271fe1837/LICENSE.txt)).
+Only the rendered lettering is bundled.
+
+The Cobalt Times is an opt-in personal reader for [Google News RSS](https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en).
 The feed’s copyright notice restricts use to personal, non-commercial
 reading. Headlines belong to their publishers. The bundled previews use
 sample text. No publisher images or article bodies are bundled.

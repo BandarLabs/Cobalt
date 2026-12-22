@@ -24,6 +24,8 @@ impl ScreenBuilder {
             page_turns: None,
             turn_extras: (None, None),
             hold: None,
+            sweep: false,
+            sweep_tint: None,
             pinch: None,
             owns_back: false,
             text_scale: None,
@@ -369,7 +371,9 @@ impl ScreenBuilder {
     ///
     /// This deliberately searches backwards so it can follow `section_rows`:
     /// rows remain the content introduced by the section, not an obstacle to
-    /// giving that section a "View all" destination.
+    /// giving that section a "View all" destination. When a section has a
+    /// value and the label is its title, the title itself becomes the link
+    /// and the value stays visible beside it.
     #[must_use]
     pub fn section_link(mut self, name: impl AsRef<str>, label: impl Into<String>) -> Self {
         let action = self.register(name.as_ref());
@@ -819,6 +823,97 @@ impl ScreenBuilder {
     #[must_use]
     pub fn button(self, name: impl AsRef<str>, label: impl Into<String>) -> Self {
         self.button_with_state(name, label, ControlState::Enabled)
+    }
+
+    /// An explicit alternative beside a primary action or another choice.
+    /// Older readers safely fall back to their ordinary button.
+    #[must_use]
+    pub fn outlined_button(self, name: impl AsRef<str>, label: impl Into<String>) -> Self {
+        self.outlined_button_with_state(name, label, ControlState::Enabled)
+    }
+
+    /// Keeps the same boundary and tap geometry across state changes.
+    #[must_use]
+    pub fn outlined_button_with_state(
+        self,
+        name: impl AsRef<str>,
+        label: impl Into<String>,
+        state: ControlState,
+    ) -> Self {
+        let mut screen = self.button_with_state(name, label, state);
+        if let Some(Node::Button { emphasis, .. }) = screen.nodes.last_mut() {
+            *emphasis = Emphasis::Outlined;
+        }
+        screen
+    }
+
+    /// Equal alternatives that should remain recognisable as a group.
+    #[must_use]
+    pub fn choices<I, N, L>(self, actions: I) -> Self
+    where
+        I: IntoIterator<Item = (N, L)>,
+        N: AsRef<str>,
+        L: Into<String>,
+    {
+        self.band(
+            BandAlign::Middle,
+            actions.into_iter().map(|(name, label)| {
+                (SlotWidth::Fill, move |slot: Self| {
+                    slot.outlined_button(name, label)
+                })
+            }),
+        )
+    }
+
+    /// An outlined alternative followed by a filled main action.
+    #[must_use]
+    pub fn action_pair(
+        self,
+        secondary: (impl AsRef<str>, impl Into<String>),
+        primary: (impl AsRef<str>, impl Into<String>),
+    ) -> Self {
+        self.band(
+            BandAlign::Middle,
+            [
+                (
+                    SlotWidth::Fill,
+                    Box::new(move |slot: Self| slot.outlined_button(secondary.0, secondary.1))
+                        as Box<dyn FnOnce(Self) -> Self + '_>,
+                ),
+                (
+                    SlotWidth::Fill,
+                    Box::new(move |slot: Self| slot.primary_button(primary.0, primary.1)),
+                ),
+            ],
+        )
+    }
+
+    /// Keep the safe action in its usual leading position and emphasise it
+    /// when the other choice discards work or signs the reader out.
+    #[must_use]
+    pub fn confirm_loss(
+        self,
+        title: impl Into<String>,
+        question: impl Into<String>,
+        destructive: (impl AsRef<str>, impl Into<String>),
+        keep: (impl AsRef<str>, impl Into<String>),
+    ) -> Self {
+        self.dialog(title, keep.0.as_ref(), |s| {
+            s.text(question).band(
+                BandAlign::Middle,
+                [
+                    (
+                        SlotWidth::Fill,
+                        Box::new(|slot: Self| slot.primary_button(keep.0.as_ref(), keep.1))
+                            as Box<dyn FnOnce(Self) -> Self + '_>,
+                    ),
+                    (
+                        SlotWidth::Fill,
+                        Box::new(|slot: Self| slot.outlined_button(destructive.0, destructive.1)),
+                    ),
+                ],
+            )
+        })
     }
 
     /// Adds a short underlined action beside the content it affects.
@@ -1347,6 +1442,19 @@ impl ScreenBuilder {
         self
     }
 
+    /// Replace the compact browser's page counter with a vertical
+    /// scrollbar. The thumb follows the given fraction of the document.
+    /// Handle the release via `ActionId::browser_scroll`, and keep accepting
+    /// the turn actions for hardware keys and older hosts.
+    #[must_use]
+    pub fn browser_scrollbar(mut self, fraction: u16) -> Self {
+        if let Some(turns) = &mut self.page_turns {
+            turns.previous = kobo_ui::PageTurns::scroll_up(fraction);
+            turns.next = action_id(kobo_ui::PageTurns::SCROLL_DOWN);
+        }
+        self
+    }
+
     /// Says which page of how many the turns are moving through.
     ///
     /// `page` is one-based. Drawn centred at the foot of the content, muted,
@@ -1429,6 +1537,33 @@ impl ScreenBuilder {
     #[must_use]
     pub fn hold(mut self, action: impl AsRef<str>) -> Self {
         self.hold = Some(self.register(action.as_ref()));
+        self
+    }
+
+    /// Lets a hold on a word of selectable text be drawn out across more
+    /// words, the way a passage is marked on a phone.
+    ///
+    /// The runtime washes the held word as soon as the hold is one, follows
+    /// the finger a word at a time, and on the lift calls
+    /// [`KoboApp::on_text_sweep`](crate::KoboApp::on_text_sweep) with the run
+    /// from the first word to the last, under the action given to
+    /// [`Self::hold`]. A hold that never leaves its word is still
+    /// [`KoboApp::on_text_hold`](crate::KoboApp::on_text_hold), as is a tap
+    /// on a tinted highlight. To make a selection adjustable, give its text
+    /// link, popover anchor and hold the same action. Dragging either handle
+    /// sends a sweep under that action, even when reduced to a single word.
+    ///
+    /// `tint` is the colour the highlight will be if the application keeps
+    /// it, so the words are washed in it while the finger draws them; `None`
+    /// is grey. A greyscale reader draws grey whatever is named.
+    ///
+    /// Ask only from an application that takes the sweep: one that does not
+    /// would show a reader their words marked and then forget them. Does
+    /// nothing without [`Self::hold`]. Requires protocol 21.
+    #[must_use]
+    pub const fn sweep(mut self, tint: Option<Accent>) -> Self {
+        self.sweep = true;
+        self.sweep_tint = tint;
         self
     }
 
@@ -1517,7 +1652,7 @@ impl ScreenBuilder {
             ("forward", "Forward", kobo_ui::Glyph::Next),
             ("reload", "Retry", kobo_ui::Glyph::Refresh),
             ("edit-address", "Address", kobo_ui::Glyph::Keyboard),
-            ("go-home", "Home", kobo_ui::Glyph::Reader),
+            ("browser-more", "More", kobo_ui::Glyph::More),
         ])
     }
 
@@ -2437,6 +2572,30 @@ impl ScreenBuilder {
         self
     }
 
+    /// Makes the first occurrence of a domain in the row summary a link.
+    /// The summary keeps its normal width and the rest of the row keeps its action.
+    #[must_use]
+    pub fn row_source(mut self, row: impl AsRef<str>, url: &str, domain: &str) -> Self {
+        if domain.is_empty() || !kobo_protocol::is_web_url(url) {
+            return self;
+        }
+        let target = action_id(row.as_ref());
+        let Some(Node::Rows { rows, .. }) = self.nodes.last() else {
+            return self;
+        };
+        let Some(index) = rows.iter().position(|row| {
+            row.action == target && row.button.is_none() && row.summary.contains(domain)
+        }) else {
+            return self;
+        };
+        let action = self.register(url);
+        if let Some(Node::Rows { rows, .. }) = self.nodes.last_mut() {
+            rows[index].button =
+                Some(BarAction::new(action, domain).with_glyph(kobo_ui::Glyph::Globe));
+        }
+        self
+    }
+
     /// Gives the row named `row`, in the list just added, the overflow mark
     /// of [`Self::rows_with_menu`], naming `name`.
     ///
@@ -2888,12 +3047,9 @@ impl ScreenBuilder {
     /// than the verb written out, because the reader now has to decode the
     /// icon *and* read the label to check they agree.
     ///
-    /// The cell is drawn as the picture alone, and the label is carried
-    /// rather than set under it: a mark that has to be checked against a word
-    /// beneath it is slower to read than either on its own. The label is still
-    /// required, because it is the name of the action and the only thing a
-    /// reader could be told out loud, which is why the picture has to be one
-    /// nobody needs the word to understand.
+    /// A docked reading menu shows the label under the picture. Tapping
+    /// either activates the control. Elsewhere the picture stands alone,
+    /// and the label still names the action for accessibility and testing.
     #[must_use]
     pub fn controls<I, N, L>(mut self, columns: u8, cells: I) -> Self
     where
@@ -2922,11 +3078,9 @@ impl ScreenBuilder {
     /// Shows the control named `name`, in the row of controls just declared,
     /// as switched on or off.
     ///
-    /// For a control whose state is the point of it: the bookmark on a page
-    /// that is bookmarked, the heart on a favorite. The cell is drawn as its
-    /// picture alone, so a label that changes with the state is never seen;
-    /// a bookmark or a heart that is on is drawn filled instead. A runtime
-    /// older than protocol 13 draws it as it always did.
+    /// A bookmark or heart that is on is drawn filled. Keep its label in
+    /// sync with the mark for menus that show both. Runtimes older than
+    /// protocol 13 ignore this state.
     #[must_use]
     pub fn control_on(mut self, name: impl AsRef<str>, on: bool) -> Self {
         let action = action_id(name.as_ref());
@@ -3264,7 +3418,8 @@ impl ScreenBuilder {
     /// which is right for reading and wrong for four words -- they land in the
     /// corner and read as a page that failed.
     ///
-    /// Takes the rest of the content area, so put it last.
+    /// Centres itself above the controls that follow. Chain a
+    /// [`Self::primary_button`] for a full-width action at the foot.
     #[must_use]
     pub fn splash(
         mut self,
@@ -3410,11 +3565,14 @@ impl ScreenBuilder {
             bottom_action: self.bottom_action,
             page_turns: self.page_turns,
             hold: self.hold,
+            sweep: self.sweep,
+            sweep_tint: self.sweep_tint,
             pinch: self.pinch,
             owns_back: self.owns_back,
             text_scale: self.text_scale,
             overlay: self.overlay,
             reading: self.reading,
+            book_margins: false,
             // Applications built with this SDK emit the current protocol and
             // measure in the current edition. Only the decoder chooses another.
             typography: kobo_ui::Typography::CURRENT,

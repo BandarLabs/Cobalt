@@ -378,7 +378,7 @@ impl Picker {
             )
         });
         ScreenBuilder::new("settings-newspaper")
-            .top_bar("The Morning Paper")
+            .top_bar("The Cobalt Times")
             .owns_back(true)
             .section("English edition")
             .chips(countries)
@@ -793,8 +793,8 @@ impl Picker {
                 }
             }
             Reading::Thumbnail(name) => match thumbnail(bytes, context, self.fit) {
-                Some((grey, width, height)) => {
-                    self.put_thumbnail(context, name, grey, width, height);
+                Some(picture) => {
+                    self.put_thumbnail(context, name, picture);
                 }
                 None => {
                     self.unreadable.insert(name);
@@ -853,12 +853,11 @@ impl Picker {
             usize::try_from(width).unwrap_or(1),
             usize::try_from(height).unwrap_or(1),
         );
-        // Drawn in grey: a thumbnail is a reminder of the picture, and grey
-        // is what every panel and every runtime takes.
+        let colour = context.panel_shows_colour();
         match SleepScene::from_name(&name) {
             Some(scene) => scene.draw_with(
                 &mut surface,
-                false,
+                colour,
                 SleepMoment {
                     unix: std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -870,13 +869,14 @@ impl Picker {
                 None,
                 &kobo_sdk::DeskData::preview(scene),
             ),
-            None => kobo_sdk::draw_sleeping(&mut surface, false),
+            None => kobo_sdk::draw_sleeping(&mut surface, colour),
         }
-        let small = kobo_image::Picture::from_grey(
-            u32::try_from(width).unwrap_or(1),
-            u32::try_from(height).unwrap_or(1),
-            surface.pixels,
-        )
+        let width = u32::try_from(width).unwrap_or(1);
+        let height = u32::try_from(height).unwrap_or(1);
+        let small = match surface.chroma {
+            Some(rgb) if colour => kobo_image::Picture::from_rgb(width, height, rgb),
+            _ => kobo_image::Picture::from_grey(width, height, surface.pixels),
+        }
         .ok()
         .and_then(|picture| {
             let (box_width, box_height) = thumbnail_box(context);
@@ -884,8 +884,7 @@ impl Picker {
         });
         match small {
             Some(picture) => {
-                let (width, height) = (picture.width(), picture.height());
-                self.put_thumbnail(context, name, picture.into_grey(), width, height);
+                self.put_thumbnail(context, name, picture);
             }
             None => {
                 self.unreadable.insert(name);
@@ -894,17 +893,12 @@ impl Picker {
         self.pump(context);
     }
 
-    fn put_thumbnail(
-        &mut self,
-        context: &mut Context,
-        name: String,
-        grey: Vec<u8>,
-        width: u32,
-        height: u32,
-    ) {
+    fn put_thumbnail(&mut self, context: &mut Context, name: String, picture: kobo_image::Picture) {
+        let (width, height) = (picture.width(), picture.height());
+        let (grey, colour) = picture.into_planes();
         let handle = PictureHandle(FIRST_HANDLE + self.next_handle);
         self.next_handle = (self.next_handle + 1) % 0x100;
-        if let Some(picture) = context.put_picture(handle, width, height, grey) {
+        if let Some(picture) = context.put_picture_shown(handle, width, height, grey, colour) {
             self.thumbnails.insert(name, picture);
         } else {
             self.unreadable.insert(name);
@@ -983,16 +977,13 @@ fn thumbnail_box(context: &Context) -> (u32, u32) {
 /// A small copy of what the panel would show: the panel's shape, covered
 /// or bordered as `fit` says, so the owner sees the crop or the border
 /// before choosing rather than after the reader sleeps.
-fn thumbnail(bytes: &[u8], context: &Context, fit: Fit) -> Option<(Vec<u8>, u32, u32)> {
+fn thumbnail(bytes: &[u8], context: &Context, fit: Fit) -> Option<kobo_image::Picture> {
     let (width, height) = thumbnail_box(context);
-    let decoded = kobo_image::decode(bytes).ok()?;
+    let decoded = kobo_image::decode_for_panel(bytes, context.panel_shows_colour()).ok()?;
     // The border at the thumbnail's scale, so it keeps its share.
     let panel = u32::try_from(context.metrics().width).unwrap_or(1).max(1);
     let mat = u32::try_from(context.metrics().screen_margin()).unwrap_or(0) * width / panel;
-    let picture =
-        kobo_image::sleep::placed(&decoded, (width, height), fit.border(mat.max(1))).ok()?;
-    let (width, height) = (picture.width(), picture.height());
-    Some((picture.into_grey(), width, height))
+    kobo_image::sleep::placed(&decoded, (width, height), fit.border(mat.max(1))).ok()
 }
 
 /// `bytes` prepared as the sleeping picture of a `width` by `height` panel,
@@ -1020,6 +1011,21 @@ mod tests {
 
     fn png(width: u32, height: u32, grey: u8) -> Vec<u8> {
         kobo_image::encode_png_grey(width, height, &vec![grey; (width * height) as usize]).unwrap()
+    }
+
+    #[test]
+    fn wallpaper_thumbnails_follow_the_panel() {
+        let png = kobo_image::encode_png_rgb(80, 80, &[34, 158, 222].repeat(80 * 80)).unwrap();
+        for colour in [true, false] {
+            let ctx = kobo_sdk::AppRunner::new(crate::Settings::default())
+                .showing_colour(colour)
+                .context();
+            let picture = thumbnail(&png, &ctx, Fit::Fill).unwrap();
+            assert_eq!(picture.colour().is_some(), colour);
+            if let Some(rgb) = picture.colour() {
+                assert_eq!(&rgb[..3], &[34, 158, 222]);
+            }
+        }
     }
 
     #[test]

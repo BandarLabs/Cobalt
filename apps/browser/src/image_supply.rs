@@ -1,4 +1,4 @@
-//! Host supply of external `img` bodies for Page view (PNG, JPEG and bounded path-only SVG).
+//! Host supply of external `img` bodies for Page view (PNG, JPEG, still GIF and WebP, and bounded SVG).
 //!
 //! The page paints first with alt text; this module then fetches the document's external images through the same
 //! net layer as stylesheets, and hands the bodies back keyed by the `src` as authored. Everything here is a refusal
@@ -8,8 +8,8 @@
 //! - at most [`MAX_IMAGES`] distinct sources per page (the rest are never requested);
 //! - at most [`MAX_IMAGE_BYTES`] per body (passed to the fetch, which fails an oversize body) and
 //!   [`MAX_TOTAL_BYTES`] across the page (a body that would pass the total is dropped);
-//! - a body is kept only for PNG or JPEG signatures or a supported path-only SVG: the `Content-Type` header is not trusted and
-//!   is not even visible here, so unsupported SVG, GIF, WebP, HTML error pages and renamed files are refused by sniffing;
+//! - a body is kept only for PNG, JPEG, still GIF or WebP, or a supported SVG: the `Content-Type` header is not trusted and
+//!   is not even visible here, so unsupported SVG, animated GIF or WebP, HTML error pages and renamed files are refused by sniffing;
 //! - `https` only, no credentials in the URL, no `Authorization`: the request carries `credential: None` and an
 //!   `Accept` header only. The net layer owns redirects (at most five, never a downgrade to http, same-origin header
 //!   forwarding) and its connect, header and body timeouts; it keeps no cookie jar, so no cookie is sent to any
@@ -26,7 +26,8 @@ use crate::page_images::External;
 pub const MAX_IMAGES: usize = 16;
 pub const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 pub const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
-pub const ACCEPT: &str = "image/png,image/jpeg;q=0.9,image/svg+xml;q=0.8";
+pub const ACCEPT: &str =
+    "image/png,image/jpeg;q=0.9,image/webp;q=0.9,image/svg+xml;q=0.8,image/gif;q=0.7";
 
 /// Why one image was left out. Counted, never shown as an error.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -75,14 +76,52 @@ pub struct ImageSupply {
 /// Workspace builds can enable additional decoders through other apps.
 /// Keep Reader and Page view on the same raster formats in every build.
 pub(crate) fn supported_raster(body: &[u8]) -> bool {
-    body.starts_with(b"\x89PNG\r\n\x1a\n") || body.starts_with(b"\xff\xd8\xff")
+    body.starts_with(b"\x89PNG\r\n\x1a\n")
+        || body.starts_with(b"\xff\xd8\xff")
+        || still_webp(body)
+        || still_gif(body)
+}
+
+// Walk the frame headers without decoding LZW pixels. The normal picture
+// decoder applies the page and panel budgets before allocating the raster.
+fn still_gif(body: &[u8]) -> bool {
+    if body.len() > MAX_IMAGE_BYTES
+        || !(body.starts_with(b"GIF87a") || body.starts_with(b"GIF89a"))
+        || body.last() != Some(&0x3b)
+    {
+        return false;
+    }
+    let mut options = gif::DecodeOptions::new();
+    options.check_frame_consistency(true);
+    options.skip_frame_decoding(true);
+    let Ok(mut reader) = options.read_info(body) else {
+        return false;
+    };
+    let area = u64::from(reader.width()) * u64::from(reader.height());
+    (1..=kobo_image::MAX_PIXELS).contains(&area)
+        && matches!(reader.next_frame_info(), Ok(Some(_)))
+        && matches!(reader.next_frame_info(), Ok(None))
+}
+
+// Simple lossy and lossless files start with VP8 and VP8L. In the extended
+// container the VP8X feature byte identifies animation. The decoder still
+// validates the chunks and applies the normal byte and pixel limits.
+fn still_webp(body: &[u8]) -> bool {
+    if !body.starts_with(b"RIFF") || body.get(8..12) != Some(b"WEBP") {
+        return false;
+    }
+    match body.get(12..16) {
+        Some(b"VP8 " | b"VP8L") => body.len() > 20,
+        Some(b"VP8X") => body.len() >= 30 && body[20] & 0x02 == 0,
+        _ => false,
+    }
 }
 
 /// SVG images also have a separate bounded renderer.
 #[must_use]
 pub fn sniff(body: &[u8]) -> bool {
     supported_raster(body)
-        || (crate::svg_image::sniff(body) && crate::svg_image::render(body, None).is_some())
+        || (crate::svg_image::sniff(body) && crate::svg_image::picture(body, None).is_some())
 }
 
 impl ImageSupply {

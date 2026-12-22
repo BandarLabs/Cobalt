@@ -378,8 +378,8 @@ impl Todo {
         let screen = if self.entry.is_open() {
             // The same keyboard for both jobs, saying which one it is doing.
             let (prompt, submit) = match self.renaming {
-                Some(_) => ("Change the words", "Save"),
-                None => ("New item", "Add"),
+                Some(_) => ("Edit task", "Save"),
+                None => ("New task", "Add"),
             };
             // What the last Add did stays under the prompt on the reader's
             // keyboard, so a run of adds can be followed without leaving it.
@@ -440,13 +440,11 @@ impl Todo {
             .iter()
             .map(|(section, title, summary)| (*section, title.as_str(), summary.as_str()))
             .collect();
-        // Measured under everything the list is drawn around: the filter
-        // chips above it and the buttons below. Both of those grow with the
-        // reader's text setting, and a list measured without them puts its
-        // last row through them at 170%.
+        // Reserve the pinned action bar separately from the filters so
+        // the last task remains visible at large text sizes.
         let pages = context.paginate_rows_in_sections_under(
             &borrowed,
-            false,
+            true,
             Position::AtTheFoot,
             &self.around_the_list(),
         );
@@ -533,7 +531,7 @@ impl Todo {
             .collect();
         self.edit_pages = context.paginate_rows_under(
             &borrowed,
-            false,
+            true,
             Position::AtTheFoot,
             &self.around_the_editing_list(),
         );
@@ -550,17 +548,14 @@ impl Todo {
         if let Some(notice) = &self.notice {
             screen = screen.banner(kobo_sdk::BannerLevel::Error, notice);
         }
-        screen
-            .spacer(Space::Medium)
-            .buttons([(EXPORT, "Save a copy"), (ADD, "Add")])
-            .build()
+        screen.build()
     }
 
     /// Everything the list is drawn around, built as a screen so it can be
     /// measured exactly as it will be drawn.
     ///
-    /// The chips that narrow the list, and the buttons under it. Not the top
-    /// bar: that is chrome the paginator already knows about.
+    /// Only the notice and filters take space in the flow. The paginator
+    /// already reserves the bars at both ends.
     fn around_the_list(&self) -> Screen {
         let mut screen = ScreenBuilder::new("Todo");
         if let Some(notice) = &self.notice {
@@ -576,10 +571,7 @@ impl Todo {
                 )
             }));
         }
-        screen
-            .spacer(Space::Medium)
-            .buttons([(ADD, "Add"), (CLEAR_DONE, "Clear finished")])
-            .build()
+        screen.build()
     }
 
     /// What a row says while it is being ticked. The list's "Tap to reopen"
@@ -787,26 +779,18 @@ impl Todo {
                 }
             }
         }
-        screen = screen.spacer(Space::Medium);
-        // The buttons sit at the foot of the panel, where they stay put,
-        // rather than under whichever row happens to be last. Floating under
-        // a short list, Add moved every time an item was ticked or added.
-        if !self.items.is_empty() {
-            screen = screen.fill();
-        }
-        // Side by side, because stacked they were two full-width bars saying
-        // one word each at the bottom of a list.
+        // Keep Add at the foot of the list as tasks are ticked or removed.
+        // Clearing the last item must still leave a way to undo it.
         if !self.cleared.is_empty() {
-            // The way back from the one button here that throws something
-            // away. Offered until the next change, and then gone: an undo
-            // that outlives what it was undoing is a trap.
-            screen = screen.buttons([(ADD, "Add"), (UNDO_CLEAR, self.undo_label)]);
+            screen = screen.action_bar([(ADD, "Add"), (UNDO_CLEAR, self.undo_label)]);
         } else if self.items.iter().any(|item| item.done) {
-            screen = screen.buttons([(ADD, "Add"), (CLEAR_DONE, "Clear finished")]);
+            screen = screen.action_bar([(ADD, "Add"), (CLEAR_DONE, "Clear finished")]);
         } else if self.items.is_empty() {
-            screen = screen.primary_button(ADD, "Add a task");
+            screen = screen
+                .spacer(Space::Medium)
+                .primary_button(ADD, "Add a task");
         } else {
-            screen = screen.button(ADD, "Add");
+            screen = screen.bottom_action_marked(ADD, "Add", Glyph::Plus);
         }
         screen.build()
     }
@@ -850,9 +834,7 @@ impl Todo {
             }
         }
         screen
-            .spacer(Space::Medium)
-            .fill()
-            .buttons([(EXPORT, "Save a copy"), (ADD, "Add")])
+            .action_bar([(EXPORT, "Save a copy"), (ADD, "Add")])
             .build()
     }
 

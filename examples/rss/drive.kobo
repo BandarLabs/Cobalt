@@ -22,7 +22,8 @@ shot rss-browse
 # Following a starter opens its articles; back on the shelf, the feed is
 # saved and the shelf says what is ready offline, with Refresh all beside it.
 tap NASA Science
-wait-for Select to add
+wait-idle 30000
+expect Select to add
 tap NASA Science
 wait-for unread of
 clean

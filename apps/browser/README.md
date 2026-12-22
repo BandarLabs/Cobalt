@@ -4,8 +4,7 @@ Read web pages the way you read a book: laid out in pages, turned with a tap.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/index.png" alt="The sample pages"><br>The sample pages</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/article.png" alt="An article laid out in pages"><br>An article laid out in pages</td>
+<td colspan="2" valign="top"><img width="300" src="screenshots/article.png" alt="An article laid out in pages"><br>An article laid out in pages</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/links.png" alt="Every link on a page, in a list"><br>Every link on a page, in a list</td>
@@ -15,6 +14,8 @@ Read web pages the way you read a book: laid out in pages, turned with a tap.
 
 ## Reading and navigation
 
+Browse opens Bing unless you choose **Set as home** on another page. Words typed in the address bar search Bing. Open **More → Page tools** for Bookmarks, History and Downloads.
+
 Install **Browse** from the App Store on Cobalt 0.3.75 or later. Open it
 from Cobalt or follow an HTTP or HTTPS link from an app that
 uses Cobalt’s link handler. Tap the address bar to search or edit a URL. Home,
@@ -23,16 +24,23 @@ Forward, Reload, Zoom and More. Reload becomes Stop while loading.
 
 Use **More → Page tools** for Reader, Page view, sections and links.
 Reader paginates text and uses native controls. Page view preserves supported
-styles and images. Tap a link on the page or choose it from Links. Use the
-page edges to turn pages and the Zoom panel to increase, decrease or reset
-the size. GET forms can submit data. POST forms stop at review.
+styles and images. Tap a link on the page or choose it from Links. Tap or
+drag the thin scrollbar at the right edge to jump within a document.
+The display refreshes when you lift your finger. On older runtimes, the page
+arrows still work. Use Zoom to increase, decrease or reset the size.
+Browse uses the page’s own form actions, links and submit buttons.
+URL-encoded POST forms show the destination before sending over HTTPS.
+Browse sends the form once and keeps the response out of the GET cache.
+Immediate HTML refreshes can follow a site’s no-script fallback. Pages that
+require JavaScript can still refuse a search or ask for verification.
 
 Page view uses two panel pixels per CSS pixel at 100%. It draws text at panel
 resolution and sends only the visible page. Colour screens and link-heavy
 indexes can open directly in Page view for pages up to 128 KiB. Larger
 pages start in Reader so the first screen can appear while pagination continues.
-On long pages, Reader lays out up to 32 screens ahead and shows the total
-when it reaches the end. On a link index with a single search box, open
+On long pages, Reader lays out up to 32 screens ahead. The scrollbar uses
+your approximate position in the text until pagination finishes. On a link
+index with a single search box, open
 **More → Forms** to search. Other forms, saved copies, fragment links
 and truncated documents use Reader. Browse also switches to Reader
 when the first layout has no readable detail or text overlaps.
@@ -41,15 +49,50 @@ The app and runtime use protocol 19 for the compact bar, address field and
 picture links. A picture can carry up to 128 visible link rectangles. Earlier
 plain picture frames keep their original encoding.
 
+### Diagrams and long images
+
+Reader draws bounded inline SVG diagrams, MathML and a subset of TeX
+without a JavaScript engine. It can include one same-origin HTTPS image in
+a diagram. Unsupported formulas may remain as text. Very tall static PNGs
+open in strips that follow the normal reading order. Reader decodes the
+image a row at a time, keeps the strips in 16 shades of grey and releases
+the displayed pixels on a page turn.
+
+For the repeatable desktop comparison with Chrome, see the
+[Web Platform Tests runner](tests/wpt/README.md). It checks the native
+Page painter. Reader deliberately reflows text to fit the panel.
+
 ## Optional JavaScript rendering
 
-Browse loads pages directly on the reader. Choose **More → Render with
-JavaScript** to send just the current public HTTPS page to a paired computer.
-The menu explains setup if needed. Addresses with queries, explicit ports
-or private hosts stay local. Snapshot pairing returns a read-only page.
+Browse loads pages directly on the reader. Open **…** and choose **Render
+with JavaScript** to send the current public HTTPS address to a paired computer.
+The same menu is available when a site refuses a request. The choice applies
+to this page only. A normal reload uses the reader again.
+The menu explains setup if needed. The paired computer receives the address,
+including the query and any explicit port. Private hosts and addresses with
+fragments stay local. Snapshot pairing returns a read-only page.
 [Interactive pairing](../../crates/kobo-browser/CHROMIUM.md) shares taps and
 committed text with Chrome, including for Google Maps. Choose **Read on Kobo**
 to return to the local page.
+
+## Export to Reader
+
+Open an article, tap **…** at the bottom and choose **Export to Reader**.
+Browse uses the same article extraction and EPUB writer as Send to Kobo.
+Choose **Open in Reader** to start reading or **Done** to keep browsing.
+The copy is available offline in Books and in Browse’s Downloads.
+
+When Browse is paired with a computer for JavaScript rendering, the
+computer makes the book: it loads the page in Chrome when it needs
+scripts, and holds pages too large for the reader. If the computer does
+not answer within a minute, or has no book for the page, export runs on
+the Kobo as below, with no extra message.
+
+Export on the Kobo uses the page already open. It includes available
+cached pictures and never resubmits a form or needs a paired computer.
+If Browse could not keep the complete source or could not find an article,
+it explains why the page was not saved. For large pages, use Send to Kobo
+from your computer.
 
 ## Downloads
 
@@ -64,7 +107,7 @@ queues up to eight more URLs. Each file needs its own confirmation. Choose
 | --- | ---: | --- |
 | EPUB or UTF-8 TXT | 4 MiB | Cobalt reader |
 | JPEG or PNG | 2 MiB | One-page EPUB in Books |
-| PDF | 32 MiB | Listed for the Kobo reader. Browse cannot display PDFs. |
+| PDF | 32 MiB | Choose Open PDF to read the saved copy in Browse, or Save only to read it later in Books. |
 
 The PDF check looks for the header and a final end marker. EPUB checks cover the
 mimetype and package entries. These checks cannot guarantee that a book is
@@ -72,8 +115,9 @@ well formed. The runtime can report insufficient storage during a write.
 
 ## Limits and verification
 
-Pages are read up to 2 MiB. Relative links after a redirect use the requested
-address unless the page supplies a base. Page view accepts a bounded set of
+Pages are read up to 2 MiB. Relative links and forms use the final address
+after redirects unless the page supplies a base. Older runtimes can only
+report the requested address. Page view accepts a bounded set of
 CSS rules and images. External images use HTTPS, with up to 16 sources, 1 MiB
 per body and 4 MiB of retained compressed bytes. Unsupported images may
 appear as text. Interactive sites, logins and complex layouts can fail.

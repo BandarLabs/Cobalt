@@ -192,6 +192,8 @@ private struct FileWell: View {
                 SendStatus(job: job)
             } else {
                 switch store.send.file {
+                case .pdf(let file):
+                    PDFChoice(file: file).id(file)
                 case .idle(let problem):
                     idle(problem)
                 case .uploading(let name, let size, let sent):

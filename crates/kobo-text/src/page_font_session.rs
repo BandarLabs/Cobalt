@@ -160,6 +160,53 @@ impl PageFontSession {
         Ok(())
     }
 
+    /// Load only the Indic scripts used by this piece of text. Glyphs are shaped
+    /// together with their vowel signs using the selected face's OpenType tables.
+    pub fn add_indic_fallbacks(&mut self, text: &str) {
+        for (start, face) in [
+            (
+                0x900,
+                include_bytes!("../fonts/NotoSansDevanagari.ttf") as &[u8],
+            ),
+            (
+                0x980,
+                include_bytes!("../fonts/indic/NotoSansBengali-Regular.ttf") as &[u8],
+            ),
+            (
+                0xa00,
+                include_bytes!("../fonts/indic/NotoSansGurmukhi-Regular.ttf") as &[u8],
+            ),
+            (
+                0xa80,
+                include_bytes!("../fonts/indic/NotoSansGujarati-Regular.ttf") as &[u8],
+            ),
+            (
+                0xb80,
+                include_bytes!("../fonts/indic/NotoSansTamil-Regular.ttf") as &[u8],
+            ),
+            (
+                0xc00,
+                include_bytes!("../fonts/indic/NotoSansTelugu-Regular.ttf") as &[u8],
+            ),
+            (
+                0xc80,
+                include_bytes!("../fonts/indic/NotoSansKannada-Regular.ttf") as &[u8],
+            ),
+            (
+                0xd00,
+                include_bytes!("../fonts/indic/NotoSansMalayalam-Regular.ttf") as &[u8],
+            ),
+        ] {
+            if text
+                .chars()
+                .any(|c| (start..start + 128).contains(&u32::from(c)))
+                && !self.fallback_bytes.iter().any(|b| b == face)
+            {
+                self.add_optional_fallback_bytes(face.to_vec());
+            }
+        }
+    }
+
     /// Load one optional external coverage face without changing the session on failure.
     /// At most 2 MiB is read; absent, malformed and oversized files return false.
     /// Outline geometry uses the bounded lazy cache, not eager full-face generation.
@@ -525,6 +572,20 @@ impl PageFontSession {
 #[cfg(test)]
 mod tests {
     use super::PageFontSession;
+
+    #[test]
+    fn search_language_names_have_shaped_glyphs() {
+        let names = "हिन्दी বাংলা తెలుగు मराठी தமிழ் ગુજરાતી ಕನ್ನಡ മലയാളം ਪੰਜਾਬੀ";
+        let mut fonts = PageFontSession::from_bytes(crate::TEXT_FONT, crate::DISPLAY_FONT).unwrap();
+        fonts.add_indic_fallbacks(names);
+        for name in names.split_whitespace() {
+            let shaped = fonts.shape(name, 35, false, false).unwrap();
+            assert!(
+                !shaped.is_empty() && shaped.iter().all(|g| !g.glyph.missing),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn missing_scripts_draw_boxes_without_poisoning_later_text() {

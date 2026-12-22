@@ -132,44 +132,44 @@ pub fn promotion_choices(fen: &str, from: &str, to: &str) -> Vec<char> {
         .collect()
 }
 
-pub fn tiny_move(fen: &str) -> Option<String> {
-    const MAX_DEPTH: u8 = 4;
-    const MAX_NODES: u32 = 5_000;
-    let position = position(fen)?;
-    let moves = ordered_moves(&position);
-    let mut chosen = moves.first().map(|(uci, _)| uci.clone())?;
-    for depth in 1..=MAX_DEPTH {
-        let mut nodes = 0;
-        let mut best: Option<(i32, String)> = None;
-        let mut complete = true;
-        for (uci, movement) in &moves {
-            let next = position.clone().play(movement).ok()?;
-            let Some(score) = tiny_search(
-                &next,
-                depth.saturating_sub(1),
-                -100_000,
-                100_000,
-                &mut nodes,
-                MAX_NODES,
-            )
-            .map(|score| -score) else {
-                complete = false;
-                break;
-            };
-            if best.as_ref().is_none_or(|(best_score, best_uci)| {
-                score > *best_score || score == *best_score && uci < best_uci
-            }) {
-                best = Some((score, uci.clone()));
-            }
-        }
-        if !complete {
-            break;
-        }
-        if let Some((_, movement)) = best {
-            chosen = movement;
+/// Standard openings cost no search. These few replies are hand-picked and
+/// apply only to a fresh board. All later searches include the game history.
+pub fn computer_move(
+    initial: &str,
+    moves: &[String],
+    fen: &str,
+    skill: u8,
+    before_search: impl FnOnce(),
+) -> Option<String> {
+    let pos = position(fen)?;
+    let legal_moves = pos.legal_moves();
+    if legal_moves.len() <= 1 {
+        return legal_moves
+            .first()
+            .map(|m| m.to_uci(CastlingMode::Standard).to_string());
+    }
+    let opening = match moves {
+        [] => Some("e2e4"),
+        [m] if m == "e2e4" => Some("c7c5"),
+        [m] if m == "d2d4" || m == "g1f3" => Some("g8f6"),
+        [m] if m == "c2c4" => Some("e7e5"),
+        _ => None,
+    };
+    if initial == START {
+        if let Some(reply) = opening.filter(|reply| legal(fen, reply)) {
+            return Some(reply.to_owned());
         }
     }
-    Some(chosen)
+    before_search();
+    // An interrupted search must not strand an offline game on Kobo's turn.
+    kobo_stockfish::search_with_skill(&position(initial)?, moves, skill)
+        .map(|(reply, _)| reply)
+        .filter(|reply| legal(fen, reply))
+        .or_else(|| {
+            legal_moves
+                .first()
+                .map(|m| m.to_uci(CastlingMode::Standard).to_string())
+        })
 }
 
 /// Whether the side to move stands in check, so a refused move can say why.
@@ -177,36 +177,23 @@ pub fn in_check(fen: &str) -> bool {
     position(fen).is_some_and(|position| position.is_check())
 }
 
-/// How far ahead the engine may be and still take a draw, in its own
-/// units, where a pawn is 100 before its small bonuses.
-///
-/// The evaluation adds up to about half a pawn for centre squares, pawn
-/// advances and mobility alone, so a stricter line would read a quiet,
-/// level game as a win and refuse every offer in it. A full pawn is the
-/// smallest lead that means material, and below it the game is about even.
-const DRAW_MARGIN: i32 = 100;
-
-/// Whether `color` would take a draw in this position: only when its own
-/// evaluation is about even or worse.
-///
-/// The computer used to agree at once, even a queen up, which made a draw
-/// offer the way out of any lost game. The position is searched two plies
-/// deep so a piece that is about to be taken counts as lost, and a search
-/// that runs out of its node budget falls back to the plain evaluation.
+/// Refuse a draw with a lead of more than a pawn. The returned score is
+/// from the side to move, usually the human offering the draw.
 pub fn accepts_draw(fen: &str, color: char) -> bool {
-    const MAX_NODES: u32 = 5_000;
-    let Some(position) = position(fen) else {
+    // No move has been played. A shallow search can value the first move
+    // at more than a pawn on the reader. No search is needed for this offer.
+    if fen == START {
+        return true;
+    }
+    let Some((_, score)) = position(fen).and_then(|p| kobo_stockfish::search(&p, &[])) else {
         return true;
     };
-    let mut nodes = 0;
-    let for_side_to_move = tiny_search(&position, 2, -100_000, 100_000, &mut nodes, MAX_NODES)
-        .unwrap_or_else(|| evaluate(&position));
-    let for_color = if side_to_move(fen) == Some(color) {
-        for_side_to_move
+    let advantage = if side_to_move(fen) == Some(color) {
+        score
     } else {
-        -for_side_to_move
+        -score
     };
-    for_color <= DRAW_MARGIN
+    advantage <= 100
 }
 
 pub fn terminal(fen: &str) -> Option<(&'static str, Option<char>)> {
@@ -282,107 +269,27 @@ fn move_for(fen: &str, uci: &str) -> Option<shakmaty::Move> {
         .ok()
 }
 
-fn tiny_search(
-    position: &Chess,
-    depth: u8,
-    mut alpha: i32,
-    beta: i32,
-    nodes: &mut u32,
-    max_nodes: u32,
-) -> Option<i32> {
-    if *nodes >= max_nodes {
-        return None;
-    }
-    *nodes = nodes.saturating_add(1);
-    if depth == 0 {
-        return Some(evaluate(position));
-    }
-    let moves = position.legal_moves();
-    if moves.is_empty() {
-        return Some(if position.is_check() {
-            -100_000 - i32::from(depth)
-        } else {
-            0
-        });
-    }
-    let mut best = i32::MIN + 1;
-    for (_, movement) in ordered_moves(position) {
-        let Ok(next) = position.clone().play(&movement) else {
-            continue;
-        };
-        let score = -tiny_search(&next, depth - 1, -beta, -alpha, nodes, max_nodes)?;
-        best = best.max(score);
-        alpha = alpha.max(score);
-        if alpha >= beta {
-            break;
-        }
-    }
-    Some(best)
-}
-
-fn ordered_moves(position: &Chess) -> Vec<(String, shakmaty::Move)> {
-    let mut moves = position
-        .legal_moves()
-        .into_iter()
-        .filter_map(|movement| {
-            let uci = movement.to_uci(CastlingMode::Standard).to_string();
-            let next = position.clone().play(&movement).ok()?;
-            Some((uci, movement, -evaluate(&next)))
-        })
-        .collect::<Vec<_>>();
-    moves.sort_by(|left, right| right.2.cmp(&left.2).then_with(|| left.0.cmp(&right.0)));
-    moves
-        .into_iter()
-        .map(|(uci, movement, _)| (uci, movement))
-        .collect()
-}
-
-fn evaluate(position: &Chess) -> i32 {
-    let fen = Fen::from_position(position.clone(), EnPassantMode::Legal).to_string();
-    let mut score = 0;
-    let mut rank = 0_i32;
-    let mut file = 0_i32;
-    for character in fen.split_whitespace().next().unwrap_or_default().chars() {
-        if character == '/' {
-            rank += 1;
-            file = 0;
-            continue;
-        }
-        if let Some(empty) = character.to_digit(10) {
-            file += i32::try_from(empty).unwrap_or_default();
-            continue;
-        }
-        let center = 14 - ((file * 2 - 7).abs() + (rank * 2 - 7).abs());
-        let white = character.is_ascii_uppercase();
-        let advancement = if white { 6 - rank } else { rank - 1 }.max(0);
-        let value = match character.to_ascii_lowercase() {
-            'p' => 100 + advancement * 8 + center * 2,
-            'n' => 320 + center * 8,
-            'b' => 330 + center * 4,
-            'r' => 500 + center,
-            'q' => 900 + center,
-            'k' => {
-                let castled = (white && rank == 7 || !white && rank == 0) && matches!(file, 2 | 6);
-                i32::from(castled) * 35
-            }
-            _ => 0,
-        };
-        score += if white { value } else { -value };
-        file += 1;
-    }
-    let mobility = i32::try_from(position.legal_moves().len()).unwrap_or_default() * 2;
-    match side_to_move(&fen) {
-        Some('w') => score + mobility,
-        Some('b') => -score + mobility,
-        _ => 0,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unavailable_engine_history_still_returns_a_legal_move() {
+        let reply = computer_move(START, &["e2e5".into()], START, 0, || {}).unwrap();
+        assert!(legal(START, &reply));
+        for skill in [0, 10, 20] {
+            let reply = computer_move(
+                START,
+                &["g2g3".into()],
+                &replay(START, &["g2g3".into()]).unwrap().fen,
+                skill,
+                || {},
+            )
+            .unwrap();
+            assert!(legal(&replay(START, &["g2g3".into()]).unwrap().fen, &reply));
+        }
+    }
     use super::{
-        accepts_draw, in_check, legal, piece_at, piece_belongs_to, play, promotion_choices,
-        puzzle_position, replay, terminal, tiny_move, START,
+        accepts_draw, computer_move, in_check, legal, piece_at, piece_belongs_to, play,
+        promotion_choices, puzzle_position, replay, terminal, START,
     };
     use shakmaty::{fen::Fen, perft, CastlingMode, Chess};
 
@@ -464,11 +371,27 @@ mod tests {
     }
 
     #[test]
-    fn tiny_engine_is_deterministic_and_terminal_positions_are_recognized() {
-        let (after_e4, _) = play(START, "e2e4").expect("opening");
-        let first = tiny_move(&after_e4).expect("move");
-        assert_eq!(first, "g8f6");
-        assert_eq!(tiny_move(&after_e4).as_deref(), Some(first.as_str()));
+    fn computer_uses_the_opening_then_finds_mate_after_an_unusual_line() {
+        let (after, _) = play(START, "e2e4").unwrap();
+        assert_eq!(
+            computer_move(START, &["e2e4".to_owned()], &after, 20, || panic!(
+                "book move searched"
+            ))
+            .as_deref(),
+            Some("c7c5")
+        );
+        let moves = ["f2f3", "e7e5", "g2g4"].map(str::to_owned);
+        let pos = replay(START, &moves).unwrap();
+        assert_eq!(
+            computer_move(START, &moves, &pos.fen, 20, || {}).as_deref(),
+            Some("d8h4")
+        );
+        assert!(
+            computer_move(START, &[], "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1", 20, || panic!(
+                "mate searched"
+            ))
+            .is_none()
+        );
         assert_eq!(
             terminal("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1"),
             Some(("mate", Some('w')))

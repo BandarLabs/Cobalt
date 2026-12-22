@@ -137,7 +137,30 @@ public enum SelfUpdate {
     }
 }
 
+public enum MacUpdateState: Equatable, Sendable {
+    case connecting, disconnected(Lost), incompatible, unmanaged
+    case reopen(HostUpdate)
+    case busy, updating, ready
+}
+
 extension Companion {
+    /// The menu and General settings must agree about what a click will do.
+    public var macUpdateState: MacUpdateState {
+        switch link {
+        case .starting: return .connecting
+        case .lost(let lost): return .disconnected(lost)
+        case .connected: break
+        }
+        guard let computer else { return .connecting }
+        guard versionTrouble?.blocks != true else { return .incompatible }
+        if errand.starting || errand.job?.running == true {
+            return errand.open == .update ? .updating : .busy
+        }
+        if backgroundUpdate != nil { return .updating }
+        guard let update = computer.update else { return .unmanaged }
+        return update.running ? .ready : .reopen(update)
+    }
+
     /// Whether nothing is happening that swapping the window would cut
     /// short or throw away.
     ///
@@ -168,7 +191,7 @@ extension Companion {
     /// asks from the menu is told the reason there.
     @discardableResult
     public func updateInBackground() async -> Bool {
-        guard let client, backgroundUpdate == nil, computer?.update?.running == true, nothingInProgress else { return false }
+        guard let client, macUpdateState == .ready, nothingInProgress else { return false }
         do {
             backgroundUpdate = try await client.update()
             return true

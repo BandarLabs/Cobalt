@@ -573,6 +573,10 @@ if [ -n "$APP_ASSET" ]; then
         [ -f "$APP_STAGE/Cobalt.app/$required" ] || fail "$APP_ASSET is missing $required"
     done
     chmod 755 "$APP_STAGE/Cobalt.app/Contents/MacOS/Cobalt"
+    # Older releases have no PDF converter.
+    if [ -f "$APP_STAGE/Cobalt.app/Contents/MacOS/cobalt-extract" ]; then
+        chmod 755 "$APP_STAGE/Cobalt.app/Contents/MacOS/cobalt-extract"
+    fi
     # The app is signed by nobody, only sealed: the seal says the files are
     # the ones the app was built with, and Apple silicon will not start an
     # app whose seal is broken. The signed manifest has already said these
@@ -773,7 +777,9 @@ if [ -n "$APP_ASSET" ]; then
     fi
     app_copy=$applications/Cobalt.app
     app_record=$ROOT/app-copy
-    if { [ -e "$app_copy" ] || [ -L "$app_copy" ]; } &&
+    if ps -ax -o comm= | grep -Fqx "$app_copy/Contents/MacOS/Cobalt"; then
+        say "Cobalt is running. Quit it and run the installer again to update $app_copy."
+    elif { [ -e "$app_copy" ] || [ -L "$app_copy" ]; } &&
         [ "$(cat "$app_record" 2>/dev/null)" != "$app_copy" ]; then
         say "Left $app_copy as it was: this installer did not put it there. Open Cobalt with 'kobo ui'."
     else

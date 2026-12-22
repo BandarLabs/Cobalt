@@ -703,7 +703,7 @@ impl Worker<'_> {
                 }
                 self.sink = Some(opened);
                 self.waiting = None;
-                record_sink(self.state, true);
+                record_sink(self.state, Ok(()));
                 // The silence written above is the cushion. Writing the
                 // first real chunk right behind it keeps the cushion full;
                 // waiting it out would start playback with an empty buffer
@@ -718,8 +718,7 @@ impl Worker<'_> {
             }
             Err(error) => {
                 self.waiting = None;
-                record_sink(self.state, false);
-                pause_with(self.state, error);
+                record_sink(self.state, Err(error));
             }
         }
     }
@@ -780,7 +779,7 @@ impl Worker<'_> {
         }
         media.take(frames, &mut self.chunk);
         let volume = locked(self.state).volume;
-        let written = sink.write_samples(&self.chunk, volume);
+        let written = sink.write_samples(&mut self.chunk, volume);
         sink_write(self.state, written)?;
         locked(self.state).position_ms = media.book.position_ms();
         Ok(())
@@ -840,15 +839,19 @@ fn fetch_stream(url: &str, fetcher: Option<&StreamFetcher>) -> Result<Vec<u8>, D
     }
 }
 
-/// Records one new observation of the sink.
-fn record_sink(state: &Mutex<State>, connected: bool) {
+/// Publish the sink result and playback state under one lock. A reader
+/// seeing a disconnected sink must already see the paused book.
+fn record_sink(state: &Mutex<State>, result: Result<(), DeviceError>) {
     let mut observed = locked(state);
+    if let Err(error) = result {
+        pause_state(&mut observed, error);
+    }
     let observation = observed
         .sink
         .map_or(1, |previous| previous.observation.wrapping_add(1));
     observed.sink = Some(SinkEvidence {
         observation,
-        connected,
+        connected: result.is_ok(),
     });
 }
 
@@ -861,7 +864,7 @@ fn record_sink(state: &Mutex<State>, connected: bool) {
 /// change in the hardware.
 fn sink_write(state: &Mutex<State>, written: Result<(), DeviceError>) -> Result<(), DeviceError> {
     if written.is_err() {
-        record_sink(state, false);
+        record_sink(state, written);
     }
     written
 }
@@ -876,7 +879,10 @@ fn fail(state: &Mutex<State>, error: DeviceError) {
 
 /// The book is still loaded and its place is kept; only the sound stopped.
 fn pause_with(state: &Mutex<State>, error: DeviceError) {
-    let mut observed = locked(state);
+    pause_state(&mut locked(state), error);
+}
+
+fn pause_state(observed: &mut State, error: DeviceError) {
     observed.error = Some(error);
     if matches!(
         observed.playback,
@@ -914,6 +920,7 @@ struct A2dpSink {
     control: UnixStream,
     data: Option<UnixStream>,
     started: bool,
+    fade_in: bool,
     bytes: Vec<u8>,
     /// What the stack reads from the data socket.
     rate: u32,
@@ -926,6 +933,7 @@ impl A2dpSink {
             control: connect_control(&sockets.control)?,
             data: None,
             started: false,
+            fade_in: false,
             bytes: Vec::new(),
             rate: DEFAULT_RATE,
             channels: 2,
@@ -1010,7 +1018,19 @@ impl A2dpSink {
 
     /// Writes interleaved stereo frames, scaled to `volume`, in the channel
     /// layout the stack asked for.
-    fn write_samples(&mut self, stereo: &[i16], volume: u8) -> Result<(), DeviceError> {
+    fn write_samples(&mut self, stereo: &mut [i16], volume: u8) -> Result<(), DeviceError> {
+        // A chapter or resumed book can start midway through a wave. Ease
+        // the first 5 ms out of silence without adding frames or latency.
+        if self.fade_in {
+            let frames = i32::try_from(self.frames_in_ms(5)).expect("five milliseconds fit in i32");
+            for (gain, frame) in (0..frames).zip(stereo.chunks_exact_mut(2)) {
+                for sample in frame {
+                    *sample = i16::try_from(i32::from(*sample) * gain / frames)
+                        .expect("a fade cannot enlarge a sample");
+                }
+            }
+            self.fade_in = false;
+        }
         self.bytes.clear();
         self.bytes.reserve(stereo.len().saturating_mul(2));
         let scale = |sample: i16| -> [u8; 2] {
@@ -1039,6 +1059,7 @@ impl A2dpSink {
     }
 
     fn write_silence(&mut self, frames: usize) -> Result<(), DeviceError> {
+        self.fade_in = true;
         self.bytes.clear();
         self.bytes
             .resize(frames.saturating_mul(2 * usize::from(self.channels)), 0);
@@ -1452,7 +1473,7 @@ mod tests {
     fn a_media_fault_is_not_evidence_the_headphones_left() {
         // A fault before anything is written says nothing about the sink.
         let state = std::sync::Mutex::new(super::State::default());
-        super::record_sink(&state, true);
+        super::record_sink(&state, Ok(()));
         let before = super::locked(&state).sink;
         super::pause_with(&state, DeviceError::Backend);
         assert_eq!(super::locked(&state).sink, before);
@@ -1461,23 +1482,25 @@ mod tests {
     #[test]
     fn a_failed_sink_write_is_evidence_the_headphones_left() {
         let state = std::sync::Mutex::new(super::State::default());
-        super::record_sink(&state, true);
+        super::record_sink(&state, Ok(()));
+        super::locked(&state).playback = AudioPlaybackState::Playing;
         let written = super::sink_write(&state, Err(DeviceError::Unreachable));
         assert!(written.is_err());
+        let observed = super::locked(&state);
         assert_eq!(
-            super::locked(&state)
-                .sink
-                .map(|evidence| evidence.connected),
+            observed.sink.map(|evidence| evidence.connected),
             Some(false)
         );
+        assert_eq!(observed.error, Some(DeviceError::Unreachable));
+        assert_eq!(observed.playback, AudioPlaybackState::Paused);
     }
 
     #[test]
     fn a_repeated_answer_is_still_a_new_observation() {
         let state = std::sync::Mutex::new(super::State::default());
-        super::record_sink(&state, false);
+        super::record_sink(&state, Err(DeviceError::Unreachable));
         let first = super::locked(&state).sink.expect("evidence");
-        super::record_sink(&state, false);
+        super::record_sink(&state, Err(DeviceError::Unreachable));
         let second = super::locked(&state).sink.expect("evidence");
         assert_eq!(first.connected, second.connected);
         assert_ne!(first.observation, second.observation);
@@ -1487,5 +1510,58 @@ mod tests {
     fn a_worker_can_start_and_shut_down_without_hardware() {
         let audio = Audio::simulated();
         drop(audio);
+    }
+
+    #[test]
+    fn audio_after_silence_starts_at_zero_and_reaches_full_gain_once() {
+        use std::os::unix::net::UnixStream;
+        for (rate, channels) in [(44_100, 2), (48_000, 2), (48_000, 1)] {
+            let (data, mut capture) = UnixStream::pair().unwrap();
+            let mut sink = super::A2dpSink {
+                control: UnixStream::pair().unwrap().0,
+                data: Some(data),
+                started: false,
+                fade_in: false,
+                bytes: Vec::new(),
+                rate,
+                channels,
+            };
+            let frames = sink.frames_in_ms(10);
+            let stride = usize::from(channels);
+            let mut bytes = vec![0; frames * stride * 2];
+            let mut play = |sink: &mut super::A2dpSink, capture: &mut UnixStream| {
+                sink.write_samples(&mut [30_000, -10_000].repeat(frames), 70)
+                    .unwrap();
+                capture.read_exact(&mut bytes).unwrap();
+                bytes
+                    .chunks_exact(2)
+                    .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+                    .collect::<Vec<_>>()
+            };
+            for _ in 0..2 {
+                sink.write_silence(1).unwrap();
+                let mut silence = vec![1; stride * 2];
+                capture.read_exact(&mut silence).unwrap();
+                assert!(silence.iter().all(|&b| b == 0));
+                let samples = play(&mut sink, &mut capture);
+                let full = play(&mut sink, &mut capture);
+                let expected = if channels == 2 {
+                    vec![21_000, -7_000]
+                } else {
+                    vec![7_000]
+                };
+                assert_eq!(full, expected.repeat(frames));
+                assert_eq!(&samples[..stride], vec![0; stride]);
+                let end = sink.frames_in_ms(5) * stride;
+                assert_eq!(&samples[end..], &full[end..]);
+                for ch in 0..stride {
+                    let mut previous = 0_i16;
+                    for &sample in samples[ch..].iter().step_by(stride) {
+                        assert!(sample.abs_diff(previous) <= 100);
+                        previous = sample;
+                    }
+                }
+            }
+        }
     }
 }

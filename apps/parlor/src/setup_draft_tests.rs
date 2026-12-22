@@ -6,17 +6,14 @@ use super::*;
 use kobo_sdk::{AppRunner, Command, StoreRequest};
 use kobo_ui::Node;
 
-/// The filled chip of every choice on a screen, in order.
+/// The selected value of every choice on a screen, in order.
 fn chosen(screen: &Screen) -> Vec<String> {
     fn walk(nodes: &[Node], out: &mut Vec<String>) {
         for node in nodes {
             match node {
-                Node::Chips { chips, .. } => out.extend(
-                    chips
-                        .iter()
-                        .filter(|chip| chip.selected)
-                        .map(|chip| chip.label.clone()),
-                ),
+                Node::Tabs { tabs, selected, .. } => {
+                    out.extend(tabs.get(*selected).map(|tab| tab.label.clone()));
+                }
                 Node::Band { slots, .. } => {
                     for slot in slots {
                         walk(&slot.nodes, out);

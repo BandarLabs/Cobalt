@@ -501,7 +501,22 @@ fn the_pan_buttons_are_drawn_only_when_part_of_the_board_is_off_the_panel() {
                     "{label} on puzzle {index} at {width}x{height}"
                 );
             }
-            for label in ["−", "+", "Undo", "More"] {
+            let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+            for (name, glyph) in [
+                ("board.smaller", kobo_sdk::Glyph::Minus),
+                ("board.larger", kobo_sdk::Glyph::Plus),
+            ] {
+                assert!(
+                    layout.nodes.iter().any(|node| match node.kind {
+                        kobo_ui::LayoutKind::StepperControl(id, _, icon) =>
+                            !pans && id == action_id(name) && icon == glyph,
+                        kobo_ui::LayoutKind::Button(id, _, _) => pans && id == action_id(name),
+                        _ => false,
+                    }),
+                    "{name} on puzzle {index}"
+                );
+            }
+            for label in ["Undo", "More"] {
                 assert!(
                     labels.iter().any(|drawn| drawn == label),
                     "{label} on puzzle {index} at {width}x{height}"
