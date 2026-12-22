@@ -137,6 +137,57 @@ python3 tools/legacy/arm-smoke.py --machine vexpress-a9 --expect no-privilege-ce
 python3 tools/legacy/arm-smoke.py --machine virt --expect pass /path/to/vmlinuz-4.9.0-13-armmp
 ```
 
+### Can the current apps start on older kernels?
+
+The standalone target is the entire reviewed catalog. Apps already ask the
+runtime for services through a local socket. Keep that interface for apps
+that need network access, persistence, documents or credentials. Evaluate
+each service and device capability separately from whether an app starts.
+
+Use `--apps` with the two legacy guests. The runner builds the local
+workspace apps for ARM, strips temporary copies and boots them in batches.
+It needs a matching ARM C compiler and `armv7-unknown-linux-musleabihf-strip`
+on PATH. Use a trusted checkout. The VM runs source builds from this branch,
+without installing a firmware image or downloading Store binaries.
+
+```sh
+python3 tools/legacy/arm-smoke.py --apps --machine versatilepb --expect legacy-oom /path/to/vmlinuz-2.6.35-32-versatile
+python3 tools/legacy/arm-smoke.py --apps --expect no-privilege-ceiling /path/to/zImage-3.0.35
+```
+
+Each batch checks that the production sandbox still refuses the guest
+kernel. A separate [test host](../../crates/kobo-abi/examples/legacy-isolation/apps.rs)
+then runs inside the VM as init. Each app starts with a distinct unprivileged
+UID and GID, no supplementary groups, a one-process limit and a private root
+with its binary, a Unix socket and a read-only kernel random device. The VM
+has no host filesystem or network adapter. This arrangement tests trusted
+builds only. It does not establish a safe boundary for downloaded code.
+
+Both Linux 2.6.35 and 3.0.35 passed all 51 beta catalog apps plus Books,
+Launcher, Settings and Store. The catalog comparison used app IDs. Only
+local builds were executed. The privileged Terminal is outside this test.
+
+A pass requires the expected SDK identity, a decoded screen and a successful
+process exit after the host asks the app to close. The host reports a
+synthetic monochrome display, empty storage and unavailable services.
+A loading or offline screen counts. There is no panel rendering, interaction,
+live account, network, file persistence or performance test here.
+
+The first 3.0.35 run caught a startup panic in Birds. Without
+[`getrandom`](https://man7.org/linux/man-pages/man2/getrandom.2.html),
+the app needed `/dev/urandom` inside its private root. Providing only that
+read-only device resolved the panic. A reader implementation needs to
+supply kernel randomness without exposing the rest of `/dev`.
+
+### What a standalone release still needs
+
+Keep the trusted set specific to signed, reviewed builds. A familiar app
+name alone is insufficient. Review updates and exclude arbitrary sideloads
+and the privileged Terminal. Keep the runtime capability checks. Verify
+that apps cannot directly open network connections, read other apps'
+data, gain privileges or survive a failed supervisor.
+The VM compatibility host cannot provide those assurances on a Kobo.
+
 The guest kernels do not emulate Kobo's boards. They cannot verify a
 shipping kernel configuration, panel refresh, touch or recovery. Before
 offering an experimental install, demonstrate equivalent app isolation

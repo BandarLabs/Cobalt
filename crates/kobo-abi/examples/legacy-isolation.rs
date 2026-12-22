@@ -3,6 +3,10 @@
 fn main() {}
 
 #[cfg(all(target_os = "linux", target_arch = "arm"))]
+#[path = "legacy-isolation/apps.rs"]
+mod apps;
+
+#[cfg(all(target_os = "linux", target_arch = "arm"))]
 fn main() {
     guest::run();
 }
@@ -136,6 +140,7 @@ mod guest {
         println!("legacy-test: kernel {}", release.trim());
         check_doctor();
         check_launch();
+        super::apps::run();
         check_kernel();
         println!("legacy-test: complete");
         // The runner removes this VM after the serial transcript is complete.

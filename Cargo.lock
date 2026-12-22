@@ -965,6 +965,8 @@ dependencies = [
 name = "kobo-abi"
 version = "0.3.83"
 dependencies = [
+ "kobo-protocol",
+ "kobo-ui",
  "libc",
 ]
 

@@ -1,12 +1,15 @@
 """Boot Cobalt's ARM doctor and sandbox in a disposable guest."""
 
 import argparse
-from pathlib import Path
+import json
+import re
 import subprocess
 import tempfile
+import threading
+from pathlib import Path
 
 
-def ramdisk(binaries):
+def ramdisk(binaries, apps):
     data = bytearray()
 
     def entry(name, mode, contents=b"", major=0, minor=0):
@@ -40,6 +43,13 @@ def ramdisk(binaries):
     entry("init", 0o100555, init)
     entry("jail/app", 0o100555, init)
     entry("doctor", 0o100555, (binaries / "kobo-doctor").read_bytes())
+    if apps:
+        entry("apps", 0o40755)
+        for name, binary in apps.items():
+            entry(f"apps/{name}", 0o40755)
+            entry(f"apps/{name}/app", 0o100555, binary.read_bytes())
+            entry(f"apps/{name}/dev", 0o40755)
+            entry(f"apps/{name}/dev/urandom", 0o20444, major=1, minor=9)
     entry("TRAILER!!!", 0)
     return data
 
@@ -57,80 +67,134 @@ def main():
         required=True,
         choices=["pass", "legacy-oom", "no-privilege-ceiling"],
     )
+    parser.add_argument(
+        "--apps",
+        action="store_true",
+        help="Build and exercise core and catalog apps in offline batches",
+    )
     args = parser.parse_args()
+    target = "armv7-unknown-linux-musleabihf"
+    binaries = Path("target") / target / "debug"
     with tempfile.TemporaryDirectory() as tmp:
-        archive = Path(tmp) / "test.cpio"
-        archive.write_bytes(
-            ramdisk(Path("target/armv7-unknown-linux-musleabihf/debug"))
+        work = Path(tmp)
+        if not args.apps:
+            boot(args, work, binaries, {})
+            return
+        # Terminal requires privileged shell access and is outside this test.
+        core = ["books", "launcher", "settings", "store"]
+        names = core + sorted(
+            json.loads(path.read_text())["id"]
+            for folder in ("apps", "examples")
+            for path in Path(folder).glob("*/cobalt-app.json")
         )
-        cmd = [
-            "qemu-system-arm",
-            "-M",
-            args.machine,
-            "-cpu",
-            "cortex-a15" if args.machine == "virt" else "cortex-a9",
-            "-m",
-            "256M",
-            "-display",
-            "none",
-            "-serial",
-            "stdio",
-            "-monitor",
-            "none",
-            "-nic",
-            "none",
-            "-no-reboot",
-            "-audio",
-            "none",
-            "-kernel",
-            str(args.kernel),
-            "-initrd",
-            str(archive),
-            "-append",
-            "console=ttyAMA0 rdinit=/init panic=1",
-        ]
-        with subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-        ) as guest:
-            try:
-                output, _ = guest.communicate(timeout=15)
-            except subprocess.TimeoutExpired:
-                guest.kill()
-                output, _ = guest.communicate()
-        print(output.decode(errors="replace").replace("\0", ""))
-        required = [
-            b"legacy-test: eight synthetic identities checked",
-            b"legacy-test: complete",
-        ]
-        if args.expect == "pass":
-            required.extend(
-                [
-                    b"legacy-test: isolated child",
-                    b"legacy-test: sandbox passed",
-                    b"exitkill=true",
-                    b"set_no_new_privs=true",
-                ]
+        if (
+            names == core
+            or len(set(names)) != len(names)
+            or any(not re.fullmatch("[a-z0-9-]+", name) for name in names)
+        ):
+            raise SystemExit("Invalid catalog app list")
+        cmd = ["cargo", "build", "--locked", "--target", target]
+        for name in names:
+            cmd.extend(["-p", "kobo-" + name])
+        subprocess.run(cmd, check=True)
+        # Bound the uncompressed initramfs on the smallest emulated machine.
+        batch = {}
+        size = 0
+        for name in names:
+            path = work / name
+            subprocess.run(
+                [target + "-strip", "-o", path, binaries / ("kobo-" + name)], check=True
             )
+            length = path.stat().st_size
+            if batch and size + length > 40 * 1024**2:
+                boot(args, work, binaries, batch)
+                batch = {}
+                size = 0
+            batch[name] = path
+            size += length
+        boot(args, work, binaries, batch)
+        print(f"{len(names)} apps sent a screen and exited successfully")
+
+
+def boot(args, work, binaries, apps):
+    archive = work / "test.cpio"
+    archive.write_bytes(ramdisk(binaries, apps))
+    cmd = [
+        "qemu-system-arm",
+        "-M",
+        args.machine,
+        "-cpu",
+        "cortex-a15" if args.machine == "virt" else "cortex-a9",
+        "-m",
+        "256M",
+        "-display",
+        "none",
+        "-serial",
+        "stdio",
+        "-monitor",
+        "none",
+        "-nic",
+        "none",
+        "-no-reboot",
+        "-audio",
+        "none",
+        "-kernel",
+        str(args.kernel),
+        "-initrd",
+        str(archive),
+        "-append",
+        "console=ttyAMA0 rdinit=/init panic=1",
+    ]
+    with subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    ) as guest:
+        timer = threading.Timer(60 + len(apps) * 5, guest.kill)
+        timer.start()
+        output = bytearray()
+        try:
+            for line in guest.stdout:
+                output.extend(line)
+                if b"legacy-test: complete" in line:
+                    break
+        finally:
+            timer.cancel()
+            guest.kill()
+    transcript = output.decode(errors="replace").replace("\0", "")
+    print(transcript, flush=True)
+    required = [
+        b"legacy-test: eight synthetic identities checked",
+        b"legacy-test: complete",
+    ]
+    for name in apps:
+        if f"legacy-app: passed {name}" not in transcript.splitlines():
+            raise SystemExit(f"Missing first screen or clean exit from {name}")
+    if args.expect == "pass":
+        required.extend(
+            [
+                b"legacy-test: isolated child",
+                b"legacy-test: sandbox passed",
+                b"exitkill=true",
+                b"set_no_new_privs=true",
+            ]
+        )
+    else:
+        required.extend(
+            [
+                b"PR_GET_NO_NEW_PRIVS failed",
+                b"exitkill=false",
+                b"set_no_new_privs=false",
+            ]
+        )
+        if args.expect == "legacy-oom":
+            required.append(b"oom_score_adj=false oom_adj=true")
         else:
-            required.extend(
-                [
-                    b"PR_GET_NO_NEW_PRIVS failed",
-                    b"exitkill=false",
-                    b"set_no_new_privs=false",
-                ]
-            )
-            if args.expect == "legacy-oom":
-                required.append(b"oom_score_adj=false oom_adj=true")
-            else:
-                required.append(b"oom_score_adj=true")
-            required.append(
-                b"legacy-test: launch refused Invalid argument (os error 22)"
-            )
-            if b"legacy-test: isolated child" in output:
-                raise SystemExit("Unexpected application launch")
-        for marker in required:
-            if marker not in output:
-                raise SystemExit(f"ARM guest missing {marker!r}")
+            required.append(b"oom_score_adj=true")
+        required.append(b"legacy-test: launch refused Invalid argument (os error 22)")
+        if b"legacy-test: isolated child" in output:
+            raise SystemExit("Unexpected application launch")
+    for marker in required:
+        if marker not in output:
+            raise SystemExit(f"ARM guest missing {marker!r}")
 
 
 if __name__ == "__main__":
