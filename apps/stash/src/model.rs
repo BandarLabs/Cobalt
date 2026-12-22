@@ -23,6 +23,8 @@ pub const PENDING_KEY: &str = "stash-pending-v1";
 pub struct NoteMeta {
     pub id: String,
     pub path: String,
+    /// Fingerprint of the original note, including its front matter. Empty on legacy shelves.
+    pub source: String,
     pub title: String,
     pub read: bool,
     pub tags: Vec<String>,
@@ -77,6 +79,11 @@ pub fn decode_manifest(bytes: &[u8]) -> Result<Vec<NoteMeta>, String> {
             })
             .unwrap_or_default();
         notes.push(NoteMeta {
+            source: row
+                .get("source")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
             id: id.to_owned(),
             path: path.to_owned(),
             title: row
@@ -185,6 +192,8 @@ pub fn sort_indices(notes: &[NoteMeta], sort: Sort, mut indices: Vec<usize>) -> 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingEdit {
     pub path: String,
+    /// Fingerprint of the original note, including its front matter. Empty on legacy shelves.
+    pub source: String,
     pub read: bool,
     pub added_tags: Vec<String>,
 }
@@ -193,8 +202,11 @@ pub fn encode_pending(edits: &[PendingEdit]) -> Vec<u8> {
     let items: Vec<Value> = edits
         .iter()
         .map(|edit| {
-            ObjectBuilder::new()
-                .set("path", edit.path.clone())
+            let mut row = ObjectBuilder::new();
+            if !edit.source.is_empty() {
+                row = row.set("source", edit.source.clone());
+            }
+            row.set("path", edit.path.clone())
                 .set("read", edit.read)
                 .set("added_tags", edit.added_tags.clone())
                 .build()
@@ -234,6 +246,11 @@ pub fn decode_pending(bytes: &[u8]) -> Vec<PendingEdit> {
                 })
                 .unwrap_or_default();
             Some(PendingEdit {
+                source: item
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
                 path,
                 read,
                 added_tags,
@@ -287,6 +304,7 @@ mod tests {
     #[test]
     fn sorting_by_published_puts_missing_dates_last_and_newest_first() {
         let note = |id: &str, published: &str| NoteMeta {
+            source: String::new(),
             id: id.to_owned(),
             path: format!("{id}.md"),
             title: id.to_owned(),
@@ -324,11 +342,13 @@ mod tests {
     fn pending_edits_round_trip_through_json() {
         let edits = vec![
             PendingEdit {
+                source: "a".repeat(64),
                 path: "A.md".to_owned(),
                 read: true,
                 added_tags: vec!["reviewed".to_owned()],
             },
             PendingEdit {
+                source: String::new(),
                 path: "B.md".to_owned(),
                 read: false,
                 added_tags: vec![],

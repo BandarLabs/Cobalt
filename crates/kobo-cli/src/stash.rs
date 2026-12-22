@@ -4,6 +4,8 @@
 //! per-item shelf blob shape and its incremental diffing, so a re-push after
 //! a handful of edits does not retransfer the whole vault.
 
+mod sync;
+
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,11 +14,15 @@ use std::time::Duration;
 use kobo_json::{ObjectBuilder, Value};
 
 const USAGE: &str = concat!(
-    "usage: kobo stash push DIR ",
+    "usage: kobo stash sync DIR [--dry-run] ",
+    crate::targets::target_choice!(),
+    "\n       kobo stash push DIR ",
     crate::targets::target_choice!(),
     "\n\
                      \n\
-                     push adds the Web Clipper notes in DIR to the reader and updates the\n\
+                     sync merges read state and added tags into unchanged notes before\n\
+                     pushing. Preview both steps without writing with --dry-run.\n\
+                     push mirrors the Web Clipper notes in DIR on the reader and updates the\n\
                      ones that changed; push again whenever your clippings change. A note\n\
                      too long for the reader to open is skipped, with a warning.\n",
     crate::targets::saved_reader_note!(),
@@ -38,6 +44,7 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 struct NoteMeta {
     id: String,
     digest: String,
+    source: String,
     path: String,
     title: String,
     read: bool,
@@ -59,6 +66,7 @@ impl Manifest {
                 ObjectBuilder::new()
                     .set("id", note.id.clone())
                     .set("digest", note.digest.clone())
+                    .set("source", note.source.clone())
                     .set("path", note.path.clone())
                     .set("title", note.title.clone())
                     .set("read", note.read)
@@ -111,6 +119,7 @@ impl Manifest {
             notes.push(NoteMeta {
                 id,
                 digest,
+                source: text_field("source"),
                 path: text_field("path"),
                 title: text_field("title"),
                 read: row.get("read").and_then(Value::as_bool).unwrap_or(false),
@@ -171,37 +180,77 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         return super::print_command_help(USAGE);
     }
     match arguments.first().map(String::as_str) {
-        Some("push") => push(&arguments[1..]),
+        Some("push") => transfer_folder(&arguments[1..], false),
+        Some("sync") => transfer_folder(&arguments[1..], true),
         _ => Err(USAGE.to_owned()),
     }
 }
 
-fn push(arguments: &[String]) -> Result<(), String> {
-    let (local, target) = parse_push(arguments)?;
-    let notes = collect_notes(Path::new(local))?;
+fn metadata(path: &str, raw: &str, id: String, digest: String, source: String) -> NoteMeta {
+    let (frontmatter, _) = split_frontmatter(raw);
+    let fields = parse_frontmatter(frontmatter);
+    let scalar = |key: &str| {
+        fields
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_scalar())
+            .unwrap_or_default()
+    };
+    let tags = fields
+        .iter()
+        .find(|(k, _)| k == "tags")
+        .map(|(_, v)| v.as_list())
+        .unwrap_or_default();
+    let title = {
+        let title = scalar("title");
+        if title.is_empty() {
+            derive_title(path)
+        } else {
+            title
+        }
+    };
+    NoteMeta {
+        id,
+        digest,
+        source,
+        path: path.to_owned(),
+        title,
+        read: scalar("read") == "true",
+        tags,
+        published: scalar("published"),
+        created: scalar("created"),
+    }
+}
+
+fn transfer_folder(arguments: &[String], sync: bool) -> Result<(), String> {
+    let mut args = arguments.to_vec();
+    let dry_run = sync
+        && args.iter().position(|a| a == "--dry-run").is_some_and(|i| {
+            args.remove(i);
+            true
+        });
+    let (local, target) = parse_push(&args)?;
+    let root = Path::new(local)
+        .canonicalize()
+        .map_err(|e| format!("{local}: {e}"))?;
+    let mut notes = collect_notes(&root)?;
     let existing = match &target {
         Target::Device(host) => read_manifest(host)?,
         Target::Sim => read_local_manifest()?,
     };
+    let plan = if sync {
+        sync::plan(&root, &mut notes, &existing, &target)?
+    } else {
+        sync::Plan::default()
+    };
+    let previous: std::collections::BTreeMap<_, _> =
+        existing.notes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut manifest = Manifest::default();
     let mut changed = Vec::new();
     let mut total = 0_usize;
     let mut skipped = 0_usize;
     for (path, raw) in &notes {
-        let (frontmatter, body) = split_frontmatter(raw);
-        let fields = parse_frontmatter(frontmatter);
-        let scalar = |key: &str| {
-            fields
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.as_scalar())
-                .unwrap_or_default()
-        };
-        let tags = fields
-            .iter()
-            .find(|(k, _)| k == "tags")
-            .map(|(_, v)| v.as_list())
-            .unwrap_or_default();
+        let (_, body) = split_frontmatter(raw);
         let body = body.trim_start_matches('\n');
         if let Some(warning) = oversized_note_warning(path, body) {
             eprintln!("warning: {warning}");
@@ -210,34 +259,20 @@ fn push(arguments: &[String]) -> Result<(), String> {
         }
         let digest = kobo_net::sha256::hex_digest(body.as_bytes());
         let id = note_id(path);
-        let title = {
-            let title = scalar("title");
-            if title.is_empty() {
-                derive_title(path)
-            } else {
-                title
-            }
-        };
         total = total
             .checked_add(body.len())
             .ok_or("this vault is too large to add up")?;
-        if !existing
-            .notes
-            .iter()
-            .any(|note| note.id == id && note.digest == digest)
-        {
+        let prior = previous.get(id.as_str());
+        if !prior.is_some_and(|note| note.digest == digest) {
             changed.push((id.clone(), body.to_owned()));
         }
-        manifest.notes.push(NoteMeta {
+        manifest.notes.push(metadata(
+            path,
+            raw,
             id,
             digest,
-            path: path.clone(),
-            title,
-            read: scalar("read") == "true",
-            tags,
-            published: scalar("published"),
-            created: scalar("created"),
-        });
+            sync::revision(&root, path, raw, prior.map(|n| n.source.as_str())),
+        ));
     }
     if total > MAX_CAPACITY {
         return Err(format!(
@@ -259,6 +294,11 @@ fn push(arguments: &[String]) -> Result<(), String> {
         .map(|note| note.id.as_str())
         .filter(|id| !keep.contains(id))
         .collect();
+    if dry_run {
+        println!("Dry run: would send {} changed bodies, remove {} reader copies and skip {skipped} oversized notes.", changed.len(), removed.len());
+        return plan.report(true);
+    }
+    plan.apply(&root, &target)?;
     match target {
         Target::Device(host) => {
             transfer(&host, &manifest, &changed, &removed)?;
@@ -268,7 +308,7 @@ fn push(arguments: &[String]) -> Result<(), String> {
         }
     }
     print_summary(manifest.notes.len(), changed.len(), removed.len(), skipped);
-    Ok(())
+    plan.report(false)
 }
 
 /// What a push did, in the line the companion plugin reads, then what it left out.
@@ -325,14 +365,19 @@ fn visit(root: &Path, dir: &Path, notes: &mut Vec<(String, String)>) -> Result<(
             continue;
         }
         let path = entry.path();
-        if path.is_dir() {
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_symlink() || name.contains('\\') {
+            continue;
+        }
+        if kind.is_dir() {
             visit(root, &path, notes)?;
             continue;
         }
-        if !path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        if !kind.is_file()
+            || !path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
         {
             continue;
         }
@@ -378,6 +423,14 @@ impl Field {
 /// Splits `---\n...\n---\n` frontmatter from the note body. A note without a
 /// leading `---` block is treated as having no frontmatter and no metadata.
 fn split_frontmatter(raw: &str) -> (&str, &str) {
+    if let Some(after) = raw.strip_prefix("---\r\n") {
+        if let Some((header, body)) = after.split_once("\r\n---\r\n") {
+            return (header, body);
+        }
+        if let Some(header) = after.strip_suffix("\r\n---") {
+            return (header, "");
+        }
+    }
     let Some(after_first) = raw.strip_prefix("---\n") else {
         return ("", raw);
     };
@@ -397,6 +450,9 @@ fn parse_frontmatter(block: &str) -> Vec<(String, Field)> {
     let mut fields = Vec::new();
     let mut lines = block.lines().peekable();
     while let Some(line) = lines.next() {
+        if line.starts_with(char::is_whitespace) {
+            continue;
+        }
         let Some((key, rest)) = line.split_once(':') else {
             continue;
         };
@@ -433,7 +489,7 @@ fn parse_frontmatter(block: &str) -> Vec<(String, Field)> {
 fn unquote(value: &str) -> String {
     let value = value.trim();
     if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
-        value[1..value.len() - 1].to_owned()
+        serde_json::from_str(value).unwrap_or_else(|_| value[1..value.len() - 1].to_owned())
     } else {
         value.to_owned()
     }
@@ -582,7 +638,7 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn fixture() -> PathBuf {
+    pub(super) fn fixture() -> PathBuf {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos());
@@ -642,6 +698,7 @@ mod tests {
         let manifest = Manifest {
             notes: vec![NoteMeta {
                 id: note_id("A.md"),
+                source: String::new(),
                 digest: kobo_net::sha256::hex_digest(b"Alpha body.\n"),
                 path: "A.md".to_owned(),
                 title: "Alpha".to_owned(),
@@ -665,6 +722,7 @@ mod tests {
         let existing = Manifest {
             notes: vec![NoteMeta {
                 id: alpha_id.clone(),
+                source: String::new(),
                 digest: alpha_digest,
                 path: "Stash/Alpha.md".to_owned(),
                 title: "Alpha".to_owned(),
