@@ -7012,6 +7012,10 @@ mod tests {
 
     #[test]
     fn manual_clock_delivers_due_callbacks_before_return_and_capture_reads_do_not_tick() {
+        // The snapshots include Wi-Fi state. Keep the shared radio stable across reads.
+        let _radio = RADIO_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let clock = Arc::new(
             kobo_policy::clock::ManualClock::new(kobo_policy::clock::Snapshot {
                 unix_millis: 1_704_067_200_000,
