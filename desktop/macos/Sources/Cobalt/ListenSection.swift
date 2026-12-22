@@ -96,7 +96,7 @@ struct ListenSection: View {
         }
         .pickerStyle(.segmented)
         Picker("Sheet music".cobaltText, selection: $part) {
-            Text(band ? "Piano arrangement" : "All notes").tag("all")
+            Text(band ? "Piano arrangement".cobaltText : "All notes".cobaltText).tag("all")
             Text("Melody only".cobaltText).tag("melody")
         }
         TextField("Title".cobaltText, text: $title, prompt: Text("Required".cobaltText))

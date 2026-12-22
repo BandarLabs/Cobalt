@@ -105,7 +105,7 @@ struct DeckPanel: View {
     }
 
     private func pagePicker(_ layout: DeckLayout) -> some View {
-        Picker("Page", selection: $selected) {
+        Picker("Page".cobaltText, selection: $selected) {
             ForEach(layout.pages) { Text($0.name).tag($0.name) }
         }
     }
@@ -113,7 +113,7 @@ struct DeckPanel: View {
     private var presets: some View {
         Menu("Add Preset".cobaltText) {
             ForEach(["Media", "Focus", "Apps", "Home", "Build"], id: \.self) { name in
-                Button(name == "Build" ? "Build a Project…" : name == "Home" ? "Home Controls" : name) {
+                Button(name == "Build" ? "Build a Project…" : name == "Home" ? "Home Controls".cobaltText : name) {
                     preset(name)
                 }
                 .disabled(layout?.pages.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame } == true)
@@ -206,7 +206,7 @@ private struct PadEditor: View {
                     TextField("New page".cobaltText, text: $pad.page)
                     if pages.contains(pad.page) { Text("Choose a different page name.".cobaltText).foregroundStyle(.secondary) }
                 }
-                else { LabeledContent("Page", value: pad.page) }
+                else { LabeledContent("Page".cobaltText, value: pad.page) }
                 TextField("Label".cobaltText, text: $pad.label, prompt: Text("Up to 16 characters".cobaltText))
                 TextField("Description".cobaltText, text: $pad.detail, prompt: Text("Optional, up to 40 characters".cobaltText))
                 Picker("Icon".cobaltText, selection: $pad.icon) {
@@ -220,7 +220,7 @@ private struct PadEditor: View {
                     Text("Open Website".cobaltText).tag("url")
                     Text("Run Command".cobaltText).tag("run")
                 }.onChange(of: pad.kind) { _ in pad.value = "" }
-                TextField(pad.kind == "launch" ? "App name" : pad.kind == "url" ? "Web address" : "Command", text: $pad.value)
+                TextField(pad.kind == "launch" ? "App name" : pad.kind == "url" ? "Web address".cobaltText : "Command".cobaltText, text: $pad.value)
                 Toggle("Ask before running".cobaltText, isOn: $pad.confirm)
             }
             Text("Anyone using a paired Kobo can run this action on your Mac. Only save actions you trust.".cobaltText)

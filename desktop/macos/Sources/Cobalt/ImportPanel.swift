@@ -96,7 +96,7 @@ struct ImportPanel: View {
                     if app != .feeds { Toggle(replacement, isOn: $replace) }
                     HStack {
                         Spacer()
-                        Button(replace ? "Review and Send…" : InterfaceLanguage.format("Send to {0}", "\(target.reader)")) {
+                        Button(replace ? "Review and Send…".cobaltText : InterfaceLanguage.format("Send to {0}", "\(target.reader)")) {
                             if replace { confirming = true } else { send(file) }
                         }.buttonStyle(.borderedProminent)
                             .disabled(checkedOptions == nil || (app == .needles && checkedOptions != options)
@@ -105,8 +105,8 @@ struct ImportPanel: View {
                                 Button("Replace and Send".cobaltText, role: .destructive) { send(file) }
                             } message: {
                                 Text(app == .parser ? "Other stories will stay on your Kobo." :
-                                     app == .panels ? "Other comics waiting for import will be removed. Your library won’t change." :
-                                     "Only this item will remain. This can’t be undone.")
+                                     app == .panels ? "Other comics waiting for import will be removed. Your library won’t change.".cobaltText :
+                                     "Only this item will remain. This can’t be undone.".cobaltText)
                             }
                     }
                 }

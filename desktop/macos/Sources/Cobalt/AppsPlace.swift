@@ -54,7 +54,7 @@ struct AppsPlace: View {
                 if store.store.open == nil {
                     Picker("Show".cobaltText, selection: $desk.scope) {
                         ForEach(StoreScope.allCases) { scope in
-                            Text(scope.title).tag(scope)
+                            Text(scope.title.cobaltText).tag(scope)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -178,7 +178,7 @@ private struct AppsJob: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text(job.running ? job.title : job.ok == true ? "Finished." : "Some apps couldn’t be installed.")
+                Text(job.running ? job.title : job.ok == true ? "Finished.".cobaltText : "Some apps couldn’t be installed.".cobaltText)
                     .font(.headline)
                 Spacer(minLength: 8)
                 if !job.running {
@@ -226,15 +226,15 @@ private struct Browse: View {
                                 Button("All Categories".cobaltText) { category = nil }
                                 Divider()
                                 ForEach(available) { section in
-                                    Button(section.title) { category = section.id }
+                                    Button(section.title.cobaltText) { category = section.id }
                                 }
                             } label: {
-                                Label(selected?.title ?? "All Categories", systemImage: "line.3.horizontal.decrease.circle")
+                                Label((selected?.title ?? "All Categories").cobaltText, systemImage: "line.3.horizontal.decrease.circle")
                             }
                             .fixedSize()
                             Spacer()
                             let count = sections.reduce(0) { $0 + $1.entries.count }
-                            Text(count == 1 ? "1 app" : InterfaceLanguage.format("{0} apps", "\(count)"))
+                            Text(count == 1 ? "1 app".cobaltText : InterfaceLanguage.format("{0} apps", "\(count)"))
                                 .foregroundStyle(.secondary)
                         }
                         .padding(.top, 18)
@@ -313,7 +313,7 @@ private struct Browse: View {
     private func busy(_ text: String) -> some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text(text).foregroundStyle(.secondary)
+            Text(text.cobaltText).foregroundStyle(.secondary)
         }
     }
 
@@ -365,16 +365,16 @@ private struct AppCell: View {
                 store.open(app: entry.id)
             } label: {
                 HStack(alignment: .center, spacing: 12) {
-                    Picture(shot: entry.shots.first, title: entry.title, width: Self.thumb)
+                    Picture(shot: entry.shots.first, title: entry.title.cobaltText, width: Self.thumb)
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(entry.title)
+                        Text(entry.title.cobaltText)
                             .font(.headline)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                         if !entry.summary.isEmpty {
-                            Text(entry.summary)
+                            Text(entry.summary.cobaltText)
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(3)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .multilineTextAlignment(.leading)
                         }
                     }
@@ -384,7 +384,7 @@ private struct AppCell: View {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([entry.title, entry.summary, spoken(offer)].filter { !$0.isEmpty }.joined(separator: ". "))
+            .accessibilityLabel([entry.title.cobaltText, entry.summary.cobaltText, spoken(offer).cobaltText].filter { !$0.isEmpty }.joined(separator: ". "))
             .accessibilityHint("Opens the app’s page")
             action(offer)
         }
@@ -423,7 +423,7 @@ private struct AppCell: View {
             ProgressView()
                 .controlSize(.small)
                 .frame(minWidth: 44)
-                .accessibilityLabel(store.apps.removing == entry.id ? InterfaceLanguage.format("Removing {0}", "\(entry.title)") : InterfaceLanguage.format("Installing {0}", "\(entry.title)"))
+                .accessibilityLabel(store.apps.removing == entry.id ? InterfaceLanguage.format("Removing {0}", "\(entry.title.cobaltText)") : InterfaceLanguage.format("Installing {0}", "\(entry.title.cobaltText)"))
         } else {
             switch offer {
             case .get:
@@ -432,14 +432,14 @@ private struct AppCell: View {
                     .pill()
                     .controlSize(.small)
                     .disabled(store.appsBusy || locked)
-                    .accessibilityLabel(InterfaceLanguage.format("Install {0}", "\(entry.title)"))
+                    .accessibilityLabel(InterfaceLanguage.format("Install {0}", "\(entry.title.cobaltText)"))
             case .update:
                 Button("Update".cobaltText) { install() }
                     .buttonStyle(.bordered)
                     .pill()
                     .controlSize(.small)
                     .disabled(store.appsBusy || locked)
-                    .accessibilityLabel(InterfaceLanguage.format("Update {0} to {1}", "\(entry.title)", "\(entry.version)"))
+                    .accessibilityLabel(InterfaceLanguage.format("Update {0} to {1}", "\(entry.title.cobaltText)", "\(entry.version)"))
             case .installed:
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.secondary)
@@ -450,11 +450,11 @@ private struct AppCell: View {
                 // says why, where the button would be.
                 let note = StoreWords.cellNote(for: entry, target: store.storeTarget, hasCatalog: store.apps.catalog != nil)
                 if !note.isEmpty {
-                    Text(note)
+                    Text(note.cobaltText)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.trailing)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: 76, alignment: .trailing)
                         .fixedSize(horizontal: false, vertical: true)
                 }

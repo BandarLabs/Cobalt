@@ -108,11 +108,11 @@ private struct NoReader: View {
     var body: some View {
         switch Advice.absence(store.state) {
         case .blocked(let volume):
-            let advice = Privacy.blocked(volume: volume, origin: store.origin)
+            let advice = Privacy.blocked(volume: volume, origin: store.origin, language: InterfaceLanguage.presentation)
             EmptyState(advice.headline, message: advice.detail) {
                 ReaderShell(screen: .blank)
             } actions: {
-                Button(advice.button) { NSWorkspace.shared.open(advice.settings) }
+                Button(advice.button.cobaltText) { NSWorkspace.shared.open(advice.settings) }
             }
         case .unconnected:
             ConnectReader(tap: true)
@@ -182,7 +182,7 @@ private struct OneReader: View {
     var reader: Reader
 
     var body: some View {
-        let advice = Advice.standing(of: reader, on: store.computer)
+        let advice = Advice.standing(of: reader, on: store.computer, language: InterfaceLanguage.presentation)
         Page {
             ReaderHeader(screen: shellScreen(of: reader)) {
                 Text(reader.model).font(Faces.reader(26)).accessibilityAddTraits(.isHeader)
@@ -206,7 +206,7 @@ private struct OneReader: View {
                 } else if advice.primary != nil || linking || updatesComputer {
                     primaryActions(advice).controlSize(.large).padding(.top, 6)
                 } else if reader.cobalt != nil {
-                    Button("Manage Apps") { store.place = .apps }
+                    Button("Manage Apps".cobaltText) { store.place = .apps }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
                         .padding(.top, 6)
@@ -295,7 +295,7 @@ private struct OneReader: View {
             fact("On this Mac", store.computer?.release.map { "Cobalt \($0)" } ?? "No release")
             if reader.cobalt != nil || reader.backup != nil {
                 LabeledContent("Last backup".cobaltText) {
-                    Text(Advice.lastBackup(reader.backup))
+                    Text(Advice.lastBackup(reader.backup, language: InterfaceLanguage.presentation))
                         .monospacedDigit()
                     if reader.cobalt != nil {
                         // Reading only, so a reader mounted read-only can
@@ -572,8 +572,8 @@ extension Questions {
     static func renaming(_ name: String) -> (NSAlert, NSTextField) {
         let alert = NSAlert()
         alert.messageText = InterfaceLanguage.format("Rename “{0}”", "\(name)")
-        alert.addButton(withTitle: "Rename")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Rename".cobaltText)
+        alert.addButton(withTitle: "Cancel".cobaltText)
         let field = NSTextField(string: name)
         field.frame = NSRect(x: 0, y: 0, width: 228, height: 22)
         field.setAccessibilityLabel("New name")
@@ -585,9 +585,9 @@ extension Questions {
     static func forgetting(_ name: String) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = InterfaceLanguage.format("Forget “{0}”?", "\(name)")
-        alert.informativeText = "This Mac will stop sending files to your Kobo. Cobalt will stay installed."
-        alert.addButton(withTitle: "Forget")
-        alert.addButton(withTitle: "Cancel")
+        alert.informativeText = "This Mac will stop sending files to your Kobo. Cobalt will stay installed.".cobaltText
+        alert.addButton(withTitle: "Forget".cobaltText)
+        alert.addButton(withTitle: "Cancel".cobaltText)
         alert.buttons.first?.hasDestructiveAction = true
         return alert
     }

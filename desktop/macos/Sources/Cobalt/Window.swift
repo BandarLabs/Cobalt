@@ -35,7 +35,7 @@ struct RootView: View {
                     .navigationSubtitle(store.panelReader ?? "")
             } else {
                 detail
-                    .navigationTitle(store.place == .reader ? Chrome.readerTitle(store.chosen) : store.place.title.cobaltText)
+                    .navigationTitle(store.place == .reader ? store.chosen.reader?.model ?? Place.reader.title.cobaltText : store.place.title.cobaltText)
                     .navigationSubtitle(subtitle)
             }
         }
@@ -83,7 +83,7 @@ struct RootView: View {
         Chrome.subtitle(for: store.place, connected: store.link == .connected, state: store.state, chosen: store.chosen, send: store.send.info, now: store.clock,
                         wifiReader: store.wifiAppsReader,
                         route: store.wifiAppsReader.flatMap { store.reader.onWifi[$0]?.route } ?? .wifi,
-                        scanning: store.reader.onWifi.values.contains(.looking))
+                        scanning: store.reader.onWifi.values.contains(.looking), language: InterfaceLanguage.presentation)
     }
 
     @ViewBuilder
@@ -94,7 +94,7 @@ struct RootView: View {
                 ProgressView()
             }
         case .lost(let lost):
-            EmptyState(lost.headline, message: lost.detail) {
+            EmptyState(lost.headline(in: InterfaceLanguage.presentation), message: lost.detail) {
                 EmptySymbol("exclamationmark.triangle")
             } actions: {
                 Button("Start Again".cobaltText) { Task { await store.start() } }
@@ -103,7 +103,7 @@ struct RootView: View {
             }
         case .connected:
             if let trouble = store.versionTrouble, trouble.blocks {
-                EmptyState(trouble.headline, message: trouble.detail) {
+                EmptyState(trouble.headline, message: trouble.detail(in: InterfaceLanguage.presentation)) {
                     EmptySymbol("exclamationmark.triangle")
                 }
             } else {
@@ -112,7 +112,7 @@ struct RootView: View {
                 // way every other pane does and scrolls beneath the banner.
                 place.safeAreaInset(edge: .top, spacing: 0) {
                     if let trouble = store.versionTrouble {
-                        Banner(symbol: "exclamationmark.triangle.fill", caution: true, text: trouble.detail) {}
+                        Banner(symbol: "exclamationmark.triangle.fill", caution: true, text: trouble.detail(in: InterfaceLanguage.presentation)) {}
                     } else if let newer = store.newerInstalled, !updateIsSayingSo {
                         // An update has finished under this window, here or
                         // in a terminal. It is said in every place because
@@ -215,9 +215,8 @@ private struct Banner<Action: View>: View {
                     .symbolRenderingMode(.monochrome)
                     .foregroundStyle(caution ? Color.orange : Color.secondary)
                     .accessibilityHidden(true)
-                Text(text)
+                Text(text.cobaltText)
                     .font(.callout)
-                    .lineLimit(4)
                 Spacer(minLength: 8)
                 action
                     .controlSize(.small)
@@ -252,14 +251,14 @@ struct Sidebar: View {
                 Label {
                     if place == .reader {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(Chrome.readerTitle(store.chosen))
+                            Text(store.chosen.reader?.model ?? Place.reader.title.cobaltText)
                             if let status = readerStatus {
-                                Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Text(status.cobaltText).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .padding(.vertical, 3)
                     } else {
-                        Text(place.title)
+                        Text(place.title.cobaltText)
                     }
                 } icon: {
                     Image(systemName: symbol(for: place))
@@ -268,10 +267,10 @@ struct Sidebar: View {
                 .tag(SidebarItem.place(place))
             }
             ForEach(store.toolGroups) { group in
-                Section(group.id) {
+                Section(group.id.cobaltText) {
                     ForEach(group.tools) { app in
                         Label {
-                            Text(app.title)
+                            Text(app.title.cobaltText)
                         } icon: {
                             Image(systemName: app.symbol)
                                 .foregroundStyle(.secondary)

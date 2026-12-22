@@ -19,7 +19,7 @@ struct SidekickPanel: View {
             Section("Connection".cobaltText) {
                 LabeledContent("Mac helper".cobaltText) {
                     if let status {
-                        Label(status.running ? "Running" : "Stopped", systemImage: status.running ? "checkmark.circle" : "pause.circle")
+                        Label(status.running ? "Running".cobaltText : "Stopped".cobaltText, systemImage: status.running ? "checkmark.circle" : "pause.circle")
                         if status.running {
                             if status.managed {
                                 Button("Stop…".cobaltText) { stopping = true }
@@ -34,7 +34,7 @@ struct SidekickPanel: View {
                 }
                 if let status, status.running {
                     LabeledContent("Reader connection".cobaltText) {
-                        Text(status.watching.map { $0 ? "A reader is connected" : "Waiting for a reader" } ?? "Status unavailable")
+                        Text((status.watching.map { $0 ? "A reader is connected" : "Waiting for a reader" } ?? "Status unavailable").cobaltText)
                     }
                     if status.watching != true {
                         Text("Open Sidekick on your Kobo. Until it connects, requests stay in Terminal.".cobaltText)
@@ -146,7 +146,7 @@ struct PairSidekick: View {
                     Text("This updates the connection for Sidekick, Deck, Books and Paperterm. It replaces any previous Mac pairing for these apps.".cobaltText)
                         .fixedSize(horizontal: false, vertical: true)
                     Toggle("Use Tailscale only".cobaltText, isOn: $tailnet)
-                    Text(tailnet ? "Your Kobo will use only Tailscale to reach this Mac. Both devices need to be on your tailnet." : "To use your Kobo away from home, turn on Tailscale on both devices before pairing. Wi-Fi at home still works.")
+                    Text(tailnet ? "Your Kobo will use only Tailscale to reach this Mac. Both devices need to be on your tailnet.".cobaltText : "To use your Kobo away from home, turn on Tailscale on both devices before pairing. Wi-Fi at home still works.".cobaltText)
                         .foregroundStyle(.secondary)
                     HStack {
                         Spacer()

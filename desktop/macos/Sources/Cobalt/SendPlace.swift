@@ -127,7 +127,7 @@ struct SendPlace: View {
                     .disabled(busy)
                     .frame(maxWidth: 320)
                 } else if let reader = info.readers.first {
-                    Text(reader.name.lowercased() == "kobo" ? "Send to your Kobo" : InterfaceLanguage.format("Send to {0}", "\(reader.name)")).font(Faces.reader(22))
+                    Text(reader.name.lowercased() == "kobo" ? "Send to your Kobo".cobaltText : InterfaceLanguage.format("Send to {0}", "\(reader.name)")).font(Faces.reader(22))
                 }
                 Spacer(minLength: 0)
             }
@@ -155,9 +155,9 @@ private struct PrintingSection: View {
         Section {
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("1. On your Kobo, open Cobalt Settings → Wi-Fi and turn on Print to Kobo. Keep it awake on the same network as this Mac.")
-                    Text("2. Add your Kobo in Printers & Scanners. In the app you’re printing from, choose File → Print and fit the page to the paper size.")
-                    Text("3. Tap Allow on your Kobo if you recognize this Mac. Find the pages in Books → Printed.")
+                    Text("1. On your Kobo, open Cobalt Settings → Wi-Fi and turn on Print to Kobo. Keep it awake on the same network as this Mac.".cobaltText)
+                    Text("2. Add your Kobo in Printers & Scanners. In the app you’re printing from, choose File → Print and fit the page to the paper size.".cobaltText)
+                    Text("3. Tap Allow on your Kobo if you recognize this Mac. Find the pages in Books → Printed.".cobaltText)
                     if let settings = URL(string: "x-apple.systempreferences:com.apple.Print-Scan-Settings.extension") {
                         Link("Open Printers & Scanners", destination: settings)
                     }
@@ -224,9 +224,9 @@ private struct FileWell: View {
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(readers == 0 ? "Drop an article link" : "Drop a file or link here")
+                    Text(readers == 0 ? "Drop an article link".cobaltText : "Drop a file or link here".cobaltText)
                         .font(.title3.bold())
-                    Text(readers == 0 ? "Links are saved for later." : "Books, PDFs, comics and web articles")
+                    Text(readers == 0 ? "Links are saved for later.".cobaltText : "Books, PDFs, comics and web articles".cobaltText)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -265,7 +265,7 @@ private struct FileWell: View {
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
                     Button("Cancel".cobaltText, role: .cancel) { store.cancelFile() }
-                    Button(chosen?.replaces == nil ? "Send" : "Replace and Send") { Task { await store.confirmFile() } }
+                    Button(chosen?.replaces == nil ? "Send".cobaltText : "Replace and Send".cobaltText) { Task { await store.confirmFile() } }
                         .buttonStyle(.borderedProminent)
                         .disabled(chosen == nil || busy)
                 }
@@ -301,7 +301,7 @@ private struct WaitingSection: View {
             }
         } header: {
             HStack(alignment: .firstTextBaseline) {
-                Text(Chrome.waitingHeading(readers: info.readers, chosen: store.send.reader))
+                Text(Chrome.waitingHeading(readers: info.readers, chosen: store.send.reader, language: InterfaceLanguage.presentation))
                 Spacer(minLength: 8)
                 if !info.waiting.isEmpty {
                     Button("Send Now".cobaltText) { Task { await store.sendQueue() } }
@@ -314,7 +314,7 @@ private struct WaitingSection: View {
             if let background = info.background, background.supported, !info.waiting.isEmpty {
                 // When it goes without being asked, which is the one thing
                 // somebody looking at a list of waiting things wants to know.
-                Text(background.on ? "Sends automatically when your Kobo reconnects, even if Cobalt is closed." : "Keep Cobalt open to send these items when your Kobo reconnects.")
+                Text(background.on ? "Sends automatically when your Kobo reconnects, even if Cobalt is closed.".cobaltText : "Keep Cobalt open to send these items when your Kobo reconnects.".cobaltText)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -330,7 +330,7 @@ private struct WaitingSection: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(Advice.waitingFacts(item, readers: info.readers.count, now: store.clock))
+                Text(Advice.waitingFacts(item, readers: info.readers.count, now: store.clock, language: InterfaceLanguage.presentation))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -393,7 +393,7 @@ private struct SentSection: View {
                     Text("Recent Transfers".cobaltText)
                     Spacer(minLength: 8)
                     if history.count > Self.first {
-                        Button(all ? "Show Fewer" : "Show All") { all.toggle() }
+                        Button(all ? "Show Fewer".cobaltText : "Show All".cobaltText) { all.toggle() }
                             .buttonStyle(.link)
                             .font(.callout)
                     }
@@ -412,10 +412,10 @@ private struct SentSection: View {
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(item.failed ? Color.orange : Color.secondary)
                 .frame(width: 22)
-                .accessibilityLabel(item.failed ? "Not sent" : "Sent")
+                .accessibilityLabel(item.failed ? "Not sent".cobaltText : "Sent".cobaltText)
             VStack(alignment: .leading, spacing: 2) {
                 title(item)
-                Text(Advice.sentFacts(item, now: store.clock))
+                Text(Advice.sentFacts(item, now: store.clock, language: InterfaceLanguage.presentation))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 if let note = item.note, !note.isEmpty {
@@ -463,7 +463,7 @@ private struct BrowsersSection: View {
                 }
                 ForEach(list) { browser in
                     LabeledContent {
-                        Text(Chrome.browserState(browser))
+                        Text(Chrome.browserState(browser).cobaltText)
                     } label: {
                         BrowserLabel(browser: browser)
                     }
@@ -538,9 +538,9 @@ struct SendStatus: View {
         } else {
             Notice(job.whyFailed, kind: .caution)
             if Privacy.looksKeptOffNetwork(job.text) {
-                let advice = Privacy.localNetwork(origin: store.origin)
+                let advice = Privacy.localNetwork(origin: store.origin, language: InterfaceLanguage.presentation)
                 Notice(advice.headline, detail: advice.detail) {
-                    Button(advice.button) { NSWorkspace.shared.open(advice.settings) }
+                    Button(advice.button.cobaltText) { NSWorkspace.shared.open(advice.settings) }
                 }
             }
             details

@@ -81,7 +81,7 @@ public enum Advice {
         return .none
     }
 
-    public static func standing(of reader: Reader, on computer: Computer?) -> ReaderAdvice {
+    public static func standing(of reader: Reader, on computer: Computer?, language: DisplayLanguage = DisplayLanguage()) -> ReaderAdvice {
         let release = computer?.release
         let noRelease = computer?.releaseProblem ?? ""
         let refused = reader.supported ? "" : "Cobalt cannot be installed on this reader. \(Said.sentence(reader.refusal))"
@@ -102,8 +102,8 @@ public enum Advice {
             return ReaderAdvice(
                 // Where the window can do the updating, it is not sent to
                 // a terminal for it: the button is under the sentence.
-                reason: "Your Kobo runs a newer version of Cobalt than this Mac\(release.map { " (\($0))" } ?? ""). "
-                    + (computer?.update?.running == true ? "Update Cobalt on this Mac first." : "Run kobo update in Terminal first."),
+                reason: language.format("Your Kobo runs a newer version of Cobalt than this Mac{0}.", release.map { " (\($0))" } ?? "")
+                    + " " + language.text(computer?.update?.running == true ? "Update Cobalt on this Mac first." : "Run kobo update in Terminal first."),
                 primary: nil,
                 repair: false,
                 removable: true
@@ -151,11 +151,11 @@ public enum Advice {
 
     /// A size as a person reads it.
     /// The Last backup fact: when and how much, or Never.
-    public static func lastBackup(_ backup: ReaderBackup?) -> String {
-        guard let backup else { return "Never" }
+    public static func lastBackup(_ backup: ReaderBackup?, language: DisplayLanguage = DisplayLanguage()) -> String {
+        guard let backup else { return language.text("Never") }
         let size = fileSize(backup.bytes)
         guard let taken = ISO8601DateFormatter().date(from: backup.taken) else { return size }
-        return "\(taken.formatted(date: .abbreviated, time: .shortened)), \(size)"
+        return "\(taken.formatted(.dateTime.day().month().year().hour().minute().locale(language.locale ?? .current))), \(size)"
     }
 
     public static func fileSize(_ bytes: Int64?) -> String {
@@ -176,11 +176,11 @@ public enum Advice {
     /// before the bytes are sent, because the server refuses an oversized
     /// file by closing the connection, and that arrives as a broken
     /// connection with no reason attached.
-    public static func uploadRefusal(name: String?, size: Int64, limit: Int64?) -> String {
+    public static func uploadRefusal(name: String?, size: Int64, limit: Int64?, language: DisplayLanguage = DisplayLanguage()) -> String {
         guard let name else { return "Choose a file to send." }
-        if size == 0 { return "\(name) is empty. Choose a different file." }
+        if size == 0 { return language.format("{0} is empty. Choose a different file.", name) }
         if let limit, size > limit {
-            return "\(name) is too large to send here. Use kobo send in Terminal for files over \(fileSize(limit))."
+            return language.format("{0} is too large to send here. Use {1} in Terminal for files over {2}.", name, "kobo send", fileSize(limit))
         }
         return ""
     }
@@ -235,15 +235,23 @@ public enum Advice {
 
     /// How long ago something happened, in the roughest words that are
     /// still true. The kobo command lists the queue in the same words.
-    public static func age(since: Int?, now: Date) -> String {
+    public static func age(since: Int?, now: Date, language: DisplayLanguage = DisplayLanguage()) -> String {
         guard let since else { return "" }
         let seconds = max(0, Int(now.timeIntervalSince1970) - since)
         let (count, unit): (Int, String)
         switch seconds {
-        case ..<90: return "just now"
+        case ..<90: return language.text("just now")
         case ..<3_570: (count, unit) = ((seconds + 30) / 60, "minute")
         case ..<84_600: (count, unit) = ((seconds + 1_800) / 3_600, "hour")
         default: (count, unit) = ((seconds + 43_200) / 86_400, "day")
+        }
+        if let locale = language.locale {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.locale = locale
+            let component: Calendar.Component = unit == "minute" ? .minute : unit == "hour" ? .hour : .day
+            var components = DateComponents()
+            components.setValue(-count, for: component)
+            return formatter.localizedString(from: components)
         }
         return "\(count) \(unit)\(count == 1 ? "" : "s") ago"
     }
@@ -251,12 +259,12 @@ public enum Advice {
     /// When a reader last took something that had been waiting, as the one
     /// line under the reader's name. With several readers saved it says
     /// which, because the line stands under whichever is chosen.
-    public static func lastReached(_ reached: Reached, readers: Int, now: Date) -> String {
-        let when = age(since: reached.at, now: now)
+    public static func lastReached(_ reached: Reached, readers: Int, now: Date, language: DisplayLanguage = DisplayLanguage()) -> String {
+        let when = age(since: reached.at, now: now, language: language)
         if readers > 1, let reader = reached.reader, !reader.isEmpty {
-            return "“\(reader)” last reached \(when)"
+            return language.format("“{0}” last reached {1}", reader, when)
         }
-        return "Last reached \(when)"
+        return language.format("Last reached {0}", when)
     }
 
     /// The facts under a waiting thing's name: what it is, how large, where
@@ -264,37 +272,37 @@ public enum Advice {
     /// and how long it has waited. Only what is known is said.
     /// The line under something in the sent history: what it was, where
     /// from, and when, or that it was not sent.
-    public static func sentFacts(_ item: SentItem, now: Date) -> String {
+    public static func sentFacts(_ item: SentItem, now: Date, language: DisplayLanguage = DisplayLanguage()) -> String {
         var facts: [String] = []
         if item.failed {
-            facts.append("Not sent")
+            facts.append(language.text("Not sent"))
         } else {
-            facts.append(item.kind == "book" ? "Book" : "Article")
+            facts.append(language.text(item.kind == "book" ? "Book" : "Article"))
             if let site = item.site, !site.isEmpty { facts.append(site) }
         }
-        let age = age(since: item.at, now: now)
+        let age = age(since: item.at, now: now, language: language)
         if !age.isEmpty { facts.append(age) }
         return facts.joined(separator: " · ")
     }
 
-    public static func waitingFacts(_ item: WaitingItem, readers: Int, now: Date) -> String {
+    public static func waitingFacts(_ item: WaitingItem, readers: Int, now: Date, language: DisplayLanguage = DisplayLanguage()) -> String {
         var facts: [String] = []
         switch item.kind {
         case .article:
-            facts.append("Article")
+            facts.append(language.text("Article"))
             if let site = item.site, !site.isEmpty { facts.append(site) }
         case .book:
             let suffix = (item.file ?? "").split(separator: ".").last.map { $0.uppercased() } ?? ""
-            facts.append(["EPUB", "PDF"].contains(suffix) ? suffix : "Document")
+            facts.append(["EPUB", "PDF"].contains(suffix) ? suffix : language.text("Document"))
             if let bytes = item.bytes, bytes > 0 { facts.append(fileSize(bytes)) }
         case .app:
             if let bytes = item.bytes, bytes > 0 { facts.append(fileSize(bytes)) }
         }
-        if readers > 1, let reader = item.reader, !reader.isEmpty { facts.append("for “\(reader)”") }
-        let age = age(since: item.since, now: now)
+        if readers > 1, let reader = item.reader, !reader.isEmpty { facts.append(language.format("for “{0}”", reader)) }
+        let age = age(since: item.since, now: now, language: language)
         if !age.isEmpty { facts.append(age) }
         if let refused = item.refused, !refused.isEmpty {
-            facts.append("Couldn’t send · \(refused.hasSuffix(".") ? String(refused.dropLast()) : refused)")
+            facts.append(language.text("Couldn’t send") + " · \(refused.hasSuffix(".") ? String(refused.dropLast()) : refused)")
         }
         return facts.joined(separator: " · ")
     }

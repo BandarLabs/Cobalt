@@ -14,7 +14,7 @@ private struct SetupFlow<Content: View, Buttons: View>: View {
     var body: some View {
         Page {
             ReaderHeader(screen: screen) {
-                Text(title).font(Faces.reader(26)).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                Text(title.cobaltText).font(Faces.reader(26)).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                 if !subtitle.isEmpty { Text(subtitle).font(.headline).foregroundStyle(.secondary) }
             }
             VStack(alignment: .leading, spacing: 16) { content }
@@ -107,7 +107,7 @@ struct PlanPane: View {
             Button("Cancel".cobaltText, role: .cancel) { store.closePlan() }
                 .keyboardShortcut(.cancelAction)
                 .disabled(starting)
-            Button(verb, role: plan.undo ? .destructive : nil) {
+            Button(verb.cobaltText, role: plan.undo ? .destructive : nil) {
                 starting = true
                 Task {
                     await store.agreeToPlan()
@@ -124,8 +124,8 @@ struct PlanPane: View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: symbol).font(.title3).frame(width: 24).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.headline)
-                Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(title.cobaltText).font(.headline)
+                Text(text.cobaltText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityElement(children: .combine)

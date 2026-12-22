@@ -1,4 +1,5 @@
 import AppKit
+import CobaltKit
 import SwiftUI
 
 /// The app's language belongs to this Mac user. It never changes a reader's preferences.
@@ -10,10 +11,16 @@ enum InterfaceLanguage {
     static let key = "interfaceLanguage"
     static let languages = LocalizedWords.languages
     static let words: [String: [String]] = Dictionary(uniqueKeysWithValues:
-        LocalizedWords.table.split(separator: "\n").map { line in
-            let row = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            return (row[0], row)
-        }
+        // The table contains sentence templates. Command names and flags
+        // are shared by the English lookup key and every translation.
+        LocalizedWords.table
+            .replacingOccurrences(of: "{setupCommand}", with: "kobo setup --menu")
+            .replacingOccurrences(of: "{updateCommand}", with: "kobo update")
+            .replacingOccurrences(of: "{cli}", with: "kobo")
+            .split(separator: "\n").map { line in
+                let row = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+                return (row[0], row)
+            }
     )
 
     static func index(_ tag: String?) -> Int? {
@@ -23,25 +30,29 @@ enum InterfaceLanguage {
     static var selected: Int {
         if let stored = index(UserDefaults.standard.string(forKey: key)) { return stored }
         for tag in Locale.preferredLanguages {
-            if let match = index(tag) ?? index(String(tag.prefix(2))) { return match }
+            if let match = index(tag) { return match }
+            let language = tag.prefix { $0 != "-" && $0 != "_" }
+            if let match = languages.firstIndex(where: { $0.tag.prefix(while: { $0 != "-" }) == language }) {
+                return match
+            }
         }
         return 0
     }
 
-    // Insert values once, even when a name itself contains a placeholder.
+    static var locale: Locale { Locale(identifier: languages[selected].tag) }
+
+    static func timestamp(_ date: Date, today: Bool = false) -> String {
+        let style: Date.FormatStyle = today ? .dateTime : .dateTime.day().month().year()
+        return date.formatted(style.hour().minute().locale(locale))
+    }
+
+    static var presentation: DisplayLanguage {
+        let index = selected
+        return DisplayLanguage(locale: Locale(identifier: languages[index].tag)) { text($0, at: index) }
+    }
+
     static func format(_ source: String, _ values: String...) -> String {
-        let parts = text(source).components(separatedBy: "{")
-        var result = parts[0]
-        for part in parts.dropFirst() {
-            guard let close = part.firstIndex(of: "}"), let slot = Int(part[..<close]),
-                  values.indices.contains(slot) else {
-                result += "{" + part
-                continue
-            }
-            result += values[slot]
-            result += part[part.index(after: close)...]
-        }
-        return result
+        presentation.render(source, values)
     }
 
     static func text(_ source: String, at index: Int = selected) -> String {

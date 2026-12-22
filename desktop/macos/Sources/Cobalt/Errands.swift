@@ -116,7 +116,7 @@ struct ErrandPane: View {
             }
             Button("Cancel".cobaltText, role: .cancel) { store.closeErrand() }
                 .keyboardShortcut(.cancelAction)
-            Button(scene.verb) { Task { await store.startErrand() } }
+            Button(scene.verb.cobaltText) { Task { await store.startErrand() } }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(store.errand.starting || nobody)

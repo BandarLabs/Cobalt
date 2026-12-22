@@ -36,7 +36,7 @@ struct AppPanel: View {
                     .disabled(session.active != nil || store.panels.job?.running == true || store.send.job?.running == true)
             }
         }
-        .navigationTitle(app.title)
+        .navigationTitle(app.title.cobaltText)
         .toolbar {
             if store.sendableReaders.count > 1 {
                 Picker("Reader".cobaltText, selection: Binding(get: { store.panelReader ?? "" }, set: { name in
@@ -92,8 +92,8 @@ private struct ToolHeader: View {
                 .frame(width: 40)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(intro.title).font(Faces.reader(23)).accessibilityAddTraits(.isHeader)
-                Text(intro.detail)
+                Text(intro.title.cobaltText).font(Faces.reader(23)).accessibilityAddTraits(.isHeader)
+                Text(intro.detail.cobaltText)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -141,7 +141,7 @@ struct PanelJobRow: View {
             if job.running {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(job.title)
+                    Text(job.title.cobaltText)
                     Spacer(minLength: 8)
                     Elapsed(Said.elapsed(store.clock.timeIntervalSince(job.began)))
                 }
@@ -174,12 +174,14 @@ struct ReadAtRow<Value: Equatable & Sendable>: View {
 
     private func readAt(_ at: Date) -> String {
         let seconds = store.clock.timeIntervalSince(at)
-        return seconds < 60 ? "Updated just now" : InterfaceLanguage.format("Updated {0} ago", "\(Said.elapsed(seconds))")
+        return seconds < 60 ? "Updated just now".cobaltText : InterfaceLanguage.format("Updated {0} ago", "\(Said.elapsed(seconds))")
     }
 
     var body: some View {
         if !reading.busy, !reading.problem.isEmpty {
-            let last = reading.at.map { "Last updated " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
+            let last = reading.at.map {
+                InterfaceLanguage.format("Last updated {0}", InterfaceLanguage.timestamp($0))
+            } ?? ""
             Notice(reading.problem, detail: last, kind: .caution) {
                 Button("Try Again".cobaltText) { Task { await again() } }
             }
@@ -187,7 +189,7 @@ struct ReadAtRow<Value: Equatable & Sendable>: View {
             HStack(spacing: 8) {
                 if reading.busy {
                     ProgressView().controlSize(.small)
-                    Text(reading.at == nil ? "Loading…" : "Refreshing…")
+                    Text(reading.at == nil ? "Loading…".cobaltText : "Refreshing…".cobaltText)
                 } else if let at = reading.at {
                     Text(readAt(at))
                 }
@@ -227,7 +229,7 @@ func chooseFiles(_ types: [UTType], many: Bool = true, folders: Bool = false, pr
     panel.allowsMultipleSelection = many
     panel.canChooseDirectories = folders
     panel.canChooseFiles = !folders
-    panel.prompt = prompt
+    panel.prompt = prompt.cobaltText
     return panel.runModal() == .OK ? panel.urls : []
 }
 
@@ -345,7 +347,7 @@ private struct FramePanel: View {
                         Button("Preview Changes".cobaltText) { preview() }
                         Spacer(minLength: 0)
                         Button("Cancel".cobaltText) { reset() }
-                        Button(chosen == 1 ? "Send 1 Photo" : InterfaceLanguage.format("Send {0} Photos", "\(chosen)")) {
+                        Button(chosen == 1 ? "Send 1 Photo".cobaltText : InterfaceLanguage.format("Send {0} Photos", "\(chosen)")) {
                             if store.sendableReaders.count > 1 {
                                 askingReader = true
                             } else if replace {
@@ -402,7 +404,7 @@ private struct FramePanel: View {
     /// The album photos go into when none is named: the day they were
     /// sent, so each sending stays together on the reader.
     private var today: String {
-        store.clock.formatted(.dateTime.day().month(.wide).year())
+        store.clock.formatted(.dateTime.day().month(.wide).year().locale(InterfaceLanguage.locale))
     }
 
     private func preview() {
@@ -460,7 +462,7 @@ private struct FrameShelfSection: View {
                                     if selection.contains(photo.id) { selection.remove(photo.id) } else { selection.insert(photo.id) }
                                 }
                                 .contextMenu {
-                                    Button(selection.contains(photo.id) && selection.count > 1 ? InterfaceLanguage.format("Delete {0} Photos…", "\(selection.count)") : "Delete…") {
+                                    Button(selection.contains(photo.id) && selection.count > 1 ? InterfaceLanguage.format("Delete {0} Photos…", "\(selection.count)") : "Delete…".cobaltText) {
                                         if !selection.contains(photo.id) { selection = [photo.id] }
                                         confirmingDelete = true
                                     }
@@ -473,11 +475,11 @@ private struct FrameShelfSection: View {
                 }
                 if !selection.isEmpty {
                     HStack {
-                        Text(selection.count == 1 ? "1 photo selected" : InterfaceLanguage.format("{0} photos selected", "\(selection.count)"))
+                        Text(selection.count == 1 ? "1 photo selected".cobaltText : InterfaceLanguage.format("{0} photos selected", "\(selection.count)"))
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 8)
                         Button("Deselect All".cobaltText) { selection = [] }
-                        Button(selection.count == 1 ? "Delete 1 Photo…" : InterfaceLanguage.format("Delete {0} Photos…", "\(selection.count)")) { confirmingDelete = true }
+                        Button(selection.count == 1 ? "Delete 1 Photo…".cobaltText : InterfaceLanguage.format("Delete {0} Photos…", "\(selection.count)")) { confirmingDelete = true }
                     }
                     .disabled(changing)
                 }
@@ -554,7 +556,7 @@ private struct FrameTile: View {
 
     private var taken: String {
         guard let seconds = photo.taken, seconds > 0 else { return " " }
-        return Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(.dateTime.day().month(.abbreviated).year(.twoDigits))
+        return Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(.dateTime.day().month(.abbreviated).year(.twoDigits).locale(InterfaceLanguage.locale))
     }
 }
 
@@ -597,7 +599,7 @@ private struct MusicStandPanel: View {
                         .disabled(!pages.isEmpty && cleanTitle.isEmpty)
                         Spacer(minLength: 0)
                         Button("Cancel".cobaltText) { reset() }
-                        Button(replace ? "Review and Send…" : "Send Scores") {
+                        Button(replace ? "Review and Send…".cobaltText : "Send Scores".cobaltText) {
                             if store.sendableReaders.count > 1 { askingReader = true }
                             else if replace { confirmingReplace = true }
                             else { send() }
@@ -624,7 +626,7 @@ private struct MusicStandPanel: View {
                         Text("No scores on your Kobo yet.".cobaltText).foregroundStyle(.secondary)
                     }
                     ForEach(shelf.scores) { score in
-                        LabeledContent(score.title, value: score.pages == 1 ? "1 page" : InterfaceLanguage.format("{0} pages", "\(score.pages)"))
+                        LabeledContent(score.title, value: score.pages == 1 ? "1 page".cobaltText : InterfaceLanguage.format("{0} pages", "\(score.pages)"))
                             .contextMenu {
                                 Button("Remove from Music Stand".cobaltText) {
                                     Task { await store.changeReader("musicstand.rm", to: score.id) }
@@ -718,7 +720,7 @@ private struct VaultPanel: View {
         Sections {
             Section("Notes on This Mac".cobaltText) {
                 if !store.panels.vaults.isEmpty {
-                    Picker("Vault", selection: Binding(get: { folder ?? "" }, set: { choose($0.isEmpty ? nil : $0) })) {
+                    Picker("Vault".cobaltText, selection: Binding(get: { folder ?? "" }, set: { choose($0.isEmpty ? nil : $0) })) {
                         if folder == nil { Text("Choose a vault".cobaltText).tag("") }
                         ForEach(store.panels.vaults) { vault in
                             Text(vault.name).tag(vault.path)
@@ -742,7 +744,7 @@ private struct VaultPanel: View {
                     HStack {
                         Spacer(minLength: 0)
                         Button("Preview Changes".cobaltText) { send(plan: true) }
-                        Button(replace ? "Review and Send…" : "Send Notes") {
+                        Button(replace ? "Review and Send…".cobaltText : "Send Notes".cobaltText) {
                             if store.sendableReaders.count > 1 { askingReader = true }
                             else if replace { confirmingDeletion = true }
                             else { send(plan: false) }
@@ -776,7 +778,7 @@ private struct VaultPanel: View {
                         LabeledContent("Notes".cobaltText, value: "\(shelf.notes.count)")
                         // Folder by folder only when there is more than one.
                         ForEach(shelf.folders.count > 1 ? shelf.folders : [], id: \.name) { folder in
-                            LabeledContent(folder.name.isEmpty ? "Top Level" : folder.name, value: "\(folder.count)")
+                            LabeledContent(folder.name.isEmpty ? "Top Level".cobaltText : folder.name, value: "\(folder.count)")
                         }
                     }
                 }
@@ -917,7 +919,7 @@ private struct FlashcardsPanel: View {
                     if job.running {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text(job.title)
+                            Text(job.title.cobaltText)
                         }
                     } else if job.ok == true {
                         let result = job.text.split(separator: "\n").last { $0.hasPrefix("Flashcards: ") }
@@ -1125,7 +1127,7 @@ private struct PapertermPanel: View {
                 if let state {
                     LabeledContent("Pairing".cobaltText, value: pairing(state))
                     LabeledContent("Stream".cobaltText, value: stream(state))
-                    DisclosureGroup("Connection details") {
+                    DisclosureGroup("Connection details".cobaltText) {
                         if let hosts = pairedHosts(state) {
                             LabeledContent("Paired addresses".cobaltText) {
                                 Text(hosts).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -1145,7 +1147,7 @@ private struct PapertermPanel: View {
                 }
                 HStack {
                     Spacer(minLength: 0)
-                    Button(state?.reaches == false ? "Pair and Open Terminal" : "Open Terminal") {
+                    Button(state?.reaches == false ? "Pair and Open Terminal".cobaltText : "Open Terminal".cobaltText) {
                         Task { await store.openPaperterm() }
                     }
                     .buttonStyle(.borderedProminent)
@@ -1192,7 +1194,7 @@ private struct PapertermPanel: View {
         guard let since = listener.since else { return "Running" }
         let start = Date(timeIntervalSince1970: TimeInterval(since))
         let today = Calendar.current.isDate(start, inSameDayAs: store.clock)
-        return InterfaceLanguage.format("Running since {0}", "\(start.formatted(date: today ? .omitted : .abbreviated, time: .shortened))")
+        return InterfaceLanguage.format("Running since {0}", InterfaceLanguage.timestamp(start, today: today))
     }
 }
 
@@ -1224,11 +1226,11 @@ private struct SyncPanel: View {
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
-                            Button(linked == nil ? "Choose…" : "Change…") { link(folder.which) }
+                            Button(linked == nil ? "Choose…".cobaltText : "Change…".cobaltText) { link(folder.which) }
                                 .disabled(busy)
                         }
                     } label: {
-                        Text(folder.title)
+                        Text(folder.title.cobaltText)
                         if let linked {
                             Text(state(linked))
                         }

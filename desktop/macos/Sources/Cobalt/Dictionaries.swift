@@ -112,9 +112,9 @@ extension Questions {
     static func removal(ofDictionary name: String) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = InterfaceLanguage.format("Remove “{0}” from this reader?", "\(name)")
-        alert.informativeText = "Your Kobo will stop using this dictionary for lookups."
-        alert.addButton(withTitle: "Remove")
-        alert.addButton(withTitle: "Cancel")
+        alert.informativeText = "Your Kobo will stop using this dictionary for lookups.".cobaltText
+        alert.addButton(withTitle: "Remove".cobaltText)
+        alert.addButton(withTitle: "Cancel".cobaltText)
         alert.buttons.first?.hasDestructiveAction = true
         return alert
     }
@@ -136,8 +136,8 @@ extension Questions {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.tabSeparatedText, .zip]
-        panel.message = "Choose a .tsv dictionary, or a StarDict dictionary in a .zip."
-        panel.prompt = "Install"
+        panel.message = "Choose a .tsv dictionary, or a StarDict dictionary in a .zip.".cobaltText
+        panel.prompt = "Install".cobaltText
         // Taken as the panel opens, for the same reason as a removal.
         guard let pin = store.dictionaryPin else { return }
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }

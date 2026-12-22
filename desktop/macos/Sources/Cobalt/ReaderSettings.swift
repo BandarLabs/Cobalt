@@ -57,7 +57,7 @@ struct ReaderSettingsSheet: View {
                 .padding(.top, 16)
             if !unanswered {
                 Picker("Reader settings".cobaltText, selection: $desk.settingsTab) {
-                    ForEach(ReaderSettingsTab.allCases) { tab in Text(tab.rawValue).tag(tab) }
+                    ForEach(ReaderSettingsTab.allCases) { tab in Text(tab.rawValue.cobaltText).tag(tab) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -112,11 +112,11 @@ struct ReaderSettingsSheet: View {
             HStack {
                 if store.panels.changing != nil {
                     ProgressView().controlSize(.small)
-                    Text(store.panels.changing == Companion.updateNow ? "Checking for updates…" : InterfaceLanguage.format("Saving on {0}…", "\(name)")).foregroundStyle(.secondary)
+                    Text(store.panels.changing == Companion.updateNow ? "Checking for updates…".cobaltText : InterfaceLanguage.format("Saving on {0}…", "\(name)")).foregroundStyle(.secondary)
                 } else if !store.panels.problem.isEmpty {
                     ProblemRow(text: store.panels.problem)
                 } else if !unanswered, let status = syncStatus {
-                    Label(status.text, systemImage: status.symbol)
+                    Label(status.text.cobaltText, systemImage: status.symbol)
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -256,7 +256,7 @@ private struct SleepSection: View {
                         set: { minutes in Task { await store.changeReader("sleep.after", to: String(minutes)) } }
                     )) {
                         ForEach(sleep.afterChoices, id: \.self) { minutes in
-                            Text(minutes == 60 ? "1 hour" : InterfaceLanguage.format("{0} minutes", "\(minutes)")).tag(minutes)
+                            Text(minutes == 60 ? "1 hour".cobaltText : InterfaceLanguage.format("{0} minutes", "\(minutes)")).tag(minutes)
                         }
                     }
                     .disabled(changing)
@@ -348,8 +348,8 @@ private struct WallpaperSection: View {
                 }
                 .pickerStyle(.segmented)
                 Text(dynamic
-                     ? "These scenes refresh while your Kobo sleeps in Cobalt. Some use Wi-Fi. Previews show example data."
-                     : "One picture per sleep. Random pictures includes photos you sent as wallpapers.")
+                     ? "These scenes refresh while your Kobo sleeps in Cobalt. Some use Wi-Fi. Previews show example data.".cobaltText
+                     : "One picture per sleep. Random pictures includes photos you sent as wallpapers.".cobaltText)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if dynamic, wallpaper.mode != nil {
@@ -363,7 +363,7 @@ private struct WallpaperSection: View {
                     .disabled(changing)
                 }
                 if let selected, selected.isDynamic == dynamic, let hint = selected.hint {
-                    Text(hint).font(.callout)
+                    Text(hint.cobaltText).font(.callout)
                 }
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                     ForEach(wallpaper.pictures.filter { $0.isDynamic == dynamic }) { picture in
@@ -382,7 +382,7 @@ private struct WallpaperSection: View {
                                 }
                             }
                         }
-                        .help(picture.hint ?? picture.title)
+                        .help((picture.hint ?? picture.title).cobaltText)
                         .task { await store.loadSleepPicture(picture.name) }
                     }
                 }
@@ -472,15 +472,15 @@ private struct WallpaperSection: View {
                         RoundedRectangle(cornerRadius: 6)
                             .strokeBorder(picture.chosen ? Color.accentColor : Color.secondary.opacity(0.3), lineWidth: picture.chosen ? 3 : 1)
                     }
-                    Text(picture.title)
+                    Text(picture.title.cobaltText)
                         .font(.caption)
-                        .lineLimit(2, reservesSpace: true)
+                        .fixedSize(horizontal: false, vertical: true)
                         .multilineTextAlignment(.center)
                         .frame(width: 68)
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(picture.title)
+            .accessibilityLabel(picture.title.cobaltText)
             .accessibilityAddTraits(picture.chosen ? .isSelected : [])
         }
     }
@@ -522,8 +522,8 @@ private struct UpdatesSection: View {
                 .pickerStyle(.segmented)
                 .disabled(changing || store.panels.updates.busy)
                 Text(updates.channel == "beta"
-                     ? "Your Kobo gets new features early. Switching to Stable won’t downgrade the installed version."
-                     : "Your Kobo gets stable releases. This Mac’s update channel is unchanged.")
+                     ? "Your Kobo gets new features early. Switching to Stable won’t downgrade the installed version.".cobaltText
+                     : "Your Kobo gets stable releases. This Mac’s update channel is unchanged.".cobaltText)
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             ReadAtRow(reading: store.panels.updates) { await store.loadUpdates() }
@@ -551,7 +551,7 @@ private struct SoftwareUpdateSection: View {
             if let updates = store.panels.updates.value {
                 if let notes = reading.value, notes.channel == updates.channel {
                     if let installed = notes.installed {
-                        LabeledContent(reading.problem.isEmpty ? "Installed on your Kobo" : "Last seen on your Kobo",
+                        LabeledContent(reading.problem.isEmpty ? "Installed on your Kobo".cobaltText : "Last seen on your Kobo".cobaltText,
                                        value: "Cobalt \(installed)")
                     }
                     if reading.problem.isEmpty {
@@ -687,8 +687,8 @@ private struct BackupSection: View {
     private var busy: Bool { store.panels.job?.running == true }
 
     private var lastSaid: String {
-        guard let backup, let date = backup.takenDate else { return "Never" }
-        let when = date.formatted(.relative(presentation: .named))
+        guard let backup, let date = backup.takenDate else { return "Never".cobaltText }
+        let when = date.formatted(.relative(presentation: .named).locale(InterfaceLanguage.locale))
         return "\(when), \(ByteCountFormatter.string(fromByteCount: Int64(backup.bytes), countStyle: .file))"
     }
 
@@ -728,7 +728,7 @@ private struct BackupSection: View {
             }
         } message: {
             if asking == "restore" {
-                Text(InterfaceLanguage.format("Restore app data from {0}. Close Cobalt on your Kobo and leave Wi-Fi on. Cobalt will back up the current data before restoring.", "\(backup?.takenDate?.formatted(date: .abbreviated, time: .shortened) ?? "before")"))
+                Text(InterfaceLanguage.format("Restore app data from {0}. Close Cobalt on your Kobo and leave Wi-Fi on. Cobalt will back up the current data before restoring.", backup?.takenDate.map { InterfaceLanguage.timestamp($0) } ?? "Last backup".cobaltText))
             } else {
                 Text("Repair restores the Cobalt shortcut in the Kobo menu. Cobalt backs up your data first and leaves app data intact.".cobaltText)
             }

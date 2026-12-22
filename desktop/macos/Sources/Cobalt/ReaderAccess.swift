@@ -49,7 +49,7 @@ struct AccessPanel: View {
     @State private var pem: URL?
     @State private var installing = false
     @State private var removing = false
-    private let names = ["openai", "anthropic", "gemini", "exa", "elevenlabs", "lichess", "ravelry"]
+    private let names = ["openai", "anthropic", "gemini", "exa", "elevenlabs", "lichess", "Needles".cobaltText, "ravelry"]
     private var command: String { certificate ? "trust" : "secret" }
     private var validName: Bool {
         !name.isEmpty && !name.hasPrefix("-") && name.count <= 64 &&
@@ -64,7 +64,7 @@ struct AccessPanel: View {
                     Text("Certificates".cobaltText).tag(true)
                 }.pickerStyle(.segmented).labelsHidden()
                 HStack {
-                    TextField("Name".cobaltText, text: $name, prompt: Text(certificate ? "e.g. homeassistant" : "e.g. openai"))
+                    TextField("Name".cobaltText, text: $name, prompt: Text(InterfaceLanguage.format("e.g. {0}", certificate ? "homeassistant" : "openai")))
                     if !certificate {
                         Menu("Service".cobaltText) {
                             ForEach(names, id: \.self) { key in Button(key) { name = key } }
@@ -79,19 +79,22 @@ struct AccessPanel: View {
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 } else {
                     SecureField("API key".cobaltText, text: $value)
-                    Text("Chat uses openai, anthropic or gemini. Audiobooks uses exa, openai and elevenlabs. Use lichess for Lichess and ravelry for Needles.".cobaltText)
+                    Text(InterfaceLanguage.format(
+                        "Chat: {0}. Audiobooks: {1}. Lichess: {2}. {3}: {4}.",
+                        "openai, anthropic, gemini", "exa, openai, elevenlabs", "lichess", "Needles".cobaltText, "ravelry"
+                    ))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
                     Button("Remove…".cobaltText, role: .destructive) { removing = true }.disabled(!validName)
                     Spacer()
-                    Button(certificate ? "Trust Certificate…" : "Save Key…") { installing = true }
+                    Button(certificate ? "Trust Certificate…".cobaltText : "Save Key…".cobaltText) { installing = true }
                         .buttonStyle(.borderedProminent)
                         .disabled(!validName || (certificate ? pem == nil : value.isEmpty))
                 }
             }
             Section(InterfaceLanguage.format("On {0}", "\(target.reader)")) {
-                Button(certificate ? "List Trusted Certificates" : "List Key Names") {
+                Button(certificate ? "List Trusted Certificates".cobaltText : "List Key Names".cobaltText) {
                     session.submit(target, InterfaceLanguage.format("Checking {0}…", "\(target.reader)"), ToolCommand([command, "list"], reader: target.reader))
                 }
             }
@@ -100,9 +103,9 @@ struct AccessPanel: View {
         .onChange(of: name) { _ in value = "" }
         .alert(InterfaceLanguage.format("Save “{0}” on {1}?", "\(name)", "\(target.reader)"), isPresented: $installing) {
             Button("Cancel".cobaltText, role: .cancel) {}
-            Button(certificate ? "Trust" : "Save") { save() }
+            Button(certificate ? "Trust".cobaltText : "Save".cobaltText) { save() }
         } message: {
-            Text(certificate ? "Your Kobo will trust this certificate for secure connections. This replaces any certificate with the same name." : "This replaces any existing key with the same name.")
+            Text(certificate ? "Your Kobo will trust this certificate for secure connections. This replaces any certificate with the same name.".cobaltText : "This replaces any existing key with the same name.".cobaltText)
         }
         .alert(InterfaceLanguage.format("Remove “{0}” from {1}?", "\(name)", "\(target.reader)"), isPresented: $removing) {
             Button("Cancel".cobaltText, role: .cancel) {}

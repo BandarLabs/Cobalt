@@ -308,13 +308,13 @@ struct GeneralSettings: View {
                 }
             }
         case .connecting:
-            ProgressView("Connecting to the Mac helper…").controlSize(.small)
+            ProgressView("Connecting to the Mac helper…".cobaltText).controlSize(.small)
         case .disconnected(let lost):
             if case .missing = lost.reason {
-                installation(lost.headline)
+                installation(lost.headline(in: InterfaceLanguage.presentation))
             } else {
-                LabeledContent(lost.headline) {
-                    Button("Reconnect") { Task { await store.start() } }
+                LabeledContent(lost.headline(in: InterfaceLanguage.presentation)) {
+                    Button("Reconnect".cobaltText) { Task { await store.start() } }
                 }
             }
         case .busy:
@@ -336,7 +336,7 @@ struct GeneralSettings: View {
 
     private func installation(_ reason: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(reason).fontWeight(.medium)
+            Text(reason.cobaltText).fontWeight(.medium)
             if let app = desk.installedApp {
                 Text("Switch to the installed copy to check for updates. This window will close.".cobaltText)
                     .foregroundStyle(.secondary)
@@ -413,7 +413,7 @@ private struct BrowserSection: View {
                 if store.browser.busy == browser.id {
                     ProgressView().controlSize(.small)
                 }
-                Button(browser.setUp ? "Remove" : "Set Up") {
+                Button(browser.setUp ? "Remove".cobaltText : "Set Up".cobaltText) {
                     Task { await store.change(browser: browser, setUp: !browser.setUp) }
                 }
                 .disabled(store.browser.busy != nil)
@@ -423,16 +423,16 @@ private struct BrowserSection: View {
                 .accessibilityLabel(browser.setUp ? InterfaceLanguage.format("Remove Send to Kobo from {0}", "\(browser.title)") : InterfaceLanguage.format("Set up Send to Kobo in {0}", "\(browser.title)"))
             } label: {
                 BrowserLabel(browser: browser)
-                Text(Chrome.browserState(browser))
+                Text(Chrome.browserState(browser).cobaltText)
             }
             if browser.setUp, !browser.contacted, !step.instruction.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Prose(step.paths.isEmpty ? step.instruction : InterfaceLanguage.format("In {0}, finish setup. {1}", "\(browser.title)", "\(step.instruction)"))
+                    Prose(step.paths.isEmpty ? step.instruction : InterfaceLanguage.format("In {0}, finish setup. {1}", "\(browser.title)", step.instruction.cobaltText))
                     ForEach(step.paths, id: \.self) { path in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             CodeLine(path)
                             Spacer(minLength: 0)
-                            Button(copied ? "Copied" : "Copy") {
+                            Button(copied ? "Copied".cobaltText : "Copy".cobaltText) {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(path, forType: .string)
                                 copied = true
@@ -453,7 +453,7 @@ private struct BrowserSection: View {
                         }
                     }
                     ForEach(step.notes, id: \.self) { note in
-                        Text(note)
+                        Text(note.cobaltText)
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -461,7 +461,7 @@ private struct BrowserSection: View {
                 }
             }
             if !said.isEmpty {
-                Text(said)
+                Text(said.cobaltText)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

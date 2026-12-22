@@ -89,19 +89,19 @@ enum Questions {
     static func alert(for question: QuitQuestion) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = question.title
-        alert.informativeText = question.detail
-        alert.addButton(withTitle: question.stay)
-        alert.addButton(withTitle: question.leave)
+        alert.messageText = question.title.cobaltText
+        alert.informativeText = question.detail.cobaltText
+        alert.addButton(withTitle: question.stay.cobaltText)
+        alert.addButton(withTitle: question.leave.cobaltText)
         return alert
     }
 
     static func removal(of title: String) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = InterfaceLanguage.format("Remove {0} from this reader?", "\(title)")
-        alert.informativeText = "Its data is kept."
-        alert.addButton(withTitle: "Remove")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = InterfaceLanguage.format("Remove {0} from this reader?", title.cobaltText)
+        alert.informativeText = "Its data is kept.".cobaltText
+        alert.addButton(withTitle: "Remove".cobaltText)
+        alert.addButton(withTitle: "Cancel".cobaltText)
         alert.buttons.first?.hasDestructiveAction = true
         return alert
     }
@@ -123,8 +123,8 @@ enum Questions {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.message = "Choose a file to send to your Kobo."
-        panel.prompt = "Send"
+        panel.message = "Choose a file to send to your Kobo.".cobaltText
+        panel.prompt = "Send".cobaltText
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let url = panel.url else { return }
@@ -194,18 +194,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             appVersion: version,
             origin: launch.origin
         ) { await launch.connect() }
+        store.language = InterfaceLanguage.presentation
         launch.whenServerStops = { [weak self] said in self?.store.serverStopped(said: said) }
 
         NSApp.mainMenu = Menus.build(for: self)
         NotificationCenter.default.publisher(for: .cobaltLanguageChanged)
             .sink { [weak self] _ in
                 guard let self else { return }
+                self.store.language = InterfaceLanguage.presentation
                 NSApp.mainMenu = Menus.build(for: self)
                 if let tabs = self.settings?.contentViewController as? NSTabViewController {
                     for (item, tab) in zip(tabs.tabViewItems, SettingsWindow.Tab.allCases) {
                         item.label = tab.title
                     }
-                    self.settings?.title = SettingsWindow.Tab.general.title
+                    if let title = tabs.tabView.selectedTabViewItem?.label { self.settings?.title = title }
                 }
             }.store(in: &watching)
         window = MainWindow.make(store: store, desk: desk)
@@ -633,8 +635,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 let panel = NSSavePanel()
                 panel.nameFieldStringValue = "cobalt-report.txt"
                 panel.allowedContentTypes = [.plainText]
-                panel.message = "Includes version numbers, item counts and file types. Excludes file contents, keys, full serial numbers and paths."
-                panel.prompt = "Save"
+                panel.message = "Includes version numbers, item counts and file types. Excludes file contents, keys, full serial numbers and paths.".cobaltText
+                panel.prompt = "Save".cobaltText
                 panel.beginSheetModal(for: window) { [weak self] response in
                     guard response == .OK, let url = panel.url else { return }
                     do {
@@ -690,7 +692,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(checkAgain(_:)):
             return working
         case #selector(installCobalt(_:)):
-            item.title = advice?.primary == .update ? "Update Cobalt…" : advice?.repair == true ? "Install Cobalt Again…" : "Install Cobalt…"
+            item.title = (advice?.primary == .update ? "Update Cobalt…" : advice?.repair == true ? "Install Cobalt Again…" : "Install Cobalt…").cobaltText
             return working && !readerBusy && reader?.writable != false && (advice?.primary != nil || advice?.repair == true)
         case #selector(removeCobalt(_:)):
             return working && !readerBusy && reader?.writable != false && advice?.removable == true
@@ -698,7 +700,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return working && reader != nil && store.computer?.ejects == true && !store.running.contains { $0.kind == .reader }
         case #selector(updateComputer(_:)):
             // General settings explains how to recover when an update can’t run.
-            item.title = store.macUpdateState == .updating ? "Show Mac Update Progress…" : "Update Cobalt on This Mac…"
+            item.title = (store.macUpdateState == .updating ? "Show Mac Update Progress…" : "Update Cobalt on This Mac…").cobaltText
             return true
         case #selector(checkReader(_:)):
             return working && store.errand.job?.running != true
@@ -719,7 +721,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return working && appsTarget != nil && !store.storefront.updates.isEmpty
         case #selector(getOpenApp(_:)):
             let offer = openApp.map { StoreWords.offer(for: $0, target: store.storeTarget, hasCatalog: store.apps.catalog != nil) }
-            item.title = offer == .update ? "Update" : "Install"
+            item.title = (offer == .update ? "Update" : "Install").cobaltText
             return working && appsTarget != nil && (offer == .get || offer == .update)
         case #selector(removeOpenApp(_:)):
             return working && appsTarget != nil && openApp?.isInstalled == true
@@ -756,33 +758,33 @@ enum Menus {
         app.addItem(.separator())
         app.addItem(item("Settings…", #selector(AppDelegate.showSettings(_:)), ",", target: delegate))
         app.addItem(.separator())
-        let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
-        services.submenu = NSMenu(title: "Services")
+        let services = NSMenuItem(title: "Services".cobaltText, action: nil, keyEquivalent: "")
+        services.submenu = NSMenu(title: "Services".cobaltText)
         NSApp.servicesMenu = services.submenu
         app.addItem(services)
         app.addItem(.separator())
-        app.addItem(withTitle: "Hide Cobalt", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Hide Cobalt".cobaltText, action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
-        app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "Show All".cobaltText, action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        app.addItem(withTitle: "Quit Cobalt", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: "Quit Cobalt".cobaltText, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         let file = menu("File", in: bar)
         file.addItem(item("Send File…", #selector(AppDelegate.sendFile(_:)), "o", target: delegate))
         file.addItem(item("Send Web Address…", #selector(AppDelegate.sendWebAddress(_:)), "l", target: delegate))
         file.addItem(item("Send Waiting Items Now", #selector(AppDelegate.sendWaiting(_:)), "d", [.command, .shift], target: delegate))
         file.addItem(.separator())
-        file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        file.addItem(withTitle: "Close Window".cobaltText, action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
 
         let edit = menu("Edit", in: bar)
-        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Undo".cobaltText, action: Selector(("undo:")), keyEquivalent: "z")
         edit.addItem(item("Redo", Selector(("redo:")), "z", [.command, .shift]))
         edit.addItem(.separator())
-        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "")
-        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: "Cut".cobaltText, action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy".cobaltText, action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste".cobaltText, action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Delete".cobaltText, action: #selector(NSText.delete(_:)), keyEquivalent: "")
+        edit.addItem(withTitle: "Select All".cobaltText, action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(.separator())
         edit.addItem(item("Find an App…", #selector(AppDelegate.findApp(_:)), "f", target: delegate))
 
@@ -830,10 +832,10 @@ enum Menus {
         apps.addItem(item("Remove…", #selector(AppDelegate.removeOpenApp(_:)), "", target: delegate))
 
         let window = menu("Window", in: bar)
-        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        window.addItem(withTitle: "Minimize".cobaltText, action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: "Zoom".cobaltText, action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         window.addItem(.separator())
-        window.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        window.addItem(withTitle: "Bring All to Front".cobaltText, action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         NSApp.windowsMenu = window
 
         let help = menu("Help", in: bar)

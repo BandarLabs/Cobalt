@@ -77,7 +77,7 @@ struct LibraryActions: View {
                             }
                         }
                         ForEach(sync.folders.filter { ["vault", "frame"].contains($0.which) }) { folder in
-                            Button(folder.which == "vault" ? "Prepare Notes for Sync" : "Prepare Photos for Sync") {
+                            Button(folder.which == "vault" ? "Prepare Notes for Sync".cobaltText : "Prepare Photos for Sync".cobaltText) {
                                 session.submit(target, "Preparing files…", ToolCommand(["sync", "publish", "--folder", folder.which]),
                                                success: "Files ready for the next sync.")
                             }

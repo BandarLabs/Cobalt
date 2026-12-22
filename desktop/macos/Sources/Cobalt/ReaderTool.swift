@@ -32,7 +32,7 @@ struct ToolFeedback: View {
         if let active = session.active {
             HStack {
                 ProgressView().controlSize(.small)
-                Text(active == target ? session.progress : "\(active.app.title) · \(session.progress)")
+                Text(active == target ? session.progress.cobaltText : "\(active.app.title.cobaltText) · \(session.progress.cobaltText)")
                 Spacer()
                 if session.canStopWaiting {
                     Button("Stop Waiting".cobaltText) { session.stopWaiting() }
@@ -79,7 +79,7 @@ struct ToolFileRow: View {
             if let file {
                 Text(file.lastPathComponent).lineLimit(1).truncationMode(.middle).help(file.path)
             }
-            Button(file == nil ? "Choose…" : "Change…", action: action)
+            Button(file == nil ? "Choose…".cobaltText : "Change…".cobaltText, action: action)
         }
     }
 }

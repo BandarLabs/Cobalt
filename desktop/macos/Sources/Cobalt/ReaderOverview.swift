@@ -13,7 +13,7 @@ struct ReaderOverview: View {
     var body: some View {
         Page {
             ReaderHeader(screen: nearby == nil ? .asleep : .launcher) {
-                Text(single?.name ?? "My readers")
+                Text(single?.name ?? "My readers".cobaltText)
                     .font(Faces.reader(26))
                     .accessibilityAddTraits(.isHeader)
                 HStack(spacing: 10) {
@@ -114,7 +114,7 @@ struct ReaderOverview: View {
                         LabeledContent {
                             Button("View Queue".cobaltText) { store.place = .send }
                         } label: {
-                            Text(info.waiting.count == 1 ? "1 item waiting" : InterfaceLanguage.format("{0} items waiting", "\(info.waiting.count)"))
+                            Text(info.waiting.count == 1 ? "1 item waiting".cobaltText : InterfaceLanguage.format("{0} items waiting", "\(info.waiting.count)"))
                             Text("Open Cobalt on your Kobo to receive queued items.".cobaltText)
                         }
                     }
@@ -147,7 +147,7 @@ struct ScanButton: View {
         Button {
             Task { await store.lookForSavedReaders(again: true) }
         } label: {
-            Label(busy ? "Scanning…" : "Find Readers", systemImage: "arrow.clockwise")
+            Label(busy ? "Scanning…".cobaltText : "Find Readers".cobaltText, systemImage: "arrow.clockwise")
         }
         .disabled(busy)
         .help("Look for saved readers over Wi-Fi or USB".cobaltText)
@@ -192,13 +192,13 @@ struct ConnectReader: View {
     var body: some View {
         Page {
             ReaderHeader(screen: .connect) {
-                Text(tap ? "Tap Connect on your Kobo" : desk.addingReader ? "Add a Kobo" : "Set up your Kobo")
+                Text(tap ? "Tap Connect on your Kobo".cobaltText : desk.addingReader ? "Add a Kobo".cobaltText : "Set up your Kobo".cobaltText)
                     .font(Faces.reader(26))
                     .accessibilityAddTraits(.isHeader)
-                Text(tap ? "Your Mac found a Kobo. Allow USB access on its screen to continue." :
-                     "Use a USB data cable to connect your Kobo to this Mac. Tap Connect on the Kobo screen.")
+                Text(tap ? "Your Mac found a Kobo. Allow USB access on its screen to continue.".cobaltText :
+                     "Use a USB data cable to connect your Kobo to this Mac. Tap Connect on the Kobo screen.".cobaltText)
                     .fixedSize(horizontal: false, vertical: true)
-                Label(tap ? "Waiting for access" : "Waiting for a USB connection",
+                Label(tap ? "Waiting for access".cobaltText : "Waiting for a USB connection".cobaltText,
                       systemImage: tap ? "hand.tap" : "cable.connector")
                     .foregroundStyle(.secondary)
                     .padding(.top, 5)
@@ -210,9 +210,9 @@ struct ConnectReader: View {
                     step("paperplane", "Send books and install apps", "Manage books, apps and settings from this Mac over Wi-Fi.")
                 }
                 Section {
-                    DisclosureGroup("Kobo not showing up?", isExpanded: $help) {
+                    DisclosureGroup("Kobo not showing up?".cobaltText, isExpanded: $help) {
                         ForEach(FirstRun.connectCauses, id: \.self) { text in
-                            Text(text).fixedSize(horizontal: false, vertical: true)
+                            Text(text.cobaltText).fixedSize(horizontal: false, vertical: true)
                         }
                         Text("If the Connect prompt disappeared, unplug your Kobo and reconnect it.".cobaltText)
                     }
@@ -245,8 +245,8 @@ struct ConnectReader: View {
         HStack(spacing: 12) {
             Image(systemName: icon).font(.title2).foregroundStyle(.secondary).frame(width: 26)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.headline)
-                Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(title.cobaltText).font(.headline)
+                Text(detail.cobaltText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.vertical, 3)

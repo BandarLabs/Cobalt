@@ -34,7 +34,7 @@ struct FieldbookPanel: View {
                         }
                     }
                     Toggle("Replace all field packs on your Kobo".cobaltText, isOn: $replace)
-                    Button(replace ? "Review and Send…" : InterfaceLanguage.format("Send to {0}", "\(target.reader)")) {
+                    Button(replace ? "Review and Send…".cobaltText : InterfaceLanguage.format("Send to {0}", "\(target.reader)")) {
                         if replace { confirming = true } else { send(pack) }
                     }.buttonStyle(.borderedProminent)
                         .confirmationDialog(InterfaceLanguage.format("Replace all field packs on {0}?", "\(target.reader)"), isPresented: $confirming) {

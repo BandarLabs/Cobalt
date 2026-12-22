@@ -19,7 +19,7 @@ public enum Chrome {
     /// The line under the title. It says what the reader has, which reader
     /// the apps are for, or when a send last arrived, and says nothing while
     /// there is no server to have told it or the place is saying it already.
-    public static func subtitle(for place: Place, connected: Bool, state: ServerState?, chosen: Chosen, send: SendInfo?, now: Date, wifiReader: String? = nil, route: ReaderRoute = .wifi, scanning: Bool = false) -> String {
+    public static func subtitle(for place: Place, connected: Bool, state: ServerState?, chosen: Chosen, send: SendInfo?, now: Date, wifiReader: String? = nil, route: ReaderRoute = .wifi, scanning: Bool = false, language: DisplayLanguage = DisplayLanguage()) -> String {
         guard connected, state != nil else { return "" }
         switch place {
         case .reader:
@@ -27,21 +27,21 @@ public enum Chrome {
             // says so in the middle of the window, and a second saying of
             // it an inch above would be the same words twice.
             guard case .one(let reader, _) = chosen else { return "" }
-            return cobalt(on: reader)
+            return language.text(cobalt(on: reader))
         case .apps:
             switch chosen {
             case .none:
                 if let wifiReader { return "\(wifiReader) · \(route.name)" }
-                return scanning ? "Looking for readers…" : "Browse only"
-            case .several(let readers): return "\(readers.count) readers connected"
+                return language.text(scanning ? "Looking for readers…" : "Browse only")
+            case .several(let readers): return language.format("{0} readers connected", String(readers.count))
             case .one(let reader, _): return reader.model
             }
         case .send:
             if let wifiReader, send?.readers.count == 1, send?.readers.first?.name == wifiReader {
-                return "Connected via \(route.name)"
+                return language.format("Connected via {0}", route.name)
             }
             guard let send, !send.readers.isEmpty, let reached = send.reached else { return "" }
-            return Advice.lastReached(reached, readers: send.readers.count, now: now)
+            return Advice.lastReached(reached, readers: send.readers.count, now: now, language: language)
         }
     }
 
@@ -83,11 +83,11 @@ public enum Chrome {
     /// The heading over what is waiting to be sent. A reader the owner named
     /// is called by that name. The name every first reader is saved under is
     /// "kobo", which at the head of a list reads as a word and not a name.
-    public static func waitingHeading(readers: [SavedReader], chosen: String) -> String {
-        guard !readers.isEmpty else { return "Waiting for a Reader" }
-        if readers.count > 1 { return "Waiting" }
+    public static func waitingHeading(readers: [SavedReader], chosen: String, language: DisplayLanguage = DisplayLanguage()) -> String {
+        guard !readers.isEmpty else { return language.text("Waiting for a Reader") }
+        if readers.count > 1 { return language.text("Waiting") }
         let name = readers[0].name
-        return name.lowercased() == "kobo" ? "Waiting for Your Kobo" : "Waiting for “\(name)”"
+        return name.lowercased() == "kobo" ? language.text("Waiting for Your Kobo") : language.format("Waiting for “{0}”", name)
     }
 
     /// Where a browser stands, in the two or three words its row has room

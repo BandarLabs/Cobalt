@@ -50,10 +50,10 @@ struct PDFChoice: View {
                 Text("EPUB preview".cobaltText).font(.subheadline.bold())
                 Text(book.preview).font(.system(.body, design: .serif)).lineLimit(7)
             } else if converting {
-                ProgressView("Preparing text and checking scanned pages…").controlSize(.small)
+                ProgressView("Preparing text and checking scanned pages…".cobaltText).controlSize(.small)
             } else {
                 Text(problem.isEmpty
-                     ? "PDF keeps the original layout. EPUB lets you resize text. Scanned pages use text recognition on this Mac."
+                     ? "PDF keeps the original layout. EPUB lets you resize text. Scanned pages use text recognition on this Mac.".cobaltText
                      : problem).foregroundStyle(.secondary)
             }
             HStack {
