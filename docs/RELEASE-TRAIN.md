@@ -9,8 +9,12 @@ catalog without a workspace version bump. A platform-only merge publishes a new
 `beta-vX.Y.Z` without bumping every Store app. Promoting one to stable does not
 promote the other.
 
-On every push to `beta`, two workflows start independently. Neither waits on
-the other:
+On every push to `beta`, the two builds start independently. Before publishing
+the catalog, Publish apps checks for the beta host release required by the
+setup commands. Register new commands in `tools/companion-versions.mjs` and
+set the app's `minimum_cobalt_version` to at least their first release.
+If the platform build fails, fix it and rerun Publish apps once the host
+release is available.
 
 | Workflow | File | Concurrency | Publishes |
 |---|---|---|---|
