@@ -191,6 +191,7 @@ pub fn sort_indices(notes: &[NoteMeta], sort: Sort, mut indices: Vec<usize>) -> 
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingEdit {
+    pub tag_only: bool,
     pub path: String,
     /// Fingerprint of the original note, including its front matter. Empty on legacy shelves.
     pub source: String,
@@ -203,6 +204,9 @@ pub fn encode_pending(edits: &[PendingEdit]) -> Vec<u8> {
         .iter()
         .map(|edit| {
             let mut row = ObjectBuilder::new();
+            if edit.tag_only {
+                row = row.set("tag_only", true);
+            }
             if !edit.source.is_empty() {
                 row = row.set("source", edit.source.clone());
             }
@@ -246,6 +250,10 @@ pub fn decode_pending(bytes: &[u8]) -> Vec<PendingEdit> {
                 })
                 .unwrap_or_default();
             Some(PendingEdit {
+                tag_only: item
+                    .get("tag_only")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 source: item
                     .get("source")
                     .and_then(Value::as_str)
@@ -342,12 +350,14 @@ mod tests {
     fn pending_edits_round_trip_through_json() {
         let edits = vec![
             PendingEdit {
+                tag_only: false,
                 source: "a".repeat(64),
                 path: "A.md".to_owned(),
                 read: true,
                 added_tags: vec!["reviewed".to_owned()],
             },
             PendingEdit {
+                tag_only: false,
                 source: String::new(),
                 path: "B.md".to_owned(),
                 read: false,

@@ -263,7 +263,7 @@ fn transfer_folder(arguments: &[String], sync: bool) -> Result<(), String> {
             .checked_add(body.len())
             .ok_or("this vault is too large to add up")?;
         let prior = previous.get(id.as_str());
-        if !prior.is_some_and(|note| note.digest == digest) {
+        if prior.is_none_or(|note| note.digest != digest) {
             changed.push((id.clone(), body.to_owned()));
         }
         manifest.notes.push(metadata(

@@ -167,6 +167,7 @@ impl Stash {
     }
     fn is_read(&self, note: &NoteMeta) -> bool {
         self.pending_index(&note.path)
+            .filter(|&i| !self.pending[i].tag_only)
             .map_or(note.read, |i| self.pending[i].read)
     }
     fn added_tags(&self, note: &NoteMeta) -> Vec<String> {
@@ -207,6 +208,7 @@ impl Stash {
     fn edit(&mut self, path: &str, base_read: bool) -> &mut PendingEdit {
         if self.pending_index(path).is_none() {
             self.pending.push(PendingEdit {
+                tag_only: true,
                 source: self.notes[self.current].source.clone(),
                 path: path.to_owned(),
                 read: base_read,
@@ -224,6 +226,7 @@ impl Stash {
         let before = self.pending.clone();
         let edit = self.edit(&path, base_read);
         edit.read = !was_read;
+        edit.tag_only = edit.read == base_read;
         if edit.read == base_read && edit.added_tags.is_empty() {
             let i = self.pending_index(&path).expect("just edited");
             self.pending.remove(i);
@@ -358,7 +361,7 @@ impl Stash {
             };
             edit.added_tags
                 .retain(|tag| !note.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
-            !(edit.read == note.read && edit.added_tags.is_empty())
+            !((edit.tag_only || edit.read == note.read) && edit.added_tags.is_empty())
         });
         self.pending != before
     }
@@ -1024,6 +1027,7 @@ mod tests {
             pending_loaded: true,
             pending: (0..50)
                 .map(|i| PendingEdit {
+                    tag_only: false,
                     source: String::new(),
                     path: format!("Stash/{i}.md"),
                     read: true,
@@ -1471,6 +1475,20 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_only_edit_never_hides_a_later_read_change_in_the_vault() {
+        let mut runner = seeded();
+        let app = runner.app_mut();
+        let mut edit = edit_of("A.md", false, &["new"]);
+        edit.tag_only = true;
+        app.pending = decode_pending(&encode_pending(&[edit]));
+        app.notes[0].read = true;
+        assert!(app.is_read(&app.notes[0]));
+        app.notes[0].tags.push("new".into());
+        assert!(app.prune_reflected());
+        assert!(app.pending.is_empty());
+    }
+
+    #[test]
     fn full_queue_refuses_the_new_change_and_keeps_the_previous_edits() {
         let mut runner = seeded();
         let before = vec![edit_of("A.md", true, &["keep"])];
@@ -1584,6 +1602,7 @@ mod tests {
 
     fn edit_of(path: &str, read: bool, tags: &[&str]) -> PendingEdit {
         PendingEdit {
+            tag_only: false,
             source: String::new(),
             path: path.to_owned(),
             read,

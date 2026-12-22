@@ -150,7 +150,9 @@ fn prepare(
             .into_iter()
             .filter(|tag| !old.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
             .collect();
-        if old.read == read && additions.is_empty() {
+        let tag_only = row.get("tag_only").is_some_and(|v| v == true);
+        let toggle = (!tag_only && old.read != read).then_some(read);
+        if toggle.is_none() && additions.is_empty() {
             continue;
         }
         if row["source"].as_str() != Some(old.source.as_str()) {
@@ -158,7 +160,7 @@ fn prepare(
                 .push(format!("{path:?} was edited on an older copy"));
             continue;
         }
-        let toggle = (old.read != read).then_some(read);
+
         match merge(raw, toggle, &additions) {
             Ok(after) => {
                 let mut details = Vec::new();
