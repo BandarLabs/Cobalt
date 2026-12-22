@@ -260,6 +260,9 @@ pub trait KoboApp {
     fn accent(&self) -> Option<Accent> { None }
     // Defaults to on_action, for apps that have not opted into word selection.
     fn on_text_hold(&mut self, context: &mut Context, action: ActionId, hit: TextHit) {}
+    // Only for a screen built with .sweep(tint): the words a held finger was
+    // drawn across. The runtime washed them as the finger moved.
+    fn on_text_sweep(&mut self, context: &mut Context, action: ActionId, sweep: TextSweep) {}
     fn on_resume(&mut self, context: &mut Context) {}
     // Defaults to on_background.
     fn on_suspend(&mut self, context: &mut Context) {}
@@ -286,6 +289,13 @@ pub trait KoboApp {
 Only the first two are required. Event callbacks receive a `&mut Context` to
 request effects. `can_suspend` only reports whether required state is durable;
 it cannot start work.
+
+On protocol 21, use `hold(action).sweep(tint)` to let a reader hold a word
+and drag across the page. A single word comes back through `on_text_hold`,
+as does a tap on a saved highlight. To let the reader adjust either end,
+give the selected text link, its popover anchor and the screen's hold the
+same action. A handle drag returns the new range through `on_text_sweep`,
+even when the reader shrinks it to one word.
 
 `fn main` is `kobo_sdk::run("name", app)`, which reads the socket path from
 `KOBO_SOCKET`. Use `run_on` to name a socket yourself.
@@ -357,10 +367,10 @@ the actual E Ink renderer and is the quickest visual reference.
 
 | Method | What it is |
 |---|---|
-| `button(name, label)` | A full-width action. |
+| `button(name, label)` | A text action with a fine underline and a full-width tap target. |
 | `primary_button(name, label)` | The single filled, primary action on a screen. |
 | `buttons([(name, label), ...])` | Two or three secondary actions on one line. |
-| `disabled_button(name, label)` | A visible, outlined action that yields nothing and absorbs its tap. |
+| `disabled_button(name, label)` | A muted label without an underline. It absorbs taps without triggering an action. |
 | `button_with_state(name, label, state)` | A button with explicit semantic enabled state. |
 | `field(name, value, placeholder)` | A tappable field showing its current value; the app routes it to a keyboard screen. |
 | `field_clear(name)` | Adds a clear control to the field just declared when it has a value. |
@@ -715,7 +725,7 @@ the panel. In debug builds `set_screen` refuses a screen carrying a character
 the face cannot draw, so an application's own tests fail rather than the panel.
 
 A disabled button is state as well. Use `disabled_button` or
-`button_with_state`; the renderer gives it an outlined, muted treatment and the
+`button_with_state`; the renderer dims the label and removes its underline. The
 layout engine returns no action for it. It still consumes the tap that lands on
 it, so a greyed-out control on a paginated screen cannot turn the page instead
 of doing nothing.
@@ -972,37 +982,28 @@ impl KoboApp for Hn {
 ```
 
 The set is `Cobalt`, `Red`, `Orange`, `Amber`, `Green`, `Teal`, `Blue`,
-`Purple` and `Brown`. Each carries two shades chosen against the panel: a
-*tint* that carries ink text and a *strong* shade that carries paper text, both
-at seven to one contrast or better before the filter takes its share, and both
-among the 4096 colours the panel resolves so what is sent is what is shown. On a
-colour reader an accent does one thing with several parts:
+`Purple` and `Brown`. Each accent has a *tint* for dark marks and a *strong*
+shade for white labels. Both pairs have at least 7:1 contrast in the
+renderer. A lighter *wash* carries longer passages. On a colour reader
+the accent applies to several parts of a screen.
 
-- the line under the top bar is drawn in the strong shade, a little heavier
-  than the grey rule it replaces; the bar itself stays paper, its title and
-  controls in ink;
-- the primary button is filled with the strong shade, its label in paper;
-- the mark under the current destination, a selected chip or tab, a switch
+- The rule under the top bar, large tile icons and the opening screen's
+  icon use the strong shade. The bar stays on paper and labels stay in ink.
+- The primary button uses the strong shade with a white label.
+- The mark under the current destination, a selected chip or tab, a switch
   that is on, a ticked box, a chosen option, the filled part of a progress bar,
   the steps already taken and the selected cell of a pencil puzzle all take
-  the strong shade;
-- the square in hand on a chess or draughts board, and the word a crossword
+  the strong shade.
+- The square in hand on a chess or draughts board, and the word a crossword
   is solving, take the tint.
 
-An application with no accent keeps the grey rule under its bar and has its
-controls drawn in the platform's own cobalt. Some colours are the platform's whatever the
-application's accent is, the way every phone draws its own red for an error:
-banners are green for success, red for an error and amber for attention, and
-keep their mark and outline; a text field whose value was refused is tinted
-red under the note that says why; the dark squares of a chess or draughts board
-and the shaded points of a backgammon table are brown, because a board should
-look like a board whatever the application's colour; and in the status band the battery
-turns red at twenty percent and green while charging, and the radio turns
-amber when it is on but nothing gets through. Colour is never the only signal,
-so a reader who cannot tell red from green loses nothing. Text is never
-coloured. Colour on this panel is drawn at half the resolution of the greys, so
-a coloured word is a soft word, and the tone of every run of text is decided
-by what it sits on.
+An application with no accent keeps the grey rule and ink icons, with
+controls in Cobalt blue. Success and error notices keep their symbols and
+use pale green and red backgrounds. Attention notices stay on paper with
+a dark amber triangle or a short rule when space is tight. A refused field
+uses the same red wash alongside its explanation. Chess and draughts squares
+and backgammon points use brown. The battery mark turns red at 20% or below
+and green while charging. A disconnected radio uses amber.
 
 Pictures are the one place an application decides about colour itself, because
 only it holds the bytes. `context.panel_shows_colour()` says whether the
@@ -1961,17 +1962,16 @@ KOBO_SIM_PROFILE=clara-colour-393 kobo dev
 The selected profile controls the framebuffer dimensions, density, touch
 transform and runtime layout metrics together; it is not a browser-only scale.
 
-On a colour profile (`clara-colour-393`, `libra-colour-390`) the simulator
-draws the accents and pictures in colour, and its captures are three bytes a
-pixel. The panel view puts the frame through a model of the Kaleido 3 filter,
-sixteen levels per channel, colour averaged over two by two pixels and
-saturation reduced, on top of the usual residue; `--ideal` gives the renderer's
-own RGB. Each capture's metadata names which it is. Neither is a measured
-panel: the quantisation and the colour resolution are the panel's published
-figures, the saturation is a stated approximation chosen to err towards the
-reader, so a colour that is legible in the simulator is legible on the device.
-An application should be checked on both a grey and a colour profile, because
-the grey one is what most readers have.
+The panel view rounds monochrome output to 16 greys. On `clara-colour-393`
+and `libra-colour-390` it models the Kaleido 3 filter with 16 levels per RGB
+channel, sharing colour over two by two pixels at 60% saturation. Black and
+white strokes retain their full resolution. The simulator estimates residue
+on DU and GL16 updates and clears it in regions refreshed with GC16 or colour.
+
+Use **Show ideal pixels** or `--ideal` for the renderer's original output.
+Capture metadata identifies the view. Check both profiles and confirm colours
+on a reader. The model has no calibration for paper reflectance, frontlight,
+colour gamut or actual ghosting.
 
 ## Driving it, and photographing the result
 
@@ -2314,10 +2314,11 @@ move hints and for accepting only acknowledged game state.
 
 ### Poems
 
-`kobo_sdk::verse` sets a poem the way a printed book of verse does: the lines
-keep their own ragged ends and stand together as a block centred on the page
-by its longest line, the title in italic with the poet beneath it, and the
-first letter set down into the opening lines. Measure the poem once with
+`kobo_sdk::verse` centres the poem as a block by its longest line, preserving
+the poet's line breaks and indentation. The title is bold and the poet's name
+appears beneath it in italic. Pass `opens` only for the first stanza. It gets
+a two-line drop cap when at least two lines are present on that page.
+Measure the poem once with
 `VerseSetting::measure(context, scale, stanzas)` and pass that setting to
 `verse_head`, each `stanza` and `verse_note`, so every page of the poem stands
 in the same place. Needs protocol 18.

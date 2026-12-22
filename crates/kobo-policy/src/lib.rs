@@ -13,6 +13,7 @@ pub mod clock;
 pub mod credentials;
 pub mod exports;
 pub mod library;
+mod pdf;
 mod persistence;
 pub mod services;
 pub mod shelf;

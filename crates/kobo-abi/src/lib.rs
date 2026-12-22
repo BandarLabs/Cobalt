@@ -1501,6 +1501,17 @@ pub mod sandbox {
             }
         }
 
+        /// The single PDF worker must never share an identity with a running app.
+        ///
+        /// # Errors
+        /// Returns an error if the jail path contains a NUL byte.
+        #[cfg(target_os = "linux")]
+        pub fn pdf_worker(root: &Path) -> io::Result<Self> {
+            let mut sandbox = Self::new(root, 0)?;
+            sandbox.identity = IDENTITY_BASE + IDENTITY_SLOTS;
+            Ok(sandbox)
+        }
+
         /// Configures `command` to enter this sandbox after fork and before
         /// exec. Keeping the unsafe hook inside the ABI crate means callers
         /// cannot accidentally run the transition in their own process.
@@ -2735,6 +2746,7 @@ pub mod sandbox {
 #[cfg(unix)]
 pub mod cable;
 pub mod entropy;
+pub mod programs;
 
 pub mod swap;
 

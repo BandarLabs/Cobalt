@@ -714,6 +714,7 @@ fn saved_readers_are_looked_for_on_wifi_by_name() {
         vec![
             crate::readers::Located {
                 nickname: "kobo".into(),
+                via_tailscale: false,
                 address: Some("192.168.1.23".into()),
                 moved_from: Some("192.168.1.11".into()),
                 battery: Some(crate::connect::Battery {
@@ -723,12 +724,14 @@ fn saved_readers_are_looked_for_on_wifi_by_name() {
             },
             crate::readers::Located {
                 nickname: "kitchen".into(),
+                via_tailscale: false,
                 address: None,
                 moved_from: None,
                 battery: None,
             },
             crate::readers::Located {
                 nickname: "desk".into(),
+                via_tailscale: false,
                 address: Some("usb-desk".into()),
                 moved_from: None,
                 battery: None,
@@ -1277,6 +1280,16 @@ fn a_received_file_is_kept_under_a_safe_name_and_matched_to_the_app_that_opens_i
     assert_eq!(names, ["musicstand", "needles", "books"]);
     assert!(pdf["choices"][0]["purpose"].is_string());
     assert_eq!(pdf["choices"][0]["replaces"], Value::Null);
+
+    for (name, replaces) in [
+        ("study.apkg", Value::Null),
+        ("all.COLPKG", json!("collection of decks")),
+        ("collection.apkg", json!("collection of decks")),
+    ] {
+        let reply = page.post_bytes(&format!("/api/send/file?name={name}"), b"deck");
+        assert_eq!(reply.json()["app"]["name"], "flashcards");
+        assert_eq!(reply.json()["app"]["replaces"], replaces);
+    }
 
     // A name that tries to leave its folder, hide, or pass as an option
     // arrives as a plain file name in the folder made for it.
@@ -2448,4 +2461,226 @@ fn installing_over_wifi_is_a_job_that_runs_the_install_command_for_the_saved_rea
         desk.commands(),
         ["apps install vault musicstand --reader kobo"]
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn browser_uploads_use_only_the_requested_saved_reader_and_a_private_drop() {
+    let (running, desk) = running("browser-file");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    for path in [
+        "/api/app/file?app=frame&reader=attic&name=a.jpg",
+        "/api/app/file?app=shell&reader=kobo&name=a.jpg",
+        "/api/app/file?app=frame&reader=kobo&fit=other&name=a.jpg",
+    ] {
+        assert_eq!(page.post_bytes(path, b"photo").status, 400);
+    }
+    assert!(desk.commands().is_empty());
+    let reply = page.post_bytes(
+        "/api/app/file?app=wallpaper&reader=kobo&name=..%2F--picture.jpg",
+        b"photo",
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().unwrap());
+    assert_eq!(report["ok"], true);
+    let commands = desk.commands();
+    assert_eq!(commands.len(), 1);
+    assert!(commands[0].starts_with("wallpaper add "));
+    assert!(commands[0].ends_with("/picture.jpg --reader kobo"));
+}
+
+#[test]
+fn only_a_background_service_can_change_login_or_stop_from_the_page() {
+    let (running, _desk) = running("service-control");
+    let page = running.open();
+    assert_eq!(page.get("/api/state").json()["daemon"], false);
+    for action in ["status", "stop", "no-such-action"] {
+        assert_eq!(
+            page.post("/api/service", &json!({"action":action}).to_string())
+                .status,
+            400
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sidekick_panel_uses_fixed_actions_and_pairs_only_a_saved_reader() {
+    let (running, desk) = running("sidekick-web");
+    let page = running.open();
+    let ask = |action: &str| {
+        page.post(
+            "/api/helper",
+            &json!({"what":"sidekick","action":action,"reader":"kobo"}).to_string(),
+        )
+    };
+    assert_eq!(ask("pair").status, 400);
+    assert_eq!(ask("run --foreground").status, 400);
+    assert!(desk.commands().is_empty());
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    for action in ["pair", "run", "test", "stop"] {
+        let id = ask(action).json()["job"].as_u64().unwrap();
+        assert_eq!(page.finished(id)["ok"], true);
+    }
+    assert_eq!(
+        desk.commands(),
+        [
+            "sidekick init --reader kobo",
+            "sidekick run",
+            "sidekick test",
+            "sidekick stop"
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn wallabag_and_api_keys_keep_secrets_on_standard_input() {
+    let (running, desk) = running("panel-sign-in");
+    let page = running.open();
+    let accounts = page.get("/api/accounts").json();
+    assert_eq!(
+        accounts["accounts"].as_array().unwrap().len(),
+        crate::account::ACCOUNTS.len() + 1
+    );
+    let connect = |value: &Value| page.post("/api/apps/connect", &value.to_string());
+    let mut data = json!({"app":"readlater","reader":"kobo","username":"ada","client":"abc",
+        "server":"https://reader.example","secret":"client-secret","token":" password "});
+    assert_eq!(connect(&data).status, 400);
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    for key in ["server", "secret", "token", "username", "client"] {
+        let mut missing = data.clone();
+        missing[key] = json!("");
+        assert_eq!(connect(&missing).status, 400);
+    }
+    data["server"] = json!("http://reader.example");
+    assert_eq!(connect(&data).status, 400);
+    assert!(desk.commands().is_empty());
+    data["server"] = json!("https://reader.example/");
+    let job = connect(&data).json()["job"].as_u64().unwrap();
+    let done = page.finished(job);
+    assert_eq!(done["ok"], true);
+    let input = || fs::read_to_string(desk.root.join("kobo.input")).unwrap();
+    assert_eq!(input(), r#"["client-secret"," password "]"#);
+    assert_eq!(desk.commands(),["connect readlater --server https://reader.example --client-id abc --username ada --stdin --reader kobo"]);
+    assert!(!done.to_string().contains("client-secret"));
+    let body = json!({"action":"key-set","reader":"kobo","name":"openai","token":"fixture-key"});
+    let job = page.post("/api/panels/run", &body.to_string()).json()["job"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(page.finished(job)["ok"], true);
+    assert_eq!(
+        desk.commands()[1],
+        "secret set openai --stdin --reader kobo"
+    );
+    assert_eq!(input(), "fixture-key");
+}
+
+#[cfg(unix)]
+#[test]
+fn panel_actions_check_reader_file_type_and_single_use_before_starting() {
+    let (running, desk) = running("panel-actions");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    let run = |data: Value| page.post("/api/panels/run", &data.to_string());
+    for data in [
+        json!({"action":"shell"}),
+        json!({"action":"key-remove","reader":"kobo","name":"--all"}),
+        json!({"action":"key-list","reader":"attic"}),
+        json!({"action":"feed-send","reader":"kobo"}),
+        json!({"action":"pack-export","reader":"kobo","output":"../bad.csv"}),
+    ] {
+        assert!(matches!(run(data).status, 400 | 404));
+    }
+    let file = |name: &str| {
+        page.post_bytes(&format!("/api/panels/file?name={name}"), b"test")
+            .json()["upload"]
+            .as_u64()
+            .unwrap()
+    };
+    let args = |id| json!({"action":"feed-send","reader":"kobo","files":[id]});
+    assert_eq!(run(args(file("foo.exe"))).status, 400);
+    assert!(desk.commands().is_empty());
+    let id = file("feed.opml");
+    let response = run(args(id));
+    assert_eq!(
+        page.finished(response.json()["job"].as_u64().unwrap())["ok"],
+        true
+    );
+    assert_eq!(run(args(id)).status, 404);
+    let commands = desk.commands();
+    assert_eq!(commands.len(), 1);
+    assert!(commands[0].starts_with("feeds push "));
+    assert!(commands[0].ends_with("/feed.opml --reader kobo"));
+}
+
+#[cfg(unix)]
+#[test]
+fn anki_downloads_are_opt_in_and_replacing_the_collection_requires_consent() {
+    use std::fs;
+    let (running, desk) = running("anki-web");
+    let page = running.open();
+    fs::write(
+        desk.root.join("config/readers"),
+        "reader = clara\nserial = N365410043013\naddress = 192.168.1.20\npaired = yes\n",
+    )
+    .unwrap();
+    let folder = desk.root.join("home/Downloads");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("before.apkg"), b"old").unwrap();
+    let request = |action: &str, name: &str| {
+        page.post(
+            "/api/anki/downloads",
+            &json!({"action":action,"name":name}).to_string(),
+        )
+    };
+    assert_eq!(
+        request("list", "").json(),
+        json!({"enabled":false,"files":[]})
+    );
+    assert_eq!(
+        request("enable", "").json(),
+        json!({"enabled":true,"files":[]})
+    );
+    for name in [
+        "one.COLPKG",
+        "collection.apkg",
+        ".pending.apkg",
+        "draft.apkg.part",
+        "notes.txt",
+    ] {
+        fs::write(folder.join(name), b"test").unwrap();
+    }
+    std::os::unix::fs::symlink(folder.join("before.apkg"), folder.join("link.apkg")).unwrap();
+    assert_eq!(
+        request("list", "").json()["files"],
+        json!(["collection.apkg", "one.COLPKG"])
+    );
+    for name in ["../one.COLPKG", "before.apkg", "link.apkg"] {
+        assert_eq!(request("import", name).status, 400);
+    }
+    assert_eq!(
+        request("ignore", "one.COLPKG").json()["files"],
+        json!(["collection.apkg"])
+    );
+    assert_eq!(request("import", "one.COLPKG").status, 400);
+    let offered = request("import", "collection.apkg").json();
+    assert_eq!(offered["app"]["name"], "flashcards");
+    assert_eq!(offered["app"]["replaces"], "collection of decks");
+    let mut body = json!({"upload":offered["upload"],"to":"flashcards","reader":"clara"});
+    assert_eq!(page.post("/api/send/start", &body.to_string()).status, 400);
+    assert!(desk.commands().is_empty());
+    body["replace"] = json!(true);
+    let job = page.post("/api/send/start", &body.to_string()).json();
+    let report = page.finished(job["job"].as_u64().unwrap());
+    assert!(report["text"]
+        .as_str()
+        .unwrap()
+        .contains("send collection.apkg --to flashcards --replace --reader clara"));
+    assert_eq!(
+        request("disable", "").json(),
+        json!({"enabled":false,"files":[]})
+    );
+    assert!(!desk.root.join("config/offer-anki-downloads").exists());
 }

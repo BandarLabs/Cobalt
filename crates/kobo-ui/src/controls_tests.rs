@@ -1096,7 +1096,7 @@ fn rows_measured_without_their_buttons_and_badges_run_past_the_page_somewhere() 
 }
 
 #[test]
-fn chips_and_fields_are_rounded_like_the_buttons_beside_them() {
+fn fields_and_chips_have_rounded_edges_and_chips_keep_their_larger_target() {
     let metrics = CLARA_BW_METRICS;
     let screen = screen(vec![
         Node::Chips {
@@ -1120,15 +1120,21 @@ fn chips_and_fields_are_rounded_like_the_buttons_beside_them() {
     let at = |x: i32, y: i32| {
         surface.pixels[usize::try_from(y).unwrap() * surface.width + usize::try_from(x).unwrap()]
     };
-    for rect in [
-        kinds(&layout, |kind| matches!(kind, LayoutKind::Chip(..)))[0].rect,
-        kinds(&layout, |kind| matches!(kind, LayoutKind::Field(..)))[0].rect,
-    ] {
-        // The very corner is paper, where a square outline would have put
-        // its rule, while the middle of the top edge is still ruled.
-        assert_eq!(at(rect.x, rect.y), tone::PAPER, "{rect:?}");
-        assert_ne!(at(rect.x + rect.width / 2, rect.y), tone::PAPER, "{rect:?}");
-    }
+    let field = kinds(&layout, |kind| matches!(kind, LayoutKind::Field(..)))[0].rect;
+    assert_eq!(at(field.x, field.y), tone::PAPER);
+    assert_eq!(at(field.x + field.width / 2, field.y), tone::RULE);
+    let chip = kinds(&layout, |kind| matches!(kind, LayoutKind::Chip(..)))[0].rect;
+    let centre = chip.x + chip.width / 2;
+    let top = (chip.y..chip.y + chip.height)
+        .find(|y| at(centre, *y) == tone::RULE)
+        .unwrap();
+    assert!(top > chip.y);
+    assert_eq!(at(chip.x, top), tone::PAPER);
+    assert_eq!(layout.hit_test(centre, chip.y), Some(ActionId(2)));
+    assert_eq!(
+        layout.hit_test(centre, chip.y + chip.height - 1),
+        Some(ActionId(2))
+    );
 }
 
 #[test]

@@ -50,6 +50,7 @@ mod nonograms;
 mod owner_start;
 mod package;
 mod panels;
+mod pdf;
 mod post;
 mod publish;
 mod queue;
@@ -662,6 +663,8 @@ const SEND_USAGE: &str = concat!(
     targets::target_choice!(),
     "\n       kobo send FILE --later\n",
     "       kobo send --preview FILE --out DIRECTORY [--to APP] [--profile PROFILE]\n",
+    "       kobo send FILE.pdf --as-epub [--later]\n",
+    "       kobo convert FILE.pdf --out BOOK.epub\n",
     "       kobo send --retry\n",
     "\n",
     "Sends a file or folder to the app on the reader that opens it, adds it to\n",
@@ -683,7 +686,7 @@ const SEND_USAGE: &str = concat!(
     "\n",
     "--to APP chooses the app yourself, for a file more than one app opens.\n",
     "--to books sends a PDF or a Markdown file to Books as a document. Books\n",
-    "lists a PDF or a Kobo EPUB, and the Kobo's own reader opens it.\n",
+    "opens PDFs a page at a time. Kobo EPUBs use the Kobo's own reader.\n",
     "A file sent to Books under the name of one already there replaces it,\n",
     "and the same file sent again is left as it is.\n",
     "Look for new books in Books > Recent on supported readers.\n",
@@ -728,6 +731,9 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
         .file
         .ok_or_else(|| console::usage("Choose a file to send. Example: kobo send book.epub"))?;
     let path = Path::new(&file);
+    if options.as_epub {
+        return send_converted(path, &target, options.later, &target_words);
+    }
     let folder = path.is_dir();
     let Some(chosen) = send_companion(&file, options.app.as_deref())? else {
         return Ok(());
@@ -762,7 +768,7 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     // A book waits as a file in a folder. Every other app's file waits
     // with the app's own command, which is run once the reader is back.
     if chosen == detect::Companion::Books {
-        return send_to_books(&file, &target, options.later, &target_words);
+        return send_to_books(&file, &target, options.later, &target_words, None);
     }
     let Some((reader_label, device_flags, target_label)) =
         app_destination(chosen, &file, &target.resolve()?, options.later)?
@@ -782,9 +788,12 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     };
     let receipts_path = receipts::receipts_path();
     let mut ledger = receipts::Receipts::load(&receipts_path)?;
-    if sha
-        .as_ref()
-        .is_some_and(|sha| ledger.find(chosen.name(), &target_label, sha).is_some())
+    // A deck is merged into a mutable collection. A receipt for the input
+    // cannot tell us whether a later replacement still contains that deck.
+    if chosen != detect::Companion::Flashcards
+        && sha
+            .as_ref()
+            .is_some_and(|sha| ledger.find(chosen.name(), &target_label, sha).is_some())
     {
         println!(
             "{file} is unchanged since it was sent to {} on {reader_label}, so there is \
@@ -916,10 +925,17 @@ fn send_to_books(
     target: &targets::TargetArgs,
     later: bool,
     target_words: &str,
+    original_pdf: Option<&str>,
 ) -> Result<(), String> {
     let path = Path::new(file);
+    let file = original_pdf.unwrap_or(file);
     let (destination, reader_label, target_label) = books_destination(&target.resolve()?, later)?;
-    console::Console::progress(&format!("preparing {file} for Books"));
+    let destination_name = if kobo_policy::audio_library::Kind::from_name(file).is_some() {
+        "Audiobooks"
+    } else {
+        "Books"
+    };
+    console::Console::progress(&format!("preparing {file} for {destination_name}"));
     let sha = if path.is_dir() {
         None
     } else {
@@ -932,13 +948,14 @@ fn send_to_books(
         .is_some_and(|sha| ledger.find("books", &target_label, sha).is_some())
     {
         println!(
-            "{file} is unchanged since it was sent to Books on {reader_label}, so there is \
+            "{file} is unchanged since it was sent to {destination_name} on {reader_label}, so there is \
              nothing to send."
         );
         return Ok(());
     }
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending {
+        as_epub: original_pdf.is_some(),
         file: file.to_owned(),
         app: Some("books".to_owned()),
         target: target_words.to_owned(),
@@ -1183,6 +1200,7 @@ fn send_dispatch(
 ) -> Result<(), String> {
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending {
+        as_epub: false,
         file: file.to_owned(),
         app: Some(chosen.name().to_owned()),
         target: target_words.to_owned(),
@@ -1287,7 +1305,15 @@ fn send_arguments(arguments: &[String]) -> Result<(Vec<String>, String), String>
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending::load(&pending_path)?
         .ok_or_else(|| console::target("nothing is waiting to be retried"))?;
-    let mut rebuilt = vec![pending.file.clone(), "--replace".to_owned()];
+    let mut rebuilt = vec![
+        pending.file.clone(),
+        if pending.as_epub {
+            "--as-epub"
+        } else {
+            "--replace"
+        }
+        .to_owned(),
+    ];
     // The kept file is sent as it was named, folder or not.
     if let Some(app) = pending.app.clone() {
         rebuilt.push("--to".to_owned());
@@ -1370,6 +1396,7 @@ fn target_words(arguments: &[String]) -> String {
     reason = "each flag is an independent request from the command line"
 )]
 struct SendOptions {
+    as_epub: bool,
     file: Option<String>,
     app: Option<String>,
     preview: bool,
@@ -1378,6 +1405,24 @@ struct SendOptions {
     later: bool,
     out: Option<String>,
     profile: Option<String>,
+}
+
+fn send_converted(
+    path: &Path,
+    target: &targets::TargetArgs,
+    later: bool,
+    target_words: &str,
+) -> Result<(), String> {
+    let original = path.to_str().ok_or("Invalid filename")?;
+    pdf::send_copy(path, |output| {
+        send_to_books(
+            output.to_str().ok_or("Invalid filename")?,
+            target,
+            later,
+            target_words,
+            Some(original),
+        )
+    })
 }
 
 impl SendOptions {
@@ -1396,6 +1441,7 @@ impl SendOptions {
                             .clone(),
                     );
                 }
+                "--as-epub" if !options.as_epub => options.as_epub = true,
                 "--preview" if !options.preview => options.preview = true,
                 "--replace" if !options.replace => options.replace = true,
                 "--later" if !options.later => options.later = true,
@@ -1423,6 +1469,15 @@ impl SendOptions {
                 }
                 _ => return Err(console::usage("Send one file or folder at a time.")),
             }
+        }
+        if options.as_epub
+            && (options.preview
+                || options.replace
+                || options.profile.is_some()
+                || options.out.is_some()
+                || options.app.as_deref().is_some_and(|a| a != "books"))
+        {
+            return Err("Use --as-epub with Books, or use kobo convert for a local copy.".into());
         }
         Ok(options)
     }
@@ -1603,6 +1658,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "sidekick" => sidekick::command(&arguments[1..]),
         "export" => exports::command(&arguments[1..]),
         "feeds" => feeds::command(&arguments[1..]),
+        "convert" => pdf::command(&arguments[1..]),
         "send" => send_file(&arguments[1..]),
         "report" => report_command(&arguments[1..]),
         "fieldbook" => fieldbook::command(&arguments[1..]),
@@ -1667,6 +1723,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "update" => update_host(&arguments[1..]),
         "setup" => setup_device(&arguments[1..]),
         "apps" => apps::command(&arguments[1..]),
+        "daemon" => ui::daemon::command(&arguments[1..]),
         "ui" => ui::command(&arguments[1..]),
         "deploy" => deploy_package(&arguments[1..]),
         "secret" => secret_command(&arguments[1..]),
@@ -1973,7 +2030,7 @@ fn wifi_trace_command(arguments: &[String]) -> Result<(), String> {
 ///
 /// A computer on a tailnet is reachable there too, so its tailnet name and
 /// address go into the certificate without being asked for, and the reader is
-/// given the tailnet name after the local address: see [`tailnet::plan`].
+/// given the tailnet name before the local address: see [`tailnet::plan`].
 fn stream_init(arguments: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: kobo stream init [--sim | --device IP | --reader NAME] \
                          [--host ADDRESS ...] [--tailnet]";
@@ -2126,6 +2183,7 @@ fn stream_pair_reader(
         store.record_pairing(&identity.serial, reader, nickname);
         store.save(&path)?;
         reader_keys::pin(&identity.serial, identity.host_key.as_deref())?;
+        readers::learn_tunnel(&clip_delivery::config_root(), &identity);
     }
     // Said once the reader actually holds the pairing, which the mint used to
     // claim before anyone knew whether this point would be reached.
@@ -2318,6 +2376,7 @@ fn pair_command(arguments: &[String]) -> Result<(), String> {
     store.name(&identity.serial, &address, &name)?;
     store.save(&path)?;
     let replaced = reader_keys::pin(&identity.serial, identity.host_key.as_deref())?;
+    readers::learn_tunnel(&clip_delivery::config_root(), &identity);
     println!(
         "{}",
         saved_reader_line(&identity.summary(), &name, &address)
@@ -2642,11 +2701,10 @@ const STREAM_USAGE: &str = "usage: kobo stream init [--device IP] [--reader NAME
                          running on the port; anything else listening there is left alone.\n\
                          \n\
                          init gives the reader where to reach this computer:\n\
-                         \x20 (neither)       This computer's address on the network it is on, which works while\n\
-                         \x20                 the reader is on the same network. When this computer is on a\n\
-                         \x20                 tailnet, its Tailscale name as well, which works from any network\n\
-                         \x20                 while Tailscale is on here and on the reader. Paperterm tries the\n\
-                         \x20                 one that last answered first, then the other.\n\
+                         \x20 (neither)       With Tailscale on, Paperterm tries this computer’s tailnet name\n\
+                         \x20                 first, then its local address. It remembers which worked last.\n\
+                         \x20                 For use away from home, turn on Tailscale on both devices\n\
+                         \x20                 before pairing.\n\
                          \x20 --tailnet       This computer's Tailscale name only.\n\
                          \x20 --host ADDRESS  The address or name you give, only. Repeat it to name more in the\n\
                          \x20                 certificate; the reader is given the first, or the Tailscale\n\
@@ -4404,7 +4462,11 @@ fn parse_app_link(arguments: &[String]) -> Result<(&str, &str), String> {
 /// address, and the reason is kept for the search to give. A saved reader
 /// seen for the first time since keys were kept has its key kept now.
 fn identify_device(host: &str) -> Option<connect::Identity> {
-    identify_any(host).filter(|identity| reader_keys::admit(host, identity))
+    let identity = identify_any(host)?;
+    // Only a previously pinned key can teach a route during discovery.
+    // admit may establish a first pin for readers saved by older versions.
+    readers::learn_tunnel(&clip_delivery::config_root(), &identity);
+    reader_keys::admit(host, &identity).then_some(identity)
 }
 
 /// What answers at `host`, with the key it showed and nothing judged.
@@ -6353,6 +6415,43 @@ impl BuiltPackage {
     }
 }
 
+fn package_pdf(members: &mut Vec<package::Member>) -> Result<(), String> {
+    let pdf = workspace_device_binary("cobalt-pdf");
+    let mut build = Command::new("sh");
+    build
+        .current_dir(workspace_manifest().parent().expect("workspace root"))
+        .args(["tools/pdf/build.sh", "arm"])
+        .arg(&pdf);
+    if std::env::var_os("CC_armv7_unknown_linux_musleabihf").is_none() {
+        build.env("CC_armv7_unknown_linux_musleabihf", find_device_cc()?);
+    }
+    run_status(&mut build, "build PDF worker")?;
+    verify_arm_elf(&pdf)?;
+    members.push(package::Member {
+        path: format!("{}/bin/cobalt-pdf", package::INSTALL_ROOT),
+        bytes: fs::read(&pdf).map_err(|error| format!("read {}: {error}", pdf.display()))?,
+        program: true,
+    });
+    members.push(text_member(
+        "licenses/MUPDF.md",
+        include_str!("../../../tools/pdf/NOTICE.md"),
+        false,
+    ));
+    members.push(text_member(
+        "licenses/MUPDF-AGPL.txt",
+        include_str!("../../../LICENSE"),
+        false,
+    ));
+    let notices = pdf.with_extension("notices");
+    members.push(package::Member {
+        path: format!("{}/licenses/MUPDF-COMPONENTS.txt", package::INSTALL_ROOT),
+        bytes: fs::read(&notices)
+            .map_err(|error| format!("read {}: {error}", notices.display()))?,
+        program: false,
+    });
+    Ok(())
+}
+
 /// Builds every device binary and packs them into the archive an owner
 /// installs.
 ///
@@ -6392,6 +6491,7 @@ fn build_package_bytes() -> Result<BuiltPackage, String> {
             program: true,
         });
     }
+    package_pdf(&mut members)?;
     // The Syncthing engine is deliberately not a member of this package.
     //
     // It is 27.9 MB, which was 44% of the release and took the archive from
@@ -10224,12 +10324,14 @@ Getting started:
                          on Wi-Fi
   ui                     Open Cobalt in a window: set up a reader, manage its
                          apps, set up your browsers and send things to it
+  daemon start | open | status | stop | enable | disable  Manage the browser companion
   update [--channel stable|beta]  Update this kobo command
 
 Send things to your apps. These go to the reader kobo setup saved; add
 --reader NAME, --device IP or --sim to send somewhere else:
   send FILE [--to APP] [--replace] [--later]  Send a file to the app that opens it;
                          Books wait for a sleeping reader. For Print to Kobo, see send --help.
+  convert FILE.pdf --out BOOK.epub  Save a local EPUB on Mac
   frame init | push PHOTOS [--fit crop|pad] | plan | restore | ls | rm ID   Photos for Frame
   musicstand init | push SCORE.pdf | plan | ls | rm ID | score RECORDING | models  Scores for Music Stand
   wallpaper ls | add PICTURE... | choose NAME | border on|off | logo top|bottom | rm NAME
@@ -10340,6 +10442,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "birds",
     "clip",
     "connect",
+    "convert",
     "deck",
     "dict",
     "export",
@@ -10369,6 +10472,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "sync",
     "trust",
     "ui",
+    "daemon",
     "timezone",
     "update",
     "updates",

@@ -1097,11 +1097,15 @@ enum Scenarios {
         )
     }
 
-    private static func savedClara(_ name: String, online: Bool?, cable: Bool = false) -> Scenario {
+    private static func savedClara(_ name: String, online: Bool?, route: ReaderRoute = .wifi) -> Scenario {
         let saved: [[String: Any]] = [["name": "Clara BW", "volume": NSNull()]]
         var found = onWifi("Clara BW", at: online == true ? "192.168.1.23" : nil,
-                           battery: online == true ? ["percent": 82, "charging": cable] : nil)
-        if cable { found["via"] = "cable"; found["address"] = "cable" }
+                           battery: online == true ? ["percent": 82, "charging": route == .cable] : nil)
+        if online == true {
+            found["via"] = route.rawValue
+            if route == .cable { found["address"] = "cable" }
+            if route == .tailscale { found["address"] = "100.88.1.4" }
+        }
         return Scenario(name: name, routes: [
             "GET /api/state": state(saved: saved),
             "POST /api/readers/find": online == nil ? .silence : ok(["found": [found], "saved": saved]),
@@ -1128,7 +1132,8 @@ enum Scenarios {
             Scenario(name: "path-link", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: [])]),
             Scenario(name: "path-link-plan", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: []), "GET /api/plan": installPlan], act: { store, _ in await store.openPlan(undo: false) }),
             savedClara("reader-clara-online", online: true),
-            savedClara("reader-clara-usb", online: true, cable: true),
+            savedClara("reader-clara-usb", online: true, route: .cable),
+            savedClara("reader-clara-tailscale", online: true, route: .tailscale),
             savedClara("reader-clara-offline", online: false),
             savedClara("reader-clara-scanning", online: nil),
             Scenario(name: "reader-none-with-saved", routes: ["GET /api/state": state(saved: twoSaved), "POST /api/readers/find": ok(["found": [onWifi("kobo"), onWifi("study")], "saved": twoSaved])], act: { store, _ in await store.lookForSavedReaders() }),
@@ -1361,7 +1366,7 @@ enum Scenarios {
             }),
             Scenario(name: "send-choice", place: .send, routes: with(sendBase, ["POST /api/send/file": ok(["upload": 7, "name": "Sonata in G.pdf", "bytes": 4096, "choices": [["name": "musicstand", "title": "Music Stand", "purpose": "scores to play from"], ["name": "vault", "title": "Vault", "purpose": "papers to keep"]]])]), act: { store, _ in
                 await store.loadSend()
-                await store.offer(file: file("Sonata in G.pdf", bytes: 4096))
+                await store.offer(file: file("Sonata in G.pdf", bytes: 4096), original: true)
                 store.choose(app: "musicstand")
             }),
             Scenario(name: "send-replace", place: .send, routes: with(sendBase, ["POST /api/send/file": ok(["upload": 7, "name": "Harbour at dusk.jpg", "bytes": 4096, "app": ["name": "frame", "title": "Frame", "purpose": "a photo on the sleep screen", "replaces": "photo"]])]), act: { store, _ in
@@ -1424,11 +1429,12 @@ enum Scenarios {
         )
     }
 
-    private static func general(_ name: String, state answer: StandIn.Reply? = nil, send: StandIn.Reply, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
+    private static func general(_ name: String, state answer: StandIn.Reply? = nil, send: StandIn.Reply, installedApp: InstalledCommand.InstalledApp? = nil, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
         Scenario(
             name: name,
             routes: with(["GET /api/state": answer ?? state([reader(standing: "current", cobalt: "0.3.37")], update: installed()), "GET /api/send": send], more),
-            act: { store, _ in
+            act: { store, desk in
+                desk.installedApp = installedApp
                 await store.loadSend()
                 await act?(store)
             },
@@ -1450,6 +1456,11 @@ enum Scenarios {
             // window closed, and one that was not put there by the
             // installer: neither choice can be made, and both say so.
             general("settings-general-older-command", state: withCobalt, send: ok(sendAnswer(waiting: [], background: nil))),
+            general("settings-general-development", state: withCobalt, send: ok(sendAnswer(waiting: [])), installedApp: .init(url: URL(fileURLWithPath: "/Applications/Cobalt.app"), version: "0.3.38")),
+            general("settings-general-reopen", state: state(update: installed("0.3.38", running: false)), send: ok(sendAnswer(waiting: []))),
+            general("settings-general-checking", state: state(jobs: [running(14, "Checking the reader", kind: "send", volume: nil)], update: installed()), send: ok(sendAnswer(waiting: []))),
+            general("settings-general-updating", state: state(jobs: [running(15, "Updating Cobalt on this computer", kind: "computer", volume: nil)], update: installed()), send: ok(sendAnswer(waiting: []))),
+            general("settings-general-disconnected", send: ok(sendAnswer(waiting: [])), act: { $0.serverStopped(said: "") }),
             general("settings-general-unreadable", send: refuse(500, "failed", "The list of what is waiting could not be read.")),
             // Settings opened while the kobo command was still starting.
             // Nothing is loaded for these by hand: each pane has to ask

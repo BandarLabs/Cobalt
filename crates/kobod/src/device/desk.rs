@@ -79,27 +79,120 @@ pub(super) struct Clock {
     due: Option<i64>,
     fetch: Option<Fetch>,
     desk: bool,
+    // Only back off radio wakes. The local clock and cached scenes still turn.
+    retry_after: i64,
+    misses: u8,
 }
 
 struct Fetch {
     result: mpsc::Receiver<bool>,
     cancel: Arc<AtomicBool>,
     deadline: Instant,
-    publish: bool,
+    request: Request,
+    staged: bool,
 }
 impl Drop for Fetch {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
     }
 }
+impl Fetch {
+    fn start(request: Request, started: Instant) -> Option<Self> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let (tx, result) = mpsc::sync_channel(1);
+        let req = request.clone();
+        std::thread::Builder::new()
+            .name("desk-sync".into())
+            .spawn(move || {
+                // Association can precede both the route and resolv.conf.
+                while !kobo_hal::network::online()
+                    || !fs::read_to_string("/etc/resolv.conf").is_ok_and(|text| has_resolver(&text))
+                {
+                    if flag.load(Ordering::Acquire) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                let _ = tx.send(req.fetch(&flag));
+            })
+            .ok()?;
+        Some(Self {
+            request,
+            cancel,
+            result,
+            deadline: started + Duration::from_secs(14),
+            staged: false,
+        })
+    }
+
+    fn paint_ready(&self, now: Instant) -> Option<bool> {
+        match self.result.try_recv() {
+            Ok(true) => Some(true),
+            Err(mpsc::TryRecvError::Empty) if now < self.deadline => None,
+            _ => {
+                trace("wallpaper feed unavailable; using the local edition");
+                // A first sleep already painted the fallback. A scheduled
+                // refresh still has the previous interval on the panel.
+                Some(self.staged)
+            }
+        }
+    }
+}
 impl Clock {
+    /// Saving the edition and choosing the wallpaper are separate writes.
+    /// Only fetch after both are saved, including edits to an active paper.
+    pub fn saved(&mut self, key: &str, wifi: Option<&kobo_hal::wifi::Wifi>) {
+        if !matches!(key, "sleep-picture-choice" | kobo_ui::NewsEdition::KEY) {
+            return;
+        }
+        let paper = chosen_sleeping_scene()
+            .filter(|(scene, _)| *scene == SleepScene::Newspaper)
+            .and_then(|(scene, at)| request(scene, at));
+        self.prepare(paper, wifi, Instant::now());
+    }
+
+    pub fn expire(&mut self, now: Instant) {
+        if self.fetch.as_ref().is_some_and(|f| now >= f.deadline) {
+            self.fetch = None;
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        req: Option<Request>,
+        wifi: Option<&kobo_hal::wifi::Wifi>,
+        started: Instant,
+    ) {
+        let pending = self.fetch.take();
+        let Some(req) = req.filter(|r| r.cached().is_none()) else {
+            return;
+        };
+        if low() || !wifi.is_some_and(|w| w.associated().unwrap_or(false)) {
+            return;
+        }
+        self.fetch = pending
+            .filter(|f| started < f.deadline && f.request.covers(&req))
+            .or_else(|| Fetch::start(req, started));
+    }
+    pub fn scheduled(&self) -> bool {
+        self.due.is_some()
+    }
     pub fn due(&self) -> bool {
         self.due.is_some_and(|t| now() >= t)
     }
-    pub fn network_due() -> bool {
-        chosen_sleeping_scene()
-            .and_then(|(choice, at)| request(choice, at))
-            .is_some_and(|req| req.cached().is_none())
+    fn no_network(&mut self, at: i64) {
+        self.misses = self.misses.saturating_add(1).min(3);
+        // Weather normally polls every three hours on battery. Skip one,
+        // then three, then cap retries at once per day until the next wake.
+        self.retry_after = at.saturating_add((3 * 3600_i64) << self.misses);
+    }
+    pub fn network_due(&self) -> bool {
+        now() >= self.retry_after
+            && !low()
+            && chosen_sleeping_scene()
+                .and_then(|(choice, at)| request(choice, at))
+                .is_some_and(|req| req.cached().is_none())
     }
     pub fn draw(
         &mut self,
@@ -108,7 +201,6 @@ impl Clock {
         wifi: Option<&kobo_hal::wifi::Wifi>,
     ) {
         let started = Instant::now();
-        self.fetch = None;
         let replacing = self.due.is_some();
         let chosen = chosen_sleeping_scene();
         self.desk = powered();
@@ -121,49 +213,29 @@ impl Clock {
                 kobod::time_zone::chosen(Path::new(COBALT_ROOT)).map(|zone| zone.rule),
             )
         });
-        if enabled {
-            if let Some(req) = chosen
-                .and_then(|(choice, at)| request(choice, at))
-                .filter(|r| {
-                    r.cached().is_none() && wifi.is_some_and(|w| w.associated().unwrap_or(false))
-                })
-            {
-                let cancel = Arc::new(AtomicBool::new(false));
-                let flag = cancel.clone();
-                let (tx, result) = mpsc::sync_channel(1);
-                if std::thread::Builder::new()
-                    .name("desk-sync".into())
-                    .spawn(move || {
-                        // The Clara can associate before DHCP adds the
-                        // route, and the route can precede resolv.conf.
-                        // Let the caller's existing deadline bound both.
-                        while !kobo_hal::network::online()
-                            || !fs::read_to_string("/etc/resolv.conf")
-                                .is_ok_and(|text| has_resolver(&text))
-                        {
-                            if flag.load(Ordering::Acquire) {
-                                return;
-                            }
-                            std::thread::sleep(Duration::from_millis(100));
-                        }
-                        let _ = tx.send(req.fetch(&flag));
-                    })
-                    .is_ok()
-                {
-                    // The first picture has a sub-second data budget. After
-                    // that, keep the local edition for this sleep. A late
-                    // response can populate the cache for the next one.
-                    // A scheduled sync already has a complete page on glass,
-                    // so stage the replacement before asking for any paint.
-                    if replacing || !initial_result(&result, started.elapsed()) {
-                        self.fetch = Some(Fetch {
-                            publish: replacing,
-                            cancel,
-                            result,
-                            deadline: started + Duration::from_secs(14),
-                        });
-                    }
-                }
+        let req = chosen
+            .filter(|_| enabled)
+            .and_then(|(choice, at)| request(choice, at));
+        if replacing
+            && !self.desk
+            && wifi.is_some()
+            && req.as_ref().is_some_and(|r| r.cached().is_none())
+        {
+            if wifi.is_some_and(|w| w.associated().unwrap_or(false)) {
+                self.misses = 0;
+                self.retry_after = 0;
+            } else {
+                self.no_network(now());
+            }
+        }
+        self.prepare(req, wifi, started);
+        if let Some(fetch) = &mut self.fetch {
+            // A first sleep can show a complete local picture immediately.
+            // When the full edition arrives, replace it during this sleep.
+            // Scheduled updates keep the previous picture until sync ends.
+            fetch.staged = replacing;
+            if !replacing && initial_result(&fetch.result, started.elapsed()) {
+                self.fetch = None;
             }
         }
         if !replacing || self.fetch.is_none() {
@@ -174,16 +246,11 @@ impl Clock {
         let Some(fetch) = &self.fetch else {
             return false;
         };
-        match fetch.result.try_recv() {
-            Ok(true) if fetch.publish => show_sleeping(display, screen),
-            Ok(true) => {}
-            Err(mpsc::TryRecvError::Empty) if Instant::now() < fetch.deadline => return true,
-            _ => {
-                trace("wallpaper feed unavailable; using the local edition");
-                if fetch.publish {
-                    show_sleeping(display, screen);
-                }
-            }
+        let Some(paint) = fetch.paint_ready(Instant::now()) else {
+            return true;
+        };
+        if paint {
+            show_sleeping(display, screen);
         }
         self.fetch = None;
         false
@@ -249,6 +316,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn offline_radio_retries_back_off_but_do_not_cancel_local_deadlines() {
+        let mut clock = Clock {
+            due: Some(100),
+            ..Clock::default()
+        };
+        for hours in [6, 12, 24, 24] {
+            clock.no_network(100);
+            assert_eq!(clock.retry_after, 100 + hours * 3600);
+            assert_eq!(clock.due, Some(100));
+        }
+    }
+
+    #[test]
     fn a_route_without_a_dns_server_is_not_ready_for_a_feed() {
         assert!(!has_resolver(
             "# nameserver 192.0.2.1\nsearch home\nnameserver "
@@ -257,13 +337,67 @@ mod tests {
         assert!(has_resolver("nameserver 2001:db8::1"));
     }
 
+    fn pending_paper() -> (mpsc::SyncSender<bool>, Fetch) {
+        let (tx, result) = mpsc::sync_channel(1);
+        let request = Request::newspaper(
+            SleepMoment {
+                unix: 1_797_413_400,
+                offset_minutes: 330,
+            },
+            false,
+            "IN:top,technology,world",
+        )
+        .unwrap();
+        (
+            tx,
+            Fetch {
+                request,
+                result,
+                cancel: Arc::new(AtomicBool::new(false)),
+                deadline: Instant::now() + Duration::from_secs(14),
+                staged: false,
+            },
+        )
+    }
+
     #[test]
-    fn a_late_feed_can_fill_the_cache_but_cannot_replace_the_first_picture() {
-        let (tx, rx) = mpsc::sync_channel(1);
-        assert!(!initial_result(&rx, Duration::from_secs(1)));
+    fn a_complete_late_paper_replaces_the_fallback_during_the_same_sleep() {
+        let (tx, fetch) = pending_paper();
+        assert!(!initial_result(&fetch.result, Duration::from_millis(850)));
+        assert_eq!(fetch.paint_ready(Instant::now()), None);
         tx.send(true).unwrap();
-        assert!(initial_result(&rx, Duration::ZERO));
-        drop(tx);
-        assert!(initial_result(&rx, Duration::ZERO));
+        assert_eq!(fetch.paint_ready(Instant::now()), Some(true));
+    }
+
+    #[test]
+    fn failure_keeps_the_first_fallback_and_a_schedule_still_turns_the_page() {
+        let (tx, fetch) = pending_paper();
+        tx.send(false).unwrap();
+        assert_eq!(fetch.paint_ready(Instant::now()), Some(false));
+        let (_tx, mut fetch) = pending_paper();
+        assert_eq!(fetch.paint_ready(fetch.deadline), Some(false));
+        fetch.staged = true;
+        assert_eq!(fetch.paint_ready(fetch.deadline), Some(true));
+    }
+
+    #[test]
+    fn leaving_the_paper_or_expiring_its_budget_cancels_a_prefetch() {
+        for changed in [false, true] {
+            let (_tx, fetch) = pending_paper();
+            let cancelled = fetch.cancel.clone();
+            let until = fetch.deadline;
+            let mut clock = Clock {
+                fetch: Some(fetch),
+                ..Clock::default()
+            };
+            clock.expire(Instant::now());
+            assert!(!cancelled.load(Ordering::Acquire));
+            if changed {
+                clock.prepare(None, None, Instant::now());
+            } else {
+                clock.expire(until);
+            }
+            assert!(cancelled.load(Ordering::Acquire));
+        }
     }
 }

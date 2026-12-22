@@ -25,7 +25,17 @@
 //! codes, and a Kobo that has merely taken the old reader's address is not
 //! given them.
 //!
+//! Browse on the reader renders web pages through the same helper, and the
+//! owner is not expected to know that it has to be paired for it. So a
+//! saved reader that Browse is not paired on is paired as soon as it is
+//! found, by the same visit `init` makes, and on a computer where `init`
+//! was never run that visit sets everything up. A reader that is asleep or
+//! away is looked for again after a quarter of an hour, then every half
+//! hour, rather than knocked on every minute. Only `kobo sidekick browser
+//! off` stops this, and it stays stopped.
+//!
 //! What it did is said once, in one factual line, to whoever is keeping it.
+//! Nothing it says asks the owner to run anything.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -54,6 +64,45 @@ const READER_RECORD: &str = "reader";
 
 /// Who is keeping the helper now, so a window and a terminal do not both.
 const KEEPER_RECORD: &str = "keeper";
+
+/// The file keepers take turns on, so two never look at once.
+const KEEPER_LOCK: &str = "keeper.lock";
+
+/// Written when the owner turns Browse rendering off, removed when they
+/// turn it on.
+const BROWSE_OFF: &str = "browse-off";
+
+/// How long the keeper waits after its first try at pairing Browse found
+/// no reader, and after every later one.
+const BROWSE_FIRST_WAIT: Duration = Duration::from_secs(15 * 60);
+const BROWSE_LATER_WAIT: Duration = Duration::from_secs(30 * 60);
+
+/// Notes that the owner turned Browse rendering off, in `directory`.
+pub(crate) fn turn_browse_off(directory: &Path) -> Result<(), String> {
+    fs::create_dir_all(directory)
+        .and_then(|()| {
+            fs::write(
+                directory.join(BROWSE_OFF),
+                b"turned off with kobo sidekick browser off\n",
+            )
+        })
+        .map_err(|error| format!("{}: {error}", directory.display()))
+}
+
+/// Lifts [`turn_browse_off`].
+pub(crate) fn turn_browse_on(directory: &Path) -> Result<(), String> {
+    match fs::remove_file(directory.join(BROWSE_OFF)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {error}", directory.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether the owner turned Browse rendering off in `directory`.
+pub(crate) fn browse_is_off(directory: &Path) -> bool {
+    directory.join(BROWSE_OFF).is_file()
+}
 
 /// Notes that the owner stopped the helper, so it stays stopped.
 pub(crate) fn hold() {
@@ -91,10 +140,9 @@ pub(crate) fn remember_paired_reader(host: &str, name: Option<&str>) {
     let store = crate::readers::Store::load(&crate::readers::store_path()).unwrap_or_default();
     let reader = match name {
         Some(name) => store.find(name),
-        None => store
-            .readers
-            .iter()
-            .find(|reader| reader.addresses.iter().any(|address| address == host)),
+        None => store.readers.iter().find(|reader| {
+            reader.tunnel_at(host) || reader.addresses.iter().any(|address| address == host)
+        }),
     };
     if let (Some(reader), Ok(directory)) = (reader, super::config()) {
         let _ = fs::write(directory.join(READER_RECORD), reader.serial.as_bytes());
@@ -146,6 +194,31 @@ enum Helper {
     Theirs,
 }
 
+/// What Browse on the saved reader has from this computer.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Browse {
+    /// Rendering is on and the reader holds no grant yet.
+    #[default]
+    Wanted,
+    /// The reader holds a grant.
+    Granted,
+    /// The owner turned rendering off.
+    Off,
+}
+
+impl Browse {
+    /// What the grant directory says about the saved reader.
+    fn in_directory(directory: &Path, reader: Option<&super::BrowseReader>) -> Self {
+        if browse_is_off(directory) {
+            Self::Off
+        } else if reader.is_some_and(|reader| reader.mode(directory).is_some()) {
+            Self::Granted
+        } else {
+            Self::Wanted
+        }
+    }
+}
+
 /// What one look at this computer found.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct Facts {
@@ -166,6 +239,13 @@ struct Facts {
     local: Option<String>,
     /// The hosts the reader was given for this computer.
     paired: Vec<String>,
+    /// The name of the saved reader this computer pairs.
+    reader: Option<String>,
+    /// What Browse on that reader has from this computer.
+    browse: Browse,
+    /// This computer on its tailnet, asked only when the reader was given a
+    /// tailnet host to compare it with.
+    tailnet: Option<OnTailnet>,
 }
 
 impl Facts {
@@ -185,7 +265,26 @@ impl Facts {
                 .ok()
         };
         let set_up = directory.join("ca-cert.pem").is_file() && directory.join("pairing").is_file();
+        let reader = paired_reader();
+        let paired = kobo_stream::pairing_state()
+            .map(|state| state.paired)
+            .unwrap_or_default();
+        let tailnet = paired
+            .iter()
+            .any(|host| is_tailnet_host(host))
+            .then(|| crate::tailnet::detect(&crate::tailnet::Installed))
+            .flatten()
+            .map(|tailnet| OnTailnet {
+                preferred: tailnet.preferred_host().to_owned(),
+                hosts: tailnet.hosts(),
+            });
         Self {
+            tailnet,
+            browse: Browse::in_directory(
+                &directory,
+                reader.as_ref().map(super::BrowseReader::saved).as_ref(),
+            ),
+            reader: reader.map(|reader| reader.nickname),
             setup: match (set_up, directory.join(HOLD).is_file()) {
                 (false, _) => Setup::Missing,
                 (true, false) => Setup::Kept,
@@ -212,9 +311,7 @@ impl Facts {
                 (Some(leaf), Some(started)) if leaf > started
             ),
             local: crate::connect::local_address(),
-            paired: kobo_stream::pairing_state()
-                .map(|state| state.paired)
-                .unwrap_or_default(),
+            paired,
         }
     }
 }
@@ -263,8 +360,11 @@ enum Step {
     Start { again: bool },
     /// Stop the helper and start it again.
     Restart(Reason),
-    /// Pair the reader again at this address.
-    Repair { at: String },
+    /// Pair the reader again with these hosts for this computer.
+    Repair { hosts: Vec<String> },
+    /// Pair Browse on the saved reader, setting this computer up first
+    /// when it never was.
+    PairBrowse,
 }
 
 /// What this keeper remembers from one look to the next.
@@ -279,6 +379,32 @@ pub(crate) struct Memory {
     next_repair: Option<Instant>,
     /// The last trouble it said, so it is said once.
     said_trouble: Option<String>,
+    /// When Browse may next be paired, after a try that found no reader.
+    next_browse: Option<Instant>,
+    /// How many tries in a row found no reader.
+    browse_misses: u32,
+    /// Whether this keeper has made sure of the login items since it began.
+    background_checked: bool,
+}
+
+impl Memory {
+    /// A try at pairing Browse did not reach the reader: wait before the
+    /// next, longer after the first miss than the reader's nap is likely to
+    /// last, and no longer than the owner would wait to see it work.
+    fn browse_missed(&mut self, now: Instant) {
+        self.browse_misses = self.browse_misses.saturating_add(1);
+        let wait = if self.browse_misses == 1 {
+            BROWSE_FIRST_WAIT
+        } else {
+            BROWSE_LATER_WAIT
+        };
+        self.next_browse = Some(now + wait);
+    }
+
+    fn browse_paired(&mut self) {
+        self.browse_misses = 0;
+        self.next_browse = None;
+    }
 }
 
 /// The address this computer moved to, when the reader was given one the
@@ -297,29 +423,96 @@ fn moved_to(paired: &[String], local: Option<&str>) -> Option<String> {
     (given_a_lease && !still_here).then(|| local.to_owned())
 }
 
-/// The hosts the reader is given when it is paired again at `at`: that
-/// first, then whatever it was given that does not change with the network,
-/// such as this computer's Tailscale name.
-fn repaired_hosts(paired: &[String], at: &str) -> Vec<String> {
-    let mut hosts = vec![at.to_owned()];
+/// Whether `host` is one a tailnet gave this computer: its address in the
+/// tailnet's own range, or a name under the tailnet's domain.
+fn is_tailnet_host(host: &str) -> bool {
+    kobo_stream::is_tailnet_address(host) || host.ends_with(".ts.net")
+}
+
+/// This computer on its tailnet, as the keeper compares it: the host a
+/// pairing is written with, and every host it answers to.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct OnTailnet {
+    preferred: String,
+    hosts: Vec<String>,
+}
+
+/// The hosts the reader should have for this computer now, when they are
+/// not the ones it was given.
+///
+/// Two things move. The home lease, when the router hands this computer
+/// another address, as [`moved_to`] says. And the tailnet name or address,
+/// when this computer is renamed on its tailnet or joins another one: the
+/// reader away from home dials only that host, so one that no longer names
+/// this computer strands it as surely as a lost lease does at home. Each is
+/// replaced by what this computer has now, the tailnet host still first.
+/// A tailnet that is off says nothing: the name it last had may well come
+/// back, and a pairing is not taken from the reader on a guess.
+fn refreshed(
+    paired: &[String],
+    local: Option<&str>,
+    tailnet: Option<&OnTailnet>,
+) -> Option<Vec<String>> {
+    let lease = moved_to(paired, local);
+    let renamed = tailnet.filter(|now| {
+        paired
+            .iter()
+            .any(|host| is_tailnet_host(host) && !now.hosts.contains(host))
+    });
+    if lease.is_none() && renamed.is_none() {
+        return None;
+    }
+    let mut hosts: Vec<String> = Vec::new();
     for host in paired {
-        if !crate::readers::is_home_lease(host) && !hosts.iter().any(|kept| kept == host) {
-            hosts.push(host.clone());
+        if crate::readers::is_home_lease(host) {
+            continue;
+        }
+        let host = match renamed {
+            Some(now) if is_tailnet_host(host) && !now.hosts.contains(host) => {
+                now.preferred.clone()
+            }
+            _ => host.clone(),
+        };
+        if !hosts.contains(&host) {
+            hosts.push(host);
         }
     }
-    hosts
+    let kept_lease = paired
+        .iter()
+        .find(|host| crate::readers::is_home_lease(host))
+        .cloned();
+    hosts.extend(lease.or(kept_lease));
+    Some(hosts)
 }
 
 /// What to do about what one look found.
 fn decide(facts: &Facts, memory: &Memory, now: Instant) -> Vec<Step> {
     let mut steps = Vec::new();
+    let browse_due = facts.reader.is_some()
+        && facts.browse == Browse::Wanted
+        && memory.next_browse.is_none_or(|next| now >= next);
     if facts.setup == Setup::Missing {
+        if browse_due {
+            steps.push(Step::PairBrowse);
+        }
         return steps;
     }
-    let repairing = moved_to(&facts.paired, facts.local.as_deref())
+    let moved = refreshed(
+        &facts.paired,
+        facts.local.as_deref(),
+        facts.tailnet.as_ref(),
+    );
+    let repairing = moved
+        .clone()
         .filter(|_| memory.next_repair.is_none_or(|next| now >= next));
-    if let Some(at) = &repairing {
-        steps.push(Step::Repair { at: at.clone() });
+    if let Some(hosts) = &repairing {
+        steps.push(Step::Repair {
+            hosts: hosts.clone(),
+        });
+    } else if browse_due && moved.is_none() {
+        // A computer that moved pairs Browse when it pairs everything
+        // else again, at the new address rather than the old one.
+        steps.push(Step::PairBrowse);
     }
     if facts.setup == Setup::Held {
         return steps;
@@ -401,7 +594,8 @@ impl Said {
 }
 
 /// What is said after the reader was paired again.
-fn repaired(at: &str) -> String {
+fn repaired(hosts: &[String]) -> String {
+    let at = hosts.join(" and ");
     format!(
         "Updated the reader's pairing: {} is now at {at}.",
         this_computer()
@@ -423,17 +617,37 @@ fn restarted(reason: Option<&Reason>) -> String {
     }
 }
 
+/// What is said after Browse was paired, and whether Cobalt on the reader
+/// has to be opened again before it trusts this computer.
+fn browse_paired(trust_changed: bool) -> String {
+    let here = this_computer();
+    if trust_changed {
+        format!(
+            "Paired Browse on the reader to render web pages through {here}. It trusts {here} \
+             once Cobalt on the reader is closed and opened again."
+        )
+    } else {
+        format!("Paired Browse on the reader to render web pages through {here}.")
+    }
+}
+
 /// One look, and what was done about it.
 fn look(memory: &mut Memory) -> Vec<Said> {
     let facts = Facts::here();
+    // A computer set up before the login item was set up by default gets it
+    // from the first keeper that runs there, and only once a run.
+    if facts.setup != Setup::Missing && !memory.background_checked {
+        memory.background_checked = true;
+        let _ = super::background_by_default();
+    }
     let mut said = Vec::new();
     let mut trouble = Vec::new();
     for step in decide(&facts, memory, Instant::now()) {
         match step {
-            Step::Repair { at } => match repair(&at, &facts) {
+            Step::Repair { hosts } => match repair(&hosts, &facts) {
                 Ok(true) => {
                     memory.next_repair = None;
-                    said.push(Said::done(repaired(&at)));
+                    said.push(Said::done(repaired(&hosts)));
                     if facts.helper == Helper::Ours && facts.setup == Setup::Kept {
                         if let Err(why) = restart() {
                             trouble.push(format!("The Sync helper did not start again: {why}"));
@@ -445,6 +659,21 @@ fn look(memory: &mut Memory) -> Vec<Said> {
                     memory.next_repair = Some(Instant::now() + REPAIR_EVERY);
                     trouble.push(format!("The reader's pairing could not be updated: {why}"));
                 }
+            },
+            // A reader that was not found, or not reached, is tried again
+            // later and nothing is said: it is asleep or away, and there is
+            // nothing for the owner to do about it.
+            Step::PairBrowse => match pair_browse_saved() {
+                Ok(Some(changed)) => {
+                    memory.browse_paired();
+                    said.push(Said::done(browse_paired(changed)));
+                    if facts.setup == Setup::Missing && !held() && !super::listening() {
+                        if let Err(why) = start() {
+                            trouble.push(format!("The Sync helper did not start: {why}"));
+                        }
+                    }
+                }
+                Ok(None) | Err(_) => memory.browse_missed(Instant::now()),
             },
             Step::Start { again } => match start() {
                 Ok(()) => {
@@ -521,26 +750,41 @@ fn restart() -> Result<(), String> {
     start()
 }
 
-/// Pairs the reader again with this computer at `at`.
+/// Whether a reader that answered at `address` can be given a new pairing
+/// from there: it is on this computer's network, or it answered at the
+/// tailnet address saved for it, which reaches it on any network.
+///
+/// Anything else is an address on some other network that only happened to
+/// answer, and the hosts it would be given may be no use to it there.
+fn reachable_for_repair(address: &str, subnet: Option<&str>, tunnel: bool) -> bool {
+    tunnel || subnet.is_some_and(|subnet| address.starts_with(&format!("{subnet}.")))
+}
+
+/// Pairs the reader again with this computer at `hosts`.
+///
+/// The reader is looked for at its saved tailnet address first, when it
+/// has one and this computer is on the tailnet, then at its saved LAN
+/// addresses: the routes the CLI already knows, and no others.
 ///
 /// `Ok(false)` when the reader is not where it can be paired now: not
-/// known, not found, or found only from another network, where the address
-/// it would be given would be no use to it.
-fn repair(at: &str, facts: &Facts) -> Result<bool, String> {
+/// known, not found, or found only at an address of another network.
+fn repair(hosts: &[String], facts: &Facts) -> Result<bool, String> {
     let Some(reader) = paired_reader() else {
         return Ok(false);
     };
     // Found by its serial and held to its key, so the pairing goes to that
     // reader and to no other Kobo on the network.
-    let Ok(answer) = crate::targets::look_now(&reader.nickname) else {
+    let Ok(answer) = crate::targets::look_on_the_network(&reader.nickname, true) else {
         return Ok(false);
     };
-    let on_this_network = crate::connect::local_subnet()
-        .is_some_and(|subnet| answer.address.starts_with(&format!("{subnet}.")));
-    if !on_this_network {
+    if !reachable_for_repair(
+        &answer.address,
+        crate::connect::local_subnet().as_deref(),
+        reader.tunnel_at(&answer.address),
+    ) {
         return Ok(false);
     }
-    let written = repaired_hosts(&facts.paired, at);
+    let written = hosts.to_vec();
     let mut certificate = written.clone();
     if let Some(tailnet) = crate::tailnet::detect(&crate::tailnet::Installed) {
         for host in tailnet.hosts() {
@@ -556,13 +800,45 @@ fn repair(at: &str, facts: &Facts) -> Result<bool, String> {
         reach: None,
     };
     let helper = super::locate()?;
-    let minted = super::mint_planned(&helper, plan, Some(at), false)?;
+    let minted = super::mint_planned(&helper, plan, facts.local.as_deref(), false)?;
     let pairing = super::Pairing::gather(&minted.computers)?;
-    super::deliver(&answer.address, &pairing.roots, &pairing.apps)
-        .map_err(|error| crate::console::display(&error).to_owned())?;
+    // Browse dials the same helper, so its record moves with the rest,
+    // keeping whether it was paired for live tabs.
+    let root = super::config()?;
+    let identity = super::BrowseReader::saved(&reader);
+    let browse = if facts.browse == Browse::Off {
+        None
+    } else {
+        let live = identity.mode(&root).unwrap_or(true);
+        Some(identity.mint(&root, live, &minted.computers, false)?)
+    };
+    let mut apps = pairing.apps.clone();
+    apps.extend(browse.iter().map(|grant| grant.pairing.clone()));
+    super::finish_browse(
+        &root,
+        browse,
+        super::deliver(&answer.address, &pairing.roots, &apps),
+    )
+    .map_err(|error| crate::console::display(&error).to_owned())?;
     let _ = kobo_stream::record_paired_hosts(&minted.computers);
     remember_paired_reader(&answer.address, Some(&reader.nickname));
     Ok(true)
+}
+
+/// Pairs Browse on the saved reader, wherever it answers: on the network,
+/// over Tailscale or on the cable, proved by its serial each way.
+///
+/// `Ok(None)` when there is no saved reader or it did not answer.
+fn pair_browse_saved() -> Result<Option<bool>, String> {
+    let Some(reader) = paired_reader() else {
+        return Ok(None);
+    };
+    let Ok(answer) = crate::targets::look_now(&reader.nickname) else {
+        return Ok(None);
+    };
+    let changed = super::pair_browse(&answer.address, &super::BrowseReader::saved(&reader))?;
+    remember_paired_reader(&answer.address, Some(&reader.nickname));
+    Ok(Some(changed))
 }
 
 /// Whether another keeper is at work, judged by the note it leaves at
@@ -583,6 +859,22 @@ fn another_is_keeping(me: u32) -> bool {
         return false;
     };
     pid != me && seconds_now().saturating_sub(at) < LOOK_EVERY.as_secs() * 3
+}
+
+/// Takes the lock every keeper looks under, waiting for one that holds it.
+/// `None` where the system keeps no such lock, or the folder is missing.
+fn lock_keeping() -> Option<fs::File> {
+    let directory = super::config().ok()?;
+    fs::create_dir_all(&directory).ok()?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.join(KEEPER_LOCK))
+        .ok()?;
+    // Windows keeps no such lock and says so, which is the `None`.
+    kobo_abi::lock_exclusive(&file).ok()?;
+    Some(file)
 }
 
 /// Leaves the note that says this keeper is at work.
@@ -616,6 +908,12 @@ pub(crate) fn keep_until(
     let me = std::process::id();
     let mut memory = Memory::default();
     loop {
+        // The note alone leaves a moment in which two keepers that started
+        // together, such as the login item's and the Mac app's, both find
+        // no note and both start the helper. Each look is taken under a
+        // lock both can see, so the second finds the first one's note. A
+        // system with no such lock goes on with the note alone.
+        let held = lock_keeping();
         if !another_is_keeping(me) {
             note_keeping(me);
             for said in look(&mut memory) {
@@ -623,6 +921,7 @@ pub(crate) fn keep_until(
             }
             note_keeping(me);
         }
+        drop(held);
         if once {
             return;
         }
@@ -637,7 +936,15 @@ pub(crate) fn keep_until(
 }
 
 /// `kobo sidekick keep`.
+///
+/// On macOS and Linux only the queue service owns background sending.
+/// Windows has no login service, so the foreground command does both.
 pub(crate) fn command(once: bool) {
+    if cfg!(windows) && !once {
+        std::thread::spawn(|| {
+            crate::queue::watch_until(|| false, |line| println!("{line}"), false);
+        });
+    }
     let mut any = false;
     keep_until(
         || false,
@@ -655,21 +962,32 @@ pub(crate) fn command(once: bool) {
 /// What `keep --once` says when it did nothing.
 fn summary(facts: &Facts) -> String {
     if facts.setup == Setup::Missing {
-        return "Sidekick is not set up on this computer, so there is nothing to keep. Run kobo \
-                sidekick init first."
-            .to_owned();
+        return if facts.reader.is_some() && facts.browse == Browse::Wanted {
+            "Sidekick is not set up on this computer yet. It is set up, with the saved reader, \
+             once that reader is found."
+                .to_owned()
+        } else {
+            "Sidekick is not set up on this computer, so there is nothing to keep. Run kobo \
+             sidekick init first."
+                .to_owned()
+        };
     }
     if facts.setup == Setup::Held {
         return "The helper was stopped with kobo sidekick stop, so it is left stopped. Run kobo \
                 sidekick run to start it."
             .to_owned();
     }
-    if let Some(at) = moved_to(&facts.paired, facts.local.as_deref()) {
+    if let Some(hosts) = refreshed(
+        &facts.paired,
+        facts.local.as_deref(),
+        facts.tailnet.as_ref(),
+    ) {
         return format!(
-            "The reader was given {}, and {} is now at {at}. It is paired again once it is \
-             found on this network.",
+            "The reader was given {}, and {} is now at {}. It is paired again once it is \
+             found.",
             facts.paired.join(" and "),
-            this_computer()
+            this_computer(),
+            hosts.join(" and ")
         );
     }
     if facts.helper == Helper::Stopped {
@@ -842,7 +1160,7 @@ mod tests {
         assert_eq!(
             decide(&facts, &Memory::default(), now),
             vec![Step::Repair {
-                at: "192.168.1.40".to_owned()
+                hosts: words(&["studio.example.ts.net", "192.168.1.40"])
             }],
             "the pairing restarts the helper itself, so nothing else is asked for"
         );
@@ -856,7 +1174,7 @@ mod tests {
         assert_eq!(
             decide(&facts, &waiting, now + REPAIR_EVERY),
             vec![Step::Repair {
-                at: "192.168.1.40".to_owned()
+                hosts: words(&["studio.example.ts.net", "192.168.1.40"])
             }]
         );
     }
@@ -888,25 +1206,89 @@ mod tests {
     }
 
     #[test]
-    fn pairing_again_gives_the_new_address_first_and_keeps_the_tailscale_name() {
+    fn pairing_again_keeps_the_tailscale_name_ahead_of_the_new_lease() {
         assert_eq!(
-            repaired_hosts(
+            refreshed(
                 &words(&["192.168.1.12", "studio.example.ts.net"]),
-                "192.168.1.40"
+                Some("192.168.1.40"),
+                None
             ),
-            words(&["192.168.1.40", "studio.example.ts.net"])
+            Some(words(&["studio.example.ts.net", "192.168.1.40"]))
         );
         assert_eq!(
-            repaired_hosts(&words(&["192.168.1.12"]), "192.168.1.40"),
-            words(&["192.168.1.40"])
+            refreshed(&words(&["192.168.1.12"]), Some("192.168.1.40"), None),
+            Some(words(&["192.168.1.40"]))
         );
+    }
+
+    fn on_tailnet(name: &str, address: &str) -> OnTailnet {
+        OnTailnet {
+            preferred: name.to_owned(),
+            hosts: words(&[name, name.split('.').next().unwrap_or(name), address]),
+        }
+    }
+
+    #[test]
+    fn a_new_tailnet_name_is_given_to_the_reader_as_a_new_lease_would_be() {
+        let paired = words(&["studio.example.ts.net", "192.168.1.40"]);
+        let renamed = on_tailnet("studio-2.example.ts.net", "100.101.102.103");
+        assert_eq!(
+            refreshed(&paired, Some("192.168.1.40"), Some(&renamed)),
+            Some(words(&["studio-2.example.ts.net", "192.168.1.40"])),
+            "the home lease is kept, the tailnet name replaced"
+        );
+        // A computer that joined another tailnet under its old address.
+        let moved = on_tailnet("studio.other.ts.net", "100.80.1.2");
+        assert_eq!(
+            refreshed(&words(&["100.101.102.103"]), None, Some(&moved)),
+            Some(words(&["studio.other.ts.net"]))
+        );
+        // Unchanged, or Tailscale off: nothing is taken from the reader.
+        let same = on_tailnet("studio.example.ts.net", "100.101.102.103");
+        assert_eq!(refreshed(&paired, Some("192.168.1.40"), Some(&same)), None);
+        assert_eq!(refreshed(&paired, Some("192.168.1.40"), None), None);
+        // A host the owner named is not a tailnet host and is left alone.
+        assert_eq!(
+            refreshed(&words(&["studio.local"]), None, Some(&renamed)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_renamed_tailnet_host_re_pairs_every_app_browse_included() {
+        let mut facts = with_reader(kept("192.168.1.40"));
+        facts.browse = Browse::Granted;
+        facts.tailnet = Some(on_tailnet("studio-2.example.ts.net", "100.101.102.103"));
+        assert_eq!(
+            decide(&facts, &Memory::default(), Instant::now()),
+            vec![Step::Repair {
+                hosts: words(&["studio-2.example.ts.net", "192.168.1.40"])
+            }]
+        );
+    }
+
+    #[test]
+    fn a_reader_away_from_home_is_re_paired_over_its_tailnet_route_and_nowhere_else() {
+        assert!(reachable_for_repair(
+            "192.168.1.23",
+            Some("192.168.1"),
+            false
+        ));
+        assert!(reachable_for_repair("100.70.1.2", Some("192.168.1"), true));
+        assert!(reachable_for_repair("100.70.1.2", None, true));
+        assert!(!reachable_for_repair("10.0.0.23", Some("192.168.1"), false));
+        assert!(!reachable_for_repair(
+            "100.70.1.2",
+            Some("192.168.1"),
+            false
+        ));
     }
 
     #[test]
     fn what_is_said_is_one_plain_line_of_fact() {
         let place = this_computer();
         assert_eq!(
-            repaired("192.168.1.40"),
+            repaired(&words(&["192.168.1.40"])),
             format!("Updated the reader's pairing: {place} is now at 192.168.1.40.")
         );
         assert_eq!(
@@ -918,7 +1300,7 @@ mod tests {
             "Restarted the Sync helper: Cobalt was updated."
         );
         for line in [
-            repaired("192.168.1.40"),
+            repaired(&words(&["192.168.1.40"])),
             restarted(None),
             restarted(Some(&Reason::Updated)),
             restarted(Some(&Reason::Moved("192.168.1.40".to_owned()))),
@@ -926,6 +1308,186 @@ mod tests {
         ] {
             assert!(!line.contains('\n') && !line.contains('\u{2014}'), "{line}");
         }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "kobo-keep-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos())
+        ));
+        fs::create_dir_all(&directory).expect("scratch folder");
+        directory
+    }
+
+    fn with_reader(facts: Facts) -> Facts {
+        Facts {
+            reader: Some("Clara".to_owned()),
+            ..facts
+        }
+    }
+
+    #[test]
+    fn a_saved_reader_is_paired_for_browse_without_being_asked() {
+        let now = Instant::now();
+        // Never set up: the keeper does what init would.
+        let fresh = with_reader(Facts::default());
+        assert_eq!(
+            decide(&fresh, &Memory::default(), now),
+            vec![Step::PairBrowse]
+        );
+        // Set up before Browse was paired by default.
+        let set_up = with_reader(kept("192.168.1.40"));
+        assert_eq!(
+            decide(&set_up, &Memory::default(), now),
+            vec![Step::PairBrowse]
+        );
+        let stopped = Facts {
+            helper: Helper::Stopped,
+            ..set_up
+        };
+        assert_eq!(
+            decide(&stopped, &Memory::default(), now),
+            vec![Step::PairBrowse, Step::Start { again: false }]
+        );
+    }
+
+    #[test]
+    fn a_computer_with_no_saved_reader_or_a_reader_already_paired_is_left_alone() {
+        let now = Instant::now();
+        assert_eq!(
+            decide(&Facts::default(), &Memory::default(), now),
+            Vec::new()
+        );
+        let granted = Facts {
+            browse: Browse::Granted,
+            ..with_reader(kept("192.168.1.40"))
+        };
+        assert_eq!(decide(&granted, &Memory::default(), now), Vec::new());
+        let root = scratch("granted");
+        let grant = crate::sidekick::BrowseGrant::mint(
+            &root,
+            "reader:Clara",
+            true,
+            &words(&["192.168.1.40"]),
+            false,
+        )
+        .expect("grant");
+        grant.settle(&root).expect("settle");
+        assert_eq!(
+            Browse::in_directory(
+                &root,
+                Some(&crate::sidekick::BrowseReader::new("reader:Clara".into()))
+            ),
+            Browse::Granted
+        );
+        assert_eq!(
+            Browse::in_directory(
+                &root,
+                Some(&crate::sidekick::BrowseReader::new("reader:Libra".into()))
+            ),
+            Browse::Wanted
+        );
+        fs::remove_dir_all(root).expect("clean up");
+    }
+
+    #[test]
+    fn turning_browse_rendering_off_survives_the_keeper() {
+        let root = scratch("off");
+        turn_browse_off(&root).expect("off");
+        assert!(browse_is_off(&root));
+        let browse = Browse::in_directory(
+            &root,
+            Some(&crate::sidekick::BrowseReader::new("reader:Clara".into())),
+        );
+        assert_eq!(browse, Browse::Off);
+        let now = Instant::now();
+        for facts in [Facts::default(), kept("192.168.1.40")] {
+            let facts = Facts {
+                browse,
+                ..with_reader(facts)
+            };
+            assert!(
+                !decide(&facts, &Memory::default(), now).contains(&Step::PairBrowse),
+                "{facts:?}"
+            );
+        }
+        // Turning it off twice, or on when it was never off, is no error.
+        turn_browse_off(&root).expect("off again");
+        turn_browse_on(&root).expect("on");
+        turn_browse_on(&root).expect("on again");
+        assert_eq!(
+            Browse::in_directory(
+                &root,
+                Some(&crate::sidekick::BrowseReader::new("reader:Clara".into()))
+            ),
+            Browse::Wanted
+        );
+        fs::remove_dir_all(root).expect("clean up");
+    }
+
+    #[test]
+    fn a_reader_that_is_asleep_is_looked_for_after_a_quarter_hour_then_every_half_hour() {
+        let facts = with_reader(kept("192.168.1.40"));
+        let now = Instant::now();
+        let mut memory = Memory::default();
+        memory.browse_missed(now);
+        assert_eq!(decide(&facts, &memory, now), Vec::new());
+        assert_eq!(
+            decide(
+                &facts,
+                &memory,
+                now + (BROWSE_FIRST_WAIT - Duration::from_secs(1))
+            ),
+            Vec::new()
+        );
+        assert_eq!(
+            decide(&facts, &memory, now + BROWSE_FIRST_WAIT),
+            vec![Step::PairBrowse]
+        );
+        let later = now + BROWSE_FIRST_WAIT;
+        memory.browse_missed(later);
+        assert_eq!(
+            decide(&facts, &memory, later + BROWSE_FIRST_WAIT),
+            Vec::new()
+        );
+        assert_eq!(
+            decide(&facts, &memory, later + BROWSE_LATER_WAIT),
+            vec![Step::PairBrowse]
+        );
+        memory.browse_paired();
+        assert_eq!(decide(&facts, &memory, later), vec![Step::PairBrowse]);
+    }
+
+    #[test]
+    fn a_computer_that_moved_pairs_browse_with_everything_else_at_the_new_address() {
+        let mut facts = with_reader(kept("192.168.1.40"));
+        facts.paired = words(&["192.168.1.12", "studio.example.ts.net"]);
+        let now = Instant::now();
+        assert_eq!(
+            decide(&facts, &Memory::default(), now),
+            vec![Step::Repair {
+                hosts: words(&["studio.example.ts.net", "192.168.1.40"])
+            }]
+        );
+        // Waiting to look for the reader again does not send Browse the
+        // address this computer has left.
+        let waiting = Memory {
+            next_repair: Some(now + REPAIR_EVERY),
+            ..Memory::default()
+        };
+        assert_eq!(decide(&facts, &waiting, now), Vec::new());
+    }
+
+    #[test]
+    fn pairing_browse_is_said_in_one_line_that_asks_for_nothing_to_be_run() {
+        for line in [browse_paired(false), browse_paired(true)] {
+            assert!(!line.contains('\n') && !line.contains('\u{2014}'), "{line}");
+            assert!(!line.contains("kobo "), "{line}");
+        }
+        assert!(browse_paired(true).contains("Cobalt"));
     }
 
     #[test]

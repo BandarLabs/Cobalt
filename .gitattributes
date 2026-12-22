@@ -1,3 +1,11 @@
 # Shell scripts run on POSIX hosts and the reader's /bin/sh; keep LF
 # endings when a Windows checkout would rewrite them (core.autocrlf).
 *.sh text eol=lf
+
+# Preserve the original parser inputs, including literal CR and NUL bytes.
+apps/browser/tests/corpus/*.html -text
+crates/kobo-web-document/tests/fixtures/**/*.html -text
+crates/kobo-web-document/tests/wpt/html5lib/*.dat -text
+# Compare snapshots byte for byte with Rust's LF output on every platform.
+apps/browser/tests/corpus/expected/* text eol=lf
+crates/kobo-web-document/tests/fixtures/*.ir text eol=lf

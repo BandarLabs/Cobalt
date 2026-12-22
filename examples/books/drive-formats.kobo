@@ -1,11 +1,10 @@
 # sweep: --seed-root examples/books/fixtures/formats
 # Every kind of file Books lists: Markdown, HTML and text open in the reader,
-# a damaged EPUB says it could not be opened, and a PDF goes to the Kobo
-# reader shelf and says where it opens. Enough files are seeded that the
+# a damaged EPUB says it could not be opened, and PDF appears on the
+# same shelf. Enough files are seeded that the
 # Library shelf turns pages both ways.
 wait-for Library
-expect 15 books
-expect Kobo reader
+expect 16 books
 shot books-many
 tap Library
 wait-for 1 of
@@ -42,7 +41,7 @@ tap-id 4294967295
 wait-for Your books
 # What was opened is on the Recent shelf, newest first, and the last
 # readable book is offered to continue.
-expect Continue reading
+expect Open book
 expect Recent
 tap Recent
 wait-for Notes on a Rainy Afternoon
@@ -52,10 +51,8 @@ expect-missing Damaged
 shot books-recent
 tap-id 4294967295
 wait-for Your books
-tap Kobo reader
-wait-for Timetable
-tap Timetable
-wait-for PDFs open in the Kobo reader
+tap Library
+wait-for 1 of
+tap-paged Timetable
+wait-for PDF
 shot books-pdf
-tap-id 4294967295
-wait-for Timetable

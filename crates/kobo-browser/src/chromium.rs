@@ -47,8 +47,12 @@ impl Renderer {
         })
     }
 
-    /// Do not send searches, form data, fragments, private names, or IP literals
-    /// to the computer. The helper also checks the resolved IP on every connection.
+    /// The computer is the owner's own, paired on purpose, so a page's whole
+    /// address goes to it, query and port included. Only the fragment stays
+    /// behind, since it never leaves a browser anyway. Private names and IP
+    /// literals are still refused: the helper's browser may only reach public
+    /// addresses, which it checks again on every connection, so that a page's
+    /// scripts running on the computer cannot reach the owner's home network.
     #[must_use]
     pub fn request(&self, url: &Url, attempt: usize) -> Option<(&str, &str, String)> {
         if !Self::eligible(url) {
@@ -65,8 +69,6 @@ impl Renderer {
     pub fn eligible(url: &Url) -> bool {
         let host = url.host();
         if url.scheme().as_str() != "https"
-            || url.port().is_some()
-            || url.query().is_some()
             || !host.contains('.')
             || host.ends_with('.')
             || host.contains(':')
@@ -125,12 +127,18 @@ mod tests {
         );
         assert!(renderer.request(&page, 2).is_none());
         for url in [
+            "https://substack.com/?category=science",
+            "https://example.org:8443/a?q=x#here",
+        ] {
+            let page = Url::parse(url).unwrap();
+            let sent = renderer.request(&page, 0).unwrap().2;
+            assert_eq!(sent, page.without_fragment().to_string(), "{url}");
+        }
+        for url in [
             "http://example.org",
-            "https://example.org/?q=x",
             "https://127.0.0.1/",
             "https://reader.local",
             "https://a.ts.net",
-            "https://example.org:8443",
             "https://printer",
         ] {
             assert!(

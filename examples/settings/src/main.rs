@@ -864,6 +864,24 @@ fn changes(mut screen: ScreenBuilder, version: &str, notes: &[Note]) -> ScreenBu
     screen
 }
 
+/// When there is no reading to display, the status owns the page.
+/// If a previous reading is still usable, keep its controls and banner.
+fn reading_status(
+    screen: ScreenBuilder,
+    glyph: Glyph,
+    waiting: &str,
+    failed: &str,
+    trouble: Option<String>,
+) -> ScreenBuilder {
+    if let Some(reason) = trouble {
+        screen
+            .splash(Some(glyph), failed, reason)
+            .primary_button(RESCAN, "Read again")
+    } else {
+        screen.splash(Some(glyph), waiting, "")
+    }
+}
+
 impl Settings {
     fn show(&mut self, context: &mut Context) {
         self.keep_clocks(context);
@@ -1377,16 +1395,8 @@ impl Settings {
         }
     }
 
-    /// The update screen, holding as many of a ready release's changes as
-    /// the panel has room for at this text size.
-    ///
-    /// Install is the one thing this screen is for, so it is never what
-    /// gives way. Changes are given up from the last, whole, until the rest
-    /// of the screen stands on the panel; when not even the first fits, the
-    /// heading over them goes too and the screen is the one drawn before
-    /// releases had notes, whatever room that one has. Nothing else on the
-    /// screen is given up for a change: the notes can add to the screen,
-    /// never take a word of it away.
+    /// Keep as many whole release notes as fit above Install. If even the
+    /// first would crowd out the button, use the short version summary.
     fn update_for(&self, context: &Context) -> Screen {
         let metrics = context.metrics();
         let written = match &self.update {
@@ -1427,101 +1437,95 @@ impl Settings {
                 screen = screen.banner_action(RESCAN, "Read again");
             }
         }
-        match &self.update {
+        // A short status occupies the space above its actions. Only release
+        // notes need a reading column, with Install below the final change.
+        let (action, label) = match &self.update {
             UpdateFlow::Idle => {
-                screen = screen
-                    .heading_at_level(2, format!("Cobalt {VERSION}"))
-                    .secondary("Installed on this reader")
-                    .button(CHECK, "Check now");
+                screen = screen.splash(
+                    Some(Glyph::Download),
+                    format!("Cobalt {VERSION}"),
+                    "Installed on this reader",
+                );
+                (CHECK, "Check now")
             }
             UpdateFlow::Checking { .. }
             | UpdateFlow::Manifest { .. }
             | UpdateFlow::ManifestSignature { .. } => {
-                screen = screen
-                    .section_with_value("Installed", VERSION)
-                    .text("Checking for the newest release.");
+                return screen
+                    .splash(
+                        Some(Glyph::Refresh),
+                        "Checking for updates",
+                        format!("Installed version · {VERSION}"),
+                    )
+                    .build();
             }
             UpdateFlow::UpToDate { latest } => {
-                screen = screen
-                    .heading_at_level(2, format!("Cobalt {latest}"))
-                    .secondary("Up to date")
-                    .button(CHECK, "Check again");
+                screen =
+                    screen.splash(Some(Glyph::Check), "Up to date", format!("Cobalt {latest}"));
+                (CHECK, "Check again")
             }
             UpdateFlow::Ahead { latest } => {
-                screen = screen
-                    .heading_at_level(2, format!("Cobalt {VERSION}"))
-                    .secondary(format!("Newer than {latest} on this channel"))
-                    .button(CHECK, "Check again");
+                screen = screen.splash(
+                    Some(Glyph::Check),
+                    format!("Cobalt {VERSION}"),
+                    format!("Newer than {latest} on this channel"),
+                );
+                (CHECK, "Check again")
             }
             UpdateFlow::Ready { version, notes, .. } => {
-                screen = screen
-                    .heading_at_level(2, format!("Cobalt {version} is available."))
-                    .secondary(format!("Installed version · {VERSION}"))
-                    .text(
-                        "Cobalt verifies the download and keeps your current version for recovery.",
-                    );
-                // Under the facts and the promise about the download, so the
-                // changes are the last thing read before the button, as an
-                // update on a phone lists them above the one way to install.
-                screen = changes(screen, version, &notes[..shown.min(notes.len())])
-                    .primary_button(INSTALL, "Install update");
+                let notes = &notes[..shown.min(notes.len())];
+                screen = if notes.is_empty() {
+                    screen.splash(
+                        Some(Glyph::Download),
+                        format!("Cobalt {version} available"),
+                        format!("Cobalt verifies the download and keeps {VERSION} for recovery."),
+                    )
+                } else {
+                    let header = screen
+                            .heading_at_level(2, format!("Cobalt {version} is available."))
+                            .secondary(format!("Installed version · {VERSION}"))
+                            .text("Cobalt verifies the download and keeps your current version for recovery.");
+                    changes(header, version, notes).fill()
+                };
+                return screen.primary_button(INSTALL, "Install update").build();
             }
             UpdateFlow::Installing { version } => {
-                screen = screen.section_with_value("Installing", version).text(
-                    "Keep the reader awake. This screen will change when the update is ready.",
-                );
-            }
-            // The release is staged, not running: it takes over at the next
-            // start, so what is installed is still this build until then.
-            UpdateFlow::Installed { version } => {
-                screen = screen
-                    .heading_at_level(2, "Update ready")
-                    .facts([("Installed", VERSION), ("Ready", version.as_str())])
-                    .secondary("Close Cobalt, then reopen it from the menu to finish.")
-                    .compact_primary(CLOSE, "Close Cobalt");
-            }
-            // The fix for being offline is joining a network, so that is
-            // what the banner offers; checking again only helps afterwards.
-            UpdateFlow::Offline => {
-                screen = screen
-                    .section_with_value("Installed", VERSION)
-                    .banner(
-                        BannerLevel::Attention,
-                        "This reader is not on Wi-Fi. Join a network, then check again.",
+                return screen
+                    .splash(
+                        Some(Glyph::Download),
+                        format!("Installing Cobalt {version}"),
+                        "Keep the reader awake until the update is ready.",
                     )
-                    .banner_action(JOIN_WIFI, "Join Wi-Fi")
-                    .top_bar_action(CHECK, "Check again");
+                    .build();
+            }
+            // The staged release only takes over at the next start.
+            UpdateFlow::Installed { version } => {
+                let instructions = format!(
+                    "Close Cobalt, then reopen it from the menu to switch from {VERSION} to {version}."
+                );
+                return screen
+                    .splash(Some(Glyph::Check), "Update ready", instructions)
+                    .primary_button(CLOSE, "Close Cobalt")
+                    .build();
+            }
+            UpdateFlow::Offline => {
+                screen = screen.top_bar_action(CHECK, "Check again").splash(
+                    Some(Glyph::Wifi),
+                    "Wi-Fi required",
+                    "This reader is not on Wi-Fi. Join a network, then check again.",
+                );
+                (JOIN_WIFI, "Join Wi-Fi")
             }
             UpdateFlow::Failed(reason) => {
-                screen = screen
-                    .section_with_value("Installed", VERSION)
-                    .banner(BannerLevel::Error, reason.clone())
-                    .banner_action(CHECK, "Try again");
+                screen = screen.splash(Some(Glyph::Refresh), "Update failed", reason.clone());
+                (CHECK, "Try again")
             }
+        };
+        // Only offer the settings once the runtime has supplied both choices.
+        if let Some(summary) = self.update_options_summary() {
+            screen = screen.rows([(UPDATE_OPTIONS, "Update options", summary, Glyph::Settings)]);
         }
-        // The way to the standing choices, offered only around the quiet
-        // states so an installation in progress keeps its screen to itself.
-        // Absent until the runtime has answered, because a switch drawn from
-        // a guess can be tapped into recording the opposite of what it
-        // showed.
-        if matches!(
-            self.update,
-            UpdateFlow::Idle
-                | UpdateFlow::UpToDate { .. }
-                | UpdateFlow::Ahead { .. }
-                | UpdateFlow::Offline
-                | UpdateFlow::Failed(_)
-        ) {
-            if let Some(summary) = self.update_options_summary() {
-                screen = screen.spacer(kobo_sdk::Space::Small).rows([(
-                    UPDATE_OPTIONS,
-                    "Update options",
-                    summary,
-                    Glyph::Settings,
-                )]);
-            }
-        }
-        screen.build()
+        screen.primary_button(action, label).build()
     }
 
     /// One line for the row that opens the standing choices: the channel,
@@ -1591,7 +1595,9 @@ impl Settings {
             screen = screen.banner(BannerLevel::Error, trouble.clone());
         }
         let (Some((cobalt, apps)), Some(channel)) = (self.auto_update, self.update_channel) else {
-            return screen.text("Reading the update choices.").build();
+            return screen
+                .splash(Some(Glyph::Settings), "Reading the update choices.", "")
+                .build();
         };
         let summary = |words: &'static str| if summaries { words } else { "" };
         // Headed like every other group of choices in Settings. The list's
@@ -1680,7 +1686,8 @@ impl Settings {
                 ("Current channel", channel_name(current).to_owned()),
                 ("New channel", channel_name(chosen).to_owned()),
             ])
-            .text(explanation);
+            .text(explanation)
+            .fill();
         if side_by_side {
             return screen
                 .band(
@@ -1695,7 +1702,9 @@ impl Settings {
                         ),
                         (
                             SlotWidth::Fill,
-                            Box::new(|slot: ScreenBuilder| slot.button(CANCEL_CHANNEL, "Cancel")),
+                            Box::new(|slot: ScreenBuilder| {
+                                slot.outlined_button(CANCEL_CHANNEL, "Cancel")
+                            }),
                         ),
                     ],
                 )
@@ -1703,7 +1712,7 @@ impl Settings {
         }
         screen
             .primary_button(CONFIRM_CHANNEL, confirm)
-            .button(CANCEL_CHANNEL, "Cancel")
+            .outlined_button(CANCEL_CHANNEL, "Cancel")
             .build()
     }
 
@@ -1796,18 +1805,24 @@ impl Settings {
             return ScreenBuilder::new("settings-bluetooth")
                 .top_bar("Bluetooth")
                 .owns_back(true)
-                .text(if self.bluetooth_state == RadioState::Unavailable {
-                    "This reader has no Bluetooth."
-                } else {
-                    "This version of Cobalt cannot use Bluetooth on this reader."
-                })
+                .splash(
+                    Some(Glyph::Bluetooth),
+                    "Bluetooth unavailable",
+                    if self.bluetooth_state == RadioState::Unavailable {
+                        "This reader has no Bluetooth."
+                    } else {
+                        "This version of Cobalt cannot use Bluetooth on this reader."
+                    },
+                )
                 .build();
         }
         let mut screen = self.bluetooth_prefix();
         if self.bluetooth_state.enabled() {
             if self.devices.is_empty() {
-                screen = screen.text(
-                    "No devices found. Put headphones or a keyboard in pairing mode, then rescan.",
+                screen = screen.splash(
+                    Some(Glyph::Bluetooth),
+                    "No devices found",
+                    "Put headphones or a keyboard in pairing mode, then rescan.",
                 );
             } else {
                 let rows = self.bluetooth_rows(context);
@@ -1953,21 +1968,29 @@ impl Settings {
             return ScreenBuilder::new("settings-wifi")
                 .top_bar("Wi-Fi")
                 .owns_back(true)
-                .text(if self.wifi_state == RadioState::Unavailable {
-                    "This reader has no Wi-Fi."
-                } else {
-                    "This version of Cobalt cannot use Wi-Fi on this reader."
-                })
+                .splash(
+                    Some(Glyph::Wifi),
+                    "Wi-Fi unavailable",
+                    if self.wifi_state == RadioState::Unavailable {
+                        "This reader has no Wi-Fi."
+                    } else {
+                        "This version of Cobalt cannot use Wi-Fi on this reader."
+                    },
+                )
                 .build();
         }
         let mut screen = self.wifi_prefix();
         if self.wifi_state.enabled() {
             if self.networks.is_empty() {
-                screen = screen.text(if self.scans_heard < 2 {
-                    "Looking for networks…"
+                screen = if self.scans_heard < 2 {
+                    screen.splash(Some(Glyph::Wifi), "Looking for networks…", "")
                 } else {
-                    "No networks found yet. Settings keeps looking while this page is open."
-                });
+                    screen.splash(
+                        Some(Glyph::Wifi),
+                        "No networks found yet",
+                        "Settings keeps looking while this page is open.",
+                    )
+                };
             } else {
                 let rows = self.wifi_rows(context);
                 let pages = self.wifi_pages(context);
@@ -2067,6 +2090,16 @@ impl Settings {
             .top_bar(POWER_AND_BATTERY)
             .owns_back(true);
         let trouble = self.banner_for(Topic::Battery);
+        if self.battery.is_none() && self.sleep_in_place.is_none() {
+            return reading_status(
+                screen,
+                Glyph::Battery,
+                "Reading the battery.",
+                "Battery details unavailable",
+                trouble,
+            )
+            .build();
+        }
         if let Some(trouble) = &trouble {
             screen = screen
                 .banner(BannerLevel::Error, trouble.clone())
@@ -2330,7 +2363,11 @@ impl Settings {
         let level = match self.light {
             LightState::Unsupported => {
                 return screen
-                    .text("This version of Cobalt cannot set the light on this reader.")
+                    .splash(
+                        Some(Glyph::Light),
+                        "Front light unavailable",
+                        "This version of Cobalt cannot set the light on this reader.",
+                    )
                     .build();
             }
             LightState::Level(level) => Some(level),
@@ -2340,20 +2377,22 @@ impl Settings {
         // A warmth that could not be read has no control either.
         let warmth_unread = self.warmth == WarmthState::Unread && warmth_trouble.is_some();
         let trouble = self.banner_for(Topic::Light).or(warmth_trouble);
-        if let Some(trouble) = &trouble {
-            screen = screen.banner(BannerLevel::Error, trouble.clone());
-            // With a control on the page, tapping it again is the way to try
-            // again. With none, the banner carries the only way forward.
-            if level.is_none() || warmth_unread {
+        let Some(level) = level else {
+            return reading_status(
+                screen,
+                Glyph::Light,
+                "Reading the light.",
+                "Front light unavailable",
+                trouble,
+            )
+            .build();
+        };
+        if let Some(trouble) = trouble {
+            screen = screen.banner(BannerLevel::Error, trouble);
+            if warmth_unread {
                 screen = screen.banner_action(RESCAN, "Read again");
             }
         }
-        let Some(level) = level else {
-            if trouble.is_some() {
-                return screen.build();
-            }
-            return screen.text("Reading the light.").build();
-        };
         let brightness = |screen: ScreenBuilder| {
             screen
                 .section("Brightness")
@@ -2759,22 +2798,23 @@ impl Settings {
     }
 
     fn about_page_builder(&self, parts: &[usize], page: usize, pages: usize) -> ScreenBuilder {
-        // No refresh mark: nothing on this page changes while it is open.
-        // A failed read carries Read again on its banner.
         let mut screen = ScreenBuilder::new("settings-about")
             .top_bar("About")
             .owns_back(true);
         let trouble = self.banner_for(Topic::About);
-        if let Some(trouble) = &trouble {
-            screen = screen
-                .banner(BannerLevel::Error, trouble.clone())
-                .banner_action(RESCAN, "Read again");
-        }
         if self.identity.is_none() {
-            if trouble.is_some() {
-                return screen;
-            }
-            return screen.text("Reading this reader's details.");
+            return reading_status(
+                screen,
+                Glyph::Reader,
+                "Reading this reader's details.",
+                "Reader details unavailable",
+                trouble,
+            );
+        }
+        if let Some(trouble) = trouble {
+            screen = screen
+                .banner(BannerLevel::Error, trouble)
+                .banner_action(RESCAN, "Read again");
         }
 
         let all = self.about_parts();
@@ -4848,7 +4888,7 @@ mod tests {
         // The refusal is about the runtime, so the screen must not go on to
         // claim the hardware is missing: this reader may well have a radio
         // the runtime has simply not brought up.
-        let screen = text_of(&runner.app().bluetooth());
+        let screen = drawn_words(&runner.app().bluetooth());
         assert!(
             screen.contains("This version of Cobalt cannot use Bluetooth on this reader."),
             "{screen}"
@@ -4880,7 +4920,7 @@ mod tests {
         let screen = settings.bluetooth();
         let issues = screen.validate(&CLARA_BW_METRICS);
         assert!(issues.is_empty(), "{issues:?}");
-        assert!(text_of(&screen).contains("This reader has no Bluetooth."));
+        assert!(drawn_words(&screen).contains("This reader has no Bluetooth."));
         let layout = screen.layout_with(&CLARA_BW_METRICS, &Chrome::with_back(true));
         assert!(layout.rect_of_action(action_id(TOGGLE)).is_none());
     }
@@ -4894,7 +4934,7 @@ mod tests {
         let screen = settings.wifi();
         let issues = screen.validate(&CLARA_BW_METRICS);
         assert!(issues.is_empty(), "{issues:?}");
-        assert!(text_of(&screen).contains("This reader has no Wi-Fi."));
+        assert!(drawn_words(&screen).contains("This reader has no Wi-Fi."));
         let layout = screen.layout_with(&CLARA_BW_METRICS, &Chrome::with_back(true));
         assert!(layout.rect_of_action(action_id(TOGGLE)).is_none());
     }
@@ -5010,9 +5050,9 @@ mod tests {
             scans_heard: 2,
             ..Settings::default()
         };
-        assert!(text_of(&looking.wifi()).contains("Looking for networks"));
-        assert!(text_of(&once.wifi()).contains("Looking for networks"));
-        assert!(text_of(&settled.wifi()).contains("No networks found yet."));
+        assert!(drawn_words(&looking.wifi()).contains("Looking for networks"));
+        assert!(drawn_words(&once.wifi()).contains("Looking for networks"));
+        assert!(drawn_words(&settled.wifi()).contains("No networks found yet"));
 
         // And neither offers a Scan button, because pressing one would ask
         // for what is already happening every five seconds.
@@ -5075,7 +5115,7 @@ mod tests {
     #[test]
     fn the_about_page_names_the_reader_it_is_drawn_on() {
         let mut settings = Settings::default();
-        assert!(text_of(&settings.about()).contains("Reading this reader's details."));
+        assert!(drawn_words(&settings.about()).contains("Reading this reader's details."));
         settings.identity = Some(DeviceIdentity {
             profile_id: "CLARA_BW_391".to_owned(),
             model: "Kobo Clara BW".to_owned(),
@@ -5492,6 +5532,56 @@ mod tests {
         );
     }
 
+    // Fitting without clipping is not enough. A heading and compact button
+    // in the top corner also fit, but leave most of the display empty.
+    fn centred_status(screen: &kobo_sdk::Screen, metrics: kobo_sdk::DisplayMetrics) {
+        let id = screen
+            .nodes
+            .iter()
+            .find_map(|node| match node {
+                Node::Splash { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("a short status needs a centred message");
+        let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+        let message = layout.nodes.iter().filter(|node| node.id == id);
+        assert!(message.clone().next().is_some());
+        for node in message {
+            let r = node.rect;
+            assert!((2 * r.x + r.width - metrics.width).abs() <= 2, "{node:?}");
+            if metrics.height > metrics.width && metrics.text_scale == CLARA_BW_METRICS.text_scale {
+                assert!(r.y >= metrics.height / 5, "{node:?}");
+            }
+        }
+        if let Some(Node::Button { action, .. }) = screen.nodes.last() {
+            let button = layout.rect_of_action(*action).expect("visible action");
+            assert_eq!(button.width, metrics.control_width());
+            assert!((2 * button.x + button.width - metrics.width).abs() <= 1);
+            let below = metrics.height - button.y - button.height;
+            assert!(
+                (0..=metrics.screen_margin()).contains(&below),
+                "{button:?} on {metrics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_settings_pages_centre_the_message_above_any_recovery_action() {
+        let metrics = CLARA_BW_METRICS;
+        let context = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics).context();
+        let settings = Settings {
+            wifi_state: RadioState::On,
+            bluetooth_state: RadioState::On,
+            ..Settings::default()
+        };
+        centred_status(&settings.wifi_for(&context), metrics);
+        centred_status(&settings.bluetooth_for(&context), metrics);
+        centred_status(
+            &super::storage::Storage::default().screen(&context),
+            metrics,
+        );
+    }
+
     #[test]
     fn every_stop_on_the_update_journey_fits_the_panel() {
         let flows = [
@@ -5595,11 +5685,8 @@ mod tests {
 
         assert!(screen.nodes.iter().any(|node| matches!(
             node,
-            Node::Heading { text, .. } if text == "Cobalt 9.9.9 is available."
-        )));
-        assert!(screen.nodes.iter().any(|node| matches!(
-            node,
-            Node::Secondary { text, .. } if text == &format!("Installed version · {}", super::VERSION)
+            Node::Splash { title, summary, .. } if title == "Cobalt 9.9.9 available"
+                && summary.contains(&format!("keeps {} for recovery", super::VERSION))
         )));
         assert!(screen.nodes.iter().any(|node| matches!(
             node,
@@ -5629,19 +5716,6 @@ mod tests {
 
     fn notes_0_3_41() -> Vec<super::Note> {
         super::release_notes::parse(super::release_notes::RELEASE_0_3_41)
-    }
-
-    /// The ready screen as it was drawn before releases had notes, built
-    /// the way it was built then.
-    fn ready_before_notes() -> kobo_sdk::Screen {
-        kobo_sdk::ScreenBuilder::new("settings-update")
-            .top_bar("Software update")
-            .owns_back(true)
-            .heading_at_level(2, "Cobalt 9.9.9 is available.")
-            .secondary(format!("Installed version · {VERSION}"))
-            .text("Cobalt verifies the download and keeps your current version for recovery.")
-            .primary_button(super::INSTALL, "Install update")
-            .build()
     }
 
     /// The changes a screen sets, in order, as their text.
@@ -5733,25 +5807,6 @@ mod tests {
         assert!(changes_drawn_whole(&screen, &CLARA_BW_METRICS));
     }
 
-    #[test]
-    fn an_update_whose_release_lists_no_changes_is_drawn_exactly_as_before_notes_existed() {
-        let mut every = every_size_and_pose();
-        every.push(kobo_sdk::DisplayMetrics {
-            width: 758,
-            height: 1024,
-            pixels_per_inch: 212,
-            ..CLARA_BW_METRICS
-        });
-        for metrics in every {
-            let runner = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics);
-            assert_eq!(
-                ready_with(Vec::new()).update_for(&runner.context()),
-                ready_before_notes(),
-                "{metrics:?}"
-            );
-        }
-    }
-
     /// Five changes short enough that a six inch panel at the largest text
     /// has room for some of them and not all.
     fn short_notes() -> Vec<super::Note> {
@@ -5770,9 +5825,8 @@ mod tests {
     ///
     /// Install is drawn. The changes kept are the first ones, in order, and
     /// each is drawn to its last letter. A screen that kept any fits the
-    /// panel; one that kept none is the screen from before notes, node for
-    /// node, which on a Nia at the two largest sizes already lost the end
-    /// of its sentence about the download before this change.
+    /// panel. If no notes fit, the short status still shows the versions
+    /// and the recovery promise above Install.
     fn ready_page_holds(notes: &[super::Note], metrics: kobo_sdk::DisplayMetrics) -> usize {
         let runner = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics);
         let screen = ready_with(notes.to_vec()).update_for(&runner.context());
@@ -5789,7 +5843,12 @@ mod tests {
             .collect();
         assert_eq!(changes, first, "the first ones are kept on {metrics:?}");
         if changes.is_empty() {
-            assert_eq!(screen, ready_before_notes(), "{metrics:?}");
+            assert_eq!(
+                screen,
+                ready_with(Vec::new()).update_for(&runner.context()),
+                "{metrics:?}"
+            );
+            fits(&screen, metrics, "ready without notes");
         } else {
             fits(&screen, metrics, "ready with notes");
             assert!(changes_drawn_whole(&screen, &metrics), "{metrics:?}");
@@ -5918,7 +5977,7 @@ mod tests {
     }
 
     #[test]
-    fn a_staged_update_names_the_next_step_and_has_a_compact_way_to_close() {
+    fn a_staged_update_names_the_next_step_and_offers_to_close_at_the_foot() {
         let screen = Settings {
             view: super::View::Update,
             update: super::UpdateFlow::Installed {
@@ -5932,9 +5991,8 @@ mod tests {
         // already call it installed: until then this build is what runs.
         assert!(screen.nodes.iter().any(|node| matches!(
             node,
-            Node::Facts { entries, .. }
-                if entries.contains(&("Installed".to_owned(), super::VERSION.to_owned()))
-                    && entries.contains(&("Ready".to_owned(), "9.9.9".to_owned()))
+            Node::Splash { glyph: Some(kobo_sdk::Glyph::Check), summary, .. }
+                if summary.contains(&format!("from {} to 9.9.9", super::VERSION))
         )));
         let words = drawn_words(&screen);
         assert!(
@@ -5946,7 +6004,7 @@ mod tests {
             Node::Button {
                 action,
                 label,
-                emphasis: Emphasis::CompactPrimary,
+                emphasis: Emphasis::Primary,
                 ..
             } if *action == action_id(super::CLOSE) && label == "Close Cobalt"
         )));
@@ -6005,11 +6063,9 @@ mod tests {
         let layout = screen.layout_with(&CLARA_BW_METRICS, &Chrome::with_back(true));
         assert!(layout.rect_of_action(action_id(JOIN_WIFI)).is_some());
         assert!(layout.rect_of_action(action_id(CHECK)).is_some());
-        // Joining a network is what the banner about the network offers.
-        assert!(screen.nodes.iter().any(|node| matches!(
-            node,
-            Node::Banner { action: Some(action), .. } if action.action == action_id(JOIN_WIFI)
-        )));
+        assert!(matches!(screen.nodes.last(), Some(Node::Button {
+            action, emphasis: Emphasis::Primary, ..
+        }) if *action == action_id(JOIN_WIFI)));
         runner.action(action_id(JOIN_WIFI));
         assert_eq!(runner.app().view, View::Wifi);
     }
@@ -6525,6 +6581,25 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_storage_keeps_capacity_without_guessing_the_remainder() {
+        use kobo_sdk::{AppRunner, StoreResult};
+        for metrics in every_size_and_pose() {
+            let context = AppRunner::with_metrics(Settings::default(), metrics).context();
+            for (rows, message) in [("", "scan limit"), ("30 20 0 Books", "Some apps omitted")] {
+                let mut storage = super::storage::Storage::default();
+                storage.receive(StoreResult::Loaded {
+                    key: kobo_policy::storage::KEY.into(),
+                    value: Some(format!("13394984960 12553781248 partial\n{rows}").into_bytes()),
+                });
+                let screen = storage.screen(&context);
+                fits(&screen, metrics, "partial storage");
+                let text = drawn_words(&screen);
+                assert!(text.contains(message) && !text.contains("Other files"));
+            }
+        }
+    }
+
+    #[test]
     fn storage_pages_and_details_fit_and_return_to_the_same_rank() {
         use kobo_sdk::{AppRunner, StoreResult};
         for metrics in every_size_and_pose() {
@@ -6574,6 +6649,9 @@ mod tests {
         let notes = super::release_notes::parse(super::release_notes::RELEASE_0_3_41);
         let flows = [
             super::UpdateFlow::Idle,
+            super::UpdateFlow::Checking {
+                channel: UpdateChannel::Stable,
+            },
             super::UpdateFlow::UpToDate {
                 latest: "0.3.41".to_owned(),
             },
@@ -6611,7 +6689,11 @@ mod tests {
                     update_channel: Some(UpdateChannel::Stable),
                     ..Settings::default()
                 };
-                fits(&settings.update_for(&context), metrics, &what);
+                let screen = settings.update_for(&context);
+                fits(&screen, metrics, &what);
+                if changes_on(&screen).is_empty() {
+                    centred_status(&screen, metrics);
+                }
             }
         }
     }
@@ -6846,22 +6928,17 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_check_offers_to_try_again_from_its_error_banner_and_nowhere_else() {
+    fn a_failed_check_offers_one_retry_below_the_reason() {
         let screen = Settings {
             view: View::Update,
             update: super::UpdateFlow::Failed("That took too long. Try again.".to_owned()),
             ..Settings::default()
         }
         .update();
-        assert!(screen.nodes.iter().any(|node| matches!(
-            node,
-            Node::Banner { level: BannerLevel::Error, action: Some(action), .. }
-                if action.action == action_id(super::CHECK) && action.label == "Try again"
-        )));
-        assert!(!screen.nodes.iter().any(|node| matches!(
-            node,
-            Node::Button { action, .. } if *action == action_id(super::CHECK)
-        )));
+        assert!(drawn_words(&screen).contains("That took too long. Try again."));
+        assert!(matches!(screen.nodes.last(), Some(Node::Button {
+            action, label, emphasis: Emphasis::Primary, ..
+        }) if *action == action_id(super::CHECK) && label == "Try again"));
     }
 
     #[test]
@@ -7386,6 +7463,7 @@ mod tests {
             )),
             ..Settings::default()
         };
+        centred_status(&settings.about(), CLARA_BW_METRICS);
         assert!(!drawn_words(&settings.about()).contains("Reading this reader"));
         let settings = Settings {
             trouble: Some((
@@ -7394,6 +7472,7 @@ mod tests {
             )),
             ..Settings::default()
         };
+        centred_status(&settings.battery(), CLARA_BW_METRICS);
         assert!(!drawn_words(&settings.battery()).contains("Reading the battery"));
     }
 
@@ -7801,10 +7880,8 @@ mod tests {
         assert_eq!(settings.light, LightState::Unsupported);
         let screen = settings.light();
         assert_eq!(brightness(&screen), None);
-        assert_eq!(
-            text_of(&screen),
-            "This version of Cobalt cannot set the light on this reader."
-        );
+        assert!(drawn_words(&screen)
+            .contains("This version of Cobalt cannot set the light on this reader."));
         assert_eq!(
             summary_of_the_light_row(&settings),
             "Not available in this version of Cobalt"
@@ -7821,7 +7898,7 @@ mod tests {
         let mut settings = Settings::default();
         let mut context = kobo_sdk::Context::default();
         settings.on_action(&mut context, action_id(super::LIGHT));
-        assert_eq!(text_of(&settings.light()), "Reading the light.");
+        assert!(drawn_words(&settings.light()).contains("Reading the light."));
         settings.on_device_result(
             &mut context,
             DeviceRequest::ReadFrontlight,
@@ -7832,14 +7909,12 @@ mod tests {
         assert_eq!(settings.light, LightState::Unread);
         let screen = settings.light();
         assert_eq!(brightness(&screen), None);
-        assert_eq!(text_of(&screen), "", "nothing is being read any more");
-        assert!(screen.nodes.iter().any(|node| matches!(
-            node,
-            Node::Banner { level: BannerLevel::Error, text, action: Some(action), .. }
-                if text == "Cobalt did not allow Settings to do that."
-                    && action.action == action_id(RESCAN)
-                    && action.label == "Read again"
-        )));
+        assert!(!drawn_words(&screen).contains("Reading the light."));
+        assert!(drawn_words(&screen).contains("Cobalt did not allow Settings to do that."));
+        centred_status(&screen, CLARA_BW_METRICS);
+        assert!(matches!(screen.nodes.last(), Some(Node::Button {
+            action, label, ..
+        }) if *action == action_id(RESCAN) && label == "Read again"));
         assert_eq!(summary_of_the_light_row(&settings), "Could not be read");
         assert!(!drawn_words(&settings.battery()).contains("did not allow"));
 
@@ -8081,10 +8156,8 @@ mod tests {
         }
     }
 
-    /// The one case with no room for both controls: the largest text, the
-    /// reader held sideways, and a banner over the page. The page turns
-    /// there, and it stays with the control the owner was using, so trying
-    /// again is a tap in the same place and not a page away.
+    /// A short viewport still needs two pages when the error banner
+    /// appears. Keep the control the reader was using in reach for retry.
     #[test]
     fn a_page_too_short_for_both_controls_turns_between_them_and_stays_on_the_one_tapped() {
         use kobo_sdk::KoboApp;
@@ -8092,11 +8165,15 @@ mod tests {
         while let Some(larger) = largest.larger() {
             largest = larger;
         }
-        let metrics = kobo_sdk::DisplayMetrics {
+        let clara = kobo_sdk::DisplayMetrics {
             width: 1448,
             height: 1072,
             text_scale: largest,
             ..CLARA_BW_METRICS
+        };
+        let metrics = kobo_sdk::DisplayMetrics {
+            height: 1000,
+            ..clara
         };
         let runner = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics);
         let mut context = runner.context();
@@ -8109,6 +8186,15 @@ mod tests {
             DeviceRequest::SetWarmth { percent: 50 },
             DeviceResult::Failed(kobo_sdk::DeviceError::Backend),
         );
+        // With compact section spacing the same banner fits above both
+        // controls on the full Clara panel, even at the largest size.
+        let full = kobo_sdk::AppRunner::with_metrics(Settings::default(), clara);
+        assert_eq!(settings.light_pages(&full.context()), 1);
+        let whole = settings.light_for(&full.context());
+        fits(&whole, clara, "both controls under the banner");
+        assert_eq!(brightness(&whole).unwrap().0, "40%");
+        assert_eq!(warmth_control(&whole).unwrap().0, "4 of 10");
+
         assert_eq!(settings.light_pages(&context), 2);
         let screen = settings.light_for(&context);
         fits(&screen, metrics, "the warmth page");

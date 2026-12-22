@@ -4,6 +4,20 @@ import Testing
 
 @Suite("Reader tools")
 struct ReaderToolTests {
+    @Test("A stalled tool times out and explicit cancellation prevents launch")
+    func stopChild() async throws {
+        let command = ToolCommand(["30"])
+        do {
+            _ = try await command.run(at: URL(fileURLWithPath: "/bin/sleep"), timeout: .milliseconds(150))
+            Issue.record("The child should time out")
+        } catch let error as ToolError {
+            #expect(error.localizedDescription.contains("timed out"))
+        }
+        let lifetime = CommandLifetime()
+        lifetime.cancel()
+        #expect(throws: CancellationError.self) { try lifetime.start(Process()) }
+    }
+
     @Test("Every catalogue setup command has a Mac destination")
     func catalogue() throws {
         struct Manifest: Decodable {
@@ -61,6 +75,11 @@ struct ReaderToolTests {
         pad.label = "Edit"
         pad.value = "Text Edit"
         #expect(pad.valid)
+        #expect(pad.icon == "default")
+        pad.icon = "note"
+        #expect(pad.arguments.contains("--icon") && pad.arguments.contains("note"))
+        #expect(pad.arguments.contains("--detail"))
+        #expect(pad.arguments.contains(""))
         #expect(pad.arguments.suffix(3) == ["--launch", "Text Edit", "--confirm"])
         pad.kind = "url"
         pad.value = "https://"
@@ -83,6 +102,21 @@ struct ReaderToolTests {
         let data = Data(#"{"version":1,"command":"sidekick status","data":{"running":true,"managed":false,"watching":null}}"#.utf8)
         let status: SidekickStatus = try ToolCommand.decode(data, for: "sidekick status")
         #expect(status.running && !status.managed && status.watching == nil)
+        #expect(status.browse == nil)
+    }
+
+    @Test("Browse rendering names only what this Mac is missing, and nothing once it is off")
+    func browseNeeds() throws {
+        func needs(_ browse: String) throws -> String? {
+            let json = #"{"version":1,"command":"sidekick status","data":{"running":false,"managed":false,"watching":null,"browse":\#(browse)}}"#
+            let status: SidekickStatus = try ToolCommand.decode(Data(json.utf8), for: "sidekick status")
+            return try #require(status.browse).needs
+        }
+        #expect(try needs(#"{"on":true,"node":"/opt/homebrew/bin/node","chromium":"/Applications/Google Chrome.app"}"#) == nil)
+        #expect(try needs(#"{"on":true,"node":null,"chromium":"/Applications/Google Chrome.app"}"#) == "Needs Node.js")
+        #expect(try needs(#"{"on":true,"node":"/usr/local/bin/node","chromium":null}"#) == "Needs Google Chrome")
+        #expect(try needs(#"{"on":true,"node":null,"chromium":null}"#) == "Needs Node.js and Google Chrome")
+        #expect(try needs(#"{"on":false,"node":null,"chromium":null}"#) == nil)
     }
 
     @Test("Only Allow and Deny confirm that the reader answered the test")
@@ -145,10 +179,12 @@ extension ReaderToolTests {
         var pad = PadDraft(page: "Music", number: 1, key: nil)
         pad.label = "Listen"
         pad.value = "Music"
+        pad.icon = "music"
         _ = try await ToolCommand(pad.arguments + home).run(at: cli)
         let editor = try await ToolCommand(["deck", "show", "--editor"] + home).run(at: cli)
         let layout: DeckLayout = try ToolCommand.decode(editor, for: "deck show")
         let saved = try #require(layout.pages.first?.keys.first)
+        #expect(saved.icon == "music")
         #expect(saved.run == "open -a Music" && saved.confirm)
         let snapshot = folder.appendingPathComponent("snapshot.json")
         _ = try await ToolCommand(["deck", "push", "--out", snapshot.path] + home).run(at: cli)

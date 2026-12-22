@@ -23,7 +23,7 @@ impl From<&Task> for Kind {
                 kobo_protocol::UpdateMethod::Put => Self::Put,
                 kobo_protocol::UpdateMethod::Patch => Self::Patch,
             },
-            Task::ReadFile { .. } => Self::File,
+            Task::ReadFile { .. } | Task::PdfPage { .. } => Self::File,
             Task::Sleep { .. } => Self::Sleep,
         }
     }
@@ -101,6 +101,7 @@ impl Activity {
             message,
             Message::Action { .. }
                 | Message::TextHold { .. }
+                | Message::TextSweep { .. }
                 | Message::DeviceResult(_)
                 | Message::TaskOutcome { .. }
                 | Message::StoreResult(_)

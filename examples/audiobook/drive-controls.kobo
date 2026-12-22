@@ -5,6 +5,12 @@
 wait-for Audiobooks
 tap The Quiet Shelf
 wait-for Now playing
+wait-for 0:00 of 0:06
+expect Not connected
+clean
+shot audiobook-before-bluetooth
+tap Play
+wait-for Pause
 tap Pause
 wait-for Play
 tap Next chapter

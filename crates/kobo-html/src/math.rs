@@ -53,13 +53,29 @@ mod presentation;
 #[cfg(feature = "raster")]
 #[must_use]
 pub fn raster(latex: &str, em: f32) -> Option<Vec<u8>> {
+    raster_style(latex, em, false)
+}
+
+/// Use text style for limits and fractions that share a line with prose.
+/// Reject oversize inline rasters before the renderer allocates an RGBA canvas.
+#[cfg(feature = "raster")]
+#[must_use]
+pub fn raster_inline(latex: &str, em: f32) -> Option<Vec<u8>> {
+    raster_style(latex, em, true)
+}
+
+#[cfg(feature = "raster")]
+fn raster_style(latex: &str, em: f32, inline: bool) -> Option<Vec<u8>> {
     use ratex_layout::{layout, to_display_list, LayoutOptions};
     use ratex_render::{render_to_png, RenderOptions};
+    use ratex_types::math_style::MathStyle;
 
-    // A formula set on its own line is displayed, which is what decides
-    // whether a sum's limits sit above it or beside it.
     let options = LayoutOptions {
-        style: ratex_types::math_style::MathStyle::Display,
+        style: if inline {
+            MathStyle::Text
+        } else {
+            MathStyle::Display
+        },
         ..LayoutOptions::default()
     };
     let tree = ratex_parser::parser::parse(latex)
@@ -73,6 +89,13 @@ pub fn raster(latex: &str, em: f32) -> Option<Vec<u8>> {
         })
         .ok()?;
     let list = to_display_list(&layout(&tree, &options));
+    if inline
+        && (!(1.0..=64.0).contains(&em)
+            || (list.width + 0.25) * f64::from(em) > 960.0
+            || (list.height + list.depth + 0.25) * f64::from(em) > 160.0)
+    {
+        return None;
+    }
     // A formula is ink on the page like the text around it, so it is drawn on
     // white and left for the picture pipeline to dither with everything else.
     render_to_png(

@@ -1698,11 +1698,14 @@ fn screen_for(game: &Game, dice: Option<TilePicture>, context: &Context) -> Scre
             return ScreenBuilder::new("backgammon-new-match")
                 .top_bar("Backgammon")
                 .owns_back(true)
-                .confirmation(
-                    "Start a new game?",
+                .heading("Start a new game?")
+                .text(
                     "This ends the match in progress and clears its score and turn history. It cannot be undone.",
-                    kobo_sdk::DialogAction::new("confirm-new-match", "Start new game"),
-                    kobo_sdk::DialogAction::new("cancel-new-match", "Keep playing"),
+                )
+                .divider()
+                .action_pair(
+                    ("confirm-new-match", "Start new game"),
+                    ("cancel-new-match", "Keep playing"),
                 )
                 .build()
         }
@@ -1718,11 +1721,12 @@ fn screen_for(game: &Game, dice: Option<TilePicture>, context: &Context) -> Scre
         // question waiting for an answer.
         Phase::ConfirmDouble => ScreenBuilder::new("backgammon-double")
             .top_bar("Backgammon")
-            .confirmation(
-                format!("Offer the cube at {}?", game.cube * 2),
-                "The opponent may take or drop. This cannot be undone.",
-                kobo_sdk::DialogAction::new("confirm-double", "Offer double"),
-                kobo_sdk::DialogAction::new("cancel-double", "Cancel"),
+            .heading(format!("Offer the cube at {}?", game.cube * 2))
+            .text("The opponent may take or drop. This cannot be undone.")
+            .divider()
+            .action_pair(
+                ("confirm-double", "Offer double"),
+                ("cancel-double", "Cancel"),
             )
             .build(),
         Phase::Offered(player) => ScreenBuilder::new("backgammon-cube")
@@ -1746,12 +1750,10 @@ fn screen_for(game: &Game, dice: Option<TilePicture>, context: &Context) -> Scre
             .build(),
         Phase::ConfirmDrop(player) => ScreenBuilder::new("backgammon-drop")
             .top_bar("Backgammon")
-            .confirmation(
-                format!("Drop {}'s double?", game.side(player)),
-                "This ends the game and cannot be undone.",
-                kobo_sdk::DialogAction::new("confirm-drop", "Drop cube"),
-                kobo_sdk::DialogAction::new("cancel-drop", "Cancel"),
-            )
+            .heading(format!("Drop {}'s double?", game.side(player)))
+            .text("This ends the game and cannot be undone.")
+            .divider()
+            .action_pair(("confirm-drop", "Drop cube"), ("cancel-drop", "Cancel"))
             .build(),
         Phase::GameOver(winner) => result_screen(
             game,

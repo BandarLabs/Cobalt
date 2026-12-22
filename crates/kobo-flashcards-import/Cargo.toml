@@ -11,6 +11,8 @@ name = "flashcards-import"
 path = "src/main.rs"
 
 [dependencies]
+image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+resvg = { version = "0.45.1", default-features = false, features = ["text"] }
 anki = { git = "https://github.com/ankitects/anki.git", rev = "9e32ad8849068510a82273889c21b22e1acf0949" }
 anki_proto = { git = "https://github.com/ankitects/anki.git", rev = "9e32ad8849068510a82273889c21b22e1acf0949" }
 kobo-flashcards-format = { path = "../kobo-flashcards-format" }

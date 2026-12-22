@@ -49,6 +49,7 @@ mod diagrams;
 mod figures;
 pub mod illustrations;
 pub mod offline;
+pub mod pdf;
 pub mod positions;
 mod preview;
 #[cfg(feature = "raster")]
@@ -171,6 +172,13 @@ pub enum Step {
     Repaint,
 }
 
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
+enum LayoutMode {
+    #[default]
+    Complete,
+    Incremental,
+}
+
 /// A document, open, with everything it costs the device accounted for.
 ///
 /// Created with [`BookView::new`], filled with [`BookView::open`] or
@@ -180,7 +188,13 @@ pub enum Step {
 /// it is what an application holds while somebody is browsing, and every
 /// method says so rather than panicking.
 #[derive(Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "separate facts about one view, each read on its own"
+)]
 pub struct BookView {
+    layout_task: Option<TaskId>,
+    layout_mode: LayoutMode,
     reader: Option<Reader>,
     /// The room claimed for each picture, by name.
     ///
@@ -251,6 +265,10 @@ pub struct BookView {
     searching: Option<TaskId>,
     /// Whether the application has said it forwards what a copy needs.
     copies: bool,
+    /// How the lines of prose end, which every book opened here is given.
+    line_ends: Option<kobo_read::LineEnds>,
+    /// Whether the application has said it forwards sweeps.
+    sweeps: bool,
     /// The copy of the reader's notes being made for a computer, while its
     /// screen is up.
     copy: Option<kobo_sdk::exports::Export>,
@@ -303,6 +321,22 @@ impl BookView {
         self
     }
 
+    /// The same view, letting a finger held on a word draw a highlight out
+    /// across the words after it.
+    ///
+    /// For an application that forwards `on_text_sweep` to
+    /// [`BookView::sweep`]. One that does not would see its reader's words
+    /// washed and then forgotten, so pages do not ask for sweeps until this
+    /// is asked for.
+    #[must_use]
+    pub fn sweeping(mut self) -> Self {
+        self.sweeps = true;
+        if let Some(reader) = &mut self.reader {
+            reader.offer_sweeps(true);
+        }
+        self
+    }
+
     /// A view holding a document somebody else opened.
     ///
     /// For an application that already has a [`Reader`] in hand. Nothing is
@@ -346,7 +380,22 @@ impl BookView {
     /// than left on it: the reader owns the document from here, and holding
     /// the scanned bytes as well as the decoded greyscale meant every plate
     /// was paid for twice.
-    pub fn open(&mut self, context: &mut Context, mut document: Document, memory: Memory) {
+    pub fn open(&mut self, context: &mut Context, document: Document, memory: Memory) {
+        self.open_document(context, document, memory, LayoutMode::Complete);
+    }
+
+    /// Shows the reading window before measuring the rest of the book.
+    pub fn open_incremental(&mut self, context: &mut Context, document: Document, memory: Memory) {
+        self.open_document(context, document, memory, LayoutMode::Incremental);
+    }
+
+    fn open_document(
+        &mut self,
+        context: &mut Context,
+        mut document: Document,
+        memory: Memory,
+        layout_mode: LayoutMode,
+    ) {
         self.formulae_as_text = false;
         // Whatever the last document handed over is about to be replaced, so
         // it goes back first. Without this, a book reopened from the shelf
@@ -357,7 +406,6 @@ impl BookView {
         let mut formulae = std::mem::take(&mut document.formulae);
         self.alternatives = std::mem::take(&mut document.presented_formulae);
         let metrics = context.metrics();
-        let mut reader = Reader::open(document, memory, &metrics);
         // Before the page count is read, because the sizes are what an
         // illustrated document is measured at.
         //
@@ -370,40 +418,42 @@ impl BookView {
         // is a megabyte off the radio, a formula is three kilobytes this
         // machine already has everything it needs to make.
         let mut wanted_formulae = 0;
-        for name in reader
-            .pictures_wanted()
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-        {
-            if let Some(latex) = formulae.remove(&name) {
+        for name in Reader::document_pictures(&document) {
+            if let Some(latex) = formulae.remove(name) {
                 if wanted_formulae < kobo_doc::MAX_FORMULA_PICTURES {
                     wanted_formulae += 1;
-                    self.unset.push_back((name, latex));
+                    self.unset.push_back((name.to_owned(), latex));
                 }
                 continue;
             }
             if self.reserved.len() < MAX_PICTURES {
                 // Taken rather than copied, so that opening a book of
                 // photographs does not hold every one of them twice.
-                if let Some(bytes) = images.remove(&name) {
+                if let Some(bytes) = images.remove(name) {
                     if name.starts_with(kobo_doc::DIAGRAM_PREFIX) {
-                        self.diagrams.push_back((name, bytes));
+                        self.diagrams.push_back((name.to_owned(), bytes));
                     } else {
-                        self.reserve(&name, bytes, &metrics);
+                        self.reserve(name, bytes, &metrics);
                     }
                 }
             }
         }
-        if !self.reserved.is_empty() {
-            reader.set_pictures(self.reserved.clone(), &metrics);
-        }
+        self.layout_mode = layout_mode;
+        let mut reader = if layout_mode == LayoutMode::Incremental {
+            Reader::open_incremental(document, memory, &metrics, self.reserved.clone())
+        } else {
+            Reader::open_with_pictures(document, memory, &metrics, self.reserved.clone())
+        };
         reader.offer_copy(self.copies);
+        if let Some(ends) = self.line_ends {
+            reader.set_line_ends(ends);
+        }
+        reader.offer_sweeps(self.sweeps);
         self.reader = Some(reader);
-        // Handed to the runtime rather than started here. Opening has already
-        // spent its parse and its pagination, and a plate on top of that is
-        // what puts a lifecycle callback past the watchdog's deadline.
+        // Give the runtime the first page before decoding pictures or
+        // measuring the remaining chapters.
         self.kick(context);
+        self.schedule_layout(context);
         self.match_light(context);
     }
 
@@ -666,6 +716,23 @@ impl BookView {
         self.reader.as_ref().map(Reader::memory)
     }
 
+    /// How the lines of prose end, as last chosen in the open book or given
+    /// to this view.
+    #[must_use]
+    pub fn line_ends(&self) -> kobo_read::LineEnds {
+        self.reader
+            .as_ref()
+            .map_or_else(|| self.line_ends.unwrap_or_default(), Reader::line_ends)
+    }
+
+    /// Gives every book opened here, and the one open now, these line ends.
+    pub fn set_line_ends(&mut self, ends: kobo_read::LineEnds) {
+        self.line_ends = Some(ends);
+        if let Some(reader) = &mut self.reader {
+            reader.set_line_ends(ends);
+        }
+    }
+
     /// How many plates are still waiting to become pixels.
     ///
     /// For an application that logs what opening a document cost. A plate
@@ -686,6 +753,7 @@ impl BookView {
         self.plating.is_some()
             && self.reader.as_ref().is_some_and(|reader| {
                 reader.page_number() == 1
+                    && reader.chrome() == kobo_read::Chrome::Hidden
                     && reader.page().len() == 1
                     && reader.pictures_on_page().iter().any(|&name| {
                         self.sources.contains_key(name) && !self.held.contains_key(name)
@@ -716,6 +784,11 @@ impl BookView {
         let metrics = context.metrics();
         if let Some(outcome) = self.copy_action(context, action) {
             return Some(outcome);
+        }
+        if action == kobo_sdk::action_id(kobo_read::action::SELECTED_LOOKUP) {
+            let reader = self.reader.as_mut()?;
+            let word = reader.lookup_selection(&metrics)?;
+            return Some(Self::lookup(context, reader, &word));
         }
         let outcome = match self.reader.as_mut()?.act_on(action, &metrics) {
             Outcome::Elsewhere => return None,
@@ -839,18 +912,51 @@ impl BookView {
     ) -> Option<Outcome> {
         let metrics = context.metrics();
         let reader = self.reader.as_mut()?;
-        if action == kobo_sdk::action_id(kobo_read::action::MARKING) {
+        if action == kobo_sdk::action_id(kobo_read::action::HOLD) {
+            // A held word is picked out under the same small menu a run
+            // drawn across the page gets, rather than opening a screen.
+            match reader.select_word(hit, &metrics) {
+                Outcome::Elsewhere => {}
+                outcome => return Some(outcome),
+            }
+        } else if action == kobo_sdk::action_id(kobo_read::action::MARKING) {
             if let Some(word) = reader.hold(hit, &metrics) {
-                // A word the runtime will not take a question about has no
-                // answer on its way, and a screen left saying it is looking
-                // would say so for ever.
-                if !context.device().lookup_word(word.clone(), None::<String>) {
-                    reader.define(&word, Vec::new());
-                }
-                return Some(Outcome::Repaint);
+                return Some(Self::lookup(context, reader, &word));
             }
         }
         self.act(context, action)
+    }
+
+    fn lookup(context: &mut Context, reader: &mut Reader, word: &str) -> Outcome {
+        // A refused request has no answer on its way.
+        if !context
+            .device()
+            .lookup_word(word.to_owned(), None::<String>)
+        {
+            reader.define(word, Vec::new());
+        }
+        Outcome::Repaint
+    }
+
+    /// Takes a run of words a held finger was drawn across, keeps it as a
+    /// highlight, and hangs the menu of what else to do with it off it.
+    ///
+    /// What an application forwards from `on_text_sweep`. `None` when nothing
+    /// is open or the sweep was not the reader's, as [`BookView::hold`]
+    /// answers.
+    pub fn sweep(
+        &mut self,
+        context: &mut Context,
+        action: kobo_ui::ActionId,
+        sweep: kobo_ui::TextSweep,
+    ) -> Option<Outcome> {
+        let metrics = context.metrics();
+        let reader = self.reader.as_mut()?;
+        if action == kobo_sdk::action_id(kobo_read::action::SELECTED) {
+            return Some(reader.adjust_selection(sweep, &metrics));
+        }
+        (action == kobo_sdk::action_id(kobo_read::action::HOLD))
+            .then(|| reader.sweep(sweep, &metrics))
     }
 
     /// Takes the runtime's answer to a word this view asked about.
@@ -887,6 +993,18 @@ impl BookView {
     /// of a picture a web page named but did not carry, and the sleep that
     /// carries a search of the book from one pass to the next.
     pub fn woke(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> Step {
+        if self.layout_task == Some(task) {
+            self.layout_task = None;
+            let changed = self.reader.as_mut().is_some_and(Reader::advance_layout);
+            self.schedule_layout(context);
+            // The book counted at last, or a turn back that was waiting on
+            // the count has landed. A resumed window may need to settle at a
+            // chapter boundary. Identical screens are deduplicated by the
+            // runtime.
+            return if changed { Step::Repaint } else { Step::Quiet };
+        }
+        // A full queue at open can postpone the initial continuation.
+        self.schedule_layout(context);
         if let Some((_, name)) = self.fetching.take_if(|(id, _)| *id == task) {
             // A picture that will not come is a picture the page reads
             // without: the reader draws what the caption said it shows, which
@@ -1033,7 +1151,12 @@ impl BookView {
         }
         let reserved = self.reserved.clone();
         if let Some(reader) = &mut self.reader {
-            reader.set_pictures(reserved, &metrics);
+            if self.layout_mode == LayoutMode::Incremental {
+                reader.set_pictures_incremental(reserved, &metrics);
+                self.schedule_layout(context);
+            } else {
+                reader.set_pictures(reserved, &metrics);
+            }
         }
         self.kick(context);
         true
@@ -1346,7 +1469,11 @@ impl BookView {
                     } else {
                         (width, height)
                     };
-                    picture.fit(box_width, box_height)
+                    if !colour && bytes.starts_with(&[0xff, 0xd8]) {
+                        fit_grey_plate(picture, box_width, box_height)
+                    } else {
+                        picture.fit(box_width, box_height)
+                    }
                 });
                 match fitted {
                     Ok(picture) => {
@@ -1462,12 +1589,17 @@ impl BookView {
         self.reserved.get(name).map(|picture| picture.handle)
     }
 
-    /// Hands back every handle and forgets every plate, leaving the reader.
-    ///
-    /// Whatever is still queued is source bytes for a document nobody is
-    /// reading any more. A sleep already in flight is left to land and be
-    /// ignored: cancelling it would cost a message to save nothing.
+    fn schedule_layout(&mut self, context: &mut Context) {
+        if self.layout_task.is_none() && self.reader.as_ref().is_some_and(Reader::layout_pending) {
+            self.layout_task = context.spawn(Task::Sleep { seconds: 0 });
+        }
+    }
+
+    /// Stop continuations and release the previous document’s pictures.
     fn release(&mut self, context: &mut Context) {
+        if let Some(task) = self.layout_task.take() {
+            context.cancel(task);
+        }
         for handle in self.handles.drain(..) {
             context.drop_picture(handle);
         }
@@ -1681,6 +1813,56 @@ fn is_public_name(host: &str) -> bool {
             .next()
             .is_some_and(|last| last.chars().all(|c| c.is_ascii_digit()));
     !numeric && host.contains('.') && !HOME.iter().any(|suffix| host.ends_with(suffix))
+}
+
+/// Average each source footprint for large greyscale plates. The horizontal
+/// weights repeat on every row. Keeping them as integer intervals avoids a
+/// floating-point filter over millions of samples on the single-core reader.
+fn fit_grey_plate(
+    picture: kobo_image::Picture,
+    width: u32,
+    height: u32,
+) -> Result<kobo_image::Picture, kobo_image::ImageError> {
+    let (w, h) = kobo_image::fitted_size((picture.width(), picture.height()), width, height);
+    if (w, h) == (picture.width(), picture.height()) {
+        return Ok(picture);
+    }
+    if w == 0 || h == 0 {
+        return Err(kobo_image::ImageError::EmptyBox);
+    }
+    let (sw, sh) = (picture.width() as usize, picture.height() as usize);
+    let (tw, th) = (w as usize, h as usize);
+    // Express each pixel edge in units of the other image's width. Source
+    // weights sum to sw on each output column, sh on each row.
+    let spans = |source: usize, target: usize| -> Vec<_> {
+        (0..target)
+            .map(|i| {
+                let a = i * source;
+                let b = a + source;
+                (a / target, b.div_ceil(target), a, b)
+            })
+            .collect()
+    };
+    let cols = spans(sw, tw);
+    let mut grey = Vec::with_capacity(tw * th);
+    let samples = picture.grey();
+    let area = (sw * sh) as u64;
+    for (first, last, top, bottom) in spans(sh, th) {
+        for &(begin, end, left, right) in &cols {
+            let mut total = 0u64;
+            for y in first..last {
+                let wy = bottom.min((y + 1) * th) - top.max(y * th);
+                let mut row = 0u64;
+                for x in begin..end {
+                    let wx = right.min((x + 1) * tw) - left.max(x * tw);
+                    row += u64::from(samples[y * sw + x]) * wx as u64;
+                }
+                total += row * wy as u64;
+            }
+            grey.push(u8::try_from((total + area / 2) / area).unwrap_or(255));
+        }
+    }
+    kobo_image::Picture::from_grey(w, h, grey)
 }
 
 /// The box an illustration is fitted into, in pixels.
@@ -2949,5 +3131,19 @@ mod tests {
             given_back > 0,
             "nothing was given back, so this article no longer tests the share"
         );
+    }
+}
+
+#[cfg(test)]
+mod plate_tests {
+    use super::fit_grey_plate;
+    use kobo_image::Picture;
+    #[test]
+    fn downsample_preserves_uniform_ink_and_averages_edges() {
+        let flat = Picture::from_grey(13, 7, vec![97; 91]).unwrap();
+        let page = fit_grey_plate(flat, 7, 4).unwrap();
+        assert!(page.grey().iter().all(|&x| x == 97));
+        let edge = Picture::from_grey(2, 2, vec![0, 0, 255, 255]).unwrap();
+        assert_eq!(fit_grey_plate(edge, 1, 1).unwrap().grey(), &[128]);
     }
 }

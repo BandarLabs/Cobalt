@@ -79,8 +79,8 @@ const ENTRIES: &[Entry] = &[
         name: "settings",
         title: "Settings",
         label: "Settings",
-        summary: "Connect Wi-Fi, headphones, speakers and keyboards.",
-        needs: "Changes the device's Wi-Fi and Bluetooth radios.",
+        summary: "Adjust display and sleep settings.",
+        needs: "Manages Wi-Fi and Bluetooth.",
         glyph: Glyph::Settings,
         on_tab_bar: true,
     },
@@ -88,8 +88,8 @@ const ENTRIES: &[Entry] = &[
         name: "books",
         title: "Books",
         label: "Books",
-        summary: "The documents already on this device.",
-        needs: "Reads the books already on the card. It does not write.",
+        summary: "Open your library.",
+        needs: "Reads books without changing the files.",
         glyph: Glyph::Book,
         on_tab_bar: true,
     },
@@ -97,7 +97,7 @@ const ENTRIES: &[Entry] = &[
         name: "store",
         title: "App Store",
         label: "App Store",
-        summary: "Install, update and remove public Cobalt apps over Wi-Fi.",
+        summary: "Install, update or remove apps.",
         needs: "Uses Wi-Fi to refresh Cobalt's signed GitHub app catalog.",
         glyph: Glyph::Download,
         on_tab_bar: false,
@@ -106,7 +106,7 @@ const ENTRIES: &[Entry] = &[
         name: "terminal",
         title: "Terminal",
         label: "Terminal",
-        summary: "A shell on the panel, with keys that send rather than collect.",
+        summary: "Open a shell.",
         needs: "Runs commands on this device. File changes can survive a reboot.",
         glyph: Glyph::Terminal,
         on_tab_bar: false,
@@ -140,7 +140,14 @@ fn opening(name: &str) -> String {
 }
 
 #[derive(Default)]
+struct Startup {
+    catalogue: bool,
+    order: bool,
+}
+
+#[derive(Default)]
 struct Launcher {
+    startup: Option<Startup>,
     view: View,
     /// Which page of entries is showing.
     ///
@@ -191,6 +198,14 @@ struct Launcher {
 
 impl Launcher {
     fn show(&mut self, context: &mut Context) {
+        // The first tappable grid must already have its final order. Keep
+        // the runtime launch picture until both independent replies arrive.
+        if let Some(startup) = &self.startup {
+            if !startup.catalogue || !startup.order {
+                return;
+            }
+            self.startup = None;
+        }
         let screen = match self.view {
             View::Home => self.home(context),
             View::Starting(index) => self.starting(index),
@@ -412,8 +427,6 @@ impl Launcher {
                 entry.title,
                 format!("{} {}", entry.summary, entry.needs),
             )
-            // A normal recovery action is content-width; the persistent
-            // bottom band is reserved for destinations, not this one verb.
             .button("back", "Back")
             .build()
     }
@@ -421,8 +434,11 @@ impl Launcher {
     fn leaving() -> kobo_sdk::Screen {
         ScreenBuilder::new("launcher-leaving")
             .top_bar("Returning")
-            .heading("Returning to the Kobo reader")
-            .text("The reader takes about half a minute to start and rescan.")
+            .splash(
+                Some(Glyph::Reader),
+                "Returning to the Kobo reader",
+                "The reader takes about half a minute to start and rescan.",
+            )
             .build()
     }
 
@@ -514,6 +530,9 @@ impl KoboApp for Launcher {
     /// being put away would come back at every start.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         if key == RECENT {
+            if let Some(startup) = &mut self.startup {
+                startup.order = true;
+            }
             // A store that cannot be read leaves the catalogue's own order,
             // which is what every launcher before this one showed.
             if let StoreResult::Loaded {
@@ -526,9 +545,11 @@ impl KoboApp for Launcher {
                     .take(RECENT_KEPT)
                     .map(str::to_owned)
                     .collect();
-                if matches!(self.view, View::Home) && !self.recent.is_empty() {
-                    self.show(context);
-                }
+            }
+            if matches!(self.view, View::Home)
+                && (self.startup.is_some() || !self.recent.is_empty())
+            {
+                self.show(context);
             }
             return;
         }
@@ -693,6 +714,15 @@ impl KoboApp for Launcher {
             self.show(context);
             return;
         }
+        if request == DeviceRequest::ListInstalledApps {
+            if let Some(startup) = &mut self.startup {
+                startup.catalogue = true;
+            }
+            if !matches!(result, DeviceResult::Apps { .. }) {
+                self.show(context);
+                return;
+            }
+        }
         match (request, result) {
             (DeviceRequest::ListInstalledApps, DeviceResult::Apps { mut entries }) => {
                 entries.sort_by(|left, right| {
@@ -845,9 +875,12 @@ impl Launcher {
 /// sheet can be drawn and driven between releases, when the notes are for
 /// the version that comes next. A release build never reads it.
 fn launcher() -> Launcher {
+    let launcher = Launcher {
+        startup: Some(Startup::default()),
+        ..Launcher::default()
+    };
     #[cfg(debug_assertions)]
     {
-        let launcher = Launcher::default();
         Launcher {
             release: launcher
                 .release
@@ -856,7 +889,7 @@ fn launcher() -> Launcher {
         }
     }
     #[cfg(not(debug_assertions))]
-    Launcher::default()
+    launcher
 }
 
 fn main() -> ExitCode {
@@ -1359,6 +1392,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn returning_to_the_reader_centres_the_wait_message() {
+        for (name, metrics) in panels() {
+            let layout = Launcher::leaving().layout_with(&metrics, &Chrome::measuring(false));
+            let title = layout
+                .nodes
+                .iter()
+                .find(|node| matches!(node.kind, LayoutKind::SplashTitle))
+                .expect("centred return message");
+            assert!(title.rect.y > metrics.height / 4, "{name}");
+        }
+    }
+
     /// A launch the runtime cannot satisfy leaves the panel on this screen and
     /// tells the launcher nothing, by design, ending the session over one
     /// missing entry would cost the owner the reader and every other running
@@ -1773,6 +1819,29 @@ mod tests {
             first_page(&painted(left)),
             ["Verses", "Chess", "App Store", "Terminal", "Almanac"]
         );
+    }
+
+    #[test]
+    fn first_grid_waits_for_both_the_order_and_the_catalogue() {
+        for order_first in [true, false] {
+            let mut runner = AppRunner::new(super::launcher());
+            let commands = runner.start();
+            let notes = asks_what_was_seen(&commands);
+            assert!(repainted(commands).is_none());
+            if notes {
+                runner.store_result(seen(Some(env!("CARGO_PKG_VERSION"))));
+            }
+            let apps = installed(&["Verses", "Chess"]);
+            let order = recent(Some("chess"));
+            let commands = if order_first {
+                assert!(repainted(runner.store_result(order)).is_none());
+                runner.device_result(apps)
+            } else {
+                assert!(repainted(runner.device_result(apps)).is_none());
+                runner.store_result(order)
+            };
+            assert_eq!(first_page(&painted(commands))[0], "Chess");
+        }
     }
 
     #[test]

@@ -649,7 +649,7 @@ impl Reader {
     /// the full width with the two other ways in side by side. Every word and
     /// every control is kept at every size.
     fn connect(&self, context: &Context) -> Screen {
-        const TEXT: &str = "Run this on your computer. It asks for your server and API token.";
+        const TEXT: &str = "Connect here or on a computer. It asks for your server and API token.";
         let checked = self
             .notice
             .as_ref()
@@ -667,20 +667,18 @@ impl Reader {
                 Shape::Plain => screen.splash(None, "Connect Miniflux", TEXT),
                 Shape::Compact => screen.section("Connect Miniflux").secondary(TEXT),
             }
+            .primary_button("settings", "Type the address here")
             .command("kobo connect rss-miniflux");
-            if !checked {
-                screen = screen.primary_button("check-again", "Check again");
-            }
-            let others = [
-                ("settings", "Type the address here"),
-                ("directory", "Suggested feeds"),
-            ];
-            if shape == Shape::Compact {
-                screen.buttons(others).build()
+            if checked {
+                screen
+                    .outlined_button("directory", "Suggested feeds")
+                    .build()
             } else {
-                others
-                    .into_iter()
-                    .fold(screen, |screen, (name, label)| screen.button(name, label))
+                screen
+                    .choices([
+                        ("check-again", "Check again"),
+                        ("directory", "Suggested feeds"),
+                    ])
                     .build()
             }
         };

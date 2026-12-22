@@ -545,7 +545,7 @@ impl HomePanel {
     /// sideways at the largest sizes, see [`Shape::Bare`]; the command and
     /// every control stay.
     fn setup(&self, context: &Context) -> Screen {
-        const TEXT: &str = "Run this on your computer and give it a long-lived access token. Home Assistant must be on HTTPS.";
+        const TEXT: &str = "Enter your address here or connect from your computer. Home Assistant must be on HTTPS.";
         const SHORT: &str =
             "Run this on your computer with a long-lived token. Home Assistant must be on HTTPS.";
         if self.address.is_open() {
@@ -581,11 +581,7 @@ impl HomePanel {
                 Shape::Compact => s.section("Connect Home Assistant").secondary(TEXT),
                 Shape::Short => s.secondary(SHORT),
                 Shape::Bare => s,
-            }
-            .command("kobo connect homepanel");
-            if !checked {
-                s = s.primary_button(CHECK_AGAIN, "Check again");
-            }
+            };
             s = s.field(HOME_URL, &self.draft, "https://ha.example.net");
             if !bare(shape) {
                 s = s.field_label("Home Assistant address");
@@ -597,7 +593,11 @@ impl HomePanel {
                 s = s.field_hint("Home Assistant must be on HTTPS.");
             }
             if !bare(shape) && self.token_page().is_some() {
-                s = s.button(PHONE, "Use phone");
+                s = s.outlined_button(PHONE, "Use phone");
+            }
+            s = s.command("kobo connect homepanel");
+            if !checked {
+                s = s.outlined_button(CHECK_AGAIN, "Check again");
             }
             s.build()
         };
@@ -721,7 +721,7 @@ impl HomePanel {
         .field_kind(FieldKind::Address)
         .toggle("wall", "Wall panel", wall, self.wall)
         .section_with_value("Tiles", format!("{} of {MAX_TILES}", self.tiles.len()))
-        .button("edit", "Edit tiles")
+        .outlined_button("edit", "Edit tiles")
         .build()
     }
 
@@ -2311,7 +2311,7 @@ mod large_text_tests {
                 kobo_sdk::Node::Quote { .. } => Some("command"),
                 kobo_sdk::Node::Button {
                     action,
-                    emphasis: kobo_ui::Emphasis::Primary,
+                    emphasis: kobo_ui::Emphasis::Outlined,
                     ..
                 } if *action == action_id(CHECK_AGAIN) => Some("check again"),
                 kobo_sdk::Node::Field { .. } => Some("field"),
@@ -2321,12 +2321,12 @@ mod large_text_tests {
     }
 
     #[test]
-    fn the_connect_screen_reads_banner_then_command_then_check_again_with_nothing_in_the_bar() {
+    fn the_connect_screen_leads_with_the_address_before_computer_setup() {
         let context = kobo_sdk::AppRunner::new(HomePanel::default()).context();
         let first = HomePanel::default().setup(&context);
         assert_eq!(
             connect_order(&first),
-            ["heading", "command", "check again", "field"],
+            ["heading", "field", "command", "check again"],
             "{first:?}"
         );
         assert!(first
@@ -2340,7 +2340,7 @@ mod large_text_tests {
         .setup(&context);
         assert_eq!(
             connect_order(&checked),
-            ["banner", "heading", "command", "field"],
+            ["banner", "heading", "field", "command"],
             "Check again moves onto the banner: {checked:?}"
         );
         assert!(checked.nodes.iter().any(|node| matches!(

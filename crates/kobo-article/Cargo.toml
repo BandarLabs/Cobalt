@@ -6,9 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# Host only. Turning a web page into a book happens on the owner's computer,
-# where an HTML5 parser and image codecs cost nothing; no reader or app build
-# depends on this crate.
+# Send to Kobo and Browse share article extraction and EPUB packaging.
+# Browse supplies its retained page and cached pictures through Fetch.
 [dependencies]
 # Reader-mode extraction. Pinned exactly: a new release can change which parts
 # of a page count as the article, and the fixtures here are what decide that.

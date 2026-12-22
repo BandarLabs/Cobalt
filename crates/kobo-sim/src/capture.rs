@@ -118,7 +118,10 @@ impl View<'_> {
                         match (self.rgb, self.ideal) {
                             (true, true) => "renderer RGB; physical panel appearance uncalibrated",
                             (true, false) => super::kaleido::APPEARANCE,
-                            (false, _) => "luminance",
+                            (false, true) => "luminance",
+                            (false, false) => {
+                                "Carta model: 16 grey levels with approximate residue, uncalibrated"
+                            }
                         },
                     )
                     .set(

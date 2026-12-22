@@ -9,7 +9,7 @@
 use crate::scheduler::{self, Prior, Schedule};
 use crate::Grade;
 use kobo_flashcards_format::{BundleManifest, Card, ReviewRecord};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The earliest day a collection's creation date is believed: 1 January
 /// 1990. Anki stores review dates as days since the collection was made, and
@@ -17,14 +17,26 @@ use std::collections::BTreeMap;
 /// card in the collection due at once.
 const EARLIEST_COLLECTION_DAY: i64 = 7_305;
 
-/// One top-level deck, the unit the deck picker offers.
+/// A deck with cards of its own. Subdecks share the source calendar of
+/// their root, but can be studied independently.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Group {
-    pub root_deck_id: i64,
+    pub deck_id: i64,
     pub name: String,
     /// The reader day Anki counts its review dates from, when known.
     day_zero: Option<i64>,
 }
+
+#[derive(Default, Clone)]
+pub struct DeckStats {
+    pub total: usize,
+    pub due: usize,
+    pub cleared: usize,
+    /// Optional new cards, outside Anki's queue. Never part of All due cards.
+    pub new: Vec<i64>,
+}
+
+pub const NEW_BATCH: usize = 20;
 
 #[derive(Clone, Debug)]
 pub struct Study {
@@ -40,6 +52,8 @@ pub struct Study {
     again_order: Vec<i64>,
     /// Every card due today, in the order they come up.
     due: Vec<i64>,
+    /// Fixed at Start, so grading a card never draws a replacement.
+    session_new: BTreeSet<i64>,
     /// The day an undated grade is taken to have been given.
     undated_day: i64,
 }
@@ -58,77 +72,58 @@ impl Study {
             .iter()
             .map(|deck| (deck.id, deck.name.as_str()))
             .collect();
-        let name_of = |deck_id: i64| {
-            names
-                .get(&deck_id)
-                .map_or_else(|| "Imported deck".to_owned(), |name| (*name).to_owned())
-        };
-        let mut groups: Vec<Group> = Vec::new();
-        let mut group_of_root: BTreeMap<i64, usize> = BTreeMap::new();
-        let mut queued_group = BTreeMap::new();
-        for queue in &manifest.review_queue.decks {
-            let group = *group_of_root.entry(queue.root_deck_id).or_insert_with(|| {
-                groups.push(Group {
-                    root_deck_id: queue.root_deck_id,
-                    name: name_of(queue.root_deck_id),
-                    day_zero: created(queue.source_index),
-                });
-                groups.len() - 1
-            });
-            for card_id in &queue.card_ids {
-                queued_group.insert(*card_id, group);
+        let roots = root_decks(manifest);
+        let home = |card: &Card| {
+            if card.original_deck_id == 0 {
+                card.deck_id
+            } else {
+                card.original_deck_id
             }
+        };
+        let mut calendars = BTreeMap::new();
+        for queue in &manifest.review_queue.decks {
+            calendars
+                .entry(queue.root_deck_id)
+                .or_insert_with(|| created(queue.source_index));
         }
+        let shared_day = one_day((0..manifest.sources.len()).map(created));
         let queue_rank = manifest
             .review_queue
             .card_ids
             .iter()
             .enumerate()
-            .map(|(rank, card_id)| (*card_id, rank))
+            .map(|(rank, id)| (*id, rank))
             .collect();
-        let roots = root_decks(manifest);
-        let home_root = |card: &Card| {
-            let home = if card.original_deck_id == 0 {
-                card.deck_id
-            } else {
-                card.original_deck_id
-            };
-            roots.get(&home).copied().unwrap_or(home)
-        };
-        // Decks with nothing due on import day follow the imported ones, in
-        // name order. A bundle does not say which collection such a deck came
-        // from, so its review dates can only be placed when every source
-        // counts from the same day: always for one collection, and for one
-        // the computer merged, which restates each added collection's dates
-        // from the first one's day. Bundles merged before it did so may mix
-        // days, and those decks wait for a grade.
-        let shared_day = one_day((0..manifest.sources.len()).map(created));
-        let mut later: Vec<i64> = manifest
+        let mut ids: Vec<_> = manifest
             .cards
             .iter()
-            .filter(|card| !queued_group.contains_key(&card.id))
-            .map(home_root)
-            .filter(|root| !group_of_root.contains_key(root))
+            .map(home)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect();
-        later.sort_by(|left, right| name_of(*left).cmp(&name_of(*right)).then(left.cmp(right)));
-        later.dedup();
-        for root in later {
-            group_of_root.insert(root, groups.len());
-            groups.push(Group {
-                root_deck_id: root,
-                name: name_of(root),
-                day_zero: shared_day,
-            });
-        }
+        ids.sort_by_key(|id| names.get(id).copied().unwrap_or_default());
+        let mut indices = BTreeMap::new();
+        let groups = ids
+            .into_iter()
+            .enumerate()
+            .map(|(index, deck_id)| {
+                indices.insert(deck_id, index);
+                let root = roots.get(&deck_id).copied().unwrap_or(deck_id);
+                Group {
+                    deck_id,
+                    name: names
+                        .get(&deck_id)
+                        .copied()
+                        .unwrap_or("Imported deck")
+                        .to_owned(),
+                    day_zero: calendars.get(&root).copied().unwrap_or(shared_day),
+                }
+            })
+            .collect();
         let card_groups = manifest
             .cards
             .iter()
-            .map(|card| {
-                queued_group
-                    .get(&card.id)
-                    .copied()
-                    .or_else(|| group_of_root.get(&home_root(card)).copied())
-            })
+            .map(|card| indices.get(&home(card)).copied())
             .collect();
         // A grade from before the reader dated them was given after the
         // newest change to any card in the bundle, since the bundle was made
@@ -152,6 +147,7 @@ impl Study {
             schedules: BTreeMap::new(),
             again_order: Vec::new(),
             due: Vec::new(),
+            session_new: BTreeSet::new(),
         };
         study.rebuild(manifest);
         study
@@ -215,35 +211,108 @@ impl Study {
         &self.groups
     }
 
-    /// Cards due today, in order, for one group or for all of them.
-    pub fn due(&self, manifest: &BundleManifest, group: Option<usize>) -> Vec<i64> {
+    /// Count all decks in one pass instead of walking every card per row.
+    pub fn deck_stats(&self, manifest: &BundleManifest) -> Vec<DeckStats> {
+        let mut stats = vec![DeckStats::default(); self.groups.len()];
+        for id in &self.due {
+            if let Some(group) = self.group_of(manifest, *id) {
+                stats[group].due += 1;
+            }
+        }
+        let mut new = Vec::new();
+        let mut studied_new = vec![0; self.groups.len()];
+        for (index, card) in manifest.cards.iter().enumerate() {
+            let Some(group) = self.card_groups[index] else {
+                continue;
+            };
+            let stat = &mut stats[group];
+            stat.total += 1;
+            if let Some(schedule) = self.schedules.get(&card.id) {
+                if schedule.last_day == self.today && schedule.due_day > self.today {
+                    stat.cleared += 1;
+                    if card.queue == 0
+                        && card.card_type == 0
+                        && !self.queue_rank.contains_key(&card.id)
+                    {
+                        studied_new[group] += 1;
+                    }
+                }
+            } else if stat.due == 0
+                && card.queue == 0
+                && card.card_type == 0
+                && !self.queue_rank.contains_key(&card.id)
+            {
+                new.push((group, card.due, card.id));
+            }
+        }
+        new.sort_unstable();
+        for (group, _, id) in new {
+            let stat = &mut stats[group];
+            // Returning to a partially completed optional batch offers its
+            // remainder. Finishing an imported queue never starts a new one.
+            if stat.cleared == studied_new[group] && stat.new.len() + studied_new[group] < NEW_BATCH
+            {
+                stat.new.push(id);
+            }
+        }
+        stats
+    }
+
+    pub fn set_session_new(&mut self, manifest: &BundleManifest, ids: &[i64]) {
+        if ids.is_empty() && self.session_new.is_empty() {
+            return;
+        }
+        self.session_new = ids.iter().copied().collect();
+        self.rebuild(manifest);
+    }
+
+    /// Filter the ordered queue without regrouping cards or moving misses.
+    pub fn due(&self, manifest: &BundleManifest, selection: Option<&BTreeSet<usize>>) -> Vec<i64> {
         self.due
             .iter()
             .copied()
-            .filter(|card_id| group.is_none() || self.group_of(manifest, *card_id) == group)
+            .filter(|card_id| {
+                selection.is_none_or(|groups| {
+                    self.group_of(manifest, *card_id)
+                        .is_some_and(|g| groups.contains(&g))
+                })
+            })
             .collect()
     }
 
     /// Cards graded today that are not due again today.
-    pub fn cleared_today(&self, manifest: &BundleManifest, group: Option<usize>) -> usize {
+    pub fn cleared_today(
+        &self,
+        manifest: &BundleManifest,
+        selection: Option<&BTreeSet<usize>>,
+    ) -> usize {
         self.schedules
             .iter()
             .filter(|(card_id, schedule)| {
                 schedule.last_day == self.today
                     && schedule.due_day > self.today
-                    && (group.is_none() || self.group_of(manifest, **card_id) == group)
+                    && (selection.is_none_or(|groups| {
+                        self.group_of(manifest, **card_id)
+                            .is_some_and(|g| groups.contains(&g))
+                    }))
             })
             .count()
     }
 
     /// The first day after today that a card in the selection comes due.
-    pub fn next_due_day(&self, manifest: &BundleManifest, group: Option<usize>) -> Option<i64> {
+    pub fn next_due_day(
+        &self,
+        manifest: &BundleManifest,
+        selection: Option<&BTreeSet<usize>>,
+    ) -> Option<i64> {
         manifest
             .cards
             .iter()
             .enumerate()
             .filter(|(index, _)| {
-                group.is_none() || self.card_groups.get(*index).copied().flatten() == group
+                selection.is_none_or(|groups| {
+                    self.card_groups[*index].is_some_and(|g| groups.contains(&g))
+                })
             })
             .filter_map(|(index, card)| match self.schedules.get(&card.id) {
                 Some(schedule) => Some(schedule.due_day),
@@ -308,6 +377,11 @@ impl Study {
                     if let Some(rank) = self.queue_rank.get(&card.id) {
                         let rank = i64::try_from(*rank).unwrap_or(i64::MAX);
                         fresh.push(((0, rank, 0), card.id));
+                    } else if self.session_new.contains(&card.id)
+                        && card.queue == 0
+                        && card.card_type == 0
+                    {
+                        fresh.push(((2, card.due, card.id), card.id));
                     } else if let Some(day) = self.anki_due_day(index, card) {
                         if day <= today {
                             fresh.push(((1, day, card.id), card.id));
@@ -485,23 +559,66 @@ mod tests {
         for card_id in [1, 2, 3] {
             study.grade(&manifest, card_id, Grade::Good);
         }
-        let next = study.next_due_day(&manifest, Some(0)).expect("a next day");
+        let next = study
+            .next_due_day(&manifest, Some(&BTreeSet::from([2])))
+            .expect("a next day");
         assert!(next > DAY);
         assert!(study.set_today(&manifest, next));
-        assert!(!study.due(&manifest, Some(0)).is_empty());
+        assert!(!study.due(&manifest, Some(&BTreeSet::from([2]))).is_empty());
         assert_eq!(study.cleared_today(&manifest, None), 0);
+    }
+
+    #[test]
+    fn a_partly_studied_new_batch_can_be_finished_without_refilling_it() {
+        let mut m = manifest(19_000);
+        m.cards.extend((6..=32).map(|id| card(id, 3, 0, id)));
+        let mut study = Study::new(&m, DAY, 0);
+        let initial = study.deck_stats(&m)[1].new.clone();
+        assert_eq!(initial.len(), super::NEW_BATCH);
+        study.set_session_new(&m, &initial);
+        study.grade(&m, initial[0], Grade::Good);
+        study.set_session_new(&m, &[]);
+        assert_eq!(study.deck_stats(&m)[1].new, initial[1..]);
+    }
+
+    #[test]
+    fn subdecks_offer_only_unseen_new_cards_and_only_when_explicitly_chosen() {
+        let mut manifest = manifest(19_000);
+        manifest
+            .cards
+            .extend([card(6, 3, 0, 2), card(7, 3, 0, 1), card(8, 3, -1, 0)]);
+        let mut study = Study::new(&manifest, DAY, 0);
+        let stats = study.deck_stats(&manifest);
+        assert_eq!(stats[1].new, [7, 6]);
+        assert_eq!(study.due(&manifest, None), [1, 2, 3]);
+        study.set_session_new(&manifest, &stats[1].new);
+        let selection = BTreeSet::from([1, 2]);
+        assert_eq!(study.due(&manifest, Some(&selection)), [1, 2, 3, 7, 6]);
+        study.grade(&manifest, 7, Grade::Again);
+        assert_eq!(study.due(&manifest, Some(&selection)), [1, 2, 3, 6, 7]);
+        study.set_session_new(&manifest, &[]);
+        assert_eq!(study.due(&manifest, None), [1, 2, 3, 7]);
     }
 
     #[test]
     fn anki_review_cards_come_due_on_their_own_day_in_their_own_deck() {
         let manifest = manifest(19_000);
         let mut study = Study::new(&manifest, DAY, 0);
-        assert_eq!(study.groups().len(), 2);
-        assert_eq!(study.groups()[1].name, "Verbs");
-        assert!(study.due(&manifest, Some(1)).is_empty());
-        assert_eq!(study.next_due_day(&manifest, Some(1)), Some(DAY + 2));
+        assert_eq!(study.groups().len(), 3);
+        assert_eq!(study.groups()[0].name, "Verbs");
+        assert_eq!(study.groups()[1].name, "Verbs::Irregular");
+        assert!(study
+            .due(&manifest, Some(&BTreeSet::from([0, 1])))
+            .is_empty());
+        assert_eq!(
+            study.next_due_day(&manifest, Some(&BTreeSet::from([0, 1]))),
+            Some(DAY + 2)
+        );
         study.set_today(&manifest, DAY + 5);
-        assert_eq!(study.due(&manifest, Some(1)), vec![4, 5]);
+        assert_eq!(
+            study.due(&manifest, Some(&BTreeSet::from([0, 1]))),
+            vec![4, 5]
+        );
     }
 
     #[test]
@@ -509,9 +626,15 @@ mod tests {
         let mut manifest = manifest(19_000);
         manifest.sources.push(source(19_000));
         let mut study = Study::new(&manifest, DAY, 0);
-        assert_eq!(study.next_due_day(&manifest, Some(1)), Some(DAY + 2));
+        assert_eq!(
+            study.next_due_day(&manifest, Some(&BTreeSet::from([0, 1]))),
+            Some(DAY + 2)
+        );
         study.set_today(&manifest, DAY + 5);
-        assert_eq!(study.due(&manifest, Some(1)), vec![4, 5]);
+        assert_eq!(
+            study.due(&manifest, Some(&BTreeSet::from([0, 1]))),
+            vec![4, 5]
+        );
     }
 
     #[test]
@@ -519,9 +642,14 @@ mod tests {
         let mut manifest = manifest(19_000);
         manifest.sources.push(source(18_000));
         let mut study = Study::new(&manifest, DAY, 0);
-        assert_eq!(study.next_due_day(&manifest, Some(1)), None);
+        assert_eq!(
+            study.next_due_day(&manifest, Some(&BTreeSet::from([0, 1]))),
+            None
+        );
         study.set_today(&manifest, DAY + 400);
-        assert!(study.due(&manifest, Some(1)).is_empty());
+        assert!(study
+            .due(&manifest, Some(&BTreeSet::from([0, 1])))
+            .is_empty());
     }
 
     #[test]
@@ -530,7 +658,10 @@ mod tests {
         let mut study = Study::new(&manifest, DAY, 0);
         study.set_today(&manifest, DAY + 400);
         assert_eq!(study.due(&manifest, None), vec![1, 2, 3]);
-        assert_eq!(study.next_due_day(&manifest, Some(1)), None);
+        assert_eq!(
+            study.next_due_day(&manifest, Some(&BTreeSet::from([0, 1]))),
+            None
+        );
     }
 
     #[test]

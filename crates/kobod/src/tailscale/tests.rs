@@ -2893,6 +2893,10 @@ fn of_many_supervisors_starting_in_the_same_moment_exactly_one_gets_the_claim() 
     let (root, layout) = reader("claim-race");
     this_process_is_a_supervisor(&root);
     for round in 0..40 {
+        if round % 2 == 1 {
+            fs::create_dir_all(&layout.home).expect("home");
+            fs::write(layout.home.join(SUPERVISOR_PID), "999999 stale").expect("stale owner");
+        }
         let start = std::sync::Arc::new(std::sync::Barrier::new(8));
         let claimants = (0..8)
             .map(|_| {

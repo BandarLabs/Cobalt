@@ -178,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func startWindow() {
+        desk.availability.restore()
         let launch = launch
         // A build run outside its bundle has no version of its own, and
         // then nothing is compared.
@@ -235,16 +236,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 await store?.tick()
             }
         })
-        // A saved reader that was asleep when the Reader place opened is
-        // looked for again without being asked. On its own beat, because a
-        // look can take as long as a reader takes to refuse, and the state
-        // must go on being read meanwhile. Only in front: behind other
-        // windows nobody is reading the row, and coming forward looks at
-        // once.
-        polling.append(Task { [store] in
+        // A reader can charge, reboot or move while the window stays open.
+        // Keep slow network discovery independent of the local state timer.
+        polling.append(Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                if NSApp.isActive { await store?.lookForMissingReaders() }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                guard let self, let window = self.window, window.occlusionState.contains(.visible) else { continue }
+                await self.store?.refreshSavedReadersIfNeeded()
             }
         })
         // Once a minute is often enough to notice an update finished under
@@ -315,7 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func relaunch(_ target: URL, quietly: Bool = false) {
         guard !relaunching else { return }
         relaunching = true
-        if let question = store.quitQuestion {
+        if let question = desk.tools.quitQuestion ?? store.quitQuestion {
             guard !quietly else { relaunching = false; return }
             Questions.alert(for: question).beginSheetModal(for: window.attachedSheet ?? window) { [weak self] response in
                 guard let self else { return }
@@ -336,6 +334,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             } else {
                 self.relaunching = false
                 self.relaunchFailed = Date()
+                if !quietly {
+                    self.window.makeKeyAndOrderFront(nil)
+                    self.say("Couldn’t open Cobalt", "Open Cobalt from Applications or run the Mac installer again.")
+                }
             }
         }
     }
@@ -371,11 +373,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    // Coming back to the window is when the owner has likely just woken a
-    // reader that did not answer before, so it is looked for now rather
-    // than at the end of whatever wait the unasked looks had reached.
+    // Recheck after a hidden window is restored, even if the app was
+    // already active. The store coalesces this with activation and polling.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if window?.occlusionState.contains(.visible) == true {
+            Task { [store] in await store?.refreshSavedReadersIfNeeded(atOnce: true) }
+        }
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
-        Task { [store] in await store?.lookForMissingReaders(atOnce: true) }
+        Task { [store] in await store?.refreshSavedReadersIfNeeded(atOnce: true) }
     }
 
     /// The app is its one window. Closing it with Settings still open would
@@ -425,7 +432,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        store?.pdfConversion?.cancel()
         polling.forEach { $0.cancel() }
+        desk.availability.stop()
         launch.stop()
         Previews.clear()
     }
@@ -485,6 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func openSettings(on tab: SettingsWindow.Tab?) {
+        desk.installedApp = InstalledCommand.installedApp(beside: Bundle.main.bundleURL)
         if let settings {
             if let tab { SettingsWindow.show(tab, in: settings) }
         } else {
@@ -584,8 +594,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc func updateComputer(_ sender: Any?) {
-        store.open(errand: .update)
-        window.makeKeyAndOrderFront(nil)
+        switch store.macUpdateState {
+        case .ready, .updating:
+            store.open(errand: .update)
+            window.makeKeyAndOrderFront(nil)
+        default:
+            openSettings(on: .general)
+        }
     }
 
     @objc func checkReader(_ sender: Any?) {
@@ -667,10 +682,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(ejectReader(_:)):
             return working && reader != nil && store.computer?.ejects == true && !store.running.contains { $0.kind == .reader }
         case #selector(updateComputer(_:)):
-            // Offered only where an update has something to replace: a
-            // command the installer put there, which is still the one
-            // that is selected.
-            return working && store.computer?.update?.running == true && store.errand.job?.running != true
+            // General settings explains how to recover when an update can’t run.
+            item.title = store.macUpdateState == .updating ? "Show Mac Update Progress…" : "Update Cobalt on This Mac…"
+            return true
         case #selector(checkReader(_:)):
             return working && store.errand.job?.running != true
         case #selector(saveReport(_:)):

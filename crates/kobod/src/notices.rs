@@ -83,6 +83,8 @@ pub enum Opens {
     /// Nothing: the card is the runtime's own warning that the battery is
     /// low, and a tap only takes it away. See [`crate::battery`].
     Battery,
+    /// Transient feedback for the foreground app. Tapping only dismisses it.
+    LinkUnavailable,
 }
 
 /// The card to draw, and what tapping it opens.
@@ -271,6 +273,7 @@ impl Notices {
                     at: kept.at,
                     unread: !kept.read,
                     target: match &kept.path {
+                        None if kept.app == "flashcards" => NoticeTarget::Ready,
                         None => NoticeTarget::Nothing,
                         Some(path) if library.join(path).is_file() => NoticeTarget::Ready,
                         Some(_) => NoticeTarget::Gone,
@@ -286,6 +289,11 @@ impl Notices {
     #[must_use]
     pub fn target(&self, id: u64, library: &Path) -> Option<(String, String)> {
         let kept = self.kept.iter().find(|kept| kept.id == id)?;
+        // Flashcards owns its private shelf. A notice can only request a
+        // refresh of the one collection, never supply a filesystem path.
+        if kept.app == "flashcards" && kept.path.is_none() {
+            return Some((kept.app.clone(), "collection.cobfc".to_owned()));
+        }
         let path = kept.path.as_ref()?;
         library
             .join(path)
@@ -525,7 +533,7 @@ pub fn room_on(screen: Option<&kobo_ui::Screen>, typing: bool) -> Room {
 #[must_use]
 pub fn room_for(opens: &Opens, room: Room) -> Room {
     match (opens, room) {
-        (Opens::Battery, Room::Quiet) => Room::Show,
+        (Opens::Battery | Opens::LinkUnavailable, Room::Quiet) => Room::Show,
         _ => room,
     }
 }
@@ -546,6 +554,7 @@ pub fn now_millis() -> u64 {
 #[must_use]
 pub fn builtin_mark(app: &str) -> Glyph {
     match app {
+        "flashcards" => Glyph::Cards,
         "books" => Glyph::Book,
         "store" => Glyph::Download,
         "settings" => Glyph::Settings,

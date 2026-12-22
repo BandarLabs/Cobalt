@@ -694,15 +694,28 @@ fn connections_past_the_cap_are_turned_away_and_the_page_gets_in_again_after() {
     };
     let running = Running::start(machine, Limits::default(), patience);
     let page = running.open();
+    let wait_for_connections = |expected| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let actual = running.shared.connections.load(Ordering::SeqCst);
+            if actual == expected {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected {expected} connections, got {actual}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // The page can see EOF before the worker releases its seat. An idle
+    // connection refused during setup would never count toward the cap.
+    wait_for_connections(0);
     let mut idle = Vec::new();
     for _ in 0..MOST_CONNECTIONS {
         idle.push(TcpStream::connect(("127.0.0.1", running.port)).expect("connect"));
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while running.shared.connections.load(Ordering::SeqCst) < MOST_CONNECTIONS {
-        assert!(Instant::now() < deadline, "the seats were never all taken");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for_connections(MOST_CONNECTIONS);
     assert_eq!(page.get("/api/state").status, 0, "closed without an answer");
     assert_eq!(
         running.shared.connections.load(Ordering::SeqCst),

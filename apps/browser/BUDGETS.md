@@ -1,9 +1,26 @@
 # Cobalt Browse: budgets and measurements
 
 Historical baseline measured September 25, 2026 on branch `agent/browser-m0`, from upstream beta fc88fd3.
-Current branch measurement is recorded separately below.
-Device numbers (RSS, first paint, page turn on a real reader) are not measured yet
-and are left to hardware qualification (M6). Everything below says where it came from.
+The historical probes below predate the Clara BW measurements. They do not
+establish current first-paint or page-turn latency.
+
+## Clara BW memory check, December 18, 2026
+
+The runtime sets both soft and hard application address-space limits to 256 MiB
+(`RLIMIT_AS`). The running Browse 0.1.10 test process reported 268,435,456
+bytes for each in `/proc/<pid>/limits`, with unlimited resident set and data
+size. Available system memory can still constrain allocations. The 32 MiB
+download limit applies to one file. The RSS target is **32 MiB above a simple
+app** and requires a comparable baseline.
+
+With JavaScript and companion rendering off, an instrumented 0.1.9 build
+visited 100 original links from Hacker News in one process. Across 262
+framebuffer captures, median sampled RSS was 51,470 KiB and maximum sampled
+RSS was 105,620 KiB. The kernel high-water mark (`VmHWM`) first reached
+123,672 KiB on MIT’s [The further theorems](https://math.mit.edu/~drew/alpoge-anon-claude/further/index.html).
+Opening that page first in a fresh instrumented 0.1.10 process reached
+112,644 KiB from an initial 7,544 KiB RSS. These are different workloads.
+Neither run included a simple-app control or established budget compliance.
 
 ## Stripped release binaries, armv7-unknown-linux-musleabihf
 

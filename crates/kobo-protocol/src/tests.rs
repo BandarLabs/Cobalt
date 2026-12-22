@@ -705,21 +705,25 @@ fn dictionaries_travel_at_their_protocol_and_are_refused_below_it() {
         let bytes = encode(&frame).expect("encode");
         assert_eq!(decode(&bytes).expect("decode"), frame);
 
-        let old = Frame {
-            version: DICTIONARY_INSTALL_VERSION - 1,
-            ..frame
-        };
-        assert!(
-            matches!(encode(&old), Err(ProtocolError::UnsupportedVersion(_))),
-            "tag {tag} was written for a runtime that cannot read it"
-        );
-        // The same bytes, claimed at the older protocol, are refused too.
-        let mut older = bytes.clone();
-        older[MAGIC.len()] = DICTIONARY_INSTALL_VERSION - 1;
-        assert!(
-            decode(&older).is_err(),
-            "tag {tag} was read below its protocol"
-        );
+        for version in ACCEPTED_VERSIONS
+            .into_iter()
+            .filter(|v| *v < DICTIONARY_INSTALL_VERSION)
+        {
+            let old = Frame {
+                version,
+                ..frame.clone()
+            };
+            assert!(
+                matches!(encode(&old), Err(ProtocolError::UnsupportedVersion(_))),
+                "tag {tag} was written at protocol {version}"
+            );
+            let mut older = bytes.clone();
+            older[MAGIC.len()] = version;
+            assert!(
+                decode(&older).is_err(),
+                "tag {tag} was read at protocol {version}"
+            );
+        }
     }
 }
 
@@ -1908,6 +1912,60 @@ fn a_block_indent_and_an_initial_travel_from_protocol_eighteen() {
     assert_eq!((quiet.start_indent_em, quiet.initial_lines), (0, 0));
 }
 
+fn wrapped_paragraph(wrapping: kobo_ui::Wrapping) -> Screen {
+    Screen::new(
+        5,
+        vec![Node::RichText {
+            id: kobo_ui::NodeId(1),
+            text: "It was the best of times, it was the worst of times".to_owned(),
+            spans: Vec::new(),
+            links: Vec::new(),
+            presentation: kobo_ui::ParagraphPresentation {
+                alignment: kobo_ui::ParagraphAlignment::Justify,
+                wrapping,
+                ..kobo_ui::ParagraphPresentation::default()
+            },
+            selection: None,
+            formulae: Vec::new(),
+        }],
+    )
+}
+
+/// How a book's lines are broken reaches a runtime that breaks them that
+/// way, alongside the alignment it shares a byte with, and an older runtime
+/// is sent the alignment it has always read.
+#[test]
+fn how_a_paragraph_is_wrapped_travels_from_protocol_twenty_one() {
+    for wrapping in [
+        kobo_ui::Wrapping::LineByLine,
+        kobo_ui::Wrapping::WholeParagraph,
+        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish),
+        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish),
+    ] {
+        let sent = paragraph_of(&decoded_at(SWEEP_VERSION, wrapped_paragraph(wrapping)));
+        assert_eq!(sent.wrapping, wrapping);
+        assert_eq!(sent.alignment, kobo_ui::ParagraphAlignment::Justify);
+        let older = paragraph_of(&decoded_at(PDF_VERSION, wrapped_paragraph(wrapping)));
+        assert_eq!(older.wrapping, kobo_ui::Wrapping::LineByLine);
+        assert_eq!(older.alignment, kobo_ui::ParagraphAlignment::Justify);
+    }
+}
+
+#[test]
+fn epub_margins_and_continued_lines_travel_only_with_protocol_twenty_one() {
+    let mut screen = wrapped_paragraph(kobo_ui::Wrapping::WholeParagraph).with_reading(true);
+    screen.book_margins = true;
+    if let Node::RichText { presentation, .. } = &mut screen.nodes[0] {
+        presentation.continues = true;
+    }
+    let current = decoded_at(SWEEP_VERSION, screen.clone());
+    assert!(current.reading && current.book_margins);
+    assert!(paragraph_of(&current).continues);
+    let older = decoded_at(PDF_VERSION, screen);
+    assert!(older.reading && !older.book_margins);
+    assert!(!paragraph_of(&older).continues);
+}
+
 #[test]
 fn a_muted_run_keeps_its_tone_on_the_wire_alongside_every_other_style() {
     let every = kobo_ui::TextPresentation {
@@ -2217,7 +2275,11 @@ fn a_notice_without_a_title_or_with_a_runaway_one_is_refused_at_both_ends() {
 
 #[test]
 fn compact_actions_keep_their_emphasis_on_the_wire() {
-    for emphasis in [kobo_ui::Emphasis::Inline, kobo_ui::Emphasis::CompactPrimary] {
+    for emphasis in [
+        kobo_ui::Emphasis::Inline,
+        kobo_ui::Emphasis::CompactPrimary,
+        kobo_ui::Emphasis::Outlined,
+    ] {
         let frame = Frame {
             version: VERSION,
             request_id: 42,
@@ -2281,5 +2343,42 @@ fn a_chart_of_chapters_survives_the_wire_and_too_many_columns_are_cut() {
         };
         let back = decode(&encode(&frame).expect("encodes")).expect("decodes");
         assert_eq!(back.message, Message::SetScreen(chart(kept)));
+    }
+}
+
+#[test]
+fn quiet_headings_do_not_reuse_the_shipped_outlined_emphasis() {
+    use kobo_ui::{ControlState, Emphasis};
+    for version in [PDF_VERSION, SWEEP_VERSION, READING_PAGE_VERSION] {
+        for emphasis in [Emphasis::Outlined, Emphasis::Quiet] {
+            let expected = if emphasis == Emphasis::Quiet && version < READING_PAGE_VERSION {
+                Emphasis::Normal
+            } else {
+                emphasis
+            };
+            let frame = Frame {
+                version,
+                request_id: 1,
+                message: Message::SetScreen(Screen::new(
+                    1,
+                    vec![Node::Button {
+                        id: NodeId(1),
+                        action: ActionId(2),
+                        label: "Library".into(),
+                        state: ControlState::Enabled,
+                        emphasis,
+                    }],
+                )),
+            };
+            let Message::SetScreen(screen) = decode(&encode(&frame).expect("encode"))
+                .expect("decode")
+                .message
+            else {
+                panic!("expected a screen");
+            };
+            assert!(
+                matches!(screen.nodes[0], Node::Button { emphasis, .. } if emphasis == expected)
+            );
+        }
     }
 }

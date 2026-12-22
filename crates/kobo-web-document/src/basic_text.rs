@@ -20,6 +20,17 @@ pub fn place(
     runs: &[(&str, bool)],
     width: u32,
     pre: bool,
+    advance: impl FnMut(char, usize) -> Option<u32>,
+) -> Result<Lines, LineError> {
+    place_indented(runs, width, width, pre, advance)
+}
+
+#[allow(clippy::too_many_lines)] // Whitespace and line breaking share the same bounded stream.
+pub(crate) fn place_indented(
+    runs: &[(&str, bool)],
+    width: u32,
+    first_width: u32,
+    pre: bool,
     mut advance: impl FnMut(char, usize) -> Option<u32>,
 ) -> Result<Lines, LineError> {
     if width == 0 {
@@ -33,7 +44,20 @@ pub fn place(
             if measured.len() >= MAX_GLYPHS {
                 return Err(LineError::TooManyGlyphs);
             }
-            if pre {
+            // A forced line separator (including an HTML br) survives
+            // whitespace collapse and consumes pending trailing spaces.
+            if ch == '\u{2028}' {
+                space = None;
+                after_cr = false;
+                measured.push(PositionedGlyph {
+                    character: '\n',
+                    x: 0,
+                    line: 0,
+                    advance: 0,
+                    bold,
+                    leaf,
+                });
+            } else if pre {
                 if ch == '\n' && after_cr {
                     after_cr = false;
                     continue;
@@ -55,7 +79,7 @@ pub fn place(
                     leaf,
                 });
             } else if ch.is_ascii_whitespace() {
-                if !measured.is_empty() && space.is_none() {
+                if measured.last().is_some_and(|g| g.character != '\n') && space.is_none() {
                     space = Some((bold, leaf));
                 }
             } else {
@@ -87,7 +111,7 @@ pub fn place(
     let mut line = 0_u32;
     let mut pos = 0;
     while pos < measured.len() {
-        if pre {
+        if pre || measured[pos].character == '\n' {
             let mut g = measured[pos];
             if g.character == '\n' {
                 // A segment break that ends the block ends its last line; it
@@ -125,7 +149,7 @@ pub fn place(
             break;
         }
         let start = pos;
-        while pos < measured.len() && measured[pos].character != ' ' {
+        while pos < measured.len() && !matches!(measured[pos].character, ' ' | '\n') {
             let ch = measured[pos].character;
             pos += 1;
             if matches!(ch, '-' | '/' | '\u{2010}' | '\u{2013}') {
@@ -138,7 +162,8 @@ pub fn place(
             .try_fold(0_u32, |sum, g| sum.checked_add(g.advance))
             .ok_or(LineError::InvalidMetrics)?;
         let gap_width = gap.map_or(0, |g| g.advance);
-        if x > 0 && x.saturating_add(gap_width).saturating_add(segment_width) > width {
+        let available = |line| if line == 0 { first_width } else { width };
+        if x > 0 && x.saturating_add(gap_width).saturating_add(segment_width) > available(line) {
             new_line(&mut x, &mut line)?;
         }
         if x > 0 {
@@ -151,10 +176,10 @@ pub fn place(
         }
         // Hard splitting is reserved for a segment wider than an empty line.
         for &g in segment {
-            if segment_width > width
+            if segment_width > available(line)
                 && g.advance > 0
                 && x > 0
-                && x.saturating_add(g.advance) > width
+                && x.saturating_add(g.advance) > available(line)
             {
                 new_line(&mut x, &mut line)?;
             }

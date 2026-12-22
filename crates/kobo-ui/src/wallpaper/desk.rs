@@ -15,6 +15,7 @@ pub(super) const INK: Rgb = [17, 34, 51];
 pub(super) const RUST: Rgb = [170, 51, 17];
 pub(super) const TEAL: Rgb = [0, 102, 102];
 const GOLD: Rgb = [255, 187, 85];
+const TIMES: &[u8] = include_bytes!("plates/cobalt-times.png");
 const TETONS: &[u8] = include_bytes!("plates/tetons.jpg");
 const CLOUDS: &[u8] = include_bytes!("plates/ast-01-042.jpg");
 const BLUE: &[u8] = include_bytes!("plates/as07-07-1825.jpg");
@@ -85,6 +86,10 @@ pub struct DeskData {
     pub image: Option<Vec<u8>>,
     pub caption: String,
     pub credit: String,
+    /// The licence `image` is shown under, for a scene that names it beside
+    /// `credit` because the licence asks for the author's name. Empty when
+    /// the source does not say, and then the scene credits only the source.
+    pub licence: String,
     pub sample: bool,
 }
 
@@ -179,7 +184,36 @@ impl DeskData {
             } else {
                 String::new()
             },
+            licence: String::new(),
         }
+    }
+}
+
+/// The source line under an illustrated anniversary. The excerpt is always
+/// Wikipedia's; the photograph is named with its author and licence, which
+/// CC BY and CC BY-SA require. A name too long for the line gives up its
+/// end to an ellipsis, so the licence and the type size never change.
+/// `fits` measures a candidate line as it will be drawn.
+fn history_credit(artist: &str, licence: &str, fits: impl Fn(&str) -> bool) -> String {
+    const TEXT: &str = "     Wikipedia CC BY-SA 4.0";
+    if licence.is_empty() {
+        return format!("Wikimedia Commons{TEXT}");
+    }
+    let mut name = artist.trim().to_owned();
+    let mut cut = false;
+    loop {
+        let line = match (name.is_empty(), cut) {
+            (true, false) => format!("Photo: {licence}{TEXT}"),
+            (true, true) => format!("Photo: …, {licence}{TEXT}"),
+            (false, false) => format!("Photo: {name}, {licence}{TEXT}"),
+            (false, true) => format!("Photo: {name}…, {licence}{TEXT}"),
+        };
+        if name.is_empty() || fits(&line) {
+            return line;
+        }
+        name.pop();
+        name.truncate(name.trim_end_matches([' ', ',', ';', '.', '-']).len());
+        cut = true;
     }
 }
 
@@ -352,13 +386,89 @@ impl Page<'_> {
         }
     }
 
+    fn masthead(&mut self, edition: &str, dateline: &str) {
+        // Fit the entire wordmark, including the flourishes on both ends.
+        if !self.picture(
+            TIMES,
+            (68, 38, 864, 110),
+            kobo_image::sleep::Border::White(0),
+        ) {
+            self.center("The Cobalt Times", 137, 92, INK);
+        }
+        self.rect(48, 175, 904, 6, INK);
+        self.rect(48, 187, 904, 2, INK);
+        self.typeset(
+            &format!("{} EDITION", edition.to_uppercase()),
+            (49, 342),
+            237,
+            (25, Face::Text, TEAL),
+            Align::Left,
+        );
+        self.typeset(
+            dateline,
+            (402, 549),
+            237,
+            (28, Face::Reading, INK),
+            Align::Right,
+        );
+        self.rect(48, 262, 904, 2, INK);
+        self.rect(48, 1251, 904, 2, INK);
+        self.rect(48, 1259, 904, 5, INK);
+    }
+
+    // A complete local page, even on the first sleep with no Wi-Fi. Keep
+    // the masthead, date and rules in place when live headlines arrive.
+    fn almanac(&mut self, day: i64, dateline: &str) {
+        self.masthead("Almanac", dateline);
+        let date = day_of(day);
+        let plates = [
+            (CYPRESS, "Wheat Field with Cypresses", "Vincent van Gogh"),
+            (WAVE, "Under the Wave off Kanagawa", "Katsushika Hokusai"),
+            (TOLEDO, "View of Toledo", "El Greco"),
+            (ORCHARD, "The Flowering Orchard", "Vincent van Gogh"),
+        ];
+        let (art, title, artist) = plates[day.unsigned_abs() as usize % plates.len()];
+        self.image(art, (48, 302, 904, 355));
+        self.pair(title, artist, 703, INK);
+        self.rect(48, 738, 904, 3, INK);
+        let start = day_number(date.year, date.month, 1);
+        let first = weekday(start) as i32;
+        for (n, name) in WEEKDAYS.iter().enumerate() {
+            self.type_at(
+                &name[..3].to_uppercase(),
+                (59 + n as i32 * 126, 126),
+                797,
+                22,
+                Face::Text,
+                TEAL,
+            );
+        }
+        for n in 0..31 {
+            if day_of(start + i64::from(n)).month != date.month {
+                break;
+            }
+            let slot = first + n;
+            let x = 59 + (slot % 7) * 126;
+            let y = 865 + (slot / 7) * 68;
+            let today = n + 1 == i32::from(date.date);
+            if today {
+                self.dot(x + 63, y - 13, 32, RUST);
+            }
+            self.type_at(
+                &(n + 1).to_string(),
+                (x, 126),
+                y,
+                36,
+                Face::Reading,
+                if today { PAPER } else { INK },
+            );
+        }
+        self.label("Art from The Met", 1315, 19, INK);
+    }
+
     fn newspaper(&mut self, data: &DeskData, dateline: &str) {
-        self.center("The Morning Paper", 138, 89, INK);
-        self.rect(48, 179, 904, 6, INK);
         let edition = if data.sample { "Sample" } else { &data.caption };
-        self.label(&format!("{edition} edition      {dateline}"), 235, 24, INK);
-        self.rect(48, 261, 904, 2, INK);
-        self.rect(48, 269, 904, 2, INK);
+        self.masthead(edition, dateline);
         // The first selected section leads. The remaining two follow
         // left to right, with the publisher directly under each story.
         for (i, (section, source)) in data.sources.iter().take(3).enumerate() {
@@ -374,8 +484,6 @@ impl Page<'_> {
         }
         self.rect(48, 739, 904, 3, INK);
         self.rect(499, 772, 2, 452, INK);
-        self.rect(48, 1251, 904, 2, INK);
-        self.rect(48, 1259, 904, 5, INK);
         self.label(
             if data.sample {
                 "Sample headlines"
@@ -477,7 +585,7 @@ pub(super) fn draw(
     let scene = scene.resolve(at, false);
     // Settings may explain how to configure a scene. The sleeping panel
     // only ever gets a complete composition, even on its very first sleep.
-    if !data.ready(scene) {
+    if scene != S::Newspaper && !data.ready(scene) {
         S::MoonsPaper.draw(surface, colour, at, note);
         return;
     }
@@ -903,21 +1011,35 @@ pub(super) fn draw(
                     p.headline(title, (297, 352, 406, 185), 42);
                 }
                 p.center(title, 990, 58, INK);
-                let percent = (u64::from(*page) * 100 / u64::from((*pages).max(1))).min(100);
-                p.rect(75, 1044, 850, 18, [204; 3]);
-                p.rect(75, 1044, (percent * 850 / 100) as i32, 18, TEAL);
-                p.label(
-                    &format!("Page {page} of {pages}     {percent}%"),
-                    1133,
-                    33,
-                    INK,
-                );
+                // Books keeps page zero for a book it has opened but not yet
+                // counted the pages of. There is no page to name then, and
+                // "Page 0 of 1" would be a number the reader never showed,
+                // so the bar and the page line are left out and the title
+                // and cover stand alone.
+                if *page > 0 {
+                    let percent = (u64::from(*page) * 100 / u64::from((*pages).max(1))).min(100);
+                    p.rect(75, 1044, 850, 18, [204; 3]);
+                    p.rect(75, 1044, (percent * 850 / 100) as i32, 18, TEAL);
+                    p.label(
+                        &format!("Page {page} of {pages}     {percent}%"),
+                        1133,
+                        33,
+                        INK,
+                    );
+                }
                 if !data.highlight.is_empty() {
                     p.paragraph(&format!("“{}”", data.highlight), 1211, 30, 2, TEAL);
                 }
             }
         }
-        S::Newspaper => p.newspaper(data, &format!("{dateline} {}", d.year)),
+        S::Newspaper => {
+            let dated = format!("{dateline} {}", d.year);
+            if data.ready(scene) {
+                p.newspaper(data, &dated);
+            } else {
+                p.almanac(day, &dated);
+            }
+        }
         S::News => {
             let photos = [WING, ORION, BLUE];
             let edition = if data.sample { "Sample" } else { weekday };
@@ -957,18 +1079,17 @@ pub(super) fn draw(
                     p.center(year, 620, 171, TEAL);
                     p.paragraph(event, 761, 43, 7, INK);
                 }
-                p.label(
-                    if data.sample {
-                        "Portrait by Cassandra Austen"
-                    } else if illustrated {
-                        "Wikimedia Commons     Wikipedia CC BY-SA 4.0"
-                    } else {
-                        "Wikipedia CC BY-SA 4.0"
-                    },
-                    1312,
-                    19,
-                    TEAL,
-                );
+                let credit = if data.sample {
+                    "Portrait by Cassandra Austen".to_owned()
+                } else if illustrated {
+                    let (cap, room) = (p.px(19).max(1), p.px(896));
+                    history_credit(&data.credit, &data.licence, |line| {
+                        text_width(&line.to_uppercase(), Face::Text, cap) <= room
+                    })
+                } else {
+                    "Wikipedia CC BY-SA 4.0".to_owned()
+                };
+                p.label(&credit, 1312, 19, TEAL);
             }
         }
         S::MoonsNight | S::MoonsPaper => scene.draw(p.surface, colour, at, None),
@@ -985,6 +1106,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_history_credit_keeps_its_licence_and_shortens_only_a_long_author_to_fit() {
+        // One unit per letter, so where each cut falls can be read off the
+        // expected lines. The real face is measured in the drawing itself.
+        let fits = |line: &str| line.chars().count() <= 70;
+        assert_eq!(
+            history_credit("Djuradj Vujcic", "CC BY 2.0", fits),
+            "Photo: Djuradj Vujcic, CC BY 2.0     Wikipedia CC BY-SA 4.0"
+        );
+        assert_eq!(
+            history_credit("", "Public domain", fits),
+            "Photo: Public domain     Wikipedia CC BY-SA 4.0"
+        );
+        let author = "Tomoaki INABA from Brussels, Belgium";
+        assert_eq!(
+            history_credit(author, "CC BY-SA 3.0 nl", fits),
+            "Photo: Tomoaki INABA from…, CC BY-SA 3.0 nl     Wikipedia CC BY-SA 4.0"
+        );
+        // A cut that lands after a comma does not leave it dangling.
+        assert_eq!(
+            history_credit(author, "CC BY-SA 3.0 nl", |line| line.chars().count() <= 80),
+            "Photo: Tomoaki INABA from Brussels…, CC BY-SA 3.0 nl     Wikipedia CC BY-SA 4.0"
+        );
+        assert_eq!(
+            history_credit("Anyone", "", fits),
+            "Wikimedia Commons     Wikipedia CC BY-SA 4.0"
+        );
+    }
+
+    #[test]
+    fn incomplete_paper_uses_the_same_local_edition_without_moons_or_partial_news() {
+        let scene = SleepScene::Newspaper;
+        let mut partial = DeskData::preview(scene);
+        partial.sources.pop();
+        for colour in [false, true] {
+            let at = SleepMoment {
+                unix: 1_798_741_800,
+                offset_minutes: 330,
+            };
+            let draw = |scene: SleepScene, data: &DeskData| {
+                let mut panel = Surface::new(400, 540);
+                scene.draw_with(&mut panel, colour, at, None, data);
+                (panel.pixels, panel.chroma)
+            };
+            let local = draw(scene, &DeskData::default());
+            assert!(local == draw(scene, &partial));
+            assert!(local != draw(SleepScene::MoonsPaper, &DeskData::default()));
+            assert!(local != draw(scene, &DeskData::preview(scene)));
+        }
+    }
+
+    #[test]
+    fn a_book_whose_pages_are_not_counted_yet_sleeps_without_a_page_line() {
+        let at = SleepMoment {
+            unix: 1_798_741_800,
+            offset_minutes: 330,
+        };
+        let draw = |page: u32, pages: u32| {
+            let mut data = DeskData::preview(SleepScene::Reading);
+            data.book = Some(("A Letter Home".into(), page, pages));
+            let mut panel = Surface::new(400, 540);
+            SleepScene::Reading.draw_with(&mut panel, false, at, None, &data);
+            panel.pixels
+        };
+        // With no line, a count that is not a page count changes nothing.
+        assert!(draw(0, 1) == draw(0, 1000));
+        assert!(draw(0, 1) != draw(12, 40));
+        assert!(draw(12, 40) != draw(12, 41));
+    }
+
+    #[test]
     fn missing_content_draws_the_actual_calendar_instead_of_a_setup_message() {
         let at = SleepMoment {
             unix: 1_798_741_800,
@@ -995,7 +1186,6 @@ mod tests {
         for scene in [
             SleepScene::Weather,
             SleepScene::News,
-            SleepScene::Newspaper,
             SleepScene::History,
             SleepScene::Reading,
             SleepScene::Family,

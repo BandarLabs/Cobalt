@@ -81,6 +81,10 @@ struct ReaderSettingsSheet: View {
             .onChange(of: store.panels.reader) { reader in
                 if reader != name { desk.readerSettings = nil }
             }
+            .onChange(of: store.wifiAppsReader) { connected in
+                guard connected == name, store.panels.reader == name, store.panels.changing == nil else { return }
+                Task { await ReaderSettings.load(store) }
+            }
             .onChange(of: desk.settingsTab) { _ in
                 Task { await refreshVisible() }
             }
@@ -282,7 +286,7 @@ private struct NewspaperEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("The Morning Paper").font(.title2.bold())
+            Text("The Cobalt Times").font(.title2.bold())
             Picker("English edition", selection: $country) {
                 ForEach((wallpaper.countries ?? []).filter { $0.count == 2 }, id: \.self) { pair in
                     Text(pair[1]).tag(pair[0])

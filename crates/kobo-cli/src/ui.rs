@@ -27,7 +27,7 @@
 //! # What keeps other things out
 //!
 //! The server listens on `127.0.0.1` only, on a port the system picks, and
-//! stops when the window is closed. That is not a boundary by itself.
+//! lives until the native window closes or the web service is stopped. That is not a boundary by itself.
 //! Loopback is shared: every program run by every account on the computer
 //! can connect to the port, and any web page open in any browser can aim a
 //! request at it. On Windows in particular there is nothing narrower to
@@ -52,6 +52,7 @@
 
 mod api;
 mod companions;
+pub(crate) mod daemon;
 // The saved readers are renamed and forgotten by the same functions from
 // `kobo readers` as from the window, so the two cannot come to differ.
 pub(crate) mod arrival;
@@ -81,7 +82,9 @@ USB, update or remove it, add and remove apps, set up Send to Kobo in your
 browsers, and send files and web articles to the reader.
 
 On Mac, an open Cobalt window comes to the front and this command exits.
-Otherwise, close the new window or press Ctrl-C here to finish.
+On Linux and Windows, or with --browser, open the background service.
+Run kobo daemon stop to quit. --no-open and custom paths run in the
+foreground until the tab closes or you press Ctrl-C.
 
   --browser           Open in your default browser, not the Cobalt window
   --no-open           Print the address and open nothing
@@ -167,6 +170,16 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     }
     let options = parse(arguments)?;
     let custom_location = options.volume.is_some() || options.release_dir.is_some();
+    if !custom_location
+        && (options.showing == Showing::Browser
+            || (options.showing == Showing::Best && !cfg!(target_os = "macos")))
+    {
+        return daemon::open(false);
+    }
+    foreground(options, custom_location)
+}
+
+fn foreground(options: Options, custom_location: bool) -> Result<(), String> {
     let machine = api::Machine::here(options.volume, options.release_dir)?;
     let program = machine.program.clone();
     let scratch = machine.scratch.clone();
@@ -177,19 +190,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     )?;
     let session = &server.shared.session;
     let handed = handoff(session.port, session.app_token());
-    // While the window is open it does what `kobo queue watch` does: a book
-    // dropped on it for a reader that is asleep goes when the reader wakes,
-    // with nothing more to press. It says nothing, because standard output
-    // belongs to the app that started this, and it stands aside for the
-    // background service when that is already looking.
-    std::thread::spawn(|| crate::queue::watch_until(|| false, |_| {}, false));
-    // And what `kobo sidekick keep` does: the helper Sync on the reader asks
-    // is kept running, and the reader's pairing kept naming where this
-    // computer is. What it does is kept for the window to say, never
-    // printed, for the same reason.
-    std::thread::spawn(|| {
-        crate::sidekick::keep::keep_until(|| false, crate::sidekick::keep::heard, false);
-    });
+    let _workers = workers(&server.shared);
 
     if options.showing == Showing::ForApp {
         // The one line the app is waiting for, and nothing else on this
@@ -271,6 +272,25 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         }
     );
     Ok(())
+}
+
+// The queue and pairing keepers already coordinate with any login services
+// and other open windows. The daemon lets both finish a pass on shutdown.
+fn workers(shared: &Arc<server::Shared>) -> [std::thread::JoinHandle<()>; 2] {
+    let queue = Arc::clone(shared);
+    let keeper = Arc::clone(shared);
+    [
+        std::thread::spawn(move || {
+            crate::queue::watch_until(|| queue.stopping.load(Ordering::SeqCst), |_| {}, false);
+        }),
+        std::thread::spawn(move || {
+            crate::sidekick::keep::keep_until(
+                || keeper.stopping.load(Ordering::SeqCst),
+                crate::sidekick::keep::heard,
+                false,
+            );
+        }),
+    ]
 }
 
 /// What the app is told: where the server is, the token that is its way

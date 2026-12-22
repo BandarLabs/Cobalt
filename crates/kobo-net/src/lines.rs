@@ -77,7 +77,7 @@ impl Default for LineStreams {
         Self {
             state: Mutex::new(StreamState::default()),
             budget: Arc::new(StreamBudget::default()),
-            connector: Arc::new(connect),
+            connector: Arc::new(|address, cancelled| connect(address, false, cancelled)),
         }
     }
 }

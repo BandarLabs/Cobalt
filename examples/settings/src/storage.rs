@@ -85,7 +85,7 @@ impl Storage {
                 format!("{} free", capacity(report.free)),
             )
             .progress(percent);
-        if compact {
+        if compact || report.partial {
             return head;
         }
         let apps = report
@@ -101,7 +101,11 @@ impl Storage {
 
     fn listing(report: &Report, range: std::ops::Range<usize>, compact: bool) -> ScreenBuilder {
         Self::header(report, compact)
-            .section("Apps by size")
+            .section(if report.partial {
+                "Some apps omitted"
+            } else {
+                "Apps by size"
+            })
             .rows_with_trailing(range.map(|i| {
                 let app = &report.apps[i];
                 (
@@ -147,12 +151,14 @@ impl Storage {
             .top_bar("Storage")
             .owns_back(true);
         if self.pending {
-            return head.secondary("Measuring storage…").build();
+            return head
+                .splash(Some(Glyph::Folder), "Measuring storage…", "")
+                .build();
         }
         let Some(r) = &self.report else {
             return head
-                .top_bar_action(RETRY, "Retry")
-                .text("Storage details are unavailable.")
+                .splash(Some(Glyph::Folder), "Storage details are unavailable.", "")
+                .primary_button(RETRY, "Retry")
                 .build();
         };
         if let Some(app) = self.selected.and_then(|i| r.apps.get(i)) {
@@ -170,7 +176,11 @@ impl Storage {
         }
         if r.apps.is_empty() {
             return Self::header(r, false)
-                .secondary("No app data found.")
+                .secondary(if r.partial {
+                    "App sizes exceed the scan limit."
+                } else {
+                    "No app data found."
+                })
                 .build();
         }
         if self

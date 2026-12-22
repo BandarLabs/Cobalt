@@ -1257,6 +1257,7 @@ fn serve_application(
             | Message::Welcome { .. }
             | Message::Action { .. }
             | Message::TextHold { .. }
+            | Message::TextSweep { .. }
             | Message::TaskOutcome { .. }
             | Message::DeviceResult(_)
             | Message::StoreResult(_)

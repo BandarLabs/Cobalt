@@ -14,6 +14,29 @@ public struct SidekickStatus: Decodable, Sendable {
     public let running: Bool
     public let watching: Bool?
     public let managed: Bool
+    /// Absent from an older `kobo`, which neither pairs Browse by default
+    /// nor says what rendering needs.
+    public let browse: Browse?
+
+    /// Whether Browse renders web pages through this Mac, and the programs
+    /// it renders with, each nil when it was not found.
+    public struct Browse: Decodable, Sendable {
+        public let on: Bool
+        public let node: String?
+        public let chromium: String?
+
+        /// What rendering still needs on this Mac, in a few words, or nil
+        /// when nothing is missing or rendering is off.
+        public var needs: String? {
+            guard on else { return nil }
+            switch (node == nil, chromium == nil) {
+            case (true, true): return "Needs Node.js and Google Chrome"
+            case (true, false): return "Needs Node.js"
+            case (false, true): return "Needs Google Chrome"
+            case (false, false): return nil
+            }
+        }
+    }
 }
 
 struct SidekickReply: Decodable, Sendable {
@@ -40,6 +63,7 @@ public struct DeckLayout: Decodable, Sendable {
     public struct Pad: Decodable, Sendable {
         public let label: String
         public let detail: String
+        public let icon: String?
         public let run: String
         public let confirm: Bool
     }
@@ -60,6 +84,47 @@ private struct Envelope<Value: Decodable>: Decodable {
 public struct ToolError: LocalizedError {
     public let errorDescription: String?
     public init(_ text: String) { errorDescription = text }
+}
+
+/// Serialize cancellation with launch so a quick Cancel cannot miss a child.
+/// A private process group includes the OCR helper started by kobo convert.
+public final class CommandLifetime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var child: Process?
+    private var stopped = false
+    private var temporary: URL?
+
+    public init() {}
+
+    public func start(_ process: Process, temporaryFolder: URL? = nil) throws {
+        try lock.withLock {
+            guard !stopped else { throw CancellationError() }
+            try process.run()
+            child = process
+            temporary = temporaryFolder
+        }
+    }
+
+    public func finish() throws {
+        try lock.withLock {
+            child = nil
+            temporary = nil
+            if stopped { throw CancellationError() }
+        }
+    }
+
+    public func cancel() {
+        let folder = lock.withLock { () -> URL? in
+            stopped = true
+            if let child, child.isRunning {
+                let pid = child.processIdentifier
+                if pid > 1 && getpgid(pid) == pid { kill(-pid, SIGTERM) }
+                else { child.terminate() }
+            }
+            return temporary
+        }
+        if let folder { try? FileManager.default.removeItem(at: folder) }
+    }
 }
 
 /// A native tool can use a user-selected file directly. No shell or
@@ -90,13 +155,35 @@ public struct ToolCommand: Sendable {
         return value.data
     }
 
-    public func run(at executable: URL = installed) async throws -> Data {
-        try await run(at: executable, process: Process())
+    public func run(at executable: URL = installed, timeout: Duration = .seconds(600)) async throws -> Data {
+        try await run(at: executable, process: Process(), timeout: timeout)
     }
 
-    fileprivate func run(at executable: URL, process task: Process) async throws -> Data {
+    fileprivate func run(at executable: URL, process task: Process, timeout: Duration = .seconds(600)) async throws -> Data {
+        let lifetime = CommandLifetime()
+        let timer = Task {
+            try await Task.sleep(for: timeout)
+            lifetime.cancel()
+        }
+        defer { timer.cancel() }
+        return try await withTaskCancellationHandler {
+            do {
+                return try await execute(executable, task, lifetime)
+            } catch is CancellationError {
+                try Task.checkCancellation()
+                throw ToolError("The command timed out. Check the reader and try again.")
+            }
+        } onCancel: {
+            lifetime.cancel()
+        }
+    }
+
+    private func execute(_ executable: URL, _ task: Process, _ lifetime: CommandLifetime) async throws -> Data {
         try await Task.detached(priority: .userInitiated) {
-            guard !arguments.contains(""), !arguments.contains(where: { $0.utf8.contains(0) }) else {
+            let invalid = arguments.indices.contains { index in
+                arguments[index].isEmpty && !(index > 0 && arguments.starts(with: ["deck", "set"]) && arguments[index - 1] == "--detail")
+            }
+            guard !invalid, !arguments.contains(where: { $0.utf8.contains(0) }) else {
                 throw ToolError("Fill in the required fields before continuing.")
             }
             task.executableURL = executable
@@ -107,7 +194,7 @@ public struct ToolCommand: Sendable {
             task.standardError = errors
             let pipe = Pipe()
             task.standardInput = input == nil ? FileHandle.nullDevice : pipe.fileHandleForReading
-            do { try task.run() } catch {
+            do { try lifetime.start(task) } catch is CancellationError { throw CancellationError() } catch {
                 throw ToolError("Couldn’t start the Kobo command. Check your Cobalt installation.")
             }
             let log = Task.detached { errors.fileHandleForReading.readDataToEndOfFile() }
@@ -121,6 +208,7 @@ public struct ToolCommand: Sendable {
             let result = output.fileHandleForReading.readDataToEndOfFile()
             task.waitUntilExit()
             let problem = await log.value
+            try lifetime.finish()
             guard task.terminationStatus == 0 else {
                 if input != nil {
                     let item = arguments.first == "secret" ? "key" : "sign-in"
@@ -222,7 +310,7 @@ public struct PadDraft: Identifiable {
     public let id = UUID()
     public let number: Int
     public let newPage: Bool
-    public var page, label, detail, kind, value: String
+    public var page, label, detail, icon, kind, value: String
     public var confirm: Bool
 
     public init(page: String, number: Int, key: DeckLayout.Pad?) {
@@ -231,6 +319,7 @@ public struct PadDraft: Identifiable {
         self.number = number
         label = key?.label ?? ""
         detail = key?.detail ?? ""
+        icon = key?.icon ?? "default"
         kind = key == nil ? "launch" : "run"
         value = key?.run ?? ""
         // Recognize only the simple forms produced by deck set. Leave
@@ -263,6 +352,6 @@ public struct PadDraft: Identifiable {
 
     public var arguments: [String] {
         ["deck", "set", String(number), "--page", page, "--label", label] +
-        (detail.isEmpty ? [] : ["--detail", detail]) + ["--" + kind, value, confirm ? "--confirm" : "--no-confirm"]
+        ["--detail", detail, "--icon", icon] + ["--" + kind, value, confirm ? "--confirm" : "--no-confirm"]
     }
 }

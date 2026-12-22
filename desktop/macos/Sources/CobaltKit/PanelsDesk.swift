@@ -7,7 +7,11 @@ import ImageIO
 public struct Reading<Value: Equatable & Sendable>: Equatable, Sendable {
     public var value: Value?
     public var at: Date?
-    public var busy = false
+    fileprivate var request: UUID?
+    public var busy: Bool {
+        get { request != nil }
+        set { request = newValue ? UUID() : nil }
+    }
     // Keep the previous failure if a refresh is cancelled, but don't show
     // it alongside an active retry or the cached data's loading indicator.
     private var lastProblem = ""
@@ -508,17 +512,18 @@ extension Companion {
         guard !panels[keyPath: slot].busy else { return nil }
         // What it said last stays until this answer replaces it: a
         // question given up half way leaves the last word standing.
-        panels[keyPath: slot].busy = true
+        let request = UUID()
+        panels[keyPath: slot].request = request
         do {
             let answer: Answer = try await client.read(what, reader: ofReader ? name : nil)
             // A completed write has already replaced the pending read with
             // the reader’s newer answer. Never undo it with an older reply.
-            guard panels.reader == name, panels[keyPath: slot].busy else { return nil }
+            guard panels.reader == name, panels[keyPath: slot].request == request else { return nil }
             panels[keyPath: slot] = Reading(value: keep(answer), at: clock)
             return answer
         } catch {
-            guard panels.reader == name, panels[keyPath: slot].busy else { return nil }
-            panels[keyPath: slot].busy = false
+            guard panels.reader == name, panels[keyPath: slot].request == request else { return nil }
+            panels[keyPath: slot].request = nil
             // A question given up because its panel closed has no answer
             // to report; the panel asks again when it opens.
             if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return nil }

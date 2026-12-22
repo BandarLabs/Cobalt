@@ -1,6 +1,5 @@
-//! Deliberately small, fail-closed SVG path renderer, not a general SVG engine.
-//! No external resources, CSS, script, text, filters, transforms, stroke or animation.
-//! Every unknown element/attribute refuses the entire image, never a partial success.
+//! Small static SVG images. Plain paths use the fast decoder. Bounded
+//! shape groups use resvg without fonts or external resources.
 use svgtypes::{PathParser, PathSegment};
 pub const MAX_BYTES: usize = 64 * 1024;
 const MAX_SEGMENTS: usize = 512;
@@ -57,6 +56,108 @@ pub fn sniff(bytes: &[u8]) -> bool {
         && std::str::from_utf8(bytes).is_ok_and(|s| {
             s.trim_start().starts_with("<svg") || s.trim_start().starts_with("<?xml")
         })
+}
+/// Keep the fast path for plain icons. More complex shapes use the same
+/// static painter as Reader with both image resolvers disabled.
+pub fn picture(bytes: &[u8], target: Option<(u32, u32)>) -> Option<Raster> {
+    render(bytes, target).or_else(|| grouped_picture(bytes, target))
+}
+
+fn grouped_picture(bytes: &[u8], target: Option<(u32, u32)>) -> Option<Raster> {
+    use resvg::usvg;
+    if !sniff(bytes) {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    if text.contains("<!DOCTYPE") || text.contains("<!ENTITY") {
+        return None;
+    }
+    let doc = roxmltree::Document::parse(text).ok()?;
+    let root = doc.root_element();
+    if !root.has_tag_name(("http://www.w3.org/2000/svg", "svg")) {
+        return None;
+    }
+    let mut shapes = 0;
+    let mut segments = 0;
+    for (index, node) in root
+        .descendants()
+        .filter(roxmltree::Node::is_element)
+        .enumerate()
+    {
+        if index >= 128 || node.ancestors().count() > 12 {
+            return None;
+        }
+        if node
+            .ancestors()
+            .any(|n| n.has_tag_name(("http://www.w3.org/2000/svg", "metadata")))
+        {
+            continue;
+        }
+        match node.tag_name().name() {
+            "svg" if node == root => (),
+            "g" | "title" | "desc" | "defs" | "namedview" => (),
+            "style" if node.text().unwrap_or_default().len() <= 2048 => (),
+            "path" | "rect" | "ellipse" | "circle" | "line" | "polygon" | "polyline" => {
+                shapes += 1;
+                if shapes > MAX_PATHS {
+                    return None;
+                }
+                if let Some(path) = node.attribute("d") {
+                    for segment in PathParser::from(path) {
+                        segment.ok()?;
+                        segments += 1;
+                        if segments > MAX_SEGMENTS {
+                            return None;
+                        }
+                    }
+                }
+            }
+            _ => return None,
+        }
+        if node
+            .attributes()
+            .any(|a| a.name().starts_with("on") || a.name() == "href")
+        {
+            return None;
+        }
+    }
+    let options = usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            resolve_data: Box::new(|_, _, _| None),
+        },
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(text, &options).ok()?;
+    let size = tree.size();
+    if size.width() > 256.0 || size.height() > 256.0 || tree.root().children().is_empty() {
+        return None;
+    }
+    let (w, h) =
+        target.unwrap_or_else(|| (size.to_int_size().width(), size.to_int_size().height()));
+    if w > 512 || h > 512 || u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return None;
+    }
+    let mut pix = resvg::tiny_skia::Pixmap::new(w, h)?;
+    let scale = resvg::tiny_skia::Transform::from_scale(
+        f32::from(u16::try_from(w).ok()?) / size.width(),
+        f32::from(u16::try_from(h).ok()?) / size.height(),
+    );
+    resvg::render(&tree, scale, &mut pix.as_mut());
+    Some(Raster {
+        width: w,
+        height: h,
+        rgba: straight_rgba(&pix),
+    })
+}
+
+fn straight_rgba(pix: &tiny_skia::Pixmap) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(pix.data().len());
+    for p in pix.pixels() {
+        let c = p.demultiply();
+        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+    rgba
 }
 #[expect(
     clippy::too_many_lines,
@@ -289,11 +390,7 @@ pub fn render(bytes: &[u8], target: Option<(u32, u32)>) -> Option<Raster> {
     if paths == 0 {
         return None;
     }
-    let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
-    for p in pix.pixels() {
-        let c = p.demultiply();
-        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
-    }
+    let rgba = straight_rgba(&pix);
     Some(Raster {
         width: w,
         height: h,
@@ -304,6 +401,28 @@ pub fn render(bytes: &[u8], target: Option<(u32, u32)>) -> Option<Raster> {
 mod tests {
     use super::*;
     const TRI:&[u8]=br##"<svg height="32" viewBox="0 0 32 16" width="32" xmlns="http://www.w3.org/2000/svg"><path d="m2 27 14-29 14 29z" fill="#999"/></svg>"##;
+    #[test]
+    fn grouped_icon_keeps_local_styles_transforms_and_transparency() {
+        let icon = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40.2 20.1">
+            <style>.ink{fill:#008000}</style><g transform="translate(12 0)">
+            <rect class="ink" width="10" height="10" stroke="black"/></g></svg>"#;
+        let r = picture(icon, None).unwrap();
+        assert_eq!((r.width, r.height), (40, 20));
+        assert_eq!(&r.rgba[0..4], &[0, 0, 0, 0]);
+        let point = 4 * (40 * 5 + 17);
+        assert_eq!(&r.rgba[point..point + 4], &[0, 128, 0, 255]);
+        assert!(picture(icon, Some((512, 512))).is_none());
+        for item in [
+            "<script/>",
+            "<image href='a.png'/>",
+            "<use href='#p'/>",
+            "<filter/>",
+            "<g onclick='go()'/>",
+        ] {
+            let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20'/>{item}</svg>");
+            assert!(picture(svg.as_bytes(), None).is_none());
+        }
+    }
     #[test]
     fn generic_paths_alpha_and_viewbox() {
         let r = render(TRI, Some((10, 10))).unwrap();

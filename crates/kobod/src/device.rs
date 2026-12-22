@@ -35,6 +35,7 @@
 //! spread across returns.
 
 mod desk;
+mod pairing;
 use crate::blackbox::{self, say, trace};
 use kobo_frame_plan::{FramePlanner, FrameRegion, FrameTransition, PanelWaveform};
 use kobo_hal::display::{DisplaySession, OWNER_UNLOCK_PHRASE};
@@ -1496,6 +1497,10 @@ struct StoreWrites {
 /// press of the power button is not held off at all.
 const UPDATE_HOLDS_SLEEP: Duration = Duration::from_secs(10 * 60);
 
+/// A pass across the Hall sensor can be over before the next panel poll.
+/// Only a sustained close asks for sleep. Apps still see both edges.
+const COVER_SETTLE: Duration = Duration::from_millis(500);
+
 /// How long a closed cover goes on asking for a sleep that was refused.
 const COVER_ASKS_FOR: Duration = Duration::from_secs(30);
 
@@ -2450,10 +2455,9 @@ fn how_long(span: Duration) -> String {
     }
 }
 
-/// The blue the splash is painted in on a colour panel: the platform's own
-/// accent, defined once in the UI crate so the first frame a reader sees and
-/// the bar over every platform screen are the same colour.
-const COBALT_BLUE: [u8; 3] = kobo_ui::Accent::Cobalt.shades().tint;
+/// The mark carries white letters, so it takes the same deep blue as a
+/// primary control. The light logo tint is intended for dark ink.
+const COBALT_BLUE: [u8; 3] = kobo_ui::Accent::Cobalt.shades().strong;
 const LOGO_WIDTH: i32 = 264;
 const LOGO_HEIGHT: i32 = 111;
 
@@ -2694,7 +2698,7 @@ fn announce_reboot(display: &DisplaySession, whole_screen: Rect) -> Result<(), S
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
-    kobo_ui::draw_restart(&mut surface, scheme_now(), true);
+    kobo_ui::draw_restart_with_appearance(&mut surface, scheme_now(), true, appearance_of(display));
     // A fresh planner, so its idea of what is already on the panel is blank and
     // the whole notice is drawn rather than diffed against the session's last
     // frame.
@@ -3322,6 +3326,9 @@ const MAX_HOSTED: usize = kobod::navigation::MAX_HOSTED;
 /// Every one of these owns a live process, its own socket, its own store and
 /// its own background work. Only one of them owns the panel.
 struct Hosted {
+    /// The live application that opened this browser visit. A hosted id
+    /// cannot be reused by another instance of the same app.
+    web_source: Option<u64>,
     /// Identity that survives the list being reordered. An index would not:
     /// applications are removed from the middle when they end.
     id: u64,
@@ -4414,6 +4421,7 @@ fn host_applications(
         // warning waits here for a panel it may stand on.
         let mut battery_watch = kobod::battery::Watch::default();
         let mut battery_card: Option<kobo_ui::NoticeCard> = None;
+        let mut link_failure = None;
         // Set when Back has been handed to an application that asked for it,
         // and cleared by the next screen that application draws. The reader's
         // way out is never left waiting on an application: if this is still
@@ -4424,6 +4432,7 @@ fn host_applications(
         // The rectangle a finger is resting on, with the metrics its mark was
         // drawn against. Both, because the mark is undone by drawing it again
         // and that is only exact if nothing about it is recomputed.
+        let mut scroll_drag = None;
         let mut pressed: Option<(kobo_ui::Rect, kobo_ui::DisplayMetrics, FeedbackKind)> = None;
         // A released control is restored with the application's answer when
         // that answer arrives promptly. If it does not, this deadline makes
@@ -4438,6 +4447,18 @@ fn host_applications(
         // A finger on the left edge of a page that lets it set the light.
         // See [`kobod::edge`].
         let mut edge: Option<kobod::edge::EdgeLight> = None;
+        // A held word being drawn out across more words: the finger it
+        // follows, the run reached but not yet on the panel with when the
+        // panel last took one, and, once the finger has lifted, when the wash
+        // it left is taken off if the application has not drawn by then.
+        let mut sweeper = kobod::sweep::Sweeper::default();
+        let mut wash_pending: Option<kobo_ui::TextSweep> = None;
+        let mut washed_at = Instant::now();
+        let mut wash_due: Option<Instant> = None;
+        // The page as it was before the run was drawn on it, and the lines of
+        // the run inverted on it now, in panel coordinates.
+        let mut wash_base: Option<Surface> = None;
+        let mut washed_lines: Vec<kobo_ui::Rect> = Vec::new();
         // Updates the background checker found, held until the panel has been
         // quiet long enough to apply them. A newer report replaces an older
         // one outright: the newer one was computed against newer facts.
@@ -4448,9 +4469,7 @@ fn host_applications(
         // since when there has been at least one.
         let mut answering: usize = 0;
         let mut answering_since: Option<Instant> = None;
-        // Set when a cover was closed and the reader could not sleep just
-        // then, so it is asked again until it can or the cover is opened.
-        let mut cover_asks_sleep: Option<Instant> = None;
+        let mut cover_sleep = CoverSleep::default();
         let mut power = kobod::power::Power::default();
         let mut power_button = kobod::power::Button::default();
         // Set to drop the rest of a gesture, through the finger lifting:
@@ -4518,6 +4537,7 @@ fn host_applications(
         let mut sleep_after = kobod::power::sleep_after(Path::new(COBALT_ROOT));
         let mut sleep_after_read = Instant::now();
         let mut wake_watch = kobod::power::WakeWatch::default();
+        let mut wallpaper = desk::Clock::default();
         // News for the owner, and the card announcing it. See
         // [`kobod::notices`]. The card is in `status.notice` while it is up.
         let mut notices = kobod::notices::Notices::open(&Path::new(COBALT_ROOT).join(NOTICES));
@@ -4540,6 +4560,7 @@ fn host_applications(
             // the runtime is still serving the panel rather than merely that
             // the process has not been reaped.
             watchdog.beat();
+            wallpaper.expire(now);
             if let Some(radio) = bluetooth.as_ref().filter(|radio| radio.scan_expired(now)) {
                 while_beating(watchdog, || radio.stop_scan());
             }
@@ -4562,6 +4583,76 @@ fn host_applications(
             if release_due.is_some_and(|(deadline, _)| now >= deadline) {
                 let (_, damage) = release_due.take().expect("release deadline existed");
                 panel.paint_feedback(display, whole_screen, &surface, damage)?;
+            }
+            // A finger that has rested on one place long enough to be a hold.
+            // On a word of a screen that takes sweeps, the word is washed now,
+            // with the finger still down, so the reader sees the hold take
+            // before deciding where to draw it. Anywhere else it is left to be
+            // read on the lift, as holds always were.
+            if let Some((x, y)) = sweeper.ripe(since(gesture_started)) {
+                let shown = index_of(&apps, front).and_then(|index| {
+                    shown_layout(&apps[index], &home, &mut status, display, x, y)
+                });
+                let begun = if let Some((layout, x, y)) = shown {
+                    sweeper.begin(&layout, x, y)
+                } else {
+                    sweeper.dropped();
+                    None
+                };
+                if begun.is_some() {
+                    if let Some((rect, metrics, _)) = pressed.take() {
+                        surface.invert_press(rect, &metrics);
+                        panel.paint_feedback(display, whole_screen, &surface, rect)?;
+                    }
+                    release_due = None;
+                    wash_pending = None;
+                    washed_at = now;
+                    let base = wash_base.insert(surface.clone());
+                    washed_lines.clear();
+                    let lines = run_on_panel(&sweeper, &apps, front);
+                    draw_run(
+                        display,
+                        whole_screen,
+                        &mut surface,
+                        &mut panel,
+                        base,
+                        &mut washed_lines,
+                        lines,
+                    )?;
+                }
+            }
+            // Where the finger has got to, at most as often as the panel can
+            // show it. Every movement is read as it arrives, which is cheap,
+            // and only the latest run is drawn, so a finger that outruns the
+            // panel is caught up with rather than followed step by step.
+            if sweeper.is_drawing() && now >= washed_at + WASH_STEP && wash_pending.take().is_some()
+            {
+                washed_at = now;
+                if let Some(base) = &wash_base {
+                    let lines = run_on_panel(&sweeper, &apps, front);
+                    draw_run(
+                        display,
+                        whole_screen,
+                        &mut surface,
+                        &mut panel,
+                        base,
+                        &mut washed_lines,
+                        lines,
+                    )?;
+                }
+            }
+            if wash_due.is_some_and(|due| now >= due) {
+                wash_due = None;
+                repaint(
+                    &mut apps,
+                    front,
+                    display,
+                    whole_screen,
+                    &mut surface,
+                    &mut panel,
+                    &home,
+                    &mut status,
+                )?;
             }
             // The band is the only thing on the panel that changes without
             // anybody touching it, so the loop has to notice it on its own.
@@ -4718,7 +4809,16 @@ fn host_applications(
                 };
             let battery_room =
                 kobod::notices::room_for(&kobod::notices::Opens::Battery, notice_room);
-            let battery_up = matches!(notice_up, Some((_, kobod::notices::Opens::Battery)));
+            let battery_up = matches!(
+                notice_up,
+                Some((
+                    _,
+                    kobod::notices::Opens::Battery | kobod::notices::Opens::LinkUnavailable
+                ))
+            );
+            if link_failure.is_some_and(|owner| owner != front) {
+                link_failure = None;
+            }
             if notice_up.as_ref().is_some_and(|(until, opens)| {
                 kobod::notices::room_for(opens, notice_room) != kobod::notices::Room::Show
                     || now >= *until
@@ -4738,15 +4838,30 @@ fn host_applications(
                     &home,
                     &mut status,
                 )?;
-            } else if battery_card.is_some() && battery_room == kobod::notices::Room::Show {
+            } else if (battery_card.is_some() || (link_failure.is_some() && !battery_up))
+                && battery_room == kobod::notices::Room::Show
+            {
                 // Over news, if a card of news is up: the battery is the more
                 // pressing, and the news stays in the list.
                 notices.card_gone();
-                status.notice = battery_card.take();
+                let (card, opens) = if let Some(card) = battery_card.take() {
+                    (card, kobod::notices::Opens::Battery)
+                } else {
+                    link_failure = None;
+                    (
+                        kobo_ui::NoticeCard {
+                            glyph: kobo_ui::Glyph::App,
+                            heading: "Browse unavailable".into(),
+                            line: "Install or update Browse in App Store.".into(),
+                        },
+                        kobod::notices::Opens::LinkUnavailable,
+                    )
+                };
+                status.notice = Some(card);
                 status.battery_card = true;
                 notice_up = Some((
                     now + Duration::from_millis(kobod::notices::SHOWN_FOR_MS),
-                    kobod::notices::Opens::Battery,
+                    opens,
                 ));
                 pressed = None;
                 release_due = None;
@@ -4789,75 +4904,44 @@ fn host_applications(
                     }
                 }
             }
-            // Only the foreground application hears this. A magnet arriving
-            // is a thing that happened in front of the reader, and a
-            // background application has no standing to react to it.
-            if let Some(sensor) = cover.as_mut() {
-                if let Some(magnet) = sensor.poll() {
-                    if magnet == kobo_hal::cover::Magnet::Present {
-                        // A cover closing is the owner putting the reader
-                        // away, and is the same request the power button
-                        // makes. It used to be read as the owner arriving:
-                        // it started nothing, cancelled a sleep that was
-                        // being prepared, and kept a reader that had woken
-                        // by itself in a closed cover awake for the whole of
-                        // the idle limit. Only where the reader sleeps or
-                        // rests where it is, though. Anywhere else a sleep
-                        // is a restart into the stock software, which is
-                        // more than closing a cover asks for.
-                        if kernel_sleep.is_some() && !in_place_spent {
-                            cover_asks_sleep = Some(now);
-                        }
-                    } else {
-                        cover_asks_sleep = None;
-                        wake_watch.owner();
-                        if let Some(effect) = power.wake(kobod::power::WakeReason::Cover) {
-                            apply_power_effect(&mut apps, effect)?;
-                        }
-                        last_activity = now;
-                        ceiling = now + limits.ceiling;
-                    }
-                    if let Some(index) = index_of(&apps, front) {
-                        apps[index].send(kobo_protocol::Message::CoverChanged {
-                            magnet_present: magnet == kobo_hal::cover::Magnet::Present,
-                        })?;
-                    }
+            // The sensor can have queued a close and an open while the
+            // panel was busy. Deliver both before deciding whether to sleep.
+            if cover_sleep.read(cover.as_mut(), &mut apps, front)? {
+                wake_watch.owner();
+                if let Some(effect) = power.wake(kobod::power::WakeReason::Cover) {
+                    apply_power_effect(&mut apps, effect)?;
                 }
+                last_activity = now;
+                ceiling = now + limits.ceiling;
             }
-            // The cover is the one request that is asked again when it is
-            // refused. The sensor speaks once, when the cover moves, and a
-            // finger still on the glass as it closed would otherwise leave
-            // the reader awake inside it until the idle limit.
-            if let Some(since) = cover_asks_sleep {
-                if power.state() == kobod::power::State::Awake {
-                    match begin_power(
-                        &mut power,
-                        &apps,
-                        navigation_millis,
-                        kobod::power::SleepReason::Cover,
-                        power_conditions(
-                            &apps,
-                            touch,
-                            kobo_hal::power_source::read(),
-                            Asker::Owner,
-                        ),
-                    ) {
-                        Ok(effect) => {
-                            cover_asks_sleep = None;
-                            say("the cover was closed; going to sleep");
-                            apply_power_effect(&mut apps, effect)?;
-                        }
-                        Err(reason) if since.elapsed() >= COVER_ASKS_FOR => {
-                            cover_asks_sleep = None;
-                            say(&format!(
-                                "the cover was closed, and the reader could not sleep: {reason:?}"
-                            ));
-                        }
-                        Err(_) => {}
+            // Closing a cover can ask for sleep in place, never a restart.
+            // Retry a refusal because a finger still on the glass when the
+            // cover closed would otherwise leave the reader awake inside it.
+            if kernel_sleep.is_none()
+                || in_place_spent
+                || power.state() != kobod::power::State::Awake
+            {
+                cover_sleep.clear();
+            } else if let Some(since) = cover_sleep.ready(Instant::now()) {
+                match begin_power(
+                    &mut power,
+                    &apps,
+                    navigation_millis,
+                    kobod::power::SleepReason::Cover,
+                    power_conditions(&apps, touch, kobo_hal::power_source::read(), Asker::Owner),
+                ) {
+                    Ok(effect) => {
+                        cover_sleep.clear();
+                        say("the cover was closed; going to sleep");
+                        apply_power_effect(&mut apps, effect)?;
                     }
-                } else {
-                    // A sleep is already on its way.
-                    cover_asks_sleep = None;
+                    Err(reason) if since.elapsed() >= COVER_ASKS_FOR => {
+                        cover_sleep.clear();
+                        say(&format!(
+                            "the cover was closed, and the reader could not sleep: {reason:?}"
+                        ));
+                    }
+                    Err(_) => {}
                 }
             }
             // A book playing is somebody listening. It restarts the idle
@@ -5117,6 +5201,7 @@ fn host_applications(
                 // So a charger pulled out while nobody is touching the panel
                 // is noticed in seconds rather than at the next heartbeat.
                 .min(STATUS_POLL)
+                .min(cover_sleep.wait(Instant::now()))
                 .min(
                     back_offered
                         .remaining(navigation_millis)
@@ -5125,6 +5210,15 @@ fn host_applications(
                 .min(release_due.map_or(BEAT_INTERVAL, |(deadline, _)| {
                     deadline.saturating_duration_since(now)
                 }))
+                .min(sweeper.due().map_or(BEAT_INTERVAL, |due| {
+                    Duration::from_millis(due.saturating_sub(since(gesture_started)))
+                }))
+                .min(if wash_pending.is_some() {
+                    (washed_at + WASH_STEP).saturating_duration_since(now)
+                } else {
+                    BEAT_INTERVAL
+                })
+                .min(wash_due.map_or(BEAT_INTERVAL, |due| due.saturating_duration_since(now)))
                 .min(notice_up.as_ref().map_or(BEAT_INTERVAL, |(until, _)| {
                     until.saturating_duration_since(now)
                 }))
@@ -5500,7 +5594,9 @@ fn host_applications(
                                 match escape_route(&apps[index], &home, &mut status, display) {
                                     Some(kobod::navigation::BackRoute::Leave) => {
                                         back_offered.clear();
-                                        if let Some(home_id) = id_of_path(&apps, &home) {
+                                        if let Some(home_id) =
+                                            return_target(&apps, &home, apps[index].web_source)
+                                        {
                                             lift_press(&mut pressed, &mut surface);
                                             release_due = None;
                                             swallow_gesture |= finger_down && home_id != front;
@@ -5639,6 +5735,7 @@ fn host_applications(
                                         ),
                                     ) {
                                         Ok(effect) => {
+                                            cover_sleep.clear();
                                             apply_power_effect(&mut apps, effect)?;
                                         }
                                         Err(reason) => {
@@ -5695,7 +5792,10 @@ fn host_applications(
                         GpioEvent::Button { .. } | GpioEvent::Orientation(_) => {}
                     }
                 }
-                Ok(Event::Touch(event)) => {
+                Ok(Event::Touch(mut event)) => {
+                    if !matches!(event, TouchEvent::Move { .. } | TouchEvent::Up { .. }) {
+                        scroll_drag = None;
+                    }
                     last_activity = Instant::now();
                     finger_down = !matches!(
                         event,
@@ -5766,6 +5866,92 @@ fn host_applications(
                     let Some(index) = index_of(&apps, front) else {
                         return Ok(finish(&apps, &visited, "nothing is on the panel"));
                     };
+                    let orientation = apps[index].orientation;
+                    let landscape_turn = apps[index].landscape_turn;
+                    // A held word being drawn out owns the finger from the
+                    // moment it was washed until it lifts: nothing it passes
+                    // over is pressed, and the lift is no tap.
+                    match event {
+                        TouchEvent::Down { x, y } => sweeper.landed(x, y, since(gesture_started)),
+                        // The controller may send the last position and lift
+                        // in one report, with no intervening Move.
+                        TouchEvent::Move { x, y } | TouchEvent::Up { x, y }
+                            if sweeper.is_drawing() =>
+                        {
+                            if let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) {
+                                let physical = crate::device_metrics();
+                                let (x, y) = kobo_ui::logical_point_with_turn(
+                                    orientation,
+                                    landscape_turn,
+                                    physical.width,
+                                    physical.height,
+                                    x,
+                                    y,
+                                );
+                                if let Some(sweep) = sweeper.reached(x, y) {
+                                    wash_pending = Some(sweep);
+                                }
+                            }
+                            if matches!(event, TouchEvent::Move { .. }) {
+                                continue;
+                            }
+                            holds.observe(event, since(gesture_started));
+                            scroll_drag = None;
+                            wash_pending = None;
+                            // The run stays inverted on the panel until the
+                            // application draws what it makes of it.
+                            wash_base = None;
+                            washed_lines.clear();
+                            if let Some(lifted) = sweeper.lifted() {
+                                let message = match lifted {
+                                    kobod::sweep::Lifted::Word { action, hit } => {
+                                        Message::TextHold {
+                                            action,
+                                            context: hit.context,
+                                            start: hit.start,
+                                            end: hit.end,
+                                        }
+                                    }
+                                    kobod::sweep::Lifted::Run { action, sweep } => {
+                                        Message::TextSweep { action, sweep }
+                                    }
+                                };
+                                let frame = Frame {
+                                    version: apps[index].protocol,
+                                    request_id: 0,
+                                    message,
+                                };
+                                hand_to(
+                                    &mut apps[index].stream,
+                                    "the application in front",
+                                    &frame,
+                                );
+                                wash_due = Some(Instant::now() + WASH_GRACE);
+                            }
+                            continue;
+                        }
+                        TouchEvent::Move { x, y } => sweeper.moved(x, y),
+                        TouchEvent::Up { .. } => {
+                            sweeper.lifted();
+                        }
+                        TouchEvent::Cancel | TouchEvent::Pinch { .. } => {
+                            wash_pending = None;
+                            wash_base = None;
+                            washed_lines.clear();
+                            if sweeper.dropped() {
+                                repaint(
+                                    &mut apps,
+                                    front,
+                                    display,
+                                    whole_screen,
+                                    &mut surface,
+                                    &mut panel,
+                                    &home,
+                                    &mut status,
+                                )?;
+                            }
+                        }
+                    }
                     let at_home = apps[index].path == home;
                     let screen = visible(&apps[index]);
                     // The chrome the frame was drawn with, band and all: the
@@ -5893,6 +6079,47 @@ fn host_applications(
                                     let metrics = metrics_for(current);
                                     let logical_metrics = metrics.oriented(orientation);
                                     let layout = current.layout_with(&logical_metrics, &chrome);
+                                    if sweeper.grab(&layout, logical_x, logical_y).is_some() {
+                                        let mut page = current.clone();
+                                        page.lift_selection_menu(
+                                            sweeper.handle_action().expect("grabbed a handle"),
+                                        );
+                                        kobo_ui::render_oriented_with_turn(
+                                            &page,
+                                            &metrics,
+                                            &chrome,
+                                            &apps[index].pictures,
+                                            &mut surface,
+                                            None,
+                                            orientation,
+                                            landscape_turn,
+                                        );
+                                        wash_base = Some(surface.clone());
+                                        washed_lines = run_on_panel(&sweeper, &apps, front);
+                                        for line in &washed_lines {
+                                            surface.invert_rounded(*line, 0);
+                                        }
+                                        washed_at = Instant::now();
+                                        wash_pending = None;
+                                        wash_due = None;
+                                        release_due = None;
+                                        panel.paint(display, whole_screen, &surface)?;
+                                        continue;
+                                    }
+                                    if let Some(rail) = layout.nodes.iter().find(|n| {
+                                        matches!(n.kind, kobo_ui::LayoutKind::BrowserScroll { .. })
+                                            && n.rect.contains(logical_x, logical_y)
+                                    }) {
+                                        scroll_drag = Some((
+                                            front,
+                                            physical_feedback_rect(
+                                                rail.rect,
+                                                orientation,
+                                                landscape_turn,
+                                                &metrics,
+                                            ),
+                                        ));
+                                    }
                                     if let Some(logical_rect) = layout
                                         .pressed_control(logical_x, logical_y)
                                         .map(|rect| drawn_control(&layout, rect, &logical_metrics))
@@ -5935,6 +6162,13 @@ fn host_applications(
                                 }
                             }
                             TouchEvent::Up { .. } => {
+                                // Once grabbed, the scrollbar owns the release. A finger
+                                // drifting onto a link or the Close button must not open it.
+                                if let Some((owner, rect)) = scroll_drag.take() {
+                                    if owner == front && current.overlay.is_none() {
+                                        event = clamp_scroll_release(event, rect);
+                                    }
+                                }
                                 // Restore the surface before the application
                                 // draws, but do not submit the release yet.
                                 // The action is delivered first and a prompt
@@ -6043,7 +6277,13 @@ fn host_applications(
                             )?;
                             // The battery's warning opens nothing: a tap only
                             // takes it away, onto the screen it was over.
-                            if opens != Some(kobod::notices::Opens::Battery) {
+                            if !matches!(
+                                opens,
+                                Some(
+                                    kobod::notices::Opens::Battery
+                                        | kobod::notices::Opens::LinkUnavailable
+                                )
+                            ) {
                                 let target = match opens {
                                     Some(kobod::notices::Opens::One(id)) => {
                                         notices.target(id, Path::new(LIBRARY))
@@ -6127,11 +6367,14 @@ fn host_applications(
                                 .unwrap_or(u64::MAX),
                         ),
                         Tap::Leave => {
-                            // Going back leaves the application running. It is
-                            // put behind the launcher rather than ended, so
-                            // coming back to it is a repaint, not a restart.
+                            // Leave the application running, and reveal the
+                            // web link's source if it is still resident.
                             back_offered.clear();
-                            let Some(home_id) = id_of_path(&apps, &home) else {
+                            let Some(home_id) = return_target(
+                                &apps,
+                                &home,
+                                index_of(&apps, front).and_then(|i| apps[i].web_source),
+                            ) else {
                                 return Ok(finish(&apps, &visited, "the launcher is gone"));
                             };
                             front = switch_to(
@@ -6179,11 +6422,13 @@ fn host_applications(
                             // the application has drawn, which is all the
                             // runtime asked of it.
                             back_offered.answer(id);
-                            // A newly drawn screen starts with its bar hidden
-                            // if it asked to hide it: carrying the shown state
-                            // over would leave the bar up over art the reader
-                            // had already dismissed it from.
-                            apps[index].top_bar = kobo_ui::TopBarState::Hidden;
+                            // A repeated paint of the current page must not
+                            // dismiss Back between revealing it and tapping it.
+                            if apps[index].top_bar == kobo_ui::TopBarState::Shown
+                                && apps[index].screen.as_ref() != Some(&screen)
+                            {
+                                apps[index].top_bar = kobo_ui::TopBarState::Hidden;
+                            }
                             // Somewhere new, or the next page of a book: the
                             // panel is about to be redrawn whole, which is
                             // the moment an automatic screen may turn.
@@ -6241,6 +6486,27 @@ fn host_applications(
                                 // rectangle of the new screen instead.
                                 pressed = None;
                                 release_due = None;
+                                wash_due = None;
+                                // Drawn again under a finger drawing out a
+                                // sweep: the wash goes on the new screen if
+                                // its words are still there, and otherwise
+                                // the sweep is over and so is the gesture.
+                                let mut screen = if sweeper.is_drawing() {
+                                    let layout = screen.layout_with(
+                                        &metrics_for(&screen).oriented(apps[index].orientation),
+                                        &chrome,
+                                    );
+                                    wash_pending = None;
+                                    if sweeper.redrawn(&layout).is_none() {
+                                        swallow_gesture = finger_down;
+                                    }
+                                    screen
+                                } else {
+                                    screen
+                                };
+                                if let Some(action) = sweeper.handle_action() {
+                                    screen.lift_selection_menu(action);
+                                }
                                 kobo_ui::render_oriented_with_turn(
                                     &screen,
                                     &metrics_for(&screen),
@@ -6251,6 +6517,18 @@ fn host_applications(
                                     apps[index].orientation,
                                     apps[index].landscape_turn,
                                 );
+                                // The run goes back over the page it was
+                                // drawn on, now drawn afresh.
+                                if sweeper.is_drawing() {
+                                    wash_base = Some(surface.clone());
+                                    washed_lines = run_on_panel(&sweeper, &apps, front);
+                                    for line in &washed_lines {
+                                        surface.invert_rounded(*line, 0);
+                                    }
+                                } else {
+                                    wash_base = None;
+                                    washed_lines.clear();
+                                }
                                 panel.paint(display, whole_screen, &surface)?;
                                 apps[index].painted += 1;
                                 if apps[index].painted == 1 {
@@ -6658,7 +6936,24 @@ fn host_applications(
                                             // the watchdog, which then started
                                             // the reader over this session.
                                             |bluetooth| {
-                                                while_beating(watchdog, || bluetooth.pair(address))
+                                                if id != front {
+                                                    return kobo_protocol::DeviceResult::Denied(
+                                                        kobo_protocol::DenyReason::Busy,
+                                                    );
+                                                }
+                                                while_beating(watchdog, || {
+                                                    pairing::pair(
+                                                        bluetooth,
+                                                        address,
+                                                        &apps[index],
+                                                        display,
+                                                        whole_screen,
+                                                        &surface,
+                                                        &mut panel,
+                                                        &events,
+                                                        &sender,
+                                                    )
+                                                })
                                             },
                                         )
                                     }
@@ -7198,6 +7493,11 @@ fn host_applications(
                                 .shelf
                                 .handle(&request)
                                 .unwrap_or_else(|| apps[index].store.handle(&request));
+                            if apps[index].name == "settings" {
+                                if let kobo_protocol::StoreResult::Saved { key } = &result {
+                                    wallpaper.saved(key, wifi.as_ref());
+                                }
+                            }
                             // Sync asks for a window by saving its settings or
                             // a request, and only by that: it has no way to
                             // start the engine itself.
@@ -7288,7 +7588,8 @@ fn host_applications(
                                 return Ok(finish(&apps, &visited, "the launcher was closed"));
                             }
                             if was_front {
-                                let Some(home_id) = id_of_path(&apps, &home) else {
+                                let Some(home_id) = return_target(&apps, &home, gone.web_source)
+                                else {
                                     stop_hosted(gone);
                                     return Ok(finish(&apps, &visited, "the launcher is gone"));
                                 };
@@ -7318,7 +7619,11 @@ fn host_applications(
                         Message::Launch { name: target } => {
                             let web = kobo_protocol::is_web_url(&target);
                             if web
-                                && (id != front || apps[index].name == kobo_protocol::WEB_BROWSER)
+                                && !may_open_web_link(
+                                    id == front,
+                                    &apps[index].name,
+                                    &apps[index].declared,
+                                )
                             {
                                 continue;
                             }
@@ -7349,6 +7654,7 @@ fn host_applications(
                                                 >= kobo_protocol::BROWSER_BAR_VERSION
                                         })
                                     {
+                                        link_failure = Some(id);
                                         continue;
                                     }
                                     front = switch_to(
@@ -7364,6 +7670,7 @@ fn host_applications(
                                     )?;
                                     if web {
                                         if let Some(slot) = index_of(&apps, front) {
+                                            apps[slot].web_source = Some(id);
                                             apps[slot].send(Message::Launch { name: target })?;
                                         }
                                     }
@@ -7375,6 +7682,9 @@ fn host_applications(
                                 // other application down with it, all because
                                 // one entry was missing.
                                 Err(error) => {
+                                    if web {
+                                        link_failure = Some(id);
+                                    }
                                     println!("launch refused: {error}");
                                     visited.push(error);
                                 }
@@ -7384,6 +7694,7 @@ fn host_applications(
                         | Message::Welcome { .. }
                         | Message::Action { .. }
                         | Message::TextHold { .. }
+                        | Message::TextSweep { .. }
                         | Message::TaskOutcome { .. }
                         | Message::Lifecycle(_)
                         | Message::PrepareSuspend { .. }
@@ -7472,6 +7783,20 @@ fn host_applications(
                             | kobod::power::InPlace::KeptAwake
                             | kobod::power::InPlace::Terminal)
                 );
+                // The last save acknowledgement or display fence can take
+                // longer than reopening a cover. Cancel before any wallpaper
+                // reaches the panel, even on a cable where we only rest.
+                if power.reason() == Some(kobod::power::SleepReason::Cover)
+                    && cover_sleep.read(cover.as_mut(), &mut apps, front)?
+                {
+                    wake_watch.owner();
+                    if let Some(effect) = power.wake(kobod::power::WakeReason::Cover) {
+                        apply_power_effect(&mut apps, effect)?;
+                    }
+                    last_activity = Instant::now();
+                    ceiling = last_activity + limits.ceiling;
+                    continue;
+                }
                 if let Some(effect) = power.poll(navigation_millis, conditions, stays) {
                     if let (kobod::power::Effect::Enter { generation }, Some(kernel)) =
                         (effect, kernel_sleep.as_ref())
@@ -7502,7 +7827,7 @@ fn host_applications(
                         };
                         let mut failures = 0;
                         let mut picture_up = false;
-                        let mut clock = desk::Clock::default();
+                        let mut clock = std::mem::take(&mut wallpaper);
                         let mut rest = if apps.iter().any(|app| app.shells.is_open()) {
                             Some(None)
                         } else if free_to_sleep() {
@@ -8150,13 +8475,17 @@ fn sleep_here(
             return Slept::Cannot(why);
         }
     }
-    let user_input = || input_waiting(events, sender) || cover.opened();
+    let mut user_input = || input_waiting(events, sender) || cover.opened();
     if !picture_up || clock.due() {
-        if picture_up && !radios_settled(watchdog, RADIOS_RETURN_WAIT) {
-            return Slept::Failed("the Wi-Fi radio did not return for a desk refresh".into());
+        if picture_up {
+            if let Err(ended) = wait_for_radios(watchdog, RADIOS_RETURN_WAIT, &mut user_input) {
+                return ended;
+            }
         }
         clock.draw(display, whole_screen, wifi);
     }
+    // A slow feed can keep the sleeping picture up for several seconds.
+    light.off();
     if !clock.wait(display, whole_screen, watchdog, user_input) {
         return Slept::Wanted;
     }
@@ -8229,7 +8558,6 @@ fn sleep_here(
         switched.comes_back(wifi.cloned(), bluetooth.cloned());
         return Slept::Failed(why);
     }
-    light.off();
     trace("radios off; asking the kernel to sleep");
     let outcome = suspend_until_input(
         kernel,
@@ -8259,13 +8587,18 @@ fn suspend_until_input(
         // The reader may have crossed midnight while the radios went down.
         // Keep an alarm from being consumed during a kernel settle/retry.
         if clock.due() {
-            if wifi_enabled && desk::Clock::network_due() {
+            if wifi_enabled && clock.network_due() {
                 break Slept::Refresh;
             }
             clock.draw(display, whole_screen, None);
             watchdog.beat();
         }
         let alarm = clock.alarm();
+        // A foreign alarm must never be replaced. If we cannot arrange the
+        // next wake, avoid leaving a dated edition on screen indefinitely.
+        if alarm.is_none() && clock.scheduled() && !clock.due() {
+            paint_sleeping(display, whole_screen, false);
+        }
         let mut interrupted = false;
         let slept = kernel.enter(
             |pause| {
@@ -8304,15 +8637,30 @@ fn suspend_until_input(
 /// the session is ended over it, beating the watchdog meanwhile. Only asked
 /// on the way out: the radio has to be whole before it is handed back.
 fn radios_settled(watchdog: &Watchdog, within: Duration) -> bool {
-    let waited = Instant::now();
-    while RADIOS_RETURNING.load(AtomicOrdering::Acquire) > 0 {
-        if waited.elapsed() >= within {
-            return false;
+    wait_for_radios(watchdog, within, || false).is_ok()
+}
+
+fn wait_for_radios(
+    watchdog: &Watchdog,
+    within: Duration,
+    mut wanted: impl FnMut() -> bool,
+) -> Result<(), Slept> {
+    let started = Instant::now();
+    loop {
+        if wanted() {
+            return Err(Slept::Wanted);
+        }
+        if RADIOS_RETURNING.load(AtomicOrdering::Acquire) == 0 {
+            return Ok(());
+        }
+        if started.elapsed() >= within {
+            return Err(Slept::Failed(
+                "the Wi-Fi radio did not return for a desk refresh".into(),
+            ));
         }
         watchdog.beat();
         thread::sleep(Duration::from_millis(100));
     }
-    true
 }
 
 /// How long Wi-Fi is given to take the reconnect and associate after a sleep.
@@ -8367,6 +8715,68 @@ fn await_association(wifi: &kobo_hal::wifi::Wifi, deadline: Instant) {
             return;
         }
         thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// A cover must stay closed before the runtime asks apps to save. Keep
+/// this delay out of the input driver so a short pulse still reaches Magnet.
+#[derive(Default)]
+struct CoverSleep {
+    closed_at: Option<Instant>,
+}
+
+impl CoverSleep {
+    fn clear(&mut self) {
+        self.closed_at = None;
+    }
+
+    fn ready(&self, now: Instant) -> Option<Instant> {
+        self.closed_at
+            .filter(|at| now.saturating_duration_since(*at) >= COVER_SETTLE)
+    }
+
+    /// Wake the event loop at the end of the settle interval. Once due, a
+    /// refused request retries at the usual cadence without spinning.
+    fn wait(&self, now: Instant) -> Duration {
+        self.closed_at
+            .and_then(|at| COVER_SETTLE.checked_sub(now.saturating_duration_since(at)))
+            .filter(|left| !left.is_zero())
+            .unwrap_or(STATUS_POLL)
+    }
+
+    fn read(
+        &mut self,
+        cover: Option<&mut kobo_hal::cover::CoverSensor>,
+        apps: &mut [Hosted],
+        front: u64,
+    ) -> Result<bool, String> {
+        let Some(sensor) = cover else {
+            return Ok(false);
+        };
+        let changes = std::iter::from_fn(|| sensor.poll());
+        self.observe(changes, Instant::now(), |message| {
+            if let Some(index) = index_of(apps, front) {
+                apps[index].send(message)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Report any opening, even if a new close follows in the same batch.
+    fn observe(
+        &mut self,
+        changes: impl Iterator<Item = kobo_hal::cover::Magnet>,
+        now: Instant,
+        mut deliver: impl FnMut(Message) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let mut opened = false;
+        for magnet in changes {
+            let magnet_present = magnet.is_present();
+            self.closed_at = magnet_present.then_some(now);
+            opened |= !magnet_present;
+            deliver(Message::CoverChanged { magnet_present })?;
+        }
+        Ok(opened)
     }
 }
 
@@ -8556,10 +8966,15 @@ fn rest_here(
 /// rather than diffed against the session's last frame. A paint that fails
 /// is only logged: the reader still sleeps, showing what it showed before.
 fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
+    paint_sleeping(display, whole_screen, true);
+}
+
+fn paint_sleeping(display: &DisplaySession, whole_screen: Rect, scheduled: bool) {
     let surface = sleeping_picture(
         whole_screen,
         display.colour().is_some(),
         kobo_hal::battery::read(),
+        scheduled,
     );
     if let Err(why) =
         Painter::new(surface.width, surface.height).paint(display, whole_screen, &surface)
@@ -8585,6 +9000,7 @@ fn sleeping_picture(
     whole_screen: Rect,
     colour: bool,
     battery: Option<kobo_hal::battery::Battery>,
+    scheduled: bool,
 ) -> Surface {
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
@@ -8592,7 +9008,7 @@ fn sleeping_picture(
     );
     let note =
         battery.and_then(|battery| kobod::battery::sleep_note(battery.percent, battery.charging));
-    let choice = chosen_sleeping_scene();
+    let choice = scheduled.then(chosen_sleeping_scene).flatten();
     if let Some((scene, moment)) = choice.filter(|(scene, _)| scene.dynamic()) {
         let (scene, data) = desk::snapshot(scene, moment);
         scene.draw_with(&mut surface, colour, moment, note.as_deref(), &data);
@@ -9036,6 +9452,12 @@ fn finish(apps: &[Hosted], visited: &[String], why: &str) -> String {
     }
 }
 
+fn return_target(apps: &[Hosted], home: &Path, source: Option<u64>) -> Option<u64> {
+    source
+        .filter(|&id| index_of(apps, id).is_some())
+        .or_else(|| id_of_path(apps, home))
+}
+
 /// Brings `wanted` to the panel, telling both applications what happened.
 #[allow(clippy::too_many_arguments)]
 fn switch_to(
@@ -9066,6 +9488,8 @@ fn switch_to(
         }
         // A lifecycle notification starts the callback asynchronously. It is
         // not an acknowledgement that the application's saves have finished.
+        // A later launch from Home starts a separate visit.
+        apps[previous].web_source = None;
         apps[previous].send(Message::Lifecycle(Lifecycle::Background))?;
         // A field still waiting for its application to draw is done waiting:
         // coming back shows whatever the application drew since. One that is
@@ -9124,6 +9548,37 @@ fn repaint(
     home: &Path,
     status: &mut StatusSource,
 ) -> Result<(), String> {
+    repaint_swept(
+        apps,
+        id,
+        display,
+        whole_screen,
+        surface,
+        panel,
+        home,
+        status,
+        None,
+    )
+}
+
+/// [`repaint`], with the words a held finger is drawing across washed the way
+/// the application washes a highlight.
+///
+/// The application's own screen with its runs changed, rendered whole like
+/// any other frame: the planner finds the few lines that differ and refreshes
+/// only those, so the wash costs what a highlight on those lines would.
+#[allow(clippy::too_many_arguments)]
+fn repaint_swept(
+    apps: &mut [Hosted],
+    id: u64,
+    display: &DisplaySession,
+    whole_screen: Rect,
+    surface: &mut Surface,
+    panel: &mut Painter,
+    home: &Path,
+    status: &mut StatusSource,
+    sweep: Option<kobo_ui::TextSweep>,
+) -> Result<(), String> {
     // While the list of open applications is drawn it is what is on the
     // panel, so everything that repaints for its own reason, the band's new
     // reading among them, repaints the list and not the application under it.
@@ -9158,7 +9613,10 @@ fn repaint(
         status,
         appearance_of(display),
     );
-    let screen = shown_screen(&apps[index], screen, &chrome);
+    let mut screen = shown_screen(&apps[index], screen, &chrome);
+    if let Some(sweep) = sweep {
+        screen = screen.swept(sweep);
+    }
     kobo_ui::render_oriented_with_turn(
         &screen,
         &metrics_for(&screen),
@@ -9487,17 +9945,32 @@ fn notice_mark(app: &str) -> kobo_ui::Glyph {
     }
 }
 
-/// Asks the application just brought forward to open one library document,
-/// such as the article a notice announced. Only Books is asked, because only
-/// Books ships with this runtime and so is certain to read the message.
+/// Books and Audiobooks receive library IDs. Flashcards only receives the
+/// fixed name of its collection so it can refresh its private shelf.
+fn notice_document(app: &str, protocol: u8, document: String) -> Option<Message> {
+    if protocol < kobo_protocol::NOTICES_VERSION {
+        return None;
+    }
+    match app {
+        "books" => {}
+        "flashcards" if document == "collection.cobfc" => {}
+        "audiobook"
+            if document.starts_with("0/Audiobooks/")
+                && kobo_policy::audio_library::Kind::from_name(&document).is_some() => {}
+        _ => return None,
+    }
+    Some(Message::OpenDocument { id: document })
+}
+
 fn open_document(apps: &mut [Hosted], id: u64, document: String) -> Result<(), String> {
     let Some(index) = index_of(apps, id) else {
         return Ok(());
     };
-    if apps[index].name != "books" || apps[index].protocol < kobo_protocol::NOTICES_VERSION {
-        return Ok(());
+    let app = &mut apps[index];
+    if let Some(message) = notice_document(&app.name, app.protocol, document) {
+        app.send(message)?;
     }
-    apps[index].send(Message::OpenDocument { id: document })
+    Ok(())
 }
 
 /// Keeps platform replacement and app installation behind distinct built-in
@@ -9944,6 +10417,12 @@ fn start_application(
     let credential_app = name.clone();
     let app_data_root = app_data_root(&name);
     let tasks = TaskRunner::simulated(&app_data_root)
+        .with_pdf_roots(
+            kobo_policy::library::ROOTS
+                .iter()
+                .map(PathBuf::from)
+                .collect(),
+        )
         .with_fetch(Arc::new(kobo_net::fetch_from_controlled))
         .with_post(Arc::new(kobo_net::post_controlled))
         .with_updates(Arc::new(kobo_net::write_controlled))
@@ -9976,6 +10455,7 @@ fn start_application(
         app_data_root
     };
     apps.push(Hosted {
+        web_source: None,
         top_bar: kobo_ui::TopBarState::Hidden,
         id,
         protocol: version,
@@ -10192,6 +10672,12 @@ where
     })
 }
 
+// Launch is application-controlled, even when no tap preceded it.
+// A link must not let an offline Store app perform a GET through Browse.
+fn may_open_web_link(front: bool, name: &str, declared: &Declared) -> bool {
+    front && name != kobo_protocol::WEB_BROWSER && declared.holds(Capability::Network)
+}
+
 fn valid_application_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 32
@@ -10227,6 +10713,21 @@ enum FeedbackKind {
     KeyboardKey,
 }
 
+fn clamp_scroll_release(event: TouchEvent, rect: kobo_ui::Rect) -> TouchEvent {
+    let bound = |p: u32, start: i32, len: i32| {
+        let min = u32::try_from(start).unwrap_or_default();
+        min.max(p)
+            .min(min.saturating_add(u32::try_from(len.saturating_sub(1)).unwrap_or_default()))
+    };
+    match event {
+        TouchEvent::Up { x, y } => TouchEvent::Up {
+            x: bound(x, rect.x, rect.width),
+            y: bound(y, rect.y, rect.height),
+        },
+        _ => event,
+    }
+}
+
 fn physical_feedback_rect(
     rect: kobo_ui::Rect,
     orientation: kobo_ui::Orientation,
@@ -10256,20 +10757,8 @@ fn physical_feedback_rect(
     }
 }
 
-/// The shape a press is drawn on, which for a row's button is its outline
-/// rather than its target.
-///
-/// A row's button answers anywhere in the full height of the row, so a finger
-/// that lands beside the outline still finds it, but the painter strokes an
-/// outline only a line of type tall in the middle of that target. Inverting
-/// the target put a black slab above and below the button, three times its
-/// height on a row with a long summary, as the Store's Update buttons showed.
-///
-/// These lines repeat the painter's `RowButton` arm in kobo-ui on purpose.
-/// Store apps link the painter, and any edit to that file moves the panic
-/// locations compiled into every one of them, so a fix there would have
-/// republished every app for something only the runtime draws. A test paints
-/// a row with the real painter and holds this outline to its stroke.
+/// Row actions accept taps across the full row height. Invert only the
+/// centred line of type, including its underline, even on a tall Store row.
 fn drawn_control(
     layout: &Layout,
     rect: kobo_ui::Rect,
@@ -10284,8 +10773,7 @@ fn drawn_control(
     }
     kobo_ui::with_text_scale(metrics.text_scale, || {
         let line = kobo_ui::FontSize::Body.line_height();
-        let tight = metrics.space(kobo_ui::Space::Tight);
-        let height = rect.height.min(line + tight * 2);
+        let height = rect.height.min(line);
         kobo_ui::Rect {
             y: rect.y + (rect.height - height) / 2,
             height,
@@ -10546,6 +11034,170 @@ fn page_key_message(
     }
 }
 
+/// How often the wash under a finger drawing out a sweep is brought up to
+/// date: about as often as a greyscale refresh of a few lines completes, so
+/// the panel is never asked for a frame it cannot yet show.
+const WASH_STEP: Duration = Duration::from_millis(100);
+
+/// How long a wash left by a lifted finger waits for the application to draw
+/// before the runtime takes it off itself. Far longer than an answer takes;
+/// it is there for an application that keeps nothing it was given.
+const WASH_GRACE: Duration = Duration::from_secs(3);
+
+/// Milliseconds since `start`, on the clock holds are measured by.
+fn since(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The run being drawn out, a rectangle a line, where those lines are on the
+/// panel.
+fn run_on_panel(
+    sweeper: &kobod::sweep::Sweeper,
+    apps: &[Hosted],
+    front: u64,
+) -> Vec<kobo_ui::Rect> {
+    let Some(index) = index_of(apps, front) else {
+        return Vec::new();
+    };
+    let physical = crate::device_metrics();
+    sweeper
+        .lines()
+        .into_iter()
+        .map(|line| {
+            physical_feedback_rect(
+                line,
+                apps[index].orientation,
+                apps[index].landscape_turn,
+                &physical,
+            )
+        })
+        .collect()
+}
+
+/// Draws the run a finger is drawing out over the page: the lines it no
+/// longer covers put back as they were, the ones it covers now inverted, and
+/// only that much of the panel refreshed, with the fast waveform.
+///
+/// Inverted rather than washed grey, because the fast waveform knows only
+/// black and white: a grey wash had to go out with the slow one, which takes
+/// half a second and blinks, so the run lurched after the finger. Black
+/// under white words is what the fast one draws best, and it is the press a
+/// button already shows.
+fn draw_run(
+    display: &DisplaySession,
+    whole_screen: Rect,
+    surface: &mut Surface,
+    panel: &mut Painter,
+    base: &Surface,
+    shown: &mut Vec<kobo_ui::Rect>,
+    lines: Vec<kobo_ui::Rect>,
+) -> Result<(), String> {
+    let mut damage: Option<kobo_ui::Rect> = None;
+    let mut grow = |rect: kobo_ui::Rect| {
+        damage = Some(damage.map_or(rect, |all| {
+            let x = all.x.min(rect.x);
+            let y = all.y.min(rect.y);
+            kobo_ui::Rect {
+                x,
+                y,
+                width: (all.x + all.width).max(rect.x + rect.width) - x,
+                height: (all.y + all.height).max(rect.y + rect.height) - y,
+            }
+        }));
+    };
+    // Whole lines that still belong to the run are already inverted.
+    // Including them in damage makes a long selection slower at every step.
+    for rect in shown.iter().copied().filter(|r| !lines.contains(r)) {
+        put_back(surface, base, rect);
+        grow(rect);
+    }
+    for rect in lines.iter().filter(|r| !shown.contains(r)) {
+        surface.invert_rounded(*rect, 0);
+        grow(*rect);
+    }
+    *shown = lines;
+    match damage {
+        Some(damage) => panel.paint_feedback(display, whole_screen, surface, damage),
+        None => Ok(()),
+    }
+}
+
+/// Copies `rect` of `base` back over `surface`, both planes.
+fn put_back(surface: &mut Surface, base: &Surface, rect: kobo_ui::Rect) {
+    if surface.width != base.width || surface.height != base.height {
+        return;
+    }
+    let width = i32::try_from(surface.width).unwrap_or(i32::MAX);
+    let height = i32::try_from(surface.height).unwrap_or(i32::MAX);
+    let bounds = kobo_ui::Rect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let Some(rect) = rect.intersection(bounds) else {
+        return;
+    };
+    let (x, w) = (
+        usize::try_from(rect.x).unwrap_or(0),
+        usize::try_from(rect.width).unwrap_or(0),
+    );
+    for y in rect.y..rect.y + rect.height {
+        let start = usize::try_from(y).unwrap_or(0) * surface.width + x;
+        if let (Some(to), Some(from)) = (
+            surface.pixels.get_mut(start..start + w),
+            base.pixels.get(start..start + w),
+        ) {
+            to.copy_from_slice(from);
+        }
+        if let (Some(to), Some(from)) = (surface.chroma.as_mut(), base.chroma.as_ref()) {
+            if let (Some(to), Some(from)) = (
+                to.get_mut(start * 3..(start + w) * 3),
+                from.get((start * 3)..(start + w) * 3),
+            ) {
+                to.copy_from_slice(from);
+            }
+        }
+    }
+}
+
+/// The application's screen as the panel shows it, laid out, and a point on
+/// the panel in that screen's own coordinates.
+///
+/// `None` while something of the runtime's is in front of it: a question, a
+/// field being typed into, or the list of open applications. A finger on any
+/// of those is not on the application's words.
+fn shown_layout(
+    app: &Hosted,
+    home: &Path,
+    status: &mut StatusSource,
+    display: &DisplaySession,
+    x: u32,
+    y: u32,
+) -> Option<(kobo_ui::Layout, i32, i32)> {
+    if app.asking_awake.is_some()
+        || app.asking_sender.is_some()
+        || app.typing.is_some()
+        || status.switcher.is_some()
+    {
+        return None;
+    }
+    let screen = app.screen.clone()?;
+    let chrome = chrome_for(&screen, app.path == home, status, appearance_of(display));
+    let screen = shown_screen(app, screen, &chrome);
+    let physical = crate::device_metrics();
+    let (x, y) = kobo_ui::logical_point_with_turn(
+        app.orientation,
+        app.landscape_turn,
+        physical.width,
+        physical.height,
+        i32::try_from(x).ok()?,
+        i32::try_from(y).ok()?,
+    );
+    let layout = screen.layout_with(&metrics_for(&screen).oriented(app.orientation), &chrome);
+    Some((layout, x, y))
+}
+
 fn text_hold_for_oriented(
     event: TouchEvent,
     screen: Option<&Screen>,
@@ -10553,20 +11205,28 @@ fn text_hold_for_oriented(
     held: bool,
     orientation: kobo_ui::Orientation,
 ) -> Option<(ActionId, kobo_ui::TextHit)> {
-    if !held {
-        return None;
-    }
     let TouchEvent::Up { x, y } = event else {
         return None;
     };
     let screen = screen?;
     screen.hold?;
+    // Skip the additional text hit test for ordinary page turns.
+    if !held {
+        let has_mark = |node: &kobo_ui::Node| match node {
+            kobo_ui::Node::RichText { spans, .. } => {
+                spans.iter().any(|span| span.presentation.tint.is_some())
+            }
+            _ => false,
+        };
+        if !screen.sweep || screen.overlay.is_some() || !screen.nodes.iter().any(has_mark) {
+            return None;
+        }
+    }
     let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
         return None;
     };
     let layout = screen.layout_with(&metrics_for(screen).oriented(orientation), chrome);
-    let action = layout.hold?;
-    layout.hit_text(x, y).map(|hit| (action, hit))
+    layout.text_gesture(x, y, held)
 }
 
 fn trace_picture_evictions(handle: kobo_ui::PictureHandle, evicted: &[kobo_ui::PictureHandle]) {

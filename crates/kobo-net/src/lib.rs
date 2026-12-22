@@ -40,7 +40,7 @@ use kobo_protocol::TaskError;
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -115,6 +115,8 @@ const MAX_RETRY_AFTER_SECONDS: u32 = 60 * 60;
 /// Runtime-only behavior layered on the existing protocol-11 request shape.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RequestOptions {
+    /// Prefix an uncredentialed page with the transport's final HTTPS address.
+    pub report_address: bool,
     /// Return a small status envelope for HTTP 429 instead of flattening it
     /// into `NotFound`, so an opted-in application can honor `Retry-After`.
     pub report_rate_limit: bool,
@@ -570,7 +572,7 @@ pub fn fetch(url: &str, max_bytes: u32) -> Result<Vec<u8>, TaskError> {
         None,
         &[],
         RequestOptions::default(),
-        false,
+        FetchMode::Normal,
         &cancel,
     )
     .map(|fetched| fetched.body)
@@ -641,10 +643,48 @@ pub fn fetch_from_controlled(
     options: RequestOptions,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, TaskError> {
-    fetch_checked(
-        url, offset, max_bytes, credential, headers, options, false, cancel,
-    )
-    .map(|fetched| fetched.body)
+    let fetched = fetch_checked(
+        url,
+        offset,
+        max_bytes,
+        credential,
+        headers,
+        options,
+        FetchMode::Normal,
+        cancel,
+    )?;
+    if options.report_address {
+        addressed_page(fetched, max_bytes)
+    } else {
+        Ok(fetched.body)
+    }
+}
+
+// Always frame opted-in responses, including unchanged destinations. A
+// server-supplied body must never be able to claim another site's address.
+//
+// The address takes its room from the end of the body rather than pushing
+// the answer past the cap. A long page arrives as exactly the first `limit`
+// bytes the range asked for, so refusing whatever no longer fits once the
+// address is in front turned every page of that length into a failure where
+// it used to open cut short. Only a page within an address's length of the
+// cap gives anything up, and only its last bytes; the caller still never
+// receives more than it asked for.
+fn addressed_page(fetched: Fetched, limit: u32) -> Result<Vec<u8>, TaskError> {
+    let Fetched { address, mut body } = fetched;
+    if address.len() > 4096 || address.contains(['\n', '\r']) {
+        return Err(TaskError::TooLarge);
+    }
+    let prefix = format!("\0Cobalt-URL {address}\n");
+    let Some(room) = (limit as usize).checked_sub(prefix.len()) else {
+        return Err(TaskError::TooLarge);
+    };
+    body.truncate(room);
+    let size = prefix.len() + body.len();
+    body.resize(size, 0);
+    body.copy_within(..size - prefix.len(), prefix.len());
+    body[..prefix.len()].copy_from_slice(prefix.as_bytes());
+    Ok(body)
 }
 
 /// A body, and the address it was served from once redirects were followed.
@@ -675,8 +715,46 @@ pub fn fetch_from_controlled_at(
     cancel: &AtomicBool,
 ) -> Result<Fetched, TaskError> {
     fetch_checked(
-        url, offset, max_bytes, credential, headers, options, false, cancel,
+        url,
+        offset,
+        max_bytes,
+        credential,
+        headers,
+        options,
+        FetchMode::Normal,
+        cancel,
     )
+}
+
+/// Fetch a page or picture for a paired reader. Restrict every redirect and
+/// every connection to public destinations, including subresources.
+///
+/// # Errors
+/// As for [`fetch_from_controlled_at`], with [`TaskError::Denied`] for
+/// non-public destinations.
+pub fn fetch_public_at(
+    url: &str,
+    max_bytes: u32,
+    headers: &[(&str, &str)],
+    cancel: &AtomicBool,
+) -> Result<Fetched, TaskError> {
+    fetch_checked(
+        url,
+        0,
+        max_bytes,
+        None,
+        headers,
+        RequestOptions::default(),
+        FetchMode::Public,
+        cancel,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FetchMode {
+    Normal,
+    Refusals,
+    Public,
 }
 
 /// [`fetch_from_controlled`], but a 4xx answer comes back as a [`Refusal`]
@@ -700,7 +778,14 @@ pub fn fetch_from_with_refusals(
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, TaskError> {
     fetch_checked(
-        url, offset, max_bytes, credential, headers, options, true, cancel,
+        url,
+        offset,
+        max_bytes,
+        credential,
+        headers,
+        options,
+        FetchMode::Refusals,
+        cancel,
     )
     .map(|fetched| fetched.body)
 }
@@ -708,7 +793,7 @@ pub fn fetch_from_with_refusals(
 #[allow(
     clippy::too_many_arguments,
     clippy::fn_params_excessive_bools,
-    reason = "the two public fetch forms differ only in whether refusals are reported"
+    reason = "one validation path for all fetch modes"
 )]
 fn fetch_checked(
     url: &str,
@@ -717,7 +802,7 @@ fn fetch_checked(
     credential: Option<(&str, &str)>,
     headers: &[(&str, &str)],
     options: RequestOptions,
-    refusals: bool,
+    mode: FetchMode,
     cancel: &AtomicBool,
 ) -> Result<Fetched, TaskError> {
     // The last gate before the socket, and the same one `post` applies to its
@@ -743,7 +828,7 @@ fn fetch_checked(
         credential,
         headers,
         options,
-        refusals,
+        mode,
         cancel,
     )
 }
@@ -761,7 +846,7 @@ fn get(
     credential: Option<(&str, &str)>,
     headers: &[(&str, &str)],
     options: RequestOptions,
-    refusals: bool,
+    mode: FetchMode,
     cancel: &AtomicBool,
 ) -> Result<Fetched, TaskError> {
     let mut target = url.to_string();
@@ -777,9 +862,10 @@ fn get(
                 streaming: false,
             },
             max_bytes,
+            mode == FetchMode::Public,
             cancel,
         )?;
-        if refusals {
+        if mode == FetchMode::Refusals {
             if let Some(refusal) =
                 Refusal::from_response(&response, &refusal::secrets_of(credential))?
             {
@@ -1110,6 +1196,7 @@ fn write_checked(
             headers,
         },
         max_bytes,
+        false,
         cancel,
     )?;
     if refusals {
@@ -1157,7 +1244,7 @@ fn post_until_cancelled(
         headers,
     };
     let cancelled = || cancel.load(Ordering::SeqCst);
-    let mut held = connect(address, &cancelled)?;
+    let mut held = connect(address, false, &cancelled)?;
     let mut tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
     write_request_head(&mut tls, &retained_post_head(address, &method), &cancelled)
         .map_err(WriteFailure::task_error)?;
@@ -1661,13 +1748,15 @@ fn request(
     address: &Address,
     method: &Method<'_>,
     max_bytes: u32,
+    public_only: bool,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, TaskError> {
     // Only a GET is replayed. A body request that failed after leaving this machine
     // may have been acted on by the far end, and asking a model to answer
     // twice or a daemon to run a command twice is a worse failure than the one
     // being recovered from.
-    let reusable = matches!(method, Method::Get { .. });
+    // Public requests must never borrow a socket opened without the check.
+    let reusable = !public_only && matches!(method, Method::Get { .. });
     if reusable {
         if let Some(mut held) = take_idle(address) {
             match exchange(&mut held, address, method, max_bytes, cancel) {
@@ -1683,7 +1772,7 @@ fn request(
         }
     }
     let cancelled = || cancel.load(Ordering::SeqCst);
-    let mut held = connect(address, &cancelled)?;
+    let mut held = connect(address, public_only, &cancelled)?;
     match exchange(&mut held, address, method, max_bytes, cancel) {
         Ok((response, again)) => {
             if reusable && again {
@@ -1704,7 +1793,11 @@ fn request(
 /// has no cancellation API. The application task polls its bounded reply and
 /// performs socket attempts in short intervals, so either phase can stop
 /// promptly without creating an unbounded number of resolver threads.
-fn connect(address: &Address, cancelled: &dyn Fn() -> bool) -> Result<Held, TaskError> {
+fn connect(
+    address: &Address,
+    public_only: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Held, TaskError> {
     if cancelled() {
         return Err(TaskError::TimedOut);
     }
@@ -1724,7 +1817,7 @@ fn connect(address: &Address, cancelled: &dyn Fn() -> bool) -> Result<Held, Task
     // asked which kind of failure it was, because a name that will not resolve
     // and a socket that will not open are the same event on a reader whose
     // radio is off, and different events on one that is on a network.
-    let socket = connect_socket(address, cancelled)?;
+    let socket = connect_socket(address, public_only, cancelled)?;
     if cancelled() {
         return Err(TaskError::TimedOut);
     }
@@ -1738,14 +1831,84 @@ fn connect(address: &Address, cancelled: &dyn Fn() -> bool) -> Result<Held, Task
     Ok(Held { connection, socket })
 }
 
-fn connect_socket(address: &Address, cancelled: &dyn Fn() -> bool) -> Result<TcpStream, TaskError> {
+/// The renderer's list of addresses that are not on the public internet:
+/// this computer, the home network, the tailnet, and the reserved ranges.
+fn public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(a == 0
+                || a == 10
+                || (a == 100 && (64..128).contains(&b))
+                || a == 127
+                || (a == 169 && b == 254)
+                || (a == 172 && (16..32).contains(&b))
+                || (a == 192 && b == 0 && (c == 0 || c == 2))
+                || (a == 192 && b == 88 && c == 99)
+                || (a == 192 && b == 168)
+                || (a == 198 && (18..20).contains(&b))
+                || (a == 198 && b == 51 && c == 100)
+                || (a == 203 && b == 0 && c == 113)
+                || a >= 224)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return public(IpAddr::V4(v4));
+            }
+            // Global unicast only. Reject documentation, transition and
+            // special-purpose prefixes even within that range.
+            let [a, b, ..] = v6.segments();
+            (0x2000..0x4000).contains(&a)
+                && !(a == 0x2001 && (b < 0x200 || b == 0xdb8))
+                && a != 0x2002
+                && !(a == 0x3fff && b < 0x1000)
+        }
+    }
+}
+
+fn public_destinations(addresses: &[SocketAddr]) -> Result<(), TaskError> {
+    if addresses.is_empty() || addresses.iter().any(|address| !public(address.ip())) {
+        return Err(TaskError::Denied);
+    }
+    Ok(())
+}
+
+fn connect_socket(
+    address: &Address,
+    public_only: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<TcpStream, TaskError> {
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     #[cfg(debug_assertions)]
-    if let Some(destination) = fixture::destination(address) {
-        return connect_resolved(&[destination?], deadline, cancelled);
+    if !public_only {
+        if let Some(destination) = fixture::destination(address) {
+            return connect_resolved(&[destination?], deadline, cancelled);
+        }
     }
-    let addresses = resolve_addresses(resolver_service()?, address, deadline, cancelled)?;
+    let addresses = resolve_for_connection(
+        resolver_service()?,
+        address,
+        public_only,
+        deadline,
+        cancelled,
+    )?;
     connect_resolved(&addresses, deadline, cancelled)
+}
+
+// Dial precisely the checked socket addresses. Never resolve again
+// between the policy check and the connection.
+fn resolve_for_connection(
+    service: &ResolverService,
+    address: &Address,
+    public_only: bool,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<SocketAddr>, TaskError> {
+    let addresses = resolve_addresses(service, address, deadline, cancelled)?;
+    if public_only {
+        public_destinations(&addresses)?;
+    }
+    Ok(addresses)
 }
 
 type Resolver = dyn Fn(&str, u16) -> Result<Vec<SocketAddr>, ()> + Send + Sync;
@@ -2133,6 +2296,82 @@ fn stays_open(response: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::public;
+
+    #[test]
+    fn only_public_addresses_are_ones_the_clipper_may_download_from() {
+        for address in ["93.184.215.14", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"] {
+            assert!(public(address.parse().expect("an address")), "{address}");
+        }
+        for address in [
+            "0.0.0.0",
+            "10.0.0.2",
+            "100.100.100.100",
+            "127.0.0.1",
+            "169.254.169.254",
+            "172.31.1.2",
+            "192.168.1.3",
+            "198.18.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "fd7a:115c:a1e0::1",
+            "fe80::1",
+            "::ffff:192.168.1.3",
+        ] {
+            assert!(!public(address.parse().expect("an address")), "{address}");
+        }
+    }
+
+    #[test]
+    fn a_public_download_rejects_mixed_destinations_before_connecting() {
+        let web = "93.184.215.14:443".parse().unwrap();
+        let local = "127.0.0.1:443".parse().unwrap();
+        assert!(super::public_destinations(&[web]).is_ok());
+        assert!(super::public_destinations(&[]).is_err());
+        assert!(super::public_destinations(&[web, local]).is_err());
+        assert!(super::public_destinations(&[local, web]).is_err());
+    }
+
+    #[test]
+    fn every_public_connection_checks_the_actual_resolver_answer() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use std::time::{Duration, Instant};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let resolver: Arc<super::Resolver> = Arc::new(move |_, port| {
+            let ip = if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                [93, 184, 215, 14]
+            } else {
+                [127, 0, 0, 1]
+            };
+            Ok(vec![(ip, port).into()])
+        });
+        let service = super::ResolverService::with_resolver(&resolver, 1, 4).unwrap();
+        let resolve = |url| {
+            let address = super::parse(url).unwrap();
+            super::resolve_for_connection(
+                &service,
+                &address,
+                true,
+                Instant::now() + Duration::from_secs(5),
+                &|| false,
+            )
+        };
+        let initial = resolve("https://example.org/story").unwrap();
+        assert_eq!(initial, ["93.184.215.14:443".parse().unwrap()]);
+        for url in [
+            "https://example.org/redirect",
+            "https://images.example.org/photo.jpg",
+        ] {
+            assert_eq!(resolve(url), Err(super::TaskError::Denied));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
     use super::WriteMethod;
 
     #[test]
@@ -3292,5 +3531,46 @@ mod tests {
             );
             assert_eq!(refused, Err(TaskError::Denied));
         }
+    }
+}
+
+#[cfg(test)]
+mod addressed_page_tests {
+    use super::{addressed_page, Fetched, TaskError};
+
+    #[test]
+    fn a_response_cannot_supply_its_own_origin_or_exceed_the_cap() {
+        let page = Fetched {
+            address: "https://example.org/".into(),
+            body: b"\0Cobalt-URL https://other.example/\ntext".to_vec(),
+        };
+        let framed = addressed_page(page.clone(), 100).unwrap();
+        assert!(framed.starts_with(b"\0Cobalt-URL https://example.org/\n\0Cobalt-URL"));
+        let cut = addressed_page(page, 48).unwrap();
+        assert_eq!(cut.len(), 48);
+        assert!(cut.starts_with(b"\0Cobalt-URL https://example.org/\n"));
+    }
+
+    #[test]
+    fn a_page_that_filled_its_whole_range_opens_cut_short_with_its_address_in_front() {
+        let limit = 2 * 1024 * 1024;
+        let page = Fetched {
+            address: "https://example.org/book.html".into(),
+            body: vec![b'a'; limit],
+        };
+        let framed = addressed_page(page, u32::try_from(limit).unwrap()).unwrap();
+        let prefix = b"\0Cobalt-URL https://example.org/book.html\n";
+        assert_eq!(framed.len(), limit);
+        assert!(framed.starts_with(prefix));
+        assert!(framed[prefix.len()..].iter().all(|&byte| byte == b'a'));
+    }
+
+    #[test]
+    fn a_cap_too_small_for_the_address_itself_is_still_refused() {
+        let page = Fetched {
+            address: "https://example.org/".into(),
+            body: b"text".to_vec(),
+        };
+        assert_eq!(addressed_page(page, 20), Err(TaskError::TooLarge));
     }
 }

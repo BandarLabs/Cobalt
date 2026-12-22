@@ -19,7 +19,7 @@ public enum Chrome {
     /// The line under the title. It says what the reader has, which reader
     /// the apps are for, or when a send last arrived, and says nothing while
     /// there is no server to have told it or the place is saying it already.
-    public static func subtitle(for place: Place, connected: Bool, state: ServerState?, chosen: Chosen, send: SendInfo?, now: Date, wifiReader: String? = nil, viaCable: Bool = false, scanning: Bool = false) -> String {
+    public static func subtitle(for place: Place, connected: Bool, state: ServerState?, chosen: Chosen, send: SendInfo?, now: Date, wifiReader: String? = nil, route: ReaderRoute = .wifi, scanning: Bool = false) -> String {
         guard connected, state != nil else { return "" }
         switch place {
         case .reader:
@@ -31,14 +31,14 @@ public enum Chrome {
         case .apps:
             switch chosen {
             case .none:
-                if let wifiReader { return viaCable ? "\(wifiReader) · USB" : "\(wifiReader) · Wi-Fi" }
+                if let wifiReader { return "\(wifiReader) · \(route.name)" }
                 return scanning ? "Looking for readers…" : "Browse only"
             case .several(let readers): return "\(readers.count) readers connected"
             case .one(let reader, _): return reader.model
             }
         case .send:
             if let wifiReader, send?.readers.count == 1, send?.readers.first?.name == wifiReader {
-                return viaCable ? "Connected via USB" : "Connected via Wi-Fi"
+                return "Connected via \(route.name)"
             }
             guard let send, !send.readers.isEmpty, let reached = send.reached else { return "" }
             return Advice.lastReached(reached, readers: send.readers.count, now: now)

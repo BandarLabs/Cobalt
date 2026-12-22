@@ -14,7 +14,7 @@ expect-missing Save a copy
 tap Mark a paragraph
 wait-for Tap a paragraph to mark it
 tap-id reader-mark-2
-wait-for Marked:
+wait-for Marked
 tap Back to the book
 wait-idle
 tap-id reader-controls

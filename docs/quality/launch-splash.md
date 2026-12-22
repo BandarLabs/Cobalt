@@ -6,9 +6,10 @@ selecting Cobalt in NickelMenu. The older logo splash existed on
 
 The launch path now paints a full white screen with the centered Cobalt mark
 immediately after Nickel stops and releases the screen. It precedes font loading,
-Wi-Fi restoration and app startup. There is no toast, header, loading message,
-progress animation or artificial minimum display time. Monochrome readers use
-solid ink; colour readers retain the existing brand colour. The logo geometry
+Wi-Fi restoration and app startup. The first frame shows only the logo.
+If startup takes longer, dots appear after 400 ms and the version follows
+one second later. Monochrome readers use solid ink. Colour readers use
+[deep cobalt for the white lettering](../reviews/colour-accents/current.md). The logo geometry
 comes from Cobalt's own earlier implementation and SVG, not a reference project.
 
 ![Clara BW splash rendered by the device code](evidence/launch-splash/clara-bw.png)

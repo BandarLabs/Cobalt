@@ -354,6 +354,59 @@ impl html5ever::interface::ElemName for Name {
     }
 }
 
+/// A declared XHTML document has XML tree-building rules. HTML repair
+/// would nest self-closing blocks and remove table parts in flex layouts.
+/// Reuse the arena's attribute and text budgets. Never resolve a DTD.
+pub(crate) fn xhtml(text: &str, limits: &crate::Limits, resources: bool) -> Option<Sink> {
+    if text.len() > 512 * 1024 || !text.starts_with("<?xml ") {
+        return None;
+    }
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: false,
+        nodes_limit: u32::try_from(limits.max_nodes).ok()?,
+    };
+    let document = roxmltree::Document::parse_with_options(text, options).ok()?;
+    let root = document.root_element();
+    if !root.has_tag_name(("http://www.w3.org/1999/xhtml", "html")) {
+        return None;
+    }
+    let sink = Sink::new(limits.max_text_bytes);
+    if resources {
+        sink.set_resource_attr_caps(RESOURCE_ATTR_PER_VALUE, RESOURCE_ATTR_AGGREGATE);
+    }
+    let mut stack = vec![(root, DOCUMENT, 0u16)];
+    while let Some((node, parent, depth)) = stack.pop() {
+        if depth > 128 || sink.len() >= limits.max_nodes {
+            return None;
+        }
+        if node.is_text() {
+            sink.append(&parent, NodeOrText::AppendText(node.text()?.into()));
+        } else if node.is_element() {
+            let tag = node.tag_name();
+            let name = QualName::new(
+                None,
+                tag.namespace().unwrap_or_default().into(),
+                tag.name().into(),
+            );
+            let attrs = node
+                .attributes()
+                .map(|a| Attribute {
+                    name: QualName::new(
+                        None,
+                        a.namespace().unwrap_or_default().into(),
+                        a.name().into(),
+                    ),
+                    value: a.value().into(),
+                })
+                .collect();
+            let id = sink.create_element(name, attrs, ElementFlags::default());
+            sink.append(&parent, NodeOrText::AppendNode(id));
+            stack.extend(node.children().rev().map(|child| (child, id, depth + 1)));
+        }
+    }
+    Some(sink)
+}
+
 impl TreeSink for Sink {
     type Handle = Handle;
     type Output = Self;

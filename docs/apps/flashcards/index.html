@@ -22,7 +22,7 @@
 <meta name="twitter:description" content="Study Anki decks with large reveal and answer controls. Cards you grade come back on their own schedule, and missed cards return before the session ends. Install it on a supported Kobo e-reader with Cobalt.">
 <meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/flashcards.png">
 <meta name="twitter:image:alt" content="A Flashcards review showing the revealed answer with Again, Hard, Good and Easy rating buttons.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-vERibqdoSlPO1dlpK0B3nHKzPPS+cfwSu7O+F2iH6As='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-PDCMueGxs0YNh8Ze0+BtZ/rFhi6n8S5c9xBCuLo3wIM='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
 <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@graph": [
@@ -41,7 +41,7 @@
       "applicationSuite": "Cobalt",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Cobalt on supported Kobo e-readers",
-      "softwareVersion": "0.2.20",
+      "softwareVersion": "0.2.23",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -92,7 +92,7 @@
     </nav>
   </div>
 </header>
-<main data-app-id="flashcards" data-minimum-cobalt-version="0.3.76">
+<main data-app-id="flashcards" data-minimum-cobalt-version="0.3.82">
   <div class="app-head wrap">
     <div>
       <p class="crumb"><a href="../../#apps">Apps</a> / <a href="../../#everyday">Everyday tools</a></p>
@@ -103,8 +103,8 @@
         <a href="https://github.com/BandarLabs/Cobalt/tree/main/apps/flashcards">Source code on GitHub</a>
       </div>
       <dl class="facts">
-        <div><dt>Version</dt><dd>0.2.20</dd></div>
-        <div><dt>Needs</dt><dd>Cobalt 0.3.76 or newer</dd></div>
+        <div><dt>Version</dt><dd>0.2.23</dd></div>
+        <div><dt>Needs</dt><dd>Cobalt 0.3.82 or newer</dd></div>
         <div><dt>May use</dt><dd>Nothing beyond its own storage</dd></div>
       </dl>
     </div>
@@ -129,13 +129,12 @@
   <section class="section prerequisites" aria-labelledby="prerequisites-title">
     <h2 id="prerequisites-title">Before you install</h2>
     <ol>
-      <li>Or start with the sample deck in the app, no computer needed.</li>
+      <li>Try the sample deck in Flashcards, or import your own deck from a computer.</li>
       <li>Set up the reader once over USB, if you have not already.
         <code class="setup-command">kobo setup</code></li>
-      <li>Export a deck from Anki and turn it into a collection on this computer.
-        <code class="setup-command">kobo flashcards import deck.apkg --merge collection.cobfc</code></li>
-      <li>Send the collection to the reader over Wi-Fi. Grades on the reader are kept.
-        <code class="setup-command">kobo flashcards push collection.cobfc</code></li>
+      <li>On your Mac, open Flashcards in Cobalt and choose Import Deck. You can also send the file from the command line.
+        <code class="setup-command">kobo send deck.apkg</code></li>
+      <li>On your Kobo, open Flashcards, select one or more decks and tap Start review.</li>
     </ol>
     <p class="setup-tool">Commands need the <code>kobo</code> command on macOS, Linux or Windows WSL. This installs it ready-built, without touching the reader:
       <code class="setup-command">curl -fsSL https://bandarlabs.github.io/Cobalt/install.sh | sh -s -- --no-setup</code></p>
@@ -172,8 +171,8 @@
     <p class="status" id="install-status" role="status" aria-live="polite"></p>
   </section>
   <section class="section whats-new">
-    <h2>New in 0.2.20</h2>
-    <p>Card emphasis keeps its usual appearance with the updated text renderer.</p>
+    <h2>New in 0.2.23</h2>
+    <p>Select multiple decks for one review and open larger collections without loading all the pictures at once.</p>
   </section>
   <section class="section">
     <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>

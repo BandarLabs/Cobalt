@@ -221,16 +221,28 @@ The sidebar shows tools for the apps on your Kobo. Send sheet music to
   <sub>Cobalt for Mac in light and dark mode, using sample data.</sub>
 </p>
 
-Open Cobalt from Applications or run `kobo ui`. On Linux and Windows,
-`kobo ui` opens the browser interface. See the
-[companion guide](docs/companion-cli.md#the-companion-window) for more
-screenshots and the matching commands.
+Open Cobalt from Applications or run `kobo ui` on a Mac.
+
+### Browser companion
+
+On Linux and Windows, run `kobo ui` to open Cobalt in your browser.
+On a Mac, use `kobo ui --browser`. The page and service come with the
+CLI. Use **Reader** to check your Kobo, **Apps** to manage apps over
+Wi-Fi, and **Settings** to change the wallpaper or make a backup.
+**Reader tools** includes the Deck editor, app accounts and file imports.
+You can use Cobalt without an account.
+
+Close the terminal and the browser when you’re done. Cobalt keeps
+delivering queued files in the background. Open **Service** to start
+Cobalt at login or quit it. See the [companion guide](docs/companion-cli.md#browser-service)
+for the commands and [Windows support](docs/WINDOWS.md#the-windows-build-is-not-signed)
+for first installation and signing limits.
 
 ## Dynamic wallpapers
 
 A sleeping Kobo can show the weather by the door, the next meeting on your
-desk or the phases of the moon. In **Settings → Power & Battery**, turn on
-**Stay in Cobalt**, then choose **Sleep wallpaper → Dynamic**. Choose
+desk or the phases of the moon. In **Settings → Battery & sleep**, turn on
+**Stay in Cobalt when asleep**, then choose **Sleep wallpaper → Dynamic**. Choose
 **Static** for a picture that stays put until you wake the reader.
 
 Each panel shows a desk mockup on the left, a greyscale preview in the
@@ -310,13 +322,13 @@ of photographs to draw from offline.
 </details>
 
 <details>
-<summary><strong>Morning paper and On this day</strong></summary>
+<summary><strong>The Cobalt Times and On this day</strong></summary>
 
-**Morning paper** lays out headlines and publisher names in newspaper
+**The Cobalt Times** lays out headlines and publisher names in newspaper
 columns. Choose one of ten English editions and up to three sections.
 [Set up an edition](docs/desk-wallpapers.md#choose-a-newspaper).
 
-![A sample front page with a lead science story above world and top news columns](docs/media/wallpapers/newspaper.webp)
+![The Cobalt Times with an illustrated almanac on the stand and a sample three-section front page](docs/media/wallpapers/newspaper.webp)
 
 **On this day** tells a short story from history for today’s date.
 
