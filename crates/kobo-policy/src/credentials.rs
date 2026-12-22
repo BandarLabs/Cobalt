@@ -22,6 +22,8 @@ mod post;
 mod readeck;
 #[path = "credential_servers.rs"]
 pub mod servers;
+#[path = "webbites_credentials.rs"]
+mod webbites;
 use std::path::{Path, PathBuf};
 
 /// The directory below the owner secret root reserved for app-entered values.
@@ -310,6 +312,8 @@ pub fn allowed_request_with_server(
                 miniflux::allowed(credential, server, url, usage, body, content_type)
             } else if app == "post" {
                 post::allowed(credential, server, url, usage, body, content_type)
+            } else if app == "webbites" {
+                webbites::allowed(credential, server, url, usage, body, content_type)
             } else {
                 servers::allowed(app, credential, server, url, usage)
             }
