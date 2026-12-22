@@ -9,14 +9,14 @@ readers: Kobo Clara BW. Two books and an article sent while it slept waited on t
 <h2>What you need</h2>
 <ul>
   <li>A Kobo set up with <code>kobo setup</code>. Setup saves the reader, so these commands need no address.</li>
-  <li>The <code>kobo</code> command on your computer. On a Mac, the Cobalt app does the same from its <strong>Send</strong> page.</li>
+  <li>The <code>kobo</code> command on your computer. To send a book without typing its path, run <code>kobo ui</code> and open <strong>Send to Kobo</strong> in the Mac app or browser.</li>
 </ul>
 
 <h2>Send a book</h2>
 <pre><code>kobo send novel.epub</code></pre>
 <ul>
   <li>Text and HTML files, Kobo EPUBs and a folder of any of these go the same way. A Markdown file goes to Vault unless you add <code>--to books</code>.</li>
-  <li>Books opens EPUB, text, HTML and Markdown itself. It lists a PDF or a Kobo EPUB, and the Kobo's own reader opens those.</li>
+  <li>Books opens EPUB, text, HTML, Markdown and PDF files. PDFs reopen at the last page and column you read. Kobo EPUBs open in the Kobo reader.</li>
   <li>One send copies a file of up to 512 MB.</li>
   <li>A file with the same name as one already in the Books folder replaces it, so a corrected edition takes the place of the old one. A book the reader already has, byte for byte, is not copied again.</li>
 </ul>
@@ -25,6 +25,7 @@ readers: Kobo Clara BW. Two books and an article sent while it slept waited on t
 <shot src="launcher/stats.png">Check progress from the chart icon in Books</shot>
 
 <h2>Read a book</h2>
+<p>In a book with selectable text, hold a word and drag to highlight a passage. Drag either end to adjust the selection, then use the menu to add a note or look up a word.</p>
 <p>Tap the middle of the page to bring up the controls. Choose <strong>Go to</strong> to jump to a page, or use the minus and plus buttons to adjust the text size. Tap the page again to hide the controls.</p>
 <shot src="launcher/reading.png">A page of Pride and Prejudice</shot>
 <shot src="launcher/controls.png">The same page with the controls open</shot>
@@ -42,8 +43,8 @@ kobo queue remove 2        # take number 2 out without sending it
 kobo queue background on   # send by itself from now on</code></pre>
 <p>What waits goes to the reader when it is next on Wi-Fi:</p>
 <ul>
-  <li><strong>With the Cobalt window open.</strong> <code>kobo ui</code> opens it. Its <strong>Send</strong> page lists what is waiting.</li>
-  <li><strong>With nothing open.</strong> After <code>kobo queue background on</code>, a watcher starts when you log in, on a Mac or under systemd on Linux. On Windows, leave <code>kobo queue watch</code> running or the window open.</li>
+  <li>Open <strong>Send to Kobo</strong> to see what is waiting. The browser service keeps sending after you close the tab. Choose <strong>Service</strong> to start it at login.</li>
+  <li>For command-line delivery, run <code>kobo queue background on</code> on Mac or Linux with systemd. On Windows, you can leave <code>kobo queue watch</code> running.</li>
   <li><strong>When you ask.</strong> <code>kobo queue send</code>.</li>
 </ul>
 <p>Articles go before books. On a Mac, the first delivery in the background may ask whether <code>kobo</code> may find devices on your local network. It has to, to reach the reader.</p>
