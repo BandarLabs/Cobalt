@@ -3,13 +3,13 @@
   "display_name": "Paperterm",
   "short_label": "Paperterm",
   "summary": "Pair with a computer to mirror a terminal session on e-ink. Needs your computer.",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "minimum_cobalt_version": "0.3.66",
   "glyph": "keyboard",
   "capabilities": [
     "network"
   ],
-  "release_notes": "Use the back arrow to return to the previous setup step.",
+  "release_notes": "Use the keyboard layout and accented letters for your selected language.",
   "setup": {
     "steps": [
       {
