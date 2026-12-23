@@ -108,7 +108,7 @@ async function test(browser) {
   ];
   for (const [id, prefix] of models) {
     await setup(prefix, id, true);
-    await pick("Model check complete");
+    await pick("Try the on-reader check?");
     assert.deepEqual(await page.evaluate(() => permissions), ["read"]);
     assert.equal(await page.evaluate(async () => await find(drive, ".adds", true)), null);
     await setup(prefix, id);
@@ -237,22 +237,19 @@ async function test(browser) {
     .sort();
   assert.deepEqual(entries, ["./mnt/onboard/.adds/nm/doc", "./usr/local/Kobo/imageformats/libnm.so"]);
   const doc = execFileSync("tar", ["xOf", archivePath, entries[0]], { encoding: "utf8" });
-  async function offer(prefix = "N250", id = 370, existing = false) {
-    await setup(prefix, id, true);
+  async function offer(prefix = "N250", id = 370, existing = false, firmware = "4.38.23684") {
+    await setup(prefix, id, true, firmware);
     if (existing)
       await page.evaluate(async () => {
         const extra = await drive.getDirectoryHandle(".adds", { create: true });
         await file(extra, "unrelated", "keep");
       });
-    await pick("Model check complete");
-    await page.click("summary");
-    assert.ok(installer.includes(await page.getAttribute("#opt a", "href")));
+    await pick("Try the on-reader check?");
+    assert.equal(await page.locator('input[type="file"]').count(), 0);
     assert.equal(await page.isDisabled("#action"), true);
-    await page.setInputFiles("#archive", archivePath);
-    await page.waitForFunction(
-      () => document.getElementById("verified").textContent === "NickelMenu verified.",
-    );
   }
+  assert.equal(await page.evaluate(() => helperPayload), archive.toString("base64"));
+  assert.match(await page.textContent("footer"), /Copyright .* Patrick Gaskin/);
   async function stockStart() {
     await stage("Let the Kobo restart");
     assert.ok(
@@ -366,18 +363,19 @@ async function test(browser) {
   await stage("Check paused");
   await pick("Pause here");
   await offer();
-  const changed = Buffer.from(archive);
-  changed[0] ^= 1;
-  await page.setInputFiles("#archive", {
-    name: "KoboRoot.tgz",
-    mimeType: "application/gzip",
-    buffer: changed,
-  });
-  await page.waitForFunction(() =>
-    document.getElementById("verified").textContent.startsWith("That file"),
+  assert.equal(
+    await page.evaluate(async () => {
+      const bytes = Uint8Array.from(atob(helperPayload), (c) => c.charCodeAt(0));
+      bytes[0] ^= 1;
+      try {
+        await stageStock(drive, await inspect(drive), bytes);
+        return false;
+      } catch {
+        return true;
+      }
+    }),
+    true,
   );
-  await page.check("#consent");
-  assert.ok(await page.isDisabled("#action"));
   await restored();
   await offer();
   await page.evaluate(() => {
@@ -429,16 +427,43 @@ async function test(browser) {
     await file(nm, "doc", "different");
   });
   await pick("Please contact the pilot organizer");
-  await setup("N250", 370, true, "4.37.21586");
-  await pick("Model check complete");
-  assert.equal(await page.locator("#archive").count(), 0);
+  const builds = [
+    "4.6.1",
+    "4.20.14622",
+    "4.23.15505",
+    "4.31.19086",
+    "4.37.21586",
+    "4.38.23684",
+    "4.44.23552",
+    "4.45.23697",
+  ];
+  for (const [i, [id, prefix]] of models.entries()) {
+    await offer(prefix, id, false, builds[i]);
+    await stockStart();
+    await simulateInstall(id);
+    await page.evaluate(async () => {
+      const dir = await find(adds, kit, true);
+      await file(dir, waiting, removal);
+      await file(nm, "uninstall", "");
+      await nm.removeEntry("uninstall");
+    });
+    await click("action", "USB cleanup complete");
+    assert.equal(await page.textContent("#result"), "CC1 " + id + " PASS");
+    await restored();
+  }
+  console.log("8 firmware fixtures completed the single-reconnection path");
+  for (const bad of ["3.19.1", "4.5.999", "4.6.", "4.6.0", "4.06.45", "5.1.22", "bad"]) {
+    await setup("N250", 370, true, bad);
+    await pick("Pause here");
+    await restored();
+  }
   await setup("N250", 370, true);
   await page.evaluate(async () => {
     const adds = await drive.getDirectoryHandle(".adds", { create: true });
     await adds.getDirectoryHandle("nm", { create: true });
   });
   await pick("Model check complete");
-  assert.equal(await page.locator("#archive").count(), 0);
+  assert.equal(await page.locator("#action").count(), 0);
   console.log(
     "Stock cancellation, failed writes, absent results, digest checks and ownership conflicts passed",
   );

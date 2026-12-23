@@ -48,6 +48,7 @@ def ramdisk(binaries, apps, *, guard=False, pilot=None):
         for name in ["tmp", "mnt/onboard/.adds", base]:
             entry(name, 0o40755)
         entry(f"{base}/probe", 0o100555, pilot.read_bytes())
+        entry("pilot-doc", 0o100444, (pilot.parent / "verify-menu/doc").read_bytes())
     if apps or guard:
         entry("apps", 0o40755)
         for name, binary in apps.items():

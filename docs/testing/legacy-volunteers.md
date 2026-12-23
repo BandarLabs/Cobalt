@@ -31,26 +31,25 @@ Full Cobalt installation stays blocked.
 
 ### If your reader has no custom menu
 
-3. Open **Try the test on this stock Kobo**. Download the linked
-   [NickelMenu release](https://github.com/pgaskin/NickelMenu/releases/tag/v0.6.0)
-   to your **computer**. Don't unpack it or drag it to the Kobo. Select
-   **KoboRoot.tgz** in the page and wait for **NickelMenu verified**.
-   Read the warning and confirm **Install temporary menu and check**.
-4. Wait for **Let the Kobo restart**. Safely eject, unplug and let the
-   update finish. Don't turn off the reader during the update. Wait another
-   minute on Home. Open NickelMenu, tap **Cobalt Check** once and close the
-   message. If the item is missing, continue to removal anyway.
-5. Reconnect by USB. Tap **Connect** and **Choose drive again**. Choose
-   **Start cleanup** even if there's no result. If the update is still
-   pending, choose **Cancel temporary install** and stop once cancelled.
-6. At **Restart to remove NickelMenu**, safely eject, unplug and power
-   the reader completely off and on. Sleep won't work. Wait a minute on
-   Home. Check that NickelMenu has disappeared.
-7. Reconnect and choose the drive again. If the menu is gone and you see
-   **Finish cleanup**, confirm and choose **Remove remaining test files**.
-   At **USB cleanup complete**, safely eject. You may delete the downloaded
-   archive on your computer. Share just the short result if you wish,
+3. Read the warning, confirm you have a backup and choose **Set up
+   temporary check**. Allow drive changes when asked. Everything needed
+   is in the offline file.
+4. At **Let the Kobo restart**, safely eject and unplug. Do not turn off
+   the reader during the update. Wait a minute on Home. Open NickelMenu
+   and tap **Cobalt Check** once.
+5. If the message says **Turn off and on**, dismiss it, power the Kobo
+   completely off and on, then wait a minute. Sleep won't work. Check that
+   NickelMenu has disappeared from Home.
+6. Reconnect by USB, tap **Connect**, choose **Menu is gone — finish
+   cleanup** on the computer and select the drive. At **USB cleanup
+   complete**, safely eject and share only the result line if you wish,
    for example `CC1 370 PASS`. Nothing is submitted automatically.
+
+If there is no restart instruction, reconnect and use **Check status or
+recover**. You may need **Start cleanup**, a full restart and one more
+reconnection. If the original update is still pending, select **Cancel
+temporary install**. If the menu remains after a full restart, stop and
+contact the organizer.
 
 ### If you already use NickelMenu
 
@@ -67,21 +66,24 @@ until the organizer checks for pending updates. Don't factory reset.
 ## What cleanup can verify
 
 The page uses the [browser directory picker](https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker).
-The stock option requires one of the eight model pairs, firmware
-4.38.23684 (the build inspected for both families), no existing
-`.adds/nm` directory and no detected pending update. A reader without that
-folder could still have a modified system partition. Ask the owner to
-confirm the reader is unmodified. Use the existing-menu path only when
-the owner already uses it.
+The stock option requires one of the eight model pairs, a complete 4.x
+firmware version starting at 4.6, no existing `.adds/nm` directory and no
+detected pending update. This follows [NickelMenu's stated requirements](https://pgaskin.net/NickelMenu/).
+The upstream project lists a narrower tested range of 4.20.14622 through
+4.31.19086. The pilot does not certify each build. We inspected Kobo's
+4.38.23684 images. Other builds are unverified. The probe checks the running
+kernel independently before launching a child. A missing menu folder alone
+cannot establish that the system is unmodified, so confirm with the owner.
 
-The kit contains no third-party installer or firmware. The volunteer
-selects the original NickelMenu v0.6.0 archive. The page verifies the same
-SHA-256 digest as the [CLI](../../crates/kobo-cli/src/menu.rs), writes it
-last, and checks the bytes on the drive. The archive contains the
-documentation and the system plugin. Only tapping the menu item runs
-the diagnostic. Never install over another pending update.
+The builder fetches the official [NickelMenu v0.6.0 release](https://github.com/pgaskin/NickelMenu/releases/tag/v0.6.0)
+and its license. It verifies both digests and checks the two archive paths.
+The generated file includes the unmodified binary archive and license.
+No upstream source is copied into this repository. The page verifies
+the same SHA-256 digest as the [CLI](../../crates/kobo-cli/src/menu.rs),
+writes the archive last and checks its bytes on the drive. Only tapping
+the menu item runs the diagnostic. Never install over another pending update.
 
-The page uses [NickelMenu's uninstall mechanism](https://pgaskin.net/NickelMenu/)
+After saving the result, the probe requests [NickelMenu's documented uninstall](https://pgaskin.net/NickelMenu/)
 only for the stock workflow with a matching receipt and documentation.
 It stops on unexpected menu files or mismatched content. A pending flag
 doesn't count as success. After the restart the page requires the flag
@@ -130,8 +132,6 @@ SHA-256 digests and writes the offline page and probe to `target/legacy-vm/`.
 
 ```sh
 python3 tools/legacy/build-check.py
-mkdir -p target/legacy-vm/verify-menu
-curl -fL https://github.com/pgaskin/NickelMenu/releases/download/v0.6.0/KoboRoot.tgz -o target/legacy-vm/verify-menu/KoboRoot.tgz
 npm install --prefix target/legacy-vm/kit-browser --no-audit --no-fund playwright-core@1.66.1
 NODE_PATH="$PWD/target/legacy-vm/kit-browser/node_modules" CHROME="/path/to/chrome" node tools/legacy/check.test.cjs
 ```
@@ -139,13 +139,16 @@ NODE_PATH="$PWD/target/legacy-vm/kit-browser/node_modules" CHROME="/path/to/chro
 Add `--pilot target/legacy-vm/legacy-check` to each of the four control
 kernel commands. Each guest uses eight synthetic version files, repeats
 the run to verify that an earlier report survives, checks temporary
-cleanup and refuses an out-of-scope revision.
+cleanup and refuses an out-of-scope revision. The guest uses the verified
+documentation file beside the build to test removal requests. It checks
+that a missing or mismatched receipt, shared menu or changed documentation
+prevents those requests. The plugin itself never runs in QEMU.
 
 The browser test opens the packaged file, compares the payload byte for
 byte and runs the workflow in Chrome's private filesystem on an intercepted
-local origin. The local test fixture is checked against the CLI's pinned digest and two
-archive member names before reading the documentation. The browser test
-simulates the picker, permissions, update installation, report and uninstall
-flag consumption. It never executes the third-party plugin. Real
+local origin. It checks the embedded release against the CLI's pinned
+digest and the expected archive members. The browser test simulates the
+picker, permissions, update installation, report and uninstall flag
+consumption. It never executes the third-party plugin. Real
 drive selection, USB behavior, NickelMenu execution and stock Kobo kernels
 still need physical checks. No Kobo firmware is in the kit.

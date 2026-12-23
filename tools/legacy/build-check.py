@@ -1,13 +1,46 @@
-"""Package the stripped volunteer probe as one offline file."""
+"""Build one offline volunteer kit with the official pinned NickelMenu release."""
 
 import base64
 import hashlib
+import html
+import io
 from pathlib import Path
 import subprocess
+import tarfile
 
 target = "armv7-unknown-linux-musleabihf"
 out = Path("target/legacy-vm")
-out.mkdir(parents=True, exist_ok=True)
+helper = out / "verify-menu"
+helper.mkdir(parents=True, exist_ok=True)
+
+
+def download(url, expected):
+    data = subprocess.check_output([
+        "curl", "--fail", "--silent", "--show-error", "--location", "--retry", "2",
+        "--proto", "=https", "--max-time", "60", url,
+    ])
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise SystemExit("Unexpected NickelMenu download. No kit built.")
+    return data
+
+
+archive = download(
+    "https://github.com/pgaskin/NickelMenu/releases/download/v0.6.0/KoboRoot.tgz",
+    "322ff9aa863860e8f5f7e0b55cae561c54bf95983b9bce1d19819d1225d064af",
+)
+notice = download(
+    "https://raw.githubusercontent.com/pgaskin/NickelMenu/v0.6.0/LICENSE",
+    "16ab8b4d63c2b06fd0b0ad647e461478906124c9041b44b4cc6da73dcf9a87cc",
+)
+doc = "./mnt/onboard/.adds/nm/doc"
+with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as package:
+    if sorted(package.getnames()) != [doc, "./usr/local/Kobo/imageformats/libnm.so"] or not all(
+        item.isfile() for item in package
+    ):
+        raise SystemExit("Unexpected NickelMenu contents")
+    # Test fixtures stay in the ignored build directory. Never extract the plugin.
+    (helper / "doc").write_bytes(package.extractfile(doc).read())
+(helper / "KoboRoot.tgz").write_bytes(archive)
 probe = out / "legacy-check"
 subprocess.run([
     "cargo", "build", "--release", "--locked", "--target", target,
@@ -20,6 +53,8 @@ subprocess.run([
 binary = probe.read_bytes()
 template = Path(__file__).with_name("check.html").read_text(encoding="utf-8")
 page = (template.replace("__ARM_BASE64__", base64.b64encode(binary).decode("ascii"))
+        .replace("__NICKELMENU__", base64.b64encode(archive).decode("ascii"))
+        .replace("__NOTICE__", html.escape(notice.decode("utf-8")))
         .replace("__PROBE_SHA256__", hashlib.sha256(binary).hexdigest())
         .replace("__PROBE_SIZE__", str(len(binary))))
 kit = out / "Cobalt-Check.html"

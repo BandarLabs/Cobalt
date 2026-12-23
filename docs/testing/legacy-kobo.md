@@ -6,8 +6,10 @@ supervisor. The original Aura H2O and the Glo HD are the first hardware
 targets for the two kernel families. No physical readers were tested here.
 
 The [volunteer pilot](legacy-volunteers.md) includes an offline USB model
-check and an optional on-reader isolation probe. Stock readers on
-4.38.23684 can try a temporary NickelMenu installation and guided removal.
+check and an optional on-reader isolation probe. Stock readers on 4.x
+starting at 4.6 can try a temporary NickelMenu installation and guided
+removal. This range describes eligibility for a test. Firmware inspection
+covered 4.38.23684 only.
 The existing-menu path preserves the owner's setup. The full Cobalt
 installer stays disabled.
 

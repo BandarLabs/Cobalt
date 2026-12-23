@@ -45,7 +45,81 @@ mod guest {
         assert!(run().contains("Already checked"));
         assert_eq!(std::fs::read_to_string(result).unwrap(), "keep");
         std::fs::remove_file(result).unwrap();
+        check_removal(product);
         assert!(std::fs::read_dir("/tmp").unwrap().next().is_none());
+    }
+
+    fn check_removal(product: u16) {
+        use std::fs;
+        let base = Path::new("/mnt/onboard/.adds");
+        let dir = base.join("cobalt-check-1");
+        let menu = base.join("nm");
+        fs::create_dir(&menu).unwrap();
+        fs::copy("/pilot-doc", menu.join("doc")).unwrap();
+        fs::write(menu.join("cobalt-check-1"),
+        "menu_item :main :Cobalt Check :cmd_output :9000:/mnt/onboard/.adds/cobalt-check-1/probe\n").unwrap();
+        let run = |remove: bool| {
+            let output = Command::new(PILOT).output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).contains("Turn off and on"),
+                remove
+            );
+            assert_eq!(menu.join("uninstall").exists(), remove);
+            assert_eq!(dir.join("removing.txt").exists(), remove);
+            fs::remove_file(dir.join("result.txt")).unwrap();
+        };
+        if product == 370 {
+            run(false);
+            fs::write(dir.join("stock.txt"), "CC1 370 4.37.21586 v0.6.0 new\n").unwrap();
+            run(false);
+        }
+        // Exercise the firmware value in the receipt separately from the
+        // earlier doctor fixture. Restore that fixture for the doctor.
+        let version = "/mnt/onboard/.kobo/version";
+        let original = fs::read_to_string(version).unwrap();
+        let build = match product {
+            360 => "4.6.1",
+            370 => "4.20.14622",
+            371 => "4.23.15505",
+            372 => "4.31.19086",
+            373 => "4.37.21586",
+            374 => "4.38.23684",
+            375 => "4.44.23552",
+            _ => "4.45.23697",
+        };
+        fs::write(version, original.replace("4.38.23684", build)).unwrap();
+        fs::write(
+            dir.join("stock.txt"),
+            format!("CC1 {product} {build} v0.6.0 new\n"),
+        )
+        .unwrap();
+        if product == 370 {
+            fs::write(menu.join("config"), "shared").unwrap();
+            run(false);
+            fs::remove_file(menu.join("config")).unwrap();
+            fs::write(menu.join("doc"), "unexpected").unwrap();
+            run(false);
+            fs::copy("/pilot-doc", menu.join("doc")).unwrap();
+        }
+        if product == 370 {
+            let pending = "/mnt/onboard/.kobo/KoboRoot.tgz";
+            fs::write(pending, "keep").unwrap();
+            run(false);
+            assert_eq!(fs::read_to_string(pending).unwrap(), "keep");
+            fs::remove_file(pending).unwrap();
+        }
+        run(true);
+        fs::write(version, original).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("removing.txt")).unwrap(),
+            "CC1 NickelMenu v0.6.0 removal requested\n"
+        );
+        assert_eq!(fs::metadata(menu.join("uninstall")).unwrap().len(), 0);
+        fs::remove_dir_all(menu).unwrap();
+        fs::remove_file(dir.join("removing.txt")).unwrap();
+        fs::remove_file(dir.join("stock.txt")).unwrap();
+        println!("legacy-test: removal requested {product} {build}");
     }
 
     fn check_doctor(release: &str) {

@@ -100,6 +100,60 @@ mod pilot {
         result
     }
 
+    // Only the temporary stock installation opts into removal. Leave the
+    // actual uninstall to NickelMenu on the owner's next full restart.
+    fn request_removal(product: u16, firmware: &str) -> Option<()> {
+        use sha2::{Digest, Sha256};
+        let dir = Path::new("/mnt/onboard/.adds/cobalt-check-1");
+        let nm = Path::new("/mnt/onboard/.adds/nm");
+        let receipt = fs::read_to_string(dir.join("stock.txt")).ok()?;
+        if !["new", "existing"]
+            .iter()
+            .any(|origin| receipt == format!("CC1 {product} {firmware} v0.6.0 {origin}\n"))
+        {
+            return None;
+        }
+        for entry in fs::read_dir(nm).ok()? {
+            let entry = entry.ok()?;
+            if !entry.file_type().ok()?.is_file()
+                || !matches!(entry.file_name().to_str()?, "doc" | "cobalt-check-1")
+            {
+                return None;
+            }
+        }
+        if fs::read_to_string(nm.join("cobalt-check-1")).ok()? !=
+            "menu_item :main :Cobalt Check :cmd_output :9000:/mnt/onboard/.adds/cobalt-check-1/probe\n" {
+            return None;
+        }
+        let doc = nm.join("doc");
+        if fs::metadata(&doc).ok()?.len() != 22879
+            || format!("{:x}", Sha256::digest(fs::read(doc).ok()?))
+                != "01f0ea473840b3985b5923f38195ec816c38bab2c5e00caa914c6a81f8d02fd1"
+        {
+            return None;
+        }
+        for pending in ["KoboRoot.tgz", "upgrade", "manifest.md5sum"] {
+            if Path::new("/mnt/onboard/.kobo")
+                .join(pending)
+                .try_exists()
+                .ok()?
+            {
+                return None;
+            }
+        }
+        let marker = dir.join("removing.txt");
+        if marker.try_exists().ok()? {
+            return None;
+        }
+        let flag = fs::File::create_new(nm.join("uninstall")).ok()?;
+        flag.sync_all().ok()?;
+        let mut record = fs::File::create_new(marker).ok()?;
+        record
+            .write_all(b"CC1 NickelMenu v0.6.0 removal requested\n")
+            .ok()?;
+        record.sync_all().ok()
+    }
+
     fn report() -> Option<&'static str> {
         let version = fs::read_to_string("/mnt/onboard/.kobo/version").ok()?;
         let identity = kobo_profile::IdentitySnapshot::parse(Some(&version), None);
@@ -115,6 +169,9 @@ mod pilot {
             .ok()?;
         writeln!(out, "CC1 {} {code}", reader.product_id).ok()?;
         out.sync_all().ok()?;
+        if request_removal(reader.product_id, identity.firmware_version.as_deref()?).is_some() {
+            return Some("Result saved. Turn off and on to remove NickelMenu");
+        }
         Some(code)
     }
 
