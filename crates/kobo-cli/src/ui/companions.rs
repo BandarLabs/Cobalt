@@ -138,7 +138,7 @@ fn question_line(question: &Question, reader: Option<&str>) -> Vec<String> {
 /// `data` of the usual envelope, or the whole object for a command that
 /// prints its own shape.
 pub(super) fn run_json(program: &Path, line: &[String]) -> Result<Value, Response> {
-    let output = std::process::Command::new(program)
+    let output = crate::console::background_command(program)
         .args(line)
         .stdin(std::process::Stdio::null())
         .output()
@@ -164,7 +164,7 @@ pub(super) fn run_json(program: &Path, line: &[String]) -> Result<Value, Respons
 
 /// Runs a change and waits for it, answering what it said.
 pub(super) fn run_change(program: &Path, line: &[String]) -> Result<String, Response> {
-    let output = std::process::Command::new(program)
+    let output = crate::console::background_command(program)
         .args(line)
         .stdin(std::process::Stdio::null())
         .output()

@@ -6046,7 +6046,11 @@ fn shaped_ssh_command(
 
 /// [`shaped_ssh_command`] before it is told where to connect.
 fn plain_ssh_command(tty: Tty, keys: Option<Vec<String>>) -> Command {
-    let mut command = Command::new("ssh");
+    let mut command = if tty == Tty::No {
+        console::background_command("ssh")
+    } else {
+        Command::new("ssh")
+    };
     command
         .args([
             if tty == Tty::Yes { "-t" } else { "-T" },
