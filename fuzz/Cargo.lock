@@ -220,6 +220,7 @@ dependencies = [
  "httpdate",
  "kobo-protocol",
  "miniz_oxide 0.9.1",
+ "ring",
  "rustls",
  "webpki-roots",
 ]
