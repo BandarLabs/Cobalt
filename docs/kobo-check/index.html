@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#1a41a8">
 <meta name="robots" content="noindex,nofollow,noarchive">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-TulkZomRz/JoIO2LpWCg+vcNbllD94mIF+YH+qB20HI='; style-src 'self' 'sha256-Dirogysu7cBGjW2zY9hIaU1uly/KBJ2oXAanTDoKYoo='; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-dKgJ/spVhsY7sr39LYPXTjNrY0Ho5MN4ZJE8yl2Wa2g='; style-src 'self' 'sha256-Dirogysu7cBGjW2zY9hIaU1uly/KBJ2oXAanTDoKYoo='; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Check your Kobo · Cobalt volunteer pilot</title>
 <link rel="icon" href="../logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../site.css">
@@ -56,8 +56,9 @@
   <p class="pilot">Volunteer pilot</p>
   <h1>Check your Kobo</h1>
   <p class="lede">Find your model and firmware without changing your reader. The optional checks cover app isolation on older readers and hardware diagnostics on selected newer readers.</p>
+  <p class="note">Testing a Clara BW, Clara Colour or Libra Colour on 5.x or 6.x by yourself? <a href="stock.html">Use the read-only check</a>. No organizer or download needed.</p>
   <div class="banner">
-    <strong>Use a backed-up spare with the organizer present.</strong>
+    <strong>For the assisted test below, use a backed-up spare with the organizer present.</strong>
     <p>The on-reader test runs with administrator access. It can freeze your Kobo or cause data loss. It may install a temporary menu or tab. A startup failure can require a factory reset.</p>
   </div>
   <ol class="steps" id="steps">
@@ -394,15 +395,17 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.</pre>
       });
     }
 
-    // Separate attended diagnostic from PR #712. Only the organizer file carries the
+    // Exact Qt 6 targets from tools/cobalt-tab/targets.inc in PR #712.
+const tabDevices = {
+  391: ["N365", "Clara BW"],
+  393: ["N367", "Clara Colour"],
+  390: ["N428", "Libra Colour"],
+};
+const tabBuilds = ["5.18.270971", "6.0.279225", "6.1.286258"];
+// Separate attended diagnostic from PR #712. Only the organizer file carries the
 // binaries. The 4.x installer, the Qt 6 trial and arbitrary ZIPs cannot enter here.
 const tabPilot = (() => {
-  const devices = {
-    391: ["N365", "Clara BW"],
-    393: ["N367", "Clara Colour"],
-    390: ["N428", "Libra Colour"],
-  };
-  const builds = ["5.18.270971", "6.0.279225", "6.1.286258"];
+  const devices = tabDevices, builds = tabBuilds;
   const packHash = "06e8f277257c74e7a647dcdcd37f9a8a063cb0d955ea7159f4e6cfda108ac3be";
   const updateHash = "264a4bc058196127854fb84dd4fdb077ed6c0e9608cc25d6fba68cd5b00adcaf";
   const doctorHash = "2bba131828b31bdce9184c2f36931f58694b5b709c30b22cb605961972e183f3";
