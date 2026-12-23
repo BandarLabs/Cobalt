@@ -46,10 +46,10 @@ refresh the list and clear changes your notes now reflect.
 
 Sync skips changed, missing or older notes without a matching snapshot. It
 also skips edits it cannot safely apply, such as tags in a complex YAML
-structure. Other notes still sync. Review the reported files and use
-`kobo export --app stash --out ~/Downloads` to collect the changes as a
-JSON text file. Apply any changes you want to keep by hand and push again.
-Use this approach for changes made before upgrading, too.
+structure. Other notes still sync. Each skipped note is reported with the
+change you made, such as `read: true` or `+"recipe"`. Make any change you
+want to keep by hand, sync again, and reopen Stash. The same applies to
+changes made before upgrading.
 
 To send a folder without writing to your notes, run
 `kobo stash push ~/Vault/Clippings`. Notes with bodies larger than 1 MiB
