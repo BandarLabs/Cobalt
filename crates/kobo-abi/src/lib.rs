@@ -1375,6 +1375,15 @@ pub mod mxcfb {
 /// userspace syscall filter built from the same table. The tests hold the
 /// two to the same verdicts.
 pub mod sandbox {
+    #[cfg(all(target_os = "linux", target_arch = "arm"))]
+    mod legacy;
+    #[cfg(all(target_os = "linux", target_arch = "arm"))]
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum TracePolicy {
+        Standard,
+        LegacyApp,
+    }
+
     #[cfg(target_os = "linux")]
     use std::fs;
     use std::io;
@@ -1574,21 +1583,7 @@ pub mod sandbox {
         /// and an exec.
         #[cfg(target_os = "linux")]
         pub unsafe fn enter(&self) -> io::Result<()> {
-            if libc::setpgid(0, 0) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let ceiling = libc::rlimit {
-                rlim_cur: APPLICATION_ADDRESS_SPACE,
-                rlim_max: APPLICATION_ADDRESS_SPACE,
-            };
-            if libc::setrlimit(libc::RLIMIT_AS, &raw const ceiling) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // Before the root changes: procfs is not in the jail.
-            prefer_for_oom_kill()?;
-            if libc::chroot(self.root.as_ptr()) < 0 || libc::chdir(c"/".as_ptr()) < 0 {
-                return Err(io::Error::last_os_error());
-            }
+            self.enter_root()?;
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -1611,6 +1606,31 @@ pub mod sandbox {
             if filter.is_err() && libc::unshare(libc::CLONE_NEWNET) < 0 {
                 return Err(io::Error::last_os_error());
             }
+            self.drop_identity()
+        }
+
+        #[cfg(target_os = "linux")]
+        unsafe fn enter_root(&self) -> io::Result<()> {
+            if libc::setpgid(0, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let ceiling = libc::rlimit {
+                rlim_cur: APPLICATION_ADDRESS_SPACE,
+                rlim_max: APPLICATION_ADDRESS_SPACE,
+            };
+            if libc::setrlimit(libc::RLIMIT_AS, &raw const ceiling) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // Before the root changes: procfs is not in the jail.
+            prefer_for_oom_kill()?;
+            if libc::chroot(self.root.as_ptr()) < 0 || libc::chdir(c"/".as_ptr()) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        #[cfg(target_os = "linux")]
+        unsafe fn drop_identity(&self) -> io::Result<()> {
             if libc::setgroups(0, std::ptr::null()) < 0
                 || libc::setgid(self.identity) < 0
                 || libc::setuid(self.identity) < 0
@@ -1629,18 +1649,25 @@ pub mod sandbox {
     /// safe there: open, write and close, with nothing allocated.
     #[cfg(target_os = "linux")]
     unsafe fn prefer_for_oom_kill() -> io::Result<()> {
-        let file = libc::open(
-            OOM_SCORE_ADJ_PATH.as_ptr(),
-            libc::O_WRONLY | libc::O_CLOEXEC,
-        );
+        let flags = libc::O_WRONLY | libc::O_CLOEXEC;
+        let mut file = libc::open(OOM_SCORE_ADJ_PATH.as_ptr(), flags);
+        let mut value = OOM_SCORE_ADJ;
+        // Linux before 2.6.36 exposes the same preference on a different
+        // scale. Only a missing node permits fallback, never a denied write.
+        if file < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+            file = libc::open(c"/proc/self/oom_adj".as_ptr(), flags);
+            value = b"15";
+        }
         if file < 0 {
             return Err(io::Error::last_os_error());
         }
-        let written = libc::write(file, OOM_SCORE_ADJ.as_ptr().cast(), OOM_SCORE_ADJ.len());
-        let outcome = if usize::try_from(written).ok() == Some(OOM_SCORE_ADJ.len()) {
-            Ok(())
-        } else {
+        let written = libc::write(file, value.as_ptr().cast(), value.len());
+        let outcome = if written < 0 {
             Err(io::Error::last_os_error())
+        } else if usize::try_from(written).ok() != Some(value.len()) {
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        } else {
+            Ok(())
         };
         libc::close(file);
         outcome
@@ -1678,7 +1705,11 @@ pub mod sandbox {
         ///
         /// Returns an error when the tracing thread, application process or
         /// ptrace policy cannot be started.
-        pub fn spawn(mut command: Command) -> io::Result<(Child, Self)> {
+        pub fn spawn(command: Command) -> io::Result<(Child, Self)> {
+            Self::start(command, TracePolicy::Standard)
+        }
+
+        fn start(mut command: Command, policy: TracePolicy) -> io::Result<(Child, Self)> {
             let state = Arc::new(TraceState::default());
             let finished = Arc::clone(&state);
             let (sender, receiver) = std::sync::mpsc::sync_channel(1);
@@ -1693,7 +1724,7 @@ pub mod sandbox {
                             return;
                         }
                     };
-                    let pid = match begin_trace(child.id()) {
+                    let pid = match begin_trace(child.id(), policy) {
                         Ok(pid) => pid,
                         Err(error) => {
                             let error = abort_failure(child.id(), error);
@@ -1705,7 +1736,7 @@ pub mod sandbox {
                     };
                     match sender.send(Ok(child)) {
                         Ok(()) => {
-                            if let Err(error) = trace_child(pid) {
+                            if let Err(error) = trace_child(pid, policy) {
                                 let error =
                                     abort_failure(u32::try_from(pid).unwrap_or_default(), error);
                                 *finished
@@ -1756,7 +1787,7 @@ pub mod sandbox {
     }
 
     #[cfg(all(target_os = "linux", target_arch = "arm"))]
-    fn begin_trace(pid: u32) -> io::Result<i32> {
+    fn begin_trace(pid: u32, policy: TracePolicy) -> io::Result<i32> {
         let pid = i32::try_from(pid).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "child pid does not fit pid_t")
         })?;
@@ -1774,7 +1805,11 @@ pub mod sandbox {
             | libc::PTRACE_O_TRACEVFORK
             | libc::PTRACE_O_TRACECLONE
             | libc::PTRACE_O_TRACEEXIT
-            | libc::PTRACE_O_EXITKILL;
+            | if policy == TracePolicy::Standard {
+                libc::PTRACE_O_EXITKILL
+            } else {
+                0
+            };
         ptrace_value(libc::PTRACE_SETOPTIONS, pid, options)?;
         ptrace_syscall(pid, 0)?;
         Ok(pid)
@@ -1877,7 +1912,7 @@ pub mod sandbox {
     }
 
     #[cfg(all(target_os = "linux", target_arch = "arm"))]
-    fn trace_child(pid: i32) -> io::Result<()> {
+    fn trace_child(pid: i32, policy: TracePolicy) -> io::Result<()> {
         let mut syscall_state = SyscallStopState::default();
         loop {
             let mut status = 0;
@@ -1899,8 +1934,12 @@ pub mod sandbox {
             let signal = libc::WSTOPSIG(status);
             let event = u32::try_from(status).unwrap_or_default() >> 16;
             if signal == libc::SIGTRAP && event == libc::PTRACE_EVENT_EXIT as u32 {
-                return ptrace_value(libc::PTRACE_DETACH, pid, 0)
-                    .map_err(|error| io::Error::other(format!("detach exiting tracee: {error}")));
+                ptrace_value(libc::PTRACE_DETACH, pid, 0)
+                    .map_err(|error| io::Error::other(format!("detach exiting tracee: {error}")))?;
+                if policy == TracePolicy::LegacyApp {
+                    legacy::observe_exit(pid)?;
+                }
+                return Ok(());
             }
             if signal == libc::SIGTRAP
                 && [
@@ -1923,6 +1962,10 @@ pub mod sandbox {
                 )));
             }
             if signal == (libc::SIGTRAP | 0x80) {
+                if policy == TracePolicy::LegacyApp {
+                    legacy::advance(pid, &mut syscall_state)?;
+                    continue;
+                }
                 advance_syscall_stop(
                     &mut syscall_state,
                     || get_registers(pid),
@@ -2344,6 +2387,21 @@ pub mod sandbox {
             Err(io::Error::last_os_error())
         } else {
             Ok(())
+        }
+    }
+
+    /// Reads the calling thread's privilege ceiling. Both boolean values mean
+    /// the kernel recognizes the query. Neither proves an app can be confined.
+    ///
+    /// # Errors
+    /// Returns the kernel error, including EINVAL for kernels without this API.
+    #[cfg(target_os = "linux")]
+    pub fn no_new_privs() -> io::Result<bool> {
+        // SAFETY: this query takes four unused zero arguments and no pointers.
+        match unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) } {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(io::Error::last_os_error()),
         }
     }
 

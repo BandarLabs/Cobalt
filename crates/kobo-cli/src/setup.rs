@@ -225,6 +225,9 @@ pub fn install_profile(reader: &Mounted) -> Result<Identified, String> {
     // model at its first launch with these same words, but by then the owner
     // has installed something that can never run. A version file without a
     // product id leaves that check on the reader as the only one.
+    if let Some(legacy) = kobo_profile::legacy::identify(reader.model_code(), reader.product_id) {
+        return Err(legacy.blocker());
+    }
     if let Some(family) = reader
         .product_id
         .and_then(kobo_profile::provisional::UnsupportedFamily::from_product_id)
@@ -2288,11 +2291,16 @@ mod tests {
             sage,
             kobo_profile::provisional::UnsupportedFamily::Allwinner.reason()
         );
-        let aura_one = install_profile(&reader("N709000000000", Some(373))).expect_err("Aura One");
-        assert_eq!(
-            aura_one,
-            kobo_profile::provisional::UnsupportedFamily::OlderImx.reason()
-        );
+        for model in kobo_profile::legacy::READERS {
+            let mounted = reader(
+                &format!("{}000000000", model.prefix),
+                Some(model.product_id),
+            );
+            let reason = install_profile(&mounted).expect_err("unqualified legacy reader");
+            assert_eq!(reason, model.blocker());
+            assert!(reason.contains("isolate apps"));
+            assert!(!reason.contains(&mounted.serial));
+        }
         // A provisional i.MX6SLL reader and a reader whose version file had
         // no product id both install, leaving the reader to check itself.
         assert!(install_profile(&reader("N506000000000", Some(386))).is_ok());

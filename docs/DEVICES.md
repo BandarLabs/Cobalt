@@ -90,6 +90,10 @@ drivers take a different update request from the ones Cobalt sends, and a
 request the driver misreads is not an error anything can catch, so neither is
 attempted.
 
+For the original Aura H2O and seven related readers, see the
+[legacy model list and ARM sandbox checks](testing/legacy-kobo.md).
+These readers can supply diagnostic evidence. They cannot run Cobalt yet.
+
 ### Provisional support
 
 A reader with no profile gets one derived from its own probe: framebuffer

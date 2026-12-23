@@ -965,7 +965,11 @@ dependencies = [
 name = "kobo-abi"
 version = "0.3.84"
 dependencies = [
+ "kobo-profile",
+ "kobo-protocol",
+ "kobo-ui",
  "libc",
+ "sha2 0.10.9",
 ]
 
 [[package]]

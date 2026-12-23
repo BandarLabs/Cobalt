@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1a41a8">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-__JS_HASH__'; style-src 'self' 'sha256-__CSS_HASH__'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Check your Kobo · Cobalt volunteer pilot</title>
+<link rel="icon" href="../logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../site.css">
+<link rel="stylesheet" href="../install/install.css">
+<style>
+.tool h1 { margin-top: 8px; }
+.pilot { color: var(--cobalt); font-weight: 700; }
+.tool .steps > li > div { max-width: 740px; }
+#live { scroll-margin: 24px; }
+#content > * + *, #live > * + * { margin-top: 12px; }
+#content:focus { outline: none; }
+#content li + li { margin-top: 8px; }
+#content ol { margin-left: 1.2em; padding-left: 0; }
+#model { font-weight: bold; color: var(--cobalt); }
+#warning:empty { display: none; }
+#result { display: block; width: fit-content; padding: 10px 14px; background: var(--wash); border: 1px solid var(--rule); font-family: var(--mono); overflow-wrap: anywhere; user-select: all; }
+.tool .aside details { margin-top: 14px; }
+.tool .aside summary { font-weight: bold; cursor: pointer; }
+.tool .aside pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool .banner { max-width: 760px; }
+.tool .steps p.bad { color: var(--stop); }
+#content label { cursor: pointer; }
+[hidden] { display: none !important; }
+#attended { margin-top: 16px; }
+#attended summary { cursor: pointer; font-weight: bold; }
+#attended > * + * { display:block; margin-top: 12px; }
+#attended input:not([type="checkbox"]) { max-width: 100%; width: 100%; height: auto; font: inherit; padding: 8px; }
+#attended input[type="text"] { border:1px solid #777; }
+#verified, #saved { overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+__HEADER__
+<main class="wrap tool">
+  <p class="pilot">Volunteer pilot</p>
+  <h1>Check your Kobo</h1>
+  <p class="lede">Find your model and firmware without changing your reader. The optional checks cover app isolation on older readers and hardware diagnostics on selected newer readers.</p>
+  <p class="note">Testing a Clara BW, Clara Colour or Libra Colour on 5.x or 6.x by yourself? <a href="stock.html">Use the read-only check</a>. No organizer or download needed.</p>
+  <div class="banner">
+    <strong>For the assisted test below, use a backed-up spare with the organizer present.</strong>
+    <p>The on-reader test runs with administrator access. It can freeze your Kobo or cause data loss. It may install a temporary menu or tab. A startup failure can require a factory reset.</p>
+  </div>
+  <ol class="steps" id="steps">
+    <li>
+      <div>
+        <div id="live">
+          <div id="content" aria-live="polite" tabindex="-1">
+            <h2>Connect your Kobo via USB</h2>
+            <p>Plug your Kobo into this computer and tap <strong>Connect</strong> on the reader. Choose the whole <code>KOBOeReader</code> drive, even if you’re returning after a test.</p>
+          </div>
+          <p class="bad" id="warning" role="alert"></p>
+          <button class="btn primary" id="choose" type="button" disabled>Choose the Kobo drive</button>
+          <p class="note" id="first-note">Use desktop Chrome or Edge. The first check only reads files. Your serial number stays on this computer.</p>
+        </div>
+        <h2 hidden>Connect your Kobo via USB</h2>
+      </div>
+    </li>
+    <li aria-disabled="true">
+      <div><h2>Review your model and choose whether to test</h2>
+        <p>You can stop after checking the model. Eligible 4.x readers can run an isolation check. On 5.x and 6.x, the diagnostic needs an exact model and firmware match and a file from the organizer.</p></div>
+    </li>
+    <li aria-disabled="true">
+      <div><h2>Run the check and remove the test files</h2>
+        <p>Follow the steps on this page. Allow time for two restarts and one USB reconnection. Keep this tab open.</p></div>
+    </li>
+  </ol>
+  <div class="aside">
+    <p><strong>What the results mean.</strong> A 4.x pass covers one supervised program. A 5.x or 6.x report records hardware and services. Neither proves that full apps, screen updates or touch gestures work. USB cannot verify removal of system files.</p>
+    <details><summary>Privacy and test results</summary>
+      <p>The check runs locally. This page doesn’t upload reader information. Share only the short result with the organizer. Never post a serial number or a photo of your settings.</p>
+      <p>If the reader freezes or cleanup fails, stop and ask the organizer for help. Don’t factory reset.</p>
+    </details>
+    <details><summary>NickelMenu v0.6.0 license</summary><pre>__NOTICE__</pre></details>
+  </div>
+</main>
+__FOOTER__
+<script>__SCRIPT__</script>
+</body>
+</html>

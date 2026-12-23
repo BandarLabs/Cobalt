@@ -221,7 +221,9 @@ async function readReaderIdentity(handle) {
     // the firmware version. Do not send the reader's serial to the server.
     const fields = text.trim().split(",");
     const serial = (fields[0] || "").trim();
-    return { model: serial.slice(0, 4), firmware: (fields[2] || "").trim() };
+    const tail = fields.length > 3 ? fields[fields.length - 1].trim().split("-").pop() : "";
+    const product = /^0*[1-9][0-9]{2}$/.test(tail) ? Number(tail) : null;
+    return { model: serial.slice(0, 4), firmware: (fields[2] || "").trim(), product };
   } catch {
     return null;
   }
@@ -346,6 +348,15 @@ async function chooseDrive() {
       `<span class="bad">This Kobo has ${found}. Cobalt can only be started on ${SUPPORTED_FIRMWARE_GENERATION}.x firmware: ` +
       "NickelMenu, the way into Cobalt from the Kobo's menu, does not work on newer firmware, so an installation " +
       'here could never be opened. Nothing was written. <a href="https://github.com/BandarLabs/Cobalt/blob/main/docs/DEVICES.md">Supported devices</a></span>';
+    disarm();
+    return;
+  }
+
+  // These older boards need both a legacy display path and a compatible
+  // sandbox. A shared Aura prefix cannot establish the board revision.
+  if ([360, 370, 371, 372, 373, 374, 375, 381].includes(reading.product)) {
+    pickNote.innerHTML = '<span class="bad">Cobalt does not yet support the display and app sandbox on this Kobo ' +
+      `(product ${reading.product}). Nothing was written.</span>`;
     disarm();
     return;
   }

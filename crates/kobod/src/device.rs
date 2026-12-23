@@ -35,6 +35,8 @@
 //! spread across returns.
 
 mod desk;
+#[cfg(any(test, all(target_os = "linux", target_arch = "arm")))]
+mod legacy;
 mod pairing;
 use crate::blackbox::{self, say, trace};
 use kobo_frame_plan::{FramePlanner, FrameRegion, FrameTransition, PanelWaveform};
@@ -1685,7 +1687,12 @@ pub fn present(
     // The profile is not known yet, so the light is recorded by the plain
     // rule every measured reader uses; a profile that steers it elsewhere
     // records that control as well, below.
-    let plain_light = kobo_hal::frontlight::Frontlight::open();
+    // The Touch 2.0 has no lamp even if shared firmware exposes controls.
+    let has_lamp = kobo_profile::legacy::from_identity(&kobo_hal::probe::probe_identity())
+        .is_none_or(|reader| reader.frontlight() != kobo_profile::legacy::Frontlight::Absent);
+    let plain_light = has_lamp
+        .then(kobo_hal::frontlight::Frontlight::open)
+        .flatten();
     if let Some(light) = &plain_light {
         light
             .save_recovery(&state)
@@ -1724,7 +1731,9 @@ pub fn present(
     // control is the brightness. Every measured reader keeps the control it
     // was tested with, and only a provisional i.MX reader is steered to
     // `mxc_msp430.0`; that control is recorded too before anything writes it.
-    let frontlight = kobo_hal::frontlight::Frontlight::open_for(profile);
+    let frontlight = has_lamp
+        .then(|| kobo_hal::frontlight::Frontlight::open_for(profile))
+        .flatten();
     if let Some(light) = &frontlight {
         if !plain_light
             .as_ref()
@@ -4286,7 +4295,13 @@ fn host_applications(
     if frontlight.is_some() {
         backends.push(Capability::FrontlightControl);
     }
-    let bluetooth = kobo_hal::bluetooth::Bluetooth::open();
+    // None of the eight legacy products has supported Bluetooth. Shared
+    // firmware files alone must not advertise a radio or its audio backend.
+    let probe_bluetooth =
+        kobo_profile::legacy::from_identity(&display.snapshot().identity).is_none();
+    let bluetooth = probe_bluetooth
+        .then(kobo_hal::bluetooth::Bluetooth::open)
+        .flatten();
     if let Some(radio) = &bluetooth {
         while_beating(watchdog, || radio.settle_inherited_scan());
         backends.push(Capability::BluetoothControl);
@@ -4340,7 +4355,9 @@ fn host_applications(
             }
         })
     });
-    let audio = kobo_hal::audio::Audio::open(Some(audio_fetcher));
+    let audio = probe_bluetooth
+        .then(|| kobo_hal::audio::Audio::open(Some(audio_fetcher)))
+        .flatten();
     if audio.is_some() {
         backends.push(Capability::Audio);
         backends.push(Capability::BluetoothAudio);
@@ -10180,6 +10197,46 @@ fn wifi_address() -> Option<std::net::IpAddr> {
     (!address.is_unspecified() && !address.is_loopback()).then_some(address)
 }
 
+fn spawn_application(
+    mut command: Command,
+    sandbox: Option<kobo_abi::sandbox::Sandbox>,
+    legacy_app: bool,
+) -> std::io::Result<ApplicationChild> {
+    if legacy_app {
+        #[cfg(all(target_os = "linux", target_arch = "arm"))]
+        {
+            let jail =
+                sandbox.ok_or_else(|| std::io::Error::other("legacy app requires sandbox"))?;
+            return jail
+                .spawn_legacy_app(command)
+                .map(|(child, trace)| ApplicationChild::traced(child, trace));
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "arm")))]
+        return Err(std::io::Error::other(
+            "legacy supervision requires ARM Linux",
+        ));
+    }
+    let trace_syscalls = if let Some(sandbox) = sandbox {
+        sandbox.configure(&mut command)
+    } else {
+        kobo_abi::process_group::configure(&mut command);
+        false
+    };
+    if trace_syscalls {
+        #[cfg(all(target_os = "linux", target_arch = "arm"))]
+        {
+            kobo_abi::sandbox::SyscallTrace::spawn(command)
+                .map(|(child, trace)| ApplicationChild::traced(child, trace))
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "arm")))]
+        {
+            unreachable!("syscall tracing is selected only on 32-bit ARM Linux")
+        }
+    } else {
+        command.spawn().map(ApplicationChild::ordinary)
+    }
+}
+
 /// Starts one application and completes its opening exchange.
 #[allow(
     clippy::too_many_lines,
@@ -10216,6 +10273,10 @@ fn start_application(
     let admitted_after = opening.elapsed();
     let identity_slot =
         identity_slot_for(apps.iter().filter_map(|app| app.identity_slot), *next_id);
+    #[cfg(all(target_os = "linux", target_arch = "arm"))]
+    let legacy_app = legacy::select(path, &expected_name, verified.is_some())?;
+    #[cfg(not(all(target_os = "linux", target_arch = "arm")))]
+    let legacy_app = false;
     let launch = AppLaunch::prepare(path, verified.as_deref(), *next_id, identity_slot)?;
     let AppLaunch {
         listener,
@@ -10237,25 +10298,7 @@ fn start_application(
             command.env("KOBO_READER_ADDRESS", address.to_string());
         }
     }
-    let trace_syscalls = if let Some(sandbox) = sandbox {
-        sandbox.configure(&mut command)
-    } else {
-        kobo_abi::process_group::configure(&mut command);
-        false
-    };
-    let spawned = if trace_syscalls {
-        #[cfg(all(target_os = "linux", target_arch = "arm"))]
-        {
-            kobo_abi::sandbox::SyscallTrace::spawn(command)
-                .map(|(child, trace)| ApplicationChild::traced(child, trace))
-        }
-        #[cfg(not(all(target_os = "linux", target_arch = "arm")))]
-        {
-            unreachable!("syscall tracing is selected only on 32-bit ARM Linux")
-        }
-    } else {
-        command.spawn().map(ApplicationChild::ordinary)
-    };
+    let spawned = spawn_application(command, sandbox, legacy_app);
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {

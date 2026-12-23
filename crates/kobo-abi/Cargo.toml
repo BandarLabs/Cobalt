@@ -21,3 +21,9 @@ pedantic = "warn"
 
 [dependencies]
 libc = "0.2.189"
+
+[dev-dependencies]
+kobo-profile = { path = "../kobo-profile" }
+kobo-protocol = { path = "../kobo-protocol" }
+kobo-ui = { path = "../kobo-ui" }
+sha2 = "0.10.9"

@@ -110,9 +110,42 @@ fn main() -> ExitCode {
     human_probe()
 }
 
+fn announce_launch_prerequisites() {
+    // Keep these results even when probing the display subsequently fails.
+    let identity = kobo_hal::probe::probe_identity();
+    announce_identity(&identity);
+    if let Some(reader) = kobo_profile::legacy::from_identity(&identity) {
+        println!("legacy reader: {} (Mark {})", reader.name, reader.mark);
+        let light = match reader.frontlight() {
+            kobo_profile::legacy::Frontlight::Absent => "none",
+            kobo_profile::legacy::Frontlight::White => "white",
+            kobo_profile::legacy::Frontlight::AdjustableWarmth => "adjustable warmth",
+        };
+        println!("model specifications: Wi-Fi 2.4 GHz, no Bluetooth, front light={light}");
+        println!("write blocker: {}", reader.blocker());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match kobo_hal::probe::no_new_privs() {
+            Ok(enabled) => {
+                println!("sandbox: PR_GET_NO_NEW_PRIVS available (doctor flag={enabled})");
+            }
+            Err(error) => println!("sandbox: PR_GET_NO_NEW_PRIVS failed: {error}"),
+        }
+        println!(
+            "sandbox: oom_score_adj={} oom_adj={} net_namespace={}",
+            Path::new("/proc/self/oom_score_adj").exists(),
+            Path::new("/proc/self/oom_adj").exists(),
+            Path::new("/proc/self/ns/net").exists()
+        );
+    }
+}
+
 fn human_probe() -> ExitCode {
     println!("Kobo doctor 0.1.0");
     println!("mode: read-only (query ioctls and hwconfig only)");
+
+    announce_launch_prerequisites();
 
     for input in kobo_hal::probe::input_inventory() {
         println!("input evidence: {input:?}");
@@ -155,7 +188,6 @@ fn human_probe() -> ExitCode {
             framebuffer.red, framebuffer.green, framebuffer.blue, framebuffer.alpha
         );
     }
-    announce_identity(&snapshot.identity);
     announce_hwconfig_revision();
     if let Some(touch) = &snapshot.touch {
         println!(
