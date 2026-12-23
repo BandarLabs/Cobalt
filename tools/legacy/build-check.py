@@ -61,3 +61,30 @@ kit = out / "Cobalt-Check.html"
 kit.write_bytes(page.encode("utf-8"))
 for path in (probe, kit):
     print(hashlib.sha256(path.read_bytes()).hexdigest(), path)
+
+
+# Render the same self-contained probe, menu and drive logic for Pages.
+# No network requests are needed after the initial page and site styles load.
+def content_hash(text):
+    return base64.b64encode(hashlib.sha256(text.encode("utf-8")).digest()).decode("ascii")
+
+
+def between(text, tag):
+    return text.split(f"<{tag}>", 1)[1].split(f"</{tag}>", 1)[0]
+
+
+installer = Path("docs/install/index.html").read_text(encoding="utf-8")
+header = installer[installer.index("<header "):installer.index("</header>") + len("</header>")]
+footer = "<footer>" + between(installer, "footer") + "</footer>"
+script = between(page, "script")
+layout = Path(__file__).with_name("site.html").read_text(encoding="utf-8")
+site = (layout.replace("__HEADER__", header.replace(' aria-current="page"', ""))
+        .replace("__FOOTER__", footer)
+        .replace("__CSS_HASH__", content_hash(between(layout, "style")))
+        .replace("__JS_HASH__", content_hash(script))
+        .replace("__NOTICE__", html.escape(notice.decode("utf-8")))
+        .replace("__SCRIPT__", script))
+hosted = out / "kobo-check/index.html"
+hosted.parent.mkdir(exist_ok=True)
+hosted.write_bytes(site.encode("utf-8"))
+print(hashlib.sha256(hosted.read_bytes()).hexdigest(), hosted)

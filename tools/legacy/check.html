@@ -360,7 +360,7 @@
         "Try the on-reader check?",
         "<p>Model recognized. No changes made. This is an experimental test on your firmware. It installs NickelMenu temporarily, then asks it to remove itself when you restart.</p>" +
           "<p>The test runs with administrator access. A failure could freeze the Kobo, cause data loss or leave the menu installed. You’ll need two restarts and one USB reconnection.</p>" +
-          '<label><input type="checkbox" id="consent"> My Kobo is unmodified, backed up and spare. I accept the risks and will finish cleanup.</label>' +
+          '<label><input type="checkbox" id="consent"> My Kobo is an unmodified, backed-up spare. The organizer is helping me. I accept the risks and will finish cleanup.</label>' +
           '<button id="action" disabled>Set up temporary check</button>',
       );
       $("consent").onchange = () => {
@@ -370,11 +370,11 @@
         const archive = Uint8Array.from(atob(helperPayload), (c) => c.charCodeAt(0));
         await stageStock(root, current, archive);
         show(
-          current,
+          {...current,state:"run"},
           "Let the Kobo restart",
           "<ol><li>Safely eject and unplug. Wait for the update and restart to finish. Do not turn off the reader during the update.</li>" +
             "<li>Wait a minute on Home. Open NickelMenu and tap <b>Cobalt Check</b> once. If it says <b>Turn off and on</b>, close the message and power the Kobo fully off and on. Sleep won’t work.</li>" +
-            "<li>Wait a minute and check that NickelMenu is gone. Reconnect, tap <b>Connect</b> and choose the drive using the blue button below.</li></ol>" +
+            "<li>Wait a minute and check that NickelMenu is gone. Reconnect, tap <b>Connect</b> and choose the drive using the finish button below.</li></ol>" +
             '<button id="action">Menu is gone — finish cleanup</button>' +
             "<p><small>If you see no restart instruction or the menu stays visible, reconnect and use the recovery button instead.</small></p>",
         );
@@ -543,10 +543,27 @@
     const choose = $("choose");
     const content = $("content");
     function show(info, heading, details) {
-      choose.className = "secondary";
+      choose.className = "btn secondary";
       choose.textContent = "Choose drive again";
       const model = info.id ? '<p id="model"></p>' : "";
       content.innerHTML = model + "<h2>" + heading + "</h2>" + details;
+      if ($("steps")) {
+        const active = !info.id ? 0 : ["offer","ready","stock","pending"].includes(info.state) ? 1 : 2;
+        const steps = Array.from($("steps").children);
+        for (const [index,step] of steps.entries()) {
+          step.setAttribute("aria-disabled",String(index>active));
+          step.dataset.state = index<active ? "done" : "";
+          for (const child of step.firstElementChild.children) {
+            if (child.id!=="live") child.hidden=index===active || (index<active && child.tagName!=="H2");
+          }
+        }
+        $("first-note").hidden = true;
+        steps[active].firstElementChild.append($("live"));
+        $("action")?.classList.add("btn","primary");
+        $("consent")?.closest("label").classList.add("consent");
+        content.focus({preventScroll:true});
+        $("live").scrollIntoView({block:"nearest"});
+      }
       if (info.id)
         $("model").textContent =
           "Kobo " + names[info.id][1] + " · " + info.id + (info.firmware ? " · " + info.firmware : "");
@@ -592,7 +609,9 @@
         });
     }
     function result(info) {
-      if (info.code) $("result").textContent = "CC1 " + info.id + " " + info.code;
+      if (!info.code) return;
+      const version = info.firmware ? " · firmware " + info.firmware : "";
+      $("result").textContent = "CC1 " + info.id + " " + info.code + version + (info.temporary?" · stock":" · existing menu");
     }
     function render(root, info) {
       switch (info.state) {
@@ -638,7 +657,7 @@
             info,
             "Try the on-reader check?",
             "<p>This experimental test adds one menu entry and a small program. When tapped, it runs with administrator access. It could freeze your reader or cause data loss. Only use a spare, backed-up Kobo and a kit from a maintainer you trust.</p>" +
-              '<label><input type="checkbox" id="consent"> I already use NickelMenu, have a backup and accept the risk.</label>' +
+              '<label><input type="checkbox" id="consent"> I already use NickelMenu on this backed-up spare. The organizer is helping me and I accept the risk.</label>' +
               '<button id="action" disabled>Add temporary check</button>',
           );
           $("consent").onchange = () => {
@@ -647,7 +666,7 @@
           confirmAction(root, info, async (current) => {
             await stage(current);
             show(
-              current,
+              {...current,state:"run"},
               "Ready to test",
               "<ol><li>Safely eject the Kobo, then unplug it.</li><li>From the Home screen, open NickelMenu and tap <b>Cobalt Check</b> once. Wait for the message and close it.</li><li>Reconnect by USB, tap <b>Connect</b>, then choose the drive again below to get the result and remove the check.</li></ol><small>If the item is missing or reports an error, skip straight to reconnecting. If the reader freezes, stop and contact the organizer.</small>",
             );
@@ -684,14 +703,18 @@
         }
       }
     }
-    if (!window.showDirectoryPicker || !window.crypto?.subtle) {
+    if (window.top !== window.self) {
+      choose.hidden=true;
+      show({},"Open the check directly","<p>Use the original page from the organizer in a separate tab.</p>");
+    } else if (!window.showDirectoryPicker || !window.crypto?.subtle) {
       choose.hidden = true;
       show(
         {},
         "Use desktop Chrome or Edge",
-        "<p>This browser cannot open a USB drive. Save the file and open it in Chrome or Edge on your computer.</p>",
+        "<p>This browser cannot open a USB drive. Open this page in Chrome or Edge on your computer.</p>",
       );
     } else {
+      choose.disabled=false;
       choose.onclick = () =>
         busy(async () => {
           const root = await window.showDirectoryPicker({ mode: "read" });

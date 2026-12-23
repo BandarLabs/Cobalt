@@ -9,23 +9,57 @@ async function test(browser) {
   const page = await browser.newPage();
   page.setDefaultTimeout(4000);
   const errors = [];
+  const hosted = process.argv.includes("--site");
   page.on("pageerror", (error) => errors.push(error.message));
+  const allowed = new Set([
+    "/",
+    "/kobo-check/",
+    "/site.css",
+    "/install/install.css",
+    "/logo.svg",
+    "/fonts/Literata-Regular.woff",
+    "/fonts/Literata-SemiBold.woff",
+    "/fonts/AtkinsonHyperlegible-Regular.woff",
+    "/fonts/AtkinsonHyperlegible-Bold.woff",
+    "/fonts/Literata-Italic.woff",
+  ]);
   page.on("request", (req) => {
-    if (!req.url().startsWith("file:") && req.url() !== "http://localhost/") errors.push(req.url());
+    const url = new URL(req.url());
+    if (
+      url.protocol !== "file:" &&
+      (url.origin !== "http://localhost" ||
+        !allowed.has(url.pathname) ||
+        url.search ||
+        req.method() !== "GET")
+    )
+      errors.push(req.url());
   });
-  await page.goto(pathToFileURL("target/legacy-vm/Cobalt-Check.html").href);
-  assert.equal(await page.evaluate(() => typeof window.showDirectoryPicker), "function");
+  if (!hosted) {
+    await page.goto(pathToFileURL("target/legacy-vm/Cobalt-Check.html").href);
+    assert.equal(await page.evaluate(() => typeof window.showDirectoryPicker), "function");
+  }
+  const filename = hosted
+    ? "target/legacy-vm/kobo-check/index.html"
+    : "target/legacy-vm/Cobalt-Check.html";
+  // Use an intercepted origin for Chromium's private filesystem. No server required.
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== "http://localhost" || !allowed.has(url.pathname)) return route.abort();
+    return route.fulfill({ path: url.pathname.endsWith("/") ? filename : "docs" + url.pathname });
+  });
+  await page.goto(hosted ? "http://localhost/kobo-check/" : "http://localhost/");
   const binary = readFileSync("target/legacy-vm/legacy-check");
   assert.equal(await page.evaluate(() => payload), binary.toString("base64"));
-  // Chrome exposes the picker on file: but only allows browser-private
-  // storage on a web origin. Fulfil that origin entirely inside Playwright.
-  await page.route("http://localhost/", (route) =>
-    route.fulfill({
-      path: "target/legacy-vm/Cobalt-Check.html",
-      contentType: "text/html; charset=utf-8",
-    }),
-  );
-  await page.goto("http://localhost/");
+  if (hosted) {
+    assert.match(await page.getAttribute('meta[name="robots"]', "content"), /noindex/);
+    assert.equal(await page.locator(".steps > li").count(), 3);
+    assert.equal(await page.isEnabled("#choose"), true);
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    await page.screenshot({ path: "target/legacy-vm/site-check.png", fullPage: true });
+    await page.setViewportSize({ width: 375, height: 750 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.setViewportSize({ width: 1280, height: 850 });
+  }
   await page.evaluate(async () => {
     const storage = await navigator.storage.getDirectory();
     window.permissions = [];
@@ -70,7 +104,7 @@ async function test(browser) {
       .waitForFunction(
         (value) =>
           !document.querySelector("#choose").disabled &&
-          document.querySelector("h2").textContent === value,
+          document.querySelector("#content h2").textContent === value,
         title,
       )
       .catch(async (error) => {
@@ -127,7 +161,7 @@ async function test(browser) {
     }, report);
     await pick("Your test result");
     await clean();
-    assert.equal(await page.textContent("#result"), report);
+    assert.equal(await page.textContent("#result"), report + " · firmware 4.38.23684 · existing menu");
     assert.deepEqual(await page.evaluate(() => permissions), ["read", "readwrite", "read", "readwrite"]);
     await noKit();
   }
@@ -249,7 +283,7 @@ async function test(browser) {
     assert.equal(await page.isDisabled("#action"), true);
   }
   assert.equal(await page.evaluate(() => helperPayload), archive.toString("base64"));
-  assert.match(await page.textContent("footer"), /Copyright .* Patrick Gaskin/);
+  assert.match(await page.textContent(hosted ? ".aside" : "footer"), /Copyright .* Patrick Gaskin/);
   async function stockStart() {
     await stage("Let the Kobo restart");
     assert.ok(
@@ -314,12 +348,15 @@ async function test(browser) {
   for (const [id, prefix] of models) {
     const existing = id % 2 === 1;
     await offer(prefix, id, existing);
+    if (hosted && id === 370) {
+      await page.screenshot({ path: "target/legacy-vm/site-offer.png", fullPage: true });
+    }
     await stockStart();
     await simulateInstall(id);
     await pick("Your test result");
     await restart();
     await restored(existing);
-    assert.equal(await page.textContent("#result"), "CC1 " + id + " PASS");
+    assert.equal(await page.textContent("#result"), "CC1 " + id + " PASS · firmware 4.38.23684 · stock");
   }
   console.log("8 stock workflows restored the original simulated USB trees");
   await offer();
@@ -448,7 +485,10 @@ async function test(browser) {
       await nm.removeEntry("uninstall");
     });
     await click("action", "USB cleanup complete");
-    assert.equal(await page.textContent("#result"), "CC1 " + id + " PASS");
+    assert.equal(
+      await page.textContent("#result"),
+      "CC1 " + id + " PASS · firmware " + builds[i] + " · stock",
+    );
     await restored();
   }
   console.log("8 firmware fixtures completed the single-reconnection path");

@@ -2,7 +2,7 @@
 
 Start with two backed-up spare readers, an original Aura H2O (N250, 370)
 and a Glo HD (N437, 371). Have a maintainer present for the first run on
-each family. This is a private pilot. A pass covers one small program.
+each family. This is an unlisted pilot. Anyone with the address can open it. A pass covers one small program.
 Full Cobalt installation stays blocked.
 
 ## Community invitation
@@ -21,9 +21,9 @@ Full Cobalt installation stays blocked.
 
 ## Volunteer walkthrough
 
-1. Open **Cobalt-Check.html** from the organizer in desktop Chrome or Edge.
-   Connect the Kobo by USB, tap **Connect**, click **Choose Kobo drive**
-   and select the whole **KOBOeReader** drive.
+1. Open the page or offline file from the organizer in desktop Chrome or
+   Edge. Connect the Kobo by USB, tap **Connect** and choose the whole
+   **KOBOeReader** drive in the browser.
 2. The model check makes no changes. You can
    [safely eject](https://help.kobo.com/hc/en-us/articles/360017765933-Eject-your-Kobo-eReader-when-connected-to-a-computer)
    and stop here. Only continue with a backup and your organizer present.
@@ -33,7 +33,7 @@ Full Cobalt installation stays blocked.
 
 3. Read the warning, confirm you have a backup and choose **Set up
    temporary check**. Allow drive changes when asked. Everything needed
-   is in the offline file.
+   is included in the page.
 4. At **Let the Kobo restart**, safely eject and unplug. Do not turn off
    the reader during the update. Wait a minute on Home. Open NickelMenu
    and tap **Cobalt Check** once.
@@ -43,7 +43,7 @@ Full Cobalt installation stays blocked.
 6. Reconnect by USB, tap **Connect**, choose **Menu is gone — finish
    cleanup** on the computer and select the drive. At **USB cleanup
    complete**, safely eject and share only the result line if you wish,
-   for example `CC1 370 PASS`. Nothing is submitted automatically.
+   for example `CC1 370 PASS · firmware 4.38.23684 · stock`. Nothing is submitted automatically.
 
 If there is no restart instruction, reconnect and use **Check status or
 recover**. You may need **Start cleanup**, a full restart and one more
@@ -123,18 +123,51 @@ unapproved socket access, and a successful runtime socket connection.
 | CLEANUP | Temporary directory removal failed. Stop the pilot on that reader. |
 | No result | Unknown outcome. Check USB removal first. A missing menu, execution failure or timeout can all look like this. |
 
+## What to record before expanding the pilot
+
+Start with maintainers' spare devices. Keep one row per actual reader,
+firmware and test build. Never collect the serial number, version file,
+library or raw logs. Record the result line, computer OS, browser version
+and these separate observations.
+
+| Stage | Evidence to record |
+| --- | --- |
+| Before setup | Backup verified, normal startup, USB connection and a known book opening |
+| Test | Menu appeared, check ran once, message and result agreed, any freeze or unexpected reboot |
+| Recovery | If setup failed, exact step and whether cleanup resumed after reconnecting |
+| After cleanup | USB test files gone, original menu state restored, two normal starts, same book and reading position available, USB working |
+
+Stop new trials for that configuration on a hang, data change, missing
+result or failed cleanup. Seek help before another write. A passing child
+cannot rule out failure under memory pressure or during sleep. On lab
+devices, separately verify system plugin removal and supervisor loss,
+signed app launches, repeated use, suspend and resume, and the display
+and touch checks in the [hardware plan](legacy-kobo.md). Never transfer a
+pass between models or firmware builds.
+
 ## Reproduce the checks
 
 From the repository root, use the ARM toolchain and test kernels in
 [the legacy test procedure](legacy-kobo.md). Build `kobo-doctor` and
 `legacy-isolation` first as described there. The packaging step prints
-SHA-256 digests and writes the offline page and probe to `target/legacy-vm/`.
+SHA-256 digests and writes the offline page, hosted page and probe to
+`target/legacy-vm/`. The hosted variant reuses the installer styles and
+runs the same inline script. It blocks network connections and requests
+no indexing. Neither measure is access control.
 
 ```sh
 python3 tools/legacy/build-check.py
 npm install --prefix target/legacy-vm/kit-browser --no-audit --no-fund playwright-core@1.66.1
 NODE_PATH="$PWD/target/legacy-vm/kit-browser/node_modules" CHROME="/path/to/chrome" node tools/legacy/check.test.cjs
+NODE_PATH="$PWD/target/legacy-vm/kit-browser/node_modules" CHROME="/path/to/chrome" node tools/legacy/check.test.cjs --site
 ```
+
+For an unlisted preview, build the Pages branch from the current stable
+site and add only the generated `kobo-check/index.html` under `docs/`.
+Use the existing Pages workflow. Compare the served file against the
+build digest. Check the address again before inviting a group because
+another Pages deployment replaces the whole site. Keep a copy of the
+matching offline kit for anyone who needs to resume cleanup.
 
 Add `--pilot target/legacy-vm/legacy-check` to each of the four control
 kernel commands. Each guest uses eight synthetic version files, repeats
