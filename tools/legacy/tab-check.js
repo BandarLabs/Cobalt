@@ -1,12 +1,7 @@
 // Separate attended diagnostic from PR #712. Only the organizer file carries the
 // binaries. The 4.x installer, the Qt 6 trial and arbitrary ZIPs cannot enter here.
 const tabPilot = (() => {
-  const devices = {
-    391: ["N365", "Clara BW"],
-    393: ["N367", "Clara Colour"],
-    390: ["N428", "Libra Colour"],
-  };
-  const builds = ["5.18.270971", "6.0.279225", "6.1.286258"];
+  const devices = tabDevices, builds = tabBuilds;
   const packHash = "06e8f277257c74e7a647dcdcd37f9a8a063cb0d955ea7159f4e6cfda108ac3be";
   const updateHash = "264a4bc058196127854fb84dd4fdb077ed6c0e9608cc25d6fba68cd5b00adcaf";
   const doctorHash = "2bba131828b31bdce9184c2f36931f58694b5b709c30b22cb605961972e183f3";

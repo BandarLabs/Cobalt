@@ -1,7 +1,7 @@
 # Cobalt Check for older Kobos
 
 For a Clara BW, Clara Colour or Libra Colour on 5.x or 6.x, use the
-[separate assisted hardware diagnostic](tab-volunteers.md) on the same page.
+[read-only volunteer check](tab-volunteers.md) for unassisted testing.
 
 Start with two backed-up spare readers, an original Aura H2O (N250, 370)
 and a Glo HD (N437, 371). Have a maintainer present for the first run on

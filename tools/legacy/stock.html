@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1a41a8">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-__JS_HASH__'; style-src 'self' 'sha256-__CSS_HASH__'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Check your Kobo · Read-only volunteer check</title>
+<link rel="icon" href="../logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../site.css">
+<link rel="stylesheet" href="../install/install.css">
+<style>
+.pilot, #model { color: var(--cobalt); font-weight: 700; }
+.tool h1 { margin-top: 8px; }
+.tool .steps > li > div { max-width: 740px; min-width: 0; }
+.tool .steps .bad { color: var(--stop); }
+.tool .steps p:empty, [hidden] { display: none !important; }
+.tool .steps p, .tool .steps button, .tool .steps fieldset, output { margin-top: 12px; }
+.tool .steps fieldset { border: none; padding: 0; min-width: 0; }
+.tool .steps legend { font-weight: 700; }
+.tool .steps label { display: inline-block; padding: 8px 18px 8px 0; cursor: pointer; }
+.tool input { accent-color: var(--ink); }
+output { display: block; padding: 14px; background: var(--wash); border: 1px solid var(--rule); font-family: var(--mono); overflow-wrap: anywhere; user-select: all; }
+:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 3px; }
+</style>
+</head>
+<body>
+__HEADER__
+<main class="wrap tool">
+  <p class="pilot">Volunteer check · 5.x and 6.x</p>
+  <h1>Check your Kobo</h1>
+  <p class="lede">Help us check how your Clara BW, Clara Colour or Libra Colour works with Kobo’s own software. This page only reads the drive. Nothing to install or remove.</p>
+  <ol class="steps">
+    <li id="start"><div>
+      <h2>Connect your Kobo by USB</h2>
+      <div id="intro">
+        <p>Open this page in Chrome or Edge on your computer. Plug in your Kobo, tap <strong>Connect</strong> and choose the whole <strong>KOBOeReader</strong> drive. Keep this page open.</p>
+        <button class="btn primary" id="choose" disabled>Choose the Kobo drive</button>
+        <p id="warning" class="bad" role="alert"></p>
+        <noscript>Enable JavaScript to check the drive.</noscript>
+      </div>
+      <p id="model"></p>
+    </div></li>
+    <li id="observe" aria-disabled="true"><div>
+      <h2 tabindex="-1">Try a few things on your Kobo</h2>
+      <div id="questions" hidden>
+        <p><strong>Safely eject the drive on your computer, then unplug the Kobo.</strong> Open a book you already have. Answer on this computer. Skip anything you’re unsure about.</p>
+        <div id="checks"></div>
+        <p>Reconnect the same Kobo, tap <strong>Connect</strong> and choose its drive again. If you can’t reconnect, you can still share your answers.</p>
+        <button id="again" class="btn primary">Check the drive again</button>
+        <button id="skip" class="btn">Finish without reconnecting</button>
+        <p id="retry" class="bad" role="alert"></p>
+      </div>
+    </div></li>
+    <li id="finish" aria-disabled="true"><div>
+      <h2 tabindex="-1">Share your result</h2>
+      <div id="summary" hidden>
+        <p id="outcome"></p>
+        <output id="result"></output>
+        <button class="btn primary" id="copy">Copy result</button>
+        <p id="copied" role="status"></p>
+        <p>Send just this line to the person who shared the link. Don’t send photos or your serial number.</p>
+      </div>
+    </div></li>
+  </ol>
+  <div class="aside">
+    <p><strong>What this checks.</strong> We compare the model and firmware on the drive with the builds in our pilot. You tell us how the screen, controls and sleep work in Kobo’s software. This cannot test Cobalt apps, isolation or internal services.</p>
+    <p><strong>Privacy.</strong> We read the version file and check for update or test files. We don’t read your books or upload your results. Your serial number stays in this tab until you leave.</p>
+  </div>
+</main>
+__FOOTER__
+<script>
+"use strict";
+/* TARGETS */
+const $ = id => document.getElementById(id);
+const questions = {
+  touch: "Can you turn pages by tapping or swiping?",
+  display: "Does the text look clear after a few page turns?",
+  buttons: "Do both page buttons turn pages?",
+  wake: "Can you put the reader to sleep and wake it again?",
+};
+let first;
+
+async function exists(dir, name, folder = false) {
+  try {
+    return folder ? await dir.getDirectoryHandle(name) : await dir.getFileHandle(name);
+  } catch (e) {
+    if (e.name !== "NotFoundError") throw e;
+  }
+}
+
+async function inspect() {
+  const root = await window.showDirectoryPicker({mode: "read"});
+  const system = await root.getDirectoryHandle(".kobo");
+  for (const name of ["Kobo.tgz", "KoboRoot.tgz", "update.tar", "update.tar.tmp", "manifest.md5sum"]) {
+    if (await exists(system, name)) return {hold: true};
+  }
+  if (await exists(system, "upgrade", true)) return {hold: true};
+  const adds = await exists(root, ".adds", true);
+  if (adds) {
+    if (await exists(adds, "cobalt-tab", true)) return {hold: true};
+    const nm = await exists(adds, "nm", true);
+    if (nm && await exists(nm, "uninstall")) return {hold: true};
+  }
+  const file = await (await system.getFileHandle("version")).getFile();
+  if (!file.size || file.size > 512) throw Error();
+  const version = (await file.text()).trim();
+  const fields = version.split(",");
+  const id = fields[5]?.match(/^00000000-0000-0000-0000-000000000([0-9]{3})$/)?.[1];
+  const device = tabDevices[id];
+  if (!device || fields.length !== 6 || !/^[ -~]+$/.test(version) ||
+      fields[0].length < 5 || !fields[0].startsWith(device[0]) || !tabBuilds.includes(fields[2])) return null;
+  // Keep the raw version record local. Emit only allowlisted model/build values.
+  return {version, id, label: device[1] + " · " + id + " · " + fields[2]};
+}
+
+function advance(current, next, panel) {
+  $(current).dataset.state = "done";
+  $(next).setAttribute("aria-disabled", "false");
+  $(panel).hidden = false;
+  $(next).querySelector("h2").focus();
+}
+
+function begin(info) {
+  first = info;
+  $("model").textContent = "Kobo " + info.label;
+  $("intro").hidden = true;
+  for (const [key, question] of Object.entries(questions)) {
+    if (key === "buttons" && info.id !== "390") continue;
+    const field = document.createElement("fieldset");
+    field.appendChild(document.createElement("legend")).textContent = question;
+    for (const answer of ["Yes", "No", "Skipped"]) {
+      const label = document.createElement("label");
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = key;
+      radio.value = answer;
+      radio.checked = answer === "Skipped";
+      label.append(radio, " " + answer);
+      field.append(label);
+    }
+    $("checks").append(field);
+  }
+  advance("start", "observe", "questions");
+}
+
+function finish(matched) {
+  const answers = Array.from(document.querySelectorAll("#checks input:checked"),
+    radio => radio.name + "=" + radio.value.toLowerCase());
+  $("result").textContent = ["Stock1", first.label, matched ? "USB recheck=match" : "USB recheck=skipped",
+    "Owner: " + answers.join(", ")].join(" · ");
+  first = null;
+  $("outcome").textContent = matched
+    ? "The drive details match. Safely eject and unplug your Kobo."
+    : "We only checked the drive once. Your answers are included below.";
+  $("questions").hidden = true;
+  advance("observe", "finish", "summary");
+}
+
+async function pick(recheck) {
+  const message = $(recheck ? "retry" : "warning");
+  message.textContent = "";
+  $("choose").disabled = $("skip").disabled = $("again").disabled = true;
+  try {
+    const info = await inspect();
+    if (info?.hold) {
+      message.textContent = "Stop here. There may be an update or a previous test on the drive. Nothing changed. Check with the person who shared the link before ejecting.";
+      if (recheck) $("skip").hidden = true;
+    } else if (recheck) {
+      if (!info || info.version !== first.version) {
+        message.textContent = "The reader or software has changed. Choose the original drive or start over by reloading the page.";
+      } else finish(true);
+    } else if (info) {
+      begin(info);
+    } else {
+      message.textContent = "This model and software combination is outside the pilot. No changes made. Safely eject your reader. Please don’t change its software for this check.";
+    }
+  } catch (error) {
+    message.textContent = ["AbortError", "NotAllowedError"].includes(error.name)
+      ? "Drive selection was cancelled or denied. You can try again."
+      : "We couldn’t check the drive. Choose the whole KOBOeReader drive and try again.";
+  } finally {
+    $("choose").disabled = $("skip").disabled = $("again").disabled = false;
+  }
+}
+$("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("result").textContent);
+    $("copied").textContent = "Copied. You can close this tab.";
+  } catch {
+    $("copied").textContent = "Select the result above and copy it manually.";
+  }
+};
+if (window.top !== window.self || !window.showDirectoryPicker) {
+  $("warning").textContent = "Open this link directly on a computer in Chrome or Edge.";
+} else {
+  $("choose").disabled = false;
+  $("choose").onclick = () => pick(false);
+  $("again").onclick = () => pick(true);
+  $("skip").onclick = () => finish(false);
+}
+</script>
+</body>
+</html>

@@ -1,8 +1,8 @@
-# Assisted hardware diagnostic on 5.x and 6.x
+# Volunteer checks on 5.x and 6.x
 
-Start with a maintainer's spare. No physical reader has validated this
-build. The initial model check is read-only. Running the diagnostic
-changes system files. Do not use an everyday reader.
+Use the read-only check for community volunteers. Reserve the native
+diagnostic for a maintainer with a backed-up spare. Neither flow has been
+tested with a physical reader.
 
 | Reader | Prefix | Product | Eligible builds |
 | --- | --- | --- | --- |
@@ -13,7 +13,42 @@ changes system files. Do not use an everyday reader.
 Do not update or downgrade a Kobo to join. P365 and Tolino are outside
 the pilot. On other builds, stop after the model check.
 
-## Before you start
+## Read-only check for volunteers
+
+Share the stock.html link from the unlisted pilot directly. It contains
+no installer or native program. It reads the version record and checks
+for known pending updates and previous test files. It never requests
+write permission. No extra file, restart or cleanup is required.
+
+1. Open the link in desktop Chrome or Edge. Connect the reader by USB,
+   tap **Connect** and select the whole **KOBOeReader** drive.
+2. Follow the instructions to eject and unplug. Use a book already on the
+   Kobo to check page turns and text clarity. Try sleep and wake, plus
+   the page buttons on Libra Colour. Record the answers on the computer.
+3. Reconnect and choose the drive again, or skip this step. Copy the
+   **Stock1** line and send it to the person who shared the link.
+
+A match means the same version record was read twice. It cannot confirm a
+physical disconnect. The other answers are owner observations of Kobo's
+software. The summary excludes the serial. Do not count this as a CT1
+report, a launch prerequisite or evidence that Cobalt runs on the device.
+The browser cannot reach the live kernel, framebuffer, input devices or
+system services through USB storage.
+
+Build both Pages files with the [legacy procedure](legacy-volunteers.md).
+After installing the browser test dependency, run this from the source root.
+
+```sh
+NODE_PATH="$PWD/target/legacy-vm/kit-browser/node_modules" CHROME="/path/to/chrome" node tools/legacy/stock.test.cjs
+```
+
+Add `--live` after deploying to verify the served bytes and repeat the
+browser tests with simulated drive handles.
+
+## Assisted native diagnostic
+
+Start with a maintainer's spare. This test changes system files. Do not
+use an everyday reader.
 
 The organizer should stay with the owner through cleanup. Charge the
 reader, back up books and annotations, and check that USB, Home and a
