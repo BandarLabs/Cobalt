@@ -1644,13 +1644,16 @@ struct Held {
 ///
 /// # Why it is this small
 ///
-/// One connection per origin, not a pool of them. These applications ask one
-/// question at a time, so a second connection to the same host would sit idle;
-/// what matters is that the second question does not pay for a second
-/// handshake, and one is enough for that.
-static IDLE: Mutex<Option<Kept>> = Mutex::new(None);
+/// As many as the requests an application has running at once, and no more.
+/// It was one, and a list read three stories at a time had one of its three
+/// connections kept and the other two opened again for every story.
+static IDLE: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
-/// The one held connection, and what it would have to match to be used.
+/// How many connections are kept, to however many hosts. The runtime runs
+/// four of an application's requests at once.
+const IDLE_CONNECTIONS: usize = 4;
+
+/// One held connection, and what it would have to match to be used.
 struct Kept {
     host: String,
     port: u16,
@@ -1666,20 +1669,26 @@ struct Kept {
 /// keep-alive any large host advertises.
 const IDLE_LIMIT: Duration = Duration::from_secs(20);
 
-/// Takes the kept connection if it is to this origin and still fresh.
+/// Takes the connection to this origin used most lately, if one is still
+/// fresh. Those that are not are hung up.
 fn take_idle(address: &Address) -> Option<Held> {
     let mut idle = IDLE.lock().ok()?;
-    let kept = idle.as_ref()?;
-    if kept.host != address.host || kept.port != address.port || kept.since.elapsed() > IDLE_LIMIT {
-        return None;
-    }
-    idle.take().map(|kept| kept.held)
+    idle.retain(|kept| kept.since.elapsed() <= IDLE_LIMIT);
+    let at = idle
+        .iter()
+        .rposition(|kept| kept.host == address.host && kept.port == address.port)?;
+    Some(idle.remove(at).held)
 }
 
-/// Keeps a connection for the next request, displacing any other.
+/// Keeps a connection for the next request, displacing the one that has
+/// waited longest when there is no room.
 fn keep_idle(address: &Address, held: Held) {
     if let Ok(mut idle) = IDLE.lock() {
-        *idle = Some(Kept {
+        idle.retain(|kept| kept.since.elapsed() <= IDLE_LIMIT);
+        if idle.len() >= IDLE_CONNECTIONS {
+            idle.remove(0);
+        }
+        idle.push(Kept {
             host: address.host.clone(),
             port: address.port,
             held,
