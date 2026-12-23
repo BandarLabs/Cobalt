@@ -508,6 +508,254 @@ async function test(browser) {
     "Stock cancellation, failed writes, absent results, digest checks and ownership conflicts passed",
   );
 
+  if (process.argv.includes("--tab")) {
+    const packageFile = "target/legacy-vm/Cobalt-diagnostic.cobalt-check";
+    const diagnostic = readFileSync(packageFile);
+    const tabCases = [
+      ["N365", 391],
+      ["N367", 393],
+      ["N428", 390],
+    ];
+    const versions = ["5.18.270971", "6.0.279225", "6.1.286258"];
+    const defaultTarget = ["N365", 391, true, versions[0]];
+    const hold = "Contact the pilot organizer";
+    const offered = "Model and firmware match";
+    const staged = "Let the reader restart";
+    async function tabOffer(...args) {
+      await setup(...(args.length ? args : defaultTarget));
+      await pick(offered);
+      assert.deepEqual(await page.evaluate(() => permissions), ["read"]);
+      await page.click("#attended summary");
+      assert.ok(await page.isDisabled("#action"));
+    }
+    async function tabConsent() {
+      await page.setInputFiles("#tabFile", packageFile);
+      await page.waitForFunction(
+        () => document.getElementById("verified").innerText === "Diagnostic verified.",
+      );
+      await page.check("#consent");
+      assert.ok(await page.isDisabled("#action"));
+      await page.fill("#confirm", await page.textContent("#phrase"));
+    }
+    async function tabSetup() {
+      await tabOffer();
+      await tabConsent();
+      await click("action", staged);
+    }
+    async function tabReport(prefix = "N365", id = 391, firmware = versions[0], bad = false) {
+      const report = JSON.stringify({
+        origin: "cobalt-device-probe",
+        schema: "cobalt.hardware-observation",
+        version: 1,
+        observed: {
+          identity: {
+            serial_prefix: prefix,
+            firmware_version: firmware,
+            device_code: id,
+            kernel_release: "4.9.77",
+          },
+          touch: { path: "PRIVATE" },
+          framebuffer: {},
+        },
+        tab_checks: {
+          session_bus: true,
+          dbus_send: true,
+          bootcount: true,
+          sickel: true,
+          event_fifo: !bad,
+          reboot: true,
+          supplicant: true,
+        },
+      });
+      await page.evaluate(async (text) => {
+        window.testDir = await find(await find(drive, ".adds", true), "cobalt-tab", true);
+        if (
+          (await find(testDir, "space-check")) ||
+          (await find(system, "KoboRoot.tgz")) ||
+          (await read(await find(testDir, "mode"), 16)) !== "probe\n"
+        )
+          throw Error();
+        await system.removeEntry("Kobo.tgz");
+        await file(testDir, "report.json", text);
+        window.showSaveFilePicker = async () => {
+          const storage = await navigator.storage.getDirectory();
+          window.savedFile = await storage.getFileHandle(crypto.randomUUID(), { create: true });
+          return savedFile;
+        };
+      }, report);
+      return report;
+    }
+    for (const [prefix, id] of tabCases)
+      for (const fw of versions) {
+        await tabOffer(prefix, id, true, fw);
+        await tabConsent();
+        if (hosted && id === 391 && fw === versions[0])
+          await page.screenshot({ path: "target/legacy-vm/tab-offer.png", fullPage: true });
+        await click("action", staged);
+        const incomplete = id === 390;
+        const report = await tabReport(prefix, id, fw, incomplete);
+        await pick("Diagnostic recorded");
+        assert.equal((await page.textContent("#result")).includes("event_fifo"), incomplete);
+        await page.check("#consent");
+        assert.ok(await page.isDisabled("#action"));
+        await page.click("#backup");
+        await page.waitForFunction(() => !document.querySelector("#action").disabled);
+        assert.equal(await page.evaluate(async () => read(savedFile, 4096)), report);
+        await click("action", "USB cleanup complete");
+        await restored();
+        assert.deepEqual(await page.evaluate(() => permissions), [
+          "read",
+          "readwrite",
+          "read",
+          "readwrite",
+        ]);
+      }
+    console.log(
+      "Qt 6: 9 exact matches, staged updates, simulated reports, verified backups and cleanup passed",
+    );
+    for (const [prefix, id, fw] of [
+      ["P365", 391, versions[0]],
+      ["N365", 390, versions[0]],
+      ["N428", 390, "6.1.286259"],
+      ["N365", 391, "6.2.99999"],
+    ]) {
+      await setup(prefix, id, true, fw);
+      await pick("This build is outside the pilot");
+      await restored();
+    }
+    for (const name of [
+      "Kobo.tgz",
+      "KoboRoot.tgz",
+      "update.tar",
+      "update.tar.tmp",
+      "manifest.md5sum",
+      "upgrade",
+      "cobalt-tab",
+    ]) {
+      await setup(...defaultTarget);
+      await page.evaluate(async (n) => {
+        if (n === "upgrade") await system.getDirectoryHandle(n, { create: true });
+        else if (n === "cobalt-tab")
+          await (
+            await drive.getDirectoryHandle(".adds", { create: true })
+          ).getDirectoryHandle(n, { create: true });
+        else await file(system, n, "occupied");
+      }, name);
+      await pick(hold);
+      assert.deepEqual(await page.evaluate(() => permissions), ["read"]);
+    }
+    await tabOffer();
+    const corrupt = Buffer.from(diagnostic);
+    corrupt[20] ^= 1;
+    await page.setInputFiles("#tabFile", {
+      name: "bad.cobalt-check",
+      mimeType: "application/octet-stream",
+      buffer: corrupt,
+    });
+    await page.waitForFunction(() =>
+      document.getElementById("verified").textContent.startsWith("File not recognized"),
+    );
+    assert.ok(await page.isDisabled("#action"));
+    await tabConsent();
+    await page.evaluate(() => file(system, "Kobo.tgz", "occupied"));
+    await click("action", "Check paused");
+    assert.equal(await page.evaluate(async () => read(await find(system, "Kobo.tgz"), 32)), "occupied");
+    for (const failure of ["space-check", "kobo-doctor", "Kobo.tgz"]) {
+      await tabOffer();
+      await tabConsent();
+      await page.evaluate((name) => {
+        const old = FileSystemFileHandle.prototype.createWritable;
+        FileSystemFileHandle.prototype.createWritable = function (...args) {
+          if (this.name === name) {
+            FileSystemFileHandle.prototype.createWritable = old;
+            throw new DOMException("", "QuotaExceededError");
+          }
+          return old.apply(this, args);
+        };
+      }, failure);
+      await click("action", "Check paused");
+      await restored();
+    }
+    await tabOffer();
+    await tabConsent();
+    await page.evaluate(async () => {
+      const f = await find(system, "version");
+      await file(system, "version", (await read(f, 512)).replace("PRIVATE", "REPLACED"));
+    });
+    await click("action", "Check paused");
+    await restored();
+    await tabOffer();
+    await page.evaluate(async () => {
+      const extra = await drive.getDirectoryHandle(".adds", { create: true });
+      await file(extra, "note", "keep");
+    });
+    await tabConsent();
+    await click("action", staged);
+    await pick("The diagnostic update is pending");
+    await click("action", "Diagnostic install cancelled");
+    assert.equal(
+      await page.evaluate(async () => read(await find(await find(drive, ".adds", true), "note"), 16)),
+      "keep",
+    );
+    await tabSetup();
+    await page.evaluate(() => file(system, "Kobo.tgz", "another update"));
+    await pick(hold);
+    assert.equal(
+      await page.evaluate(async () => read(await find(system, "Kobo.tgz"), 64)),
+      "another update",
+    );
+    await tabSetup();
+    await tabReport();
+    await pick("Diagnostic recorded");
+    await page.click("#backup");
+    await page.waitForFunction(() => document.getElementById("saved").textContent.includes("verified"));
+    await page.evaluate(async () => {
+      const w = await savedFile.createWritable();
+      await w.write("changed");
+      await w.close();
+    });
+    await stage("Check paused");
+    assert.ok(await page.evaluate(async () => !!(await find(testDir, "report.json"))));
+    await tabSetup();
+    await pick("The diagnostic update is pending");
+    await click("action", "Diagnostic install cancelled");
+    await restored();
+    await tabSetup();
+    await page.evaluate(() => system.removeEntry("Kobo.tgz"));
+    await pick("No diagnostic report");
+    await stage("USB cleanup complete");
+    await restored();
+    await tabSetup();
+    await tabReport("N367", 393);
+    await pick(hold);
+    await tabSetup();
+    await tabReport();
+    await pick("Diagnostic recorded");
+    await page.evaluate(() => {
+      window.showSaveFilePicker = () => find(testDir, "report.json");
+    });
+    await page.click("#backup");
+    await page.waitForFunction(() =>
+      document.getElementById("saved").textContent.includes("still on the Kobo"),
+    );
+    assert.ok(await page.isDisabled("#action"));
+    await page.evaluate(() => file(testDir, "foreign", "keep"));
+    await pick(hold);
+    await tabSetup();
+    await tabReport();
+    await pick("Diagnostic recorded");
+    await page.click("#backup");
+    await page.waitForFunction(() => document.getElementById("saved").textContent.includes("verified"));
+    await page.evaluate(() => file(testDir, "report.json", "changed"));
+    await stage("Check paused");
+    assert.equal(
+      await page.evaluate(async () => read(await find(testDir, "report.json"), 64)),
+      "changed",
+    );
+    console.log(
+      "Qt 6: mismatches, conflicts, bad package, rollback, cancellation, missing and changed reports passed",
+    );
+  }
   assert.deepEqual(errors, []);
   console.log("Refusals, consent, rollback, cleanup and report privacy passed");
 }

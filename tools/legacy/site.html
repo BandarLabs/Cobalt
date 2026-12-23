@@ -7,7 +7,7 @@
 <meta name="robots" content="noindex,nofollow,noarchive">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-__JS_HASH__'; style-src 'self' 'sha256-__CSS_HASH__'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
-<title>Check an older Kobo · Cobalt volunteer pilot</title>
+<title>Check your Kobo · Cobalt volunteer pilot</title>
 <link rel="icon" href="../logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../site.css">
 <link rel="stylesheet" href="../install/install.css">
@@ -30,6 +30,12 @@
 .tool .steps p.bad { color: var(--stop); }
 #content label { cursor: pointer; }
 [hidden] { display: none !important; }
+#attended { margin-top: 16px; }
+#attended summary { cursor: pointer; font-weight: bold; }
+#attended > * + * { display:block; margin-top: 12px; }
+#attended input:not([type="checkbox"]) { max-width: 100%; width: 100%; height: auto; font: inherit; padding: 8px; }
+#attended input[type="text"] { border:1px solid #777; }
+#verified, #saved { overflow-wrap:anywhere; }
 </style>
 </head>
 <body>
@@ -37,10 +43,10 @@ __HEADER__
 <main class="wrap tool">
   <p class="pilot">Volunteer pilot</p>
   <h1>Check your Kobo</h1>
-  <p class="lede">Find your model and firmware without changing your reader. The optional test checks whether one small program can run in isolation. It doesn’t install Cobalt.</p>
+  <p class="lede">Find your model and firmware without changing your reader. The optional checks cover app isolation on older readers and hardware diagnostics on selected newer readers.</p>
   <div class="banner">
     <strong>Use a backed-up spare with the organizer present.</strong>
-    <p>The on-reader test runs with administrator access. It can freeze your Kobo or cause data loss. On an unmodified reader it also installs a temporary menu that may need help to remove.</p>
+    <p>The on-reader test runs with administrator access. It can freeze your Kobo or cause data loss. It may install a temporary menu or tab. A startup failure can require a factory reset.</p>
   </div>
   <ol class="steps" id="steps">
     <li>
@@ -59,15 +65,15 @@ __HEADER__
     </li>
     <li aria-disabled="true">
       <div><h2>Review your model and choose whether to test</h2>
-        <p>You can stop after checking the model. The optional test needs a supported reader and firmware 4.6 or later in the 4.x series.</p></div>
+        <p>You can stop after checking the model. Eligible 4.x readers can run an isolation check. On 5.x and 6.x, the diagnostic needs an exact model and firmware match and a file from the organizer.</p></div>
     </li>
     <li aria-disabled="true">
       <div><h2>Run the check and remove the test files</h2>
-        <p>Follow the steps on this page. A stock reader normally needs two restarts and one USB reconnection. Keep this tab open.</p></div>
+        <p>Follow the steps on this page. Allow time for two restarts and one USB reconnection. Keep this tab open.</p></div>
     </li>
   </ol>
   <div class="aside">
-    <p><strong>What a pass means.</strong> One test program started under supervision and passed a short set of checks. This doesn’t qualify the reader for Cobalt or test full apps, the screen, touch or battery life. USB cannot verify removal of system files.</p>
+    <p><strong>What the results mean.</strong> A 4.x pass covers one supervised program. A 5.x or 6.x report records hardware and services. Neither proves that full apps, screen updates or touch gestures work. USB cannot verify removal of system files.</p>
     <details><summary>Privacy and test results</summary>
       <p>The check runs locally. This page doesn’t upload reader information. Share only the short result with the organizer. Never post a serial number or a photo of your settings.</p>
       <p>If the reader freezes or cleanup fails, stop and ask the organizer for help. Don’t factory reset.</p>

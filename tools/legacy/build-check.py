@@ -52,6 +52,8 @@ subprocess.run([
 ], check=True)
 binary = probe.read_bytes()
 template = Path(__file__).with_name("check.html").read_text(encoding="utf-8")
+tab_script = Path(__file__).with_name("tab-check.js").read_text(encoding="utf-8")
+template = template.replace("/* TAB_DIAGNOSTIC */", tab_script)
 page = (template.replace("__ARM_BASE64__", base64.b64encode(binary).decode("ascii"))
         .replace("__NICKELMENU__", base64.b64encode(archive).decode("ascii"))
         .replace("__NOTICE__", html.escape(notice.decode("utf-8")))
