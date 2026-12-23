@@ -11,11 +11,12 @@
 //! takes the reader's memory and, on a device with no swap and no fan, the
 //! reader with it.
 
+mod resample;
 pub mod sleep;
 
-use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, RgbImage};
+use resample::{resample, Window};
 use std::fmt;
 use std::io::Cursor;
 
@@ -422,23 +423,17 @@ impl Picture {
             )
         };
         checked_pixels(scaled_width, scaled_height)?;
-        let source = image::GrayImage::from_raw(self.width, self.height, self.grey.clone())
-            .ok_or_else(|| ImageError::Undecodable("the picture is not its own size".to_owned()))?;
-        let scaled =
-            image::imageops::resize(&source, scaled_width, scaled_height, FilterType::Lanczos3);
-        let left = (scaled_width - width) / 2;
-        let top = (scaled_height - height) / 2;
-        let cropped = image::imageops::crop_imm(&scaled, left, top, width, height).to_image();
-        let mut picture = Self::from_grey(width, height, cropped.into_raw())?;
+        let (from, to) = ((self.width, self.height), (scaled_width, scaled_height));
+        let window = Window {
+            left: (scaled_width - width) / 2,
+            top: (scaled_height - height) / 2,
+            width,
+            height,
+        };
+        let grey = resample::<1>(&self.grey, from, to, window);
+        let mut picture = Self::from_grey(width, height, grey)?;
         if let Some(colour) = &self.colour {
-            let source =
-                RgbImage::from_raw(self.width, self.height, colour.clone()).ok_or_else(|| {
-                    ImageError::Undecodable("the colour is not its own size".to_owned())
-                })?;
-            let scaled =
-                image::imageops::resize(&source, scaled_width, scaled_height, FilterType::Lanczos3);
-            let cropped = image::imageops::crop_imm(&scaled, left, top, width, height).to_image();
-            picture.colour = Some(cropped.into_raw());
+            picture.colour = Some(resample::<3>(colour, from, to, window));
         }
         Ok(picture)
     }
@@ -453,36 +448,24 @@ impl Picture {
             return Ok(self.clone());
         }
         checked_pixels(target_width, target_height)?;
-        let source = image::GrayImage::from_raw(self.width, self.height, self.grey.clone())
-            .ok_or_else(|| ImageError::Undecodable("the picture is not its own size".to_owned()))?;
-        let scaled =
-            image::imageops::resize(&source, target_width, target_height, FilterType::Lanczos3);
+        let (from, to) = ((self.width, self.height), (target_width, target_height));
+        let window = Window {
+            left: 0,
+            top: 0,
+            width: target_width,
+            height: target_height,
+        };
         // The colour plane is resampled on its own with the same filter, so a
         // grey picture pays nothing and a colour one keeps its two planes the
         // same size.
-        let colour = match &self.colour {
-            Some(colour) => {
-                let source = RgbImage::from_raw(self.width, self.height, colour.clone())
-                    .ok_or_else(|| {
-                        ImageError::Undecodable("the colour is not its own size".to_owned())
-                    })?;
-                Some(
-                    image::imageops::resize(
-                        &source,
-                        target_width,
-                        target_height,
-                        FilterType::Lanczos3,
-                    )
-                    .into_raw(),
-                )
-            }
-            None => None,
-        };
         Ok(Self {
             width: target_width,
             height: target_height,
-            grey: scaled.into_raw(),
-            colour,
+            grey: resample::<1>(&self.grey, from, to, window),
+            colour: self
+                .colour
+                .as_ref()
+                .map(|colour| resample::<3>(colour, from, to, window)),
         })
     }
 

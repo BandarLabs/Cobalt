@@ -257,6 +257,7 @@ fn parse_spine(
     let package = read_package(&text_of(&archive.read(&package_at)?));
     let base = directory_of(&package_at);
     let publisher_styles = stylesheets_of(&archive, &package, &base);
+    let book_styles = crate::html::BookStyles::new(&publisher_styles.css);
 
     let mut builder = Builder::keeping_line_breaks();
     name_the_book(&mut builder, &package);
@@ -298,9 +299,9 @@ fn parse_spine(
         let Ok(bytes) = archive.read(&name) else {
             continue;
         };
-        let part = crate::html::parse_within(
+        let (part, _) = crate::html::parse_styled(
             &strip_toc(&text_of(&bytes)),
-            &publisher_styles.css,
+            &book_styles,
             crate::html::Allowance {
                 pictures: allowance.pictures.saturating_sub(formulae.len()),
             },

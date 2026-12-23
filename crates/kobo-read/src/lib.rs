@@ -1447,6 +1447,11 @@ impl Reader {
         if self.layout_pending() {
             self.panel = *panel;
             self.start_layout();
+        } else if self.panel == *panel {
+            // The pages are already cut for this panel, and the block is on
+            // one of them. Cutting them again made a tap in the contents of
+            // a long novel take as long as opening it.
+            self.page = self.page_holding_place(block, 0);
         } else {
             self.repaginate(panel);
         }
@@ -4467,6 +4472,19 @@ fn force_page_break(pages: &mut Vec<Vec<Piece>>, page: &mut Vec<Piece>, used: &m
     }
 }
 
+/// Where `text` first is in `source`, looked for first where it nearly always
+/// is: at the start, after the spaces the line before it was broken at.
+///
+/// Preparing a search costs more than the comparison that answers it, and it
+/// is asked of every line of the book.
+fn find_next(source: &str, text: &str) -> Option<usize> {
+    let rest = source.trim_start();
+    if !text.is_empty() && !text.starts_with(char::is_whitespace) && rest.starts_with(text) {
+        return Some(source.len() - rest.len());
+    }
+    source.find(text)
+}
+
 /// A stretch of a piece's text that is a stretch of its block as written.
 struct Run {
     /// Where it starts in the piece's text.
@@ -4486,7 +4504,7 @@ struct Run {
 /// not come from this text as it stands.
 fn runs_in_source(source: &str, from: usize, text: &str, lines: Option<usize>) -> Option<Vec<Run>> {
     if lines.is_none() {
-        let start = from + source.get(from..)?.find(text)?;
+        let start = from + find_next(source.get(from..)?, text)?;
         return Some(vec![Run {
             within: 0,
             source: start,
@@ -4497,7 +4515,7 @@ fn runs_in_source(source: &str, from: usize, text: &str, lines: Option<usize>) -
     let mut within = 0;
     let mut runs = Vec::new();
     for line in text.split('\n') {
-        let start = at + source.get(at..)?.find(line)?;
+        let start = at + find_next(source.get(at..)?, line)?;
         runs.push(Run {
             within,
             source: start,
@@ -5712,7 +5730,7 @@ fn line_offsets(text: &str, lines: &[String]) -> Option<Vec<(usize, usize)>> {
     lines
         .iter()
         .map(|line| {
-            let start = at + text.get(at..)?.find(line.as_str())?;
+            let start = at + find_next(text.get(at..)?, line)?;
             at = start + line.len();
             Some((start, at))
         })
