@@ -626,6 +626,18 @@ pub fn fitted_size(source: (u32, u32), width: u32, height: u32) -> (u32, u32) {
     }
 }
 
+/// Whether a picture is stored the way up it is meant to be seen, read from
+/// its header. False for one that cannot be read.
+#[must_use]
+pub fn stands_upright(bytes: &[u8]) -> bool {
+    ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_decoder().ok())
+        .and_then(|mut decoder| decoder.orientation().ok())
+        .is_some_and(|orientation| orientation == Orientation::NoTransforms)
+}
+
 /// Keep the RGB plane only when the target display can use it.
 ///
 /// # Errors
@@ -686,6 +698,19 @@ fn backing(luma: &image::GrayAlphaImage, reader: bool) -> u32 {
     }
 }
 
+/// Whether every pixel is whole paper or whole ink at eight bits a channel,
+/// as in any photograph and any scan.
+///
+/// There is nothing to lay such a picture over, so its pixels are the answer
+/// as they were decoded. Working them out through the steps transparency
+/// needs held up to thirteen bytes for each at once, against the four kept.
+fn opaque(image: &DynamicImage) -> bool {
+    matches!(
+        image,
+        DynamicImage::ImageLuma8(_) | DynamicImage::ImageRgb8(_)
+    )
+}
+
 fn decode_grey(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(ImageError::TooManyBytes { bytes: bytes.len() });
@@ -728,6 +753,10 @@ fn decode_grey(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
     // one, so compositing commutes with it) at half the peak memory. A source
     // at `MAX_PIXELS` is twenty-five megabytes as RGBA and twelve as grey with
     // alpha, on a device with no swap.
+    if opaque(&image) {
+        let grey = image.into_luma8();
+        return Picture::from_grey(grey.width(), grey.height(), grey.into_raw());
+    }
     let luma = image.to_luma_alpha8();
     let paper = backing(&luma, contrast);
     let mut grey = Vec::with_capacity(luma.width() as usize * luma.height() as usize);
@@ -747,8 +776,8 @@ fn decode_grey(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
 /// on a greyscale reader either way. Transparency is composited onto white
 /// per channel before anything else, for the reason given in [`decode`].
 ///
-/// Costs more memory than [`decode`] at its peak, four bytes a pixel rather
-/// than two, which is why it is a separate function and not a flag: a reader
+/// Costs more memory than [`decode`], four bytes a pixel rather than one,
+/// which is why it is a separate function and not a flag: a reader
 /// without a colour panel has no reason to pay it.
 ///
 /// # Errors
@@ -787,6 +816,13 @@ fn decode_rgb(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
         .map_err(|error| ImageError::Undecodable(error.to_string()))?;
     image.apply_orientation(orientation);
 
+    if opaque(&image) {
+        let grey = image.to_luma8().into_raw();
+        let rgb = image.into_rgb8();
+        let mut picture = Picture::from_grey(rgb.width(), rgb.height(), grey)?;
+        picture.colour = Some(rgb.into_raw());
+        return Ok(picture);
+    }
     let rgba = image.to_rgba8();
     let (width, height) = rgba.dimensions();
     let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
@@ -818,6 +854,43 @@ mod tests {
     };
     use image::{DynamicImage, ImageFormat, RgbImage, RgbaImage};
     use std::io::Cursor;
+
+    /// The same picture with and without a transparency channel, which only
+    /// one of the two ways through the decoder looks at.
+    #[test]
+    fn an_opaque_picture_decodes_to_the_same_bytes_with_or_without_its_alpha() {
+        let encoded = |image: DynamicImage| {
+            let mut bytes = Cursor::new(Vec::new());
+            image.write_to(&mut bytes, ImageFormat::Png).expect("png");
+            bytes.into_inner()
+        };
+        let rgb = RgbImage::from_fn(256, 256, |x, y| {
+            let blue = (x * 31 + y * 17) % 256;
+            image::Rgb([x, y, blue].map(|value| u8::try_from(value).unwrap()))
+        });
+        let grey =
+            image::GrayImage::from_fn(256, 4, |x, _| image::Luma([u8::try_from(x).unwrap()]));
+        for (plain, with_alpha) in [
+            (
+                encoded(DynamicImage::ImageRgb8(rgb.clone())),
+                encoded(DynamicImage::ImageRgba8(
+                    DynamicImage::ImageRgb8(rgb).to_rgba8(),
+                )),
+            ),
+            (
+                encoded(DynamicImage::ImageLuma8(grey.clone())),
+                encoded(DynamicImage::ImageLumaA8(
+                    DynamicImage::ImageLuma8(grey).to_luma_alpha8(),
+                )),
+            ),
+        ] {
+            assert_eq!(decode(&plain).unwrap(), decode(&with_alpha).unwrap());
+            assert_eq!(
+                decode_colour(&plain).unwrap(),
+                decode_colour(&with_alpha).unwrap()
+            );
+        }
+    }
 
     /// A real four by four JPEG, so the decoder is exercised against a file
     /// rather than against a mock of one.

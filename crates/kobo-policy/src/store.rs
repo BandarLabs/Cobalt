@@ -186,8 +186,15 @@ impl Store {
     }
 
     fn list(root: &Path) -> StoreResult {
-        let mut keys = Self::names(root);
+        // A cache key is one an application already knows how to do without,
+        // so where there is not room for every name it is those that go.
+        let (cached, mut keys): (Vec<_>, Vec<_>) = Self::names(root)
+            .into_iter()
+            .partition(|key| is_cache_key(key));
+        let left = MAX_LISTED_KEYS.saturating_sub(keys.len());
+        keys.extend(cached.into_iter().take(left));
         keys.truncate(MAX_LISTED_KEYS);
+        keys.sort();
         StoreResult::Keys(keys)
     }
 
@@ -225,10 +232,20 @@ impl Store {
     ///
     /// A file whose age cannot be read sorts oldest, so a directory the clock
     /// went backwards on still shrinks rather than growing without limit.
+    ///
+    /// Several go at once. Finding the oldest asks the card for the age of
+    /// every file, and at the cap that would come with every cover kept.
     fn evict(root: &Path, keep: usize) -> std::io::Result<()> {
-        let mut cached: Vec<(SystemTime, String)> = Self::names(root)
+        let cached: Vec<String> = Self::names(root)
             .into_iter()
             .filter(|key| is_cache_key(key))
+            .collect();
+        if cached.len() <= keep {
+            return Ok(());
+        }
+        let keep = keep.saturating_sub(EVICTED_TOGETHER - 1);
+        let mut cached: Vec<(SystemTime, String)> = cached
+            .into_iter()
             .map(|key| {
                 let written = fs::metadata(root.join(&key))
                     .and_then(|data| data.modified())
@@ -236,9 +253,6 @@ impl Store {
                 (written, key)
             })
             .collect();
-        if cached.len() <= keep {
-            return Ok(());
-        }
         cached.sort();
         for (_, key) in &cached[..cached.len() - keep] {
             match fs::remove_file(root.join(key)) {
@@ -250,6 +264,9 @@ impl Store {
         Ok(())
     }
 }
+
+/// How many cache entries make room for the ones that follow.
+const EVICTED_TOGETHER: usize = 16;
 
 fn write_then_rename(temporary: &Path, final_path: &Path, value: &[u8]) -> std::io::Result<()> {
     {
@@ -592,10 +609,34 @@ mod tests {
             StoreResult::Saved { .. }
         ));
         let after = keys(&store);
-        assert_eq!(after.len(), MAX_CACHE_KEYS);
+        assert_eq!(after.len(), MAX_CACHE_KEYS + 1 - EVICTED_TOGETHER);
         assert!(after.contains(&"cache.newest".to_owned()));
         assert!(!after.contains(&"cache.cover000".to_owned()));
-        assert!(after.contains(&"cache.cover001".to_owned()));
+        let first = format!("cache.cover{EVICTED_TOGETHER:03}");
+        assert!(after.contains(&first), "and no more than that");
+        assert!(!after.contains(&format!("cache.cover{:03}", EVICTED_TOGETHER - 1)));
+    }
+
+    /// An application built against an older runtime refuses a longer listing
+    /// than it knew, and what it lists its keys for is the durable ones.
+    #[test]
+    fn a_listing_names_every_durable_key_however_much_artwork_is_kept() {
+        let root = temporary_root();
+        let store = Store::new(&root);
+        fs::create_dir_all(&root).unwrap();
+        for index in 0..MAX_CACHE_KEYS {
+            fs::write(root.join(format!("cache.c{index:03}")), b"art").unwrap();
+        }
+        for index in 0..MAX_STORE_KEYS {
+            fs::write(root.join(format!("place{index:03}")), b"page").unwrap();
+        }
+        let StoreResult::Keys(listed) = store.handle(&StoreRequest::List) else {
+            panic!("a listing");
+        };
+        assert_eq!(listed.len(), MAX_LISTED_KEYS);
+        let durable = listed.iter().filter(|key| !is_cache_key(key)).count();
+        assert_eq!(durable, MAX_STORE_KEYS);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
