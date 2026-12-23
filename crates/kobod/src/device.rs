@@ -2949,7 +2949,7 @@ fn ask_consent(
 
     let (sender, events) = mpsc::channel();
     taps.set(Some(sender));
-    let layout = screen.layout_with(&metrics, &chrome);
+    let layout = screen.layout_shown(&metrics, &chrome);
     let deadline = Instant::now() + CONSENT_PATIENCE;
     let decision = loop {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -3644,7 +3644,7 @@ fn answer_awake(
     );
     let shown = shown.unwrap_or(&question.drawn);
     let action = shown
-        .layout_with(&metrics_for(shown).oriented(app.orientation), chrome)
+        .layout_shown(&metrics_for(shown).oriented(app.orientation), chrome)
         .hit_test(x, y);
     let result = match action {
         Some(AWAKE_OK) => {
@@ -3798,7 +3798,7 @@ fn answer_sender(
         &drawn
     };
     let answer = match shown
-        .layout_with(&metrics_for(shown).oriented(app.orientation), chrome)
+        .layout_shown(&metrics_for(shown).oriented(app.orientation), chrome)
         .hit_test(x, y)
     {
         Some(SENDER_ALLOW) => kobod::callers::Answer::Allowed,
@@ -5833,7 +5833,7 @@ fn host_applications(
                                             y,
                                         );
                                         let layout = screen
-                                            .layout_with(&physical.oriented(orientation), &chrome);
+                                            .layout_shown(&physical.oriented(orientation), &chrome);
                                         open.touch(&layout, x, y)
                                     }
                                     _ => kobod::switcher::Outcome::PutAway,
@@ -5992,7 +5992,7 @@ fn host_applications(
                                     );
                                     let metrics = metrics_for(current);
                                     let logical_metrics = metrics.oriented(orientation);
-                                    let layout = current.layout_with(&logical_metrics, &chrome);
+                                    let layout = current.layout_shown(&logical_metrics, &chrome);
                                     if sweeper.grab(&layout, logical_x, logical_y).is_some() {
                                         let mut page = current.clone();
                                         page.lift_selection_menu(
@@ -6398,7 +6398,7 @@ fn host_applications(
                                 // its words are still there, and otherwise
                                 // the sweep is over and so is the gesture.
                                 let mut screen = if sweeper.is_drawing() {
-                                    let layout = screen.layout_with(
+                                    let layout = screen.layout_shown(
                                         &metrics_for(&screen).oriented(apps[index].orientation),
                                         &chrome,
                                     );
@@ -9770,7 +9770,7 @@ fn escape_route(
     let current = app.screen.as_ref()?;
     let chrome = chrome_for(current, app.path == home, status, appearance_of(display));
     let shown = shown_screen(app, current.clone(), &chrome);
-    let layout = shown.layout_with(&metrics_for(&shown).oriented(app.orientation), &chrome);
+    let layout = shown.layout_shown(&metrics_for(&shown).oriented(app.orientation), &chrome);
     kobod::switcher::escape(&shown, &layout, &chrome)
 }
 
@@ -10800,7 +10800,7 @@ fn resolve_touch(
         x,
         y,
     );
-    let layout = screen.layout_with(&metrics, chrome);
+    let layout = screen.layout_shown(&metrics, chrome);
     if let TouchEvent::Pinch { zoom_in, .. } = event {
         let hit = layout.hit_pinch(x, y, zoom_in);
         return Some((hit, format!("pinch -> {hit:?}")));
@@ -10897,7 +10897,7 @@ fn page_key_message(
     chrome: &Chrome,
     forward: bool,
 ) -> Option<kobo_protocol::Message> {
-    match screen.layout_with(&metrics_for(screen), chrome).page_turns {
+    match screen.layout_shown(&metrics_for(screen), chrome).page_turns {
         kobo_ui::PagingState::Declared(turns) => Some(kobo_protocol::Message::Action {
             action: if forward { turns.next } else { turns.previous },
         }),
@@ -11055,7 +11055,7 @@ fn shown_layout(
     display: &DisplaySession,
     x: u32,
     y: u32,
-) -> Option<(kobo_ui::Layout, i32, i32)> {
+) -> Option<(std::rc::Rc<kobo_ui::Layout>, i32, i32)> {
     if app.asking_awake.is_some()
         || app.asking_sender.is_some()
         || app.typing.is_some()
@@ -11075,7 +11075,7 @@ fn shown_layout(
         i32::try_from(x).ok()?,
         i32::try_from(y).ok()?,
     );
-    let layout = screen.layout_with(&metrics_for(&screen).oriented(app.orientation), &chrome);
+    let layout = screen.layout_shown(&metrics_for(&screen).oriented(app.orientation), &chrome);
     Some((layout, x, y))
 }
 
@@ -11106,7 +11106,7 @@ fn text_hold_for_oriented(
     let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
         return None;
     };
-    let layout = screen.layout_with(&metrics_for(screen).oriented(orientation), chrome);
+    let layout = screen.layout_shown(&metrics_for(screen).oriented(orientation), chrome);
     layout.text_gesture(x, y, held)
 }
 
@@ -11551,7 +11551,7 @@ fn type_into(
         y,
     );
     let action = screen
-        .layout_with(&metrics_for(screen).oriented(app.orientation), chrome)
+        .layout_shown(&metrics_for(screen).oriented(app.orientation), chrome)
         .hit_test(x, y);
     step_field(app, screen, action.is_some(), |field| {
         action.and_then(|action| field.press(action))
@@ -11886,34 +11886,24 @@ impl Painter {
         };
 
         let started = Instant::now();
-        // Convert and write only the rows the transition touches. The write
-        // path runs at a few megabytes per second on the i.MX6's uncached
-        // framebuffer, so writing the whole screen for every frame cost about
-        // 1.6 seconds per tap regardless of how small the change was.
+        // Convert and write only the rows the transition touches, a few at a
+        // time and straight out of the surface. The page used to be copied
+        // twice on its way, the second time at four bytes a pixel, and on a
+        // Clara BW touching those six new megabytes took longer than writing
+        // them.
         let out_of_surface = || "the transition region is not inside the surface".to_owned();
-        let frame = if let Some(order) = colour {
+        let (fence, converted) = if let Some(order) = colour {
             let rows = surface
                 .colour_rows(update.region)
                 .ok_or_else(out_of_surface)?;
-            RegionSnapshot::from_rgb_rows(display.geometry(), region, rows, order)
+            display.write_rgb_rows(region, rows, order)
         } else {
-            let x = usize::try_from(update.region.x).map_err(|_| out_of_surface())?;
-            let y = usize::try_from(update.region.y).map_err(|_| out_of_surface())?;
-            let width = usize::try_from(update.region.width).map_err(|_| out_of_surface())?;
-            let height = usize::try_from(update.region.height).map_err(|_| out_of_surface())?;
-            let mut gray = Vec::with_capacity(width.saturating_mul(height));
-            for row in 0..height {
-                let start = (y + row) * surface.width + x;
-                let end = start + width;
-                gray.extend_from_slice(surface.pixels.get(start..end).ok_or_else(out_of_surface)?);
-            }
-            RegionSnapshot::from_grayscale(display.geometry(), region, &gray)
+            let rows = surface
+                .grey_rows(update.region)
+                .ok_or_else(out_of_surface)?;
+            display.write_grey_rows(region, rows)
         }
-        .map_err(|error| format!("prepare the frame: {error}"))?;
-        let converted = started.elapsed();
-        let fence = display
-            .restore_timed(&frame)
-            .map_err(|error| format!("write the frame: {error}"))?;
+        .map_err(|error| format!("write the frame: {error}"))?;
         let written = started.elapsed();
         let plan = RefreshPlan::new(
             region,
@@ -12413,7 +12403,7 @@ fn describe_shown(
     turn: kobo_ui::LandscapeTurn,
 ) -> String {
     let physical = metrics_for(screen);
-    let layout = screen.layout_with(&physical.oriented(orientation), chrome);
+    let layout = screen.layout_shown(&physical.oriented(orientation), chrome);
     let lines = kobod::developer::describe(&layout, |rect| {
         physical_feedback_rect(rect, orientation, turn, &physical)
     });
