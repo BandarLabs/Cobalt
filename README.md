@@ -40,7 +40,7 @@ over Wi-Fi, and your Kobo's own reader stays as it was.
 > listed in the
 > [device support matrix](docs/DEVICES.md#device-support-matrix). Other Kobos
 > can run it too: Cobalt lists what has not been tested and asks once before
-> it starts. Kobo firmware 5.x is not supported. Cobalt is not affiliated with
+> it starts. Standard installation requires Kobo firmware 4.x. Cobalt is not affiliated with
 > Rakuten Kobo.
 
 ## Install

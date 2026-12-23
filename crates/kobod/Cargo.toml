@@ -40,5 +40,6 @@ kobo-comic = { path = "../kobo-comic" }
 workspace = true
 
 [features]
+qt6-pilot = ["device-write", "kobo-hal/qt6-pilot"]
 default = []
 device-write = ["kobo-hal/device-write"]

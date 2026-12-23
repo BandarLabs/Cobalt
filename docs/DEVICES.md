@@ -39,14 +39,15 @@ direction, panel refresh behavior, or recovery after Cobalt takes ownership of
 the device. Those claims require owner-attended hardware runs; simulator and
 fixture results are not substitutes.
 
-Firmware branches not listed here have not been reviewed on that model, and
-neither have devices missing from the table. Both still start, after the owner
-has been told what is untested and has agreed. `kobo setup` installs on them
-too, and says what is untested before asking to continue. Apart from the
-display families listed under *Which families* below, only firmware 5.x is
-refused, because NickelMenu cannot start Cobalt there. What that notice cannot
-do is turn either into tested hardware: adding a row still takes a read-only
-probe and the applicable attended evidence.
+Standard installation requires 4.x firmware and a supported display family.
+On an unlisted 4.x branch or model the installer explains the missing evidence
+and asks whether to continue. A table entry still needs a read-only probe
+and the applicable attended hardware checks.
+
+The separate [Qt 6 tab pilot](../tools/cobalt-tab/README.md) is for hardware
+testing on selected builds. The regular installer and runtime
+continue to refuse these generations. No physical results for the pilot are
+included in this matrix.
 
 ### Elipsa 2E portrait orientations
 

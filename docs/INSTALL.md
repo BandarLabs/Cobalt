@@ -5,7 +5,9 @@ How to install Cobalt on a Kobo, fix common problems, update it and remove it.
 Cobalt is tested on the models and firmware in the
 [device support matrix](DEVICES.md#device-support-matrix). On another model or
 firmware, Cobalt shows what has not been tested and asks before it starts.
-Kobo firmware 5.x is not supported.
+Standard installation requires firmware 4.x. The separate
+[Qt 6 tab pilot](../tools/cobalt-tab/README.md) is experimental and
+requires an attended hardware test. Do not downgrade to install Cobalt.
 
 ## What you need
 

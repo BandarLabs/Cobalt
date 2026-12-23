@@ -1660,6 +1660,8 @@ pub fn present(
 
     // Everything that can fail happens before the reader is stopped.
     let reader = Reader::find().map_err(|error| error.to_string())?;
+    #[cfg(feature = "qt6-pilot")]
+    let pilot_pipe = crate::tab_pilot::prepare(&reader)?;
     wait_for_nickel_menu(reader.pid());
     // Taken now, while the menu that started this session is known to work,
     // so the end of the session can undo its own interruption of NickelMenu
@@ -1685,6 +1687,10 @@ pub fn present(
     // The profile is not known yet, so the light is recorded by the plain
     // rule every measured reader uses; a profile that steers it elsewhere
     // records that control as well, below.
+    #[cfg(feature = "qt6-pilot")]
+    if pilot_pipe.is_some() {
+        fs::write(state.join("tab-pilot"), b"reboot").map_err(|e| e.to_string())?;
+    }
     let plain_light = kobo_hal::frontlight::Frontlight::open();
     if let Some(light) = &plain_light {
         light
@@ -1702,11 +1708,17 @@ pub fn present(
     // its own calibration is used. A calibration from an earlier launch is
     // adopted here, before the touch panel is taken, so the session never
     // maps a tap through the starting point at all.
-    let (display, standing) = DisplaySession::open_including_untested(
-        Some(OWNER_UNLOCK_PHRASE),
-        kobo_profile::TouchTransform::Direct,
-    )
-    .map_err(|error| format!("open display: {error}"))?;
+    let open_display = || {
+        #[cfg(feature = "qt6-pilot")]
+        if let Some(report) = crate::tab_pilot::REPORT.get() {
+            return DisplaySession::open_tab_pilot(Some(OWNER_UNLOCK_PHRASE), report);
+        }
+        DisplaySession::open_including_untested(
+            Some(OWNER_UNLOCK_PHRASE),
+            kobo_profile::TouchTransform::Direct,
+        )
+    };
+    let (display, standing) = open_display().map_err(|error| format!("open display: {error}"))?;
     if standing == kobo_profile::Standing::Unmeasured {
         if let Some(mapping) =
             crate::touch_calibration::stored(Path::new(COBALT_ROOT), display.snapshot())
@@ -1796,7 +1808,13 @@ pub fn present(
     wifi_trace.checkpoint(WifiTraceEvent::NickelStopped);
     // The firmware goes on reporting hardware events to the reader that was
     // just stopped. Read and dropped from here until it is started again.
+    #[cfg(not(feature = "qt6-pilot"))]
     let status_drain = kobo_hal::reader::StatusDrain::start();
+    #[cfg(feature = "qt6-pilot")]
+    let status_drain = match pilot_pipe {
+        Some(pipe) => kobo_hal::reader::StatusDrain::drain(pipe),
+        None => kobo_hal::reader::StatusDrain::start(),
+    };
     if status_drain.is_none() {
         trace("the firmware's hardware reports are not being read");
     }
@@ -2049,7 +2067,7 @@ pub fn present(
     let captured_supplicant_release_failed = if profile.reap_nickel_supplicant {
         trace("stopping the captured leftover supplicant before the reader returns");
         if let Err(error) =
-            network.release_captured(kobo_hal::network::SUPPLICANT_EXECUTABLE, STOP_GRACE)
+            network.release_captured(kobo_hal::network::supplicant_executable(), STOP_GRACE)
         {
             trace(&format!("the leftover supplicant would not stop: {error}"));
             true
@@ -4379,15 +4397,27 @@ fn host_applications(
             println!("stop requests will not be caught ({error}); kill needs the watchdog");
         }
     }
-    watch_for_stale_software(&sender);
-    keep_the_cable_link();
-    watch_for_developer(&sender);
+    // No OTA, USB gadget, developer control, swap or kernel suspend in
+    // a first tab trial. A regular release cannot replace the pilot.
+    let trial = cfg!(feature = "qt6-pilot")
+        && display
+            .snapshot()
+            .identity
+            .firmware_version
+            .as_deref()
+            .is_some_and(|v| !kobo_profile::launchable_generation(v));
+    if !trial {
+        watch_for_stale_software(&sender);
+        keep_the_cable_link();
+        watch_for_developer(&sender);
+    }
 
     let kernel = kobo_hal::sleep::KernelSleep::open();
-    let proven = matches!(
-        kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family),
-        Some(kobo_hal::sleep::Family::MediaTek)
-    );
+    let proven = !trial
+        && matches!(
+            kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family),
+            Some(kobo_hal::sleep::Family::MediaTek)
+        );
     // Set up before the first application starts, and held out here, past
     // the loop below, so it is taken down only after every application has
     // been stopped. Taking swap down makes the kernel bring back every page
@@ -4398,7 +4428,8 @@ fn host_applications(
     // to nothing left in it. The readers sleeping in place was measured on
     // are the ones the swap was measured on, so the same word decides its
     // default.
-    let swap = SessionSwap::start(kobod::memory::swap_chosen(Path::new(COBALT_ROOT), proven));
+    let swap =
+        SessionSwap::start(!trial && kobod::memory::swap_chosen(Path::new(COBALT_ROOT), proven));
 
     let result = (|| -> Result<String, String> {
         let front = start_application(&mut apps, &mut next_id, &home, whole_screen, &sender)?;
@@ -4496,7 +4527,9 @@ fn host_applications(
                 "the sleep default was not noted for Settings: {error}"
             ));
         }
-        let kernel_sleep = if kobod::power::sleep_in_place_chosen(Path::new(COBALT_ROOT), proven) {
+        let kernel_sleep = if !trial
+            && kobod::power::sleep_in_place_chosen(Path::new(COBALT_ROOT), proven)
+        {
             say(
                 match kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family) {
                     Some(kobo_hal::sleep::Family::MediaTek) => "sleeping in place is on",
