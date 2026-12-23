@@ -584,6 +584,48 @@ impl DisplaySession {
         Ok(timing)
     }
 
+    /// Writes rendered grey rows into `region`, once nothing still being
+    /// shown overlaps it, as [`Self::restore_timed`] does for a snapshot.
+    ///
+    /// Also answers how long converting the pixels took, which is part of the
+    /// write and not beside it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the work lock is unavailable, an overlapping
+    /// update cannot be completed, the rows are not the region's, or the
+    /// framebuffer write fails.
+    pub fn write_grey_rows<'a>(
+        &self,
+        region: Rect,
+        rows: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Result<(RefreshFenceTiming, Duration), DisplayError> {
+        let mut work = self.lock_panel_work()?;
+        let timing =
+            self.finish_matching(&mut work, |unfinished| unfinished.region.intersects(region))?;
+        let converting = surface::write_grey_rows(&self.framebuffer, self.geometry, region, rows)?;
+        Ok((timing, converting))
+    }
+
+    /// [`Self::write_grey_rows`] for rows of RGB.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::write_grey_rows`].
+    pub fn write_rgb_rows<'a>(
+        &self,
+        region: Rect,
+        rows: impl IntoIterator<Item = &'a [u8]>,
+        order: surface::ChannelOrder,
+    ) -> Result<(RefreshFenceTiming, Duration), DisplayError> {
+        let mut work = self.lock_panel_work()?;
+        let timing =
+            self.finish_matching(&mut work, |unfinished| unfinished.region.intersects(region))?;
+        let converting =
+            surface::write_rgb_rows(&self.framebuffer, self.geometry, region, rows, order)?;
+        Ok((timing, converting))
+    }
+
     /// Submits one hardware update for `plan` and waits for it to complete.
     ///
     /// A fresh high-entropy marker is generated for every update. Markers are a
