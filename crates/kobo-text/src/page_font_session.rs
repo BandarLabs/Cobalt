@@ -96,13 +96,12 @@ impl PageFontSession {
     pub fn from_bytes(regular: &[u8], bold: &[u8]) -> Result<Self, &'static str> {
         Ok(Self {
             regular: crate::shared_font(regular)?,
-            bold: if bold == crate::MONO_BOLD_FONT
-                && !(cfg!(debug_assertions)
-                    && std::env::var("KOBO_SIM_EAGER_MONO_BOLD").as_deref() == Ok("1"))
+            bold: if cfg!(debug_assertions)
+                && std::env::var("KOBO_SIM_EAGER_MONO_BOLD").as_deref() == Ok("1")
             {
-                Font::from_bytes_lazy(bold, FontSettings::default())?
-            } else {
                 Font::from_bytes(bold, FontSettings::default())?
+            } else {
+                Font::from_bytes_lazy(bold, FontSettings::default())?
             },
             italic: None,
             bold_italic: None,
@@ -123,8 +122,8 @@ impl PageFontSession {
     pub fn set_italic(&mut self, italic: &[u8], bold_italic: &[u8]) -> Result<(), &'static str> {
         let italic_bytes = italic;
         let bold_italic_bytes = bold_italic;
-        let italic = Font::from_bytes(italic, FontSettings::default())?;
-        let bold_italic = Font::from_bytes(bold_italic, FontSettings::default())?;
+        let italic = Font::from_bytes_lazy(italic, FontSettings::default())?;
+        let bold_italic = Font::from_bytes_lazy(bold_italic, FontSettings::default())?;
         self.italic_bytes = Some(italic_bytes.to_vec());
         self.bold_italic_bytes = Some(bold_italic_bytes.to_vec());
         self.italic = Some(italic);
@@ -154,7 +153,7 @@ impl PageFontSession {
             return Err("fallback face budget exceeded");
         }
         self.fallback
-            .push(Font::from_bytes(bytes, FontSettings::default())?);
+            .push(Font::from_bytes_lazy(bytes, FontSettings::default())?);
         self.fallback_bytes.push(bytes.to_vec());
         self.fallback_styles.push((bold, italic));
         Ok(())

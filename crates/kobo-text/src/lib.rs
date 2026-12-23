@@ -82,6 +82,7 @@ fn han_glyph(character: char, metrics: DisplayMetrics) -> Option<&'static Typefa
                 metrics,
                 source: PathBuf::from("CobaltHan-Regular.ttf"),
                 cache: Mutex::new(HashMap::new()),
+                advances: Mutex::new(Advances::default()),
             })
         })
         .as_ref()
@@ -111,11 +112,11 @@ fn shared_font(bytes: &[u8]) -> Result<Arc<Font>, &'static str> {
         if let Some(font) = slot.upgrade() {
             return Ok(font);
         }
-        let font = Arc::new(Font::from_bytes(bytes, FontSettings::default())?);
+        let font = Arc::new(Font::from_static_lazy(MONO_FONT, FontSettings::default())?);
         *slot = Arc::downgrade(&font);
         Ok(font)
     } else {
-        Font::from_bytes(bytes, FontSettings::default()).map(Arc::new)
+        Font::from_bytes_lazy(bytes, FontSettings::default()).map(Arc::new)
     }
 }
 
@@ -288,7 +289,7 @@ struct Raster {
     height: usize,
     left: i32,
     top: i32,
-    advance: i32,
+    advance: f32,
     coverage: Vec<u8>,
 }
 
@@ -298,6 +299,32 @@ pub struct Typeface {
     metrics: DisplayMetrics,
     source: PathBuf,
     cache: Mutex<HashMap<(char, u32), Raster>>,
+    advances: Mutex<Advances>,
+}
+
+/// What measuring needs to know of a character, at a scale of one.
+#[derive(Clone, Copy)]
+struct Advance {
+    /// The glyph's index in the face, zero when the face has none.
+    glyph: u16,
+    /// The advance in the face's own units.
+    units: f32,
+}
+
+/// Advances already asked for, so a line is measured without looking a
+/// character up in the face several times over.
+struct Advances {
+    ascii: [Option<Advance>; 128],
+    others: HashMap<char, Advance>,
+}
+
+impl Default for Advances {
+    fn default() -> Self {
+        Self {
+            ascii: [None; 128],
+            others: HashMap::new(),
+        }
+    }
 }
 
 impl Typeface {
@@ -330,7 +357,7 @@ impl Typeface {
                 }
             }
         }
-        Self::from_bytes(TEXT_FONT, "AtkinsonHyperlegible-Regular.ttf", metrics)
+        Self::from_static(TEXT_FONT, "AtkinsonHyperlegible-Regular.ttf", metrics)
     }
 
     /// Loads the bold cut of the interface face.
@@ -353,7 +380,7 @@ impl Typeface {
                 }
             }
         }
-        Self::from_bytes(DISPLAY_FONT, "AtkinsonHyperlegible-Bold.ttf", metrics)
+        Self::from_static(DISPLAY_FONT, "AtkinsonHyperlegible-Bold.ttf", metrics)
     }
 
     /// Loads a device serif cut for interface display type, if that precise
@@ -404,7 +431,7 @@ impl Typeface {
 
     /// The compiled-in interface bold.
     fn bundled_display(metrics: DisplayMetrics) -> Result<Self, Error> {
-        Self::from_bytes(DISPLAY_FONT, "AtkinsonHyperlegible-Bold.ttf", metrics)
+        Self::from_static(DISPLAY_FONT, "AtkinsonHyperlegible-Bold.ttf", metrics)
     }
 
     /// The compiled-in serif.
@@ -414,7 +441,7 @@ impl Typeface {
         } else {
             (SERIF_FONT, "Literata-Regular.ttf")
         };
-        Self::from_bytes(bytes, name, metrics).ok()
+        Self::from_static(bytes, name, metrics).ok()
     }
 
     /// Loads one specific face.
@@ -425,13 +452,14 @@ impl Typeface {
     pub fn load(path: impl AsRef<Path>, metrics: DisplayMetrics) -> Result<Self, Error> {
         let path = path.as_ref().to_path_buf();
         let bytes = std::fs::read(&path).map_err(|error| Error::Unreadable(path.clone(), error))?;
-        let font = Font::from_bytes(bytes.as_slice(), FontSettings::default())
+        let font = Font::from_bytes_lazy(bytes.as_slice(), FontSettings::default())
             .map_err(|reason| Error::Malformed(path.clone(), reason.to_string()))?;
         Ok(Self {
             font,
             metrics,
             source: path,
             cache: Mutex::new(HashMap::new()),
+            advances: Mutex::new(Advances::default()),
         })
     }
 
@@ -442,13 +470,33 @@ impl Typeface {
     /// Returns [`Error::Malformed`] if the bytes are not a usable font.
     pub fn from_bytes(bytes: &[u8], name: &str, metrics: DisplayMetrics) -> Result<Self, Error> {
         let path = PathBuf::from(name);
-        let font = Font::from_bytes(bytes, FontSettings::default())
+        let font = Font::from_bytes_lazy(bytes, FontSettings::default())
             .map_err(|reason| Error::Malformed(path.clone(), reason.to_string()))?;
         Ok(Self {
             font,
             metrics,
             source: path,
             cache: Mutex::new(HashMap::new()),
+            advances: Mutex::new(Advances::default()),
+        })
+    }
+
+    /// [`Self::from_bytes`] for a face built into the program, whose outlines
+    /// are read from where they already are.
+    fn from_static(
+        bytes: &'static [u8],
+        name: &str,
+        metrics: DisplayMetrics,
+    ) -> Result<Self, Error> {
+        let path = PathBuf::from(name);
+        let font = Font::from_static_lazy(bytes, FontSettings::default())
+            .map_err(|reason| Error::Malformed(path.clone(), reason.to_string()))?;
+        Ok(Self {
+            font,
+            metrics,
+            source: path,
+            cache: Mutex::new(HashMap::new()),
+            advances: Mutex::new(Advances::default()),
         })
     }
 
@@ -473,35 +521,26 @@ impl Typeface {
         pixels.max(1) as f32
     }
 
-    fn raster(&self, character: char, pixels: f32) -> Option<Raster> {
+    fn with_raster(&self, character: char, pixels: f32, draw: impl FnOnce(&Raster)) -> bool {
         let key = (character, pixels.to_bits());
-        let mut cache = self.cache.lock().ok()?;
-        // A long article can contain thousands of distinct ideographs.
+        let Ok(mut cache) = self.cache.lock() else {
+            return false;
+        };
         if cache.len() >= 256 && is_han_or_kana(character) && !cache.contains_key(&key) {
             cache.clear();
         }
-        if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(key) {
+        draw(cache.entry(key).or_insert_with(|| {
             let (metrics, coverage) = self.font.rasterize(character, pixels);
-            slot.insert(Raster {
+            Raster {
                 width: metrics.width,
                 height: metrics.height,
                 left: metrics.xmin,
-                // `ymin` measures up from the baseline to the bottom of the
-                // bitmap, so the top edge is the baseline minus both.
                 top: -(metrics.ymin + i32::try_from(metrics.height).unwrap_or(0)),
-                advance: metrics.advance_width.round() as i32,
+                advance: metrics.advance_width,
                 coverage,
-            });
-        }
-        let raster = cache.get(&key)?;
-        Some(Raster {
-            width: raster.width,
-            height: raster.height,
-            left: raster.left,
-            top: raster.top,
-            advance: raster.advance,
-            coverage: raster.coverage.clone(),
-        })
+            }
+        }));
+        true
     }
 
     /// Whether this face carries a glyph for `character`.
@@ -510,6 +549,17 @@ impl Typeface {
     /// catching before it reaches a panel.
     fn has(&self, character: char) -> bool {
         self.font.lookup_glyph_index(character) != 0
+    }
+
+    /// Whether this face has a glyph for every character of `text`, which is
+    /// nearly always and is asked of nearly every string measured or drawn.
+    fn covers(&self, text: &str) -> bool {
+        let mut known = self
+            .advances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        text.chars()
+            .all(|character| self.lookup(&mut known, character).glyph != 0)
     }
 
     /// Whether [`Self::pick`] would look in another face for `character`.
@@ -617,22 +667,74 @@ impl Typeface {
     /// How far a proportional run at `pixels` to the em moves the pen.
     fn advance(&self, text: &str, pixels: f32, fallback: Option<&Self>) -> f32 {
         let mut width = 0f32;
-        let mut previous: Option<(&Self, char)> = None;
+        let mut previous: Option<(&Self, u16)> = None;
+        let scale = self.font.scale_factor(pixels);
+        let mut known = self
+            .advances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for character in text.chars() {
+            let own = self.lookup(&mut known, character);
+            if own.glyph != 0 {
+                if let Some((before, previous)) = previous {
+                    if std::ptr::eq(before, self) {
+                        width += self
+                            .font
+                            .horizontal_kern_indexed(previous, own.glyph, pixels)
+                            .unwrap_or(0.0);
+                    }
+                }
+                width += scale * own.units;
+                previous = Some((self, own.glyph));
+                continue;
+            }
             let Some((face, glyph)) = self.pick(character, fallback) else {
                 continue;
             };
-            // Kerning is a pair drawn by one designer. Across a face boundary
-            // there is no pair, so there is nothing to ask and nothing to add.
+            let index = face.font.lookup_glyph_index(glyph);
             if let Some((before, previous)) = previous {
                 if std::ptr::eq(before, face) {
-                    width += kern(&face.font, previous, glyph, pixels);
+                    width += face
+                        .font
+                        .horizontal_kern_indexed(previous, index, pixels)
+                        .unwrap_or(0.0);
                 }
             }
-            width += face.font.metrics(glyph, pixels).advance_width;
-            previous = Some((face, glyph));
+            width += face.font.metrics_indexed(index, pixels).advance_width;
+            previous = Some((face, index));
         }
         width
+    }
+
+    #[inline]
+    fn lookup(&self, known: &mut Advances, character: char) -> Advance {
+        let slot = (character as usize) < 128;
+        let found = if slot {
+            known.ascii[character as usize]
+        } else {
+            known.others.get(&character).copied()
+        };
+        if let Some(found) = found {
+            return found;
+        }
+        let glyph = self.font.lookup_glyph_index(character);
+        let advance = Advance {
+            glyph,
+            // At one unit to the pixel the scale is exactly one.
+            units: self
+                .font
+                .metrics_indexed(glyph, self.font.units_per_em())
+                .advance_width,
+        };
+        if slot {
+            known.ascii[character as usize] = Some(advance);
+        } else {
+            if known.others.len() >= 512 {
+                known.others.clear();
+            }
+            known.others.insert(character, advance);
+        }
+        advance
     }
 
     /// A capital's height as a share of the em: what turns "capitals this
@@ -676,14 +778,14 @@ impl Typeface {
         face: Face,
         cell: Option<i32>,
         fallback: Option<&Self>,
-        plot: &mut dyn FnMut(i32, i32, u8),
+        row: &mut dyn FnMut(i32, i32, &[u8]),
     ) {
         let pixels = self.pixels(size, face);
         // Taken from this face rather than from whichever one draws each
         // glyph, so a letter borrowed from another face sits on the same line
         // as the letters around it instead of a line of its own.
         let baseline = y.saturating_add(self.ascent(pixels));
-        self.draw_on_baseline(text, x, baseline, pixels, cell, fallback, plot);
+        self.draw_on_baseline(text, x, baseline, pixels, cell, fallback, row);
     }
 
     /// Draws one run at `pixels` to the em, standing on `baseline`.
@@ -696,7 +798,7 @@ impl Typeface {
         pixels: f32,
         cell: Option<i32>,
         fallback: Option<&Self>,
-        plot: &mut dyn FnMut(i32, i32, u8),
+        row: &mut dyn FnMut(i32, i32, &[u8]),
     ) {
         let mut pen = x as f32;
         let mut previous: Option<(&Self, char)> = None;
@@ -717,32 +819,27 @@ impl Typeface {
                     pen += kern(&face.font, previous, character, pixels);
                 }
             }
-            if let Some(raster) = face.raster(character, pixels) {
+            let mut advance = 0.0;
+            let drawn = face.with_raster(character, pixels, |raster| {
                 let origin_x = (pen.round() as i32).saturating_add(raster.left);
                 let origin_y = baseline.saturating_add(raster.top);
-                for row in 0..raster.height {
-                    for column in 0..raster.width {
-                        let coverage = raster
-                            .coverage
-                            .get(row.saturating_mul(raster.width).saturating_add(column))
-                            .copied()
-                            .unwrap_or(0);
-                        if coverage > 0 {
-                            plot(
-                                origin_x.saturating_add(i32::try_from(column).unwrap_or(0)),
-                                origin_y.saturating_add(i32::try_from(row).unwrap_or(0)),
-                                coverage,
-                            );
-                        }
-                    }
+                for (down, coverage) in raster
+                    .coverage
+                    .chunks_exact(raster.width.max(1))
+                    .take(raster.height)
+                    .enumerate()
+                {
+                    row(
+                        origin_x,
+                        origin_y.saturating_add(i32::try_from(down).unwrap_or(0)),
+                        coverage,
+                    );
                 }
-                pen += cell.map_or_else(
-                    || face.font.metrics(character, pixels).advance_width,
-                    |cell| cell as f32,
-                );
+                advance = raster.advance;
+            });
+            if drawn {
+                pen += cell.map_or(advance, |cell| cell as f32);
             } else if let Some(cell) = cell {
-                // A character with no outline, a space above all, still owns
-                // its column. Skipping it would shift the rest of the row left.
                 pen += cell as f32;
             }
             previous = Some((face, character));
@@ -755,15 +852,30 @@ impl Typeface {
     /// an average is exactly the wrong answer for a grid: it is right for no
     /// character at all.
     fn fixed_advance(&self, size: FontSize, face: Face) -> Option<i32> {
-        let pixels = self.pixels(size, face);
-        let reference = self.font.metrics('0', pixels).advance_width;
+        let scale = self.font.scale_factor(self.pixels(size, face));
+        let mut known = self
+            .advances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let reference = scale * self.lookup(&mut known, '0').units;
         for probe in ['i', 'm', 'W', '.'] {
-            let advance = self.font.metrics(probe, pixels).advance_width;
-            if (advance - reference).abs() > 0.01 {
+            if (scale * self.lookup(&mut known, probe).units - reference).abs() > 0.01 {
                 return None;
             }
         }
         Some(reference.round().max(1.0) as i32)
+    }
+}
+
+/// A plot of single pixels, for a caller that moves or colours each one, as
+/// the rows a glyph is drawn in.
+fn by_pixel(plot: &mut dyn FnMut(i32, i32, u8)) -> impl FnMut(i32, i32, &[u8]) + '_ {
+    move |x, y, coverage| {
+        for (across, &ink) in (0..).zip(coverage) {
+            if ink > 0 {
+                plot(x.saturating_add(across), y, ink);
+            }
+        }
     }
 }
 
@@ -841,8 +953,29 @@ impl Typesetter for BookFont {
         _face: Face,
         plot: &mut dyn FnMut(i32, i32, u8),
     ) {
+        self.face.draw_run(
+            text,
+            x,
+            y,
+            size,
+            Face::Reading,
+            None,
+            None,
+            &mut by_pixel(plot),
+        );
+    }
+
+    fn draw_rows(
+        &self,
+        text: &str,
+        x: i32,
+        y: i32,
+        size: FontSize,
+        _face: Face,
+        row: &mut dyn FnMut(i32, i32, &[u8]),
+    ) {
         self.face
-            .draw_run(text, x, y, size, Face::Reading, None, None, plot);
+            .draw_run(text, x, y, size, Face::Reading, None, None, row);
     }
 
     fn has_glyph(&self, character: char, _face: Face) -> bool {
@@ -890,14 +1023,14 @@ impl SystemFonts {
     pub fn discover(metrics: DisplayMetrics) -> Result<Self, Error> {
         let text = match std::env::var_os(FONT_OVERRIDE) {
             Some(path) => Typeface::load(PathBuf::from(path), metrics)?,
-            None => Typeface::from_bytes(TEXT_FONT, "AtkinsonHyperlegible-Regular.ttf", metrics)?,
+            None => Typeface::from_static(TEXT_FONT, "AtkinsonHyperlegible-Regular.ttf", metrics)?,
         };
         let reading = Arc::new(match std::env::var_os(READING_FONT_OVERRIDE) {
             Some(path) => Typeface::load(PathBuf::from(path), metrics)?,
             None => match Typeface::bundled_serif(metrics, false) {
                 Some(face) => face,
                 None => {
-                    Typeface::from_bytes(TEXT_FONT, "AtkinsonHyperlegible-Regular.ttf", metrics)?
+                    Typeface::from_static(TEXT_FONT, "AtkinsonHyperlegible-Regular.ttf", metrics)?
                 }
             },
         });
@@ -930,8 +1063,12 @@ impl SystemFonts {
             .get_or_init(|| {
                 (self.reading.source() == Path::new("Literata-Regular.ttf"))
                     .then(|| {
-                        Typeface::from_bytes(SERIF_ITALIC_FONT, "Literata-Italic.ttf", self.metrics)
-                            .ok()
+                        Typeface::from_static(
+                            SERIF_ITALIC_FONT,
+                            "Literata-Italic.ttf",
+                            self.metrics,
+                        )
+                        .ok()
                     })
                     .flatten()
             })
@@ -959,7 +1096,7 @@ impl SystemFonts {
         if let Some(face) = self.mono.get() {
             return face;
         }
-        match Typeface::from_bytes(MONO_FONT, "DejaVuSansMono.ttf", self.metrics) {
+        match Typeface::from_static(MONO_FONT, "DejaVuSansMono.ttf", self.metrics) {
             Ok(face) => self.mono.get_or_init(|| face),
             Err(_) => &self.text,
         }
@@ -1042,7 +1179,9 @@ impl SystemFonts {
     /// process for text that never borrows a letter from it.
     fn fallback(&self, chosen: &Typeface, text: &str, face: Face) -> Option<&Typeface> {
         match face {
-            Face::Text | Face::Reading if text.chars().any(|letter| chosen.lacks(letter)) => {
+            Face::Text | Face::Reading
+                if !chosen.covers(text) && text.chars().any(|letter| chosen.lacks(letter)) =>
+            {
                 Some(self.mono())
             }
             Face::Text | Face::Reading | Face::Mono => None,
@@ -1093,7 +1232,7 @@ impl Typesetter for SystemFonts {
             pixels,
             None,
             self.fallback(chosen, text, face),
-            plot,
+            &mut by_pixel(plot),
         );
     }
 
@@ -1124,7 +1263,7 @@ impl Typesetter for SystemFonts {
                 face,
                 None,
                 self.fallback(italic, text, face),
-                plot,
+                &mut by_pixel(plot),
             ),
             None => self.draw(text, x, y, size, face, plot),
         }
@@ -1178,7 +1317,29 @@ impl Typesetter for SystemFonts {
             face,
             self.cell(size, face),
             self.fallback(chosen, text, face),
-            plot,
+            &mut by_pixel(plot),
+        );
+    }
+
+    fn draw_rows(
+        &self,
+        text: &str,
+        x: i32,
+        y: i32,
+        size: FontSize,
+        face: Face,
+        row: &mut dyn FnMut(i32, i32, &[u8]),
+    ) {
+        let chosen = self.cut(size, face);
+        chosen.draw_run(
+            text,
+            x,
+            y,
+            size,
+            face,
+            self.cell(size, face),
+            self.fallback(chosen, text, face),
+            row,
         );
     }
 
@@ -1892,11 +2053,11 @@ mod tests {
                 Face::Text,
                 None,
                 Some(&other),
-                &mut |x, y, coverage| {
+                &mut by_pixel(&mut |x, y, coverage| {
                     if coverage > 0 {
                         borrowed.push((x, y));
                     }
-                },
+                }),
             );
             assert_ne!(
                 boxed, borrowed,
@@ -1981,11 +2142,11 @@ mod tests {
             Face::Text,
             Some(cell),
             None,
-            &mut |x, _, coverage| {
+            &mut by_pixel(&mut |x, _, coverage| {
                 if coverage > 0 {
                     columns.push(x);
                 }
-            },
+            }),
         );
         let last = columns.iter().copied().max().expect("ink");
         assert!(
@@ -2067,11 +2228,11 @@ mod tests {
             Face::Text,
             None,
             None,
-            &mut |x, y, coverage| {
+            &mut by_pixel(&mut |x, y, coverage| {
                 if coverage > 0 {
                     marks.push((x, y));
                 }
-            },
+            }),
         );
         marks
     }
@@ -2131,11 +2292,11 @@ mod tests {
             Face::Text,
             None,
             None,
-            &mut |x, y, _| {
+            &mut by_pixel(&mut |x, y, _| {
                 if x < 0 || y < 0 || x > width || y > height {
                     out_of_bounds += 1;
                 }
-            },
+            }),
         );
         assert_eq!(out_of_bounds, 0, "glyphs escaped the box they measured");
     }
@@ -2154,11 +2315,11 @@ mod tests {
             Face::Text,
             None,
             None,
-            &mut |_, _, coverage| {
+            &mut by_pixel(&mut |_, _, coverage| {
                 if coverage > 0 {
                     covered += 1;
                 }
-            },
+            }),
         );
         assert!(covered > 100, "only {covered} pixels were inked");
     }
@@ -2177,11 +2338,11 @@ mod tests {
             Face::Text,
             None,
             None,
-            &mut |_, _, coverage| {
+            &mut by_pixel(&mut |_, _, coverage| {
                 if coverage > 0 && coverage < 255 {
                     partial += 1;
                 }
-            },
+            }),
         );
         assert!(partial > 0, "no antialiased edge pixels were produced");
     }
