@@ -17,7 +17,7 @@ use kobo_sdk::clock::Clock as _;
 use kobo_sdk::printed::{self, Document};
 use kobo_sdk::{
     ActionId, BannerLevel, Context, Glyph, Position, Screen, ScreenBuilder, ShelfDownload,
-    ShelfProgress, Space, StoreResult,
+    ShelfProgress, Space, StoreResult, TaskId, TaskOutcome,
 };
 
 /// The pile's tile on the home screen, named as the other piles are.
@@ -363,6 +363,14 @@ impl State {
         self.open
             .as_mut()
             .is_some_and(|view| view.turn(context, forward))
+    }
+
+    /// A finished task, which may be the next page's. False for one that was
+    /// not.
+    pub fn woke(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> bool {
+        self.open
+            .as_mut()
+            .is_some_and(|view| view.woke(context, task, outcome))
     }
 
     /// Puts the open document away and gives its pictures back.
