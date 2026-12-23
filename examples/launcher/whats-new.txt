@@ -8,7 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.84
-Wake: Clara BW clears the wallpaper before redrawing your page.
-Reading controls: tap near the top of the screen to reveal the toolbar.
-Verses: tap either side of a one-page poem to open its menu.
+0.3.85
+Launcher: pages start to change in under a tenth of a second on a Clara BW.
+Books: large comic pages and long styled chapters open at least twice as fast.
+Dictionaries: a large dictionary opens faster and uses far less memory.
+Memory: Cobalt holds about half as much while it runs.
+Apps: Flashcards, Vault, Nonograms, Backgammon and Grimoire have faster versions in the Store.
