@@ -4,8 +4,8 @@
   "short_label": "Nonograms",
   "summary": "Solve 78 picture and pattern puzzles, or make your own from photos.",
   "page_description": "Pan larger grids, inspect full clues and keep your marks and undo history when reopening.",
-  "version": "0.1.19",
-  "release_notes": "Separate puzzle sizing from Undo and confirm a restart.",
+  "version": "0.1.20",
+  "release_notes": "Return to your photo puzzles without waiting for them to be made again.",
   "glyph": "clued-grid",
   "capabilities": [],
   "setup": {
