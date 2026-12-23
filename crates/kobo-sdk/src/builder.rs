@@ -14,7 +14,6 @@ use crate::{
 impl ScreenBuilder {
     #[must_use]
     pub fn new(name: impl AsRef<str>) -> Self {
-        crate::measure_in_real_type();
         Self {
             id: stable_id(name.as_ref()),
             next_node: 1,

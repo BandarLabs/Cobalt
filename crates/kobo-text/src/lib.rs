@@ -1511,6 +1511,7 @@ pub fn install(metrics: DisplayMetrics) -> Result<PathBuf, Error> {
     // race for the slot and throw it away: three times the allocations and the
     // peak memory of the one set that is kept.
     if let Some(source) = INSTALLED_PATH.get() {
+        kobo_ui::use_installed_typesetter();
         return Ok(source.clone());
     }
     let fonts = SystemFonts::discover(metrics)?;

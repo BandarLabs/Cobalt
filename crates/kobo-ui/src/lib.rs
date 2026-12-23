@@ -14515,7 +14515,46 @@ fn with_typesetter<T>(face: Face, body: impl FnOnce(&dyn Typesetter) -> T) -> Op
             }
         }
     }
-    TYPESETTER.get().map(|typesetter| body(typesetter.as_ref()))
+    typesetter().map(body)
+}
+
+/// The installed typeface, for this thread to measure and draw with.
+fn typesetter() -> Option<&'static dyn Typesetter> {
+    let installed = TYPESETTER.get();
+    #[cfg(debug_assertions)]
+    if !steady_type::is_installed(installed.is_some()) {
+        return None;
+    }
+    installed.map(AsRef::as_ref)
+}
+
+/// Keeps a thread in the type it first measured with, in a build with debug
+/// checks.
+///
+/// Each test has a thread of its own and all of them share one typeface. One
+/// that starts an application puts it in, and a test beside it that was
+/// halfway through measuring a screen in the built-in bitmap went on in real
+/// type, and failed for it one run in some hundreds. A thread that puts the
+/// typeface in, or finds it in, measures with it from then on.
+#[cfg(debug_assertions)]
+mod steady_type {
+    use std::cell::Cell;
+
+    thread_local! {
+        static INSTALLED: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn is_installed(now: bool) -> bool {
+        INSTALLED.with(|first| {
+            let kept = first.get().unwrap_or(now);
+            first.set(Some(kept));
+            kept
+        })
+    }
+
+    pub(super) fn put_in() {
+        INSTALLED.with(|first| first.set(Some(true)));
+    }
 }
 
 // The type size everything is currently being measured and drawn at.
@@ -14637,13 +14676,25 @@ pub fn with_reading_scale<T>(scale: TextScale, body: impl FnOnce() -> T) -> T {
 /// Returns the argument back if a typeface was already installed. Swapping one
 /// mid-run would change the size of text that has already been laid out.
 pub fn install_typesetter(typesetter: Box<dyn Typesetter>) -> Result<(), Box<dyn Typesetter>> {
-    TYPESETTER.set(typesetter)
+    let installed = TYPESETTER.set(typesetter);
+    use_installed_typesetter();
+    installed
+}
+
+/// What installing a typeface comes to when one is in already: this thread
+/// measures with it from here on. Only a build with debug checks could have
+/// been doing anything else.
+pub fn use_installed_typesetter() {
+    #[cfg(debug_assertions)]
+    if TYPESETTER.get().is_some() {
+        steady_type::put_in();
+    }
 }
 
 /// Returns whether real type is in use rather than the built-in fallback.
 #[must_use]
 pub fn has_typesetter() -> bool {
-    TYPESETTER.get().is_some()
+    typesetter().is_some()
 }
 
 /// Returns integer pixel dimensions for the installed typeface.
@@ -14736,7 +14787,7 @@ pub fn drawable_in(text: &str, face: Face) -> std::borrow::Cow<'_, str> {
 /// be sized from two different answers.
 #[must_use]
 pub fn mono_cell(size: FontSize) -> (i32, i32) {
-    TYPESETTER.get().map_or_else(
+    typesetter().map_or_else(
         || (6 * size.scale(), size.fallback_line_height_in(Face::Mono)),
         |typesetter| {
             (

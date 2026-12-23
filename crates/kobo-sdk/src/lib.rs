@@ -600,7 +600,7 @@ pub enum Command {
     DropFont(FontHandle),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Context {
     commands: Vec<Command>,
     next_task: u32,
@@ -616,20 +616,6 @@ pub struct Context {
     /// fresh for every callback and anything kept in it would be forgotten
     /// before the answer arrived.
     retrying: Vec<(TaskId, Task)>,
-}
-
-impl Default for Context {
-    fn default() -> Self {
-        measure_in_real_type();
-        Self {
-            commands: Vec::new(),
-            next_task: 0,
-            in_flight: 0,
-            metrics: DisplayMetrics::default(),
-            colour_panel: false,
-            retrying: Vec::new(),
-        }
-    }
 }
 
 impl Context {
@@ -3563,17 +3549,6 @@ enum StoreReplyTarget {
     Save(String),
     Shelf(String),
     Other,
-}
-
-/// Puts in the typeface the runtime lays out with, in a build with debug
-/// checks, for a test that builds and measures a screen without running its
-/// application.
-///
-/// Such a test used to be measured in the built-in bitmap, or in both when
-/// another test starting an application put the real one in halfway through.
-fn measure_in_real_type() {
-    #[cfg(all(feature = "text", debug_assertions))]
-    let _ = kobo_text::install(DisplayMetrics::default());
 }
 
 impl<A: KoboApp> AppRunner<A> {
