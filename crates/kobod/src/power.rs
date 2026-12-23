@@ -160,6 +160,18 @@ impl Power {
         })
     }
 
+    /// Starts the applications' time again from `now`, while they prepare.
+    ///
+    /// For a host that still owes one of them an answer. An application says
+    /// it is ready only when nothing it asked for is outstanding, so the time
+    /// the host itself spends on an answer is not the application's to be
+    /// refused for.
+    pub fn owing_an_answer(&mut self, now: u64) {
+        if self.state == State::Preparing {
+            self.deadline = now.saturating_add(PREPARE_TIMEOUT_MILLIS);
+        }
+    }
+
     /// Only a current member's first matching reply can satisfy the barrier.
     pub fn acknowledge(&mut self, app: u64, generation: u64, ready: bool) -> Option<Effect> {
         if self.state != State::Preparing
@@ -565,6 +577,37 @@ impl Button {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn time_the_reader_spends_on_an_answer_is_not_taken_from_an_application_getting_ready() {
+        let idle = Conditions {
+            charging: false,
+            usb_attached: false,
+            keep_awake_until: 0,
+            terminal_open: false,
+            input_quiet: true,
+            panel_idle: true,
+            tasks_idle: true,
+        };
+        let mut power = Power::default();
+        // Nothing to extend while nobody is preparing.
+        power.owing_an_answer(1);
+        assert_eq!(power.state(), State::Awake);
+        power
+            .begin(&[7], 10, SleepReason::PowerButton, idle)
+            .unwrap();
+        let mut now = 10;
+        for _ in 0..4 {
+            now += PREPARE_TIMEOUT_MILLIS - 1;
+            power.owing_an_answer(now);
+            assert_eq!(power.poll(now, idle, true), None);
+        }
+        assert_eq!(power.state(), State::Preparing);
+        // Answered, and from there it has the usual time and no more.
+        now += PREPARE_TIMEOUT_MILLIS;
+        assert!(power.poll(now, idle, true).is_some());
+        assert_eq!(power.last_refusal(), Some(Refusal::Deadline));
+    }
+
     #[test]
     fn duplicate_button_edges_and_cancel_release_cannot_start_another_attempt() {
         let mut button = Button::default();

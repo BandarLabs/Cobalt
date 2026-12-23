@@ -59,7 +59,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1323,6 +1323,29 @@ struct Answer {
     /// An application that was replaced or removed, whose running copy the
     /// loop stops.
     stop: Option<String>,
+    /// Which of the loop's two counts of work under way this was in.
+    from: Beside,
+}
+
+/// Why a request is worked on beside the loop, see [`answered_later`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Beside {
+    /// It waits on the network, and an owner waits on it.
+    Network,
+    /// It reads the card, which takes a second or several and no longer. It
+    /// is ordinary use of a screen: it does not hold sleep off, it is not
+    /// what the idle limit counts from, and it is never refused as busy.
+    Card,
+}
+
+impl Beside {
+    fn of(request: &kobo_protocol::DeviceRequest) -> Self {
+        use kobo_protocol::DeviceRequest as Request;
+        match request {
+            Request::ListLibrary | Request::LookupWord { .. } => Self::Card,
+            _ => Self::Network,
+        }
+    }
 }
 
 /// What the worker brings back: the answer and the two things in [`Answer`]
@@ -1333,17 +1356,47 @@ type Worked = (
     Option<String>,
 );
 
-/// How many requests may be waiting on the network at once. An application
-/// asking for more is told the reader is busy.
+/// How many requests may be waiting on the network at once, and how many may
+/// be reading the card. An application asking for more of the first is told
+/// the reader is busy.
 const ANSWERS_AT_ONCE: usize = 4;
+
+/// How long a read of the card may put off the moment its application is
+/// refused for not being ready to sleep. A full card is listed in seconds.
+const CARD_PATIENCE: Duration = Duration::from_secs(60);
 
 /// Held by a request that talks to the install relay, so two of them never
 /// rewrite the link's saved state at once.
 static LINK_CALLS: Mutex<()> = Mutex::new(());
 
-/// The work behind a request that waits on the network, for the requests
-/// that do: refreshing the catalog, installing, removing and updating, and
-/// everything asked of the install relay. `None` for every other request.
+/// Held while the library is listed, so two applications asking at once are
+/// answered one after the other, as they were on the loop. The second then
+/// finds the titles the first read out of the books, instead of reading the
+/// same books beside it.
+static LISTING: Mutex<()> = Mutex::new(());
+
+/// The owner's dictionaries, read when the first word is looked up and kept
+/// for the session.
+///
+/// Not read at the start: up to 64 MB of owner-installed TSV used to be
+/// parsed before the launcher could start, on every launch, whether or not
+/// anybody looked a word up in that session.
+static WORDS: OnceLock<kobo_policy::services::Dictionaries> = OnceLock::new();
+
+fn dictionaries() -> &'static kobo_policy::services::Dictionaries {
+    WORDS.get_or_init(|| {
+        let loaded = kobo_policy::services::Dictionaries::load(Path::new(DICTIONARIES));
+        let said = format!("offline dictionaries loaded: {}", loaded.len());
+        trace(&said);
+        println!("{said}");
+        loaded
+    })
+}
+
+/// The work behind a request that would hold the loop up, for the requests
+/// that would: refreshing the catalog, installing, removing and updating,
+/// everything asked of the install relay, listing the library, and looking a
+/// word up. `None` for every other request.
 ///
 /// These were answered on the session's loop, and the loop served nothing
 /// else until the network had answered: no touch, no button, no screen. On
@@ -1359,6 +1412,12 @@ static LINK_CALLS: Mutex<()> = Mutex::new(());
 /// event. Writes to the installed applications go one at a time, as do the
 /// relay's, by the same lock the background updates hold, and that lock is
 /// held for the writing and not for a wait on a catalog or on the relay.
+///
+/// The last two wait on the card and not on the network. A listing walks
+/// every folder and reads the stock reader's database, and the first of a
+/// session opens books whose files have no name to find their titles. The
+/// first word looked up reads every dictionary the owner installed. Neither
+/// needs anything of the session's, and both only read.
 fn answered_later(
     request: &kobo_protocol::DeviceRequest,
     store_channel: kobo_protocol::UpdateChannel,
@@ -1414,6 +1473,19 @@ fn answered_later(
                 let result = crate::app_store::uninstall(root, &id);
                 let stop = result.is_ok().then_some(id);
                 (app_store_done(result), None, stop)
+            })
+        }
+        Request::ListLibrary => Box::new(|| {
+            let _alone = LISTING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (kobo_policy::services::listed_library(None), None, None)
+        }),
+        Request::LookupWord { word, language } => {
+            let (word, language) = (word.clone(), language.clone());
+            Box::new(move || {
+                let answer = dictionaries().answer(word, language.as_deref());
+                (answer, None, None)
             })
         }
         Request::ReadAppLink => Box::new(move || {
@@ -1744,8 +1816,21 @@ pub fn present(
         width: geometry.width,
         height: geometry.height,
     };
+    // The stock reader's screen, to put back at the end. A reader that ends
+    // by restarting never shows it again, and every one supported today does,
+    // so there it is read once, a row of it, to know the panel can be read at
+    // all before it is taken over, and not kept: it is six to ten megabytes
+    // for as long as Cobalt is open.
+    let restarts = profile.hand_back == kobo_profile::HandBack::Reboot;
     let backup = display
-        .capture(whole_screen)
+        .capture(if restarts {
+            Rect {
+                height: 1,
+                ..whole_screen
+            }
+        } else {
+            whole_screen
+        })
         .map_err(|error| format!("snapshot the screen: {error}"))?;
 
     let touch_path = display
@@ -2150,8 +2235,9 @@ pub fn present(
     // seconds the restart took to begin, then the restart: two steps where
     // there is one, and the middle one looked like a reader that had come
     // back and hung. The saved screen still goes back where no restart
-    // follows, and where the notice could not be drawn.
-    let restored = if announced {
+    // follows. Where the notice could not be drawn, the panel is refusing
+    // writes and is left as it is until the restart clears it.
+    let restored = if announced || restarts {
         Ok(())
     } else {
         restore_screen(&display, &backup, whole_screen)
@@ -4350,10 +4436,6 @@ fn host_applications(
         PowerPolicy::DEFAULT,
         Backends::with(backends),
     );
-    // Loaded on the first lookup, not here. Up to 64 MB of owner-installed TSV
-    // used to be parsed before the launcher could start, on every launch,
-    // whether or not anybody looked a word up in that session.
-    let mut dictionaries_loaded = false;
     let mut launch_reported = false;
     if let Some(light) = &frontlight {
         if let Some(percent) = light.percent() {
@@ -4462,6 +4544,9 @@ fn host_applications(
         // since when there has been at least one.
         let mut answering: usize = 0;
         let mut answering_since: Option<Instant> = None;
+        // And how many are reading the card there, and since when.
+        let mut reading: usize = 0;
+        let mut reading_since: Option<Instant> = None;
         let mut cover_sleep = CoverSleep::default();
         let mut power = kobod::power::Power::default();
         let mut power_button = kobod::power::Button::default();
@@ -5311,13 +5396,24 @@ fn host_applications(
                     }
                 }
                 Ok(Event::Answered(answer)) => {
-                    answering = answering.saturating_sub(1);
-                    if answering == 0 {
-                        answering_since = None;
+                    match answer.from {
+                        Beside::Card => {
+                            reading = reading.saturating_sub(1);
+                            if reading == 0 {
+                                reading_since = None;
+                            }
+                        }
+                        Beside::Network => {
+                            answering = answering.saturating_sub(1);
+                            if answering == 0 {
+                                answering_since = None;
+                            }
+                            // The owner was waiting on this, so the idle
+                            // limit counts from the answer and not from the
+                            // tap before it.
+                            last_activity = Instant::now();
+                        }
                     }
-                    // The owner was waiting on this, so the idle limit
-                    // counts from the answer and not from the tap before it.
-                    last_activity = Instant::now();
                     if let Some(channel) = answer.refreshed {
                         store_channel = channel;
                     }
@@ -6692,26 +6788,43 @@ fn host_applications(
                                 }
                                 battery_read_at = Instant::now();
                             }
-                            // A request that waits on the network is worked
-                            // on beside the loop and answered when it is
+                            // A request that would hold the loop up is
+                            // worked on beside it and answered when it is
                             // done, so the panel and the buttons are served
                             // meanwhile.
                             let later = (!not_declared && services.refusal_for(&request).is_none())
                                 .then(|| answered_later(&request, store_channel))
                                 .flatten();
                             if let Some(work) = later {
-                                if answering >= ANSWERS_AT_ONCE {
-                                    apps[index].answer(
-                                        frame.request_id,
-                                        kobo_protocol::DeviceResult::Denied(
-                                            kobo_protocol::DenyReason::Busy,
-                                        ),
-                                    );
-                                    continue;
+                                let from = Beside::of(&request);
+                                match from {
+                                    // No application was ever told the card
+                                    // was busy, so past the limit it is read
+                                    // here, as it always used to be.
+                                    Beside::Card if reading >= ANSWERS_AT_ONCE => {
+                                        let (result, ..) = while_beating(watchdog, work);
+                                        apps[index].answer(frame.request_id, result);
+                                        continue;
+                                    }
+                                    Beside::Card => {
+                                        reading += 1;
+                                        reading_since.get_or_insert_with(Instant::now);
+                                    }
+                                    Beside::Network if answering >= ANSWERS_AT_ONCE => {
+                                        apps[index].answer(
+                                            frame.request_id,
+                                            kobo_protocol::DeviceResult::Denied(
+                                                kobo_protocol::DenyReason::Busy,
+                                            ),
+                                        );
+                                        continue;
+                                    }
+                                    Beside::Network => {
+                                        answering += 1;
+                                        answering_since.get_or_insert_with(Instant::now);
+                                    }
                                 }
                                 apps[index].answer_later(frame.request_id);
-                                answering += 1;
-                                answering_since.get_or_insert_with(Instant::now);
                                 let (app, request_id) = (apps[index].id, frame.request_id);
                                 let answered = sender.clone();
                                 thread::spawn(move || {
@@ -6722,6 +6835,7 @@ fn host_applications(
                                         result,
                                         refreshed,
                                         stop,
+                                        from,
                                     }));
                                 });
                                 continue;
@@ -6898,18 +7012,6 @@ fn host_applications(
                                                 })
                                             },
                                         )
-                                    }
-                                    kobo_protocol::DeviceRequest::LookupWord { .. } => {
-                                        if !dictionaries_loaded {
-                                            dictionaries_loaded = true;
-                                            let loaded =
-                                                services.load_dictionaries(Path::new(DICTIONARIES));
-                                            trace(&format!(
-                                                "offline dictionaries loaded: {loaded}"
-                                            ));
-                                            println!("offline dictionaries loaded: {loaded}");
-                                        }
-                                        services.handle(request.clone())
                                     }
                                     kobo_protocol::DeviceRequest::ReadWifi => wifi.as_ref().map_or(
                                         kobo_protocol::DeviceResult::Denied(
@@ -7128,7 +7230,9 @@ fn host_applications(
                                     | kobo_protocol::DeviceRequest::ReadAppLink
                                     | kobo_protocol::DeviceRequest::BeginAppLink
                                     | kobo_protocol::DeviceRequest::PollAppLink
-                                    | kobo_protocol::DeviceRequest::DisconnectAppLink => {
+                                    | kobo_protocol::DeviceRequest::DisconnectAppLink
+                                    | kobo_protocol::DeviceRequest::ListLibrary
+                                    | kobo_protocol::DeviceRequest::LookupWord { .. } => {
                                         kobo_protocol::DeviceResult::Denied(
                                             kobo_protocol::DenyReason::Busy,
                                         )
@@ -7658,6 +7762,13 @@ fn host_applications(
                     last_activity = Instant::now();
                     ceiling = last_activity + limits.ceiling;
                     continue;
+                }
+                // A listing of the card used to hold the loop, and so this
+                // clock with it. It still does not count against the
+                // applications waiting for it, up to a limit: a card that
+                // never answers must not keep the reader from sleeping.
+                if reading_since.is_some_and(|since| since.elapsed() < CARD_PATIENCE) {
+                    power.owing_an_answer(navigation_millis);
                 }
                 if let Some(effect) = power.poll(navigation_millis, conditions, stays) {
                     if let (kobod::power::Effect::Enter { generation }, Some(kernel)) =
@@ -10217,6 +10328,10 @@ fn start_application(
     let identity_slot =
         identity_slot_for(apps.iter().filter_map(|app| app.identity_slot), *next_id);
     let launch = AppLaunch::prepare(path, verified.as_deref(), *next_id, identity_slot)?;
+    // The jail has its own copy now. Several megabytes for a large
+    // application, and held until it had said hello they were held at the
+    // very moment it was reading itself into memory.
+    drop(verified);
     let AppLaunch {
         listener,
         socket_path,

@@ -814,6 +814,8 @@ pub fn read_in(roots: &[PathBuf], id: &str) -> Option<Vec<u8>> {
 
 mod nickel {
     use super::{clip_title, Entry, Kind, Listing, MAX_ENTRIES, ROOTS};
+    use std::cell::OnceCell;
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
 
     const DATABASE: &str = "/mnt/onboard/.kobo/KoboReader.sqlite";
@@ -827,11 +829,14 @@ mod nickel {
         merge_from(listing, Path::new(DATABASE), &roots, None);
     }
 
+    /// `at_home` is whether the folder of downloaded books is where the card
+    /// says it is, worked out for the first row that asks.
     fn volume_path(
         content_id: &str,
         mime: &str,
         downloaded: bool,
         card: Option<&Path>,
+        at_home: &OnceCell<bool>,
     ) -> Option<PathBuf> {
         let named =
             content_id
@@ -857,9 +862,13 @@ mod nickel {
             let root = card.unwrap_or_else(|| Path::new(CARD));
             let dir = root.join(".kobo/kepub");
             let path = dir.join(content_id);
-            (path.symlink_metadata().ok()?.is_file()
-                && dir.canonicalize().ok()? == root.canonicalize().ok()?.join(".kobo/kepub"))
-            .then_some(path)
+            let at_home = || {
+                *at_home.get_or_init(|| match (dir.canonicalize(), root.canonicalize()) {
+                    (Ok(dir), Ok(root)) => dir == root.join(".kobo/kepub"),
+                    _ => false,
+                })
+            };
+            (path.symlink_metadata().ok()?.is_file() && at_home()).then_some(path)
         })
     }
 
@@ -924,6 +933,8 @@ mod nickel {
         }) else {
             return;
         };
+        let walked = Walked::new(listing, roots);
+        let at_home = OnceCell::new();
         for row in rows.flatten() {
             if listing.entries.len() >= MAX_ENTRIES {
                 listing.truncated = true;
@@ -933,7 +944,7 @@ mod nickel {
             if mime.to_ascii_lowercase().contains("mp3") {
                 continue;
             }
-            let named = volume_path(&content_id, &mime, downloaded, card);
+            let named = volume_path(&content_id, &mime, downloaded, card, &at_home);
             if named.as_deref().is_some_and(skipped_internal) {
                 continue;
             }
@@ -943,7 +954,7 @@ mod nickel {
                 }
             }
             let path = named.as_deref().filter(|path| path.is_file());
-            if let Some(listed) = path.and_then(|path| already_listed(listing, path, roots)) {
+            if let Some(listed) = path.and_then(|path| walked.place_of(path)) {
                 // The walk named it after its file. The stock reader read the
                 // book's own title when it was copied on, and a sideloaded
                 // `austen_pride_v2` is "Pride and Prejudice" there.
@@ -1006,15 +1017,43 @@ mod nickel {
         }
     }
 
-    /// Where the walk already listed this file, if it did.
-    fn already_listed(listing: &Listing, path: &Path, roots: &[PathBuf]) -> Option<usize> {
-        let real = path.canonicalize().ok()?;
-        roots.iter().enumerate().find_map(|(index, root)| {
-            let root = root.canonicalize().ok()?;
-            let relative = real.strip_prefix(&root).ok()?.to_str()?;
-            let id = format!("{index}/{relative}");
-            listing.entries.iter().position(|entry| entry.id == id)
-        })
+    /// What the walk listed, for asking whether a file the stock library
+    /// names is already there.
+    ///
+    /// Asked once for every title in the stock library. Each time used to
+    /// resolve every root on the disk again and compare the answer with every
+    /// entry of the listing, so a card of a thousand books paid for half a
+    /// million comparisons and thousands of looks at folders that had not
+    /// moved.
+    pub(super) struct Walked {
+        /// Each root as it really is, `None` for one that is not there.
+        roots: Vec<Option<PathBuf>>,
+        places: HashMap<String, usize>,
+    }
+
+    impl Walked {
+        /// Made before anything from the stock library is added. What is
+        /// added is filed under `n/`, which is no root's number, so nothing
+        /// that comes later could be an answer.
+        pub(super) fn new(listing: &Listing, roots: &[PathBuf]) -> Self {
+            let mut places = HashMap::with_capacity(listing.entries.len());
+            for (place, entry) in listing.entries.iter().enumerate() {
+                places.entry(entry.id.clone()).or_insert(place);
+            }
+            Self {
+                roots: roots.iter().map(|root| root.canonicalize().ok()).collect(),
+                places,
+            }
+        }
+
+        /// Where the walk already listed this file, if it did.
+        pub(super) fn place_of(&self, path: &Path) -> Option<usize> {
+            let real = path.canonicalize().ok()?;
+            self.roots.iter().enumerate().find_map(|(index, root)| {
+                let relative = real.strip_prefix(root.as_ref()?).ok()?.to_str()?;
+                self.places.get(&format!("{index}/{relative}")).copied()
+            })
+        }
     }
 
     fn kobo_protocol_id_ok(id: &str) -> bool {
@@ -1961,6 +2000,78 @@ mod tests {
                 ("Subscription", false),
             ]
         );
+    }
+
+    /// Where a file was found before the walk was indexed: every root
+    /// resolved and every entry compared, for every title asked about.
+    #[cfg(unix)]
+    fn found_the_long_way(
+        listing: &super::Listing,
+        path: &std::path::Path,
+        roots: &[PathBuf],
+    ) -> Option<usize> {
+        let real = path.canonicalize().ok()?;
+        roots.iter().enumerate().find_map(|(index, root)| {
+            let root = root.canonicalize().ok()?;
+            let relative = real.strip_prefix(&root).ok()?.to_str()?;
+            let id = format!("{index}/{relative}");
+            listing.entries.iter().position(|entry| entry.id == id)
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_the_walk_listed_is_found_in_the_same_place_as_when_every_entry_was_compared() {
+        let base = scratch("walked");
+        let card = base.join("card");
+        // A root inside another, the way the folder of synced books is
+        // inside the card and under a folder the walk of the card skips.
+        let synced = card.join(".adds/cobalt/sync/books");
+        let other = base.join("other");
+        fs::create_dir_all(card.join("Fiction/Long")).expect("folders");
+        fs::create_dir_all(&synced).expect("folders");
+        fs::create_dir_all(&other).expect("folders");
+        let mut files = Vec::new();
+        for (folder, name) in [
+            (card.clone(), "same.epub"),
+            (card.join("Fiction"), "same.epub"),
+            (card.join("Fiction/Long"), "caf\u{e9}.epub"),
+            (card.join("Fiction"), "photo.jpg"),
+            (synced.clone(), "same.epub"),
+            (synced.clone(), "only here.txt"),
+            (other.clone(), "same.epub"),
+        ] {
+            let file = folder.join(name);
+            fs::write(&file, name).expect("a file");
+            files.push(file);
+        }
+        files.push(card.join("gone.epub"));
+        // A root reached through a link, and a file reached by another way
+        // round, are the same places they really are.
+        std::os::unix::fs::symlink(&other, base.join("linked")).expect("a link");
+        files.push(base.join("linked/same.epub"));
+        let roots = [
+            card.clone(),
+            base.join("not there"),
+            synced,
+            other,
+            base.join("linked"),
+        ];
+        let listing = list_in(&roots);
+        let walked = super::nickel::Walked::new(&listing, &roots);
+        let mut found = 0;
+        for file in &files {
+            let place = walked.place_of(file);
+            assert_eq!(
+                place,
+                found_the_long_way(&listing, file, &roots),
+                "{}",
+                file.display()
+            );
+            found += usize::from(place.is_some());
+        }
+        let _ = fs::remove_dir_all(base);
+        assert!(found >= 6, "only {found} of the books were found at all");
     }
 
     #[test]

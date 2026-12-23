@@ -114,6 +114,37 @@ fn a_quick_answer_waits_behind_a_slow_one_and_they_go_out_in_the_order_asked() {
 }
 
 #[test]
+fn reading_the_card_is_done_beside_the_loop_and_is_not_counted_as_waiting_on_the_network() {
+    use super::Beside;
+    use kobo_protocol::{DeviceRequest, DeviceResult, UpdateChannel};
+    let lookup = DeviceRequest::LookupWord {
+        word: "Lantern".to_owned(),
+        language: Some("en".to_owned()),
+    };
+    for request in [DeviceRequest::ListLibrary, lookup] {
+        assert_eq!(Beside::of(&request), Beside::Card);
+        let work = super::answered_later(&request, UpdateChannel::Stable).expect("work");
+        // This computer has no card and no dictionaries, and is told so in
+        // the same words the services would use.
+        let (answer, refreshed, stop) = work();
+        assert!(refreshed.is_none() && stop.is_none());
+        match answer {
+            DeviceResult::Library { entries, truncated } => {
+                assert!(entries.is_empty() && !truncated);
+            }
+            DeviceResult::Dictionary { word, entries } => {
+                assert_eq!(word, "Lantern");
+                assert!(entries.is_empty());
+            }
+            other => panic!("answered with {other:?}"),
+        }
+    }
+    assert_eq!(Beside::of(&DeviceRequest::ReadAppLink), Beside::Network);
+    // Its answers have to be the state as it is when they are asked for.
+    assert!(super::answered_later(&DeviceRequest::ListAudio, UpdateChannel::Stable).is_none());
+}
+
+#[test]
 fn a_check_that_is_asked_for_is_made_at_once_and_one_that_is_not_waits_until_it_is_due() {
     // Asked on the third look: the wait ends there, long before it is due.
     let mut looks = 0;
