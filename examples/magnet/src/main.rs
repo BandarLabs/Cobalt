@@ -494,6 +494,19 @@ mod tests {
         TilePicture::new(DIAGRAM, DIAGRAM_WIDTH, DIAGRAM_HEIGHT)
     }
 
+    /// Puts in the type a reader draws with, as starting any app does. A test
+    /// that measures a screen without it measures the plain stand-in letters,
+    /// or both kinds when another test puts the type in half-way through.
+    fn in_reader_type() {
+        let _installs = kobo_sdk::AppRunner::new(Magnet::default());
+    }
+
+    /// A screen written out, with the answer's sentences run together. In
+    /// type each has a line to itself wherever the instruction takes two.
+    fn on_one_line(screen: &str) -> String {
+        screen.replace("\\n", " ")
+    }
+
     fn watching(magnet_present: bool) -> Magnet {
         let mut app = Magnet::default();
         app.observe(magnet_present);
@@ -529,6 +542,7 @@ mod tests {
     /// magnet, because it has not looked.
     #[test]
     fn nothing_is_claimed_before_the_sensor_answers() {
+        in_reader_type();
         let screen = Magnet::default().screen(Some(drawn()));
         let text = format!("{screen:?}");
         assert!(text.contains("Asking the sensor"), "{text}");
@@ -537,6 +551,7 @@ mod tests {
 
     #[test]
     fn a_magnet_against_the_bezel_is_named_as_found_rather_than_by_the_app_name() {
+        in_reader_type();
         let screen = watching(true).screen(Some(drawn()));
         let headings: Vec<String> = screen
             .nodes
@@ -551,6 +566,7 @@ mod tests {
 
     #[test]
     fn a_reader_without_a_sensor_says_so_and_offers_nothing_to_press() {
+        in_reader_type();
         let app = Magnet {
             sensor: Sensor::Unavailable("This reader has no hall sensor."),
             ..Magnet::default()
@@ -566,6 +582,7 @@ mod tests {
 
     #[test]
     fn nothing_is_offered_until_there_is_a_count_to_clear() {
+        in_reader_type();
         let quiet = watching(false)
             .screen(Some(drawn()))
             .layout_with(&CLARA_BW_METRICS, &Chrome::default());
@@ -580,6 +597,7 @@ mod tests {
 
     #[test]
     fn both_states_fit_the_panel_and_keep_the_reset_in_one_place() {
+        in_reader_type();
         let mut app = watching(false);
         app.observe(true);
         app.observe(false);
@@ -636,13 +654,14 @@ mod tests {
     /// reader holding the magnet to hold the magnet there.
     #[test]
     fn a_found_magnet_gives_the_edge_and_the_count_instead_of_the_instruction() {
+        in_reader_type();
         let mut app = watching(false);
         app.observe(true);
         app.observe(false);
         app.observe(true);
         let text = format!("{:?}", app.screen(Some(drawn())));
         assert!(
-            text.contains("Found on the top edge. 3 changes so far."),
+            on_one_line(&text).contains("Found on the top edge. 3 changes so far."),
             "{text}"
         );
         assert!(!text.contains("Hold a magnet"), "{text}");
@@ -659,13 +678,14 @@ mod tests {
     /// "Found on: nothing yet". It is still not a change: nothing moved.
     #[test]
     fn a_magnet_there_from_the_start_is_found_on_the_edge_being_swept() {
+        in_reader_type();
         let app = watching(true);
         assert_eq!(app.found, Some(Edge::Top));
         assert_eq!(app.changes, 0);
         let text = format!("{:?}", app.screen(Some(drawn())));
         assert!(!text.contains("nothing yet"), "{text}");
         assert!(
-            text.contains("Found on the top edge. 0 changes so far."),
+            on_one_line(&text).contains("Found on the top edge. 0 changes so far."),
             "{text}"
         );
         // The store answering after the sensor does not take it back.
@@ -680,6 +700,7 @@ mod tests {
     /// other hand holds the magnet.
     #[test]
     fn the_controls_stay_put_as_the_magnet_comes_and_goes_at_every_size() {
+        in_reader_type();
         for text_scale in kobo_ui::TextScale::STEPS {
             let metrics = kobo_ui::DisplayMetrics {
                 text_scale,
@@ -730,6 +751,7 @@ mod tests {
     /// Every state this can be in, at every size the interface offers.
     #[test]
     fn every_state_fits_each_supported_text_size() {
+        in_reader_type();
         for text_scale in kobo_ui::TextScale::STEPS {
             let metrics = kobo_ui::DisplayMetrics {
                 text_scale,
@@ -794,6 +816,7 @@ mod tests {
 
     #[test]
     fn the_count_is_reported_once_it_is_worth_reporting() {
+        in_reader_type();
         let mut app = watching(false);
         assert!(!format!("{:?}", app.screen(Some(drawn()))).contains("so far"));
         app.observe(true);
@@ -820,6 +843,7 @@ mod tests {
     /// longer says nothing has answered while "Found on" names an edge.
     #[test]
     fn a_reader_found_before_does_not_say_nothing_has_answered() {
+        in_reader_type();
         let mut reopened = Magnet::default();
         reopened.decode("0");
         reopened.observe(false);
