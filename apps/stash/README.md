@@ -71,9 +71,10 @@ python3 scripts/check-apps-sim.py stash
 
 [Teon L Brooks](https://github.com/teonbrooks) contributed
 [Stash and its original push and export workflow](https://github.com/BandarLabs/Cobalt/pull/196).
-He also created [Cobalt Clippings Sync](https://github.com/teonbrooks/cobalt-clippings-sync)
-for scheduled sync in Obsidian. Version 0.1.0 uses the earlier Clippings
-commands. The built-in command runs on demand without a plugin.
+Teon also maintains
+[Stash Sync](https://community.obsidian.md/plugins/stash-sync), an Obsidian
+plugin that runs `kobo stash sync` on a schedule or on demand. The built-in
+command works without it.
 
 Markdown is parsed with `pulldown-cmark` (MIT). Stash is unofficial and not
 affiliated with Obsidian or Dynalist Inc.
