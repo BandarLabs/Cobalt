@@ -432,11 +432,8 @@ fn prepare_remote_install_channel_with(
         });
     }
 
-    let installed = installed_with_key(root, key, Check::Full)?;
-    let current = installed.iter().find(|candidate| candidate.id == id);
-    if current.and_then(|candidate| candidate.installed_version.as_deref())
-        == Some(entry.manifest().version())
-    {
+    let current = installed_version(root, id, key)?;
+    if current.as_deref() == Some(entry.manifest().version()) {
         let included = managed_builtin(id).is_some()
             && builtin_is_installed(root, id)?
             && !safe_directory(&apps_root(root).join(id))?;
@@ -449,13 +446,7 @@ fn prepare_remote_install_channel_with(
             install: false,
         });
     }
-    if current.is_some()
-        && !manifest_info(
-            entry.manifest(),
-            current.and_then(|candidate| candidate.installed_version.as_deref()),
-        )
-        .has_update()
-    {
+    if current.is_some() && !manifest_info(entry.manifest(), current.as_deref()).has_update() {
         return Ok(RemoteInstallPlan {
             outcome: RemoteInstallOutcome::AlreadyInstalled { id: id.to_owned() },
             install: false,
