@@ -33,7 +33,10 @@
 //! than a CRC32, and a truncated stream is caught by the decompressor itself.
 
 use kobo_protocol::TaskError;
+use miniz_oxide::inflate::stream::{inflate, InflateState};
 use miniz_oxide::inflate::{decompress_to_vec_with_limit, TINFLStatus};
+use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+use std::io::{self, Read};
 
 /// The two bytes every gzip member begins with.
 const MAGIC: [u8; 2] = [0x1f, 0x8b];
@@ -102,6 +105,115 @@ pub fn expand(body: &[u8], limit: u32) -> Result<Vec<u8>, TaskError> {
     })
 }
 
+/// One gzip member, expanded as it is read.
+///
+/// [`expand`] gives the whole body back at once, which is what a reply wants.
+/// A release archive is a different size of thing: expanded it is most of a
+/// hundred megabytes, only ever wanted one file at a time, on a reader with
+/// under five hundred for everything. This holds the 32 KB of history that
+/// deflate refers back to, and nothing else.
+///
+/// It gives the same bytes as [`expand`] for the same limit and refuses what
+/// that refuses. The difference is when: a fault at the end of the stream is
+/// only found there, after everything before it has been read out. A caller
+/// that must not act on part of a broken stream asks [`expanded_length`]
+/// first.
+pub struct Expander<'a> {
+    deflate: &'a [u8],
+    state: Box<InflateState>,
+    left: usize,
+    ended: bool,
+}
+
+impl<'a> Expander<'a> {
+    /// Starts on `body`, to give out no more than `limit` bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskError::Unreachable`] when it does not begin as a gzip stream.
+    pub fn new(body: &'a [u8], limit: u32) -> Result<Self, TaskError> {
+        Ok(Self {
+            deflate: body
+                .get(header_length(body)?..)
+                .ok_or(TaskError::Unreachable)?,
+            state: InflateState::new_boxed(DataFormat::Raw),
+            left: limit as usize,
+            ended: false,
+        })
+    }
+
+    /// The next bytes of the body, and how many: none only at its end.
+    fn next(&mut self, out: &mut [u8]) -> Result<usize, TaskError> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        // Asked for with the limit reached. Finding the end is a body of
+        // exactly the limit, and finding one byte more is one too large.
+        let mut beyond = [0; 1];
+        while !self.ended {
+            let full = self.left == 0;
+            let room = if full {
+                &mut beyond[..]
+            } else {
+                let room = out.len().min(self.left);
+                &mut out[..room]
+            };
+            let step = inflate(&mut self.state, self.deflate, room, MZFlush::None);
+            self.deflate = self
+                .deflate
+                .get(step.bytes_consumed..)
+                .ok_or(TaskError::Unreachable)?;
+            match step.status {
+                Ok(MZStatus::StreamEnd) => self.ended = true,
+                // Everything there is has been handed over already, so a step
+                // that does nothing is a stream that was cut short.
+                Ok(_) if step.bytes_consumed > 0 || step.bytes_written > 0 => {}
+                _ => return Err(TaskError::Unreachable),
+            }
+            if step.bytes_written > 0 {
+                if full {
+                    return Err(TaskError::TooLarge);
+                }
+                self.left -= step.bytes_written;
+                return Ok(step.bytes_written);
+            }
+        }
+        Ok(0)
+    }
+}
+
+impl Read for Expander<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.next(out).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                match error {
+                    TaskError::TooLarge => "the body expands past its limit",
+                    _ => "the body is not a gzip stream",
+                },
+            )
+        })
+    }
+}
+
+/// How long `body` is once expanded, found by reading all of it and keeping
+/// none, so that a caller knows the stream is whole before it uses any.
+///
+/// # Errors
+///
+/// The same as [`expand`] for the same body and limit.
+pub fn expanded_length(body: &[u8], limit: u32) -> Result<usize, TaskError> {
+    let mut expander = Expander::new(body, limit)?;
+    let mut piece = vec![0; 32 * 1024];
+    let mut length = 0;
+    loop {
+        match expander.next(&mut piece)? {
+            0 => return Ok(length),
+            read => length += read,
+        }
+    }
+}
+
 /// How many bytes of `body` are header, and so where the deflate stream starts.
 ///
 /// Every length below comes off the wire, so every step is checked against the
@@ -154,9 +266,13 @@ fn after_terminator(body: &[u8], from: usize) -> Result<usize, TaskError> {
 
 #[cfg(test)]
 mod prose_tests {
-    use super::{expand, is_gzip, is_identity, DEFLATE, FCOMMENT, FEXTRA, FHCRC, FNAME, MAGIC};
+    use super::{
+        expand, expanded_length, is_gzip, is_identity, Expander, DEFLATE, FCOMMENT, FEXTRA, FHCRC,
+        FNAME, MAGIC,
+    };
     use kobo_protocol::TaskError;
     use miniz_oxide::deflate::compress_to_vec;
+    use std::io::Read as _;
 
     /// A gzip member carrying `content`, with the given optional fields.
     fn member(content: &[u8], flags: u8, optional: &[u8]) -> Vec<u8> {
@@ -198,6 +314,90 @@ mod prose_tests {
             expand(&member(&content, 0, &[]), 1024),
             Err(TaskError::TooLarge)
         );
+    }
+
+    /// Words and runs and noise, so the stream has blocks of every kind and
+    /// matches that reach back across the history that is kept.
+    fn varied(length: usize) -> Vec<u8> {
+        let mut seed = 7_u32;
+        let mut out = Vec::with_capacity(length + 64);
+        while out.len() < length {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            match (seed >> 16) % 4 {
+                0 => out.extend_from_slice(&seed.to_le_bytes()),
+                1 => out.extend_from_slice(&[b'-'; 60]),
+                2 => out.extend_from_slice(format!("line {}\n", seed >> 24).as_bytes()),
+                _ => {
+                    let from = (seed as usize >> 8) % (out.len() + 1);
+                    let to = (from + 40).min(out.len());
+                    out.extend_from_within(from..to);
+                }
+            }
+        }
+        out.truncate(length);
+        out
+    }
+
+    /// Everything the reader gives, asked for in pieces of `piece` bytes.
+    fn read_out(body: &[u8], limit: u32, piece: usize) -> Result<Vec<u8>, TaskError> {
+        let mut expander = Expander::new(body, limit)?;
+        let mut out = Vec::new();
+        let mut room = vec![0; piece];
+        loop {
+            match expander.next(&mut room)? {
+                0 => return Ok(out),
+                read => out.extend_from_slice(&room[..read]),
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_read_in_pieces_is_the_body_expanded_at_once_and_is_refused_for_the_same_reasons() {
+        for length in [0, 1, 511, 32_768, 200_000] {
+            let content = varied(length);
+            let whole = member(&content, 0, &[]);
+            let mut damaged = whole.clone();
+            let middle = damaged.len() / 2;
+            damaged[middle] ^= 0x55;
+            let bodies = [
+                whole.clone(),
+                whole[..whole.len() - 8].to_vec(),
+                whole[..whole.len() - 9].to_vec(),
+                whole[..whole.len() / 2].to_vec(),
+                whole[..4].to_vec(),
+                damaged,
+                Vec::new(),
+            ];
+            let length = u32::try_from(length).unwrap();
+            for (case, body) in bodies.iter().enumerate() {
+                for limit in [length + 1, length, length.saturating_sub(1), length / 3, 0] {
+                    let at_once = expand(body, limit);
+                    let told = format!("body {case} of {length} bytes, limit {limit}");
+                    for piece in [1, 700, 65_536] {
+                        assert_eq!(read_out(body, limit, piece), at_once, "{told}");
+                    }
+                    assert_eq!(
+                        expanded_length(body, limit),
+                        at_once.map(|body| body.len()),
+                        "{told}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_broken_body_is_an_error_to_whoever_reads_it_as_a_file_and_never_its_end() {
+        let whole = member(&varied(5_000), 0, &[]);
+        let mut out = Vec::new();
+        let mut cut = Expander::new(&whole[..whole.len() / 2], 1 << 20).expect("a header");
+        assert!(cut.read_to_end(&mut out).is_err());
+        let mut small = Expander::new(&whole, 4_999).expect("a header");
+        assert!(small.read_to_end(&mut out).is_err());
+        out.clear();
+        let mut good = Expander::new(&whole, 5_000).expect("a header");
+        assert_eq!(good.read_to_end(&mut out).expect("a whole body"), 5_000);
+        assert_eq!(out, varied(5_000));
     }
 
     #[test]

@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 /// did: a line for every battery, charger, cable, card and network event.
 pub const HARDWARE_STATUS: &str = "/tmp/nickel-hardware-status";
 
-/// How often the hardware reports nobody is reading are thrown away.
+/// How long to leave the firmware's pipe alone after a read of it failed.
 const STATUS_DRAIN_EVERY: Duration = Duration::from_millis(500);
 
 /// Reads and throws away what the firmware's scripts report to the stock
@@ -59,9 +59,16 @@ const STATUS_DRAIN_EVERY: Duration = Duration::from_millis(500);
 /// exit, the ones already waiting included. Nothing is done with the lines:
 /// the session reads the battery and the cable itself. Dropped before the
 /// stock reader is started again, which then has the pipe to itself.
+///
+/// The reading waits for a report. It used to look twice a second, all
+/// session long, for something that comes about once a minute.
 #[derive(Debug)]
 pub struct StatusDrain {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The same pipe opened a second time, never waiting, to end the wait
+    /// with. Opened separately because whether a pipe waits belongs to the
+    /// opening and would otherwise be the same for both.
+    wake: fs::File,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -83,12 +90,16 @@ impl StatusDrain {
         }
         // For writing as well as reading: the open then never waits for a
         // writer, and the pipe never reads as closed between two of them.
-        let mut pipe = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .ok()?;
-        kobo_abi::set_nonblocking(&pipe).ok()?;
+        let open = || {
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .ok()
+        };
+        let mut pipe = open()?;
+        let wake = open()?;
+        kobo_abi::set_nonblocking(&wake).ok()?;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopping = std::sync::Arc::clone(&stop);
         let worker = std::thread::Builder::new()
@@ -105,6 +116,7 @@ impl StatusDrain {
             .ok()?;
         Some(Self {
             stop,
+            wake,
             worker: Some(worker),
         })
     }
@@ -112,9 +124,22 @@ impl StatusDrain {
 
 impl Drop for StatusDrain {
     fn drop(&mut self) {
+        use std::io::{Read as _, Write as _};
         self.stop.store(true, Ordering::Release);
+        // A report of our own, for a worker waiting on one. Refused only when
+        // the pipe is full, and then there is plenty for it to read already.
+        let _ = self.wake.write(b"\n");
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
+        }
+        // The worker may have stopped on an earlier report and left that line
+        // behind, and it is nothing the stock reader should be told. A pipe
+        // holds sixteen of these, so this ends however fast it is written to.
+        let mut left = [0_u8; 4096];
+        for _ in 0..16 {
+            if !matches!(self.wake.read(&mut left), Ok(read) if read > 0) {
+                break;
+            }
         }
     }
 }
@@ -939,6 +964,49 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
+
+    #[test]
+    fn a_reader_started_again_does_not_wait_for_a_report_and_finds_none_of_ours() {
+        use super::StatusDrain;
+        use std::io::Read as _;
+        let folder = std::env::temp_dir().join(format!("kobo-status-idle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).expect("a test folder");
+        let pipe = folder.join("hardware-status");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .expect("mkfifo to run")
+            .success());
+        // Something else with the pipe open, as a script half way through its
+        // report has it, so that what is written to it outlives the drain.
+        let mut other = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipe)
+            .expect("the pipe to open");
+        kobo_abi::set_nonblocking(&other).expect("a pipe that does not wait");
+        for _ in 0..20 {
+            let drain = StatusDrain::start_at(&pipe).expect("a pipe to read");
+            // Long enough, on some of the rounds, for the worker to be
+            // waiting by the time it is stopped.
+            std::thread::sleep(Duration::from_millis(5));
+            let (done, finished) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                drop(drain);
+                let _ = done.send(());
+            });
+            finished
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the drain to stop with nothing to read");
+            let left = other.read(&mut [0; 16]);
+            assert_eq!(
+                left.expect_err("nothing in the pipe").kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+        let _ = fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn reports_to_a_stopped_reader_are_taken_and_dropped_until_it_is_started_again() {
