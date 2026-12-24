@@ -191,6 +191,31 @@ impl Memory {
     }
 }
 
+/// Everything a page on the panel was drawn from. Two that are equal are the
+/// same picture.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Drawn {
+    pages: Vec<usize>,
+    viewport: Viewport,
+    target: (u32, u32),
+    /// Which of two pages is on the right. False for one, whose picture the
+    /// reading direction does not change.
+    right_to_left: bool,
+    colour: bool,
+}
+
+impl Drawn {
+    #[must_use]
+    pub const fn target(&self) -> (u32, u32) {
+        self.target
+    }
+    /// Whether it shows one page rather than the two of a spread.
+    #[must_use]
+    pub fn is_one_page(&self) -> bool {
+        self.pages.len() == 1
+    }
+}
+
 #[derive(Debug)]
 pub struct Reader {
     bytes: Vec<u8>,
@@ -278,6 +303,60 @@ impl Reader {
             page.saturating_sub(1)
         };
         self.jump(next)
+    }
+
+    /// What the page now open is drawn from on a `target` this size.
+    #[must_use]
+    pub fn drawn(&self, target: (u32, u32)) -> Drawn {
+        let pages = self.visible_pages(target);
+        Drawn {
+            right_to_left: pages.len() > 1 && self.memory.right_to_left,
+            pages,
+            viewport: self.memory.viewport,
+            target,
+            colour: self.colour,
+        }
+    }
+
+    /// What the next turn that way would show, without turning. `None` at
+    /// either end.
+    pub fn drawn_after(&mut self, forward: bool, target: (u32, u32)) -> Option<Drawn> {
+        let here = self.memory.clone();
+        let next = self.turn(forward, target).then(|| self.drawn(target));
+        self.memory = here;
+        next
+    }
+
+    /// Decodes the page behind `drawn` ahead of the turn to it, beside the
+    /// page now open and no other. Drawing it is left to
+    /// [`Self::draw_ahead`], so that neither half holds up a tap for the
+    /// length of both.
+    ///
+    /// False for a spread, which holds two whole pages at once, and for a
+    /// page that fails: the reader meets the failure itself when the page is
+    /// turned to, and says so.
+    pub fn decode_ahead(&mut self, drawn: &Drawn) -> bool {
+        let &[next] = drawn.pages.as_slice() else {
+            return false;
+        };
+        let here = self.memory.page;
+        self.cache
+            .retain(|(page, _)| *page == here || *page == next);
+        self.decoded(next).is_ok()
+    }
+
+    /// Draws a page [`Self::decode_ahead`] has decoded, without turning to
+    /// it. `None` where it has since been let go.
+    #[must_use]
+    pub fn draw_ahead(&self, drawn: &Drawn) -> Option<Picture> {
+        let &[next] = drawn.pages.as_slice() else {
+            return None;
+        };
+        let (_, decoded) = self.cache.iter().find(|(page, _)| *page == next)?;
+        if drawn.colour != self.colour {
+            return None;
+        }
+        drawn.viewport.render(decoded, drawn.target).ok()
     }
 
     /// Enable only after the host has reported color support. Cached grayscale

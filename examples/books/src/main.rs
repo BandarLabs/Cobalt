@@ -3740,6 +3740,9 @@ impl KoboApp for Books {
             }
             return;
         }
+        if self.printed.woke(context, task, &outcome) {
+            return;
+        }
         if let Some((syncing, quiet)) = self.articles.syncing {
             if syncing == task {
                 self.articles.syncing = None;
