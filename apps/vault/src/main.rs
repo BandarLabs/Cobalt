@@ -11,12 +11,13 @@ use kobo_sdk::{
     action_id, ActionId, BannerLevel, Context, Glyph, KoboApp, Position, RowLead, Screen,
     ScreenBuilder, ShelfDownload, ShelfProgress, StoreResult,
 };
-use model::{link_matches_path, Note};
+use model::link_matches_path;
 use shelf::{ImportFailure, Manifest, NoteEntry};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// The pre-shelf index the first Vault kept in the app store, still read so a
 /// vault packed by an older CLI is not stranded.
@@ -25,6 +26,15 @@ const STATE: &str = "vault-state-v2";
 /// Said on the list a tap returns to when the note it opened could not be
 /// read off the shelf.
 const UNREADABLE: &str = "This note could not be opened. Push your notes again from your computer.";
+
+/// How long the count of notes still to load stays up before it is drawn
+/// again.
+///
+/// A search over a large vault reads its notes far faster than the panel can
+/// say so, and a whole screen was sent for each of them. The runtime drew
+/// what it could of those in between the reads, which made the search wait
+/// on its own count.
+const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum View {
@@ -80,6 +90,8 @@ struct Vault {
     /// Notes a search still needs the bodies of, drained one at a time.
     search_queue: Vec<String>,
     pending_search: Option<String>,
+    /// When the count of notes still to load was last drawn.
+    progress_shown: Option<Instant>,
     view: View,
     origin: View,
     browse_stack: Vec<String>,
@@ -120,6 +132,7 @@ impl Default for Vault {
             body_load: None,
             search_queue: Vec::new(),
             pending_search: None,
+            progress_shown: None,
             view: View::Home,
             origin: View::Home,
             browse_stack: Vec::new(),
@@ -352,27 +365,16 @@ impl Vault {
     }
 
     fn run_search(&mut self, query: &str) {
-        let indexed: Vec<(usize, Note)> = self
+        let bodies = self
             .notes
             .iter()
             .enumerate()
             .filter_map(|(index, (entry, _))| {
-                self.bodies.get(&entry.id).map(|body| {
-                    (
-                        index,
-                        Note {
-                            path: entry.path.clone(),
-                            body: body.clone(),
-                        },
-                    )
-                })
-            })
-            .collect();
-        let models: Vec<Note> = indexed.iter().map(|(_, note)| note.clone()).collect();
-        self.results = model::search(&models, query)
-            .into_iter()
-            .map(|(model_index, line)| (indexed[model_index].0, line))
-            .collect();
+                self.bodies
+                    .get(&entry.id)
+                    .map(|body| (index, body.as_str()))
+            });
+        self.results = model::search(bodies, query);
         query.clone_into(&mut self.query);
         self.view = View::Search;
     }
@@ -941,6 +943,7 @@ impl KoboApp for Vault {
                     self.pending_search = Some(query);
                     let id = self.search_queue.remove(0);
                     self.start_body(cx, &id, Loading::Search);
+                    self.progress_shown = Some(Instant::now());
                 }
             }
             self.show(cx);
@@ -1095,6 +1098,20 @@ impl Vault {
         }
     }
 
+    /// Draws the search as it stands: what it found once it is done, and
+    /// until then the count of notes left, no oftener than it can be read.
+    fn show_search(&mut self, cx: &mut Context) {
+        let loading = matches!(self.body_load, Some((_, Loading::Search, _)));
+        let just_shown = self
+            .progress_shown
+            .is_some_and(|at| at.elapsed() < PROGRESS_EVERY);
+        if loading && just_shown {
+            return;
+        }
+        self.progress_shown = loading.then(Instant::now);
+        self.show(cx);
+    }
+
     fn advance_manifest(&mut self, cx: &mut Context, result: &StoreResult) {
         let Some((source, load)) = &mut self.manifest_load else {
             return;
@@ -1149,20 +1166,23 @@ impl Vault {
         match load_done(&mut self.body_load, cx, result) {
             BodyOutcome::Ready(id, body) => {
                 self.bodies.insert(id, body);
-                match why {
-                    Loading::Open => self.view = View::Note,
-                    Loading::Search => self.advance_search(cx),
+                if why == Loading::Search {
+                    self.advance_search(cx);
+                    self.show_search(cx);
+                } else {
+                    self.view = View::Note;
+                    self.show(cx);
                 }
-                self.show(cx);
             }
             BodyOutcome::Failed => {
                 if why == Loading::Search {
                     self.advance_search(cx);
+                    self.show_search(cx);
                 } else {
                     self.view = self.origin;
                     self.notice = Some((BannerLevel::Error, UNREADABLE.to_owned()));
+                    self.show(cx);
                 }
-                self.show(cx);
             }
             BodyOutcome::Waiting => {}
         }
@@ -1434,26 +1454,141 @@ mod tests {
 
     #[test]
     fn a_result_shows_the_words_around_the_match_rather_than_the_whole_paragraph() {
-        let notes = vec![model::Note {
-            path: "long.md".into(),
-            body: format!(
-                "{} the gate hinge took the morning. {}",
-                "Early words ".repeat(20),
-                "Later words ".repeat(20)
-            ),
-        }];
-        let (_, line) = &model::search(&notes, "Gate Hinge")[0];
+        let long = format!(
+            "{} the gate hinge took the morning. {}",
+            "Early words ".repeat(20),
+            "Later words ".repeat(20)
+        );
+        let (_, line) = &model::search([(0, long.as_str())], "Gate Hinge")[0];
         assert!(line.contains("gate hinge"), "{line}");
         assert!(line.starts_with('…') && line.ends_with('…'), "{line}");
         assert!(line.chars().count() <= 122, "{line}");
-        let short = vec![model::Note {
-            path: "short.md".into(),
-            body: "  A short line with a hinge.  ".into(),
-        }];
+        let short = "  A short line with a hinge.  ";
         assert_eq!(
-            model::search(&short, "hinge")[0].1,
+            model::search([(0, short)], "hinge")[0].1,
             "A short line with a hinge."
         );
+    }
+
+    /// Answers the note on its way down with `body`.
+    fn note_arrives(app: &mut Vault, cx: &mut Context, body: &str) {
+        let (_, _, load) = app.body_load.as_ref().expect("a note is on its way");
+        let name = load.name().to_owned();
+        app.on_shelf(
+            cx,
+            &name,
+            StoreResult::ShelfRead {
+                name: name.clone(),
+                offset: 0,
+                bytes: body.as_bytes().to_vec(),
+                size: u32::try_from(body.len()).expect("a short note"),
+            },
+        );
+    }
+
+    fn screens(cx: &Context) -> Vec<&Screen> {
+        cx.commands()
+            .iter()
+            .filter_map(|command| match command {
+                kobo_sdk::Command::SetScreen(screen) => Some(screen),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn says_left(screen: &Screen) -> Option<String> {
+        screen.nodes.iter().find_map(|node| match node {
+            kobo_sdk::Node::Activity { label, .. } => Some(label.clone()),
+            _ => None,
+        })
+    }
+
+    /// A vault of notes none of which has been read, with a search for
+    /// "hinge" just asked for.
+    fn searching(cx: &mut Context) -> Vault {
+        let mut app = Vault {
+            loaded: true,
+            notes: (0..5)
+                .map(|n| {
+                    let id = format!("note-{n}");
+                    (
+                        entry(&id, &format!("{n}.md"), &format!("Note {n}"), &[], &[]),
+                        Source::Pushed,
+                    )
+                })
+                .collect(),
+            ..Vault::default()
+        };
+        app.on_action(cx, action_id("search"));
+        kobo_sdk::keyboard::testing::type_text(&mut app, cx, "Hinge");
+        app
+    }
+
+    const BODIES: [&str; 5] = [
+        "Nothing here.",
+        "The gate\n\nA HINGE needs oil.",
+        "Two hinges",
+        "",
+        "unhinged",
+    ];
+
+    #[test]
+    fn a_search_counts_the_notes_left_at_most_once_a_second_and_then_shows_what_it_found() {
+        let mut cx = Context::default();
+        let mut app = searching(&mut cx);
+        let label = says_left(screens(&cx).last().expect("a first count"));
+        assert_eq!(label.as_deref(), Some("Loading notes to search (5 left)"));
+        let drawn = screens(&cx).len();
+
+        // Straight after the first count there is nothing new to read.
+        note_arrives(&mut app, &mut cx, BODIES[0]);
+        note_arrives(&mut app, &mut cx, BODIES[1]);
+        assert_eq!(screens(&cx).len(), drawn);
+
+        // A second later the count is drawn where it has got to, and once.
+        app.progress_shown = Instant::now().checked_sub(PROGRESS_EVERY);
+        note_arrives(&mut app, &mut cx, BODIES[2]);
+        assert_eq!(screens(&cx).len(), drawn + 1);
+        let label = says_left(screens(&cx).last().expect("a second count"));
+        assert_eq!(label.as_deref(), Some("Loading notes to search (2 left)"));
+        note_arrives(&mut app, &mut cx, BODIES[3]);
+        assert_eq!(screens(&cx).len(), drawn + 1);
+
+        // What was found is shown at once, however lately the count was.
+        note_arrives(&mut app, &mut cx, BODIES[4]);
+        assert_eq!(screens(&cx).len(), drawn + 2);
+        assert_eq!(app.view, View::Search);
+        assert!(says_left(screens(&cx).last().expect("the results")).is_none());
+        let expected = app.screen(&mut cx);
+        assert_eq!(**screens(&cx).last().expect("the results"), expected);
+        assert_eq!(
+            app.results,
+            [
+                (1, "A HINGE needs oil.".to_owned()),
+                (2, "Two hinges".to_owned()),
+                (4, "unhinged".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_search_whose_last_note_cannot_be_read_still_shows_what_the_others_held() {
+        let mut cx = Context::default();
+        let mut app = searching(&mut cx);
+        for body in &BODIES[..4] {
+            note_arrives(&mut app, &mut cx, body);
+        }
+        let drawn = screens(&cx).len();
+        let (_, _, load) = app.body_load.as_ref().expect("the last note");
+        let name = load.name().to_owned();
+        app.on_shelf(
+            &mut cx,
+            &name,
+            StoreResult::Denied(kobo_sdk::StoreError::Missing),
+        );
+        assert_eq!(screens(&cx).len(), drawn + 1);
+        assert_eq!(app.view, View::Search);
+        assert_eq!(app.results.len(), 2);
     }
 }
 
