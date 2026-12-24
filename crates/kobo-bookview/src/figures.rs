@@ -87,9 +87,18 @@ fn scaled_photo(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
 #[derive(Debug)]
 pub(super) enum Large {
     Png(Box<Reduction>),
-    Worker(std::sync::mpsc::Receiver<Option<Picture>>),
+    Whole(Box<Whole>),
     Photo(Box<super::preview::Preview>, (u32, u32)),
 }
+
+/// A plate drawn in one pass, and what it is drawn from.
+#[derive(Debug)]
+pub(super) struct Whole {
+    bytes: Vec<u8>,
+    fit: (u32, u32),
+    decode: fn(&[u8], (u32, u32)) -> Option<Picture>,
+}
+
 impl Large {
     pub(super) fn start(bytes: &[u8], bounds: (u32, u32)) -> Option<Self> {
         if let Some(mut image) = photo(bytes) {
@@ -98,51 +107,49 @@ impl Large {
         }
         #[cfg(feature = "raster")]
         if let Some(source) = super::vectors::dimensions(bytes) {
-            return Self::worker(
+            return Some(Self::whole(
                 bytes,
                 kobo_image::fitted_size(source, bounds.0, bounds.1),
                 super::vectors::draw,
-            );
+            ));
         }
         if let Some(source) = sequential(bytes) {
-            return Self::worker(
+            return Some(Self::whole(
                 bytes,
                 kobo_image::fitted_size(source, bounds.0, bounds.1),
                 scaled_photo,
-            );
+            ));
         }
         Reduction::start(bytes, bounds).map(Box::new).map(Self::Png)
     }
 
-    /// These decoders have no scanline iterator. Run one bounded decode off
-    /// the UI callback and poll it with the other plates.
-    fn worker(
+    /// These decoders have no scanline iterator, so the picture is drawn in
+    /// one go, in a pass of its own like every other plate. It used to be
+    /// drawn on a second thread, which an application may not start: the
+    /// figure never came and held up every one after it.
+    fn whole(
         bytes: &[u8],
         fit: (u32, u32),
         decode: fn(&[u8], (u32, u32)) -> Option<Picture>,
-    ) -> Option<Self> {
-        let data = bytes.to_vec();
-        let (send, receive) = std::sync::mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("figure".into())
-            .spawn(move || {
-                let _ = send.send(decode(&data, fit));
-            })
-            .ok()?;
-        Some(Self::Worker(receive))
+    ) -> Self {
+        Self::Whole(Box::new(Whole {
+            bytes: bytes.to_vec(),
+            fit,
+            decode,
+        }))
     }
     pub(super) fn advance(&mut self, colour: bool) -> Result<Option<Picture>, ()> {
         match self {
             Self::Png(scan) => scan.advance(colour),
-            Self::Worker(receiver) => match receiver.recv_timeout(Duration::from_millis(15)) {
-                Ok(Some(picture)) => Ok(Some(if colour {
-                    picture
-                } else {
-                    picture.into_grey_picture()
-                })),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
-                _ => Err(()),
-            },
+            Self::Whole(plate) => (plate.decode)(&plate.bytes, plate.fit)
+                .map(|picture| {
+                    Some(if colour {
+                        picture
+                    } else {
+                        picture.into_grey_picture()
+                    })
+                })
+                .ok_or(()),
             Self::Photo(scan, bounds) => scan
                 .advance(colour)?
                 .map(|p| p.fit(bounds.0, bounds.1).map_err(|_| ()))
@@ -289,7 +296,7 @@ impl Transfer {
 
 #[cfg(test)]
 mod tests {
-    use super::{Reduction, Transfer};
+    use super::{Large, Reduction, Transfer};
     #[test]
     fn ranges_stop_at_the_png_terminator_and_never_cross_files() {
         let mut range = Transfer::default();
@@ -303,6 +310,49 @@ mod tests {
         assert!(range.take(&packet).is_none());
         assert!(range.take(&packet).unwrap().is_empty());
         assert_eq!(range.offset(), 0);
+    }
+
+    /// A photograph past the ordinary decoder's bound, in colour, which is
+    /// the picture the JPEG decoder used to start a thread for.
+    fn large_photograph() -> Vec<u8> {
+        let (width, height) = (3200, 2400);
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
+            .encode(
+                &[200, 60, 60].repeat(width as usize * height as usize),
+                width,
+                height,
+                image::ExtendedColorType::Rgb8,
+            )
+            .expect("a photograph");
+        assert!(kobo_image::size(&bytes).is_err());
+        bytes
+    }
+
+    #[test]
+    fn a_large_photograph_is_drawn_in_the_pass_that_asks_for_it() {
+        let bytes = large_photograph();
+        let mut plate = Large::start(&bytes, (800, 800)).expect("a large photograph");
+        assert!(matches!(plate, Large::Whole(_)));
+        let picture = plate
+            .advance(true)
+            .expect("a photograph that can be read")
+            .expect("drawn in one pass, with no thread to wait for");
+        assert_eq!((picture.width(), picture.height()), (800, 600));
+
+        // Cut inside the header, so there is nothing to draw: the figure is
+        // given up at once and the next one gets its turn.
+        let mut broken = Large::whole(&bytes[..300], (800, 600), super::scaled_photo);
+        assert!(broken.advance(true).is_err());
+    }
+
+    #[cfg(feature = "raster")]
+    #[test]
+    fn a_vector_figure_is_drawn_in_the_pass_that_asks_for_it() {
+        let drawing = br##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200"><rect width="400" height="200" fill="#000"/></svg>"##;
+        let mut plate = Large::start(drawing, (800, 800)).expect("a vector figure");
+        assert!(matches!(plate, Large::Whole(_)));
+        assert!(plate.advance(false).expect("a drawing").is_some());
     }
 
     #[test]
