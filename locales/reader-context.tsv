@@ -167,6 +167,7 @@ Account details saved. Check the connection to continue.	@shell
 Account error	lichess
 Account key	@shell
 Across	crossword
+Across {0} decks	flashcards
 Across {0} · Down {1}	logicpack
 Adaptation and Self-Organizing Systems	arxiv
 Add	@shell,calibre-web,fanshelf,grimoire,habits,rss,stash,todo
@@ -602,6 +603,7 @@ Change search	rss
 Change section	needles
 Change the date range or search words.	arxiv
 Change the photo every	frame
+Changes full. Sync with your computer, then try this change again.	stash
 Changes here	magnet
 Chaotic Dynamics	arxiv
 Chapter	@shell
@@ -1271,6 +1273,7 @@ Field notes	nonograms
 Field packs	fieldbook
 Field packs need re-pushing: {0}	fieldbook
 Fieldbook	fieldbook,launcher,store
+Figures: large figures in papers and articles no longer freeze the app.	@shell,launcher
 Fiji	@shell
 File	frame
 File name	@shell
@@ -1454,6 +1457,7 @@ Habit name	habits
 Habit names must be 1 to {0} characters. Nothing was added.	habits
 Habits	habits,launcher,store
 Hacker News' list of stories could not be read.	hn
+Hacker News: the first page shows while the rest of the list loads.	@shell,launcher
 Harbor dawn	nonograms
 Hard	flashcards,inkling,logicpack,nonograms,pubquiz,sudoku
 Hard mode	inkling
@@ -1504,6 +1508,7 @@ Home Assistant was too slow.	homepanel
 Home Panel	homepanel,launcher,store
 Home Panel can show up to 12 tiles.	homepanel
 Home library	panels
+Home screen: it appears in about 1.2 seconds on a Clara BW, down from 3.	@shell,launcher
 Hong Kong	@shell
 Horizontal	@shell
 House	@shell,nonograms
@@ -1552,6 +1557,7 @@ In cloud	books
 In progress	books,nonograms
 In the library	books
 In the square	crossword
+In this deck	flashcards
 In {0} minutes	@shell
 Inbox	linkwarden,readeck
 Incidental	fieldbook
@@ -2672,6 +2678,7 @@ Post	launcher,post,store
 Post reads letters from your Hermes gateway. Run this on your computer. It asks for the address and a token.	post
 Postcards	@shell
 Power	homepanel
+Power button: a press puts the reader to sleep even while Books is reading new articles.	@shell,launcher
 Power off	@shell
 Prague	@shell
 Prefer wider coverage	settings
@@ -2686,6 +2693,7 @@ Press the power button	@shell
 Press the power button to stop.	@shell
 Preview	fanshelf
 Preview PDF with computer	browser
+Preview and sync read status and new tags with kobo stash sync. A full queue keeps earlier changes and asks you to sync.	launcher,store
 Preview only. Pair to run commands.	deck
 Preview only. Pair with your computer to use these pads.	deck
 Preview unavailable. Check Wi-Fi and Sidekick.	browser
@@ -2786,6 +2794,7 @@ Read and search the links you saved in Linkwarden on your Kobo. Needs an account
 Read and search the links you saved in Linkwarden. Needs an account.	launcher,store
 Read and search your saved Readeck articles on your Kobo. Needs an account. This is an unofficial client, not affiliated with or endorsed by Readeck.	launcher,store
 Read and search your saved Readeck articles. Needs an account.	launcher,store
+Read and tag Web Clipper articles. Sync changes from your computer.	launcher,store
 Read by {0}	@shell
 Read chapter 4.	paperterm
 Read columns	@shell
@@ -2988,6 +2997,7 @@ Return to a position you kept. The newest play waits where it is.	parser
 Return to article	linkwarden,readeck
 Return to reading	@shell
 Return to terminal	paperterm
+Return to your photo puzzles without waiting for them to be made again.	launcher,store
 Returning	launcher
 Returning to the Kobo reader	launcher
 Reveal	crossword
@@ -3094,6 +3104,7 @@ Save a search or follow a subject to see it here.	arxiv
 Save and Restore stay separate from story commands. Finished stories leave room for the score.	launcher,store
 Save changes	@shell
 Save copy	@shell
+Save each grade without rereading the whole review history. Large decks use less memory.	launcher,store
 Save for later	fanshelf
 Save for offline again	hn
 Save game	parser
@@ -3143,6 +3154,7 @@ Saved search	arxiv
 Saved searches hold {0}. Remove one in Saved.	arxiv
 Saved the story checkpoint.	parser
 Saved: {0}	browser
+Saves your place in new books again after a lot of catalog browsing. Older versions kept every catalog page and could run out of room.	launcher,store
 Saving	@shell,hn
 Saving EPUB…	fanshelf
 Saving account details	@shell
@@ -3194,6 +3206,7 @@ Search every catalog	gutenbird
 Search in book	@shell
 Search includes read and archived articles.	linkwarden,readeck
 Search is busy. Try again in a moment.	verses
+Search large note folders sooner. The count of notes still loading updates about once a second.	launcher,store
 Search library	linkwarden,readeck
 Search or enter address	@shell,browser
 Search packs	fieldbook
@@ -3263,6 +3276,7 @@ Send scores from your computer with kobo musicstand push.	musicstand
 Send scores from your computer with kobo musicstand push. Name several files or a folder to send them all at once. Each push adds to your library.	musicstand
 Send the file to the reader. Then open Feeds and choose Import OPML.	launcher,store
 Send the pack. Each push adds packs; the ones already there stay.	launcher,store
+Send your Web Clipper folder from a computer.	stash
 Sending	lichess,post
 Sending this form may change data on the site.	browser
 Sending your answer	sidekick
@@ -3330,7 +3344,13 @@ Show details	@shell
 Show hidden folders. Create panels if needed.	panels
 Show keyboard	@shell
 Show keys	draft
+Show large photographs in articles. They were left out before.	launcher,store
+Show large photographs in books. They were left out before.	launcher,store
+Show large photographs in downloaded books. They were left out before.	launcher,store
+Show large photographs in patterns. They were left out before.	launcher,store
+Show large photographs in works. They were left out before.	launcher,store
 Show less	@shell
+Show line drawings and large photographs in papers. They were left out before.	launcher,store
 Show mistakes	sudoku
 Show more	@shell
 Show only	grimoire
@@ -3495,6 +3515,7 @@ Starting a sync.	syncthing
 Starting replaces the game in progress.	parlor
 Starting replaces your {0} game in progress.	parlor
 Starting story…	parser
+Starts faster and uses less memory.	launcher,store
 Stash	launcher,store
 Stash shelf could not be opened.	stash
 Stash shelf needs re-pushing: {0}	stash
@@ -3691,6 +3712,7 @@ Tap a white square to enter a digit. Printed digits are fixed.	logicpack
 Tap an answer	chat
 Tap an item to rename it, move it, give it a date or remove it.	todo
 Tap between dots to draw a line, or in Cross mode to mark where none goes.	logicpack
+Tap either side of a single-page poem to open its menu.	launcher,store
 Tap one of the 24 marked intersections.	parlor
 Tap one of your pieces	lichess
 Tap the checker to bear off first, then Off.	backgammon
@@ -3716,6 +3738,7 @@ Text	@shell,browser
 Text backup · {0}	habits
 Text size	flashcards,paperterm
 Text size  {0}%	@shell
+Text size: a long book changes size in about a second, down from seven.	@shell,launcher
 That address did not answer with a feed.	rss
 That application identity is invalid.	launcher,store
 That article could not be deleted. Try again.	books
@@ -3802,6 +3825,7 @@ The address kobo sidekick init printed, like 192.168.1.20.	deck
 The address may be wrong, or the site may be down. The reader's own connection is working.	@shell
 The address you open Linkwarden at, starting with https://	linkwarden
 The address you open Readeck at, starting with https://	readeck
+The arrow keys on a keyboard turn the pages of a draft.	launcher,store
 The article could not be saved for offline reading. {0}	hn
 The article is saved on this reader, and the book at the top opens it now.	hn
 The article's site	hn
@@ -3902,6 +3926,7 @@ The file was copied, but its library entry was not saved. Retry saving.	@shell
 The file was empty.	browser
 The first bridge conversion can take several minutes.	zotero-reader
 The first move was {0}.	lichess
+The first page of stories and comments appears while the rest is still loading.	launcher,store
 The full article could not be fetched. The summary is kept.	rss-miniflux
 The full article could not be fetched. The summary is kept. {0}	rss-miniflux
 The full article is here.	rss-miniflux
@@ -3965,6 +3990,7 @@ The newest release publishes no metadata signature.	settings
 The newest release publishes no signed metadata.	settings
 The next cards are due in {0} days.	flashcards
 The next cards are due tomorrow.	flashcards
+The next page is prepared while you read, so turning to it is quicker.	launcher,store
 The next part of the book is still downloading.	@shell
 The number beside your API key, not your username.	zotero-reader
 The number shown beside your Zotero API key.	zotero-reader
@@ -5289,6 +5315,8 @@ your move	lichess
 {0} bytes	@shell
 {0} bytes saved.	browser
 {0} cannot be read safely	@shell
+{0} card	flashcards
+{0} cards	flashcards
 {0} change waiting to sync	readlater
 {0} changes so far.	magnet
 {0} changes waiting for Miniflux.	rss-miniflux
@@ -5322,6 +5350,7 @@ your move	lichess
 {0} drew {1} screens	@shell
 {0} dropped the cube. The game was worth {1}.	backgammon
 {0} due	flashcards
+{0} due · {1} new	flashcards
 {0} duplicate or unsupported entries skipped.	rss
 {0} empty	@shell
 {0} ended with {1}	@shell
@@ -5351,6 +5380,7 @@ your move	lichess
 {0} hr ago	pubquiz
 {0} installed	@shell
 {0} is already installed and up to date.	launcher,store
+{0} of {1} selected	flashcards
 “{0}” is in 1 passage.	@shell
 “{0}” is in more than {1} passages. These are the first.	@shell
 {0} is in the way	@shell

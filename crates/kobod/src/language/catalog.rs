@@ -76,6 +76,8 @@ impl Pattern {
                 | "{0} birds"
                 | "{0} blanks"
                 | "{0} bytes"
+                | "{0} cards"
+                | "{0} card"
                 | "{0} decks"
                 | "{0} documents"
                 | "{0} islands"

@@ -608,6 +608,16 @@ mod tests {
                 "Eine Schleife · Gelöst: 0/105",
             ),
             ("store", "Installed 52", "Installiert: 52"),
+            (
+                "flashcards",
+                "6 cards · Due today",
+                "Karten: 6 · Heute fällig",
+            ),
+            ("flashcards", "4 due · 2 new", "Fällig 4 · Neu 2"),
+            ("flashcards", "3 of 5 selected", "Ausgewählt: 3 von 5"),
+            ("flashcards", "Across 3 decks", "Aus 3 Stapeln"),
+            // A deck's own name is never a counter.
+            ("flashcards", "Kanji cards", "Kanji cards"),
             ("settings", "News from my book", "News from my book"),
         ] {
             let mut word = source.to_string();
