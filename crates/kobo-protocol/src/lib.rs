@@ -8242,7 +8242,7 @@ fn store_result_len(result: &StoreResult) -> Result<usize, ProtocolError> {
             }
         }
         StoreResult::Keys(keys) => {
-            if keys.len() > MAX_STORE_KEYS {
+            if keys.len() > MAX_LISTED_KEYS {
                 return Err(ProtocolError::FrameTooLarge);
             }
             add_encoded_len(&mut length, 2)?;
@@ -10172,5 +10172,7 @@ mod terminal_look_tests;
 
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod listing_tests;
 #[cfg(test)]
 mod sweep_wire_tests;
