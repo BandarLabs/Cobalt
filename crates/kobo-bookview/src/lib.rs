@@ -52,6 +52,7 @@ pub mod offline;
 pub mod pdf;
 pub mod positions;
 mod preview;
+pub use figures::shrunk_photo;
 #[cfg(feature = "raster")]
 mod vectors;
 
@@ -839,6 +840,9 @@ impl BookView {
             Outcome::Elsewhere => return None,
             handled => handled,
         };
+        // A new type size, or a page with more or less room, lays out only as
+        // far as the page being read.
+        self.schedule_layout(context);
         // Asked again after every turn, and not only while a pass is due: a
         // document with more pictures than the runtime holds comes to rest
         // with the far ones undecoded, and the turn that brings the reader

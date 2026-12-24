@@ -84,6 +84,54 @@ fn scaled_photo(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
     image.fit(fit.0, fit.1).ok()
 }
 
+/// A photograph decoded only as large as it takes to cover `width` by
+/// `height`, for a picture a fraction of its size.
+///
+/// A cover is a few million pixels and its place on a shelf is a hundred
+/// thousand. Decoded whole and then reduced, a shelf of six took several
+/// seconds, and one past the pixel limit had no cover at all.
+///
+/// `None` for anything this does not save on or cannot do, which is for the
+/// ordinary decoder to answer: another format, a progressive file, whose
+/// coefficients are held at full size whatever is asked for, a photograph
+/// stored on its side, or one already close to the size wanted.
+#[must_use]
+pub fn shrunk_photo(bytes: &[u8], width: u32, height: u32) -> Option<Picture> {
+    if bytes.len() > MAX_FILE
+        || !bytes.starts_with(&[255, 216])
+        || !kobo_image::stands_upright(bytes)
+    {
+        return None;
+    }
+    let mut decoder = jpeg_decoder::Decoder::new(bytes);
+    decoder.set_max_decoding_buffer_size(16 * 1024 * 1024);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    let source = (u32::from(info.width), u32::from(info.height));
+    if info.coding_process != jpeg_decoder::CodingProcess::DctSequential
+        || source.0.max(source.1) > MAX_SIDE
+        || u64::from(source.0) * u64::from(source.1) > MAX_AREA
+    {
+        return None;
+    }
+    let across = (height * source.0).div_ceil(source.1).max(width);
+    let down = (width * source.1).div_ceil(source.0).max(height);
+    let (w, h) = decoder
+        .scale(u16::try_from(across).ok()?, u16::try_from(down).ok()?)
+        .ok()?;
+    let (w, h) = (u32::from(w), u32::from(h));
+    if (w, h) == source || w < width || h < height {
+        return None;
+    }
+    let pixels = decoder.decode().ok()?;
+    match decoder.info()?.pixel_format {
+        jpeg_decoder::PixelFormat::L8 => Picture::from_grey(w, h, pixels),
+        jpeg_decoder::PixelFormat::RGB24 => Picture::from_rgb(w, h, pixels),
+        _ => return None,
+    }
+    .ok()
+}
+
 #[derive(Debug)]
 pub(super) enum Large {
     Png(Box<Reduction>),
