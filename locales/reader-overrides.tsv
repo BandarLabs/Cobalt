@@ -1,4 +1,4 @@
-arxiv	Saved	Desat	Uloženo	Gemt	Gespeichert	Guardado	Tallennettu	Enregistré	Salvato	Opgeslagen	Lagret	Zapisano	Salvo	Guardados	Salvat	Sparat	Kaydedildi
+arxiv	Saved	Desat	Uloženo	Gemt	Gespeichert	Guardado	Tallennettu	Enregistré	Salvato	Opgeslagen	Lagret	Zapisano	Salvos	Guardados	Salvate	Sparat	Kaydedildi
 backgammon	Black	Negres	Černý	Sort	Schwarz	Negras	Musta	Noirs	Nere	Zwart	Svart	Czarne	Pretas	Pretas	Negre	Svart	Siyah
 backgammon	Drop	Abandona	Vzdát hru	Giv op	Aufgeben	Abandonar	Luovuta	Abandonner	Abbandona	Opgeven	Gi opp	Poddaj partię	Desistir	Recusar	Renunță	Ge upp	Çekil
 backgammon	New game	Partida nova	Nová hra	Nyt spil	Neues Spiel	Nueva partida	Uusi peli	Nouvelle partie	Nuova partita	Nieuw spel	Nytt spill	Nowa gra	Nova partida	Novo jogo	Joc nou	Nytt spel	Yeni oyun
@@ -25,12 +25,13 @@ inkling	Play	Juga	Hrát	Spil	Spielen	Jugar	Pelaa	Jouer	Gioca	Spelen	Spill	Graj	J
 inkling	Statistics	Estadístiques	Statistika	Statistik	Statistik	Estadísticas	Tilastot	Statistiques	Statistiche	Statistieken	Statistikk	Statystyki	Estatísticas	Estatísticas	Statistici	Statistik	İstatistikler
 kitchencard	Sync	Sincronitza	Synchronizovat	Synkroniser	Synchronisieren	Sincronizar	Synkronoi	Synchroniser	Sincronizza	Synchroniseren	Synkroniser	Synchronizuj	Sincronizar	Sincronizar	Sincronizează	Synkronisera	Eşitle
 lichess	Next puzzle	Problema següent	Další úloha	Næste opgave	Nächste Aufgabe	Siguiente problema	Seuraava tehtävä	Prochain problème	Prossimo problema	Volgende opgave	Neste oppgave	Następne zadanie	Próximo problema	Problema seguinte	Următoarea problemă	Nästa problem	Sonraki soru
+lichess	Offline	Sense connexió	Offline	Offline	Offline	Sin conexión	Ei yhteyttä	Hors ligne	Offline	Offline	Frakoblet	Offline	Offline	Offline	Offline	Offline	Çevrimdışı
 lichess	Play	Juga	Hrát	Spil	Spielen	Jugar	Pelaa	Jouer	Gioca	Spelen	Spill	Graj	Jogar	Jogar	Joacă	Spela	Oyna
 lichess	Puzzles	Problemes	Úlohy	Opgaver	Aufgaben	Problemas	Tehtävät	Problèmes	Problemi	Opgaven	Oppgaver	Zadania	Problemas	Problemas	Probleme	Problem	Sorular
 logicpack	Cross	Creu	Křížek	Kryds	Kreuz	Cruz	Rasti	Croix	Croce	Kruis	Kryss	Krzyżyk	Cruz	Cruz	Cruce	Kryss	Çarpı
 logicpack	Line	Línia	Čára	Linje	Linie	Línea	Viiva	Ligne	Linea	Lijn	Linje	Linia	Linha	Linha	Linie	Linje	Çizgi
 logicpack	Play	Juga	Hrát	Spil	Spielen	Jugar	Pelaa	Jouer	Gioca	Spelen	Spill	Graj	Jogar	Jogar	Joacă	Spela	Oyna
-needles	Patterns	Patrons	Vzory	Mønstre	Muster	Patrones	Kuviot	Motifs	Modelli	Patronen	Mønstre	Wzory	Padrões	Receitas	Modele	Mönster	Desenler
+needles	Patterns	Patrons	Vzory	Mønstre	Anleitungen	Patrones	Kuviot	Motifs	Modelli	Patronen	Mønstre	Wzory	Padrões	Receitas	Modele	Mönster	Desenler
 nonograms	Cup	Tassa	Hrnek	Kop	Tasse	Taza	Kuppi	Tasse	Tazza	Kopje	Kopp	Kubek	Xícara	Chávena	Cană	Kopp	Fincan
 nonograms	Key	Clau	Klíč	Nøgle	Schlüssel	Llave	Avain	Clé	Chiave	Sleutel	Nøkkel	Klucz	Chave	Chave	Cheie	Nyckel	Anahtar
 nonograms	Tile	Rajola	Dlaždice	Flise	Fliese	Baldosa	Laatta	Carreau	Piastrella	Tegel	Flis	Płytka	Azulejo	Azulejo	Placă	Kakelplatta	Karo
@@ -64,6 +65,7 @@ rss-miniflux	Sync	Sincronitza	Synchronizovat	Synkroniser	Synchronisieren	Sincron
 settings	Current	Intensitat	Proud	Strømstyrke	Stromstärke	Corriente	Virta	Intensité	Corrente	Stroomsterkte	Strømstyrke	Natężenie	Corrente	Corrente	Curent	Strömstyrka	Akım
 settings	Installed	Instal·lat	Nainstalováno	Installeret	Installiert	Instalado	Asennettu	Installé	Installato	Geïnstalleerd	Installert	Zainstalowano	Instalado	Instalado	Instalat	Installerat	Yüklü
 settings	Light	Clar	Světlý	Lys	Hell	Claro	Vaalea	Clair	Chiaro	Licht	Lys	Jasny	Claro	Claro	Luminos	Ljust	Açık
+settings	Sleep	Repòs	Spánek	Dvale	Ruhezustand	Reposo	Lepotila	Veille	Stop	Sluimerstand	Dvale	Uśpienie	Repouso	Repouso	Repaus	Vila	Uyku
 store	App Store	Botiga	Obchod	Appbutik	App-Store	Tienda	Kauppa	Boutique	Negozio	Appwinkel	Appbutikk	Sklep	Loja	Loja	Magazin	Appbutik	Mağaza
 sudoku	Easy	Fàcil	Lehká	Let	Leicht	Fácil	Helppo	Facile	Facile	Makkelijk	Lett	Łatwy	Fácil	Fácil	Ușor	Lätt	Kolay
 sudoku	Erase	Esborra	Smazat	Slet	Löschen	Borrar	Tyhjennä	Effacer	Cancella	Wissen	Slett	Wymaż	Apagar	Apagar	Șterge	Radera	Sil
