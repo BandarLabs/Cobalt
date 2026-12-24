@@ -1351,8 +1351,15 @@ impl KoboApp for Draft {
                 self.edited(context, edit, true);
             }
             Key::Backspace => self.erase(context, press.modifiers.is_shortcut()),
-            Key::PageUp => self.turn_page(context, false),
-            Key::PageDown => self.turn_page(context, true),
+            // Words are only ever added at the end, so an arrow has no caret to
+            // move and turns the page, which small keyboards have no other key
+            // for. Held with another key it is a shortcut, and not this one.
+            Key::Left | Key::Up | Key::PageUp if !press.modifiers.is_shortcut() => {
+                self.turn_page(context, false);
+            }
+            Key::Right | Key::Down | Key::PageDown if !press.modifiers.is_shortcut() => {
+                self.turn_page(context, true);
+            }
             Key::Escape => {
                 self.close_page(context);
                 self.show(context);

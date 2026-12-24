@@ -3,8 +3,8 @@
   "display_name": "Readeck",
   "short_label": "Readeck",
   "summary": "Read and search your saved Readeck articles. Needs an account.",
-  "version": "0.1.15",
-  "release_notes": "Check the connection again from setup.",
+  "version": "0.1.16",
+  "release_notes": "Show large photographs in articles. They were left out before.",
   "glyph": "paperclip",
   "capabilities": [
     "network",

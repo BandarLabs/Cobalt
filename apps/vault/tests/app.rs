@@ -28,7 +28,8 @@ fn search_caps_hits_and_backlinks_find_normal_links() {
         },
     ];
     assert_eq!(backlinks(&notes, "two.md").len(), 1);
-    assert_eq!(search(&notes, "NEEDLE")[0].0, 1);
+    let bodies = notes.iter().map(|note| note.body.as_str()).enumerate();
+    assert_eq!(search(bodies, "NEEDLE")[0].0, 1);
     assert_eq!(notes[0].title(), "one");
     assert!(notes[0].tags().contains(&"work".to_owned()));
     assert!(notes[1].rendered().contains("needle"));

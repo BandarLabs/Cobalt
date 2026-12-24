@@ -6,7 +6,7 @@ use kobo_app_store::{
 };
 use kobo_protocol::{AppInfo, DeviceError, RemoteInstallOutcome, UpdateChannel};
 use kobo_ui::Glyph;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -432,11 +432,8 @@ fn prepare_remote_install_channel_with(
         });
     }
 
-    let installed = installed_with_key(root, key, Check::Full)?;
-    let current = installed.iter().find(|candidate| candidate.id == id);
-    if current.and_then(|candidate| candidate.installed_version.as_deref())
-        == Some(entry.manifest().version())
-    {
+    let current = installed_version(root, id, key)?;
+    if current.as_deref() == Some(entry.manifest().version()) {
         let included = managed_builtin(id).is_some()
             && builtin_is_installed(root, id)?
             && !safe_directory(&apps_root(root).join(id))?;
@@ -449,13 +446,7 @@ fn prepare_remote_install_channel_with(
             install: false,
         });
     }
-    if current.is_some()
-        && !manifest_info(
-            entry.manifest(),
-            current.and_then(|candidate| candidate.installed_version.as_deref()),
-        )
-        .has_update()
-    {
+    if current.is_some() && !manifest_info(entry.manifest(), current.as_deref()).has_update() {
         return Ok(RemoteInstallPlan {
             outcome: RemoteInstallOutcome::AlreadyInstalled { id: id.to_owned() },
             install: false,
@@ -1266,6 +1257,31 @@ fn binary_matches(manifest: &Manifest, binary: &[u8]) -> bool {
         && kobo_net::sha256::hex_digest(binary) == manifest.binary_sha256().as_str()
 }
 
+/// A manifest that has been checked, with everything the check was of.
+struct Checked {
+    key: Ed25519PublicKey,
+    bytes: Vec<u8>,
+    signature: DetachedSignature,
+    manifest: Manifest,
+}
+
+/// The manifest each application was last found to have.
+///
+/// A manifest is read from the card every time it is asked for, and believed
+/// without being parsed and verified again only when the bytes, the signature
+/// and the key are the very ones that passed before. Those give one answer
+/// however often they are asked. The launcher's list is every application on
+/// the reader, asked for on each return to it and twice over for one that has
+/// ever been updated, and working it all out again took a fifth of a second.
+static CHECKED: std::sync::Mutex<BTreeMap<String, Checked>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+fn checked_manifests() -> std::sync::MutexGuard<'static, BTreeMap<String, Checked>> {
+    CHECKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn read_signed_manifest(
     directory: &Path,
     id: &str,
@@ -1278,15 +1294,36 @@ fn read_signed_manifest(
             DeviceError::Backend
         }
     })?;
-    let manifest = Manifest::parse_installable(&bytes).map_err(|_| DeviceError::Integrity)?;
-    if manifest.id() != id || manifest.to_canonical_bytes() != bytes {
+    let before = checked_manifests()
+        .get(id)
+        .filter(|checked| checked.key == *key && checked.bytes == bytes)
+        .map(|checked| (checked.signature, checked.manifest.clone()));
+    let (passed, manifest) = match before {
+        Some((signature, manifest)) => (Some(signature), manifest),
+        None => (
+            None,
+            Manifest::parse_installable(&bytes).map_err(|_| DeviceError::Integrity)?,
+        ),
+    };
+    if passed.is_none() && (manifest.id() != id || manifest.to_canonical_bytes() != bytes) {
         return Err(DeviceError::Integrity);
     }
     let signature = fs::read_to_string(directory.join("manifest.json.sig"))
         .map_err(|error| installed_component_read_error(&error))?;
     let signature =
         DetachedSignature::from_hex(signature.trim()).map_err(|_| DeviceError::Integrity)?;
-    verify(&bytes, &signature, key).map_err(|_| DeviceError::Integrity)?;
+    if passed != Some(signature) {
+        verify(&bytes, &signature, key).map_err(|_| DeviceError::Integrity)?;
+        checked_manifests().insert(
+            id.to_owned(),
+            Checked {
+                key: *key,
+                bytes,
+                signature,
+                manifest: manifest.clone(),
+            },
+        );
+    }
     Ok(manifest)
 }
 
@@ -3107,6 +3144,47 @@ mod tests {
             .is_some_and(|error| error.contains("invalid")));
         assert!(admit_using(&root, "store", &key).is_err());
         let _ignored = fs::remove_dir_all(root);
+    }
+
+    /// Having passed once excuses the same bytes, signature and key, and
+    /// nothing else.
+    #[test]
+    fn a_manifest_that_passed_is_checked_again_when_anything_about_it_changes() {
+        let root = root();
+        let seed = [11_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let (json, signature, package) = release(&seed);
+        refresh_with(&root, &key, |url, _| {
+            if url == CATALOG_URL {
+                Ok(json.clone())
+            } else {
+                Ok(signature.clone())
+            }
+        })
+        .expect("refresh");
+        install_with(&root, "word-count", &key, |_, _| Ok(package.clone())).expect("install");
+        let directory = apps_root(&root).join("word-count");
+        let read = |key: &Ed25519PublicKey| read_signed_manifest(&directory, "word-count", key);
+        let passed = read(&key).expect("a good manifest");
+        assert_eq!(read(&key), Ok(passed.clone()));
+
+        for name in ["manifest.json", "manifest.json.sig"] {
+            let path = directory.join(name);
+            let good = fs::read(&path).expect("read");
+            let mut changed = good.clone();
+            let last = changed
+                .iter()
+                .rposition(u8::is_ascii_digit)
+                .expect("a digit");
+            changed[last] = if changed[last] == b'1' { b'2' } else { b'1' };
+            fs::write(&path, changed).expect("change it");
+            assert_eq!(read(&key), Err(DeviceError::Integrity), "{name}");
+            fs::write(&path, good).expect("put it back");
+            assert_eq!(read(&key), Ok(passed.clone()), "{name}");
+        }
+        let other = derive_public_key(&[12_u8; 32]).expect("key");
+        assert_eq!(read(&other), Err(DeviceError::Integrity));
+        fs::remove_dir_all(root).expect("cleanup");
     }
 
     #[test]

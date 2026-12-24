@@ -69,8 +69,11 @@ pub struct FrameTransition {
     /// Pixels that will have been repainted since the last cleaning refresh,
     /// once this transition has been applied. Zero directly after a clean.
     pub dirty: u64,
-    exact_damage: bool,
 }
+
+/// How many pixels are compared at once: two of the processor's vector
+/// registers.
+const BLOCK: usize = 32;
 
 /// Nearby changes are cheaper as one panel update than as many tiny updates.
 const DAMAGE_JOIN_GAP: i32 = 8;
@@ -181,7 +184,7 @@ impl FramePlanner {
                 true,
             )
         };
-        self.transition(regions, dirty, false, cleaning)
+        self.transition(regions, dirty, cleaning)
     }
 
     /// Plans the next update as [`Self::plan`] does, cleaning every region
@@ -231,7 +234,6 @@ impl FramePlanner {
                     waveform: Self::clean_waveform(surface),
                 }],
                 0,
-                false,
                 true,
             );
         }
@@ -258,7 +260,6 @@ impl FramePlanner {
         self.transition(
             vec![FrameRegion { region, waveform }],
             self.dirty.saturating_add(area),
-            true,
             false,
         )
     }
@@ -280,7 +281,12 @@ impl FramePlanner {
         if !self.matches(surface) || transition.refresh != self.refreshes.saturating_add(1) {
             return false;
         }
-        if transition.exact_damage {
+        // Everything that differs is inside the regions, whether they were
+        // named by the caller or found by comparing, so they are all that has
+        // to be remembered.
+        if transition.full {
+            self.previous.copy_from_slice(&surface.pixels);
+        } else {
             for update in &transition.regions {
                 if !Self::copy_region(
                     self.width,
@@ -292,8 +298,6 @@ impl FramePlanner {
                     return false;
                 }
             }
-        } else {
-            self.previous.copy_from_slice(&surface.pixels);
         }
         self.dirty = transition.dirty;
         self.refreshes = transition.refresh;
@@ -346,7 +350,6 @@ impl FramePlanner {
         &self,
         regions: Vec<FrameRegion>,
         dirty: u64,
-        exact_damage: bool,
         cleaning: bool,
     ) -> Option<FrameTransition> {
         let region = Self::bounding_region(&regions)?;
@@ -366,7 +369,6 @@ impl FramePlanner {
             regions,
             refresh: self.refreshes.saturating_add(1),
             dirty,
-            exact_damage,
         })
     }
 
@@ -380,47 +382,27 @@ impl FramePlanner {
         let top = current_rows
             .clone()
             .zip(previous_rows.clone())
-            .position(|(current, previous)| current != previous)?;
+            .position(|(current, previous)| !Self::same(current, previous))?;
         let bottom = current_rows
             .clone()
             .zip(previous_rows.clone())
-            .rposition(|(current, previous)| current != previous)?;
+            .rposition(|(current, previous)| !Self::same(current, previous))?;
         let mut regions = Vec::new();
         let mut flipped = 0_u64;
         for y in top..=bottom {
             let current = surface.pixels.get(y * self.width..(y + 1) * self.width)?;
             let previous = self.previous.get(y * self.width..(y + 1) * self.width)?;
-            if current == previous {
+            if Self::same(current, previous) {
                 continue;
             }
-            flipped = flipped.saturating_add(
-                current
-                    .iter()
-                    .zip(previous)
-                    .filter(|(now, before)| now != before)
-                    .count() as u64,
-            );
             let mut x = 0;
-            while x < self.width {
-                let Some(relative) = current[x..]
-                    .iter()
-                    .zip(&previous[x..])
-                    .position(|(now, before)| now != before)
-                else {
-                    break;
-                };
-                let start = x + relative;
-                let mut last_changed = start;
-                let mut cursor = start + 1;
-                while cursor < self.width {
-                    if current[cursor] != previous[cursor] {
-                        last_changed = cursor;
-                    } else if cursor.saturating_sub(last_changed) > DAMAGE_JOIN_GAP as usize {
-                        break;
-                    }
-                    cursor += 1;
-                }
-                Self::merge_region(
+            while let Some(start) = Self::next_change(current, previous, x) {
+                let last_changed = Self::last_change_near(current, previous, start);
+                flipped += Self::count_changes(
+                    &current[start..=last_changed],
+                    &previous[start..=last_changed],
+                );
+                Self::merge_row_span(
                     &mut regions,
                     Rect {
                         x: i32::try_from(start).ok()?,
@@ -442,6 +424,88 @@ impl FramePlanner {
         }
         aligned.sort_by_key(|region| (region.y, region.x));
         Some((aligned, flipped))
+    }
+
+    /// Whether two rows hold the same pixels.
+    ///
+    /// Written out rather than left to `==`, which on a reader goes through a
+    /// comparison of one byte at a time: two identical frames took nine
+    /// milliseconds to be found identical.
+    fn same(current: &[u8], previous: &[u8]) -> bool {
+        let (now, before) = (current.chunks_exact(BLOCK), previous.chunks_exact(BLOCK));
+        current.len() == previous.len()
+            && now.remainder() == before.remainder()
+            && now
+                .zip(before)
+                .all(|(now, before)| Self::same_block(now, before))
+    }
+
+    /// Whether two blocks of [`BLOCK`] pixels are the same, without stopping
+    /// at the first difference, so the compiler can compare them whole.
+    #[inline]
+    fn same_block(now: &[u8], before: &[u8]) -> bool {
+        now.iter()
+            .zip(before)
+            .fold(0, |apart, (now, before)| apart | (now ^ before))
+            == 0
+    }
+
+    /// The first pixel from `x` on that differs between two rows.
+    ///
+    /// Most of a changed row is paper in both frames, so it is passed over a
+    /// block at a time and only the block holding a change is looked into.
+    fn next_change(current: &[u8], previous: &[u8], mut x: usize) -> Option<usize> {
+        let (now, before) = (current.get(x..)?, previous.get(x..)?);
+        for (now, before) in now.chunks_exact(BLOCK).zip(before.chunks_exact(BLOCK)) {
+            if !Self::same_block(now, before) {
+                break;
+            }
+            x += BLOCK;
+        }
+        current[x..]
+            .iter()
+            .zip(&previous[x..])
+            .position(|(now, before)| now != before)
+            .map(|offset| x + offset)
+    }
+
+    /// The end of the run of changes that starts at `start`: the last change
+    /// with no gap before it wide enough to be cheaper sent as two regions.
+    ///
+    /// Looks at everything within reach at once and moves to the furthest
+    /// change in it, rather than from each changed pixel to the next.
+    fn last_change_near(current: &[u8], previous: &[u8], start: usize) -> usize {
+        const REACH: usize = DAMAGE_JOIN_GAP as usize + 1;
+        let mut last = start;
+        loop {
+            let from = last + 1;
+            let to = (from + REACH).min(current.len());
+            let Some(offset) = current[from..to]
+                .iter()
+                .zip(&previous[from..to])
+                .rposition(|(now, before)| now != before)
+            else {
+                return last;
+            };
+            last = from + offset;
+        }
+    }
+
+    fn count_changes(current: &[u8], previous: &[u8]) -> u64 {
+        // Counted in bytes a stretch at a time, which the compiler can do
+        // several pixels at once.
+        const STRETCH: usize = u8::MAX as usize;
+        current
+            .chunks(STRETCH)
+            .zip(previous.chunks(STRETCH))
+            .map(|(now, before)| {
+                u64::from(
+                    now.iter()
+                        .zip(before)
+                        .fold(0_u8, |count, (now, before)| count + u8::from(now != before)),
+                )
+            })
+            .sum()
     }
 
     /// Snaps a region's edges outward to the [`REGION_ALIGNMENT`] grid and
@@ -497,11 +561,33 @@ impl FramePlanner {
         region
     }
 
-    fn merge_region(regions: &mut Vec<Rect>, mut incoming: Rect) {
+    fn merge_region(regions: &mut Vec<Rect>, incoming: Rect) {
+        // Regions already held are never near one another, so a box that did
+        // not grow has nothing further to join.
+        Self::join(regions, incoming, |found, joined| found == joined);
+    }
+
+    /// [`Self::merge_region`] for a span one row tall, when spans arrive from
+    /// the top row down.
+    ///
+    /// Everything held reaches no lower than this row, so a box that only
+    /// grew taller is still no nearer to anything than it was before. That is
+    /// nearly every span of a page of text: the next row of the same word.
+    fn merge_row_span(regions: &mut Vec<Rect>, span: Rect) {
+        Self::join(regions, span, |found, joined| {
+            found.x == joined.x && found.width == joined.width
+        });
+    }
+
+    fn join(regions: &mut Vec<Rect>, mut incoming: Rect, settled: impl Fn(Rect, Rect) -> bool) {
         let mut index = 0;
         while index < regions.len() {
             if Self::regions_are_near(regions[index], incoming) {
-                incoming = Self::union(regions.swap_remove(index), incoming);
+                let found = regions.swap_remove(index);
+                incoming = Self::union(found, incoming);
+                if settled(found, incoming) {
+                    break;
+                }
                 index = 0;
             } else {
                 index += 1;
@@ -511,21 +597,26 @@ impl FramePlanner {
     }
 
     fn regions_are_near(left: Rect, right: Rect) -> bool {
-        let horizontal_gap = if left.x.saturating_add(left.width) < right.x {
-            right.x.saturating_sub(left.x.saturating_add(left.width))
-        } else if right.x.saturating_add(right.width) < left.x {
-            left.x.saturating_sub(right.x.saturating_add(right.width))
-        } else {
-            0
+        // Rows first: spans arrive from the top of the panel down, so most
+        // regions are out of reach above and one comparison says so.
+        let reach = |region: Rect| {
+            (
+                region
+                    .x
+                    .saturating_add(region.width)
+                    .saturating_add(DAMAGE_JOIN_GAP),
+                region
+                    .y
+                    .saturating_add(region.height)
+                    .saturating_add(DAMAGE_JOIN_GAP),
+            )
         };
-        let vertical_gap = if left.y.saturating_add(left.height) < right.y {
-            right.y.saturating_sub(left.y.saturating_add(left.height))
-        } else if right.y.saturating_add(right.height) < left.y {
-            left.y.saturating_sub(right.y.saturating_add(right.height))
-        } else {
-            0
-        };
-        horizontal_gap <= DAMAGE_JOIN_GAP && vertical_gap <= DAMAGE_JOIN_GAP
+        let (left_x, left_y) = reach(left);
+        if left_y < right.y {
+            return false;
+        }
+        let (right_x, right_y) = reach(right);
+        right_y >= left.y && left_x >= right.x && right_x >= left.x
     }
 
     fn union(left: Rect, right: Rect) -> Rect {

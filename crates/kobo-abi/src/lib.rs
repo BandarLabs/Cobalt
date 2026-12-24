@@ -1488,10 +1488,14 @@ pub mod sandbox {
                     program,
                     #[cfg(target_arch = "arm")]
                     // Kobo's 4.1 i.MX6SLL kernel exposes neither seccomp BPF
-                    // nor network namespaces. An absent net namespace is a
-                    // stable signal that the child needs the ptrace fallback;
-                    // newer kernels retain the cheaper in-kernel filter.
-                    trace_syscalls: !Path::new("/proc/self/ns/net").exists(),
+                    // nor network namespaces, and only there does the child
+                    // need the ptrace fallback. The MediaTek 4.9 kernel has
+                    // the filter without the namespaces. Tracing it as well
+                    // refused nothing more and stopped the application twice
+                    // for every call it made, which took 44 microseconds a
+                    // call on a Clara BW where the filter takes one.
+                    trace_syscalls: !filter_available()
+                        && !Path::new("/proc/self/ns/net").exists(),
                 })
             }
             #[cfg(not(target_os = "linux"))]
@@ -1838,6 +1842,17 @@ pub mod sandbox {
         }
     }
 
+    /// `getpid`, which runs in place of a refused call.
+    ///
+    /// Minus one would name no call at all, and a kernel that knows how to
+    /// skip a call returns from that one without the stop its result is
+    /// written at. The application then read whatever was left in the
+    /// register instead of an error, and could wait for good on a thread that
+    /// was never started. A call that runs is followed by its stop on every
+    /// kernel.
+    #[cfg(any(test, all(target_os = "linux", target_arch = "arm")))]
+    const HARMLESS_SYSCALL: i32 = 20;
+
     /// Inspects, rewrites and resumes one syscall stop as a single operation.
     /// An inspection or rewrite failure must leave the tracee stopped:
     /// resuming after a failed entry rewrite could execute a denied syscall.
@@ -1865,7 +1880,7 @@ pub mod sandbox {
                 // dispatches from that field afterward. PTRACE_SET_SYSCALL is
                 // the architecture's only operation for changing the pending
                 // call; writing r7 here changes merely the saved user register.
-                set_syscall(-1)?;
+                set_syscall(HARMLESS_SYSCALL)?;
             }
         } else if state.denied {
             let mut registers = get_registers()?;
@@ -2347,6 +2362,57 @@ pub mod sandbox {
         }
     }
 
+    /// Puts the boundary's list of refused calls on `command` without root,
+    /// for [`crate::rehearsal`]. Making one ends the process with `SIGSYS`,
+    /// where on a reader the call fails: nothing would say so on a computer.
+    ///
+    /// A kernel without the filter starts the command as it is.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn end_on_a_refused_call(command: &mut Command) {
+        const END: u32 = 0x8000_0000;
+        let program =
+            boundary_program(&denied_syscalls(), LOCAL_SOCKET_FAMILY).map(|instruction| {
+                libc::sock_filter {
+                    code: instruction.code,
+                    jt: instruction.jt,
+                    jf: instruction.jf,
+                    k: if instruction.code == RET_K && instruction.k == REFUSE {
+                        END
+                    } else {
+                        instruction.k
+                    },
+                }
+            });
+        // SAFETY: Command runs this only in the freshly forked child, and it
+        // makes two system calls on memory the closure owns.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 {
+                    let _ = install_filter(&program);
+                }
+                Ok(())
+            });
+        }
+    }
+
+    /// Whether this kernel takes a seccomp filter.
+    ///
+    /// Asked by offering it none: a kernel with filters goes to read the
+    /// program and finds a null pointer, and one without them says the mode
+    /// is not one it has. Nothing is installed either way.
+    #[cfg(all(target_os = "linux", target_arch = "arm"))]
+    fn filter_available() -> bool {
+        // SAFETY: the null program is refused before anything is changed.
+        let answer = unsafe {
+            libc::prctl(
+                libc::PR_SET_SECCOMP,
+                libc::SECCOMP_MODE_FILTER,
+                std::ptr::null::<libc::sock_fprog>(),
+            )
+        };
+        answer < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EFAULT)
+    }
+
     /// Whether this kernel can put a network boundary around an application.
     ///
     /// True when either mechanism [`Sandbox::enter`] uses is available: a
@@ -2426,8 +2492,8 @@ pub mod sandbox {
     mod tests {
         use super::{
             advance_syscall_stop, boundary_program, refused, ArmRegisters, DeniedSyscalls,
-            Instruction, Sandbox, SyscallStopState, ALLOW, IDENTITY_SLOTS, LOCAL_SOCKET_FAMILY,
-            NO_SUCH_SYSCALL, PROGRAM_LEN, REFUSE,
+            Instruction, Sandbox, SyscallStopState, ALLOW, HARMLESS_SYSCALL, IDENTITY_SLOTS,
+            LOCAL_SOCKET_FAMILY, NO_SUCH_SYSCALL, PROGRAM_LEN, REFUSE,
         };
         use std::cell::Cell;
         use std::io;
@@ -2650,7 +2716,7 @@ pub mod sandbox {
                 || Ok(ArmRegisters::default()),
                 |_| Ok(()),
                 |number| {
-                    assert_eq!(number, -1);
+                    assert_eq!(number, HARMLESS_SYSCALL);
                     Err(io::Error::other("PTRACE_SET_SYSCALL failed"))
                 },
                 |_, _| true,
@@ -2734,7 +2800,9 @@ pub mod sandbox {
             )
             .expect("report the denial at exit");
 
-            assert_eq!(selected.get(), Some(-1));
+            // A call that runs, so that the stop its result is written at
+            // always comes.
+            assert_eq!(selected.get(), Some(HARMLESS_SYSCALL));
             assert_eq!(result.get(), Some(-libc::EPERM));
             assert_eq!(resumes.get(), 2);
             assert!(state.entering);
@@ -2747,6 +2815,7 @@ pub mod sandbox {
 pub mod cable;
 pub mod entropy;
 pub mod programs;
+pub mod rehearsal;
 
 pub mod swap;
 

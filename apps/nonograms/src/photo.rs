@@ -7,6 +7,8 @@ pub const MIN_SIDE: usize = 5;
 pub const MAX_SIDE: usize = 25;
 const REVEAL_WIDTH: u32 = 536;
 const REVEAL_HEIGHT: u32 = 724;
+/// The step between two of the panel's sixteen greys.
+const GREY_STEP: u8 = 17;
 
 /// The manifest a push writes beside the photos it names: one line per
 /// puzzle, tab separated as file, name and grid side. A line format for the
@@ -87,6 +89,45 @@ fn entry(line: &str) -> Result<Entry, String> {
 pub struct PhotoPuzzle {
     pub puzzle: Puzzle,
     pub reveal: Picture,
+}
+
+/// A reveal as it waits for its puzzle to be solved, two pixels to the byte.
+///
+/// The panel has sixteen greys and [`from_photo`] has already brought the
+/// picture down to them, so half of every byte says nothing. Two dozen photos
+/// wait in memory while the app is open, which is what makes the other half
+/// worth having back.
+pub struct KeptReveal {
+    width: u32,
+    height: u32,
+    pairs: Vec<u8>,
+}
+
+impl KeptReveal {
+    pub fn keep(reveal: &Picture) -> Self {
+        Self {
+            width: reveal.width(),
+            height: reveal.height(),
+            pairs: reveal
+                .grey()
+                .chunks(2)
+                .map(|pair| {
+                    ((pair[0] / GREY_STEP) << 4) | pair.get(1).map_or(0, |grey| grey / GREY_STEP)
+                })
+                .collect(),
+        }
+    }
+
+    /// The picture that was kept, exactly as it was.
+    pub fn picture(&self) -> Option<Picture> {
+        let mut grey: Vec<u8> = self
+            .pairs
+            .iter()
+            .flat_map(|pair| [(pair >> 4) * GREY_STEP, (pair & 0x0f) * GREY_STEP])
+            .collect();
+        grey.truncate(self.width as usize * self.height as usize);
+        Picture::from_grey(self.width, self.height, grey).ok()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -177,7 +218,7 @@ fn reveal(source: &Picture) -> Result<Picture, PhotoError> {
     let grey = fitted
         .grey()
         .iter()
-        .map(|pixel| pixel / 17 * 17)
+        .map(|pixel| pixel / GREY_STEP * GREY_STEP)
         .collect::<Vec<_>>();
     Picture::from_grey(fitted.width(), fitted.height(), grey)
         .map_err(|error| PhotoError::Image(error.to_string()))
@@ -186,7 +227,8 @@ fn reveal(source: &Picture) -> Result<Picture, PhotoError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        from_photo, parse_manifest, Entry, PhotoError, MAX_IMPORTED, MAX_NAME as MAX_NAME_LIMIT,
+        from_photo, parse_manifest, Entry, KeptReveal, PhotoError, MAX_IMPORTED,
+        MAX_NAME as MAX_NAME_LIMIT,
     };
     use kobo_image::Picture;
 
@@ -211,6 +253,22 @@ mod tests {
         let photo = from_photo("photo", "Photo puzzle", &encoded_gradient(), 5).expect("fair");
         assert!(photo.puzzle.is_line_solvable());
         assert!(photo.reveal.grey().iter().all(|pixel| pixel % 17 == 0));
+    }
+
+    #[test]
+    fn a_kept_reveal_comes_back_pixel_for_pixel_at_half_the_size() {
+        // Every grey, on a picture with an odd number of pixels.
+        let grey: Vec<u8> = (0..35_u8).map(|index| index % 16 * 17).collect();
+        let picture = Picture::from_grey(7, 5, grey).expect("picture");
+        let kept = KeptReveal::keep(&picture);
+        assert_eq!(kept.picture(), Some(picture));
+        assert_eq!(kept.pairs.len(), 18);
+
+        let photo = from_photo("photo", "Photo puzzle", &encoded_gradient(), 5).expect("fair");
+        assert_eq!(
+            KeptReveal::keep(&photo.reveal).picture(),
+            Some(photo.reveal)
+        );
     }
 
     #[test]
