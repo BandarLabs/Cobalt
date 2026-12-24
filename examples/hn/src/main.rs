@@ -363,6 +363,9 @@ struct Hn {
     /// score is a request of its own. The first screenful is fetched before
     /// anything is drawn and the rest follows behind it.
     story_lanes: Vec<(TaskId, i64)>,
+    /// A list or a discussion was asked for while the requests given up for it
+    /// still held every place there is. It is asked for again as they report.
+    no_room: bool,
     /// What the screen has to admit about what it is showing.
     note: Option<String>,
     /// The device clock at the last answer, for relative ages.
@@ -461,6 +464,7 @@ impl Hn {
             return self.nothing_saved(screen);
         }
         if matches!(self.task, Some((_, Awaiting::Ranking(_))))
+            || self.no_room
             || self.pages.is_empty() && self.stories_coming()
         {
             // A skeleton rather than a spinner, because there are no spinners
@@ -758,7 +762,7 @@ impl Hn {
         if story.link.is_some() {
             screen = screen.top_bar_glyph("read-article", "Read the article", Glyph::Book);
         }
-        if !self.lanes.is_empty()
+        if (!self.lanes.is_empty() || self.no_room)
             && self.comments.is_empty()
             && self.thread_trouble.is_none()
             && self.note.is_none()
@@ -1003,7 +1007,7 @@ impl Hn {
             headers: Vec::new(),
         }) {
             Some(task) => self.task = Some((task, Awaiting::Ranking(self.tab))),
-            None => self.problem = Some("Too much is already in flight.".to_owned()),
+            None => self.no_room = true,
         }
     }
 
@@ -1038,6 +1042,14 @@ impl Hn {
         self.repaginate_list(&*context);
     }
 
+    /// Takes the list up where it was left for a discussion, with whatever
+    /// had not come yet. A discussion still waiting for room is let go.
+    fn resume_list(&mut self, context: &mut Context) {
+        self.no_room = false;
+        self.pump_stories(context);
+        self.repaginate_list(&*context);
+    }
+
     /// Starts as many story fetches as there are free lanes.
     ///
     /// One request per story, because that is the only way to see what the site
@@ -1062,7 +1074,13 @@ impl Hn {
     }
 
     /// The next story number with neither an answer nor a lane on it.
+    ///
+    /// The saved list has none: it is whole on the device, and the numbers
+    /// are those of the tab it was opened from.
     fn next_story(&self) -> Option<i64> {
+        if self.tab == Tab::Saved {
+            return None;
+        }
         self.ranking
             .iter()
             .copied()
@@ -1093,7 +1111,7 @@ impl Hn {
             headers: Vec::new(),
         }) {
             Some(task) => self.lanes.push((task, id)),
-            None => self.problem = Some("Too much is already in flight.".to_owned()),
+            None => self.no_room = true,
         }
     }
 
@@ -1135,8 +1153,25 @@ impl Hn {
 
     /// Drops every item fetch on the floor.
     fn drop_lanes(&mut self, context: &mut Context) {
+        self.no_room = false;
         for (task, _) in self.lanes.drain(..).chain(self.story_lanes.drain(..)) {
             context.cancel(task);
+        }
+    }
+
+    /// Asks again for what found no room, now that a request has reported.
+    ///
+    /// A request that is given up keeps its place until the runtime says it is
+    /// over, so three quick taps can find every place taken by what they gave
+    /// up. That is a moment's wait and not something gone wrong.
+    fn ask_again(&mut self, context: &mut Context) {
+        if !self.no_room {
+            return;
+        }
+        if self.view == View::List {
+            self.ask_list(context);
+        } else {
+            self.ask_thread(context);
         }
     }
 
@@ -1932,6 +1967,7 @@ impl Hn {
         }
         self.view = View::List;
         self.menu = None;
+        self.no_room = false;
         if tab == Tab::Saved {
             // Nothing to ask anybody for, and nothing to keep from the tab
             // being left: the saved list is on the device and is rebuilt
@@ -2079,8 +2115,7 @@ impl KoboApp for Hn {
             self.trouble = None;
             self.menu = None;
             self.abandon_article(context);
-            self.pump_stories(context);
-            self.repaginate_list(&*context);
+            self.resume_list(context);
             self.show(context);
             return;
         }
@@ -2125,8 +2160,7 @@ impl KoboApp for Hn {
             self.view = View::List;
             self.problem = None;
             self.trouble = None;
-            self.pump_stories(context);
-            self.repaginate_list(&*context);
+            self.resume_list(context);
             self.show(context);
             return;
         }
@@ -2172,6 +2206,7 @@ impl KoboApp for Hn {
         if self.offline && !offline && self.view == View::Thread {
             self.show(context);
         }
+        self.ask_again(context);
         // A lane the keeper could not have a moment ago may be free now.
         self.keeper.pump(context);
     }
@@ -2977,6 +3012,79 @@ mod tests {
         assert_eq!(runner.app().stories.len(), 30);
         assert_eq!(rows_drawn(&runner), first);
         assert!(runner.app().list_title().contains("1 of "));
+    }
+
+    /// The requests a tap gave up, which hold their places until they report.
+    fn given_up(commands: &[Command]) -> Vec<TaskId> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Cancel(task) => Some(*task),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_saved_list_does_not_go_on_fetching_the_tab_it_was_opened_from() {
+        let (mut runner, bodies) = thirty_stories();
+        while runner.app().pages.is_empty() {
+            let (task, id) = runner.app().story_lanes[0];
+            runner.task_outcome(task, TaskOutcome::Completed(bodies[&id].clone().into()));
+        }
+        let left = given_up(&runner.action(action_id(Tab::Saved.action())));
+        assert!(!left.is_empty(), "the tab was still coming");
+        for task in left {
+            runner.task_outcome(task, TaskOutcome::Cancelled);
+            assert!(runner.app().story_lanes.is_empty());
+        }
+        assert!(!runner.app().stories_coming());
+        assert!(runner.app().stories.is_empty(), "nothing was saved");
+    }
+
+    #[test]
+    fn a_tab_tapped_while_every_request_is_taken_waits_its_turn_and_says_nothing_is_wrong() {
+        let (mut runner, bodies) = thirty_stories();
+        let mut left = given_up(&runner.action(action_id(Tab::New.action())));
+        left.extend(given_up(&runner.action(action_id(Tab::Ask.action()))));
+        assert!(runner.app().no_room, "the test needs every place taken");
+        assert_eq!(runner.app().problem, None);
+        runner.task_outcome(left[0], TaskOutcome::Cancelled);
+        let Some((task, Awaiting::Ranking(tab))) = runner.app().task else {
+            panic!("the tab is asked for as soon as there is room");
+        };
+        assert_eq!(tab, Tab::Ask);
+        for task in left.drain(1..) {
+            runner.task_outcome(task, TaskOutcome::Cancelled);
+        }
+        let ids: Vec<i64> = bodies.keys().rev().copied().collect();
+        runner.task_outcome(
+            task,
+            TaskOutcome::Completed(format!("{ids:?}").into_bytes()),
+        );
+        answer_lanes(&mut runner, &bodies);
+        assert_eq!(runner.app().stories.len(), 30);
+        assert!(runner.app().list_title().starts_with("Ask"));
+    }
+
+    #[test]
+    fn a_discussion_opened_while_every_request_is_taken_waits_its_turn() {
+        let (mut runner, bodies) = thirty_stories();
+        while runner.app().pages.is_empty() {
+            let (task, id) = runner.app().story_lanes[0];
+            runner.task_outcome(task, TaskOutcome::Completed(bodies[&id].clone().into()));
+        }
+        let mut left = given_up(&runner.action(action_id("story-0")));
+        left.extend(given_up(&runner.action(ActionId::BACK)));
+        assert!(!runner.app().pages.is_empty() && !runner.app().no_room);
+        left.extend(given_up(&runner.action(action_id("story-1"))));
+        assert_eq!(runner.app().problem, None);
+        for task in left {
+            runner.task_outcome(task, TaskOutcome::Cancelled);
+        }
+        assert!(!runner.app().no_room);
+        assert_eq!(runner.app().lanes.len(), 1, "the second story's discussion");
+        assert_eq!(runner.app().lanes[0].1, 998);
     }
 
     #[test]
