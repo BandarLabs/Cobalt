@@ -491,6 +491,10 @@ enum View {
     PrintedPage,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "separate facts about the shelf, not states of one thing"
+)]
 struct Books {
     view: View,
     stats_export: Option<kobo_sdk::exports::Export>,
@@ -544,6 +548,8 @@ struct Books {
     wanted: VecDeque<String>,
     /// The book being read for its cover, if one is.
     describing: Option<String>,
+    /// The reader is getting ready to sleep, so no further book is asked for.
+    going_to_sleep: bool,
     /// Kept covers asked of the store, by store key, with their books.
     loading: BTreeMap<String, String>,
     /// The books whose covers the panel showed last, so memory keeps those.
@@ -643,6 +649,7 @@ impl Books {
             lettered: BTreeMap::new(),
             wanted: VecDeque::new(),
             describing: None,
+            going_to_sleep: false,
             loading: BTreeMap::new(),
             on_panel: BTreeSet::new(),
             placed: BTreeMap::new(),
@@ -2204,6 +2211,12 @@ impl Books {
     /// is open: reading a cover is the slowest thing Books does, and a page
     /// turn waiting behind it would be the owner's to notice.
     fn read_next(&mut self, context: &mut Context) {
+        // Each file read asks for the next, and the reader cannot sleep while
+        // an answer is owed: a folder of new articles held the power button
+        // off until the last of them was read.
+        if self.going_to_sleep {
+            return;
+        }
         if self.describing.is_some() || matches!(self.view, View::Reading | View::Opening(_)) {
             return;
         }
@@ -3581,8 +3594,22 @@ impl KoboApp for Books {
     }
 
     fn on_suspend(&mut self, context: &mut Context) {
+        self.going_to_sleep = true;
+        // A large book on its way for its cover comes in many pieces. It is
+        // asked for again, from the start, once the reader is awake.
+        if self.fetching.as_ref().is_some_and(|fetch| !fetch.opening) {
+            self.fetching = None;
+            if let Some(id) = self.describing.take() {
+                self.wanted.push_front(id);
+            }
+        }
         self.keep_position(context);
         self.note_reading(context);
+    }
+
+    fn on_resume(&mut self, context: &mut Context) {
+        self.going_to_sleep = false;
+        self.read_next(context);
     }
 
     fn on_exit(&mut self, context: &mut Context) {
@@ -4540,6 +4567,70 @@ mod tests {
         runner.app_mut().take_documents(docs);
         assert!(!runner.app().covers.contains_key(&first_id));
     }
+    #[test]
+    fn a_shelf_of_unread_covers_does_not_hold_up_a_sleep() {
+        let book = a_book_with_a_cover();
+        let size = u32::try_from(book.len()).expect("a small book");
+        let ids = ["0/a.epub", "0/b.epub", "0/c.epub", "0/d.epub"];
+        let read = |commands: &[Command]| {
+            commands.iter().find_map(|command| match command {
+                Command::Device(DeviceRequest::ReadLibrary { id }) => Some(id.clone()),
+                _ => None,
+            })
+        };
+        let ready = |commands: &[Command]| {
+            commands
+                .iter()
+                .any(|command| matches!(command, Command::SuspendReady { ready: true, .. }))
+        };
+        let settle = |runner: &mut AppRunner<Books>, mut commands: Vec<Command>| {
+            let mut answered = ready(&commands);
+            for _ in 0..64 {
+                let saves: Vec<_> = commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        Command::Store(StoreRequest::Save { key, .. }) => Some(key.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                if saves.is_empty() {
+                    break;
+                }
+                commands = saves
+                    .into_iter()
+                    .flat_map(|key| runner.store_result(StoreResult::Saved { key }))
+                    .collect();
+                answered |= ready(&commands);
+            }
+            answered
+        };
+        let mut runner = AppRunner::new(Books::empty());
+        runner.start();
+        answer_start(&mut runner, None, None, None);
+        let asked = runner.device_result(DeviceResult::Library {
+            entries: ids
+                .iter()
+                .map(|id| entry(id, "sea", 1, size, true))
+                .collect(),
+            truncated: false,
+        });
+        let first = read(&asked).expect("a cover to read");
+
+        // The power button, with one book on its way and three to come.
+        assert!(!ready(&runner.prepare_suspend(1)));
+        let commands = runner.device_result(DeviceResult::LibraryDocument {
+            id: first.clone(),
+            bytes: book,
+        });
+        assert_eq!(read(&commands), None, "another book was asked for");
+        assert!(settle(&mut runner, commands), "Books never got ready");
+
+        // Awake again, the rest of the shelf is read.
+        let woken = runner.resume();
+        let next = read(&woken).expect("the shelf was left without its covers");
+        assert_ne!(next, first);
+    }
+
     #[test]
     fn a_book_on_the_panel_is_read_once_for_its_cover_name_and_author_and_they_are_kept() {
         let book = a_book_with_a_cover();

@@ -1,4 +1,6 @@
-use super::{hand_to, input_waiting, Applied, Event, HeldAnswers};
+use super::{
+    called_back, hand_to, input_waiting, Applied, CoverWatch, Event, HeldAnswers, STOPPING,
+};
 use kobo_hal::touch::TouchEvent;
 use kobo_protocol::{Frame, Message, UpdateChannel};
 use std::io::Read;
@@ -87,6 +89,42 @@ fn looking_for_input_spends_touches_and_keeps_everything_else_for_the_loop() {
         }
         _ => panic!("the finished update was lost"),
     }
+}
+
+#[test]
+fn only_the_button_the_cover_or_a_stop_calls_off_a_sleep_that_has_begun() {
+    use kobo_hal::gpio::{Button, GpioEvent};
+    let (sender, events) = mpsc::channel();
+    let mut cover = CoverWatch {
+        sensor: None,
+        last: None,
+    };
+    let press = |button, pressed| Event::Gpio(GpioEvent::Button { button, pressed });
+    // A thumb on the glass, the touch controller letting go of it as it is
+    // told to sleep, a page button, and the release of the press that asked.
+    for ignored in [
+        Event::Touch(TouchEvent::Down { x: 40, y: 900 }),
+        Event::Touch(TouchEvent::Cancel),
+        press(Button::Page193, true),
+        press(Button::Power, false),
+    ] {
+        sender.send(ignored).expect("an open queue");
+    }
+    sender.send(Event::TaskReady).expect("an open queue");
+    assert_eq!(called_back(&events, &sender, &mut cover), None);
+    // They are gone, and what was for the loop is still there for it.
+    assert!(matches!(events.try_recv(), Ok(Event::TaskReady)));
+    assert!(events.try_recv().is_err());
+
+    sender
+        .send(press(Button::Power, true))
+        .expect("an open queue");
+    assert!(called_back(&events, &sender, &mut cover).is_some());
+    assert_eq!(called_back(&events, &sender, &mut cover), None);
+
+    sender.send(Event::Stopping(15)).expect("an open queue");
+    assert_eq!(called_back(&events, &sender, &mut cover), Some(STOPPING));
+    assert!(matches!(events.try_recv(), Ok(Event::Stopping(15))));
 }
 
 #[test]
@@ -277,7 +315,7 @@ fn only_returning_from_a_clara_bw_wallpaper_gets_a_clear() {
     }
     for other in [
         Slept::Refresh,
-        Slept::Wanted,
+        Slept::Wanted(""),
         Slept::Cannot(String::new()),
         Slept::Failed(String::new()),
     ] {
