@@ -612,6 +612,10 @@ impl SyncWindows {
 /// else, such as Wi-Fi coming back, and looking is two small reads.
 const TAILSCALE_CHECK: Duration = Duration::from_secs(30);
 
+/// How long Sync and Tailscale wait for the launcher's first screen before
+/// they are looked at without it.
+const SERVICES_WAIT: Duration = Duration::from_secs(15);
+
 /// How long a start that failed is left alone before it is tried again.
 ///
 /// The failures that retry are the ones that pass by themselves: a download
@@ -1342,7 +1346,9 @@ impl Beside {
     fn of(request: &kobo_protocol::DeviceRequest) -> Self {
         use kobo_protocol::DeviceRequest as Request;
         match request {
-            Request::ListLibrary | Request::LookupWord { .. } => Self::Card,
+            Request::ListLibrary | Request::LookupWord { .. } | Request::ReadAppCatalog => {
+                Self::Card
+            }
             _ => Self::Network,
         }
     }
@@ -1394,9 +1400,9 @@ fn dictionaries() -> &'static kobo_policy::services::Dictionaries {
 }
 
 /// The work behind a request that would hold the loop up, for the requests
-/// that would: refreshing the catalog, installing, removing and updating,
-/// everything asked of the install relay, listing the library, and looking a
-/// word up. `None` for every other request.
+/// that would: reading and refreshing the catalog, installing, removing and
+/// updating, everything asked of the install relay, listing the library, and
+/// looking a word up. `None` for every other request.
 ///
 /// These were answered on the session's loop, and the loop served nothing
 /// else until the network had answered: no touch, no button, no screen. On
@@ -1413,11 +1419,12 @@ fn dictionaries() -> &'static kobo_policy::services::Dictionaries {
 /// relay's, by the same lock the background updates hold, and that lock is
 /// held for the writing and not for a wait on a catalog or on the relay.
 ///
-/// The last two wait on the card and not on the network. A listing walks
-/// every folder and reads the stock reader's database, and the first of a
-/// session opens books whose files have no name to find their titles. The
-/// first word looked up reads every dictionary the owner installed. Neither
-/// needs anything of the session's, and both only read.
+/// Three wait on the card and not on the network. A listing walks every
+/// folder and reads the stock reader's database, and the first of a session
+/// opens books whose files have no name to find their titles. The first word
+/// looked up reads every dictionary the owner installed. The kept catalog has
+/// a signature to check on every application in it. None needs anything of
+/// the session's.
 fn answered_later(
     request: &kobo_protocol::DeviceRequest,
     store_channel: kobo_protocol::UpdateChannel,
@@ -1456,6 +1463,12 @@ fn answered_later(
             let result = crate::app_store::refresh(root, channel);
             let refreshed = result.is_ok().then_some(channel);
             (app_store_result(result), refreshed, None)
+        }),
+        Request::ReadAppCatalog => Box::new(move || {
+            let channel = crate::autoupdate::preferences(root).channel;
+            let result = crate::app_store::catalog(root, channel);
+            let read = result.is_ok().then_some(channel);
+            (app_store_result(result), read, None)
         }),
         Request::InstallApp { id } => {
             let id = id.clone();
@@ -1710,6 +1723,12 @@ pub fn present(
     // application disappears on a reboot.
     let launch_started = Instant::now();
     preflight(application)?;
+    // The launcher's first question is which applications are installed, and
+    // its first screen waits for the answer. Stopping the reader and putting
+    // up the opening picture take longer than finding it out does, so it is
+    // found out beside them, and the launcher is answered from what that left
+    // in memory.
+    thread::spawn(|| crate::app_store::installed(Path::new(COBALT_ROOT)));
 
     // Owner-installed trust roots, before the first request could build the
     // TLS configuration without them. Zero on almost every reader.
@@ -4818,8 +4837,15 @@ fn host_applications(
                     }
                 }
             }
-            sync_windows.tend(status.online());
-            tailscale.tend(status.online());
+            // Neither is started until the launcher is up. Each checks and
+            // starts a program of tens of megabytes, on the one core the
+            // launcher is drawing its first screen with, and Tailscale held
+            // that screen back by a second. A session with no launcher to
+            // wait for goes ahead without it.
+            if launch_reported || launch_started.elapsed() > SERVICES_WAIT {
+                sync_windows.tend(status.online());
+                tailscale.tend(status.online());
+            }
             // Only while the reader is awake. A reader going to sleep takes
             // its network down, and one waking brings up a link that has
             // forgotten what it was listening for, so the printer is stopped
@@ -6802,7 +6828,8 @@ fn host_applications(
                                     // was busy, so past the limit it is read
                                     // here, as it always used to be.
                                     Beside::Card if reading >= ANSWERS_AT_ONCE => {
-                                        let (result, ..) = while_beating(watchdog, work);
+                                        let (result, refreshed, _) = while_beating(watchdog, work);
+                                        store_channel = refreshed.unwrap_or(store_channel);
                                         apps[index].answer(frame.request_id, result);
                                         continue;
                                     }
@@ -7212,18 +7239,10 @@ fn host_applications(
                                             COBALT_ROOT,
                                         )))
                                     }
-                                    kobo_protocol::DeviceRequest::ReadAppCatalog => {
-                                        let root = Path::new(COBALT_ROOT);
-                                        let channel = crate::autoupdate::preferences(root).channel;
-                                        let result = crate::app_store::catalog(root, channel);
-                                        if result.is_ok() {
-                                            store_channel = channel;
-                                        }
-                                        app_store_result(result)
-                                    }
                                     // Answered beside the loop, above,
                                     // and so never reached here.
                                     kobo_protocol::DeviceRequest::Update { .. }
+                                    | kobo_protocol::DeviceRequest::ReadAppCatalog
                                     | kobo_protocol::DeviceRequest::RefreshAppCatalog
                                     | kobo_protocol::DeviceRequest::InstallApp { .. }
                                     | kobo_protocol::DeviceRequest::UninstallApp { .. }
