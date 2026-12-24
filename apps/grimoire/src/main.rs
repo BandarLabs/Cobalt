@@ -9,8 +9,11 @@ use kobo_sdk::{
     action_id, ActionId, Context, Glyph, KoboApp, Screen, ScreenBuilder, StoreResult, TaskId,
     TaskOutcome,
 };
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::process::ExitCode;
+use std::rc::Rc;
 const ATTRIBUTION: &str = "This work includes material taken from the System Reference Document 5.1 and System Reference Document 5.2 by Wizards of the Coast LLC, available under the Creative Commons Attribution 4.0 International License.";
 const STATE: &str = "grimoire-state-v2";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -192,6 +195,9 @@ struct Edit {
     /// edit changes only what is retyped.
     existing: Vec<String>,
 }
+/// A filter whose values have been gathered: its edition, category and tag.
+type Offered = (u16, &'static str, &'static str);
+
 struct Grimoire {
     view: View,
     kind: Kind,
@@ -234,6 +240,9 @@ struct Grimoire {
     cr: usize,
     monster_type: usize,
     corpus: Vec<Entry>,
+    /// The values each filter offers, once they have been gathered. The corpus
+    /// never changes, so neither do they.
+    choices: RefCell<BTreeMap<Offered, Rc<[String]>>>,
     /// The open reference, read through the shared document reader.
     book: BookView,
     /// Which entry's actions are showing, if any.
@@ -281,6 +290,7 @@ impl Default for Grimoire {
             cr: 0,
             monster_type: 0,
             corpus: corpus::load(),
+            choices: RefCell::default(),
             book: BookView::new(),
             entry_menu: None,
             member_page: 0,
@@ -317,7 +327,20 @@ fn tag<'a>(entry: &'a Entry, key: &str) -> Option<&'a str> {
             .map(|(_, value)| value)
     })
 }
-fn options(app: &Grimoire, key: &str) -> Vec<String> {
+/// The values a filter can take in the edition and category being read, with
+/// Any ahead of them.
+///
+/// Drawing one page of a list asks for these several times over, and each
+/// answer is gathered from the tags of the whole corpus.
+fn options(app: &Grimoire, key: &'static str) -> Rc<[String]> {
+    Rc::clone(
+        app.choices
+            .borrow_mut()
+            .entry((app.edition, app.kind.key(), key))
+            .or_insert_with(|| gather_options(app, key).into()),
+    )
+}
+fn gather_options(app: &Grimoire, key: &str) -> Vec<String> {
     let mut values = std::collections::BTreeSet::new();
     for entry in &app.corpus {
         if entry.edition == app.edition && entry.kind == app.kind.key() {
@@ -396,7 +419,7 @@ impl Grimoire {
             .enumerate()
             .filter(|(_, e)| {
                 e.edition == self.edition
-                    && self.kind.holds(&e.kind)
+                    && self.kind.holds(e.kind)
                     && (query.is_empty() || name_match(&e.name, &query).is_some())
                     && (self.kind != Kind::Spell || self.spell_match_values(e, class, school))
                     && (self.kind != Kind::Monster || self.monster_match_value(e, kind))
@@ -508,7 +531,7 @@ impl Grimoire {
     fn held(&self, kind: Kind, edition: u16) -> usize {
         self.corpus
             .iter()
-            .filter(|entry| entry.edition == edition && kind.holds(&entry.kind))
+            .filter(|entry| entry.edition == edition && kind.holds(entry.kind))
             .count()
     }
 
@@ -551,16 +574,18 @@ impl Grimoire {
         }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
-    fn compendium_pages(&self, context: &Context) -> Vec<Vec<usize>> {
-        let entries = self.entries();
+    fn compendium_pages(&self, context: &Context, entries: &[(usize, &Entry)]) -> Vec<Vec<usize>> {
         let rows = entries
             .iter()
-            .map(|(_, entry)| (entry.name.as_str(), entry.subtitle.as_str()))
+            .map(|(_, entry)| (&*entry.name, &*entry.subtitle))
             .collect::<Vec<_>>();
         let prefix = self
             .compendium_controls(ScreenBuilder::new("grimoire").top_bar(self.title()))
             .build();
         context.paginate_rows_with_menu_under(&rows, true, kobo_sdk::Position::AtTheFoot, &prefix)
+    }
+    fn compendium_page_count(&self, context: &Context) -> usize {
+        self.compendium_pages(context, &self.entries()).len()
     }
     fn compendium(&self, s: ScreenBuilder, context: &Context) -> Screen {
         let s = self.compendium_controls(s);
@@ -569,7 +594,7 @@ impl Grimoire {
             let (heading, detail) = self.nothing_here();
             return s.splash(Some(Glyph::Search), heading, detail).build();
         }
-        let pages = self.compendium_pages(context);
+        let pages = self.compendium_pages(context, &entries);
         let page = self.page.min(pages.len().saturating_sub(1));
         let visible = pages.get(page).map(Vec::as_slice).unwrap_or_default();
         let mut s = s.rows_with_menu(visible.iter().map(|&index| {
@@ -689,7 +714,7 @@ impl Grimoire {
         let source = if entry.subtitle.is_empty() {
             entry.body.clone()
         } else {
-            format!("<p>{}</p>{}", entry.subtitle, entry.body)
+            format!("<p>{}</p>{}", entry.subtitle, entry.body).into()
         };
         self.detail = Some(index);
         self.entry_menu = None;
@@ -710,7 +735,7 @@ impl Grimoire {
                     (
                         *index,
                         context.clamped_row(&entry.name, 2, true),
-                        entry.subtitle.clone(),
+                        entry.subtitle.to_string(),
                     )
                 })
             })
@@ -1666,7 +1691,7 @@ impl KoboApp for Grimoire {
                 }
                 _ => {
                     self.page =
-                        (self.page + 1).min(self.compendium_pages(c).len().saturating_sub(1));
+                        (self.page + 1).min(self.compendium_page_count(c).saturating_sub(1));
                 }
             }
         } else if a == action_id("turn-next") {
@@ -1742,7 +1767,7 @@ impl KoboApp for Grimoire {
             if let Some(i) = self.entry_menu.take().or(self.detail) {
                 let entry = &self.corpus[i];
                 self.initiative.push(Combatant {
-                    name: entry.name.clone(),
+                    name: entry.name.to_string(),
                     initiative: 0,
                     hp: (entry.kind == "monster")
                         .then(|| monster_hp(entry))
@@ -1866,7 +1891,7 @@ mod tests {
             max: u8::from(ticked),
         })
     }
-    fn option_index(app: &Grimoire, key: &str, value: &str) -> usize {
+    fn option_index(app: &Grimoire, key: &'static str, value: &str) -> usize {
         options(app, key)
             .iter()
             .position(|known| known == value)
@@ -1938,6 +1963,26 @@ mod tests {
         let entries = app.entries();
         assert!(!entries.is_empty());
         assert!(entries.iter().all(|(_, entry)| app.spell_match(entry)));
+    }
+    /// The kept answers are asked for in every order an edition or category
+    /// can be changed in, and have to be the ones the corpus gives.
+    #[test]
+    fn a_filter_offers_what_the_corpus_holds_after_any_change_of_edition_or_category() {
+        let mut app = Grimoire::default();
+        for _ in 0..2 {
+            for edition in [2014, 2024] {
+                for kind in Kind::ALL {
+                    app.edition = edition;
+                    app.kind = kind;
+                    for key in ["class", "school", "type"] {
+                        let offered = options(&app, key);
+                        assert_eq!(*offered, *gather_options(&app, key), "{edition} {key}");
+                        assert!(Rc::ptr_eq(&offered, &options(&app, key)));
+                    }
+                }
+            }
+        }
+        assert_eq!(app.choices.borrow().len(), 24);
     }
     #[test]
     fn monster_type_and_cr_filters_use_generated_index_tags() {
@@ -2426,7 +2471,7 @@ mod tests {
                         kind,
                         ..Grimoire::default()
                     };
-                    let pages = app.compendium_pages(&context);
+                    let pages = app.compendium_pages(&context, &app.entries());
                     assert_eq!(
                         pages.iter().flatten().copied().collect::<Vec<_>>(),
                         (0..app.entries().len()).collect::<Vec<_>>()
@@ -2558,7 +2603,7 @@ mod tests {
             query: "dragon".into(),
             ..Grimoire::default()
         };
-        let names: Vec<&str> = app.entries().iter().map(|(_, e)| e.name.as_str()).collect();
+        let names: Vec<&str> = app.entries().iter().map(|(_, e)| &*e.name).collect();
         assert!(names.contains(&"Adult Red Dragon"), "{names:?}");
         assert!(names.contains(&"Dragon Turtle"), "{names:?}");
         let first_inner = names

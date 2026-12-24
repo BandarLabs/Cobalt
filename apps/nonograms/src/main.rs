@@ -15,7 +15,8 @@ use kobo_sdk::{
     action_id, ActionId, BannerLevel, Context, KoboApp, PictureHandle, Screen, ScreenBuilder,
     StoreResult, Task, TaskId, TaskOutcome, TilePicture,
 };
-use solver::{candidates, Cell};
+use photo::KeptReveal;
+use solver::{solve_line, Cell, LineState};
 use std::collections::BTreeSet;
 use std::process::ExitCode;
 
@@ -130,7 +131,9 @@ impl Mark {
 struct Import {
     entries: Vec<photo::Entry>,
     next: usize,
-    puzzles: Vec<(Puzzle, Picture)>,
+    /// The reveal comes with a puzzle cut just now. One the app already had
+    /// brings none, and keeps the reveal it has.
+    puzzles: Vec<(Puzzle, Option<KeptReveal>)>,
     skipped: Vec<String>,
 }
 
@@ -164,7 +167,7 @@ struct Game {
     waiting: Option<TaskId>,
     photo_side: usize,
     reveal: Option<TilePicture>,
-    photo_reveals: Vec<(String, Picture)>,
+    photo_reveals: Vec<(String, KeptReveal)>,
     import: Option<Import>,
     reading: Option<PhotoRead>,
     run_entry: bool,
@@ -596,7 +599,7 @@ impl Game {
             let line = (0..puzzle.side)
                 .map(|column| self.marks[row * puzzle.side + column].cell())
                 .collect::<Vec<_>>();
-            if candidates(puzzle.side, clues, &line).is_empty() {
+            if solve_line(clues, &line) == LineState::Contradiction {
                 return Some(format!("Contradiction in row {}.", row + 1));
             }
         }
@@ -604,7 +607,7 @@ impl Game {
             let line = (0..puzzle.side)
                 .map(|row| self.marks[row * puzzle.side + column].cell())
                 .collect::<Vec<_>>();
-            if candidates(puzzle.side, clues, &line).is_empty() {
+            if solve_line(clues, &line) == LineState::Contradiction {
                 return Some(format!("Contradiction in column {}.", column + 1));
             }
         }
@@ -628,7 +631,7 @@ impl Game {
             .photo_reveals
             .iter()
             .find(|(id, _)| self.puzzle().is_some_and(|puzzle| puzzle.id == *id))
-            .map(|(_, picture)| picture.clone())
+            .and_then(|(_, reveal)| reveal.picture())
             .or_else(|| self.puzzle().and_then(reveal_for));
         self.reveal = picture.and_then(|picture| {
             context.put_picture(
@@ -656,21 +659,53 @@ impl Game {
         }
     }
 
+    /// The puzzle a photo makes, with its reveal when it had to be cut.
+    ///
+    /// Every start and every return to the app reads all of the photos again,
+    /// because that is how a new push is noticed. An identity is made of the
+    /// photo's own bytes and the grid it is cut into, so a puzzle that already
+    /// has it is the same puzzle, and decoding the photo and solving it at up
+    /// to seven thresholds would only arrive at it once more. The name is the
+    /// manifest's to change, so it is always taken from there.
+    fn cut_photo(
+        &self,
+        title: &str,
+        bytes: &[u8],
+        side: usize,
+    ) -> Result<(Puzzle, Option<KeptReveal>), photo::PhotoError> {
+        let id = photo_id(bytes, side);
+        if self.photo_reveals.iter().any(|(kept, _)| *kept == id) {
+            if let Some(puzzle) = self.puzzles.iter().find(|puzzle| puzzle.id == id) {
+                return Ok((
+                    Puzzle {
+                        title: title.to_owned(),
+                        ..puzzle.clone()
+                    },
+                    None,
+                ));
+            }
+        }
+        photo::from_photo(id, title, bytes, side)
+            .map(|photo| (photo.puzzle, Some(KeptReveal::keep(&photo.reveal))))
+    }
+
     /// The one photo an early push left without a list of puzzles, cut at
     /// the size those pushes used.
     fn add_photo(&mut self, bytes: &[u8]) -> Option<String> {
-        let id = photo_id(bytes, self.photo_side);
-        match photo::from_photo(id, "Imported photo", bytes, self.photo_side) {
-            Ok(photo) => {
-                let id = photo.puzzle.id.clone();
+        match self.cut_photo("Imported photo", bytes, self.photo_side) {
+            Ok((puzzle, reveal)) => {
+                let id = puzzle.id.clone();
                 let selected = self.selected_id();
                 let fresh = !self.puzzles.iter().any(|puzzle| puzzle.id == id);
                 self.puzzles
                     .retain(|puzzle| !puzzle.id.starts_with("photo-"));
-                self.puzzles.push(photo.puzzle);
-                self.photo_reveals
-                    .retain(|(old, _)| !old.starts_with("photo-"));
-                self.photo_reveals.push((id.clone(), photo.reveal));
+                self.puzzles.push(puzzle);
+                self.photo_reveals.retain(|(old, _)| {
+                    !old.starts_with("photo-") || (reveal.is_none() && *old == id)
+                });
+                if let Some(reveal) = reveal {
+                    self.photo_reveals.push((id.clone(), reveal));
+                }
                 self.filter_solved();
                 self.reselect(selected);
                 if fresh {
@@ -729,7 +764,8 @@ impl Game {
                 // solved; its source never needs to become a credential or log.
                 self.photo_reveals
                     .retain(|(old, _)| !old.starts_with("photo-"));
-                self.photo_reveals.push((id, photo.reveal));
+                self.photo_reveals
+                    .push((id, KeptReveal::keep(&photo.reveal)));
                 if let Some(key) = self.progress_key() {
                     context.store().load(key);
                 }
@@ -776,11 +812,10 @@ impl Game {
         if let Some(import) = self.import.as_mut() {
             import.next += 1;
         }
-        let id = photo_id(bytes, entry.side);
-        match photo::from_photo(id, entry.name.clone(), bytes, entry.side) {
-            Ok(photo) => {
+        match self.cut_photo(&entry.name, bytes, entry.side) {
+            Ok(cut) => {
                 if let Some(import) = self.import.as_mut() {
-                    import.puzzles.push((photo.puzzle, photo.reveal));
+                    import.puzzles.push(cut);
                 }
             }
             Err(error) => {
@@ -824,8 +859,10 @@ impl Game {
             } else {
                 self.puzzles.push(puzzle);
             }
-            self.photo_reveals.retain(|(old, _)| old != &id);
-            self.photo_reveals.push((id, reveal));
+            if let Some(reveal) = reveal {
+                self.photo_reveals.retain(|(old, _)| old != &id);
+                self.photo_reveals.push((id, reveal));
+            }
         }
         self.filter_solved();
         self.reselect(selected);
@@ -1551,7 +1588,9 @@ mod tests {
         game.load_photo(&mut context, &first);
         let selected = game.selected.expect("photo selection");
         let photo_id = game.puzzle().expect("photo").id.clone();
-        let source = game.photo_reveals.first().expect("stored reveal").1.clone();
+        let source = crate::photo::from_photo("photo", "Photo", &first, 5)
+            .expect("fair photo")
+            .reveal;
 
         game.route = Route::Browser;
         game.select(&mut context, selected);
@@ -1754,6 +1793,105 @@ mod tests {
             .map(|puzzle| puzzle.id.as_str())
             .collect();
         assert_eq!(reimported, [kept.as_str()]);
+    }
+
+    /// Answers the manifest and each photo it names, as the reader would. A
+    /// context of its own each time, because one on its own never learns that
+    /// a read has finished and soon has no room for another.
+    fn import(game: &mut Game, manifest: &str, photos: &[Vec<u8>]) {
+        let context = &mut Context::default();
+        game.open_photo(context);
+        let task = game.waiting.expect("manifest task");
+        game.on_task(
+            context,
+            task,
+            TaskOutcome::Completed(manifest.as_bytes().to_vec()),
+        );
+        for photo in photos {
+            let task = game.waiting.expect("photo task");
+            game.on_task(context, task, TaskOutcome::Completed(photo.clone()));
+        }
+        assert_eq!(game.waiting, None);
+    }
+
+    fn photo_state(game: &Game) -> Vec<(String, String, usize, Vec<bool>)> {
+        game.puzzles
+            .iter()
+            .filter(|puzzle| puzzle.id.starts_with("photo-"))
+            .map(|puzzle| {
+                (
+                    puzzle.id.clone(),
+                    puzzle.title.clone(),
+                    puzzle.side,
+                    puzzle.answer.clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_photo_already_cut_is_not_cut_again_and_leaves_the_same_shelf() {
+        let manifest = "moon.png\tThe Moon\t5\neclipse.png\tEclipse\t5\n";
+        let photos = [gradient_png(), gradient_png_columns()];
+        let mut game = Game::default();
+        import(&mut game, manifest, &photos);
+        let shelf = photo_state(&game);
+        let reveals: Vec<_> = game
+            .photo_reveals
+            .iter()
+            .map(|(id, reveal)| (id.clone(), reveal.picture().expect("reveal")))
+            .collect();
+        assert_eq!((shelf.len(), reveals.len()), (2, 2));
+
+        // The second look at the same photos has only names to bring.
+        let (_, reveal) = game
+            .cut_photo("The Moon", &photos[0], 5)
+            .expect("known photo");
+        assert!(reveal.is_none());
+        import(&mut game, manifest, &photos);
+        assert_eq!(photo_state(&game), shelf);
+        for (id, picture) in &reveals {
+            let kept = game.photo_reveals.iter().find(|(kept, _)| kept == id);
+            assert_eq!(
+                kept.and_then(|(_, reveal)| reveal.picture()).as_ref(),
+                Some(picture)
+            );
+        }
+        assert_eq!(game.photo_reveals.len(), 2);
+        assert_eq!(game.notice, None);
+    }
+
+    #[test]
+    fn a_known_photo_takes_a_new_name_and_a_new_size_is_a_new_puzzle() {
+        let photos = [gradient_png()];
+        let mut game = Game::default();
+        import(&mut game, "a.png\tThe Moon\t5\n", &photos);
+        import(&mut game, "a.png\tFull Moon\t5\n", &photos);
+        let renamed = photo_state(&game);
+        assert_eq!(renamed.len(), 1);
+        assert_eq!(renamed[0].1, "Full Moon");
+
+        import(&mut game, "a.png\tFull Moon\t6\n", &photos);
+        let resized = photo_state(&game);
+        assert_eq!(resized.len(), 1);
+        assert_eq!(resized[0].2, 6);
+        assert_eq!(game.photo_reveals.len(), 1);
+        assert_eq!(game.photo_reveals[0].0, resized[0].0);
+        assert_eq!(game.notice.as_deref(), Some("1 new photo puzzle."));
+    }
+
+    #[test]
+    fn a_single_photo_read_again_keeps_its_puzzle_and_its_reveal() {
+        let mut game = Game::default();
+        let id = game.add_photo(&gradient_png()).expect("fair photo");
+        assert_eq!(game.notice.as_deref(), Some("1 new photo puzzle."));
+        game.notice = None;
+        let shelf = photo_state(&game);
+        assert_eq!(game.add_photo(&gradient_png()), Some(id.clone()));
+        assert_eq!(photo_state(&game), shelf);
+        assert_eq!(game.photo_reveals.len(), 1);
+        assert_eq!(game.photo_reveals[0].0, id);
+        assert_eq!(game.notice, None);
     }
 
     #[test]

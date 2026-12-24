@@ -38,12 +38,12 @@ impl Filter {
     }
     pub(super) fn values(self, app: &Grimoire) -> Vec<String> {
         match self {
-            Self::Class => options(app, "class"),
-            Self::School => options(app, "school"),
+            Self::Class => options(app, "class").to_vec(),
+            Self::School => options(app, "school").to_vec(),
             // The index keeps a type as the stat block writes it, "beast";
             // a list of choices reads better with capitals.
             Self::Type => options(app, "type")
-                .into_iter()
+                .iter()
                 .map(|kind| {
                     let mut letters = kind.chars();
                     letters.next().map_or_else(String::new, |first| {

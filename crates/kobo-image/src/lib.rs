@@ -11,11 +11,12 @@
 //! takes the reader's memory and, on a device with no swap and no fan, the
 //! reader with it.
 
+mod resample;
 pub mod sleep;
 
-use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, RgbImage};
+use resample::{resample, Window};
 use std::fmt;
 use std::io::Cursor;
 
@@ -422,23 +423,17 @@ impl Picture {
             )
         };
         checked_pixels(scaled_width, scaled_height)?;
-        let source = image::GrayImage::from_raw(self.width, self.height, self.grey.clone())
-            .ok_or_else(|| ImageError::Undecodable("the picture is not its own size".to_owned()))?;
-        let scaled =
-            image::imageops::resize(&source, scaled_width, scaled_height, FilterType::Lanczos3);
-        let left = (scaled_width - width) / 2;
-        let top = (scaled_height - height) / 2;
-        let cropped = image::imageops::crop_imm(&scaled, left, top, width, height).to_image();
-        let mut picture = Self::from_grey(width, height, cropped.into_raw())?;
+        let (from, to) = ((self.width, self.height), (scaled_width, scaled_height));
+        let window = Window {
+            left: (scaled_width - width) / 2,
+            top: (scaled_height - height) / 2,
+            width,
+            height,
+        };
+        let grey = resample::<1>(&self.grey, from, to, window);
+        let mut picture = Self::from_grey(width, height, grey)?;
         if let Some(colour) = &self.colour {
-            let source =
-                RgbImage::from_raw(self.width, self.height, colour.clone()).ok_or_else(|| {
-                    ImageError::Undecodable("the colour is not its own size".to_owned())
-                })?;
-            let scaled =
-                image::imageops::resize(&source, scaled_width, scaled_height, FilterType::Lanczos3);
-            let cropped = image::imageops::crop_imm(&scaled, left, top, width, height).to_image();
-            picture.colour = Some(cropped.into_raw());
+            picture.colour = Some(resample::<3>(colour, from, to, window));
         }
         Ok(picture)
     }
@@ -453,36 +448,24 @@ impl Picture {
             return Ok(self.clone());
         }
         checked_pixels(target_width, target_height)?;
-        let source = image::GrayImage::from_raw(self.width, self.height, self.grey.clone())
-            .ok_or_else(|| ImageError::Undecodable("the picture is not its own size".to_owned()))?;
-        let scaled =
-            image::imageops::resize(&source, target_width, target_height, FilterType::Lanczos3);
+        let (from, to) = ((self.width, self.height), (target_width, target_height));
+        let window = Window {
+            left: 0,
+            top: 0,
+            width: target_width,
+            height: target_height,
+        };
         // The colour plane is resampled on its own with the same filter, so a
         // grey picture pays nothing and a colour one keeps its two planes the
         // same size.
-        let colour = match &self.colour {
-            Some(colour) => {
-                let source = RgbImage::from_raw(self.width, self.height, colour.clone())
-                    .ok_or_else(|| {
-                        ImageError::Undecodable("the colour is not its own size".to_owned())
-                    })?;
-                Some(
-                    image::imageops::resize(
-                        &source,
-                        target_width,
-                        target_height,
-                        FilterType::Lanczos3,
-                    )
-                    .into_raw(),
-                )
-            }
-            None => None,
-        };
         Ok(Self {
             width: target_width,
             height: target_height,
-            grey: scaled.into_raw(),
-            colour,
+            grey: resample::<1>(&self.grey, from, to, window),
+            colour: self
+                .colour
+                .as_ref()
+                .map(|colour| resample::<3>(colour, from, to, window)),
         })
     }
 
@@ -643,6 +626,18 @@ pub fn fitted_size(source: (u32, u32), width: u32, height: u32) -> (u32, u32) {
     }
 }
 
+/// Whether a picture is stored the way up it is meant to be seen, read from
+/// its header. False for one that cannot be read.
+#[must_use]
+pub fn stands_upright(bytes: &[u8]) -> bool {
+    ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_decoder().ok())
+        .and_then(|mut decoder| decoder.orientation().ok())
+        .is_some_and(|orientation| orientation == Orientation::NoTransforms)
+}
+
 /// Keep the RGB plane only when the target display can use it.
 ///
 /// # Errors
@@ -703,6 +698,19 @@ fn backing(luma: &image::GrayAlphaImage, reader: bool) -> u32 {
     }
 }
 
+/// Whether every pixel is whole paper or whole ink at eight bits a channel,
+/// as in any photograph and any scan.
+///
+/// There is nothing to lay such a picture over, so its pixels are the answer
+/// as they were decoded. Working them out through the steps transparency
+/// needs held up to thirteen bytes for each at once, against the four kept.
+fn opaque(image: &DynamicImage) -> bool {
+    matches!(
+        image,
+        DynamicImage::ImageLuma8(_) | DynamicImage::ImageRgb8(_)
+    )
+}
+
 fn decode_grey(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(ImageError::TooManyBytes { bytes: bytes.len() });
@@ -745,6 +753,10 @@ fn decode_grey(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
     // one, so compositing commutes with it) at half the peak memory. A source
     // at `MAX_PIXELS` is twenty-five megabytes as RGBA and twelve as grey with
     // alpha, on a device with no swap.
+    if opaque(&image) {
+        let grey = image.into_luma8();
+        return Picture::from_grey(grey.width(), grey.height(), grey.into_raw());
+    }
     let luma = image.to_luma_alpha8();
     let paper = backing(&luma, contrast);
     let mut grey = Vec::with_capacity(luma.width() as usize * luma.height() as usize);
@@ -764,8 +776,8 @@ fn decode_grey(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
 /// on a greyscale reader either way. Transparency is composited onto white
 /// per channel before anything else, for the reason given in [`decode`].
 ///
-/// Costs more memory than [`decode`] at its peak, four bytes a pixel rather
-/// than two, which is why it is a separate function and not a flag: a reader
+/// Costs more memory than [`decode`], four bytes a pixel rather than one,
+/// which is why it is a separate function and not a flag: a reader
 /// without a colour panel has no reason to pay it.
 ///
 /// # Errors
@@ -804,6 +816,13 @@ fn decode_rgb(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
         .map_err(|error| ImageError::Undecodable(error.to_string()))?;
     image.apply_orientation(orientation);
 
+    if opaque(&image) {
+        let grey = image.to_luma8().into_raw();
+        let rgb = image.into_rgb8();
+        let mut picture = Picture::from_grey(rgb.width(), rgb.height(), grey)?;
+        picture.colour = Some(rgb.into_raw());
+        return Ok(picture);
+    }
     let rgba = image.to_rgba8();
     let (width, height) = rgba.dimensions();
     let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
@@ -835,6 +854,43 @@ mod tests {
     };
     use image::{DynamicImage, ImageFormat, RgbImage, RgbaImage};
     use std::io::Cursor;
+
+    /// The same picture with and without a transparency channel, which only
+    /// one of the two ways through the decoder looks at.
+    #[test]
+    fn an_opaque_picture_decodes_to_the_same_bytes_with_or_without_its_alpha() {
+        let encoded = |image: DynamicImage| {
+            let mut bytes = Cursor::new(Vec::new());
+            image.write_to(&mut bytes, ImageFormat::Png).expect("png");
+            bytes.into_inner()
+        };
+        let rgb = RgbImage::from_fn(256, 256, |x, y| {
+            let blue = (x * 31 + y * 17) % 256;
+            image::Rgb([x, y, blue].map(|value| u8::try_from(value).unwrap()))
+        });
+        let grey =
+            image::GrayImage::from_fn(256, 4, |x, _| image::Luma([u8::try_from(x).unwrap()]));
+        for (plain, with_alpha) in [
+            (
+                encoded(DynamicImage::ImageRgb8(rgb.clone())),
+                encoded(DynamicImage::ImageRgba8(
+                    DynamicImage::ImageRgb8(rgb).to_rgba8(),
+                )),
+            ),
+            (
+                encoded(DynamicImage::ImageLuma8(grey.clone())),
+                encoded(DynamicImage::ImageLumaA8(
+                    DynamicImage::ImageLuma8(grey).to_luma_alpha8(),
+                )),
+            ),
+        ] {
+            assert_eq!(decode(&plain).unwrap(), decode(&with_alpha).unwrap());
+            assert_eq!(
+                decode_colour(&plain).unwrap(),
+                decode_colour(&with_alpha).unwrap()
+            );
+        }
+    }
 
     /// A real four by four JPEG, so the decoder is exercised against a file
     /// rather than against a mock of one.

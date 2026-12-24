@@ -45,6 +45,9 @@ verb="$1"
 shift
 case "$verb" in
   status)
+    echo "$*" >> "$root/status-asked"
+    # Longer than is ever read, so the command is cut off part way.
+    if [ -e "$root/very-large-tailnet" ] && [ "$*" = "--json" ]; then exit 1; fi
     cat "$root/status.json" 2>/dev/null || exit 1 ;;
   metrics)
     echo asked >> "$root/metrics-asked"
@@ -2395,6 +2398,38 @@ fn programs_on_the_card_that_no_longer_verify_are_not_copied_to_the_root_filesys
     assert_eq!(downloads.load(Ordering::SeqCst), 1);
     assert!(!kept.daemon().exists());
     assert!(!kept.cli().exists());
+}
+
+#[test]
+fn one_answer_from_the_daemon_serves_the_status_and_the_names() {
+    let (root, layout, supervisor) = connected_reader("one-question");
+    eventually("several looks", || {
+        recorded(&root, "status-asked").len() >= 4
+    });
+    let hosts = fs::read_to_string(&layout.hosts).expect("hosts");
+    assert!(hosts.contains("100.64.0.10") && hosts.contains("desk"));
+    stop(&layout, supervisor);
+    let asked = recorded(&root, "status-asked");
+    assert!(asked.iter().all(|asked| asked == "--json"), "{asked:?}");
+}
+
+#[test]
+fn a_tailnet_too_large_to_list_is_still_connected_and_says_so() {
+    let (root, layout) = reader("large-tailnet");
+    switch(&layout, true);
+    fs::write(root.join("status.json"), RUNNING).expect("status");
+    fs::write(root.join("very-large-tailnet"), b"").expect("a tailnet");
+    let supervisor = supervise_in_background(&layout);
+    eventually("the tunnel comes up", || state(&layout) == "running");
+    // Longer than three unanswered looks would take to give up.
+    eventually("several looks", || {
+        recorded(&root, "status-asked").len() >= 12
+    });
+    assert_eq!(state(&layout), "running");
+    assert_eq!(status(&layout)[0], "running");
+    // The names wait for an answer that has them, as they always did.
+    assert_eq!(fs::read_to_string(&layout.hosts).expect("hosts"), HOSTS);
+    stop(&layout, supervisor);
 }
 
 #[test]

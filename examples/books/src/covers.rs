@@ -84,7 +84,11 @@ const MIN_COVER_PX: u32 = 96;
 /// Draws a book's own cover picture to fill a tile.
 #[must_use]
 pub fn thumbnail(cover: &[u8], width: u32, height: u32, colour: bool) -> Option<Thumb> {
-    let picture = kobo_image::decode_for_panel(cover, colour).ok()?;
+    let picture = match kobo_bookview::shrunk_photo(cover, width, height) {
+        Some(picture) if colour => picture,
+        Some(picture) => picture.into_grey_picture(),
+        None => kobo_image::decode_for_panel(cover, colour).ok()?,
+    };
     if picture.width() < MIN_COVER_PX || picture.height() < MIN_COVER_PX {
         return None;
     }
@@ -504,6 +508,40 @@ mod tests {
         Described, Recent, Thumb,
     };
     use std::collections::BTreeMap;
+
+    /// A photograph shrunk while it is decoded makes the cover the whole
+    /// photograph would have, to the eye, and is the size of its tile.
+    #[test]
+    fn a_large_photographic_cover_looks_the_same_shrunk_as_it_is_decoded() {
+        let photograph = include_bytes!("../../../assets/wallpapers/great-wave.jpg");
+        assert!(kobo_bookview::shrunk_photo(photograph, 240, 360).is_some());
+        for colour in [false, true] {
+            let whole = kobo_image::decode_for_panel(photograph, colour)
+                .unwrap()
+                .cover(240, 360)
+                .unwrap();
+            let shrunk = kobo_bookview::shrunk_photo(photograph, 240, 360)
+                .unwrap()
+                .cover(240, 360)
+                .unwrap();
+            let apart = |a: &[u8], b: &[u8]| {
+                let total: u64 = a
+                    .iter()
+                    .zip(b)
+                    .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                    .sum();
+                total / a.len() as u64
+            };
+            // Of 255, and the finest engraving there is to shrink.
+            assert!(apart(whole.grey(), shrunk.grey()) <= 4);
+            if let Some(colours) = whole.colour() {
+                assert!(apart(colours, shrunk.colour().unwrap()) <= 4);
+            }
+            let thumb = super::thumbnail(photograph, 240, 360, colour).unwrap();
+            assert_eq!((thumb.width, thumb.height), (240, 360));
+            assert_eq!(thumb.colour.is_some(), colour);
+        }
+    }
 
     #[test]
     fn trimming_counts_opened_and_arrived_books_apart_and_keeps_the_newest_of_each() {

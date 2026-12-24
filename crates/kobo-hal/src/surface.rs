@@ -13,6 +13,8 @@ use std::fs::File;
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::FileExt as _;
+#[cfg(feature = "device-write")]
+use std::time::{Duration, Instant};
 
 /// Positional reads. `read_exact_at` is Unix-only in `std`; the Windows
 /// `seek_read` answers the same question through the same cursor-less handle.
@@ -343,8 +345,7 @@ impl RegionSnapshot {
             .chunks_exact_mut(SUPPORTED_BYTES_PER_PIXEL)
             .zip(gray.iter().copied())
         {
-            pixel[..ALPHA_BYTE_INDEX].fill(gray);
-            pixel[ALPHA_BYTE_INDEX] = u8::MAX;
+            pixel.copy_from_slice(&grey_word(gray));
         }
         Ok(Self { placement, pixels })
     }
@@ -483,6 +484,139 @@ pub fn write_region(
         write_all_at(framebuffer, slice, offset)?;
     }
     Ok(())
+}
+
+/// A grey pixel in the panel's 32-bit format, as one word rather than four
+/// bytes so the compiler can write several at once.
+#[inline]
+fn grey_word(grey: u8) -> [u8; SUPPORTED_BYTES_PER_PIXEL] {
+    ((u32::from(grey) * 0x0001_0101) | 0xff00_0000).to_le_bytes()
+}
+
+/// How many rows are converted before they are written.
+///
+/// Enough that a write is worth the call, and few enough that the converted
+/// pixels are still in the processor's cache when they are copied out.
+#[cfg_attr(not(feature = "device-write"), allow(dead_code))]
+const BAND_ROWS: usize = 16;
+
+/// Writes rendered grey rows straight into `region` of the framebuffer.
+///
+/// What [`RegionSnapshot::from_grayscale`] followed by [`write_region`] does,
+/// without the snapshot: a full page of one is six to ten megabytes, built and
+/// thrown away again for every page turned, and touching that much new memory
+/// took longer than filling it. The same promises hold: the placement is
+/// validated before anything is written, and a row that is not exactly as wide
+/// as the region, or one row too many, is refused rather than written shifted.
+///
+/// # Errors
+///
+/// Returns an error when the region is invalid for `geometry`, the rows are
+/// not the region's, or the write fails.
+#[cfg(feature = "device-write")]
+pub fn write_grey_rows<'a>(
+    framebuffer: &File,
+    geometry: SurfaceGeometry,
+    region: Rect,
+    rows: impl IntoIterator<Item = &'a [u8]>,
+) -> Result<Duration, SurfaceError> {
+    write_rows(framebuffer, geometry, region, rows, 1, |source, target| {
+        for (pixel, grey) in target
+            .chunks_exact_mut(SUPPORTED_BYTES_PER_PIXEL)
+            .zip(source)
+        {
+            pixel.copy_from_slice(&grey_word(*grey));
+        }
+    })
+}
+
+/// [`write_grey_rows`] for rows of RGB, each channel going to the byte
+/// `order` names.
+///
+/// # Errors
+///
+/// As [`write_grey_rows`].
+#[cfg(feature = "device-write")]
+pub fn write_rgb_rows<'a>(
+    framebuffer: &File,
+    geometry: SurfaceGeometry,
+    region: Rect,
+    rows: impl IntoIterator<Item = &'a [u8]>,
+    order: ChannelOrder,
+) -> Result<Duration, SurfaceError> {
+    write_rows(framebuffer, geometry, region, rows, 3, |source, target| {
+        for (pixel, colour) in target
+            .chunks_exact_mut(SUPPORTED_BYTES_PER_PIXEL)
+            .zip(source.chunks_exact(3))
+        {
+            order.store(pixel, [colour[0], colour[1], colour[2]]);
+        }
+    })
+}
+
+/// Converts rows a band at a time and writes each band, returning how long
+/// the converting took.
+#[cfg(feature = "device-write")]
+fn write_rows<'a>(
+    framebuffer: &File,
+    geometry: SurfaceGeometry,
+    region: Rect,
+    rows: impl IntoIterator<Item = &'a [u8]>,
+    bytes_per_source_pixel: usize,
+    convert: impl Fn(&[u8], &mut [u8]),
+) -> Result<Duration, SurfaceError> {
+    let placement = RegionPlacement::new(geometry, region)?;
+    let source_bytes = (region.width as usize).saturating_mul(bytes_per_source_pixel);
+    let mut band = vec![0_u8; placement.row_bytes.saturating_mul(BAND_ROWS)];
+    let mut converting = Duration::ZERO;
+    let mut rows = rows.into_iter();
+    let mut written = 0_u32;
+    loop {
+        let started = Instant::now();
+        let mut held = 0_usize;
+        for (source, target) in rows
+            .by_ref()
+            .take(BAND_ROWS)
+            .zip(band.chunks_exact_mut(placement.row_bytes))
+        {
+            if source.len() != source_bytes {
+                return Err(SurfaceError::RegionMismatch);
+            }
+            convert(source, target);
+            held += 1;
+        }
+        converting += started.elapsed();
+        if held == 0 {
+            break;
+        }
+        let after = u32::try_from(held)
+            .ok()
+            .and_then(|held| written.checked_add(held))
+            .filter(|after| *after <= region.height)
+            .ok_or(SurfaceError::RegionMismatch)?;
+        let row_offset = |row| {
+            placement
+                .row_offset(row)
+                .ok_or(SurfaceError::RegionOutsideMemory)
+        };
+        if placement.is_contiguous() {
+            write_all_at(
+                framebuffer,
+                &band[..held * placement.row_bytes],
+                row_offset(written)?,
+            )?;
+        } else {
+            for (row, pixels) in (written..after).zip(band.chunks_exact(placement.row_bytes)) {
+                write_all_at(framebuffer, pixels, row_offset(row)?)?;
+            }
+        }
+        written = after;
+    }
+    if written == region.height {
+        Ok(converting)
+    } else {
+        Err(SurfaceError::RegionMismatch)
+    }
 }
 
 #[cfg(test)]
@@ -830,5 +964,93 @@ mod tests {
             snapshot.pixels(),
             [28, 29, 30, 31, 32, 33, 34, 35, 52, 53, 54, 55, 56, 57, 58, 59]
         );
+    }
+
+    /// Writing rows straight out must leave the panel exactly as building a
+    /// snapshot and writing that did, over the whole panel, over part of it,
+    /// and over a region with fewer rows than a band or a few more.
+    #[cfg(feature = "device-write")]
+    #[test]
+    fn rows_written_straight_out_leave_the_bytes_a_snapshot_would() {
+        use super::{write_grey_rows, write_region, write_rgb_rows};
+        use std::io::Read as _;
+        let geometry = SurfaceGeometry {
+            width: 60,
+            height: 50,
+            stride: 60 * 4,
+            bits_per_pixel: 32,
+            memory_length: 60 * 4 * 50,
+        };
+        let folder = std::env::temp_dir().join(format!("kobo-hal-rows-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let panel = |name: &str| {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(folder.join(name))
+                .expect("a file");
+            file.set_len(geometry.memory_length).expect("its length");
+            file
+        };
+        let bytes = |name: &str| {
+            let mut bytes = Vec::new();
+            std::fs::File::open(folder.join(name))
+                .expect("the file")
+                .read_to_end(&mut bytes)
+                .expect("its bytes");
+            bytes
+        };
+        for (x, y, width, height) in [
+            (0, 0, 60, 50),
+            (0, 3, 60, 16),
+            (7, 5, 20, 33),
+            (59, 49, 1, 1),
+        ] {
+            let region = Rect {
+                x,
+                y,
+                width,
+                height,
+            };
+            let across = width as usize;
+            let grey: Vec<u8> = (0..across * height as usize)
+                .map(|at| u8::try_from(at * 37 % 251).unwrap())
+                .collect();
+            let rgb: Vec<u8> = (0..grey.len() * 3)
+                .map(|at| u8::try_from(at * 91 % 253).unwrap())
+                .collect();
+            let (old, new) = (panel("old"), panel("new"));
+            write_region(
+                &old,
+                geometry,
+                &RegionSnapshot::from_grayscale(geometry, region, &grey).expect("a snapshot"),
+            )
+            .expect("the old way");
+            write_grey_rows(&new, geometry, region, grey.chunks_exact(across))
+                .expect("the new way");
+            assert_eq!(bytes("old"), bytes("new"), "grey {region:?}");
+            for profile in [&CLARA_COLOUR_393, &LIBRA_2_388] {
+                let order = ChannelOrder::from_profile(profile).expect("resolves");
+                write_region(
+                    &old,
+                    geometry,
+                    &RegionSnapshot::from_rgb(geometry, region, &rgb, order).expect("a snapshot"),
+                )
+                .expect("the old way");
+                write_rgb_rows(&new, geometry, region, rgb.chunks_exact(across * 3), order)
+                    .expect("the new way");
+                assert_eq!(bytes("old"), bytes("new"), "colour {region:?} {order:?}");
+            }
+            let short = grey.chunks_exact(across).take(height as usize - 1);
+            assert!(write_grey_rows(&new, geometry, region, short).is_err());
+            let long = grey
+                .chunks_exact(across)
+                .chain(std::iter::once(&grey[..across]));
+            assert!(write_grey_rows(&new, geometry, region, long).is_err());
+            assert!(write_grey_rows(&new, geometry, region, rgb.chunks_exact(across * 3)).is_err());
+        }
+        std::fs::remove_dir_all(&folder).expect("tidied");
     }
 }

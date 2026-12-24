@@ -327,3 +327,57 @@ fn colour_is_opt_in_and_survives_viewport_spreads_and_cache_mode_changes() {
     assert_eq!(reader.memory(), &position);
     assert!(reader.render((4, 2)).unwrap().colour().is_none());
 }
+
+/// A page prepared ahead of the turn is the page the turn draws, and leaves
+/// the reader able to draw it again at another zoom.
+#[test]
+fn a_page_prepared_ahead_is_the_page_the_turn_draws() {
+    let page = |shift: usize| {
+        let grey = (0..90 * 130)
+            .map(|at| u8::try_from((at * 7 + at / 90 * shift) % 256).unwrap())
+            .collect::<Vec<_>>();
+        kobo_image::encode_png_grey(90, 130, &grey).expect("a page")
+    };
+    let pages = [page(3), page(5), page(11)];
+    let bytes = fixture(
+        &[
+            ("1.png", &pages[0]),
+            ("2.png", &pages[1]),
+            ("3.png", &pages[2]),
+        ],
+        CompressionMethod::Stored,
+    );
+    let target = (60, 70);
+    for colour in [false, true] {
+        for zoom in [0, 75] {
+            let mut reader = reader::Reader::open(bytes.clone()).unwrap();
+            reader.set_colour(colour);
+            reader.memory_mut().viewport.zoom_by(zoom);
+            let here = reader.memory().clone();
+            let next = reader.drawn_after(true, target).expect("a second page");
+            assert_eq!(*reader.memory(), here, "looking ahead turns nothing");
+            assert_eq!(reader.drawn_after(false, target), None);
+            assert_eq!(reader.draw_ahead(&next), None, "nothing decoded yet");
+            let _ = reader.render(target).unwrap();
+            assert!(reader.decode_ahead(&next));
+            assert_eq!(reader.cached_pages(), 2, "this page and the next");
+            let prepared = reader.draw_ahead(&next).expect("prepared");
+            assert_eq!(*reader.memory(), here, "nor does preparing it");
+
+            assert!(reader.turn(true, target));
+            assert_eq!(reader.drawn(target), next);
+
+            let mut other = reader::Reader::open(bytes.clone()).unwrap();
+            other.set_colour(colour);
+            *other.memory_mut() = reader.memory().clone();
+            assert_eq!(prepared, other.render(target).unwrap());
+            for reader in [&mut reader, &mut other] {
+                reader.memory_mut().viewport.zoom_by(50);
+            }
+            assert_eq!(
+                other.render(target).unwrap(),
+                reader.render(target).unwrap()
+            );
+        }
+    }
+}

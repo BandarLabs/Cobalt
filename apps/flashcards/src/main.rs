@@ -11,14 +11,14 @@ mod ranges;
 use kobo_flashcards_format::decode;
 use kobo_flashcards_format::{
     card_text_font, digest_hex, parse_review_log, validate_review_log, verify_card_images,
-    AttachmentKind, Card, CardTextFont, CardTextSpan, FormatError, ParsedBundle, ReviewRecord,
-    DEVICE_DISTRIBUTION_DOCUMENTS, JAPANESE_FONT, MAX_REVIEW_LOG_BYTES,
+    AttachmentKind, BundleManifest, Card, CardTextFont, CardTextSpan, FormatError, ParsedBundle,
+    ReviewRecord, DEVICE_DISTRIBUTION_DOCUMENTS, JAPANESE_FONT, MAX_REVIEW_LOG_BYTES,
 };
 use kobo_sdk::{
     action_id, ActionId, BandAlign, Chrome, Context, ControlState, FontHandle, Glyph, KoboApp,
     LayoutIssueKind, LogLevel, ParagraphAlignment, ParagraphPresentation, PictureHandle,
     RichTextSpan, Screen, ScreenBuilder, ShelfDownload, ShelfProgress, ShelfUpload, SlotWidth,
-    Space, StoreError, StoreResult, TextPresentation, TilePicture,
+    Space, StoreError, StoreResult, TextPresentation, TilePicture, MAX_SHELF_CHUNK,
 };
 use kobo_ui::TextScale;
 mod sample;
@@ -154,6 +154,12 @@ struct Flashcards {
     review_download: Option<ShelfDownload>,
     resume_download: Option<ShelfDownload>,
     review_upload: Option<ShelfUpload>,
+    /// The review log exactly as this app last wrote it, while nothing says
+    /// the file has changed since.
+    written_log: Option<Vec<u8>>,
+    /// Whether the end of the log on the shelf has been asked for, to compare
+    /// with `written_log`.
+    checking_log: bool,
     bundle: Option<ParsedBundle>,
     bundle_digest: String,
     selected: BTreeSet<usize>,
@@ -205,6 +211,8 @@ impl Default for Flashcards {
             review_download: None,
             resume_download: None,
             review_upload: None,
+            written_log: None,
+            checking_log: false,
             bundle: None,
             bundle_digest: String::new(),
             selected: BTreeSet::new(),
@@ -711,6 +719,7 @@ impl Flashcards {
         self.indexed = None;
         self.media_read = None;
         self.picture = None;
+        self.written_log = None;
         let download = ranges::Range::default();
         download.start(context);
         self.library_download = Some(download);
@@ -732,7 +741,7 @@ impl Flashcards {
         self.loaded_header =
             bytes[..bytes.len().min(kobo_flashcards_format::HEADER_BYTES)].to_vec();
         match kobo_flashcards_format::decode_index(&bytes, u64::from(size)) {
-            Ok(bundle) => {
+            Ok(mut bundle) => {
                 self.indexed = (bundle.manifest().format_version
                     == kobo_flashcards_format::INDEXED_VERSION)
                     .then_some((u32::try_from(bytes.len()).expect("bounded index"), size));
@@ -747,20 +756,8 @@ impl Flashcards {
                     );
                     return;
                 }
-                let needs_japanese = bundle
-                    .manifest()
-                    .decks
-                    .iter()
-                    .map(|deck| deck.name.as_str())
-                    .chain(bundle.manifest().cards.iter().flat_map(|card| {
-                        [
-                            card.front.as_str(),
-                            card.back.as_str(),
-                            card.template_name.as_str(),
-                        ]
-                    }))
-                    .filter(|text| !text.is_ascii())
-                    .any(|text| matches!(card_text_font(text), Ok(CardTextFont::Japanese)));
+                bundle.drop_host_records();
+                let needs_japanese = needs_japanese(bundle.manifest());
                 if needs_japanese && self.japanese_font.is_none() {
                     self.japanese_font = context.put_font(
                         JAPANESE_FONT_HANDLE,
@@ -1131,10 +1128,64 @@ impl Flashcards {
         self.pending_grade = Some(grade);
         self.pending_card_id = Some(record.card_id);
         self.pending_review = Some(record.line());
+        if let Some(log) = &self.written_log {
+            self.checking_log = true;
+            context.shelf().read(
+                REVIEW_LOG_NAME,
+                u32::try_from(log_end(log)).unwrap_or(u32::MAX),
+                u32::try_from(MAX_SHELF_CHUNK).unwrap_or(u32::MAX),
+            );
+        } else {
+            self.read_review_log(context);
+        }
+        context.set_screen(self.screen(context));
+    }
+
+    fn read_review_log(&mut self, context: &mut Context) {
         let mut download = ShelfDownload::new(REVIEW_LOG_NAME).at_most(MAX_REVIEW_LOG_BYTES);
         download.start(context);
         self.review_download = Some(download);
-        context.set_screen(self.screen(context));
+    }
+
+    /// Takes the answer to a look at the end of the log; true when it was one.
+    ///
+    /// A log grows by one line a card and used to be read back and checked
+    /// record by record before each one, so every grade took longer than the
+    /// last. The app keeps the log it wrote instead, and asks the shelf for no
+    /// more than its last piece. The log is only ever added to, so a file of
+    /// the same length with the same end is the file that was written. Most
+    /// logs fit in that piece whole, and are then compared to the last byte.
+    /// Anything else, a refusal included, is read and checked from the start
+    /// as if the app had never seen it.
+    ///
+    /// Only answers asked for by the log's own name may come here. A refusal
+    /// says nothing about what was refused, and one meant for another record
+    /// would start the reading over with this answer still on its way.
+    fn check_written_log(&mut self, context: &mut Context, result: &StoreResult) -> bool {
+        if !self.checking_log {
+            return false;
+        }
+        let unchanged = match result {
+            StoreResult::ShelfRead {
+                name,
+                offset,
+                bytes,
+                size,
+            } if name == REVIEW_LOG_NAME => self.written_log.as_ref().is_some_and(|log| {
+                let end = log_end(log);
+                usize::try_from(*size) == Ok(log.len())
+                    && usize::try_from(*offset) == Ok(end)
+                    && log[end..] == bytes[..]
+            }),
+            StoreResult::Denied(_) => false,
+            _ => return false,
+        };
+        self.checking_log = false;
+        match self.written_log.take() {
+            Some(log) if unchanged => self.append_review(context, log),
+            _ => self.read_review_log(context),
+        }
+        true
     }
 
     /// Every grade in the log for this collection's cards, replayed so the
@@ -1232,10 +1283,10 @@ impl Flashcards {
         }
     }
 
-    fn upload_review_log(&mut self, context: &mut Context, mut log: Vec<u8>) {
-        let Some(record) = self.pending_review.as_ref() else {
+    fn upload_review_log(&mut self, context: &mut Context, log: Vec<u8>) {
+        if self.pending_review.is_none() {
             return;
-        };
+        }
         if validate_review_log(&log).is_err() {
             self.review_save_failed(
                 context,
@@ -1243,6 +1294,15 @@ impl Flashcards {
             );
             return;
         }
+        self.append_review(context, log);
+    }
+
+    /// Writes the log out with the pending grade at its end. The caller has
+    /// seen that every record already in it is sound.
+    fn append_review(&mut self, context: &mut Context, mut log: Vec<u8>) {
+        let Some(record) = self.pending_review.as_ref() else {
+            return;
+        };
         let required = log.len().saturating_add(record.len()).saturating_add(1);
         if required > MAX_REVIEW_LOG_BYTES {
             self.review_save_failed(
@@ -1256,6 +1316,19 @@ impl Flashcards {
         let mut upload = ShelfUpload::new(REVIEW_LOG_NAME, log);
         upload.start(context);
         self.review_upload = Some(upload);
+    }
+
+    /// Keeps the log that has just been published, for the next grade.
+    ///
+    /// The record added to it is checked here, because nothing has read it
+    /// back yet. One the log's own rules refuse leaves the log to be read and
+    /// refused in the ordinary way.
+    fn keep_written_log(&mut self, log: Vec<u8>) {
+        let sound = self
+            .pending_review
+            .as_ref()
+            .is_some_and(|record| validate_review_log(format!("{record}\n").as_bytes()).is_ok());
+        self.written_log = sound.then_some(log);
     }
 
     fn review_save_failed(&mut self, context: &mut Context, message: &str) {
@@ -1362,6 +1435,42 @@ impl Flashcards {
         }
         context.set_screen(self.screen(context));
     }
+}
+
+/// Where the last piece of the log begins, the only one read again when the
+/// app wrote the log itself.
+fn log_end(log: &[u8]) -> usize {
+    log.len().saturating_sub(MAX_SHELF_CHUNK)
+}
+
+/// Whether any deck or card needs the Japanese face.
+///
+/// Opening the collection has already refused text no bundled face can draw,
+/// so a text needs the Japanese face exactly when one of its characters is
+/// missing from the others. That makes it a question about characters, and
+/// each is looked up once however many thousand cards repeat it.
+fn needs_japanese(manifest: &BundleManifest) -> bool {
+    let mut seen = BTreeSet::new();
+    manifest
+        .decks
+        .iter()
+        .map(|deck| deck.name.as_str())
+        .chain(manifest.cards.iter().flat_map(|card| {
+            [
+                card.front.as_str(),
+                card.back.as_str(),
+                card.template_name.as_str(),
+            ]
+        }))
+        .filter(|text| !text.is_ascii())
+        .flat_map(str::chars)
+        .any(|character| {
+            seen.insert(character)
+                && matches!(
+                    card_text_font(character.encode_utf8(&mut [0; 4])),
+                    Ok(CardTextFont::Japanese)
+                )
+        })
 }
 
 fn encode_settings(show_details: bool) -> Vec<u8> {
@@ -1551,6 +1660,9 @@ impl KoboApp for Flashcards {
             }
             return;
         }
+        if name == REVIEW_LOG_NAME && self.check_written_log(context, &result) {
+            return;
+        }
         self.on_store(context, result);
     }
 
@@ -1618,7 +1730,9 @@ impl KoboApp for Flashcards {
         if let Some(upload) = &mut self.review_upload {
             match upload.advance(context, &result) {
                 ShelfProgress::Done => {
-                    self.review_upload = None;
+                    if let Some(upload) = self.review_upload.take() {
+                        self.keep_written_log(upload.take());
+                    }
                     self.commit_review(context);
                 }
                 ShelfProgress::Moving { .. } | ShelfProgress::Elsewhere => {}
@@ -3088,6 +3202,299 @@ mod tests {
                 u32::try_from(sample::collection().len()).expect("sample fits in u32")
             )])
         );
+    }
+
+    /// Starts the sample deck, grades its first card and reaches the next.
+    fn graded_once(
+        values: &mut TestMaps,
+        blobs: &mut TestMaps,
+        writes: &mut TestMaps,
+    ) -> kobo_sdk::AppRunner<Flashcards> {
+        let mut runner = kobo_sdk::AppRunner::new(Flashcards {
+            fixed_day: Some(TEST_DAY),
+            ..Flashcards::default()
+        });
+        let commands = runner.start();
+        pump_transfers(&mut runner, commands, values, blobs, writes);
+        for action in [
+            "sample",
+            "deck-0",
+            "start-review",
+            "answer",
+            "good",
+            "answer",
+        ] {
+            let commands = runner.action(action_id(action));
+            pump_transfers(&mut runner, commands, values, blobs, writes);
+        }
+        assert!(runner.app().answer);
+        runner
+    }
+
+    fn log_reads(commands: &[kobo_sdk::Command]) -> Vec<u32> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                kobo_sdk::Command::Store(kobo_sdk::StoreRequest::ShelfRead {
+                    name,
+                    offset,
+                    ..
+                }) if name == REVIEW_LOG_NAME => Some(*offset),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_second_grade_adds_its_line_to_the_log_the_first_one_wrote() {
+        let (mut values, mut blobs, mut writes) =
+            (TestMaps::new(), TestMaps::new(), TestMaps::new());
+        let mut runner = graded_once(&mut values, &mut blobs, &mut writes);
+        let first = blobs[REVIEW_LOG_NAME].clone();
+        assert_eq!(runner.app().written_log.as_ref(), Some(&first));
+
+        let commands = runner.action(action_id("easy"));
+        assert_eq!(log_reads(&commands), [0]);
+        assert!(runner.app().review_download.is_none());
+        let line = runner.app().pending_review.clone().expect("a grade");
+        pump_transfers(&mut runner, commands, &mut values, &mut blobs, &mut writes);
+        let second = [first.as_slice(), line.as_bytes(), b"\n"].concat();
+        assert_eq!(blobs[REVIEW_LOG_NAME], second);
+        assert_eq!(validate_review_log(&second), Ok(2));
+        assert_eq!(runner.app().reviewed_count(), 2);
+        assert!(!runner.app().saving);
+    }
+
+    #[test]
+    fn a_long_log_is_recognised_by_its_length_and_its_last_piece() {
+        let (mut values, mut blobs, mut writes) =
+            (TestMaps::new(), TestMaps::new(), TestMaps::new());
+        let mut runner = graded_once(&mut values, &mut blobs, &mut writes);
+        let line = blobs[REVIEW_LOG_NAME].clone();
+        let log = line.repeat(MAX_SHELF_CHUNK / line.len() + 40);
+        blobs.insert(REVIEW_LOG_NAME.to_owned(), log.clone());
+        runner.app_mut().written_log = Some(log.clone());
+
+        let commands = runner.action(action_id("good"));
+        assert_eq!(
+            log_reads(&commands),
+            [u32::try_from(log.len() - MAX_SHELF_CHUNK).unwrap()]
+        );
+        pump_transfers(&mut runner, commands, &mut values, &mut blobs, &mut writes);
+        let written = &blobs[REVIEW_LOG_NAME];
+        assert!(written.starts_with(&log));
+        assert_eq!(validate_review_log(written), Ok(log.len() / line.len() + 1));
+    }
+
+    /// A refusal carries no name. One for the settings, saved just before the
+    /// grade, must not be taken for an answer about the log.
+    #[test]
+    fn another_records_refusal_does_not_disturb_a_log_being_looked_at() {
+        let (mut values, mut blobs, mut writes) =
+            (TestMaps::new(), TestMaps::new(), TestMaps::new());
+        let mut runner = graded_once(&mut values, &mut blobs, &mut writes);
+        let line = blobs[REVIEW_LOG_NAME].clone();
+        let log = line.repeat(MAX_SHELF_CHUNK / line.len() + 40);
+        let app = runner.app_mut();
+        app.written_log = Some(log.clone());
+        let mut context = Context::default();
+        app.record_review(&mut context, Grade::Good);
+        let record = app.pending_review.clone().expect("a grade");
+        app.on_save(
+            &mut context,
+            SETTINGS,
+            StoreResult::Denied(StoreError::TooFull),
+        );
+        assert!(app.checking_log && app.saving && app.review_download.is_none());
+
+        let end = log_end(&log);
+        app.on_shelf(
+            &mut context,
+            REVIEW_LOG_NAME,
+            StoreResult::ShelfRead {
+                name: REVIEW_LOG_NAME.to_owned(),
+                offset: u32::try_from(end).unwrap(),
+                bytes: log[end..].to_vec(),
+                size: u32::try_from(log.len()).unwrap(),
+            },
+        );
+        assert!(app.review_download.is_none());
+        let upload = app.review_upload.take().expect("the log going back");
+        assert_eq!(
+            upload.take(),
+            [log.as_slice(), record.as_bytes(), b"\n"].concat()
+        );
+    }
+
+    #[test]
+    fn a_log_changed_between_two_grades_is_read_again_and_nothing_in_it_is_lost() {
+        let graded = |change: &dyn Fn(&mut TestMaps)| {
+            let (mut values, mut blobs, mut writes) =
+                (TestMaps::new(), TestMaps::new(), TestMaps::new());
+            let mut runner = graded_once(&mut values, &mut blobs, &mut writes);
+            change(&mut blobs);
+            let before = blobs.get(REVIEW_LOG_NAME).cloned();
+            let commands = runner.action(action_id("easy"));
+            let line = runner.app().pending_review.clone().expect("a grade");
+            pump_transfers(&mut runner, commands, &mut values, &mut blobs, &mut writes);
+            assert!(!runner.app().saving);
+            let refused = runner.app().media_message.clone();
+            (before, blobs.get(REVIEW_LOG_NAME).cloned(), line, refused)
+        };
+        let log = |bytes: &mut TestMaps| bytes.get_mut(REVIEW_LOG_NAME).unwrap().clone();
+
+        // Another record of the same length, so only the words differ.
+        let (before, after, line, _) = graded(&|blobs| {
+            let changed = String::from_utf8(log(blobs))
+                .unwrap()
+                .replace("good", "hard");
+            blobs.insert(REVIEW_LOG_NAME.to_owned(), changed.into_bytes());
+        });
+        let before = before.unwrap();
+        assert!(String::from_utf8_lossy(&before).contains("hard"));
+        assert_eq!(
+            after,
+            Some([before.as_slice(), line.as_bytes(), b"\n"].concat())
+        );
+
+        // A longer log than the one the app wrote.
+        let (before, after, line, _) = graded(&|blobs| {
+            let longer = log(blobs).repeat(3);
+            blobs.insert(REVIEW_LOG_NAME.to_owned(), longer);
+        });
+        assert_eq!(
+            after,
+            Some([before.unwrap().as_slice(), line.as_bytes(), b"\n"].concat())
+        );
+
+        // A log taken away starts again, as it always has.
+        let (_, after, line, _) = graded(&|blobs| {
+            blobs.remove(REVIEW_LOG_NAME);
+        });
+        assert_eq!(after, Some([line.as_bytes(), b"\n"].concat()));
+
+        // And a damaged one is refused and left as it is.
+        let (before, after, _, refused) = graded(&|blobs| {
+            let mut damaged = log(blobs);
+            damaged[0] = b'x';
+            blobs.insert(REVIEW_LOG_NAME.to_owned(), damaged);
+        });
+        assert_eq!(after, before);
+        assert!(refused.is_some_and(|message| message.starts_with("Review not saved.")));
+    }
+
+    #[test]
+    fn a_grade_the_shelf_refuses_leaves_no_kept_log_behind() {
+        let (mut values, mut blobs, mut writes) =
+            (TestMaps::new(), TestMaps::new(), TestMaps::new());
+        let mut runner = graded_once(&mut values, &mut blobs, &mut writes);
+        let before = blobs[REVIEW_LOG_NAME].clone();
+        let commands = runner.action(action_id("easy"));
+        let kobo_sdk::Command::Store(look) = commands
+            .into_iter()
+            .find(|command| matches!(command, kobo_sdk::Command::Store(_)))
+            .unwrap()
+        else {
+            unreachable!("only store commands were kept")
+        };
+        let answer = answer_store(&mut values, &mut blobs, &mut writes, look);
+        runner.store_result(answer);
+        assert!(runner.app().review_upload.is_some());
+        runner.store_result(StoreResult::Denied(StoreError::TooFull));
+        assert!(!runner.app().saving);
+        assert!(runner.app().written_log.is_none());
+        assert_eq!(blobs[REVIEW_LOG_NAME], before);
+
+        // The next try reads the log from the start and saves the grade.
+        let commands = runner.action(action_id("easy"));
+        assert!(runner.app().review_download.is_some());
+        pump_transfers(&mut runner, commands, &mut values, &mut blobs, &mut writes);
+        assert_eq!(validate_review_log(&blobs[REVIEW_LOG_NAME]), Ok(2));
+    }
+
+    #[test]
+    fn the_japanese_face_is_asked_for_exactly_when_some_text_needs_it() {
+        let by_text = |manifest: &BundleManifest| {
+            manifest
+                .decks
+                .iter()
+                .map(|deck| deck.name.as_str())
+                .chain(manifest.cards.iter().flat_map(|card| {
+                    [
+                        card.front.as_str(),
+                        card.back.as_str(),
+                        card.template_name.as_str(),
+                    ]
+                }))
+                .filter(|text| !text.is_ascii())
+                .any(|text| matches!(card_text_font(text), Ok(CardTextFont::Japanese)))
+        };
+        let plain = fixture_bundle(true).manifest().clone();
+        for (words, expected) in [
+            ("Plain words", false),
+            ("Caf\u{e9} \u{2014} na\u{ef}ve", false),
+            ("\u{65e5}\u{672c}\u{8a9e}", true),
+            ("Tokyo \u{6771}\u{4eac}", true),
+        ] {
+            for place in 0..4 {
+                let mut manifest = plain.clone();
+                for deck in &mut manifest.decks {
+                    deck.name = "Deck".to_owned();
+                }
+                for card in &mut manifest.cards {
+                    card.front = "Front".to_owned();
+                    card.back = "Back".to_owned();
+                    card.template_name = "Card 1".to_owned();
+                }
+                let card = manifest.cards.last_mut().unwrap();
+                match place {
+                    0 => manifest.decks[0].name = words.to_owned(),
+                    1 => card.front = words.to_owned(),
+                    2 => card.back = words.to_owned(),
+                    _ => card.template_name = words.to_owned(),
+                }
+                assert_eq!(needs_japanese(&manifest), expected, "{words} at {place}");
+                assert_eq!(by_text(&manifest), expected, "{words} at {place}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_collection_schedules_the_same_without_the_records_only_a_computer_reads() {
+        let whole = decode(&sample::collection()).unwrap();
+        let mut kept = whole.clone();
+        kept.drop_host_records();
+        assert!(!whole.manifest().notes.is_empty());
+        assert!(kept.manifest().notes.is_empty());
+        let records: Vec<ReviewRecord> = whole
+            .manifest()
+            .cards
+            .iter()
+            .step_by(2)
+            .map(|card| ReviewRecord {
+                bundle_sha256: digest_hex(&sample::collection()),
+                card_id: card.id,
+                grade: "good".to_owned(),
+                imported_due: card.due,
+                imported_reps: i64::from(card.repetitions),
+                day: Some(TEST_DAY),
+            })
+            .collect();
+        let schedule = |bundle: &ParsedBundle| {
+            let mut study = Study::new(bundle.manifest(), TEST_DAY, 0);
+            study.replay(bundle.manifest(), &records);
+            (
+                study.due(bundle.manifest(), None),
+                study.cleared_today(bundle.manifest(), None),
+                study.next_due_day(bundle.manifest(), None),
+                study
+                    .groups()
+                    .iter()
+                    .map(|group| (group.name.clone(), group.deck_id))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(schedule(&kept), schedule(&whole));
     }
 
     #[test]
