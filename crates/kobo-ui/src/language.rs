@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn language_choices_round_trip_and_labels_are_complete() {
-        assert_eq!(Language::all().count(), 16);
+        assert_eq!(Language::all().count(), 17);
         assert_eq!(Language::default().tag(), "en");
         for language in Language::all() {
             assert_eq!(Language::find(language.tag()), Some(language));

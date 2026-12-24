@@ -175,7 +175,9 @@ const plain = (label, onclick) => h("button", { type: "button", class: "plain", 
 let language = "en";
 const localeData = await ask("/api/language");
 const languages = localeData.languages;
-const preferredLanguage = navigator.languages.flatMap(tag => [tag, tag.split("-")[0]])
+// Portuguese outside Brazil reads as it does in Portugal.
+const nearestLanguage = tag => tag.startsWith("pt-") ? "pt-PT" : tag === "pt" ? "pt-BR" : tag.split("-")[0];
+const preferredLanguage = navigator.languages.flatMap(tag => [tag, nearestLanguage(tag)])
   .find(tag => languages.some(entry => entry.tag === tag)) ?? "en";
 language = localeData.selected ?? preferredLanguage;
 const messageTable = data => new Map(data.trimEnd().split("\n").map(line => {

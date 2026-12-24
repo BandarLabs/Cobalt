@@ -43,6 +43,8 @@ enum InterfaceLanguage {
         for tag in Locale.preferredLanguages {
             if let match = index(tag) { return match }
             let language = tag.prefix { $0 != "-" && $0 != "_" }
+            // Portuguese outside Brazil reads as it does in Portugal.
+            if language == "pt", tag != "pt", let match = index("pt-PT") { return match }
             if let match = languages.firstIndex(where: { $0.tag.prefix(while: { $0 != "-" }) == language }) {
                 return match
             }
