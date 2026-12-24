@@ -152,3 +152,7 @@ fontdue = { path = "vendor/fontdue" }
 # Browse runs it on pages from anywhere when exporting to the reader. See
 # vendor/dom_smoothie/COBALT-CHANGES.md.
 dom_smoothie = { path = "vendor/dom_smoothie" }
+# The JPEG decoder that can shrink a photograph as it reads it, kept to one
+# thread: an application may not start another. See
+# vendor/jpeg-decoder/COBALT-CHANGES.md.
+jpeg-decoder = { path = "vendor/jpeg-decoder" }

@@ -4,8 +4,8 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through articles. Switch between Reader and Page view, fill in simple forms, or save a book. A paired computer can render JavaScript pages and optionally handle interactive maps and forms.",
-  "version": "0.1.18",
-  "release_notes": "Retry JavaScript rendering when your computer comes back online. Links on the same site show shorter addresses.",
+  "version": "0.1.19",
+  "release_notes": "Show large photographs in downloaded books. They were left out before.",
   "glyph": "reader",
   "capabilities": [
     "network"
