@@ -2362,6 +2362,39 @@ pub mod sandbox {
         }
     }
 
+    /// Puts the boundary's list of refused calls on `command` without root,
+    /// for [`crate::rehearsal`]. Making one ends the process with `SIGSYS`,
+    /// where on a reader the call fails: nothing would say so on a computer.
+    ///
+    /// A kernel without the filter starts the command as it is.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn end_on_a_refused_call(command: &mut Command) {
+        const END: u32 = 0x8000_0000;
+        let program =
+            boundary_program(&denied_syscalls(), LOCAL_SOCKET_FAMILY).map(|instruction| {
+                libc::sock_filter {
+                    code: instruction.code,
+                    jt: instruction.jt,
+                    jf: instruction.jf,
+                    k: if instruction.code == RET_K && instruction.k == REFUSE {
+                        END
+                    } else {
+                        instruction.k
+                    },
+                }
+            });
+        // SAFETY: Command runs this only in the freshly forked child, and it
+        // makes two system calls on memory the closure owns.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 {
+                    let _ = install_filter(&program);
+                }
+                Ok(())
+            });
+        }
+    }
+
     /// Whether this kernel takes a seccomp filter.
     ///
     /// Asked by offering it none: a kernel with filters goes to read the
@@ -2782,6 +2815,7 @@ pub mod sandbox {
 pub mod cable;
 pub mod entropy;
 pub mod programs;
+pub mod rehearsal;
 
 pub mod swap;
 

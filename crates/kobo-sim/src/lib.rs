@@ -26,6 +26,7 @@ mod hardware;
 mod input;
 pub mod kaleido;
 mod panel;
+pub mod process;
 mod radio;
 pub mod runtime;
 pub use capture::CaptureSource;
