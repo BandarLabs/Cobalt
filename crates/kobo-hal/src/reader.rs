@@ -1053,11 +1053,21 @@ mod tests {
         } else {
             0x0004
         };
-        let alone = fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(do_not_wait)
-            .open(&pipe);
-        assert!(alone.is_err(), "something still reads the pipe");
+        // Looked at more than once. A process another test is starting holds a
+        // copy of everything open here until it becomes its own program, and
+        // that can be this pipe. Something left open would stay open.
+        let alone = (0..100).any(|_| {
+            let refused = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(do_not_wait)
+                .open(&pipe)
+                .is_err();
+            if !refused {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            refused
+        });
+        assert!(alone, "something still reads the pipe");
         let _ = fs::remove_dir_all(&folder);
     }
 
