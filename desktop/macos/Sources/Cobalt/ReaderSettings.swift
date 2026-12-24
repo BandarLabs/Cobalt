@@ -198,7 +198,7 @@ struct ReaderSettings: View {
                     if store.panels.sleep.value != nil { WallpaperSection() }
                 case .general:
                     if case .at = store.reader.onWifi[name] {
-                        Section("Wi-Fi") { KeepWifiOn(name: name) }
+                        Section("Wi-Fi".cobaltText) { KeepWifiOn(name: name) }
                     }
                     TimeZoneSection()
                     if store.dictionaryTarget == .wifi(name), !store.dictionary.unknownToServer {

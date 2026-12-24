@@ -618,6 +618,11 @@ mod tests {
             ("flashcards", "Across 3 decks", "Aus 3 Stapeln"),
             // A deck's own name is never a counter.
             ("flashcards", "Kanji cards", "Kanji cards"),
+            (
+                "magnet",
+                "Sweep the bottom edge",
+                "Am unteren Rand entlangführen",
+            ),
             ("settings", "News from my book", "News from my book"),
         ] {
             let mut word = source.to_string();

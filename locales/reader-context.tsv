@@ -3586,8 +3586,10 @@ Sunrise  {0}	@shell
 Sunset	@shell
 Superconductivity	arxiv
 Support for this reader was tested by its owner on {0} and is awaiting review. Every hardware check passed.	@shell
-Sweep the left edge	@shell
+Sweep the bottom edge	magnet
+Sweep the left edge	@shell,magnet
 Sweep the right edge	@shell,magnet
+Sweep the top edge	magnet
 Sweep the {0}	magnet
 Sweeping	magnet
 Swipe up for the menu	@shell

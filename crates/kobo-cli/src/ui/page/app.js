@@ -476,7 +476,7 @@ function dashboard() {
     h("div", { class: "hero" }, cover(), h("div", {class:"device-info"},
       h("div", { class: connected ? "signal online" : "signal", role: "status" },
         desk.looking ? translated("Looking for readers…") : connected
-          ? formatMessage("Connected via {0}", reader.via === "wifi" ? "Wi-Fi" : reader.via === "tailscale" ? "Tailscale" : "USB") : translated("Waiting for reader")),
+          ? formatMessage("Connected via {0}", reader.via === "wifi" ? translated("Wi-Fi") : reader.via === "tailscale" ? "Tailscale" : "USB") : translated("Waiting for reader")),
       h("h2", null, view.state.saved.length > 1 ? readerPicker(name) : name),
       Number.isFinite(battery) && h("p", { class: "charge" },
         h("meter", { min: 0, max: 100, value: battery, "aria-label": translated("Battery") }), formatMessage(reader.battery.charging ? "{0}% · Charging" : "{0}% battery", battery)),
@@ -1368,7 +1368,7 @@ function drawApps() {
   // the button under the app's name could be about the wrong one.
   const naming = reader && (!view.app || reader.wifi || view.state.readers.length > 1);
   appsHead.replaceChildren(...[
-    naming && h("p", { class: "quiet" }, reader.wifi ? `${reader.wifi} · Wi-Fi` : formatMessage("{0}, Cobalt {1}, {2} catalog.", reader.model, reader.cobalt.cobalt_version, channelLabel(reader.cobalt.channel))),
+    naming && h("p", { class: "quiet" }, reader.wifi ? `${reader.wifi} · ${translated("Wi-Fi")}` : formatMessage("{0}, Cobalt {1}, {2} catalog.", reader.model, reader.cobalt.cobalt_version, channelLabel(reader.cobalt.channel))),
     needs && h("p", { class: "quiet" }, translated(needs)),
     !view.app && pictureNote([]),
     local.job && h("div", { class: "strip" },
