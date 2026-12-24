@@ -616,7 +616,7 @@ Charge when new	settings
 Charge your Kobo now.	@shell
 Charge your Kobo soon.	@shell
 Charge your Kobo, then turn it on.	@shell
-Charging	@shell
+Charging	@shell,settings
 Chat	@shell,chat,launcher,store
 Chat conversation	chat
 Check	calibre-web,linkwarden,post,readeck
@@ -1054,7 +1054,7 @@ Digital Libraries	arxiv
 Dinner	kitchencard
 Dinner's ready	kitchencard
 Disadvantage	grimoire
-Discharging	@shell
+Discharging	@shell,settings
 Disconnect	@shell
 Disconnect all	launcher,store
 Disconnecting from {0}…	settings
@@ -1388,6 +1388,7 @@ From your computer	settings
 From {0}	verses
 Front light	@shell,settings
 Front light unavailable	settings
+Full	settings
 Full entry	@shell
 Full page	@shell
 Full summary	fanshelf
@@ -1679,7 +1680,9 @@ KnightReader	lichess
 Kobo declined the draw	lichess
 Kobo is thinking	lichess
 Kobo reader	@shell,books,launcher
+Kobo reader · 1 book	books
 Kobo reader · {0}	books
+Kobo reader · {0} books	books
 Kobo software	settings
 Korean	gutenbird
 Kyiv	@shell
@@ -2197,6 +2200,7 @@ Not available in this version of Cobalt	settings
 Not available on this device	settings
 Not available on this reader right now.	tailscale
 Not available on this reader.	tailscale
+Not charging	settings
 Not checked yet	settings
 Not connected	@shell,homepanel,launcher,lichess,paperterm,settings,sidekick
 Not connected yet.	homepanel
@@ -2552,6 +2556,7 @@ Party	grimoire
 Party member	grimoire
 Pass the reader to {0}.	parlor
 Pass to {0}	pubquiz
+Pass-and-play	parlor
 Pass-around round	pubquiz
 Passcode	@shell
 Password	@shell,settings
@@ -3044,7 +3049,7 @@ Rows in the repeat	needles
 Rows {0}–{1} of {2} · columns {3}–{4} of {5}	@shell
 Rows {0}–{1} · Cols {2}–{3}	nonograms
 Rows {0}–{1} · Cols {2}–{3} · {4}/{5}	nonograms
-Rules	@shell,backgammon,crossword,inkling,logicpack,pubquiz,sudoku,tictactoe
+Rules	@shell,backgammon,crossword,inkling,logicpack,parlor,pubquiz,sudoku,tictactoe
 Rules & conditions	grimoire
 Run	deck,parser
 Run again	deck

@@ -124,6 +124,26 @@ impl Captions<'_> {
         self.catalog.replace(value, self.app, false);
     }
 
+    // The paragraph with every sentence translated, or nothing: half of it in
+    // each language would be worse than leaving it whole.
+    fn sentences(&self, paragraph: &str) -> Option<String> {
+        if let Some(text) = self.catalog.literal(paragraph) {
+            return Some(text.to_owned());
+        }
+        // A permission is listed without its full stop and shown with one.
+        if let Some(text) = paragraph
+            .strip_suffix('.')
+            .and_then(|bare| self.catalog.literal(bare))
+        {
+            return Some(format!("{text}."));
+        }
+        paragraph.rmatch_indices(". ").find_map(|(at, _)| {
+            let first = self.sentences(&paragraph[..=at])?;
+            let rest = self.sentences(&paragraph[at + 2..])?;
+            Some(format!("{first} {rest}"))
+        })
+    }
+
     fn keyboard(&self, label: &mut String) {
         // Compact terminal keys share one row. Use standard key symbols
         // where a translated word would run into the next control.
@@ -255,8 +275,19 @@ impl Captions<'_> {
                 }
                 Node::Splash { title, summary, .. } => {
                     self.replace(title);
-                    self.replace(summary);
+                    // The launcher sets an app's summary and what it needs as
+                    // one paragraph. The catalog knows each sentence.
+                    match self.sentences(summary) {
+                        Some(text) if self.app == "launcher" => *summary = text,
+                        _ => self.replace(summary),
+                    }
                 }
+                // Who is speaking is the app's word; what they said is not.
+                Node::Quote {
+                    role: kobo_ui::QuoteRole::Byline,
+                    text,
+                    ..
+                } if self.app == "chat" => self.owned(text),
                 Node::Code { caption, .. } => self.replace(caption),
                 // These two games encode geometry and counts in their cell labels.
                 // Keep the wire format intact until layout has decoded it.
@@ -489,6 +520,77 @@ mod tests {
         translate(german, &mut screen, "settings");
         assert!(matches!(&screen.nodes[0],Node::Secondary{text,..} if text=="Sprache"));
     }
+    #[test]
+    fn the_launch_caption_is_translated_whole_or_left_alone() {
+        let shown = |app: &str, summary: &str| {
+            let mut screen = Screen::new(
+                1,
+                vec![Node::Splash {
+                    id: NodeId(1),
+                    glyph: None,
+                    title: "Books".into(),
+                    summary: summary.into(),
+                }],
+            );
+            translate(Language::find("pt-PT").unwrap(), &mut screen, app);
+            match screen.nodes.remove(0) {
+                Node::Splash { summary, .. } => summary,
+                _ => unreachable!(),
+            }
+        };
+        let caption = "Open your library. Reads books without changing the files.";
+        assert_eq!(
+            shown("launcher", caption),
+            "Abra a sua biblioteca. Lê livros sem alterar os ficheiros."
+        );
+        for untouched in [
+            "Open your library. A sentence no catalog has.",
+            "A sentence no catalog has. Open your library.",
+        ] {
+            assert_eq!(shown("launcher", untouched), untouched);
+        }
+        assert_eq!(shown("books", caption), caption);
+        assert_eq!(
+            shown("launcher", "Open a shell. Can play sound."),
+            "Abra uma linha de comandos. Pode reproduzir som."
+        );
+        for language in Language::all().skip(1) {
+            let words = Captions {
+                catalog: Catalog::for_language(language),
+                app: "launcher",
+            };
+            for permission in kobo_policy::Capability::ALL {
+                let caption = format!("Open a shell. {}.", permission.plain_wording());
+                assert!(words.sentences(&caption).is_some(), "{caption}");
+            }
+        }
+    }
+
+    #[test]
+    fn chat_translates_who_spoke_and_not_what_was_said() {
+        let turn = |id, role, text: &str| Node::Quote {
+            id: NodeId(id),
+            depth: 0,
+            role,
+            text: text.into(),
+            fold: None,
+        };
+        let mut screen = Screen::new(
+            1,
+            vec![
+                turn(1, kobo_ui::QuoteRole::Byline, "You"),
+                turn(2, kobo_ui::QuoteRole::Body, "You"),
+            ],
+        );
+        translate(Language::find("pt-PT").unwrap(), &mut screen, "chat");
+        let said = |node: &Node| match node {
+            Node::Quote { text, .. } => text.clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!(said(&screen.nodes[0]), "Eu");
+        assert_eq!(said(&screen.nodes[1]), "You");
+    }
+
     #[test]
     fn app_labels_and_nested_counters_follow_the_selected_language() {
         use super::catalog::Catalog;
