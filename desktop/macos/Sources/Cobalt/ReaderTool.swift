@@ -76,7 +76,7 @@ struct ToolFileRow: View {
     let file: URL?
     let action: () -> Void
     var body: some View {
-        LabeledContent(label) {
+        LabeledContent(label.cobaltText) {
             if let file {
                 Text(file.lastPathComponent).lineLimit(1).truncationMode(.middle).help(file.path)
             }
