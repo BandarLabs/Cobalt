@@ -535,6 +535,52 @@ fn every_word_typed_is_on_exactly_one_page() {
 }
 
 #[test]
+fn an_arrow_turns_a_page_and_stops_at_either_end() {
+    for (back, on) in [(Key::Left, Key::Right), (Key::Up, Key::Down)] {
+        let mut reader = Reader::new();
+        while reader.pages() < 3 {
+            reader.write(SENTENCE);
+        }
+        let last = reader.prose();
+        reader.key(KeyPress::plain(on));
+        assert_eq!(reader.prose(), last, "{on:?} past the last page");
+
+        let mut pages = vec![last];
+        for _ in 1..3 {
+            reader.key(KeyPress::plain(back));
+            assert_ne!(Some(&reader.prose()), pages.last(), "{back:?}");
+            pages.push(reader.prose());
+        }
+        reader.key(KeyPress::plain(back));
+        assert_eq!(
+            Some(&reader.prose()),
+            pages.last(),
+            "{back:?} before the first"
+        );
+
+        // With another key held it is a shortcut, and the page stays.
+        let shortcut = KeyPress {
+            modifiers: KeyModifiers {
+                command: true,
+                ..KeyModifiers::NONE
+            },
+            ..KeyPress::plain(on)
+        };
+        reader.key(shortcut);
+        assert_eq!(
+            Some(&reader.prose()),
+            pages.last(),
+            "a shortcut with {on:?}"
+        );
+
+        while let Some(page) = pages.pop() {
+            assert_eq!(reader.prose(), page, "{on:?}");
+            reader.key(KeyPress::plain(on));
+        }
+    }
+}
+
+#[test]
 fn words_broken_after_a_hyphen_or_part_way_through_are_all_on_some_page() {
     let mut reader = Reader::new();
     let mut written = String::new();
