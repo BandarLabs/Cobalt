@@ -613,15 +613,20 @@ impl BookView {
     ///
     /// One at a time. A page with thirty plots is thirty fetches, and asking
     /// for all of them at once is how an application uses up every lane the
-    /// runtime has and leaves nothing for whatever the reader does next.
+    /// runtime has and leaves nothing for whatever the reader does next. The
+    /// nearest to the page being read comes first, so somebody who went
+    /// straight to the results does not wait for the figures before them.
     fn fetch_next(&mut self, context: &mut Context) {
+        if self.page_has_its_pictures() && self.settle_pictures(context) {
+            self.settled = true;
+        }
         if self.fetching.is_some() {
             return;
         }
         let Some(origin) = self.origin.clone() else {
             return;
         };
-        while let Some(name) = self.wanted.pop_front() {
+        while let Some(name) = self.take_nearest_wanted() {
             let Some(url) = picture_url_from(&origin, &name, self.picture_hosts) else {
                 continue;
             };
@@ -647,6 +652,46 @@ impl BookView {
         if self.settle_pictures(context) {
             self.settled = true;
         }
+    }
+
+    /// Whether pictures for the page being read have arrived, and none of its
+    /// others is still to come.
+    ///
+    /// Taking pictures in moves the text below them, which is why they are
+    /// taken in together and not one at a time. The page being looked at does
+    /// not wait for the rest of the document's: those pictures are what the
+    /// reader is waiting for.
+    fn page_has_its_pictures(&self) -> bool {
+        let Some(reader) = self.reader.as_ref().filter(|_| !self.offered.is_empty()) else {
+            return false;
+        };
+        let here = reader.pictures_on_page();
+        let coming = |name: &str| {
+            self.wanted.iter().any(|wanted| wanted == name)
+                || self
+                    .fetching
+                    .as_ref()
+                    .is_some_and(|(_, on_its_way)| on_its_way == name)
+        };
+        here.iter().any(|name| self.offered.contains_key(*name))
+            && !here.iter().any(|name| coming(name))
+    }
+
+    /// Takes the picture nearest the page being read off the list of those to
+    /// ask for: the first of them where several are as near.
+    ///
+    /// One that has come in part is finished first, wherever it is.
+    fn take_nearest_wanted(&mut self) -> Option<String> {
+        if self.transfer.offset() > 0 {
+            return self.wanted.pop_front();
+        }
+        let near = self.nearness();
+        let (at, _) = self
+            .wanted
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, name)| near.distance(name))?;
+        self.wanted.remove(at)
     }
 
     /// Gives back everything the open document was costing.
@@ -2513,6 +2558,50 @@ mod tests {
         );
     }
 
+    /// A figure on the page being read is asked for before those that come
+    /// ahead of it in the document, and is on the page as soon as it is in.
+    /// The others wait for one another, so the text moves once for them all.
+    #[test]
+    fn a_figure_on_the_page_being_read_comes_first_and_is_not_kept_waiting() {
+        let words = "<p>Once upon a time there were four little rabbits, and their \
+                     names were Flopsy, Mopsy, Cotton-tail and Peter.</p>"
+            .repeat(60);
+        let few = "<p>And then they went home again, all four of them.</p>".repeat(30);
+        let html = format!(
+            "<article>{words}<img src=\"far.png\" alt=\"Far\">{words}\
+             <p>The results.</p><img src=\"here.png\" alt=\"Here\">\
+             <img src=\"beside.png\" alt=\"Beside\">{few}\
+             <img src=\"last.png\" alt=\"Last\"></article>"
+        );
+        let origin = "https://arxiv.org/html/2401.00001v2/";
+        let results = kobo_doc::html::parse(&html)
+            .blocks
+            .iter()
+            .position(|block| format!("{block:?}").contains("The results."))
+            .expect("the paragraph is in the document");
+        let mut context = Context::default();
+        let mut view = BookView::new();
+        let memory = Memory {
+            at: u32::try_from(results).unwrap(),
+            ..Memory::default()
+        };
+        assert!(view.open_html(&mut context, &html, origin, memory));
+        let mut asked = Vec::new();
+        let mut repainted = Vec::new();
+        while let Some((task, name)) = view.fetching.clone() {
+            // What a finished task gives back, the runtime's count included.
+            let mut context = Context::default();
+            let step = view.woke(&mut context, task, &TaskOutcome::Completed(plate_bytes()));
+            if step == Step::Repaint {
+                repainted.push(name.clone());
+            }
+            asked.push(name);
+        }
+        assert_eq!(asked, ["here.png", "beside.png", "last.png", "far.png"]);
+        assert_eq!(repainted, ["beside.png", "far.png"]);
+        assert!(view.missing_pictures().is_empty());
+    }
+
     /// A plate is measured from its header and decoded later.
     ///
     /// Opening The Tale of Peter Rabbit on the panel decoded twenty-eight
@@ -2711,6 +2800,7 @@ mod tests {
     /// And when they arrive, the page is measured around them.
     #[test]
     fn a_figure_fetched_afterwards_is_measured_in_and_keeps_the_readers_place() {
+        kobo_text::install(kobo_sdk::DisplayMetrics::default()).expect("the bundled fonts");
         let plate = plate_bytes();
         let mut context = Context::default();
         let mut view = BookView::new();

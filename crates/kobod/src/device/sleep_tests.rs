@@ -140,6 +140,8 @@ fn reading_the_card_is_done_beside_the_loop_and_is_not_counted_as_waiting_on_the
         }
     }
     assert_eq!(Beside::of(&DeviceRequest::ReadAppLink), Beside::Network);
+    assert_eq!(Beside::of(&DeviceRequest::ReadAppCatalog), Beside::Card);
+    assert!(super::answered_later(&DeviceRequest::ReadAppCatalog, UpdateChannel::Stable).is_some());
     // Its answers have to be the state as it is when they are asked for.
     assert!(super::answered_later(&DeviceRequest::ListAudio, UpdateChannel::Stable).is_none());
 }
