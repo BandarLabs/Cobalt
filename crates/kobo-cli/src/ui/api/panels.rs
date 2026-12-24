@@ -176,6 +176,9 @@ fn action(id: &str) -> Option<Action> {
         "frame-preview" => ("frame preview", false, "", "folder out"),
         "frame-restore" => ("frame restore", true, "", ""),
         "vault-preview" => ("vault preview", false, "md,txt", ""),
+        "stash-preview" => ("stash sync --dry-run", true, "", "folder"),
+        "stash-sync" => ("stash sync", true, "", "folder"),
+        "stash-push" => ("stash push", true, "", "folder"),
         "vault-ingest" => ("vault ingest", true, "", "folder"),
         "sync-plan" => ("sync plan", false, "", ""),
         "publish-frame" => ("sync publish --folder frame", false, "", ""),
@@ -280,7 +283,7 @@ fn options(line: &mut Vec<String>, body: &Value, spec: &str) -> Result<(), Respo
                 let app = word(body, "source")?;
                 if !matches!(
                     app,
-                    "books" | "chat" | "draft" | "habits" | "inkling" | "todo" | "verses"
+                    "books" | "chat" | "draft" | "habits" | "inkling" | "stash" | "todo" | "verses"
                 ) {
                     return Err(bad("Choose an app that exports files."));
                 }

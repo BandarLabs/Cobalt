@@ -26,6 +26,7 @@ mod hardware;
 mod input;
 pub mod kaleido;
 mod panel;
+pub mod process;
 mod radio;
 pub mod runtime;
 pub use capture::CaptureSource;
@@ -7013,7 +7014,7 @@ mod tests {
 
     #[test]
     fn manual_clock_delivers_due_callbacks_before_return_and_capture_reads_do_not_tick() {
-        // The snapshots include Wi-Fi state. Keep the shared radio stable across reads.
+        // What it compares includes whether the radio is on.
         let _radio = RADIO_TEST
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

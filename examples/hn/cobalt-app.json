@@ -3,11 +3,11 @@
   "display_name": "Hacker News",
   "short_label": "Hacker News",
   "summary": "Read Top, New, Ask, and Show stories with complete comment threads.",
-  "version": "1.0.26",
+  "version": "1.0.27",
   "minimum_cobalt_version": "0.3.77",
   "glyph": "news",
   "capabilities": [
     "network"
   ],
-  "release_notes": "Tap the domain to open the original in Browse, or the headline for comments."
+  "release_notes": "The first page of stories and comments appears while the rest is still loading."
 }

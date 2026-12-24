@@ -778,6 +778,8 @@ pub struct Reader {
     /// end of the book -- which is the exact confusion the `cut` banner exists
     /// to prevent, and would cause itself if it fired while more was coming.
     pending: bool,
+    /// Whether whoever opened this reader advances its layout between taps.
+    in_steps: bool,
     /// The pictures an application has handed over, by the name the book
     /// stored them under.
     ///
@@ -866,6 +868,7 @@ impl Reader {
         pictures: BTreeMap<String, kobo_ui::TilePicture>,
     ) -> Self {
         let mut reader = Self::unmeasured(document, memory, panel, pictures);
+        reader.in_steps = true;
         reader.start_layout();
         reader
     }
@@ -911,6 +914,7 @@ impl Reader {
             panel: *panel,
             cut: false,
             pending: false,
+            in_steps: false,
         }
     }
 
@@ -927,6 +931,46 @@ impl Reader {
         let capped = self.measure_batch(&mut batch, &metrics, area, usize::MAX);
         self.pages = batch.pages;
         self.finish_pages(capped);
+    }
+
+    /// Lays the book out for a setting that has just changed: as far as the
+    /// page being read now, and the rest between taps where the owner of this
+    /// reader sees to that.
+    ///
+    /// A long novel takes over a second to lay out whole, and every press of
+    /// Larger waited for all of it. It is laid out from its start and not
+    /// from the place: a page cut from there would be cut again, somewhere
+    /// else, once the pages before it were known, under whoever had begun to
+    /// read it.
+    fn lay_out_again(&mut self, panel: &DisplayMetrics) {
+        if !self.in_steps {
+            self.repaginate(panel);
+            return;
+        }
+        self.panel = *panel;
+        let (metrics, area) = self.layout_area(panel);
+        self.picture_index.take();
+        self.chapter_starts.clear();
+        self.pages.clear();
+        self.page = 0;
+        self.layout = Some(Box::new(LayoutJob {
+            metrics,
+            area,
+            batch: Batch::default(),
+            resume: None,
+            back: false,
+        }));
+        while self.layout_pending() {
+            self.advance_by(12);
+            let page = self.page_holding_place(self.memory.at, self.memory.within);
+            // Certain once another follows it: until then the place could
+            // still fall on a later page, a paragraph running on past what
+            // has been laid out.
+            if page + 1 < self.pages.len() {
+                self.page = page;
+                return;
+            }
+        }
     }
 
     fn layout_area(&mut self, panel: &DisplayMetrics) -> (DisplayMetrics, ProseArea) {
@@ -1447,6 +1491,11 @@ impl Reader {
         if self.layout_pending() {
             self.panel = *panel;
             self.start_layout();
+        } else if self.panel == *panel {
+            // The pages are already cut for this panel, and the block is on
+            // one of them. Cutting them again made a tap in the contents of
+            // a long novel take as long as opening it.
+            self.page = self.page_holding_place(block, 0);
         } else {
             self.repaginate(panel);
         }
@@ -1620,7 +1669,7 @@ impl Reader {
         // single adjustment, which is exactly when they are pressing the
         // button repeatedly.
         self.memory.scale = scale;
-        self.repaginate(panel);
+        self.lay_out_again(panel);
     }
 
     #[must_use]
@@ -2158,7 +2207,7 @@ impl Reader {
     fn turn_full_page_over(&mut self, panel: &DisplayMetrics) -> Outcome {
         self.memory.full_page = !self.memory.full_page;
         // The page is a bar's height taller or shorter now.
-        self.repaginate(panel);
+        self.lay_out_again(panel);
         self.set_chrome(Chrome::Hidden, panel);
         Outcome::Save
     }
@@ -4467,6 +4516,19 @@ fn force_page_break(pages: &mut Vec<Vec<Piece>>, page: &mut Vec<Piece>, used: &m
     }
 }
 
+/// Where `text` first is in `source`, looked for first where it nearly always
+/// is: at the start, after the spaces the line before it was broken at.
+///
+/// Preparing a search costs more than the comparison that answers it, and it
+/// is asked of every line of the book.
+fn find_next(source: &str, text: &str) -> Option<usize> {
+    let rest = source.trim_start();
+    if !text.is_empty() && !text.starts_with(char::is_whitespace) && rest.starts_with(text) {
+        return Some(source.len() - rest.len());
+    }
+    source.find(text)
+}
+
 /// A stretch of a piece's text that is a stretch of its block as written.
 struct Run {
     /// Where it starts in the piece's text.
@@ -4486,7 +4548,7 @@ struct Run {
 /// not come from this text as it stands.
 fn runs_in_source(source: &str, from: usize, text: &str, lines: Option<usize>) -> Option<Vec<Run>> {
     if lines.is_none() {
-        let start = from + source.get(from..)?.find(text)?;
+        let start = from + find_next(source.get(from..)?, text)?;
         return Some(vec![Run {
             within: 0,
             source: start,
@@ -4497,7 +4559,7 @@ fn runs_in_source(source: &str, from: usize, text: &str, lines: Option<usize>) -
     let mut within = 0;
     let mut runs = Vec::new();
     for line in text.split('\n') {
-        let start = at + source.get(at..)?.find(line)?;
+        let start = at + find_next(source.get(at..)?, line)?;
         runs.push(Run {
             within,
             source: start,
@@ -5712,7 +5774,7 @@ fn line_offsets(text: &str, lines: &[String]) -> Option<Vec<(usize, usize)>> {
     lines
         .iter()
         .map(|line| {
-            let start = at + text.get(at..)?.find(line.as_str())?;
+            let start = at + find_next(text.get(at..)?, line)?;
             at = start + line.len();
             Some((start, at))
         })
@@ -6139,6 +6201,35 @@ mod tests {
         }
         assert_eq!(small.pages, reference.pages);
         assert_eq!(small.page_number(), reference.page_number());
+    }
+
+    /// The page shown the moment a setting changes is the page it stays on:
+    /// nothing moves under the reader when the rest of the book is counted.
+    #[test]
+    fn a_new_type_size_shows_its_final_page_before_the_book_is_laid_out_whole() {
+        for at in [0, 37, 300, 999] {
+            for change in [action::LARGER, action::SMALLER, action::FULL_PAGE] {
+                let memory = Memory {
+                    at,
+                    ..Memory::default()
+                };
+                let mut r =
+                    Reader::open_incremental(book(1000), memory.clone(), &panel(), BTreeMap::new());
+                r.complete_layout();
+                let mut whole = Reader::open(book(1000), memory, &panel());
+                assert_eq!(r.act(change, &panel()), Outcome::Save);
+                assert_eq!(whole.act(change, &panel()), Outcome::Save);
+                assert_eq!(r.page(), whole.page(), "{change} at {at}");
+                assert_eq!(r.page, whole.page, "{change} at {at}");
+                assert_eq!(r.layout_pending(), at < 900, "{change} at {at}");
+                while r.layout_pending() {
+                    r.advance_layout();
+                    assert_eq!(r.page(), whole.page(), "{change} at {at} moved");
+                }
+                assert_eq!(r.pages, whole.pages);
+                assert_eq!(r.page_number(), whole.page_number());
+            }
+        }
     }
 
     #[test]

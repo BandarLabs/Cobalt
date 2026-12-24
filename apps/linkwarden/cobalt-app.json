@@ -3,9 +3,9 @@
   "display_name": "Linkwarden",
   "short_label": "Linkwarden",
   "summary": "Read and search the links you saved in Linkwarden. Needs an account.",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "minimum_cobalt_version": "0.3.56",
-  "release_notes": "The connection screen makes it easier to check again.",
+  "release_notes": "Show large photographs in articles. They were left out before.",
   "glyph": "folder",
   "capabilities": [
     "network",

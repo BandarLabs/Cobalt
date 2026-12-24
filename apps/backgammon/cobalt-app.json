@@ -3,7 +3,7 @@
   "display_name": "Backgammon",
   "short_label": "Backgammon",
   "summary": "Play complete solo or pass-and-play backgammon on one Kobo.",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "release_notes": "Read the rules in the language selected on your Kobo.",
   "minimum_cobalt_version": "0.3.34",
   "glyph": "dice",

@@ -374,6 +374,38 @@ pub fn split_response(response: &[u8], max_bytes: u32) -> Result<Response<'_>, T
     }
 }
 
+/// What [`take_response`] gives back: a [`Response`] that owns its body.
+#[derive(Debug, Eq, PartialEq)]
+enum Taken {
+    Body(Vec<u8>),
+    Redirect(String),
+}
+
+/// [`split_response`] for a caller that is finished with the response, which
+/// is every ordinary request.
+///
+/// A body that arrived as it was written is the tail of the response, so it
+/// is moved to the front of the memory it is already in. It used to be copied
+/// out with the response still held, and a picture or a book of several
+/// megabytes was in memory twice at the moment it arrived.
+///
+/// # Errors
+///
+/// The same as [`split_response`].
+fn take_response(mut response: Vec<u8>, max_bytes: u32) -> Result<Taken, TaskError> {
+    let tail = match split_response(&response, max_bytes)? {
+        Response::Redirect(location) => return Ok(Taken::Redirect(location)),
+        Response::Body(Cow::Owned(mut body)) => {
+            body.shrink_to_fit();
+            return Ok(Taken::Body(body));
+        }
+        Response::Body(Cow::Borrowed(body)) => body.len(),
+    };
+    response.drain(..response.len() - tail);
+    response.shrink_to_fit();
+    Ok(Taken::Body(response))
+}
+
 /// Reads either Retry-After form and bounds hostile values to one hour.
 fn retry_after_seconds(headers: &[httparse::Header<'_>]) -> u32 {
     let Some(value) = header(headers, "retry-after").map(str::trim) else {
@@ -883,18 +915,18 @@ fn get(
                 });
             }
         }
-        match split_response(&response, max_bytes)? {
-            Response::Body(body) => {
+        match take_response(response, max_bytes)? {
+            Taken::Body(body) => {
                 return if body.len() > max_bytes as usize {
                     Err(TaskError::TooLarge)
                 } else {
                     Ok(Fetched {
-                        body: body.to_vec(),
+                        body,
                         address: target,
                     })
                 };
             }
-            Response::Redirect(location) => {
+            Taken::Redirect(location) => {
                 let next = resolve_redirect(&address, &location)?;
                 let next_address = parse(&next)?;
                 forwarded = redirect_headers(&address, &next_address, credential, forwarded)?;
@@ -1210,15 +1242,15 @@ fn write_checked(
             return Ok(rate_limit_envelope(delay));
         }
     }
-    match split_response(&response, max_bytes)? {
-        Response::Body(body) => {
+    match take_response(response, max_bytes)? {
+        Taken::Body(body) => {
             if body.len() > max_bytes as usize {
                 Err(TaskError::TooLarge)
             } else {
-                Ok(body.to_vec())
+                Ok(body)
             }
         }
-        Response::Redirect(_) => Err(TaskError::NotFound),
+        Taken::Redirect(_) => Err(TaskError::NotFound),
     }
 }
 
@@ -1612,13 +1644,16 @@ struct Held {
 ///
 /// # Why it is this small
 ///
-/// One connection per origin, not a pool of them. These applications ask one
-/// question at a time, so a second connection to the same host would sit idle;
-/// what matters is that the second question does not pay for a second
-/// handshake, and one is enough for that.
-static IDLE: Mutex<Option<Kept>> = Mutex::new(None);
+/// As many as the requests an application has running at once, and no more.
+/// It was one, and a list read three stories at a time had one of its three
+/// connections kept and the other two opened again for every story.
+static IDLE: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
-/// The one held connection, and what it would have to match to be used.
+/// How many connections are kept, to however many hosts. The runtime runs
+/// four of an application's requests at once.
+const IDLE_CONNECTIONS: usize = 4;
+
+/// One held connection, and what it would have to match to be used.
 struct Kept {
     host: String,
     port: u16,
@@ -1634,20 +1669,26 @@ struct Kept {
 /// keep-alive any large host advertises.
 const IDLE_LIMIT: Duration = Duration::from_secs(20);
 
-/// Takes the kept connection if it is to this origin and still fresh.
+/// Takes the connection to this origin used most lately, if one is still
+/// fresh. Those that are not are hung up.
 fn take_idle(address: &Address) -> Option<Held> {
     let mut idle = IDLE.lock().ok()?;
-    let kept = idle.as_ref()?;
-    if kept.host != address.host || kept.port != address.port || kept.since.elapsed() > IDLE_LIMIT {
-        return None;
-    }
-    idle.take().map(|kept| kept.held)
+    idle.retain(|kept| kept.since.elapsed() <= IDLE_LIMIT);
+    let at = idle
+        .iter()
+        .rposition(|kept| kept.host == address.host && kept.port == address.port)?;
+    Some(idle.remove(at).held)
 }
 
-/// Keeps a connection for the next request, displacing any other.
+/// Keeps a connection for the next request, displacing the one that has
+/// waited longest when there is no room.
 fn keep_idle(address: &Address, held: Held) {
     if let Ok(mut idle) = IDLE.lock() {
-        *idle = Some(Kept {
+        idle.retain(|kept| kept.since.elapsed() <= IDLE_LIMIT);
+        if idle.len() >= IDLE_CONNECTIONS {
+            idle.remove(0);
+        }
+        idle.push(Kept {
             host: address.host.clone(),
             port: address.port,
             held,
@@ -3433,6 +3474,48 @@ mod tests {
             split_response(response, CEILING),
             Err(TaskError::Unreachable)
         );
+    }
+
+    #[test]
+    fn a_response_taken_apart_in_place_gives_the_body_that_a_copy_of_it_gave() {
+        let page = "a page of a book. ".repeat(300);
+        let framed = |head: &str, body: &[u8]| {
+            let mut response = format!("HTTP/1.1 {head}\r\n\r\n").into_bytes();
+            response.extend_from_slice(body);
+            response
+        };
+        let length = page.len();
+        let zipped = gzipped(page.as_bytes());
+        let chunked = format!("{length:x}\r\n{page}\r\n0\r\n\r\n");
+        let responses = [
+            framed(
+                &format!("200 OK\r\nContent-Length: {length}"),
+                page.as_bytes(),
+            ),
+            framed("206 Partial Content", page.as_bytes()),
+            framed("200 OK\r\nContent-Length: 0", b""),
+            framed("200 OK\r\nContent-Encoding: identity", page.as_bytes()),
+            framed("200 OK\r\nContent-Encoding: gzip", &zipped),
+            framed("200 OK\r\nContent-Encoding: br", page.as_bytes()),
+            framed("200 OK\r\nTransfer-Encoding: chunked", chunked.as_bytes()),
+            framed("200 OK\r\nTransfer-Encoding: chunked", b"5\r\nshort"),
+            framed("200 OK\r\nContent-Length: 9", page.as_bytes()),
+            framed("416 Range Not Satisfiable", b"a page nobody asked for"),
+            framed("302 Found\r\nLocation: /elsewhere", b"moved"),
+            framed("302 Found", b"moved"),
+            framed("404 Not Found", b"no"),
+            framed("503 Unavailable", b"no"),
+            b"not a response".to_vec(),
+        ];
+        for response in responses {
+            for limit in [1 << 20, 100] {
+                let copied = split_response(&response, limit).map(|found| match found {
+                    Response::Body(body) => super::Taken::Body(body.to_vec()),
+                    Response::Redirect(location) => super::Taken::Redirect(location),
+                });
+                assert_eq!(super::take_response(response.clone(), limit), copied);
+            }
+        }
     }
 
     #[test]

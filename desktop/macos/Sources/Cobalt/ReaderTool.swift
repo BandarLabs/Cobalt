@@ -11,6 +11,7 @@ struct ReaderTool: View {
         let target = ToolTarget(app: app, reader: store.panelReader ?? "")
         Group {
             switch app {
+            case .stash: StashPanel(target: target).id(target)
             case .sidekick: SidekickPanel(target: target)
             case .deck: DeckPanel(target: target)
             case .fieldbook: FieldbookPanel(target: target)

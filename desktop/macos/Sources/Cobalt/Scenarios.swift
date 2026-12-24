@@ -832,6 +832,7 @@ enum Scenarios {
             tool("sidekick", .sidekick),
             tool("deck", .deck),
             tool("fieldbook", .fieldbook),
+            tool("stash", .stash),
             tool("nonograms", .nonograms),
             tool("needles", .needles),
             tool("feeds", .feeds),

@@ -167,6 +167,7 @@ impl Stash {
     }
     fn is_read(&self, note: &NoteMeta) -> bool {
         self.pending_index(&note.path)
+            .filter(|&i| !self.pending[i].tag_only)
             .map_or(note.read, |i| self.pending[i].read)
     }
     fn added_tags(&self, note: &NoteMeta) -> Vec<String> {
@@ -207,6 +208,8 @@ impl Stash {
     fn edit(&mut self, path: &str, base_read: bool) -> &mut PendingEdit {
         if self.pending_index(path).is_none() {
             self.pending.push(PendingEdit {
+                tag_only: true,
+                source: self.notes[self.current].source.clone(),
                 path: path.to_owned(),
                 read: base_read,
                 added_tags: vec![],
@@ -220,13 +223,17 @@ impl Stash {
         let was_read = self.is_read(note);
         let path = note.path.clone();
         let base_read = note.read;
+        let before = self.pending.clone();
         let edit = self.edit(&path, base_read);
         edit.read = !was_read;
+        edit.tag_only = edit.read == base_read;
         if edit.read == base_read && edit.added_tags.is_empty() {
             let i = self.pending_index(&path).expect("just edited");
             self.pending.remove(i);
         }
-        self.save_pending(cx);
+        if !self.accept_edit(cx, before) {
+            return;
+        }
         // A read toggle can change whether this note still matches the
         // active filter (Unread, most of all) -- Home's shelf has to catch
         // up before the reader sees it again.
@@ -244,37 +251,32 @@ impl Stash {
         }
         let path = note.path.clone();
         let base_read = note.read;
+        let before = self.pending.clone();
         let edit = self.edit(&path, base_read);
         if !edit.added_tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
             edit.added_tags.push(tag.to_owned());
         }
-        self.save_pending(cx);
+        if !self.accept_edit(cx, before) {
+            return;
+        }
         // A new tag can be exactly the one a tag filter is narrowed to.
         self.recompute_home_pages(cx);
         self.sync_pending(cx);
     }
-    /// `pending` grows with every read/tag toggle, but one store key is
-    /// capped at `MAX_STORE_VALUE`; a big vault worked through in one
-    /// sitting, without a sync in between, can outgrow it. A save the
-    /// runtime refuses is not reported back here (see `on_store`), so
-    /// letting that happen would leave every edit since the last successful
-    /// save looking queued in memory while actually gone after a restart.
-    /// Dropping the oldest edits first -- the ones a companion plugin
-    /// polling every few minutes has had the most chances to already pick
-    /// up -- keeps the write within budget instead.
-    fn save_pending(&mut self, cx: &mut Context) {
-        let mut dropped = false;
-        while encode_pending(&self.pending).len() > kobo_sdk::MAX_STORE_VALUE
-            && !self.pending.is_empty()
-        {
-            self.pending.remove(0);
-            dropped = true;
+    // A full queue must never evict an earlier edit, even if the newest
+    // action just adds another tag to an existing entry.
+    fn accept_edit(&mut self, cx: &mut Context, before: Vec<PendingEdit>) -> bool {
+        let bytes = encode_pending(&self.pending);
+        if bytes.len() > kobo_sdk::MAX_STORE_VALUE {
+            self.pending = before;
+            self.notice =
+                Some("Changes full. Sync with your computer, then try this change again.".into());
+            return false;
         }
-        if dropped {
-            self.notice = Some(
-                "Too many unsynced changes to keep them all on the device. The oldest were dropped. Sync soon to avoid losing more.".to_owned(),
-            );
-        }
+        cx.store().save(PENDING_KEY, bytes);
+        true
+    }
+    fn save_pending(&self, cx: &mut Context) {
         cx.store().save(PENDING_KEY, encode_pending(&self.pending));
     }
     fn open_note(&mut self, cx: &mut Context, index: usize) {
@@ -359,7 +361,7 @@ impl Stash {
             };
             edit.added_tags
                 .retain(|tag| !note.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
-            !(edit.read == note.read && edit.added_tags.is_empty())
+            !((edit.tag_only || edit.read == note.read) && edit.added_tags.is_empty())
         });
         self.pending != before
     }
@@ -664,7 +666,7 @@ impl Stash {
                         .splash(
                             Some(Glyph::Note),
                             "No clippings yet",
-                            "Push your Web Clipper vault with the Cobalt Clippings Sync Obsidian plugin.",
+                            "Send your Web Clipper folder from a computer.",
                         )
                         .build();
                 }
@@ -708,6 +710,9 @@ impl Stash {
                     )
                     .top_bar_glyph("add-tag", "Tag", Glyph::Tag)
                     .reading(true);
+                if let Some(notice) = &self.notice {
+                    s = s.banner(kobo_sdk::BannerLevel::Info, notice.clone());
+                }
                 let note_page = self.note_page.min(self.note_pages.len().saturating_sub(1));
                 if let Some(error) = &self.body_error {
                     s = s.text(error.clone());
@@ -817,7 +822,11 @@ impl KoboApp for Stash {
         }
         if let Some(export) = self.export.as_mut() {
             if export.on_save(cx, key, &result) {
-                if export.is_ready() && self.export_dirty {
+                if key == kobo_sdk::exports::OFFER_KEY && !export.is_ready() {
+                    self.export = None;
+                    self.notice =
+                        Some("Could not prepare the export. Reopen Stash to retry.".into());
+                } else if export.is_ready() && self.export_dirty {
                     self.publish_pending(cx);
                 }
                 self.show(cx);
@@ -1018,6 +1027,8 @@ mod tests {
             pending_loaded: true,
             pending: (0..50)
                 .map(|i| PendingEdit {
+                    tag_only: false,
+                    source: String::new(),
                     path: format!("Stash/{i}.md"),
                     read: true,
                     added_tags: vec!["read-on-kobo".to_owned()],
@@ -1104,6 +1115,7 @@ mod tests {
             manifest_loaded: true,
             pending_loaded: true,
             notes: vec![NoteMeta {
+                source: String::new(),
                 id: "note-0000000000000001".to_owned(),
                 path: "A.md".to_owned(),
                 title: "Alpha".to_owned(),
@@ -1463,38 +1475,43 @@ mod tests {
     }
 
     #[test]
-    fn save_pending_drops_the_oldest_edits_once_the_store_value_cap_is_reached() {
+    fn a_tag_only_edit_never_hides_a_later_read_change_in_the_vault() {
         let mut runner = seeded();
-        // Each path is unique and long enough that a few thousand of them
-        // clears MAX_STORE_VALUE (256 KiB) well before running out of
-        // patience, without needing a real multi-thousand-note vault.
-        runner.app_mut().pending = (0..5000)
-            .map(|i| PendingEdit {
-                path: format!("Stash/2026/a-fairly-long-article-title-{i:04}.md"),
-                read: true,
-                added_tags: vec![],
-            })
-            .collect();
+        let app = runner.app_mut();
+        let mut edit = edit_of("A.md", false, &["new"]);
+        edit.tag_only = true;
+        app.pending = decode_pending(&encode_pending(&[edit]));
+        app.notes[0].read = true;
+        assert!(app.is_read(&app.notes[0]));
+        app.notes[0].tags.push("new".into());
+        assert!(app.prune_reflected());
+        assert!(app.pending.is_empty());
+    }
+
+    #[test]
+    fn full_queue_refuses_the_new_change_and_keeps_the_previous_edits() {
+        let mut runner = seeded();
+        let before = vec![edit_of("A.md", true, &["keep"])];
         let mut context = runner.context();
-        runner.app_mut().save_pending(&mut context);
-        let app = runner.app();
-        assert!(
-            encode_pending(&app.pending).len() <= kobo_sdk::MAX_STORE_VALUE,
-            "save_pending must bound the write to the store's own cap"
-        );
-        assert!(
-            app.pending.len() < 5000,
-            "oldest edits should have been dropped to fit"
-        );
-        assert_eq!(
-            app.pending.last().unwrap().path,
-            "Stash/2026/a-fairly-long-article-title-4999.md",
-            "the newest edit should survive; dropping starts from the front"
-        );
-        assert!(
-            app.notice.as_deref().is_some_and(|n| n.contains("dropped")),
-            "the reader should be told edits were dropped, not left to find out at restart"
-        );
+        let app = runner.app_mut();
+        app.pending = before.clone();
+        app.pending[0]
+            .added_tags
+            .push("x".repeat(kobo_sdk::MAX_STORE_VALUE));
+        assert!(!app.accept_edit(&mut context, before.clone()));
+        assert_eq!(app.pending, before);
+        assert!(app.notice.as_deref().unwrap().contains("Sync"));
+    }
+
+    #[test]
+    fn an_edit_keeps_its_original_source_after_another_push() {
+        let mut runner = seeded();
+        let app = runner.app_mut();
+        app.notes[0].source = "a".repeat(64);
+        app.current = 0;
+        app.edit("A.md", false).read = true;
+        app.notes[0].source = "b".repeat(64);
+        assert_eq!(app.edit("A.md", false).source, "a".repeat(64));
     }
 
     #[test]
@@ -1585,6 +1602,8 @@ mod tests {
 
     fn edit_of(path: &str, read: bool, tags: &[&str]) -> PendingEdit {
         PendingEdit {
+            tag_only: false,
+            source: String::new(),
             path: path.to_owned(),
             read,
             added_tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
@@ -1669,6 +1688,7 @@ mod tests {
             pending_loaded: true,
             notes: vec![
                 NoteMeta {
+                    source: String::new(),
                     id: "note-0000000000000001".to_owned(),
                     path: "A.md".to_owned(),
                     title: "Alpha".to_owned(),
@@ -1678,6 +1698,7 @@ mod tests {
                     created: String::new(),
                 },
                 NoteMeta {
+                    source: String::new(),
                     id: "note-0000000000000002".to_owned(),
                     path: "B.md".to_owned(),
                     title: "Beta".to_owned(),
@@ -1734,6 +1755,7 @@ mod tests {
         use kobo_ui::Chrome;
         let notes: Vec<NoteMeta> = (0..3549)
             .map(|i| NoteMeta {
+                source: String::new(),
                 id: format!("note-{i:016x}"),
                 path: format!("Stash/{i}.md"),
                 title: format!("Clipping number {i}"),
@@ -1782,6 +1804,7 @@ mod tests {
     fn recompute_home_pages_only_measures_one_chunk_at_a_time() {
         let notes: Vec<NoteMeta> = (0..3549)
             .map(|i| NoteMeta {
+                source: String::new(),
                 id: format!("note-{i:016x}"),
                 path: format!("Stash/{i}.md"),
                 title: format!("Clipping number {i}"),

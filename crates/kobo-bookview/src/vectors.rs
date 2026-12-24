@@ -1,5 +1,5 @@
 //! Static plots exported from PDF. The viewport is enough for pagination.
-//! Parse paths and rasterize on the decode worker only when the page is near.
+//! Parse paths and rasterize only when the page is near.
 use kobo_image::Picture;
 use resvg::{tiny_skia, usvg};
 

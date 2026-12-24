@@ -3,11 +3,13 @@
 //! its durability. After a failed flush the new value may already be visible,
 //! so callers retain pending state and can retry, never claim rollback.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 /// A write failure injected after request validation and before filesystem changes.
 /// Reads and removal remain available for recovery.
@@ -46,6 +48,57 @@ pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     kobo_protocol::durability::sync_directory(path)
 }
 
+/// The directories whose names are known to be on the disk, and what each and
+/// its parent looked like when that was made sure of.
+///
+/// One for each place an application keeps things, so it stays small.
+static CONFIRMED: LazyLock<Mutex<HashMap<PathBuf, Confirmed>>> = LazyLock::new(Mutex::default);
+
+/// What a directory's name being on the disk rests on.
+///
+/// Flushing the parent is what puts it there, and it stays there until
+/// something is added to the parent or taken from it. Either changes the
+/// parent's time, and a directory removed and made again is another
+/// directory, so when neither differs from what was seen before the flush,
+/// that flush still stands. Anything that does differ costs one more flush
+/// and nothing else, which is why a doubt is always settled that way.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "nothing is ever remembered without inode numbers")
+)]
+struct Confirmed {
+    directory: (u64, u64),
+    parent: (u64, u64),
+    parent_changed: (i64, i64, i64, i64),
+}
+
+impl Confirmed {
+    #[cfg(unix)]
+    fn look(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt as _;
+        let directory = fs::metadata(path).ok()?;
+        let parent = fs::metadata(parent(path)).ok()?;
+        Some(Self {
+            directory: (directory.dev(), directory.ino()),
+            parent: (parent.dev(), parent.ino()),
+            parent_changed: (
+                parent.mtime(),
+                parent.mtime_nsec(),
+                parent.ctime(),
+                parent.ctime_nsec(),
+            ),
+        })
+    }
+
+    /// Nothing here says which directory a path names, so nothing is ever
+    /// remembered and every save flushes the parent, as it always did.
+    #[cfg(not(unix))]
+    fn look(_: &Path) -> Option<Self> {
+        None
+    }
+}
+
 pub(crate) fn ensure_directory(path: &Path) -> io::Result<()> {
     ensure_directory_with(path, &mut sync_directory)
 }
@@ -58,7 +111,7 @@ fn ensure_directory_with(
         // Also handles retry after this directory was created but its parent
         // flush failed. Ancestors are made durable before a child is created.
         return if path.parent().is_some() {
-            sync(parent(path))
+            confirm(path, sync)
         } else {
             Ok(())
         };
@@ -81,7 +134,30 @@ fn ensure_directory_with(
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
         Err(error) => return Err(error),
     }
-    sync(parent)
+    confirm(path, sync)
+}
+
+/// Makes sure the name of the directory at `path` is on the disk, by flushing
+/// its parent unless that has been done since the directory was made.
+///
+/// Every save used to flush the parent, the file and the directory, and on a
+/// reader each flush is a wait on the card with the session's loop inside it.
+/// The first of the three only says again what the one before it said.
+///
+/// Nothing is remembered from a flush that failed, so the save after it
+/// flushes again. The look is taken before the flush and not after it, so a
+/// directory replaced between the two is seen to have changed next time.
+fn confirm(path: &Path, sync: &mut impl FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
+    let confirmed = || CONFIRMED.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Confirmed::look(path);
+    if now.is_some() && confirmed().get(path).copied() == now {
+        return Ok(());
+    }
+    sync(parent(path))?;
+    if let Some(now) = now {
+        confirmed().insert(path.to_path_buf(), now);
+    }
+    Ok(())
 }
 
 pub(crate) fn publish(partial: &Path, destination: &Path) -> io::Result<()> {
@@ -221,6 +297,76 @@ mod tests {
         );
         ensure_directory(&child).unwrap();
         assert!(child.is_dir());
+    }
+
+    /// Every parent flushed while making sure of `path`.
+    #[cfg(unix)]
+    fn flushed(path: &Path) -> Vec<PathBuf> {
+        let mut flushed = Vec::new();
+        ensure_directory_with(path, &mut |path| {
+            flushed.push(path.to_path_buf());
+            sync_directory(path)
+        })
+        .unwrap();
+        flushed
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_already_made_sure_of_is_not_flushed_into_its_parent_again() {
+        let root = Scratch::new("confirmed");
+        let app = root.0.join("app");
+        assert_eq!(flushed(&app).last(), Some(&root.0), "made, so flushed");
+        for note in ["one", "two"] {
+            assert!(flushed(&app).is_empty());
+            let partial = app.join(".writing");
+            fs::write(&partial, note).unwrap();
+            // The file and its own directory are flushed at every save.
+            let mut during = Vec::new();
+            publish_with(&partial, &app.join(note), &mut |path| {
+                during.push(path.to_path_buf());
+                sync_directory(path)
+            })
+            .unwrap();
+            assert_eq!(during, [app.clone()]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_whose_parent_could_not_be_flushed_is_flushed_again_until_it_is() {
+        let root = Scratch::new("unconfirmed");
+        // One folder further in, so that nothing another test does beside
+        // this one's scratch folder counts as a change here.
+        let state = root.0.join("state");
+        let app = state.join("app");
+        ensure_directory(&state).unwrap();
+        assert!(ensure_directory_with(&app, &mut failed_sync).is_err());
+        assert!(app.is_dir());
+        assert!(ensure_directory_with(&app, &mut failed_sync).is_err());
+        assert_eq!(flushed(&app), [state]);
+        assert!(flushed(&app).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_removed_and_made_again_by_anybody_is_flushed_again() {
+        let root = Scratch::new("remade");
+        let app = root.0.join("app");
+        ensure_directory(&app).unwrap();
+        assert!(flushed(&app).is_empty());
+        // By somebody else, so nothing here was told. A moment later, because
+        // some disks count time in ticks of a few milliseconds and hand a
+        // removed directory's number to the next one made.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::remove_dir_all(&app).unwrap();
+        fs::create_dir(&app).unwrap();
+        assert_eq!(flushed(&app), [root.0.clone()]);
+        assert!(flushed(&app).is_empty());
+        // And by the next save, which makes it itself.
+        fs::remove_dir_all(&app).unwrap();
+        assert_eq!(flushed(&app).last(), Some(&root.0));
+        assert!(flushed(&app).is_empty());
     }
 
     #[test]

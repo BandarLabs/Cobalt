@@ -8,6 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.82
-Windows: import Anki decks from Reader tools in your browser.
-Flashcards: keep your review history when you add a deck.
+0.3.86
+Power button: a press puts the reader to sleep even while Books is reading new articles.
+Home screen: it appears in about 1.2 seconds on a Clara BW, down from 3.
+Text size: a long book changes size in about a second, down from seven.
+Hacker News: the first page shows while the rest of the list loads.
+Figures: large figures in papers and articles no longer freeze the app.

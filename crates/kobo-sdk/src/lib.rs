@@ -104,6 +104,7 @@ pub mod imports;
 /// Common application and builder types.
 pub mod keyboard;
 pub mod language;
+mod page_memo;
 pub mod provider;
 pub mod samples;
 pub mod snapshot;
@@ -1099,7 +1100,7 @@ impl Context {
     #[must_use]
     pub fn paginate_rows(&self, rows: &[(&str, &str)], nav_bar: bool) -> Vec<Vec<usize>> {
         kobo_ui::with_text_scale(self.metrics.text_scale, || {
-            kobo_ui::paginate_rows(rows, &self.metrics, self.paged_area(nav_bar))
+            page_memo::rows(rows, &self.metrics, self.paged_area(nav_bar))
         })
     }
 
@@ -1148,7 +1149,7 @@ impl Context {
         banner: Option<BannerShape<'_>>,
     ) -> Vec<Vec<usize>> {
         kobo_ui::with_text_scale(self.metrics.text_scale, || {
-            kobo_ui::paginate_rows(rows, &self.metrics, self.area_below(nav_bar, banner))
+            page_memo::rows(rows, &self.metrics, self.area_below(nav_bar, banner))
         })
     }
 
@@ -1161,7 +1162,7 @@ impl Context {
         banner: Option<BannerShape<'_>>,
     ) -> Vec<Vec<usize>> {
         kobo_ui::with_text_scale(self.metrics.text_scale, || {
-            kobo_ui::paginate_rows_with_menu(rows, &self.metrics, self.area_below(nav_bar, banner))
+            page_memo::rows_with_menu(rows, &self.metrics, self.area_below(nav_bar, banner))
         })
     }
 
@@ -1180,7 +1181,7 @@ impl Context {
         banner: Option<BannerShape<'_>>,
     ) -> Vec<Vec<usize>> {
         kobo_ui::with_text_scale(self.metrics.text_scale, || {
-            kobo_ui::paginate_rows_with_edges(rows, &self.metrics, self.area_below(nav_bar, banner))
+            page_memo::rows_with_edges(rows, &self.metrics, self.area_below(nav_bar, banner))
         })
     }
 
@@ -1203,7 +1204,7 @@ impl Context {
                 .height
                 .saturating_sub(used.saturating_add(area.gap))
                 .max(0);
-            kobo_ui::paginate_rows_with_edges(rows, &self.metrics, area)
+            page_memo::rows_with_edges(rows, &self.metrics, area)
         })
     }
 
@@ -1295,7 +1296,7 @@ impl Context {
         position: Position,
     ) -> Vec<Vec<usize>> {
         kobo_ui::with_text_scale(self.metrics.text_scale, || {
-            kobo_ui::paginate_ranked_rows_with_trailing(
+            page_memo::ranked_rows_with_trailing(
                 rows,
                 &self.metrics,
                 self.area_for(nav_bar, position),
@@ -1319,11 +1320,7 @@ impl Context {
         position: Position,
     ) -> Vec<Vec<usize>> {
         kobo_ui::with_text_scale(self.metrics.text_scale, || {
-            kobo_ui::paginate_rows_with_trailing(
-                rows,
-                &self.metrics,
-                self.area_for(nav_bar, position),
-            )
+            page_memo::rows_with_trailing(rows, &self.metrics, self.area_for(nav_bar, position))
         })
     }
 
@@ -1393,9 +1390,9 @@ impl Context {
                 .saturating_sub(area.gap)
                 .max(1);
             if covers {
-                kobo_ui::paginate_cover_rows(rows, &self.metrics, area)
+                page_memo::cover_rows(rows, &self.metrics, area)
             } else {
-                kobo_ui::paginate_rows_with_trailing(rows, &self.metrics, area)
+                page_memo::rows_with_trailing(rows, &self.metrics, area)
             }
         })
     }
@@ -1420,7 +1417,7 @@ impl Context {
                 .height
                 .saturating_sub(used.saturating_add(area.gap))
                 .max(0);
-            kobo_ui::paginate_rows(rows, &self.metrics, area)
+            page_memo::rows(rows, &self.metrics, area)
         })
     }
 
@@ -1447,7 +1444,7 @@ impl Context {
                 .height
                 .saturating_sub(used.saturating_add(area.gap))
                 .max(0);
-            kobo_ui::paginate_rows_with_menu(rows, &self.metrics, area)
+            page_memo::rows_with_menu(rows, &self.metrics, area)
         })
     }
 
@@ -1478,7 +1475,7 @@ impl Context {
                 .iter()
                 .map(|(title, summary)| (*title, *summary, ""))
                 .collect();
-            kobo_ui::paginate_ranked_rows_with_trailing(&rows, &self.metrics, area, highest)
+            page_memo::ranked_rows_with_trailing(&rows, &self.metrics, area, highest)
         })
     }
 
@@ -1494,7 +1491,7 @@ impl Context {
     #[must_use]
     pub fn paginate_rows_with_menu(&self, rows: &[(&str, &str)], nav_bar: bool) -> Vec<Vec<usize>> {
         kobo_ui::with_text_scale(self.metrics.text_scale, || {
-            kobo_ui::paginate_rows_with_menu(rows, &self.metrics, self.paged_area(nav_bar))
+            page_memo::rows_with_menu(rows, &self.metrics, self.paged_area(nav_bar))
         })
     }
 
@@ -1509,8 +1506,18 @@ impl Context {
         rows: &[(Option<&str>, &str, &str)],
         nav_bar: bool,
     ) -> Vec<Vec<usize>> {
+        // Measured as rows whose trailing value is empty, which is how the
+        // layout engine measures them itself.
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|&(section, title, summary)| (section, title, summary, ""))
+            .collect();
         kobo_ui::with_text_scale(self.metrics.text_scale, || {
-            kobo_ui::paginate_rows_in_sections(rows, &self.metrics, self.paged_area(nav_bar))
+            page_memo::rows_in_sections_with_trailing(
+                &rows,
+                &self.metrics,
+                self.paged_area(nav_bar),
+            )
         })
     }
 
@@ -1557,7 +1564,7 @@ impl Context {
                 .height
                 .saturating_sub(used.saturating_add(area.gap))
                 .max(0);
-            kobo_ui::paginate_rows_in_sections_with_trailing(rows, &self.metrics, area)
+            page_memo::rows_in_sections_with_trailing(rows, &self.metrics, area)
         })
     }
 
@@ -2599,6 +2606,13 @@ impl ShelfUpload {
 
     fn total(&self) -> u32 {
         u32::try_from(self.bytes.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The whole blob this upload was given, for an application that goes on
+    /// working with what it has just written.
+    #[must_use]
+    pub fn take(self) -> Vec<u8> {
+        self.bytes
     }
 
     #[must_use]

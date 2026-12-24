@@ -32,5 +32,6 @@ raster = ["kobo-doc/raster", "dep:resvg", "dep:kobo-text", "dep:kobo-html"]
 workspace = true
 
 [dev-dependencies]
+image = { version = "=0.25.8", default-features = false, features = ["jpeg"] }
 kobo-profile = { path = "../kobo-profile" }
 kobo-text = { path = "../kobo-text" }

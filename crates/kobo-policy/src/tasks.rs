@@ -16,9 +16,9 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::Capability;
 
@@ -66,8 +66,61 @@ pub struct Finished {
     pub outcome: TaskOutcome,
 }
 
+/// Asks one task to stop, and wakes it if it is waiting to be asked.
+///
+/// The flag is what every backend looks at between the pieces of its own
+/// work, as it always has been. A timer has no pieces, so it waits here: on
+/// the clock, or on being asked, whichever comes first. It used to wake
+/// twenty times a second, for as long as the timer ran, to look at the flag.
+#[derive(Debug, Default)]
+struct Cancel {
+    asked: AtomicBool,
+    lock: Mutex<()>,
+    changed: Condvar,
+}
+
+impl Cancel {
+    fn ask(&self) {
+        // Set with the lock held, so it cannot fall between a timer's look
+        // at the flag and the start of its wait.
+        let _waiting = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.asked.store(true, Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+
+    fn is_asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    /// Waits for `total`, and says whether the task was asked to stop first.
+    ///
+    /// Both the deadline and the wait are on the monotonic clock, which on
+    /// the reader stands still while the system is suspended. The sleeps
+    /// this replaced were on the same one, so a timer still finishes that
+    /// much later for a suspend in the middle of it, and is unmoved by the
+    /// wall clock being set.
+    fn asked_within(&self, total: Duration) -> bool {
+        let deadline = Instant::now() + total;
+        let mut waiting = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if self.is_asked() {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            waiting = self
+                .changed
+                .wait_timeout(waiting, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
 struct Running {
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<Cancel>,
     handle: Option<thread::JoinHandle<()>>,
     stream: Option<RunningStream>,
     manual_deadline: Option<u64>,
@@ -78,7 +131,7 @@ struct Running {
 
 impl Running {
     /// Work that is under way, with nothing but its cancel flag yet.
-    fn new(cancel: Arc<AtomicBool>) -> Self {
+    fn new(cancel: Arc<Cancel>) -> Self {
         Self {
             cancel,
             handle: None,
@@ -624,13 +677,13 @@ impl TaskRunner {
                 task,
                 Running {
                     manual_deadline: Some(deadline),
-                    ..Running::new(Arc::new(AtomicBool::new(false)))
+                    ..Running::new(Arc::default())
                 },
             );
             return Ok(());
         }
 
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::<Cancel>::default();
         let stream = line_stream_url(&work).map(|url| RunningStream {
             url,
             owner: LineStreamOwner::default(),
@@ -655,7 +708,7 @@ impl TaskRunner {
             .name(format!("kobo-task-{}", task.0))
             .spawn(move || {
                 let outcome = if matches!(work, Task::PdfPage { .. }) {
-                    crate::pdf::render(&work, &root, &pdf_roots, &flag)
+                    crate::pdf::render(&work, &root, &pdf_roots, &flag.asked)
                 } else {
                     run(
                         &work,
@@ -678,7 +731,7 @@ impl TaskRunner {
                         stream_owner.as_ref(),
                     )
                 };
-                let outcome = if flag.load(Ordering::SeqCst) {
+                let outcome = if flag.is_asked() {
                     TaskOutcome::Cancelled
                 } else {
                     outcome
@@ -709,7 +762,7 @@ impl TaskRunner {
             task,
             Running {
                 settled: true,
-                ..Running::new(Arc::new(AtomicBool::new(false)))
+                ..Running::new(Arc::default())
             },
         );
         let _ = self.sender.send(Finished { task, outcome });
@@ -724,7 +777,7 @@ impl TaskRunner {
     /// whether a cancellation took effect.
     pub fn cancel(&mut self, task: TaskId) {
         if let Some(running) = self.running.get(&task) {
-            running.cancel.store(true, Ordering::SeqCst);
+            running.cancel.ask();
             if let (Some(streams), Some(stream)) =
                 (self.line_streams.as_deref(), running.stream.as_ref())
             {
@@ -806,7 +859,7 @@ impl TaskRunner {
             .iter()
             .filter_map(|(task, running)| {
                 let deadline = running.manual_deadline?;
-                let cancelled = running.cancel.load(Ordering::SeqCst);
+                let cancelled = running.cancel.is_asked();
                 (cancelled || deadline <= now.monotonic_millis)
                     .then_some((deadline, task.0, cancelled))
             })
@@ -844,7 +897,7 @@ impl TaskRunner {
     /// nothing left to report to.
     pub fn shutdown(&mut self) {
         for running in self.running.values() {
-            running.cancel.store(true, Ordering::SeqCst);
+            running.cancel.ask();
         }
         let tasks = self.running.keys().copied().collect::<Vec<_>>();
         for task in tasks {
@@ -999,22 +1052,14 @@ fn run(
     work: &Task,
     root: &Path,
     backends: Backends<'_>,
-    cancel: &AtomicBool,
+    cancel: &Cancel,
     stream_owner: Option<&LineStreamOwner>,
 ) -> TaskOutcome {
     match work {
         Task::Sleep { seconds } => {
-            // Polled in short slices rather than slept in one call, so a
-            // cancelled five minute sleep stops now instead of in five minutes.
             let total = Duration::from_secs(u64::from((*seconds).min(MAX_SLEEP_SECONDS)));
-            let step = Duration::from_millis(50);
-            let mut waited = Duration::ZERO;
-            while waited < total {
-                if cancel.load(Ordering::SeqCst) {
-                    return TaskOutcome::Cancelled;
-                }
-                thread::sleep(step.min(total.saturating_sub(waited)));
-                waited += step;
+            if cancel.asked_within(total) {
+                return TaskOutcome::Cancelled;
             }
             TaskOutcome::Completed(Vec::new())
         }
@@ -1051,7 +1096,7 @@ fn run(
             wanted.as_ref(),
             headers,
             backends,
-            cancel,
+            &cancel.asked,
             stream_owner,
         ),
         Task::Post {
@@ -1070,7 +1115,7 @@ fn run(
             wanted.as_ref(),
             headers,
             backends,
-            cancel,
+            &cancel.asked,
         ),
         Task::Update {
             method,
@@ -1092,7 +1137,7 @@ fn run(
             credential.as_ref(),
             headers,
             backends,
-            cancel,
+            &cancel.asked,
         ),
     }
 }
@@ -1926,6 +1971,29 @@ mod tests {
             Err(RejectReason::DuplicateId)
         );
         runner.shutdown();
+    }
+
+    #[test]
+    fn a_timer_is_never_early_and_does_not_sleep_through_being_cancelled() {
+        let cancel = Arc::<super::Cancel>::default();
+        let total = Duration::from_millis(120);
+        let started = Instant::now();
+        assert!(!cancel.asked_within(total));
+        assert!(started.elapsed() >= total);
+        assert!(!cancel.asked_within(Duration::ZERO));
+        // Asked while it waits, at whatever moment that falls.
+        for pause in 0..20 {
+            let cancel = Arc::<super::Cancel>::default();
+            let waiting = Arc::clone(&cancel);
+            let started = Instant::now();
+            let timer = thread::spawn(move || waiting.asked_within(Duration::from_secs(300)));
+            thread::sleep(Duration::from_micros(pause * 100));
+            cancel.ask();
+            assert!(timer.join().expect("the timer"));
+            assert!(started.elapsed() < Duration::from_secs(60));
+            // And asked before it begins.
+            assert!(cancel.asked_within(Duration::from_secs(300)));
+        }
     }
 
     #[test]
