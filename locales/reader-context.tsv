@@ -2242,7 +2242,7 @@ Nothing found	books
 Nothing found at that address.	homepanel
 Nothing from Mealie yet.	kitchencard
 Nothing here can be read on this device.	gutenbird
-Nothing here matches {0}.	@shell
+Nothing here matches “{0}”.	@shell
 Nothing here yet	@shell,audiobook
 Nothing here yet.	gutenbird
 Nothing here.	gutenbird
@@ -3207,7 +3207,7 @@ Search words	browser
 Search: {0}	books,linkwarden,readeck
 Searched for "{0}"	vault
 Searching	gutenbird
-Searching for {0}	@shell
+Searching for “{0}”	@shell
 Searching poetry…	verses
 Searching…	verses
 Section	needles
@@ -5345,10 +5345,10 @@ your move	lichess
 {0} hr ago	pubquiz
 {0} installed	@shell
 {0} is already installed and up to date.	launcher,store
-{0} is in 1 passage.	@shell
-{0} is in more than {1} passages. These are the first.	@shell
+“{0}” is in 1 passage.	@shell
+“{0}” is in more than {1} passages. These are the first.	@shell
 {0} is in the way	@shell
-{0} is in {1} passages.	@shell
+“{0}” is in {1} passages.	@shell
 {0} is included with Cobalt.	launcher,store
 {0} is installed.	launcher,store
 {0} is listening on port {1} on this reader, where your whole tailnet could reach it. Stop it, then turn Tailscale on again.	@shell

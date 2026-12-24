@@ -1,7 +1,9 @@
+arxiv	Saved	Desat	Uloženo	Gemt	Gespeichert	Guardado	Tallennettu	Enregistré	Salvato	Opgeslagen	Lagret	Zapisano	Salvo	Salvat	Sparat	Kaydedildi
 backgammon	Black	Negres	Černý	Sort	Schwarz	Negras	Musta	Noirs	Nere	Zwart	Svart	Czarne	Pretas	Negre	Svart	Siyah
 backgammon	Drop	Abandona	Vzdát hru	Giv op	Aufgeben	Abandonar	Luovuta	Abandonner	Abbandona	Opgeven	Gi opp	Poddaj partię	Desistir	Renunță	Ge upp	Çekil
 backgammon	New game	Partida nova	Nová hra	Nyt spil	Neues Spiel	Nueva partida	Uusi peli	Nouvelle partie	Nuova partita	Nieuw spel	Nytt spill	Nowa gra	Nova partida	Joc nou	Nytt spel	Yeni oyun
 backgammon	Off	Treu	Odebrat	Tag ud	Ausspielen	Sacar	Poista	Sortir	Fai uscire	Uitspelen	Ta ut	Zdejmij	Retirar	Scoate	Ta ut	Topla
+backgammon	Play	Juga	Hrát	Spil	Spielen	Jugar	Pelaa	Jouer	Gioca	Spelen	Spill	Graj	Jogar	Joacă	Spela	Oyna
 backgammon	Rules	Regles	Pravidla	Regler	Regeln	Reglas	Säännöt	Règles	Regole	Spelregels	Regler	Zasady	Regras	Reguli	Regler	Kurallar
 backgammon	Take	Accepta	Přijmout	Acceptér	Akzeptieren	Aceptar	Hyväksy	Accepter	Accetta	Accepteren	Godta	Akceptuj	Aceitar	Acceptă	Acceptera	Kabul et
 backgammon	White	Blanques	Bílý	Hvid	Weiß	Blancas	Valkoinen	Blancs	Bianche	Wit	Hvit	Białe	Brancas	Albe	Vit	Beyaz
@@ -19,9 +21,16 @@ hn	Ask	Preguntes	Otázky	Spørgsmål	Fragen	Preguntas	Kysymykset	Questions	Doman
 hn	Saved	Desats	Uložené	Gemte	Gespeichert	Guardadas	Tallennetut	Favoris	Salvati	Opgeslagen	Lagret	Zapisane	Salvos	Salvate	Sparade	Kaydedilenler
 hn	Show	Projectes	Projekty	Projekter	Projekte	Proyectos	Projektit	Projets	Progetti	Projecten	Prosjekter	Projekty	Projetos	Proiecte	Projekt	Projeler
 hn	Top	Destacats	Nejlepší	Populære	Beliebt	Destacadas	Suosituimmat	À la une	In evidenza	Populair	Populære	Popularne	Em destaque	Populare	Populära	Popüler
+inkling	Play	Juga	Hrát	Spil	Spielen	Jugar	Pelaa	Jouer	Gioca	Spelen	Spill	Graj	Jogar	Joacă	Spela	Oyna
+inkling	Statistics	Estadístiques	Statistika	Statistik	Statistik	Estadísticas	Tilastot	Statistiques	Statistiche	Statistieken	Statistikk	Statystyki	Estatísticas	Statistici	Statistik	İstatistikler
 kitchencard	Sync	Sincronitza	Synchronizovat	Synkroniser	Synchronisieren	Sincronizar	Synkronoi	Synchroniser	Sincronizza	Synchroniseren	Synkroniser	Synchronizuj	Sincronizar	Sincronizează	Synkronisera	Eşitle
+lichess	Next puzzle	Problema següent	Další úloha	Næste opgave	Nächste Aufgabe	Siguiente problema	Seuraava tehtävä	Prochain problème	Prossimo problema	Volgende opgave	Neste oppgave	Następne zadanie	Próximo problema	Următoarea problemă	Nästa problem	Sonraki soru
+lichess	Play	Juga	Hrát	Spil	Spielen	Jugar	Pelaa	Jouer	Gioca	Spelen	Spill	Graj	Jogar	Joacă	Spela	Oyna
+lichess	Puzzles	Problemes	Úlohy	Opgaver	Aufgaben	Problemas	Tehtävät	Problèmes	Problemi	Opgaven	Oppgaver	Zadania	Problemas	Probleme	Problem	Sorular
 logicpack	Cross	Creu	Křížek	Kryds	Kreuz	Cruz	Rasti	Croix	Croce	Kruis	Kryss	Krzyżyk	Cruz	Cruce	Kryss	Çarpı
 logicpack	Line	Línia	Čára	Linje	Linie	Línea	Viiva	Ligne	Linea	Lijn	Linje	Linia	Linha	Linie	Linje	Çizgi
+logicpack	Play	Juga	Hrát	Spil	Spielen	Jugar	Pelaa	Jouer	Gioca	Spelen	Spill	Graj	Jogar	Joacă	Spela	Oyna
+needles	Patterns	Patrons	Vzory	Mønstre	Muster	Patrones	Kuviot	Motifs	Modelli	Patronen	Mønstre	Wzory	Padrões	Modele	Mönster	Desenler
 nonograms	Cup	Tassa	Hrnek	Kop	Tasse	Taza	Kuppi	Tasse	Tazza	Kopje	Kopp	Kubek	Xícara	Cană	Kopp	Fincan
 nonograms	Key	Clau	Klíč	Nøgle	Schlüssel	Llave	Avain	Clé	Chiave	Sleutel	Nøkkel	Klucz	Chave	Cheie	Nyckel	Anahtar
 nonograms	Tile	Rajola	Dlaždice	Flise	Fliese	Baldosa	Laatta	Carreau	Piastrella	Tegel	Flis	Płytka	Azulejo	Placă	Kakelplatta	Karo
@@ -53,6 +62,8 @@ pubquiz	Science	Ciència	Věda	Videnskab	Wissenschaft	Ciencia	Tiede	Sciences	Sci
 readlater	Sync	Sincronitza	Synchronizovat	Synkroniser	Synchronisieren	Sincronizar	Synkronoi	Synchroniser	Sincronizza	Synchroniseren	Synkroniser	Synchronizuj	Sincronizar	Sincronizează	Synkronisera	Eşitle
 rss-miniflux	Sync	Sincronitza	Synchronizovat	Synkroniser	Synchronisieren	Sincronizar	Synkronoi	Synchroniser	Sincronizza	Synchroniseren	Synkroniser	Synchronizuj	Sincronizar	Sincronizează	Synkronisera	Eşitle
 settings	Current	Intensitat	Proud	Strømstyrke	Stromstärke	Corriente	Virta	Intensité	Corrente	Stroomsterkte	Strømstyrke	Natężenie	Corrente	Curent	Strömstyrka	Akım
+settings	Installed	Instal·lat	Nainstalováno	Installeret	Installiert	Instalado	Asennettu	Installé	Installato	Geïnstalleerd	Installert	Zainstalowano	Instalado	Instalat	Installerat	Yüklü
+settings	Light	Clar	Světlý	Lys	Hell	Claro	Vaalea	Clair	Chiaro	Licht	Lys	Jasny	Claro	Luminos	Ljust	Açık
 store	App Store	Botiga	Obchod	Appbutik	App-Store	Tienda	Kauppa	Boutique	Negozio	Appwinkel	Appbutikk	Sklep	Loja	Magazin	Appbutik	Mağaza
 sudoku	Easy	Fàcil	Lehká	Let	Leicht	Fácil	Helppo	Facile	Facile	Makkelijk	Lett	Łatwy	Fácil	Ușor	Lätt	Kolay
 sudoku	Erase	Esborra	Smazat	Slet	Löschen	Borrar	Tyhjennä	Effacer	Cancella	Wissen	Slett	Wymaż	Apagar	Șterge	Radera	Sil
@@ -63,3 +74,4 @@ sudoku	Restart puzzle	Torna a començar	Začít znovu	Begynd forfra	Rätsel neu 
 sudoku	Retry saving	Torna a desar	Uložit znovu	Gem igen	Erneut speichern	Volver a guardar	Tallenna uudelleen	Réessayer d’enregistrer	Salva di nuovo	Opnieuw opslaan	Lagre på nytt	Zapisz ponownie	Salvar de novo	Salvează din nou	Spara igen	Yeniden kaydet
 sudoku	Reveal square	Revela la casella	Odhalit políčko	Afslør felt	Feld aufdecken	Revelar casilla	Paljasta ruutu	Dévoiler la case	Svela casella	Vakje onthullen	Avslør rute	Odsłoń pole	Revelar casa	Dezvăluie celula	Avslöja ruta	Kareyi aç
 sudoku	Rules	Regles	Pravidla	Regler	Regeln	Reglas	Säännöt	Règles	Regole	Spelregels	Regler	Zasady	Regras	Reguli	Regler	Kurallar
+tictactoe	Play	Juga	Hrát	Spil	Spielen	Jugar	Pelaa	Jouer	Gioca	Spelen	Spill	Graj	Jogar	Joacă	Spela	Oyna
