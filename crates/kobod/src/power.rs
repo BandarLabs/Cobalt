@@ -7,6 +7,14 @@ pub const MIN_APP_PROTOCOL: u8 = 14;
 
 pub const PREPARE_TIMEOUT_MILLIS: u64 = 5_000;
 
+/// How long an owner who pressed the power button waits for an application
+/// that has not said it is ready, on a reader that sleeps where it is.
+///
+/// The sleep then goes ahead. The application is frozen with the kernel and
+/// carries on where it was, so nothing it holds is lost, and a refusal here
+/// looked like a power button that did nothing.
+pub const OWNER_PATIENCE_MILLIS: u64 = 2_000;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum State {
     #[default]
@@ -90,6 +98,7 @@ pub struct Power {
     state: State,
     generation: u64,
     waiting: BTreeSet<u64>,
+    began: u64,
     deadline: u64,
     reason: Option<SleepReason>,
     last_refusal: Option<Refusal>,
@@ -151,6 +160,7 @@ impl Power {
             .checked_add(1)
             .ok_or(Refusal::GenerationExhausted)?;
         self.waiting = waiting;
+        self.began = now;
         self.deadline = now.saturating_add(PREPARE_TIMEOUT_MILLIS);
         self.state = State::Preparing;
         self.reason = Some(reason);
@@ -186,6 +196,12 @@ impl Power {
         None
     }
 
+    /// Whether this application was asked to get ready and has not answered.
+    #[must_use]
+    pub fn unanswered(&self, app: u64) -> bool {
+        self.waiting.contains(&app)
+    }
+
     /// The host calls this after draining results and refreshing observations.
     /// Unverified kernel suspend support selects normal reader handback.
     pub fn poll(
@@ -200,10 +216,17 @@ impl Power {
         if let Some(refusal) = conditions.refusal(now) {
             return self.abort(refusal);
         }
-        if now >= self.deadline {
-            return self.abort(Refusal::Deadline);
-        }
-        if !self.waiting.is_empty() || !conditions.tasks_idle || !conditions.panel_idle {
+        let settled = conditions.tasks_idle && conditions.panel_idle;
+        let owner_waited = suspend_supported
+            && matches!(
+                self.reason,
+                Some(SleepReason::PowerButton | SleepReason::Cover)
+            )
+            && now >= self.began.saturating_add(OWNER_PATIENCE_MILLIS);
+        if !(settled && (self.waiting.is_empty() || owner_waited)) {
+            if now >= self.deadline {
+                return self.abort(Refusal::Deadline);
+            }
             return None;
         }
         if suspend_supported {
@@ -592,9 +615,7 @@ mod tests {
         // Nothing to extend while nobody is preparing.
         power.owing_an_answer(1);
         assert_eq!(power.state(), State::Awake);
-        power
-            .begin(&[7], 10, SleepReason::PowerButton, idle)
-            .unwrap();
+        power.begin(&[7], 10, SleepReason::Idle, idle).unwrap();
         let mut now = 10;
         for _ in 0..4 {
             now += PREPARE_TIMEOUT_MILLIS - 1;
@@ -606,6 +627,71 @@ mod tests {
         now += PREPARE_TIMEOUT_MILLIS;
         assert!(power.poll(now, idle, true).is_some());
         assert_eq!(power.last_refusal(), Some(Refusal::Deadline));
+    }
+
+    #[test]
+    fn the_power_button_sleeps_a_reader_in_place_over_an_application_that_does_not_answer() {
+        let quiet = Conditions {
+            charging: false,
+            usb_attached: false,
+            keep_awake_until: 0,
+            terminal_open: false,
+            input_quiet: true,
+            panel_idle: true,
+            tasks_idle: true,
+        };
+        let after = 10 + OWNER_PATIENCE_MILLIS;
+        for reason in [SleepReason::PowerButton, SleepReason::Cover] {
+            let mut power = Power::default();
+            power.begin(&[7, 8], 10, reason, quiet).unwrap();
+            assert!(power.acknowledge(7, 1, true).is_none());
+            assert_eq!(power.poll(after - 1, quiet, true), None);
+            assert!(power.unanswered(8) && !power.unanswered(7));
+            assert_eq!(
+                power.poll(after, quiet, true),
+                Some(Effect::Enter { generation: 1 })
+            );
+            assert!(power.entered(1));
+            // Its answer comes once the reader is awake, and changes nothing.
+            assert!(power.wake(WakeReason::Backend).is_some());
+            assert!(power.acknowledge(8, 1, true).is_none());
+            assert_eq!(power.state(), State::Awake);
+        }
+
+        // Work that is still running, and a panel still drawing, are waited
+        // for, and so is every application where sleeping ends the session.
+        for (busy, in_place) in [
+            (
+                Conditions {
+                    tasks_idle: false,
+                    ..quiet
+                },
+                true,
+            ),
+            (
+                Conditions {
+                    panel_idle: false,
+                    ..quiet
+                },
+                true,
+            ),
+            (quiet, false),
+        ] {
+            let mut power = Power::default();
+            power
+                .begin(&[7], 10, SleepReason::PowerButton, quiet)
+                .unwrap();
+            assert_eq!(power.poll(after, busy, in_place), None);
+            assert!(matches!(
+                power.poll(10 + PREPARE_TIMEOUT_MILLIS, busy, in_place),
+                Some(Effect::Resume { .. })
+            ));
+        }
+
+        // Nobody is waiting for the idle timer, so it lets them finish.
+        let mut power = Power::default();
+        power.begin(&[7], 10, SleepReason::Idle, quiet).unwrap();
+        assert_eq!(power.poll(after, quiet, true), None);
     }
 
     #[test]
@@ -687,7 +773,7 @@ mod tests {
                 .unwrap();
             let effect = match refused {
                 Refusal::Save => power.acknowledge(1, 1, false),
-                Refusal::Deadline => power.poll(10 + PREPARE_TIMEOUT_MILLIS, quiet(), true),
+                Refusal::Deadline => power.poll(10 + PREPARE_TIMEOUT_MILLIS, quiet(), false),
                 Refusal::Charging => power.poll(
                     11,
                     Conditions {

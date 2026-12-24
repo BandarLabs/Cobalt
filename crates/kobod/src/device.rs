@@ -7786,15 +7786,30 @@ fn host_applications(
                 // clock with it. It still does not count against the
                 // applications waiting for it, up to a limit: a card that
                 // never answers must not keep the reader from sleeping.
-                if reading_since.is_some_and(|since| since.elapsed() < CARD_PATIENCE) {
+                // A sleep in place the owner asked for does not wait for either:
+                // the listing goes on where it was when the reader wakes.
+                if !(stays && asker == Asker::Owner)
+                    && reading_since.is_some_and(|since| since.elapsed() < CARD_PATIENCE)
+                {
                     power.owing_an_answer(navigation_millis);
                 }
+                // Read before the answer, which forgets who it waited for.
+                let unanswered: Vec<&str> = apps
+                    .iter()
+                    .filter(|app| power.unanswered(app.id))
+                    .map(|app| app.name.as_str())
+                    .collect();
                 if let Some(effect) = power.poll(navigation_millis, conditions, stays) {
                     if let (kobod::power::Effect::Enter { generation }, Some(kernel)) =
                         (effect, kernel_sleep.as_ref())
                     {
                         if !power.entered(generation) {
                             continue;
+                        }
+                        if !unanswered.is_empty() {
+                            say(&format!(
+                                "sleeping without waiting longer for {unanswered:?}"
+                            ));
                         }
                         // On a cable the kernel is not asked at all: suspending
                         // a MediaTek reader there is reported to hang it, and
@@ -7844,7 +7859,7 @@ fn host_applications(
                                 );
                                 match rested {
                                     Rested::Woke(rested) => break Slept::Rested(rested),
-                                    Rested::Stopping => break Slept::Wanted,
+                                    Rested::Stopping => break Slept::Wanted(STOPPING),
                                     Rested::Free => {}
                                 }
                                 picture_up = true;
@@ -7978,8 +7993,8 @@ fn host_applications(
                                 }
                             }
                             Slept::Refresh => unreachable!("the sleep loop consumes desk alarms"),
-                            Slept::Wanted => {
-                                say("the reader was used before it slept; staying awake");
+                            Slept::Wanted(why) => {
+                                say(&format!("{why} before the reader slept; staying awake"));
                                 if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
                                     apply_power_effect(&mut apps, effect)?;
                                 }
@@ -8033,7 +8048,7 @@ fn host_applications(
                     }
                     // A sleep given up used to leave no trace, and to an owner
                     // it looks like a power button that does nothing. Say why,
-                    // and whose work was still going if that was the reason.
+                    // whose work was still going, and who had not answered.
                     if let kobod::power::Effect::Resume {
                         reason: kobod::power::WakeReason::Cancelled,
                         ..
@@ -8045,7 +8060,7 @@ fn host_applications(
                             .map(|app| app.name.as_str())
                             .collect();
                         say(&format!(
-                            "sleep given up: {:?}; work still going in {busy:?}",
+                            "sleep given up: {:?}; work still going in {busy:?}, no answer from {unanswered:?}",
                             power.last_refusal()
                         ));
                     }
@@ -8128,8 +8143,8 @@ enum Slept {
     /// sleeping picture with the light off, for this long, until the power
     /// button woke it.
     Rested(Duration),
-    /// Somebody used the reader before the kernel was asked.
-    Wanted,
+    /// Something on the way down called the sleep off, named for the log.
+    Wanted(&'static str),
     /// This reader cannot sleep here as it stands, and waiting changes
     /// nothing: Bluetooth is on and could not be brought back afterwards.
     /// It is handed back to sleep at once, before the sleeping picture.
@@ -8458,12 +8473,12 @@ fn cannot_sleep_here(
 /// Everything comes back on a thread of its own once the kernel returns, so
 /// the panel answers the owner at once while Wi-Fi takes its two seconds.
 ///
-/// Input or a request to stop that arrives on the way down abandons the
-/// sleep, and is looked for at every step of the way rather than only once
-/// the radios are off: a second press from an owner who saw nothing happen
-/// used to be read only then, after a wait of up to a minute, and cost a
-/// whole round of switching both radios off and on. Input waiting once the
-/// reader is awake again is the owner waking it, and is spent on that.
+/// A press of the power button, an opened cover or a request to stop that
+/// arrives on the way down abandons the sleep, and is looked for at every
+/// step of the way rather than only once the radios are off: a second press
+/// from an owner who saw nothing happen used to be read only then, after a
+/// wait of up to a minute, and cost a whole round of switching both radios
+/// off and on. A touch does not, see [`called_back`].
 #[allow(
     clippy::too_many_arguments,
     reason = "each is a separate piece of hardware"
@@ -8488,10 +8503,11 @@ fn sleep_here(
             return Slept::Cannot(why);
         }
     }
-    let mut user_input = || input_waiting(events, sender) || cover.opened();
     if !picture_up || clock.due() {
         if picture_up {
-            if let Err(ended) = wait_for_radios(watchdog, RADIOS_RETURN_WAIT, &mut user_input) {
+            if let Err(ended) = wait_for_radios(watchdog, RADIOS_RETURN_WAIT, || {
+                called_back(events, sender, cover)
+            }) {
                 return ended;
             }
         }
@@ -8499,8 +8515,10 @@ fn sleep_here(
     }
     // A slow feed can keep the sleeping picture up for several seconds.
     light.off();
-    if !clock.wait(display, whole_screen, watchdog, user_input) {
-        return Slept::Wanted;
+    if let Err(why) = clock.wait(display, whole_screen, watchdog, || {
+        called_back(events, sender, cover)
+    }) {
+        return Slept::Wanted(why);
     }
     watchdog.beat();
     let given_up = |ended: Slept| {
@@ -8512,8 +8530,8 @@ fn sleep_here(
     SLEEP_WAITING.store(true, AtomicOrdering::Release);
     let waited = Instant::now();
     let held_up = loop {
-        if input_waiting(events, sender) || cover.opened() {
-            break Some(Slept::Wanted);
+        if let Some(why) = called_back(events, sender, cover) {
+            break Some(Slept::Wanted(why));
         }
         if RADIOS_RETURNING.load(AtomicOrdering::Acquire) == 0 {
             break None;
@@ -8579,7 +8597,7 @@ fn sleep_here(
         watchdog,
         clock,
         switched.wifi_enabled,
-        || input_waiting(events, sender) || cover.opened(),
+        || called_back(events, sender, cover),
     );
     switched.comes_back(wifi.cloned(), bluetooth.cloned());
     outcome
@@ -8594,7 +8612,7 @@ fn suspend_until_input(
     watchdog: &Watchdog,
     clock: &mut desk::Clock,
     wifi_enabled: bool,
-    mut user_input: impl FnMut() -> bool,
+    mut called_back: impl FnMut() -> Option<&'static str>,
 ) -> Slept {
     loop {
         // The reader may have crossed midnight while the radios went down.
@@ -8612,7 +8630,7 @@ fn suspend_until_input(
         if alarm.is_none() && clock.scheduled() && !clock.due() {
             paint_sleeping(display, whole_screen, false);
         }
-        let mut interrupted = false;
+        let mut interrupted = None;
         let slept = kernel.enter(
             |pause| {
                 watchdog.beat();
@@ -8620,8 +8638,8 @@ fn suspend_until_input(
                 watchdog.beat();
             },
             || {
-                interrupted = user_input() || !free_to_sleep();
-                interrupted || clock.due()
+                interrupted = called_back().or_else(|| (!free_to_sleep()).then_some(HELD));
+                interrupted.is_some() || clock.due()
             },
         );
         watchdog.beat();
@@ -8629,7 +8647,7 @@ fn suspend_until_input(
         drop(alarm);
         match slept {
             Ok(asleep) => {
-                let owner = user_input();
+                let owner = called_back().is_some();
                 if owner || !scheduled || !free_to_sleep() {
                     break Slept::Woke(asleep, owner);
                 }
@@ -8639,8 +8657,11 @@ fn suspend_until_input(
                 }
                 trace("wallpaper alarm; refreshing with the frontlight off");
             }
-            Err(kobo_hal::sleep::SleepError::Interrupted) if !interrupted && clock.due() => {}
-            Err(kobo_hal::sleep::SleepError::Interrupted) => break Slept::Wanted,
+            Err(kobo_hal::sleep::SleepError::Interrupted)
+                if interrupted.is_none() && clock.due() => {}
+            Err(kobo_hal::sleep::SleepError::Interrupted) => {
+                break Slept::Wanted(interrupted.unwrap_or(HELD))
+            }
             Err(error) => break Slept::Failed(error.to_string()),
         }
     }
@@ -8650,18 +8671,18 @@ fn suspend_until_input(
 /// the session is ended over it, beating the watchdog meanwhile. Only asked
 /// on the way out: the radio has to be whole before it is handed back.
 fn radios_settled(watchdog: &Watchdog, within: Duration) -> bool {
-    wait_for_radios(watchdog, within, || false).is_ok()
+    wait_for_radios(watchdog, within, || None).is_ok()
 }
 
 fn wait_for_radios(
     watchdog: &Watchdog,
     within: Duration,
-    mut wanted: impl FnMut() -> bool,
+    mut called_back: impl FnMut() -> Option<&'static str>,
 ) -> Result<(), Slept> {
     let started = Instant::now();
     loop {
-        if wanted() {
-            return Err(Slept::Wanted);
+        if let Some(why) = called_back() {
+            return Err(Slept::Wanted(why));
         }
         if RADIOS_RETURNING.load(AtomicOrdering::Acquire) == 0 {
             return Ok(());
@@ -9164,6 +9185,57 @@ fn input_waiting(events: &mpsc::Receiver<Event>, sender: &Sender<Event>) -> bool
         let _ = sender.send(event);
     }
     input
+}
+
+/// The process was asked to stop on the way down to sleep.
+const STOPPING: &str = "Cobalt was asked to stop";
+
+/// A cable, or a setting that keeps the reader reachable, turned up on the
+/// way down to sleep.
+const HELD: &str = "a cable or a setting held it awake";
+
+/// What calls off a sleep that has begun, if anything has since this last
+/// looked: the power button, the cover, or a request to stop.
+///
+/// Touches, page buttons and typed keys do not, as they do not while the
+/// reader rests. The sleeping picture is up by then and may stay up for
+/// seconds more while a newspaper is fetched and the radios go off, with a
+/// thumb on the glass the whole time. The touch controller also speaks up by
+/// itself when it is told the reader is going to sleep. Both used to wake the
+/// reader again, which looked like a power button that did not work.
+fn called_back(
+    events: &mpsc::Receiver<Event>,
+    sender: &Sender<Event>,
+    cover: &mut CoverWatch<'_>,
+) -> Option<&'static str> {
+    let mut kept = Vec::new();
+    let mut why = None;
+    let mut ignored = 0_u32;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            Event::Gpio(GpioEvent::Button {
+                button: gpio::Button::Power,
+                pressed: true,
+            }) => why = Some("the power button was pressed again"),
+            Event::Touch(_) | Event::Key(_) | Event::Gpio(GpioEvent::Button { .. }) => {
+                ignored += 1;
+            }
+            Event::Stopping(number) => {
+                why = why.or(Some(STOPPING));
+                kept.push(Event::Stopping(number));
+            }
+            other => kept.push(other),
+        }
+    }
+    for event in kept {
+        let _ = sender.send(event);
+    }
+    if ignored > 0 {
+        trace(&format!(
+            "ignored {ignored} touches or keys on the way to sleep"
+        ));
+    }
+    why.or_else(|| cover.opened().then_some("the cover was opened"))
 }
 
 fn begin_power(
