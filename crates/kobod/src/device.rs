@@ -59,7 +59,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -611,6 +611,10 @@ impl SyncWindows {
 /// A tap in the Tailscale app is answered at once; this is for everything
 /// else, such as Wi-Fi coming back, and looking is two small reads.
 const TAILSCALE_CHECK: Duration = Duration::from_secs(30);
+
+/// How long Sync and Tailscale wait for the launcher's first screen before
+/// they are looked at without it.
+const SERVICES_WAIT: Duration = Duration::from_secs(15);
 
 /// How long a start that failed is left alone before it is tried again.
 ///
@@ -1323,6 +1327,31 @@ struct Answer {
     /// An application that was replaced or removed, whose running copy the
     /// loop stops.
     stop: Option<String>,
+    /// Which of the loop's two counts of work under way this was in.
+    from: Beside,
+}
+
+/// Why a request is worked on beside the loop, see [`answered_later`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Beside {
+    /// It waits on the network, and an owner waits on it.
+    Network,
+    /// It reads the card, which takes a second or several and no longer. It
+    /// is ordinary use of a screen: it does not hold sleep off, it is not
+    /// what the idle limit counts from, and it is never refused as busy.
+    Card,
+}
+
+impl Beside {
+    fn of(request: &kobo_protocol::DeviceRequest) -> Self {
+        use kobo_protocol::DeviceRequest as Request;
+        match request {
+            Request::ListLibrary | Request::LookupWord { .. } | Request::ReadAppCatalog => {
+                Self::Card
+            }
+            _ => Self::Network,
+        }
+    }
 }
 
 /// What the worker brings back: the answer and the two things in [`Answer`]
@@ -1333,17 +1362,47 @@ type Worked = (
     Option<String>,
 );
 
-/// How many requests may be waiting on the network at once. An application
-/// asking for more is told the reader is busy.
+/// How many requests may be waiting on the network at once, and how many may
+/// be reading the card. An application asking for more of the first is told
+/// the reader is busy.
 const ANSWERS_AT_ONCE: usize = 4;
+
+/// How long a read of the card may put off the moment its application is
+/// refused for not being ready to sleep. A full card is listed in seconds.
+const CARD_PATIENCE: Duration = Duration::from_secs(60);
 
 /// Held by a request that talks to the install relay, so two of them never
 /// rewrite the link's saved state at once.
 static LINK_CALLS: Mutex<()> = Mutex::new(());
 
-/// The work behind a request that waits on the network, for the requests
-/// that do: refreshing the catalog, installing, removing and updating, and
-/// everything asked of the install relay. `None` for every other request.
+/// Held while the library is listed, so two applications asking at once are
+/// answered one after the other, as they were on the loop. The second then
+/// finds the titles the first read out of the books, instead of reading the
+/// same books beside it.
+static LISTING: Mutex<()> = Mutex::new(());
+
+/// The owner's dictionaries, read when the first word is looked up and kept
+/// for the session.
+///
+/// Not read at the start: up to 64 MB of owner-installed TSV used to be
+/// parsed before the launcher could start, on every launch, whether or not
+/// anybody looked a word up in that session.
+static WORDS: OnceLock<kobo_policy::services::Dictionaries> = OnceLock::new();
+
+fn dictionaries() -> &'static kobo_policy::services::Dictionaries {
+    WORDS.get_or_init(|| {
+        let loaded = kobo_policy::services::Dictionaries::load(Path::new(DICTIONARIES));
+        let said = format!("offline dictionaries loaded: {}", loaded.len());
+        trace(&said);
+        println!("{said}");
+        loaded
+    })
+}
+
+/// The work behind a request that would hold the loop up, for the requests
+/// that would: reading and refreshing the catalog, installing, removing and
+/// updating, everything asked of the install relay, listing the library, and
+/// looking a word up. `None` for every other request.
 ///
 /// These were answered on the session's loop, and the loop served nothing
 /// else until the network had answered: no touch, no button, no screen. On
@@ -1359,6 +1418,13 @@ static LINK_CALLS: Mutex<()> = Mutex::new(());
 /// event. Writes to the installed applications go one at a time, as do the
 /// relay's, by the same lock the background updates hold, and that lock is
 /// held for the writing and not for a wait on a catalog or on the relay.
+///
+/// Three wait on the card and not on the network. A listing walks every
+/// folder and reads the stock reader's database, and the first of a session
+/// opens books whose files have no name to find their titles. The first word
+/// looked up reads every dictionary the owner installed. The kept catalog has
+/// a signature to check on every application in it. None needs anything of
+/// the session's.
 fn answered_later(
     request: &kobo_protocol::DeviceRequest,
     store_channel: kobo_protocol::UpdateChannel,
@@ -1398,6 +1464,12 @@ fn answered_later(
             let refreshed = result.is_ok().then_some(channel);
             (app_store_result(result), refreshed, None)
         }),
+        Request::ReadAppCatalog => Box::new(move || {
+            let channel = crate::autoupdate::preferences(root).channel;
+            let result = crate::app_store::catalog(root, channel);
+            let read = result.is_ok().then_some(channel);
+            (app_store_result(result), read, None)
+        }),
         Request::InstallApp { id } => {
             let id = id.clone();
             Box::new(move || {
@@ -1414,6 +1486,19 @@ fn answered_later(
                 let result = crate::app_store::uninstall(root, &id);
                 let stop = result.is_ok().then_some(id);
                 (app_store_done(result), None, stop)
+            })
+        }
+        Request::ListLibrary => Box::new(|| {
+            let _alone = LISTING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (kobo_policy::services::listed_library(None), None, None)
+        }),
+        Request::LookupWord { word, language } => {
+            let (word, language) = (word.clone(), language.clone());
+            Box::new(move || {
+                let answer = dictionaries().answer(word, language.as_deref());
+                (answer, None, None)
             })
         }
         Request::ReadAppLink => Box::new(move || {
@@ -1638,6 +1723,12 @@ pub fn present(
     // application disappears on a reboot.
     let launch_started = Instant::now();
     preflight(application)?;
+    // The launcher's first question is which applications are installed, and
+    // its first screen waits for the answer. Stopping the reader and putting
+    // up the opening picture take longer than finding it out does, so it is
+    // found out beside them, and the launcher is answered from what that left
+    // in memory.
+    thread::spawn(|| crate::app_store::installed(Path::new(COBALT_ROOT)));
 
     // Owner-installed trust roots, before the first request could build the
     // TLS configuration without them. Zero on almost every reader.
@@ -1744,8 +1835,21 @@ pub fn present(
         width: geometry.width,
         height: geometry.height,
     };
+    // The stock reader's screen, to put back at the end. A reader that ends
+    // by restarting never shows it again, and every one supported today does,
+    // so there it is read once, a row of it, to know the panel can be read at
+    // all before it is taken over, and not kept: it is six to ten megabytes
+    // for as long as Cobalt is open.
+    let restarts = profile.hand_back == kobo_profile::HandBack::Reboot;
     let backup = display
-        .capture(whole_screen)
+        .capture(if restarts {
+            Rect {
+                height: 1,
+                ..whole_screen
+            }
+        } else {
+            whole_screen
+        })
         .map_err(|error| format!("snapshot the screen: {error}"))?;
 
     let touch_path = display
@@ -2150,8 +2254,9 @@ pub fn present(
     // seconds the restart took to begin, then the restart: two steps where
     // there is one, and the middle one looked like a reader that had come
     // back and hung. The saved screen still goes back where no restart
-    // follows, and where the notice could not be drawn.
-    let restored = if announced {
+    // follows. Where the notice could not be drawn, the panel is refusing
+    // writes and is left as it is until the restart clears it.
+    let restored = if announced || restarts {
         Ok(())
     } else {
         restore_screen(&display, &backup, whole_screen)
@@ -2949,7 +3054,7 @@ fn ask_consent(
 
     let (sender, events) = mpsc::channel();
     taps.set(Some(sender));
-    let layout = screen.layout_with(&metrics, &chrome);
+    let layout = screen.layout_shown(&metrics, &chrome);
     let deadline = Instant::now() + CONSENT_PATIENCE;
     let decision = loop {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -3644,7 +3749,7 @@ fn answer_awake(
     );
     let shown = shown.unwrap_or(&question.drawn);
     let action = shown
-        .layout_with(&metrics_for(shown).oriented(app.orientation), chrome)
+        .layout_shown(&metrics_for(shown).oriented(app.orientation), chrome)
         .hit_test(x, y);
     let result = match action {
         Some(AWAKE_OK) => {
@@ -3798,7 +3903,7 @@ fn answer_sender(
         &drawn
     };
     let answer = match shown
-        .layout_with(&metrics_for(shown).oriented(app.orientation), chrome)
+        .layout_shown(&metrics_for(shown).oriented(app.orientation), chrome)
         .hit_test(x, y)
     {
         Some(SENDER_ALLOW) => kobod::callers::Answer::Allowed,
@@ -4350,10 +4455,6 @@ fn host_applications(
         PowerPolicy::DEFAULT,
         Backends::with(backends),
     );
-    // Loaded on the first lookup, not here. Up to 64 MB of owner-installed TSV
-    // used to be parsed before the launcher could start, on every launch,
-    // whether or not anybody looked a word up in that session.
-    let mut dictionaries_loaded = false;
     let mut launch_reported = false;
     if let Some(light) = &frontlight {
         if let Some(percent) = light.percent() {
@@ -4462,6 +4563,9 @@ fn host_applications(
         // since when there has been at least one.
         let mut answering: usize = 0;
         let mut answering_since: Option<Instant> = None;
+        // And how many are reading the card there, and since when.
+        let mut reading: usize = 0;
+        let mut reading_since: Option<Instant> = None;
         let mut cover_sleep = CoverSleep::default();
         let mut power = kobod::power::Power::default();
         let mut power_button = kobod::power::Button::default();
@@ -4733,8 +4837,15 @@ fn host_applications(
                     }
                 }
             }
-            sync_windows.tend(status.online());
-            tailscale.tend(status.online());
+            // Neither is started until the launcher is up. Each checks and
+            // starts a program of tens of megabytes, on the one core the
+            // launcher is drawing its first screen with, and Tailscale held
+            // that screen back by a second. A session with no launcher to
+            // wait for goes ahead without it.
+            if launch_reported || launch_started.elapsed() > SERVICES_WAIT {
+                sync_windows.tend(status.online());
+                tailscale.tend(status.online());
+            }
             // Only while the reader is awake. A reader going to sleep takes
             // its network down, and one waking brings up a link that has
             // forgotten what it was listening for, so the printer is stopped
@@ -5311,13 +5422,24 @@ fn host_applications(
                     }
                 }
                 Ok(Event::Answered(answer)) => {
-                    answering = answering.saturating_sub(1);
-                    if answering == 0 {
-                        answering_since = None;
+                    match answer.from {
+                        Beside::Card => {
+                            reading = reading.saturating_sub(1);
+                            if reading == 0 {
+                                reading_since = None;
+                            }
+                        }
+                        Beside::Network => {
+                            answering = answering.saturating_sub(1);
+                            if answering == 0 {
+                                answering_since = None;
+                            }
+                            // The owner was waiting on this, so the idle
+                            // limit counts from the answer and not from the
+                            // tap before it.
+                            last_activity = Instant::now();
+                        }
                     }
-                    // The owner was waiting on this, so the idle limit
-                    // counts from the answer and not from the tap before it.
-                    last_activity = Instant::now();
                     if let Some(channel) = answer.refreshed {
                         store_channel = channel;
                     }
@@ -5833,7 +5955,7 @@ fn host_applications(
                                             y,
                                         );
                                         let layout = screen
-                                            .layout_with(&physical.oriented(orientation), &chrome);
+                                            .layout_shown(&physical.oriented(orientation), &chrome);
                                         open.touch(&layout, x, y)
                                     }
                                     _ => kobod::switcher::Outcome::PutAway,
@@ -5992,7 +6114,7 @@ fn host_applications(
                                     );
                                     let metrics = metrics_for(current);
                                     let logical_metrics = metrics.oriented(orientation);
-                                    let layout = current.layout_with(&logical_metrics, &chrome);
+                                    let layout = current.layout_shown(&logical_metrics, &chrome);
                                     if sweeper.grab(&layout, logical_x, logical_y).is_some() {
                                         let mut page = current.clone();
                                         page.lift_selection_menu(
@@ -6398,7 +6520,7 @@ fn host_applications(
                                 // its words are still there, and otherwise
                                 // the sweep is over and so is the gesture.
                                 let mut screen = if sweeper.is_drawing() {
-                                    let layout = screen.layout_with(
+                                    let layout = screen.layout_shown(
                                         &metrics_for(&screen).oriented(apps[index].orientation),
                                         &chrome,
                                     );
@@ -6692,26 +6814,44 @@ fn host_applications(
                                 }
                                 battery_read_at = Instant::now();
                             }
-                            // A request that waits on the network is worked
-                            // on beside the loop and answered when it is
+                            // A request that would hold the loop up is
+                            // worked on beside it and answered when it is
                             // done, so the panel and the buttons are served
                             // meanwhile.
                             let later = (!not_declared && services.refusal_for(&request).is_none())
                                 .then(|| answered_later(&request, store_channel))
                                 .flatten();
                             if let Some(work) = later {
-                                if answering >= ANSWERS_AT_ONCE {
-                                    apps[index].answer(
-                                        frame.request_id,
-                                        kobo_protocol::DeviceResult::Denied(
-                                            kobo_protocol::DenyReason::Busy,
-                                        ),
-                                    );
-                                    continue;
+                                let from = Beside::of(&request);
+                                match from {
+                                    // No application was ever told the card
+                                    // was busy, so past the limit it is read
+                                    // here, as it always used to be.
+                                    Beside::Card if reading >= ANSWERS_AT_ONCE => {
+                                        let (result, refreshed, _) = while_beating(watchdog, work);
+                                        store_channel = refreshed.unwrap_or(store_channel);
+                                        apps[index].answer(frame.request_id, result);
+                                        continue;
+                                    }
+                                    Beside::Card => {
+                                        reading += 1;
+                                        reading_since.get_or_insert_with(Instant::now);
+                                    }
+                                    Beside::Network if answering >= ANSWERS_AT_ONCE => {
+                                        apps[index].answer(
+                                            frame.request_id,
+                                            kobo_protocol::DeviceResult::Denied(
+                                                kobo_protocol::DenyReason::Busy,
+                                            ),
+                                        );
+                                        continue;
+                                    }
+                                    Beside::Network => {
+                                        answering += 1;
+                                        answering_since.get_or_insert_with(Instant::now);
+                                    }
                                 }
                                 apps[index].answer_later(frame.request_id);
-                                answering += 1;
-                                answering_since.get_or_insert_with(Instant::now);
                                 let (app, request_id) = (apps[index].id, frame.request_id);
                                 let answered = sender.clone();
                                 thread::spawn(move || {
@@ -6722,6 +6862,7 @@ fn host_applications(
                                         result,
                                         refreshed,
                                         stop,
+                                        from,
                                     }));
                                 });
                                 continue;
@@ -6898,18 +7039,6 @@ fn host_applications(
                                                 })
                                             },
                                         )
-                                    }
-                                    kobo_protocol::DeviceRequest::LookupWord { .. } => {
-                                        if !dictionaries_loaded {
-                                            dictionaries_loaded = true;
-                                            let loaded =
-                                                services.load_dictionaries(Path::new(DICTIONARIES));
-                                            trace(&format!(
-                                                "offline dictionaries loaded: {loaded}"
-                                            ));
-                                            println!("offline dictionaries loaded: {loaded}");
-                                        }
-                                        services.handle(request.clone())
                                     }
                                     kobo_protocol::DeviceRequest::ReadWifi => wifi.as_ref().map_or(
                                         kobo_protocol::DeviceResult::Denied(
@@ -7110,25 +7239,19 @@ fn host_applications(
                                             COBALT_ROOT,
                                         )))
                                     }
-                                    kobo_protocol::DeviceRequest::ReadAppCatalog => {
-                                        let root = Path::new(COBALT_ROOT);
-                                        let channel = crate::autoupdate::preferences(root).channel;
-                                        let result = crate::app_store::catalog(root, channel);
-                                        if result.is_ok() {
-                                            store_channel = channel;
-                                        }
-                                        app_store_result(result)
-                                    }
                                     // Answered beside the loop, above,
                                     // and so never reached here.
                                     kobo_protocol::DeviceRequest::Update { .. }
+                                    | kobo_protocol::DeviceRequest::ReadAppCatalog
                                     | kobo_protocol::DeviceRequest::RefreshAppCatalog
                                     | kobo_protocol::DeviceRequest::InstallApp { .. }
                                     | kobo_protocol::DeviceRequest::UninstallApp { .. }
                                     | kobo_protocol::DeviceRequest::ReadAppLink
                                     | kobo_protocol::DeviceRequest::BeginAppLink
                                     | kobo_protocol::DeviceRequest::PollAppLink
-                                    | kobo_protocol::DeviceRequest::DisconnectAppLink => {
+                                    | kobo_protocol::DeviceRequest::DisconnectAppLink
+                                    | kobo_protocol::DeviceRequest::ListLibrary
+                                    | kobo_protocol::DeviceRequest::LookupWord { .. } => {
                                         kobo_protocol::DeviceResult::Denied(
                                             kobo_protocol::DenyReason::Busy,
                                         )
@@ -7659,12 +7782,34 @@ fn host_applications(
                     ceiling = last_activity + limits.ceiling;
                     continue;
                 }
+                // A listing of the card used to hold the loop, and so this
+                // clock with it. It still does not count against the
+                // applications waiting for it, up to a limit: a card that
+                // never answers must not keep the reader from sleeping.
+                // A sleep in place the owner asked for does not wait for either:
+                // the listing goes on where it was when the reader wakes.
+                if !(stays && asker == Asker::Owner)
+                    && reading_since.is_some_and(|since| since.elapsed() < CARD_PATIENCE)
+                {
+                    power.owing_an_answer(navigation_millis);
+                }
+                // Read before the answer, which forgets who it waited for.
+                let unanswered: Vec<&str> = apps
+                    .iter()
+                    .filter(|app| power.unanswered(app.id))
+                    .map(|app| app.name.as_str())
+                    .collect();
                 if let Some(effect) = power.poll(navigation_millis, conditions, stays) {
                     if let (kobod::power::Effect::Enter { generation }, Some(kernel)) =
                         (effect, kernel_sleep.as_ref())
                     {
                         if !power.entered(generation) {
                             continue;
+                        }
+                        if !unanswered.is_empty() {
+                            say(&format!(
+                                "sleeping without waiting longer for {unanswered:?}"
+                            ));
                         }
                         // On a cable the kernel is not asked at all: suspending
                         // a MediaTek reader there is reported to hang it, and
@@ -7714,7 +7859,7 @@ fn host_applications(
                                 );
                                 match rested {
                                     Rested::Woke(rested) => break Slept::Rested(rested),
-                                    Rested::Stopping => break Slept::Wanted,
+                                    Rested::Stopping => break Slept::Wanted(STOPPING),
                                     Rested::Free => {}
                                 }
                                 picture_up = true;
@@ -7848,8 +7993,8 @@ fn host_applications(
                                 }
                             }
                             Slept::Refresh => unreachable!("the sleep loop consumes desk alarms"),
-                            Slept::Wanted => {
-                                say("the reader was used before it slept; staying awake");
+                            Slept::Wanted(why) => {
+                                say(&format!("{why} before the reader slept; staying awake"));
                                 if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
                                     apply_power_effect(&mut apps, effect)?;
                                 }
@@ -7903,7 +8048,7 @@ fn host_applications(
                     }
                     // A sleep given up used to leave no trace, and to an owner
                     // it looks like a power button that does nothing. Say why,
-                    // and whose work was still going if that was the reason.
+                    // whose work was still going, and who had not answered.
                     if let kobod::power::Effect::Resume {
                         reason: kobod::power::WakeReason::Cancelled,
                         ..
@@ -7915,7 +8060,7 @@ fn host_applications(
                             .map(|app| app.name.as_str())
                             .collect();
                         say(&format!(
-                            "sleep given up: {:?}; work still going in {busy:?}",
+                            "sleep given up: {:?}; work still going in {busy:?}, no answer from {unanswered:?}",
                             power.last_refusal()
                         ));
                     }
@@ -7998,8 +8143,8 @@ enum Slept {
     /// sleeping picture with the light off, for this long, until the power
     /// button woke it.
     Rested(Duration),
-    /// Somebody used the reader before the kernel was asked.
-    Wanted,
+    /// Something on the way down called the sleep off, named for the log.
+    Wanted(&'static str),
     /// This reader cannot sleep here as it stands, and waiting changes
     /// nothing: Bluetooth is on and could not be brought back afterwards.
     /// It is handed back to sleep at once, before the sleeping picture.
@@ -8328,12 +8473,12 @@ fn cannot_sleep_here(
 /// Everything comes back on a thread of its own once the kernel returns, so
 /// the panel answers the owner at once while Wi-Fi takes its two seconds.
 ///
-/// Input or a request to stop that arrives on the way down abandons the
-/// sleep, and is looked for at every step of the way rather than only once
-/// the radios are off: a second press from an owner who saw nothing happen
-/// used to be read only then, after a wait of up to a minute, and cost a
-/// whole round of switching both radios off and on. Input waiting once the
-/// reader is awake again is the owner waking it, and is spent on that.
+/// A press of the power button, an opened cover or a request to stop that
+/// arrives on the way down abandons the sleep, and is looked for at every
+/// step of the way rather than only once the radios are off: a second press
+/// from an owner who saw nothing happen used to be read only then, after a
+/// wait of up to a minute, and cost a whole round of switching both radios
+/// off and on. A touch does not, see [`called_back`].
 #[allow(
     clippy::too_many_arguments,
     reason = "each is a separate piece of hardware"
@@ -8358,10 +8503,11 @@ fn sleep_here(
             return Slept::Cannot(why);
         }
     }
-    let mut user_input = || input_waiting(events, sender) || cover.opened();
     if !picture_up || clock.due() {
         if picture_up {
-            if let Err(ended) = wait_for_radios(watchdog, RADIOS_RETURN_WAIT, &mut user_input) {
+            if let Err(ended) = wait_for_radios(watchdog, RADIOS_RETURN_WAIT, || {
+                called_back(events, sender, cover)
+            }) {
                 return ended;
             }
         }
@@ -8369,8 +8515,10 @@ fn sleep_here(
     }
     // A slow feed can keep the sleeping picture up for several seconds.
     light.off();
-    if !clock.wait(display, whole_screen, watchdog, user_input) {
-        return Slept::Wanted;
+    if let Err(why) = clock.wait(display, whole_screen, watchdog, || {
+        called_back(events, sender, cover)
+    }) {
+        return Slept::Wanted(why);
     }
     watchdog.beat();
     let given_up = |ended: Slept| {
@@ -8382,8 +8530,8 @@ fn sleep_here(
     SLEEP_WAITING.store(true, AtomicOrdering::Release);
     let waited = Instant::now();
     let held_up = loop {
-        if input_waiting(events, sender) || cover.opened() {
-            break Some(Slept::Wanted);
+        if let Some(why) = called_back(events, sender, cover) {
+            break Some(Slept::Wanted(why));
         }
         if RADIOS_RETURNING.load(AtomicOrdering::Acquire) == 0 {
             break None;
@@ -8449,7 +8597,7 @@ fn sleep_here(
         watchdog,
         clock,
         switched.wifi_enabled,
-        || input_waiting(events, sender) || cover.opened(),
+        || called_back(events, sender, cover),
     );
     switched.comes_back(wifi.cloned(), bluetooth.cloned());
     outcome
@@ -8464,7 +8612,7 @@ fn suspend_until_input(
     watchdog: &Watchdog,
     clock: &mut desk::Clock,
     wifi_enabled: bool,
-    mut user_input: impl FnMut() -> bool,
+    mut called_back: impl FnMut() -> Option<&'static str>,
 ) -> Slept {
     loop {
         // The reader may have crossed midnight while the radios went down.
@@ -8482,7 +8630,7 @@ fn suspend_until_input(
         if alarm.is_none() && clock.scheduled() && !clock.due() {
             paint_sleeping(display, whole_screen, false);
         }
-        let mut interrupted = false;
+        let mut interrupted = None;
         let slept = kernel.enter(
             |pause| {
                 watchdog.beat();
@@ -8490,8 +8638,8 @@ fn suspend_until_input(
                 watchdog.beat();
             },
             || {
-                interrupted = user_input() || !free_to_sleep();
-                interrupted || clock.due()
+                interrupted = called_back().or_else(|| (!free_to_sleep()).then_some(HELD));
+                interrupted.is_some() || clock.due()
             },
         );
         watchdog.beat();
@@ -8499,7 +8647,7 @@ fn suspend_until_input(
         drop(alarm);
         match slept {
             Ok(asleep) => {
-                let owner = user_input();
+                let owner = called_back().is_some();
                 if owner || !scheduled || !free_to_sleep() {
                     break Slept::Woke(asleep, owner);
                 }
@@ -8509,8 +8657,11 @@ fn suspend_until_input(
                 }
                 trace("wallpaper alarm; refreshing with the frontlight off");
             }
-            Err(kobo_hal::sleep::SleepError::Interrupted) if !interrupted && clock.due() => {}
-            Err(kobo_hal::sleep::SleepError::Interrupted) => break Slept::Wanted,
+            Err(kobo_hal::sleep::SleepError::Interrupted)
+                if interrupted.is_none() && clock.due() => {}
+            Err(kobo_hal::sleep::SleepError::Interrupted) => {
+                break Slept::Wanted(interrupted.unwrap_or(HELD))
+            }
             Err(error) => break Slept::Failed(error.to_string()),
         }
     }
@@ -8520,18 +8671,18 @@ fn suspend_until_input(
 /// the session is ended over it, beating the watchdog meanwhile. Only asked
 /// on the way out: the radio has to be whole before it is handed back.
 fn radios_settled(watchdog: &Watchdog, within: Duration) -> bool {
-    wait_for_radios(watchdog, within, || false).is_ok()
+    wait_for_radios(watchdog, within, || None).is_ok()
 }
 
 fn wait_for_radios(
     watchdog: &Watchdog,
     within: Duration,
-    mut wanted: impl FnMut() -> bool,
+    mut called_back: impl FnMut() -> Option<&'static str>,
 ) -> Result<(), Slept> {
     let started = Instant::now();
     loop {
-        if wanted() {
-            return Err(Slept::Wanted);
+        if let Some(why) = called_back() {
+            return Err(Slept::Wanted(why));
         }
         if RADIOS_RETURNING.load(AtomicOrdering::Acquire) == 0 {
             return Ok(());
@@ -9034,6 +9185,57 @@ fn input_waiting(events: &mpsc::Receiver<Event>, sender: &Sender<Event>) -> bool
         let _ = sender.send(event);
     }
     input
+}
+
+/// The process was asked to stop on the way down to sleep.
+const STOPPING: &str = "Cobalt was asked to stop";
+
+/// A cable, or a setting that keeps the reader reachable, turned up on the
+/// way down to sleep.
+const HELD: &str = "a cable or a setting held it awake";
+
+/// What calls off a sleep that has begun, if anything has since this last
+/// looked: the power button, the cover, or a request to stop.
+///
+/// Touches, page buttons and typed keys do not, as they do not while the
+/// reader rests. The sleeping picture is up by then and may stay up for
+/// seconds more while a newspaper is fetched and the radios go off, with a
+/// thumb on the glass the whole time. The touch controller also speaks up by
+/// itself when it is told the reader is going to sleep. Both used to wake the
+/// reader again, which looked like a power button that did not work.
+fn called_back(
+    events: &mpsc::Receiver<Event>,
+    sender: &Sender<Event>,
+    cover: &mut CoverWatch<'_>,
+) -> Option<&'static str> {
+    let mut kept = Vec::new();
+    let mut why = None;
+    let mut ignored = 0_u32;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            Event::Gpio(GpioEvent::Button {
+                button: gpio::Button::Power,
+                pressed: true,
+            }) => why = Some("the power button was pressed again"),
+            Event::Touch(_) | Event::Key(_) | Event::Gpio(GpioEvent::Button { .. }) => {
+                ignored += 1;
+            }
+            Event::Stopping(number) => {
+                why = why.or(Some(STOPPING));
+                kept.push(Event::Stopping(number));
+            }
+            other => kept.push(other),
+        }
+    }
+    for event in kept {
+        let _ = sender.send(event);
+    }
+    if ignored > 0 {
+        trace(&format!(
+            "ignored {ignored} touches or keys on the way to sleep"
+        ));
+    }
+    why.or_else(|| cover.opened().then_some("the cover was opened"))
 }
 
 fn begin_power(
@@ -9770,7 +9972,7 @@ fn escape_route(
     let current = app.screen.as_ref()?;
     let chrome = chrome_for(current, app.path == home, status, appearance_of(display));
     let shown = shown_screen(app, current.clone(), &chrome);
-    let layout = shown.layout_with(&metrics_for(&shown).oriented(app.orientation), &chrome);
+    let layout = shown.layout_shown(&metrics_for(&shown).oriented(app.orientation), &chrome);
     kobod::switcher::escape(&shown, &layout, &chrome)
 }
 
@@ -10217,6 +10419,10 @@ fn start_application(
     let identity_slot =
         identity_slot_for(apps.iter().filter_map(|app| app.identity_slot), *next_id);
     let launch = AppLaunch::prepare(path, verified.as_deref(), *next_id, identity_slot)?;
+    // The jail has its own copy now. Several megabytes for a large
+    // application, and held until it had said hello they were held at the
+    // very moment it was reading itself into memory.
+    drop(verified);
     let AppLaunch {
         listener,
         socket_path,
@@ -10800,7 +11006,7 @@ fn resolve_touch(
         x,
         y,
     );
-    let layout = screen.layout_with(&metrics, chrome);
+    let layout = screen.layout_shown(&metrics, chrome);
     if let TouchEvent::Pinch { zoom_in, .. } = event {
         let hit = layout.hit_pinch(x, y, zoom_in);
         return Some((hit, format!("pinch -> {hit:?}")));
@@ -10897,7 +11103,7 @@ fn page_key_message(
     chrome: &Chrome,
     forward: bool,
 ) -> Option<kobo_protocol::Message> {
-    match screen.layout_with(&metrics_for(screen), chrome).page_turns {
+    match screen.layout_shown(&metrics_for(screen), chrome).page_turns {
         kobo_ui::PagingState::Declared(turns) => Some(kobo_protocol::Message::Action {
             action: if forward { turns.next } else { turns.previous },
         }),
@@ -11055,7 +11261,7 @@ fn shown_layout(
     display: &DisplaySession,
     x: u32,
     y: u32,
-) -> Option<(kobo_ui::Layout, i32, i32)> {
+) -> Option<(std::rc::Rc<kobo_ui::Layout>, i32, i32)> {
     if app.asking_awake.is_some()
         || app.asking_sender.is_some()
         || app.typing.is_some()
@@ -11075,7 +11281,7 @@ fn shown_layout(
         i32::try_from(x).ok()?,
         i32::try_from(y).ok()?,
     );
-    let layout = screen.layout_with(&metrics_for(&screen).oriented(app.orientation), &chrome);
+    let layout = screen.layout_shown(&metrics_for(&screen).oriented(app.orientation), &chrome);
     Some((layout, x, y))
 }
 
@@ -11106,7 +11312,7 @@ fn text_hold_for_oriented(
     let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
         return None;
     };
-    let layout = screen.layout_with(&metrics_for(screen).oriented(orientation), chrome);
+    let layout = screen.layout_shown(&metrics_for(screen).oriented(orientation), chrome);
     layout.text_gesture(x, y, held)
 }
 
@@ -11551,7 +11757,7 @@ fn type_into(
         y,
     );
     let action = screen
-        .layout_with(&metrics_for(screen).oriented(app.orientation), chrome)
+        .layout_shown(&metrics_for(screen).oriented(app.orientation), chrome)
         .hit_test(x, y);
     step_field(app, screen, action.is_some(), |field| {
         action.and_then(|action| field.press(action))
@@ -11886,34 +12092,24 @@ impl Painter {
         };
 
         let started = Instant::now();
-        // Convert and write only the rows the transition touches. The write
-        // path runs at a few megabytes per second on the i.MX6's uncached
-        // framebuffer, so writing the whole screen for every frame cost about
-        // 1.6 seconds per tap regardless of how small the change was.
+        // Convert and write only the rows the transition touches, a few at a
+        // time and straight out of the surface. The page used to be copied
+        // twice on its way, the second time at four bytes a pixel, and on a
+        // Clara BW touching those six new megabytes took longer than writing
+        // them.
         let out_of_surface = || "the transition region is not inside the surface".to_owned();
-        let frame = if let Some(order) = colour {
+        let (fence, converted) = if let Some(order) = colour {
             let rows = surface
                 .colour_rows(update.region)
                 .ok_or_else(out_of_surface)?;
-            RegionSnapshot::from_rgb_rows(display.geometry(), region, rows, order)
+            display.write_rgb_rows(region, rows, order)
         } else {
-            let x = usize::try_from(update.region.x).map_err(|_| out_of_surface())?;
-            let y = usize::try_from(update.region.y).map_err(|_| out_of_surface())?;
-            let width = usize::try_from(update.region.width).map_err(|_| out_of_surface())?;
-            let height = usize::try_from(update.region.height).map_err(|_| out_of_surface())?;
-            let mut gray = Vec::with_capacity(width.saturating_mul(height));
-            for row in 0..height {
-                let start = (y + row) * surface.width + x;
-                let end = start + width;
-                gray.extend_from_slice(surface.pixels.get(start..end).ok_or_else(out_of_surface)?);
-            }
-            RegionSnapshot::from_grayscale(display.geometry(), region, &gray)
+            let rows = surface
+                .grey_rows(update.region)
+                .ok_or_else(out_of_surface)?;
+            display.write_grey_rows(region, rows)
         }
-        .map_err(|error| format!("prepare the frame: {error}"))?;
-        let converted = started.elapsed();
-        let fence = display
-            .restore_timed(&frame)
-            .map_err(|error| format!("write the frame: {error}"))?;
+        .map_err(|error| format!("write the frame: {error}"))?;
         let written = started.elapsed();
         let plan = RefreshPlan::new(
             region,
@@ -12413,7 +12609,7 @@ fn describe_shown(
     turn: kobo_ui::LandscapeTurn,
 ) -> String {
     let physical = metrics_for(screen);
-    let layout = screen.layout_with(&physical.oriented(orientation), chrome);
+    let layout = screen.layout_shown(&physical.oriented(orientation), chrome);
     let lines = kobod::developer::describe(&layout, |rect| {
         physical_feedback_rect(rect, orientation, turn, &physical)
     });

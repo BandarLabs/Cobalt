@@ -24,7 +24,7 @@ Write on a quiet page with a Bluetooth keyboard or the keys on the panel.
 - A draft is written forwards: you add to the end and rub out from the end.
   There is no cursor to move back into a sentence.
 - When a page fills, the next word starts a new one. Tap the left or right of
-  the page, or press Page Up and Page Down, to read back. The next key you
+  the page, or press an arrow key, to read back. The next key you
   type returns to the page being written.
 - The word count at the foot of the page updates as you type and erase.
 - A draft is named by its first words, so there is nothing to name or save.
@@ -65,7 +65,8 @@ to sleep, wake it and tap its name on the same screen to reconnect.
 | Enter | Ends the paragraph |
 | Backspace | Rubs out one character |
 | Control, Alt or Command with Backspace | Rubs out one word |
-| Page Up, Page Down | Reads back and forward a page |
+| Left, Right, Up, Down | Reads back and forward a page |
+| Page Up, Page Down | The same |
 | Escape | Leaves the page for the list of drafts |
 
 Alt or Command with Tab moves between open apps and Command with H goes to

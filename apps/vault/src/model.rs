@@ -151,13 +151,20 @@ pub fn link_matches_path(link: &str, path: &str) -> bool {
     path_stem.eq_ignore_ascii_case(link_stem)
 }
 
-pub fn search(notes: &[Note], query: &str) -> Vec<(usize, String)> {
+/// The first line of each note that holds `query`, beside the number the note
+/// came with.
+///
+/// The bodies are borrowed, because every note in the vault passes through
+/// here and the reader has room for them once.
+pub fn search<'a>(
+    bodies: impl IntoIterator<Item = (usize, &'a str)>,
+    query: &str,
+) -> Vec<(usize, String)> {
     let query = query.to_lowercase();
-    notes
-        .iter()
-        .enumerate()
-        .filter_map(|(index, note)| {
-            note.body.lines().find_map(|line| {
+    bodies
+        .into_iter()
+        .filter_map(|(index, body)| {
+            body.lines().find_map(|line| {
                 let at = line.to_lowercase().find(&query)?;
                 Some((index, excerpt(line, at)))
             })

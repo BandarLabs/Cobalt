@@ -193,20 +193,33 @@ fn choose(
     points.sort_unstable();
     points.dedup();
     let mut reach = Vec::with_capacity(points.len());
+    // The spaces before each point as well, so a line's gaps are a
+    // subtraction and not a walk over its letters for every line considered.
+    let mut spaces = Vec::with_capacity(points.len());
+    let mut counted = 0_u64;
     let mut total = 0_i32;
     let mut previous = start;
     for &point in &points {
         if point > previous {
             total = total.saturating_add(measure(previous, point));
+            counted += text[previous..point].matches(' ').count() as u64;
             previous = point;
         }
         reach.push(total);
+        spaces.push(counted);
     }
-    let width_to = |offset: usize| {
+    let up_to = |offset: usize| {
         points
             .binary_search(&offset)
-            .map_or(i32::MAX, |index| reach[index])
+            .map_or((i32::MAX, 0), |index| (reach[index], spaces[index]))
     };
+    // What every line starting after a break starts from, and what every
+    // line ending at one ends at.
+    let starts: Vec<(i32, u64)> = std::iter::once(start)
+        .chain(breaks.iter().map(|point| point.next))
+        .map(up_to)
+        .collect();
+    let ends: Vec<(i32, u64)> = breaks.iter().map(|point| up_to(point.end)).collect();
     let widest = (0..8).map(widths).max().unwrap_or(1);
 
     // Node 0 is the stretch's start; node k is the place after breaks[k - 1].
@@ -225,8 +238,9 @@ fn choose(
                 breaks[from - 1].next
             };
             let hyphen = if end.hyphen { hyphen_width } else { 0 };
-            let estimate = width_to(end.end)
-                .saturating_sub(width_to(line_start))
+            let estimate = ends[to - 1]
+                .0
+                .saturating_sub(starts[from].0)
                 .saturating_add(hyphen);
             if estimate > widest.saturating_add(NEAR_THE_EDGE) {
                 break;
@@ -234,6 +248,11 @@ fn choose(
             let Some(so_far) = cost[from] else {
                 continue;
             };
+            // A line costs something however well it is filled, so a way here
+            // already cheaper than that cannot be bettered through this one.
+            if cost[to].is_some_and(|best| so_far.saturating_add(LINE) >= best) {
+                continue;
+            }
             let room = widths(line_of[from]).max(1);
             if end.end <= line_start || estimate > room.saturating_add(NEAR_THE_EDGE) {
                 continue;
@@ -250,7 +269,7 @@ fn choose(
             let mut line_cost = LINE.saturating_add(if last {
                 0
             } else {
-                looseness(&text[line_start..end.end], spare, space_width)
+                looseness(ends[to - 1].1 - starts[from].1, spare, space_width)
             });
             if end.hyphen {
                 line_cost = line_cost.saturating_add(HYPHEN);
@@ -286,12 +305,11 @@ fn choose(
 /// What a line `spare` pixels short of its column costs: how far each of its
 /// word spaces has to grow, in thousandths of a space, cubed, so one very
 /// loose line costs more than several slightly loose ones.
-fn looseness(line: &str, spare: i32, space_width: i32) -> u64 {
+fn looseness(gaps: u64, spare: i32, space_width: i32) -> u64 {
     let spare = u64::try_from(spare.max(0)).unwrap_or(0);
     if spare == 0 {
         return 0;
     }
-    let gaps = u64::try_from(line.matches(' ').count()).unwrap_or(0);
     if gaps == 0 {
         return RIGID;
     }

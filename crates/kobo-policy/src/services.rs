@@ -144,7 +144,7 @@ pub struct DeviceServices {
     /// How the simulator opens a real file for its length and description.
     /// Without one, every source is a half-hour book that says nothing.
     audio_opener: Option<AudioOpener>,
-    dictionaries: kobo_dict::Index,
+    dictionaries: Dictionaries,
     /// Where the library is read from, when not the reader's own storage.
     ///
     /// Only the simulator sets this. A computer has no `/mnt/onboard`, so
@@ -164,6 +164,70 @@ pub struct DeviceServices {
     /// mapping for, and an application must be able to meet that reader in
     /// the simulator before it meets one in somebody's hands.
     warmth_steps: Option<u8>,
+}
+
+/// The answer to a request for the library, from these roots or from the
+/// reader's own storage.
+///
+/// Apart from the services because it needs nothing of theirs once they have
+/// allowed the request. Reading the card takes as long as the card has books
+/// on it, so a runtime with a panel to serve works on this beside its loop.
+#[must_use]
+pub fn listed_library(roots: Option<&[std::path::PathBuf]>) -> DeviceResult {
+    let listing = roots.map_or_else(crate::library::list, crate::library::list_with_stock_in);
+    let truncated = listing.truncated || listing.entries.len() > kobo_protocol::MAX_LIBRARY_ENTRIES;
+    DeviceResult::Library {
+        entries: listing
+            .entries
+            .into_iter()
+            .take(kobo_protocol::MAX_LIBRARY_ENTRIES)
+            .map(crate::library::to_wire)
+            .collect(),
+        truncated,
+    }
+}
+
+/// The owner's offline dictionaries, and the answers they give.
+///
+/// Apart from the services for the same reason as [`listed_library`]: the
+/// first word looked up reads every dictionary on the card.
+#[derive(Clone, Debug, Default)]
+pub struct Dictionaries(kobo_dict::Index);
+
+impl Dictionaries {
+    /// Reads the dictionaries in `directory`. One that is missing or
+    /// malformed is one fewer, never a failure.
+    #[must_use]
+    pub fn load(directory: &std::path::Path) -> Self {
+        Self(kobo_dict::Index::load_directory(directory))
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The answer to a request to look `word` up.
+    #[must_use]
+    pub fn answer(&self, word: String, language: Option<&str>) -> DeviceResult {
+        let entries = self
+            .0
+            .lookup(&word, language)
+            .into_iter()
+            .map(|entry| DictionaryEntry {
+                dictionary: entry.dictionary,
+                language: entry.language,
+                headword: entry.headword,
+                definition: entry.definition,
+            })
+            .collect();
+        DeviceResult::Dictionary { word, entries }
+    }
 }
 
 /// The two standing update switches, held together because they are asked
@@ -270,7 +334,7 @@ impl DeviceServices {
             audio_detail: None,
             audio_started: None,
             audio_opener: None,
-            dictionaries: kobo_dict::Index::default(),
+            dictionaries: Dictionaries::default(),
             library_roots: None,
             // Both on, matching a real reader that never opened settings.
             auto_update: AutoUpdateChoices {
@@ -287,13 +351,13 @@ impl DeviceServices {
     /// files. Missing or malformed files yield fewer dictionaries rather than
     /// making the reading service unavailable.
     pub fn load_dictionaries(&mut self, directory: &std::path::Path) -> usize {
-        self.dictionaries = kobo_dict::Index::load_directory(directory);
+        self.dictionaries = Dictionaries::load(directory);
         self.dictionaries.len()
     }
 
     #[cfg(test)]
     pub fn install_dictionary(&mut self, dictionary: kobo_dict::Dictionary) -> bool {
-        self.dictionaries.install(dictionary)
+        self.dictionaries.0.install(dictionary)
     }
 
     /// Updates the battery state used for both reads and policy decisions.
@@ -511,7 +575,7 @@ impl DeviceServices {
                 DeviceResult::Done
             }
             DeviceRequest::LookupWord { word, language } => {
-                self.lookup_word(word, language.as_deref())
+                self.dictionaries.answer(word, language.as_deref())
             }
             // Only the host's durable credential handler can answer for
             // secrets, and only a host with a panel can draw a keyboard.
@@ -574,21 +638,7 @@ impl DeviceServices {
         if let Some(reason) = self.refusal(Capability::Library) {
             return DeviceResult::Denied(reason);
         }
-        let listing = self
-            .library_roots
-            .as_deref()
-            .map_or_else(crate::library::list, crate::library::list_with_stock_in);
-        let truncated =
-            listing.truncated || listing.entries.len() > kobo_protocol::MAX_LIBRARY_ENTRIES;
-        DeviceResult::Library {
-            entries: listing
-                .entries
-                .into_iter()
-                .take(kobo_protocol::MAX_LIBRARY_ENTRIES)
-                .map(crate::library::to_wire)
-                .collect(),
-            truncated,
-        }
+        listed_library(self.library_roots.as_deref())
     }
 
     fn read_library(&self, id: &str) -> DeviceResult {
@@ -673,21 +723,6 @@ impl DeviceServices {
             cobalt: self.auto_update.cobalt,
             apps: self.auto_update.apps,
         }
-    }
-
-    fn lookup_word(&self, word: String, language: Option<&str>) -> DeviceResult {
-        let entries = self
-            .dictionaries
-            .lookup(&word, language)
-            .into_iter()
-            .map(|entry| DictionaryEntry {
-                dictionary: entry.dictionary,
-                language: entry.language,
-                headword: entry.headword,
-                definition: entry.definition,
-            })
-            .collect();
-        DeviceResult::Dictionary { word, entries }
     }
 
     /// Returns the policy refusal for a request that a real hardware backend

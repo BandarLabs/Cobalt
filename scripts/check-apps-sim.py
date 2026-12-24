@@ -27,7 +27,9 @@ def stop_group(process):
         return
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # Already over. A Mac says "not permitted" for a group whose last
+        # process has ended and not yet been waited for.
         pass
     try:
         process.wait(timeout=5)

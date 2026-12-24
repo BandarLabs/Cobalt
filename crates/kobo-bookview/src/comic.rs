@@ -1,14 +1,25 @@
 //! Shared comic reading controls. Apps own their shelves, imports and durable
 //! save acknowledgements; this view owns page navigation and presentation.
 
-use kobo_comic::{reader::Reader, viewport::Fit, ComicError};
+use kobo_comic::{
+    reader::{Drawn, Reader},
+    viewport::Fit,
+    ComicError,
+};
+use kobo_image::Picture;
 use kobo_sdk::{
     action_id, ActionId, Context, DisplayMetrics, Glyph, PictureHandle, Screen, ScreenBuilder,
-    TilePicture, TileShape,
+    Task, TaskId, TaskOutcome, TilePicture, TileShape,
 };
 
 const PAGE: PictureHandle = PictureHandle(2000);
 const THUMB_BASE: u32 = 2001;
+/// How long the next page waits before it is prepared, in seconds, so that
+/// the one just turned to reaches the panel first. There is one core to do
+/// both on.
+const AFTER_THIS_PAGE: u32 = 1;
+/// The pages kept as drawn: this one and the one it was turned to from.
+const KEPT: usize = 2;
 /// The zoom the viewport allows, in percent, so the stepper can say which
 /// end has nowhere further to go.
 const MIN_ZOOM: u16 = 100;
@@ -46,6 +57,39 @@ pub enum SaveState {
     Failed,
 }
 
+/// The next page, prepared a step at a time while this one is read.
+///
+/// A page takes a second or more to decode and draw, and all of it used to
+/// come after the tap that asked for it. An application has no second thread
+/// to do it on, so each step is a callback of its own, and a tap that lands
+/// during one is answered as soon as that step is done.
+#[derive(Debug)]
+struct Coming {
+    drawn: Drawn,
+    step: Preparing,
+}
+
+#[derive(Debug)]
+enum Preparing {
+    /// Waiting for this page to be on the panel.
+    Decode(TaskId),
+    /// Decoded, and to be drawn next.
+    Draw(TaskId),
+    Ready(Picture),
+}
+
+/// What the owning app already knows about a comic when it opens one, so that
+/// the first page drawn is the one the reader left.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Opening<'a> {
+    /// The result of the host identity query, not an inferred model.
+    pub colour: bool,
+    /// The reading direction kept for a comic that does not state its own.
+    pub right_to_left: Option<bool>,
+    /// The position [`ComicView::memory`] was last saved as.
+    pub memory: Option<&'a [u8]>,
+}
+
 #[derive(Debug)]
 pub struct ComicView {
     reader: Reader,
@@ -53,6 +97,11 @@ pub struct ComicView {
     metrics: DisplayMetrics,
     mode: Mode,
     picture: Option<TilePicture>,
+    /// The last pages drawn, newest first, each with what it was drawn from.
+    kept: Vec<(Drawn, Picture)>,
+    coming: Option<Coming>,
+    /// Which way the last turn went, which is the way the next will.
+    forward: bool,
     previews: Vec<Option<TilePicture>>,
     preview_start: usize,
     number: String,
@@ -70,20 +119,48 @@ impl ComicView {
     /// # Errors
     /// Returns the bounded archive admission error.
     pub fn open(context: &mut Context, bytes: Vec<u8>, title: &str) -> Result<Self, ComicError> {
-        let reader = Reader::open(bytes)?;
+        Self::open_at(context, bytes, title, &Opening::default())
+    }
+
+    /// [`Self::open`] at the place, and in the way, the reader left it.
+    ///
+    /// Setting those one at a time afterwards draws a page for each, all but
+    /// the last of them never seen.
+    ///
+    /// # Errors
+    /// Returns the bounded archive admission error.
+    pub fn open_at(
+        context: &mut Context,
+        bytes: Vec<u8>,
+        title: &str,
+        opening: &Opening,
+    ) -> Result<Self, ComicError> {
+        let mut reader = Reader::open(bytes)?;
+        reader.set_colour(opening.colour);
+        if reader.comic().metadata.right_to_left.is_none() {
+            if let Some(right_to_left) = opening.right_to_left {
+                reader.memory_mut().right_to_left = right_to_left;
+            }
+        }
+        let lost = opening
+            .memory
+            .and_then(|memory| reader.restore(Some(memory)).err());
         let title = reader
             .comic()
             .metadata
             .title
             .clone()
             .unwrap_or_else(|| title.to_owned());
-        let notice = reader.comic().metadata.warning.clone();
+        let notice = lost.or_else(|| reader.comic().metadata.warning.clone());
         let mut view = Self {
             reader,
             title,
             metrics: context.metrics(),
             mode: Mode::Page,
             picture: None,
+            kept: Vec::new(),
+            coming: None,
+            forward: true,
             previews: Vec::new(),
             preview_start: 0,
             number: String::new(),
@@ -155,6 +232,8 @@ impl ComicView {
             ));
         }
         self.picture = None;
+        self.kept.clear();
+        self.stop_preparing(context);
         self.previews.clear();
     }
 
@@ -513,8 +592,8 @@ impl ComicView {
     }
 
     fn paint(&mut self, context: &mut Context) {
-        let target = self.target();
-        match self.reader.render(target) {
+        let drawn = self.reader.drawn(self.target());
+        match self.page(&drawn) {
             Ok(picture) => {
                 self.picture = put_page(context, PAGE, picture);
                 if self.picture.is_none() {
@@ -528,7 +607,95 @@ impl ComicView {
                 self.notice = Some(error.to_string());
             }
         }
+        self.prepare_next(context);
     }
+
+    /// The page as it goes on the panel: drawn already, being drawn, or drawn
+    /// now, in that order.
+    fn page(&mut self, drawn: &Drawn) -> Result<Picture, ComicError> {
+        let picture = if let Some(at) = self.kept.iter().position(|(kept, _)| kept == drawn) {
+            self.kept.remove(at).1
+        } else {
+            let ready = self.coming.take_if(|coming| {
+                coming.drawn == *drawn && matches!(coming.step, Preparing::Ready(_))
+            });
+            if let Some(Coming {
+                step: Preparing::Ready(picture),
+                ..
+            }) = ready
+            {
+                picture
+            } else {
+                // Whatever of it is done is with the reader, which goes on
+                // from there.
+                self.reader.render(drawn.target())?
+            }
+        };
+        self.kept.truncate(KEPT - 1);
+        self.kept.insert(0, (drawn.clone(), picture.clone()));
+        Ok(picture)
+    }
+
+    /// Asks to be woken for the page the next turn will bring, unless it is
+    /// here already or on its way.
+    fn prepare_next(&mut self, context: &mut Context) {
+        let next = self
+            .reader
+            .drawn_after(self.forward, self.target())
+            .filter(|next| next.is_one_page() && self.kept.iter().all(|(kept, _)| kept != next));
+        if self.coming.as_ref().map(|coming| &coming.drawn) == next.as_ref() {
+            return;
+        }
+        self.stop_preparing(context);
+        self.coming = next.and_then(|drawn| {
+            let wake = context.spawn(Task::Sleep {
+                seconds: AFTER_THIS_PAGE,
+            })?;
+            Some(Coming {
+                drawn,
+                step: Preparing::Decode(wake),
+            })
+        });
+    }
+
+    /// Gives up the page being prepared and the wake it is waiting for. An
+    /// application has few tasks to go round, and pages turned quickly would
+    /// each have kept one for a second.
+    fn stop_preparing(&mut self, context: &mut Context) {
+        if let Some(Preparing::Decode(wake) | Preparing::Draw(wake)) =
+            self.coming.take().map(|coming| coming.step)
+        {
+            context.cancel(wake);
+        }
+    }
+
+    /// Takes the next page a step further when the wake asked for it comes.
+    ///
+    /// An application passes every finished task here. False for one that was
+    /// not this view's. Nothing on the panel changes either way.
+    pub fn woke(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> bool {
+        let Some(coming) = self.coming.take_if(|coming| {
+            matches!(coming.step, Preparing::Decode(wake) | Preparing::Draw(wake) if wake == task)
+        }) else {
+            return false;
+        };
+        if !matches!(outcome, TaskOutcome::Completed(_)) {
+            return true;
+        }
+        let drawn = coming.drawn;
+        let step = if matches!(coming.step, Preparing::Decode(_)) {
+            self.reader
+                .decode_ahead(&drawn)
+                .then(|| context.spawn(Task::Sleep { seconds: 0 }))
+                .flatten()
+                .map(Preparing::Draw)
+        } else {
+            self.reader.draw_ahead(&drawn).map(Preparing::Ready)
+        };
+        self.coming = step.map(|step| Coming { drawn, step });
+        true
+    }
+
     /// How many pages the page list shows at once: one row of portrait
     /// tiles, as many as the panel fits across.
     fn thumbs(&self) -> usize {
@@ -563,6 +730,7 @@ impl ComicView {
     pub fn turn(&mut self, context: &mut Context, forward: bool) -> bool {
         let changed = self.reader.turn(forward, self.target());
         if changed {
+            self.forward = forward;
             self.notice = None;
             self.paint(context);
         }

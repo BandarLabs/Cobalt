@@ -1,13 +1,14 @@
 //! Host-process runtime simulation with real launcher/apps and shared policy.
-//! Device sandboxing, kernel suspend and physical hardware remain uncalibrated.
+//! Applications keep the reader's rules as far as this computer can hold them
+//! to it (see `process`). Kernel suspend and physical hardware remain
+//! uncalibrated.
 pub(super) mod power;
-use crate::{AppServer, AppSession, CaptureSource, Message};
+use crate::{process::AppProcess, AppServer, AppSession, CaptureSource, Message};
 use kobo_protocol::Lifecycle;
 use kobod::navigation::{self, BackRoute};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
@@ -19,17 +20,13 @@ pub struct Program {
 struct Hosted {
     id: u64,
     name: String,
-    child: Child,
+    child: AppProcess,
     session: AppSession,
     used: Instant,
 }
 impl Drop for Hosted {
     fn drop(&mut self) {
         self.session.writer.close();
-        if self.child.try_wait().ok().flatten().is_none() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
     }
 }
 
@@ -98,17 +95,7 @@ fn start(
     program: &Program,
     id: u64,
 ) -> io::Result<Hosted> {
-    let mut command = Command::new(&program.executable);
-    command
-        .env("KOBO_SOCKET", socket)
-        .env("KOBO_SIM_CALLBACKS", "1");
-    if let Some(minutes) = crate::reader_offset_for_app() {
-        command.env(
-            kobo_policy::clock::READER_OFFSET_VARIABLE,
-            minutes.to_string(),
-        );
-    }
-    let mut child = command.spawn()?;
+    let mut child = AppProcess::start(&program.executable, socket)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let accepted = (|| loop {
         if let Some(session) = server.try_accept_app()? {
@@ -128,7 +115,10 @@ fn start(
             }
             return Ok(session);
         }
-        if child.try_wait()?.is_some() || Instant::now() >= deadline {
+        if let Some(ended) = child.ended()? {
+            return Err(io::Error::other(format!("{name}: {ended}")));
+        }
+        if Instant::now() >= deadline {
             return Err(io::Error::other(format!(
                 "{name} did not connect within 10 seconds"
             )));
@@ -143,11 +133,7 @@ fn start(
             session,
             used: Instant::now(),
         }),
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            Err(error)
-        }
+        Err(error) => Err(error),
     }
 }
 
@@ -370,7 +356,11 @@ pub fn run(
         }
         let mut gone = Vec::new();
         for app in &mut apps {
-            if app.child.try_wait()?.is_some() || !app.session.writer.connected() {
+            let ended = app.child.ended()?;
+            if let Some(broken) = ended.as_ref().filter(|ended| ended.broken.is_some()) {
+                eprintln!("{}: {broken}", app.name);
+            }
+            if ended.is_some() || !app.session.writer.connected() {
                 gone.push(app.id);
             }
         }

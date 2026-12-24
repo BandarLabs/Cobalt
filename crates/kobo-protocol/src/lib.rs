@@ -608,11 +608,17 @@ pub const CACHE_PREFIX: &str = "cache.";
 ///
 /// Counted apart from [`MAX_STORE_KEYS`] and capped apart from it, so that
 /// artwork a shelf is holding can never crowd out a reading position. A shelf
-/// page of covers is six, so this is twenty pages of catalogue.
-pub const MAX_CACHE_KEYS: usize = 64;
+/// page of covers is six, so this is forty pages of a library. At 64 a library
+/// of more books than that never kept the cover it was about to need: each one
+/// it made again, from the whole book, put out another.
+pub const MAX_CACHE_KEYS: usize = 256;
 
-/// The most keys one listing may name: every durable key and every cache key.
-pub const MAX_LISTED_KEYS: usize = MAX_STORE_KEYS + MAX_CACHE_KEYS;
+/// The most keys one listing may name.
+///
+/// Every durable key and room for 64 more, which was every cache key when
+/// this was settled. An application refuses a longer listing than the one it
+/// was built with, so a runtime that keeps more does not name them all.
+pub const MAX_LISTED_KEYS: usize = MAX_STORE_KEYS + 64;
 
 /// The most bytes one shelf write or read may carry.
 ///
@@ -8242,7 +8248,7 @@ fn store_result_len(result: &StoreResult) -> Result<usize, ProtocolError> {
             }
         }
         StoreResult::Keys(keys) => {
-            if keys.len() > MAX_STORE_KEYS {
+            if keys.len() > MAX_LISTED_KEYS {
                 return Err(ProtocolError::FrameTooLarge);
             }
             add_encoded_len(&mut length, 2)?;
@@ -10172,5 +10178,7 @@ mod terminal_look_tests;
 
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod listing_tests;
 #[cfg(test)]
 mod sweep_wire_tests;
