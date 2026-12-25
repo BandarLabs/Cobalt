@@ -1,0 +1,195 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/BandarLabs/Cobalt/releases</id>
+  <link type="text/html" rel="alternate" href="https://github.com/BandarLabs/Cobalt/releases"/>
+  <link type="application/atom+xml" rel="self" href="https://github.com/BandarLabs/Cobalt/releases.atom"/>
+  <title>Release notes from Cobalt</title>
+  <updated>2026-12-24T20:17:23Z</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/1316265516/beta-v0.3.86</id>
+    <updated>2026-12-24T21:40:12Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/BandarLabs/Cobalt/releases/tag/beta-v0.3.86"/>
+    <title>Cobalt 0.3.86 beta</title>
+    <content type="html">&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Power button.&lt;/strong&gt; A press now puts the reader to sleep even while Books is reading new articles, or when you touch the screen just after pressing.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Faster on a Clara BW.&lt;/strong&gt; The home screen appears in about 1.2 seconds instead of 3. A new text size in a long book takes about a second instead of seven. After a pause, the next large comic page is ready in half a second instead of five.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Hacker News and figures.&lt;/strong&gt; Hacker News shows its first page while the rest of the list loads. Large figures in papers and articles no longer freeze the app.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Draft.&lt;/strong&gt; The arrow keys on a keyboard turn the pages of a draft. This is Draft 0.2.4 in the beta Store.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Built from &lt;a href=&quot;https://github.com/BandarLabs/Cobalt/commit/adbf01ef118c09fe8533c686e3f5999029236c0a&quot;&gt;adbf01ef1&lt;/a&gt;.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1316265516/beta-v0.3.85</id>
+    <updated>2026-12-24T03:21:51Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/BandarLabs/Cobalt/releases/tag/beta-v0.3.85"/>
+    <title>Cobalt 0.3.85 beta</title>
+    <content type="html">&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Launcher.&lt;/strong&gt; Pages start to change in under a tenth of a second on a Clara BW, down from about half a second. Settings rows and buttons take the same time as before.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Memory.&lt;/strong&gt; Cobalt holds about half as much memory while it runs, 10 MB instead of 19.5 MB on a Clara BW after paging through the launcher.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Books and dictionaries.&lt;/strong&gt; Large comic pages open two to four times as fast, long styled chapters about four times, and a large dictionary in 0.2 seconds instead of 1.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Store apps.&lt;/strong&gt; Flashcards, Vault, Nonograms, Backgammon and Grimoire have faster versions in the beta Store.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Built from &lt;a href=&quot;https://github.com/BandarLabs/Cobalt/commit/2d833513bf182f4b4f8e055a68504649114e22ab&quot;&gt;2d833513b&lt;/a&gt;.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1316265516/v0.3.82</id>
+    <updated>2026-12-22T11:45:29Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/BandarLabs/Cobalt/releases/tag/v0.3.82"/>
+    <title>Cobalt 0.3.82</title>
+    <content type="html">&lt;h2&gt;0.3.82&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Windows.&lt;/strong&gt; Import Anki decks from Reader tools in your browser. Keep &lt;code&gt;flashcards-import.exe&lt;/code&gt; beside &lt;code&gt;kobo.exe&lt;/code&gt;, then run &lt;code&gt;kobo ui&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Flashcards.&lt;/strong&gt; Keep your review history when you add a deck.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Browser companion.&lt;/strong&gt; On Windows, &lt;code&gt;kobo daemon open&lt;/code&gt; now exits when a script captures its output.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Update the companion on your computer and install the Deck and Flashcards updates from the App Store on your Kobo.&lt;/p&gt;
+&lt;p&gt;Promoted from the tested beta-v0.3.82.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1316265516/beta-v0.3.84</id>
+    <updated>2026-12-23T01:10:17Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/BandarLabs/Cobalt/releases/tag/beta-v0.3.84"/>
+    <title>Cobalt 0.3.84 beta</title>
+    <content type="html">&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Wake.&lt;/strong&gt; Clara BW clears the wallpaper before redrawing your page. The extra flash happens only on wake.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Reading controls.&lt;/strong&gt; Tap near the top of the page to reveal the toolbar.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Verses.&lt;/strong&gt; Tap either side of a one-page poem to open its menu. Update Verses to 0.1.24 in the beta Store.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Built from &lt;a href=&quot;https://github.com/BandarLabs/Cobalt/commit/0e3c09f322889eadb6097e49b41b630295991eaa&quot;&gt;0e3c09f32&lt;/a&gt;.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1316265516/beta-v0.3.83</id>
+    <updated>2026-12-22T17:37:10Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/BandarLabs/Cobalt/releases/tag/beta-v0.3.83"/>
+    <title>Cobalt 0.3.83 beta</title>
+    <content type="html">&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Stash.&lt;/strong&gt; Sync read status and new tags from your Kobo to your Web Clipper notes. Update Cobalt on your computer and install Stash 0.1.1 from the beta Store.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Preview changes.&lt;/strong&gt; See which notes will change in Reader Tools on Mac or in your browser. In Terminal, run &lt;code&gt;kobo stash sync ~/Vault/Clippings --dry-run&lt;/code&gt; with your own folder, then omit &lt;code&gt;--dry-run&lt;/code&gt; to sync.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Offline changes.&lt;/strong&gt; When the queue fills, Stash keeps earlier edits and asks you to sync before trying again. For edits made before upgrading, save a copy with &lt;code&gt;kobo export --app stash --out ~/Downloads&lt;/code&gt; and review them manually.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;a href=&quot;https://github.com/BandarLabs/Cobalt/pull/196&quot; data-hovercard-type=&quot;pull_request&quot; data-hovercard-url=&quot;/BandarLabs/Cobalt/pull/196/hovercard&quot;&gt;Teon L Brooks contributed Stash&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;Built from &lt;a href=&quot;https://github.com/BandarLabs/Cobalt/commit/d53f2cec7384d286eaa323d9157f621e42695b32&quot;&gt;d53f2cec7&lt;/a&gt;. Tested in the simulator. Physical Kobo verification is pending.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1316265516/beta-v0.3.82</id>
+    <updated>2026-12-22T11:13:03Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/BandarLabs/Cobalt/releases/tag/beta-v0.3.82"/>
+    <title>Cobalt 0.3.82 beta</title>
+    <content type="html">&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Windows.&lt;/strong&gt; Import Anki decks from Reader tools in your browser. Keep &lt;code&gt;flashcards-import.exe&lt;/code&gt; beside &lt;code&gt;kobo.exe&lt;/code&gt;, then run &lt;code&gt;kobo ui&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Flashcards.&lt;/strong&gt; Keep your review history when you add a deck.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Browser companion.&lt;/strong&gt; On Windows, &lt;code&gt;kobo daemon open&lt;/code&gt; now exits when a script captures its output.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Update the companion on your computer and install the Deck and Flashcards updates from the App Store on your Kobo.&lt;/p&gt;
+&lt;p&gt;Built from &lt;a class=&quot;commit-link&quot; data-hovercard-type=&quot;commit&quot; data-hovercard-url=&quot;https://github.com/BandarLabs/Cobalt/commit/d75a271a32b13ab6d5b166919f0780c2386849c3/hovercard&quot; href=&quot;https://github.com/BandarLabs/Cobalt/commit/d75a271a32b13ab6d5b166919f0780c2386849c3&quot;&gt;&lt;tt&gt;d75a271&lt;/tt&gt;&lt;/a&gt;.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1316265516/v0.3.81</id>
+    <updated>2026-12-22T07:51:53Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/BandarLabs/Cobalt/releases/tag/v0.3.81"/>
+    <title>Cobalt 0.3.81</title>
+    <content type="html">&lt;h2&gt;0.3.81&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Flashcards.&lt;/strong&gt; Review several Anki decks together and open larger collections. Tap the import notice to reload your cards.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Deck.&lt;/strong&gt; Add preset pages and choose an icon for each pad. Use the page picker on your Kobo to switch layouts.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Browser companion.&lt;/strong&gt; On Windows and Linux, run &lt;code&gt;kobo ui&lt;/code&gt; to set up your Kobo and edit Deck in a browser. On Mac, &lt;code&gt;kobo ui&lt;/code&gt; opens the native app and &lt;code&gt;kobo ui --browser&lt;/code&gt; opens the browser version. Anki import is available on Mac and Linux.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Books and Audiobooks.&lt;/strong&gt; See audiobook covers, chapter names and duration before you connect headphones. Reading controls leave the page text clear.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Browse.&lt;/strong&gt; Reconnect to your computer to open JavaScript pages again. Update the companion on your computer as well.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Open the App Store on your Kobo and install the available updates. We tested the Wi-Fi upgrade and all eight updated apps on a Clara BW.&lt;/p&gt;
+&lt;h2&gt;0.3.79&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Books.&lt;/strong&gt; Recognise books without covers by their colour on shelves and in stacks. Titles stay visible on the front book.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Browse.&lt;/strong&gt; Open Bing or your saved homepage when you launch Browse. Searches from the address bar use Bing. With the updated desktop app, JavaScript pages fit the screen and Bing waits for results before showing the page.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Frame.&lt;/strong&gt; Show full-screen colour photos on Libra Colour.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Updates.&lt;/strong&gt; Find the next step at the bottom of the screen when an update is ready or a check fails.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Colour.&lt;/strong&gt; See blue accents as apps open and while Cobalt restarts. Feeds, Preprints and Stacks use blue for controls on colour readers.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Promoted from the tested beta-v0.3.81.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1316265516/beta-v0.3.81</id>
+    <updated>2026-12-22T07:03:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/BandarLabs/Cobalt/releases/tag/beta-v0.3.81"/>
+    <title>Cobalt 0.3.81 beta</title>
+    <content type="html">&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Flashcards.&lt;/strong&gt; Review several Anki decks together and open larger collections. Tap the import notice to reload your cards.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Deck.&lt;/strong&gt; Add preset pages and choose an icon for each pad. Use the page picker on your Kobo to switch layouts.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Browser companion.&lt;/strong&gt; Manage your Kobo from a local browser on Windows, Linux or Mac. Run &lt;code&gt;kobo ui --browser&lt;/code&gt; to set up a reader, edit Deck and import Anki packages. On Mac, &lt;code&gt;kobo ui&lt;/code&gt; still opens the native app.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Books and Audiobooks.&lt;/strong&gt; See audiobook covers, chapter names and duration before you connect headphones. Reading controls leave the page text clear.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Browse.&lt;/strong&gt; Reconnect to your computer to open JavaScript pages again. Update the companion on your computer as well.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Update your installed apps from the beta App Store for the new reader controls. Tested the Wi-Fi upgrade and all eight updated apps on a Kobo Clara BW.&lt;/p&gt;
+&lt;p&gt;Immutable prerelease built from the beta branch at &lt;a class=&quot;commit-link&quot; data-hovercard-type=&quot;commit&quot; data-hovercard-url=&quot;https://github.com/BandarLabs/Cobalt/commit/286df1023212dbaf17e09b01e8e0e87ecc28c8f5/hovercard&quot; href=&quot;https://github.com/BandarLabs/Cobalt/commit/286df1023212dbaf17e09b01e8e0e87ecc28c8f5&quot;&gt;&lt;tt&gt;286df10&lt;/tt&gt;&lt;/a&gt;.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1316265516/v0.3.78</id>
+    <updated>2026-12-20T16:17:26Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/BandarLabs/Cobalt/releases/tag/v0.3.78"/>
+    <title>Cobalt 0.3.78</title>
+    <content type="html">&lt;h2&gt;0.3.78&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Highlights.&lt;/strong&gt; Hold a word in Books, then drag across the page to select a passage. Move either end to adjust it. The menu beside the text lets you look up a word, add a note or search the book. Books asks before removing a highlight that has a note.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Reading.&lt;/strong&gt; Search and filter your shelves, choose left-aligned or justified text and turn pages while Books counts them. PDFs reopen at your page and column. Colour readers keep the colours of book covers.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Browse.&lt;/strong&gt; Install Browse from the App Store to open web links and save articles as books. For pages that need JavaScript, pair a computer running Sidekick. If it takes too long to render a page, you can keep reading the local copy.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Print and backup.&lt;/strong&gt; Turn on Print to Kobo in Settings &amp;gt; Wi-Fi to send PDFs straight to Books. The Mac shows your last backup even while the reader sleeps. Backups try a direct connection on your home Wi-Fi before Tailscale and give other apps priority.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Keyboards and apps.&lt;/strong&gt; Confirm Bluetooth keyboard pairing on your Kobo and see the word count change as you type in Draft. Gutenbird opens results while other catalogs are still searching. Lichess shows your move while Stockfish thinks.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Promoted from the tested beta-v0.3.78.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1316265516/beta-v0.3.79</id>
+    <updated>2026-12-20T19:58:23Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/BandarLabs/Cobalt/releases/tag/beta-v0.3.79"/>
+    <title>Cobalt 0.3.79 beta</title>
+    <content type="html">&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Books.&lt;/strong&gt; Recognise books without covers by their colour on shelves and in stacks. Titles stay visible on the front book.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Browse.&lt;/strong&gt; Open Bing or your saved homepage when you launch Browse. Searches from the address bar use Bing. With the updated desktop app, JavaScript pages fit the screen and Bing waits for results before showing the page.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Frame.&lt;/strong&gt; Show full-screen colour photos on Libra Colour.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Updates.&lt;/strong&gt; Find the next step at the bottom of the screen when an update is ready or a check fails.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Colour.&lt;/strong&gt; See blue accents as apps open and while Cobalt restarts. Feeds, Preprints and Stacks use blue for controls on colour readers.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Update Browse, Feeds, Frame, Preprints and Stacks from the beta App Store.&lt;/p&gt;
+&lt;p&gt;Immutable prerelease built from the beta branch at &lt;a class=&quot;commit-link&quot; data-hovercard-type=&quot;commit&quot; data-hovercard-url=&quot;https://github.com/BandarLabs/Cobalt/commit/9ea34599e2f2192728fe16a0a915424e39a80cc1/hovercard&quot; href=&quot;https://github.com/BandarLabs/Cobalt/commit/9ea34599e2f2192728fe16a0a915424e39a80cc1&quot;&gt;&lt;tt&gt;9ea3459&lt;/tt&gt;&lt;/a&gt;.&lt;/p&gt;</content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/in/15368?s=60&amp;v=4"/>
+  </entry>
+</feed>

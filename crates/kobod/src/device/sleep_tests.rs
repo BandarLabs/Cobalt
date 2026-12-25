@@ -190,12 +190,12 @@ fn a_check_that_is_asked_for_is_made_at_once_and_one_that_is_not_waits_until_it_
     let mut looks = 0;
     let started = Instant::now();
     let asked = super::wait_for_a_check(
-        started + Duration::from_secs(3600),
         Duration::from_millis(2),
         || {
             looks += 1;
             looks == 3
         },
+        || false,
     );
     assert!(asked);
     assert_eq!(looks, 3);
@@ -203,7 +203,8 @@ fn a_check_that_is_asked_for_is_made_at_once_and_one_that_is_not_waits_until_it_
 
     // Never asked: the wait ends when the check is due, and says so.
     let due = Instant::now() + Duration::from_millis(30);
-    let asked = super::wait_for_a_check(due, Duration::from_millis(2), || false);
+    let asked =
+        super::wait_for_a_check(Duration::from_millis(2), || false, || Instant::now() >= due);
     assert!(!asked);
     assert!(Instant::now() >= due);
 }

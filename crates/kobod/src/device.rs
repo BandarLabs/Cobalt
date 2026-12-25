@@ -443,18 +443,9 @@ const IDLE_LIMIT: Duration = Duration::from_secs(60 * 60);
 /// The longest the loop waits between passes even when nothing is happening,
 /// which bounds how stale the recovery watchdog's heartbeat can get.
 const BEAT_INTERVAL: Duration = Duration::from_secs(10);
-/// How long a session runs before the background update checker first asks
-/// what is newer. Long enough that opening Cobalt to do one thing never
-/// competes with a download for the radio; short enough that a session used
-/// for an evening still gets its updates.
-const AUTO_UPDATE_FIRST_CHECK: Duration = Duration::from_secs(2 * 60);
-/// How long after one check the next one happens. Releases are published on
-/// the scale of weeks, so asking more often than this buys nothing but radio
-/// time.
-const AUTO_UPDATE_RECHECK: Duration = Duration::from_secs(6 * 60 * 60);
-
-/// How often the checker looks for a check its owner asked for from a
-/// computer. See [`wait_for_a_check`].
+/// How often the checker looks at whether a check is due, and for one its
+/// owner asked for from a computer. When one is due is
+/// [`crate::autoupdate::Schedule`]'s to say. See [`wait_for_a_check`].
 const AUTO_UPDATE_ASK_POLL: Duration = Duration::from_secs(5);
 /// How long the panel must have been left alone before found updates are
 /// applied. Applying blocks the loop the way a store install does, so it only
@@ -1560,6 +1551,10 @@ struct Applied {
 /// well. The mutex comes first, so a thread of this session waits on its
 /// neighbours before it waits on the computer.
 static STORE_WRITES: Mutex<()> = Mutex::new(());
+
+/// Set when something found in the background could not be installed, for the
+/// checker to look again soon. See [`apply_next_update`].
+static UPDATE_NOT_INSTALLED: AtomicBool = AtomicBool::new(false);
 
 fn store_writes() -> StoreWrites {
     let mutex = STORE_WRITES
@@ -5189,14 +5184,17 @@ fn host_applications(
             // the panel and the buttons meanwhile. It used to apply each
             // package itself, and a reader picked up in that time answered
             // nothing until the package was written.
+            let showing = index_of(&apps, front).map(|index| apps[index].name.as_str());
             if updating.is_none()
-                && pending_updates.is_some()
+                && pending_updates
+                    .as_ref()
+                    .is_some_and(|plan| plan.can_go_on(showing))
                 && power.state() == kobod::power::State::Awake
                 && now.saturating_duration_since(last_activity) >= AUTO_UPDATE_QUIET
                 && auto_update_battery_permits()
             {
                 if let Some(mut plan) = pending_updates.take() {
-                    let showing = index_of(&apps, front).map(|index| apps[index].name.clone());
+                    let showing = showing.map(str::to_owned);
                     let done = sender.clone();
                     updating = Some(now);
                     thread::spawn(move || {
@@ -10216,9 +10214,14 @@ fn auto_update_battery_permits() -> bool {
 /// The owner's choices are read again rather than trusted from the plan,
 /// because the plan may be hours old and the settings screen may have moved a
 /// switch since. The application on the panel when this began is never
-/// replaced under the reader; its turn comes with a later plan. A staged
-/// platform release takes effect the next time Cobalt starts, exactly as one
-/// installed from the settings screen does.
+/// replaced under the reader; it stays in the plan until it has been left. A
+/// staged platform release takes effect the next time Cobalt starts, exactly
+/// as one installed from the settings screen does.
+///
+/// What could not be installed is taken out of the plan and noted in
+/// [`UPDATE_NOT_INSTALLED`], and the checker finds it again. It is not tried
+/// again from here: the network that failed it is most likely still down, and
+/// what is newest may have changed by the time it is back.
 fn apply_next_update(plan: &mut crate::autoupdate::Plan, showing: Option<&str>) -> Option<String> {
     let root = Path::new(COBALT_ROOT);
     let chosen = crate::autoupdate::preferences(root);
@@ -10229,12 +10232,7 @@ fn apply_next_update(plan: &mut crate::autoupdate::Plan, showing: Option<&str>) 
         return None;
     }
     if chosen.apps {
-        while !plan.apps.is_empty() {
-            let id = plan.apps.remove(0);
-            if showing == Some(id.as_str()) {
-                trace(&format!("{id} is on the panel, so its update waits"));
-                continue;
-            }
+        if let Some(id) = plan.next_app(showing) {
             let started = Instant::now();
             let installed = {
                 let _alone = store_writes();
@@ -10250,12 +10248,14 @@ fn apply_next_update(plan: &mut crate::autoupdate::Plan, showing: Option<&str>) 
                 }
                 Err(error) => {
                     say(&format!("{id} background update failed: {error}"));
+                    UPDATE_NOT_INSTALLED.store(true, AtomicOrdering::SeqCst);
                     None
                 }
             };
         }
+    } else {
+        plan.apps.clear();
     }
-    plan.apps.clear();
     let update = plan.platform.take();
     // The switch is about what the reader does unasked. A release found by
     // a check its owner asked for is one they asked to have.
@@ -10274,10 +10274,13 @@ fn apply_next_update(plan: &mut crate::autoupdate::Plan, showing: Option<&str>) 
                 update.version,
                 how_long(started.elapsed())
             )),
-            Err(error) => say(&format!(
-                "Cobalt {} background update failed: {error}",
-                update.version
-            )),
+            Err(error) => {
+                say(&format!(
+                    "Cobalt {} background update failed: {error}",
+                    update.version
+                ));
+                UPDATE_NOT_INSTALLED.store(true, AtomicOrdering::SeqCst);
+            }
         }
     }
     None
@@ -12296,14 +12299,26 @@ fn watch_for_stale_software(sender: &Sender<Event>) {
         // asked gave up waiting, and a session should not open by installing
         // something on the word of a file it found.
         crate::autoupdate::withdraw_all(root);
-        let mut due = Instant::now() + AUTO_UPDATE_FIRST_CHECK;
+        // The clock that goes on counting while the reader sleeps, or the
+        // process's own if the kernel's cannot be read.
+        let started = Instant::now();
+        let clock = || kobo_hal::sleep::since_boot().unwrap_or_else(|| started.elapsed());
+        let mut schedule = crate::autoupdate::Schedule::starting(clock());
         loop {
             let mut asks = Vec::new();
-            let asked = wait_for_a_check(due, AUTO_UPDATE_ASK_POLL, || {
-                asks = crate::autoupdate::take_asks(root);
-                !asks.is_empty()
-            });
-            due = Instant::now() + AUTO_UPDATE_RECHECK;
+            let asked = wait_for_a_check(
+                AUTO_UPDATE_ASK_POLL,
+                || {
+                    asks = crate::autoupdate::take_asks(root);
+                    !asks.is_empty()
+                },
+                || {
+                    if UPDATE_NOT_INSTALLED.swap(false, AtomicOrdering::SeqCst) {
+                        schedule.could_not_install(clock());
+                    }
+                    schedule.is_due(clock(), kobo_hal::network::online)
+                },
+            );
             let chosen = crate::autoupdate::preferences(root);
             let plan = if asked {
                 let (plan, answer) =
@@ -12315,12 +12330,22 @@ fn watch_for_stale_software(sender: &Sender<Event>) {
                 for name in &asks {
                     crate::autoupdate::answer(root, name, &answer);
                 }
+                // What the owner asked for has its answer. When the reader
+                // next checks unasked is left as it was.
                 plan
+            } else if !chosen.cobalt && !chosen.apps {
+                schedule.checked(clock(), true);
+                continue;
             } else {
-                if !chosen.cobalt && !chosen.apps {
-                    continue;
+                let (plan, unread) =
+                    crate::autoupdate::plan(root, chosen, env!("CARGO_PKG_VERSION"));
+                schedule.checked(clock(), unread.is_empty());
+                for why in &unread {
+                    say(&format!(
+                        "a check for updates failed, to be made again: {why}"
+                    ));
                 }
-                crate::autoupdate::plan(root, chosen, env!("CARGO_PKG_VERSION"))
+                plan
             };
             if plan.is_empty() {
                 continue;
@@ -12625,19 +12650,25 @@ fn describe_shown(
 /// Waits until a check is due or somebody asks for one, whichever is first,
 /// and says whether it was asked for.
 ///
-/// The ask is a file, looked for every `poll`. That is one failed `unlink`
-/// every few seconds, which on this reader is nothing, against a check that
-/// was otherwise up to six hours away from an owner who had just asked.
-fn wait_for_a_check(due: Instant, poll: Duration, mut asked: impl FnMut() -> bool) -> bool {
+/// The ask is a file and the time is read from the kernel, both looked at
+/// every `poll`. That is a few short system calls every few seconds, which on
+/// this reader is nothing, against a check that was otherwise up to six hours
+/// away from an owner who had just asked. The time cannot be slept towards
+/// instead: a thread's sleep stops while the reader is asleep, and Wi-Fi
+/// coming back is not a time.
+fn wait_for_a_check(
+    poll: Duration,
+    mut asked: impl FnMut() -> bool,
+    mut due: impl FnMut() -> bool,
+) -> bool {
     loop {
         if asked() {
             return true;
         }
-        let left = due.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if due() {
             return false;
         }
-        thread::sleep(left.min(poll));
+        thread::sleep(poll);
     }
 }
 
