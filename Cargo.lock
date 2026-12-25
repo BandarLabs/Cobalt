@@ -1276,6 +1276,7 @@ name = "kobo-fanshelf"
 version = "0.3.87"
 dependencies = [
  "kobo-bookview",
+ "kobo-doc",
  "kobo-read",
  "kobo-sdk",
  "kobo-ui",

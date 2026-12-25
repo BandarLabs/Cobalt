@@ -43,6 +43,8 @@ pub struct Work {
     pub total_chapters: Option<u16>,
     pub complete: bool,
     pub updated: String,
+    /// Where AO3 serves the work's file: its EPUB, or its HTML while AO3 makes
+    /// no EPUBs. See [`crate::download`].
     pub epub: String,
     pub download: DownloadState,
     pub adult: bool,
@@ -230,7 +232,9 @@ pub fn parse_work_page(id: &str, body: &str) -> ParsedWork {
     let chapter_text = dd_class_text(body, "chapters", 32).unwrap_or_else(|| "1/1".into());
     let (chapters, total_chapters) = parse_chapters(&chapter_text);
     let complete = total_chapters.is_some_and(|total| chapters >= total);
-    let epub = epub_url(body).unwrap_or_default();
+    let epub = download_url(body, ".epub")
+        .or_else(|| download_url(body, ".html"))
+        .unwrap_or_default();
 
     if title.trim().is_empty() || epub.is_empty() {
         return ParsedWork::Malformed;
@@ -271,7 +275,8 @@ fn number(text: &str) -> Option<u16> {
     digits.parse().ok()
 }
 
-fn epub_url(body: &str) -> Option<String> {
+/// The address of the work's file of one kind, from the page's download menu.
+fn download_url(body: &str, extension: &str) -> Option<String> {
     let mut rest = body;
     while let Some(at) = rest.find("href=") {
         rest = &rest[at + 5..];
@@ -283,7 +288,8 @@ fn epub_url(body: &str) -> Option<String> {
         let end = rest.find(quote)?;
         let href = decode_entities(&rest[..end]);
         rest = &rest[end + 1..];
-        if !href.contains("/downloads/") || !href.contains(".epub") {
+        let path = href.split(['?', '#']).next().unwrap_or_default();
+        if !path.contains("/downloads/") || !path.ends_with(extension) {
             continue;
         }
         let absolute = if href.starts_with("https://") || href.starts_with("http://") {
@@ -441,7 +447,7 @@ fn attribute_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     Some(&tail[..tail.find(quote)?])
 }
 
-fn plain(html: &str, limit: usize) -> String {
+pub(super) fn plain(html: &str, limit: usize) -> String {
     let mut text = String::with_capacity(html.len().min(limit));
     let mut in_tag = false;
     for character in html.chars() {
@@ -933,6 +939,33 @@ mod tests {
         assert_eq!(work.warnings, "No Archive Warnings Apply");
         assert_eq!(work.chapters_label(), "12/? WIP");
         assert!(work.epub.ends_with(".epub?updated_at=1"));
+    }
+
+    /// AO3 came back from its November 2026 outage offering HTML alone, and a
+    /// page with no EPUB in its menu was read as no work at all.
+    #[test]
+    fn a_work_offered_only_as_html_is_still_a_work_and_an_epub_is_taken_first() {
+        let html = WORK.replace(
+            r#"<a href="/downloads/4242/The_Lantern_Library.epub?updated_at=1">EPUB</a>"#,
+            r#"<a href="/downloads/4242/The_Lantern_Library.html?updated_at=1">HTML</a>"#,
+        );
+        let ParsedWork::Work(work) = parse_work_page("4242", &html) else {
+            panic!("work was not parsed");
+        };
+        assert!(work
+            .epub
+            .ends_with("/The_Lantern_Library.html?updated_at=1"));
+
+        let both = html.replace(
+            "</body>",
+            r#"<a href="/downloads/4242/The_Lantern_Library.epub?updated_at=1">EPUB</a></body>"#,
+        );
+        let ParsedWork::Work(work) = parse_work_page("4242", &both) else {
+            panic!("work was not parsed");
+        };
+        assert!(work
+            .epub
+            .ends_with("/The_Lantern_Library.epub?updated_at=1"));
     }
 
     #[test]
