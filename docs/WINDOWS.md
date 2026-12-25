@@ -148,14 +148,24 @@ contain the device archive or its signed release metadata. In that case the
 companion can show a connected reader and allow removal, but cannot offer
 **Link this computer**, and unplugging returns to Setup.
 
-After verifying and extracting the stable Windows host archive as above,
-prepare the matching signed device release with the repository's
-[Windows setup helper](../tools/windows-setup.ps1). From PowerShell in a
-checkout of Cobalt:
+Use the **stable Windows release** of `kobo.exe` (a version from a
+`vX.Y.Z` release, not `beta-vX.Y.Z`). The helper downloads the matching
+stable device archive; a beta executable may result in HTTP 404. Verify
+and extract the stable Windows host archive as described above.
+
+Download just the [Windows setup helper](../tools/windows-setup.ps1):
+open its GitHub file page, choose **Raw** (or **Download raw file**), and
+save the file as `windows-setup.ps1`. No repository checkout is required.
+Review the script from the trusted Cobalt repository before running it.
+
+Open PowerShell in the folder where you saved the script:
 
 ```powershell
-.\tools\windows-setup.ps1 -KoboExe 'C:\path\to\kobo.exe'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\windows-setup.ps1" -KoboExe 'C:\path\to\kobo.exe'
 ```
+
+This execution policy applies only to the new PowerShell process; it does
+not change your system or user policy.
 
 The helper verifies the manifest using the already verified `kobo.exe`,
 checks the device archive's length and SHA-256, and launches the browser
@@ -169,7 +179,8 @@ data and unrelated NickelMenu entries, but replaces the reader's existing
 SSH authorized keys with the key for this computer. Eject using File
 Explorer, let the reader restart, then open Cobalt on the same Wi-Fi and
 follow the pairing instructions. If setup ends without saving a reader, run
-`kobo.exe pair` from the directory containing the executable.
+`kobo.exe pair` from the directory containing the executable. Verify the
+reader is discoverable with `kobo.exe readers find`.
 
 Use `-PrepareOnly` to download and verify the release without opening the
 companion. To run setup directly rather than using the browser, use
