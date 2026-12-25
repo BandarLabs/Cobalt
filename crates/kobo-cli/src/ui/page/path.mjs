@@ -9,7 +9,7 @@
 // command's own wording: the command writes for somebody reading a
 // terminal, and this is for somebody who will never open one.
 
-import { elapsed } from "./logic.mjs";
+import { elapsed, interpolate } from "./logic.mjs";
 
 // How long a Kobo may sit plugged in and unconnected before the page stops
 // assuming Connect is about to be tapped and says what else it could be.
@@ -78,13 +78,15 @@ export function installSteps(stage) {
 // plugged in, so a page opened afterwards says both. `plugged` is for the
 // page that has waited a while to see the cable come out and has not: it
 // stops waiting and says so as the first step.
-export function onTheKobo(menuCorner, plugged = false) {
-  const corner = menuCorner ? `at the ${menuCorner}` : "at the bottom right (the top left on an older Kobo)";
+export function onTheKobo(menuCorner, plugged = false, message = interpolate) {
+  const corner = menuCorner === "top left" ? message("at the top left")
+    : menuCorner === "bottom right" ? message("at the bottom right")
+    : message("at the bottom right (the top left on an older Kobo)");
   return [
     plugged ? "Unplug it, if it is still plugged in." : null,
     "Wait about a minute while it restarts. It shows Updating, then its home screen.",
     "Join Wi-Fi on it, if it is not on already.",
-    `Open the menu ${corner} and choose Cobalt.`,
+    message("Open the menu {0} and choose Cobalt.", corner),
   ].filter(Boolean);
 }
 

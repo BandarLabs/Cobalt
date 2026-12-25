@@ -36,10 +36,10 @@ struct AppPanel: View {
                     .disabled(session.active != nil || store.panels.job?.running == true || store.send.job?.running == true)
             }
         }
-        .navigationTitle(app.title)
+        .navigationTitle(app.title.cobaltText)
         .toolbar {
             if store.sendableReaders.count > 1 {
-                Picker("Reader", selection: Binding(get: { store.panelReader ?? "" }, set: { name in
+                Picker("Reader".cobaltText, selection: Binding(get: { store.panelReader ?? "" }, set: { name in
                     store.sendTo(reader: name)
                     store.settlePanels()
                 })) {
@@ -94,8 +94,8 @@ private struct ToolHeader: View {
                 .frame(width: 40)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(intro.title).font(Faces.reader(23)).accessibilityAddTraits(.isHeader)
-                Text(intro.detail)
+                Text(intro.title.cobaltText).font(Faces.reader(23)).accessibilityAddTraits(.isHeader)
+                Text(intro.detail.cobaltText)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -143,7 +143,7 @@ struct PanelJobRow: View {
             if job.running {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(job.title)
+                    Text(job.title.cobaltText)
                     Spacer(minLength: 8)
                     Elapsed(Said.elapsed(store.clock.timeIntervalSince(job.began)))
                 }
@@ -155,7 +155,7 @@ struct PanelJobRow: View {
                     Button("OK") { store.dismissPanelJob() }
                 }
             } else {
-                Notice("\(job.title) failed.", detail: job.whyFailed, kind: .caution) {
+                Notice(InterfaceLanguage.format("{0} failed.", "\(job.title)"), detail: job.whyFailed, kind: .caution) {
                     Button("OK") { store.dismissPanelJob() }
                 }
             }
@@ -176,20 +176,22 @@ struct ReadAtRow<Value: Equatable & Sendable>: View {
 
     private func readAt(_ at: Date) -> String {
         let seconds = store.clock.timeIntervalSince(at)
-        return seconds < 60 ? "Updated just now" : "Updated \(Said.elapsed(seconds)) ago"
+        return seconds < 60 ? "Updated just now".cobaltText : InterfaceLanguage.format("Updated {0} ago", "\(Said.elapsed(seconds))")
     }
 
     var body: some View {
         if !reading.busy, !reading.problem.isEmpty {
-            let last = reading.at.map { "Last updated " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
+            let last = reading.at.map {
+                InterfaceLanguage.format("Last updated {0}", InterfaceLanguage.timestamp($0))
+            } ?? ""
             Notice(reading.problem, detail: last, kind: .caution) {
-                Button("Try Again") { Task { await again() } }
+                Button("Try Again".cobaltText) { Task { await again() } }
             }
         } else {
             HStack(spacing: 8) {
                 if reading.busy {
                     ProgressView().controlSize(.small)
-                    Text(reading.at == nil ? "Loading…" : "Refreshing…")
+                    Text(reading.at == nil ? "Loading…".cobaltText : "Refreshing…".cobaltText)
                 } else if let at = reading.at {
                     Text(readAt(at))
                 }
@@ -198,7 +200,7 @@ struct ReadAtRow<Value: Equatable & Sendable>: View {
                     Button {
                         Task { await again() }
                     } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
+                        Label("Refresh".cobaltText, systemImage: "arrow.clockwise")
                     }
                     .buttonStyle(.borderless)
                     .fixedSize()
@@ -229,7 +231,7 @@ func chooseFiles(_ types: [UTType], many: Bool = true, folders: Bool = false, pr
     panel.allowsMultipleSelection = many
     panel.canChooseDirectories = folders
     panel.canChooseFiles = !folders
-    panel.prompt = prompt
+    panel.prompt = prompt.cobaltText
     return panel.runModal() == .OK ? panel.urls : []
 }
 
@@ -319,35 +321,35 @@ private struct FramePanel: View {
 
     var body: some View {
         Sections {
-            Section("Add Photos") {
+            Section("Add Photos".cobaltText) {
                 HStack(spacing: 8) {
                     PhotosPicker(selection: $photos, maxSelectionCount: 200, matching: .images, photoLibrary: .shared()) {
-                        Label("Choose from Photos…", systemImage: "photo.on.rectangle")
+                        Label("Choose from Photos…".cobaltText, systemImage: "photo.on.rectangle")
                     }
                     .buttonStyle(.borderedProminent)
                     Button {
                         files = chooseFiles([.image], folders: false)
                     } label: {
-                        Label("Choose Files…", systemImage: "folder")
+                        Label("Choose Files…".cobaltText, systemImage: "folder")
                     }
                     Spacer(minLength: 0)
                 }
                 .controlSize(.large)
                 .disabled(busy)
                 if chosen > 0 {
-                    LabeledContent("Selected", value: chosen == 1 ? "1 photo" : "\(chosen) photos")
-                    TextField("Album", text: $album, prompt: Text(today))
-                    Picker("Scaling", selection: $fit) {
-                        Text("Fill Screen").tag("crop")
-                        Text("Fit to Screen").tag("pad")
+                    LabeledContent("Selected".cobaltText, value: chosen == 1 ? "1 photo" : InterfaceLanguage.format("{0} photos", "\(chosen)"))
+                    TextField("Album".cobaltText, text: $album, prompt: Text(today))
+                    Picker("Scaling".cobaltText, selection: $fit) {
+                        Text("Fill Screen".cobaltText).tag("crop")
+                        Text("Fit to Screen".cobaltText).tag("pad")
                     }
                     .pickerStyle(.segmented)
-                    Toggle("Replace all photos on your Kobo", isOn: $replace)
+                    Toggle("Replace all photos on your Kobo".cobaltText, isOn: $replace)
                     HStack {
-                        Button("Preview Changes") { preview() }
+                        Button("Preview Changes".cobaltText) { preview() }
                         Spacer(minLength: 0)
-                        Button("Cancel") { reset() }
-                        Button(chosen == 1 ? "Send 1 Photo" : "Send \(chosen) Photos") {
+                        Button("Cancel".cobaltText) { reset() }
+                        Button(chosen == 1 ? "Send 1 Photo".cobaltText : InterfaceLanguage.format("Send {0} Photos", "\(chosen)")) {
                             if store.sendableReaders.count > 1 {
                                 askingReader = true
                             } else if replace {
@@ -370,8 +372,8 @@ private struct FramePanel: View {
                         destructive: replace
                     ) { reader in send(to: reader) }
                     .confirmationDialog("Replace the photos on your Kobo?", isPresented: $confirmingReplace) {
-                        Button("Replace", role: .destructive) { send() }
-                        Button("Cancel", role: .cancel) {}
+                        Button("Replace".cobaltText, role: .destructive) { send() }
+                        Button("Cancel".cobaltText, role: .cancel) {}
                     } message: {
                         Text(Self.replacing(store.panels.frame.value?.photos.count))
                     }
@@ -396,7 +398,7 @@ private struct FramePanel: View {
     static func replacing(_ onReader: Int?) -> String {
         switch onReader {
         case .some(1): return "This replaces the current photo with your selection."
-        case .some(let count) where count > 1: return "Only the photos you’re sending will remain. Your Kobo currently has \(count) photos."
+        case .some(let count) where count > 1: return InterfaceLanguage.format("Only the photos you’re sending will remain. Your Kobo currently has {0} photos.", "\(count)")
         default: return "Only the photos you’re sending will remain on your Kobo."
         }
     }
@@ -404,7 +406,7 @@ private struct FramePanel: View {
     /// The album photos go into when none is named: the day they were
     /// sent, so each sending stays together on the reader.
     private var today: String {
-        store.clock.formatted(.dateTime.day().month(.wide).year())
+        store.clock.formatted(.dateTime.day().month(.wide).year().locale(InterfaceLanguage.locale))
     }
 
     private func preview() {
@@ -451,18 +453,18 @@ private struct FrameShelfSection: View {
         Section {
             if let shelf = store.panels.frame.value {
                 if shelf.photos.isEmpty, store.panels.frame.problem.isEmpty, !store.panels.frame.busy {
-                    Text("No photos on your Kobo yet.").foregroundStyle(.secondary)
+                    Text("No photos on your Kobo yet.".cobaltText).foregroundStyle(.secondary)
                 }
                 ForEach(shelf.albums, id: \.name) { album in
                     VStack(alignment: .leading, spacing: 8) {
-                        LabeledContent(album.name, value: album.photos.count == 1 ? "1 photo" : "\(album.photos.count) photos")
+                        LabeledContent(album.name, value: album.photos.count == 1 ? "1 photo" : InterfaceLanguage.format("{0} photos", "\(album.photos.count)"))
                         LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                             ForEach(album.photos) { photo in
                                 FrameTile(photo: photo, data: store.panels.thumbnails[photo.id], selected: selection.contains(photo.id)) {
                                     if selection.contains(photo.id) { selection.remove(photo.id) } else { selection.insert(photo.id) }
                                 }
                                 .contextMenu {
-                                    Button(selection.contains(photo.id) && selection.count > 1 ? "Delete \(selection.count) Photos…" : "Delete…") {
+                                    Button(selection.contains(photo.id) && selection.count > 1 ? InterfaceLanguage.format("Delete {0} Photos…", "\(selection.count)") : "Delete…".cobaltText) {
                                         if !selection.contains(photo.id) { selection = [photo.id] }
                                         confirmingDelete = true
                                     }
@@ -475,30 +477,30 @@ private struct FrameShelfSection: View {
                 }
                 if !selection.isEmpty {
                     HStack {
-                        Text(selection.count == 1 ? "1 photo selected" : "\(selection.count) photos selected")
+                        Text(selection.count == 1 ? "1 photo selected".cobaltText : InterfaceLanguage.format("{0} photos selected", "\(selection.count)"))
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 8)
-                        Button("Deselect All") { selection = [] }
-                        Button(selection.count == 1 ? "Delete 1 Photo…" : "Delete \(selection.count) Photos…") { confirmingDelete = true }
+                        Button("Deselect All".cobaltText) { selection = [] }
+                        Button(selection.count == 1 ? "Delete 1 Photo…".cobaltText : InterfaceLanguage.format("Delete {0} Photos…", "\(selection.count)")) { confirmingDelete = true }
                     }
                     .disabled(changing)
                 }
             }
             if let waiting = store.panels.frameWaiting {
-                Text("\(waiting) is queued in Send to Kobo until your Kobo reconnects.")
+                Text(InterfaceLanguage.format("{0} is queued in Send to Kobo until your Kobo reconnects.", "\(waiting)"))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ReadAtRow(reading: store.panels.frame) { await store.loadFrame() }
         } header: {
-            Text("On Your Kobo")
+            Text("On Your Kobo".cobaltText)
         }
-        .confirmationDialog(selection.count == 1 ? "Delete 1 photo from your Kobo?" : "Delete \(selection.count) photos from your Kobo?", isPresented: $confirmingDelete) {
-            Button("Delete", role: .destructive) {
+        .confirmationDialog(selection.count == 1 ? "Delete 1 photo from your Kobo?" : InterfaceLanguage.format("Delete {0} photos from your Kobo?", "\(selection.count)"), isPresented: $confirmingDelete) {
+            Button("Delete".cobaltText, role: .destructive) {
                 let chosen = Array(selection)
                 Task { await store.removeFramePhotos(chosen) }
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel".cobaltText, role: .cancel) {}
         }
         .onChange(of: store.panels.frame.value) { shelf in
             // A photo that is gone, by this change or another, is no
@@ -556,7 +558,7 @@ private struct FrameTile: View {
 
     private var taken: String {
         guard let seconds = photo.taken, seconds > 0 else { return " " }
-        return Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(.dateTime.day().month(.abbreviated).year(.twoDigits))
+        return Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(.dateTime.day().month(.abbreviated).year(.twoDigits).locale(InterfaceLanguage.locale))
     }
 }
 
@@ -578,9 +580,9 @@ private struct MusicStandPanel: View {
 
     var body: some View {
         Sections {
-            Section("Add Scores") {
+            Section("Add Scores".cobaltText) {
                 HStack {
-                    Button("Choose Sheet Music…") {
+                    Button("Choose Sheet Music…".cobaltText) {
                         files = chooseFiles([.pdf, .png, .jpeg])
                     }
                     .buttonStyle(.borderedProminent)
@@ -589,17 +591,17 @@ private struct MusicStandPanel: View {
                     Spacer(minLength: 0)
                 }
                 if !files.isEmpty {
-                    LabeledContent("Chosen", value: summary)
+                    LabeledContent("Chosen".cobaltText, value: summary)
                     if !pages.isEmpty {
-                        TextField("Title", text: $title, prompt: Text("Required for images"))
+                        TextField("Title".cobaltText, text: $title, prompt: Text("Required for images".cobaltText))
                     }
-                    Toggle("Replace all scores on your Kobo", isOn: $replace)
+                    Toggle("Replace all scores on your Kobo".cobaltText, isOn: $replace)
                     HStack {
-                        Button("Preview Changes") { preview() }
+                        Button("Preview Changes".cobaltText) { preview() }
                         .disabled(!pages.isEmpty && cleanTitle.isEmpty)
                         Spacer(minLength: 0)
-                        Button("Cancel") { reset() }
-                        Button(replace ? "Review and Send…" : "Send Scores") {
+                        Button("Cancel".cobaltText) { reset() }
+                        Button(replace ? "Review and Send…".cobaltText : "Send Scores".cobaltText) {
                             if store.sendableReaders.count > 1 { askingReader = true }
                             else if replace { confirmingReplace = true }
                             else { send() }
@@ -612,29 +614,29 @@ private struct MusicStandPanel: View {
                     .whichKobo(asking: $askingReader, title: replace ? "Replace scores on which Kobo?" : WhichKobo.sendTitle,
                                message: replace ? replaceWarning : nil, destructive: replace) { reader in send(to: reader) }
                     .confirmationDialog("Replace all scores on your Kobo?", isPresented: $confirmingReplace) {
-                        Button("Replace Scores", role: .destructive) { send() }
-                        Button("Cancel", role: .cancel) {}
+                        Button("Replace Scores".cobaltText, role: .destructive) { send() }
+                        Button("Cancel".cobaltText, role: .cancel) {}
                     } message: { Text(replaceWarning) }
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
             }
             ListenSection()
-            Section("On Your Kobo") {
+            Section("On Your Kobo".cobaltText) {
                 if let shelf = store.panels.scores.value {
                     if shelf.scores.isEmpty, store.panels.scores.problem.isEmpty, !store.panels.scores.busy {
-                        Text("No scores on your Kobo yet.").foregroundStyle(.secondary)
+                        Text("No scores on your Kobo yet.".cobaltText).foregroundStyle(.secondary)
                     }
                     ForEach(shelf.scores) { score in
-                        LabeledContent(score.title, value: score.pages == 1 ? "1 page" : "\(score.pages) pages")
+                        LabeledContent(score.title, value: score.pages == 1 ? "1 page".cobaltText : InterfaceLanguage.format("{0} pages", "\(score.pages)"))
                             .contextMenu {
-                                Button("Remove from Music Stand") {
+                                Button("Remove from Music Stand".cobaltText) {
                                     Task { await store.changeReader("musicstand.rm", to: score.id) }
                                 }
                             }
                     }
                     ForEach(shelf.failures, id: \.input) { failure in
-                        Notice("Couldn’t open \(failure.input).", detail: failure.reason, kind: .caution)
+                        Notice(InterfaceLanguage.format("Couldn’t open {0}.", "\(failure.input)"), detail: failure.reason, kind: .caution)
                     }
                 }
                 ReadAtRow(reading: store.panels.scores) { await store.loadScores() }
@@ -646,8 +648,8 @@ private struct MusicStandPanel: View {
     private var summary: String {
         let pdfs = files.count - pages.count
         var parts: [String] = []
-        if pdfs > 0 { parts.append(pdfs == 1 ? "1 PDF" : "\(pdfs) PDFs") }
-        if !pages.isEmpty { parts.append(pages.count == 1 ? "1 page picture" : "\(pages.count) page pictures") }
+        if pdfs > 0 { parts.append(pdfs == 1 ? "1 PDF" : InterfaceLanguage.format("{0} PDFs", "\(pdfs)")) }
+        if !pages.isEmpty { parts.append(pages.count == 1 ? "1 page picture" : InterfaceLanguage.format("{0} page pictures", "\(pages.count)")) }
         return parts.joined(separator: ", ")
     }
 
@@ -718,10 +720,10 @@ private struct VaultPanel: View {
 
     var body: some View {
         Sections {
-            Section("Notes on This Mac") {
+            Section("Notes on This Mac".cobaltText) {
                 if !store.panels.vaults.isEmpty {
-                    Picker("Vault", selection: Binding(get: { folder ?? "" }, set: { choose($0.isEmpty ? nil : $0) })) {
-                        if folder == nil { Text("Choose a vault").tag("") }
+                    Picker("Vault".cobaltText, selection: Binding(get: { folder ?? "" }, set: { choose($0.isEmpty ? nil : $0) })) {
+                        if folder == nil { Text("Choose a vault".cobaltText).tag("") }
                         ForEach(store.panels.vaults) { vault in
                             Text(vault.name).tag(vault.path)
                         }
@@ -737,14 +739,14 @@ private struct VaultPanel: View {
                             .truncationMode(.middle)
                             .help(folder)
                         Spacer(minLength: 8)
-                        Button("Change Folder…", action: pickFolder)
+                        Button("Change Folder…".cobaltText, action: pickFolder)
                     }
-                    TextField("Exclude folders", text: $leaveOut, prompt: Text("Names separated by commas"))
-                    Toggle("Delete notes on Kobo that are missing from this folder", isOn: $replace)
+                    TextField("Exclude folders".cobaltText, text: $leaveOut, prompt: Text("Names separated by commas".cobaltText))
+                    Toggle("Delete notes on Kobo that are missing from this folder".cobaltText, isOn: $replace)
                     HStack {
                         Spacer(minLength: 0)
-                        Button("Preview Changes") { send(plan: true) }
-                        Button(replace ? "Review and Send…" : "Send Notes") {
+                        Button("Preview Changes".cobaltText) { send(plan: true) }
+                        Button(replace ? "Review and Send…".cobaltText : "Send Notes".cobaltText) {
                             if store.sendableReaders.count > 1 { askingReader = true }
                             else if replace { confirmingDeletion = true }
                             else { send(plan: false) }
@@ -757,28 +759,28 @@ private struct VaultPanel: View {
                         send(plan: false, to: reader)
                     }
                     .confirmationDialog("Send notes and delete missing notes?", isPresented: $confirmingDeletion) {
-                        Button("Send and Delete", role: .destructive) { send(plan: false) }
-                        Button("Cancel", role: .cancel) {}
+                        Button("Send and Delete".cobaltText, role: .destructive) { send(plan: false) }
+                        Button("Cancel".cobaltText, role: .cancel) {}
                     } message: { Text(removalWarning) }
                 } else {
-                    Button("Choose Folder…", action: pickFolder)
+                    Button("Choose Folder…".cobaltText, action: pickFolder)
                         .controlSize(.large)
                         .buttonStyle(.borderedProminent)
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
             }
-            Section("On Your Kobo") {
+            Section("On Your Kobo".cobaltText) {
                 if let shelf = store.panels.notes.value {
                     if shelf.notes.isEmpty {
                         if store.panels.notes.problem.isEmpty, !store.panels.notes.busy {
-                            Text("No notes on your Kobo yet.").foregroundStyle(.secondary)
+                            Text("No notes on your Kobo yet.".cobaltText).foregroundStyle(.secondary)
                         }
                     } else {
-                        LabeledContent("Notes", value: "\(shelf.notes.count)")
+                        LabeledContent("Notes".cobaltText, value: "\(shelf.notes.count)")
                         // Folder by folder only when there is more than one.
                         ForEach(shelf.folders.count > 1 ? shelf.folders : [], id: \.name) { folder in
-                            LabeledContent(folder.name.isEmpty ? "Top Level" : folder.name, value: "\(folder.count)")
+                            LabeledContent(folder.name.isEmpty ? "Top Level".cobaltText : folder.name, value: "\(folder.count)")
                         }
                     }
                 }
@@ -839,7 +841,7 @@ struct WhichKobo: ViewModifier {
             ForEach(store.sendableReaders, id: \.self) { name in
                 Button(name, role: destructive ? .destructive : nil) { send(name) }
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel".cobaltText, role: .cancel) {}
         } message: {
             if let message { Text(message) }
         }
@@ -877,9 +879,9 @@ private struct FlashcardsPanel: View {
 
     var body: some View {
         Sections {
-            Section("Import from Anki") {
+            Section("Import from Anki".cobaltText) {
                 HStack {
-                    Button("Import Deck…") {
+                    Button("Import Deck…".cobaltText) {
                         if let deck = chooseFiles(Self.decks, many: false).first {
                             Task { await store.offer(file: deck) }
                         }
@@ -887,7 +889,7 @@ private struct FlashcardsPanel: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .disabled(busy)
-                    Text("Choose a deck (.apkg) or a collection (.colpkg).")
+                    Text("Choose a deck (.apkg) or a collection (.colpkg).".cobaltText)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -895,31 +897,31 @@ private struct FlashcardsPanel: View {
                 ForEach(downloads.arrived, id: \.self) { deck in
                     LabeledContent(deck.lastPathComponent) {
                         HStack {
-                            Button("Import") {
+                            Button("Import".cobaltText) {
                                 downloads.take(deck)
                                 Task { await store.offer(file: deck) }
                             }
                             .disabled(busy)
-                            Button("Ignore") { downloads.take(deck) }
+                            Button("Ignore".cobaltText) { downloads.take(deck) }
                         }
                     }
                 }
                 if case .uploading(let name, let size, let sent) = store.send.file, Self.isDeck(name) {
-                    ProgressView("Preparing \(name)", value: Double(sent), total: Double(max(size, 1)))
+                    ProgressView(InterfaceLanguage.format("Preparing {0}", "\(name)"), value: Double(sent), total: Double(max(size, 1)))
                 }
                 if case .asking(let upload, _) = store.send.file, upload.app?.name == "flashcards" {
-                    Text("Sending \(upload.name) replaces every deck on your Kobo. Your review log is kept.")
+                    Text(InterfaceLanguage.format("Sending {0} replaces every deck on your Kobo. Your review log is kept.", "\(upload.name)"))
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
-                        Button("Cancel", role: .cancel) { store.cancelFile() }
-                        Button("Replace All Decks", role: .destructive) { Task { await store.confirmFile() } }
+                        Button("Cancel".cobaltText, role: .cancel) { store.cancelFile() }
+                        Button("Replace All Decks".cobaltText, role: .destructive) { Task { await store.confirmFile() } }
                     }
                 }
                 if let job = sending {
                     if job.running {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text(job.title)
+                            Text(job.title.cobaltText)
                         }
                     } else if job.ok == true {
                         let result = job.text.split(separator: "\n").last { $0.hasPrefix("Flashcards: ") }
@@ -932,25 +934,25 @@ private struct FlashcardsPanel: View {
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
-                        Notice("\(job.title) failed.", detail: job.whyFailed, kind: .caution)
+                        Notice(InterfaceLanguage.format("{0} failed.", "\(job.title)"), detail: job.whyFailed, kind: .caution)
                     }
                 }
                 if case .idle(let problem) = store.send.file, !problem.isEmpty {
                     Notice(problem, kind: .caution)
                 }
             }
-            Section("Find Decks") {
+            Section("Find Decks".cobaltText) {
                 HStack(spacing: 8) {
-                    TextField("Search AnkiWeb", text: $search, prompt: Text("Search decks by topic"))
+                    TextField("Search AnkiWeb".cobaltText, text: $search, prompt: Text("Search decks by topic".cobaltText))
                         .textFieldStyle(.roundedBorder)
                         .labelsHidden()
                         .onSubmit(find)
-                    Button("Search AnkiWeb", action: find)
+                    Button("Search AnkiWeb".cobaltText, action: find)
                 }
-                Text("Download a deck from AnkiWeb, then choose Import Deck.")
+                Text("Download a deck from AnkiWeb, then choose Import Deck.".cobaltText)
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                Toggle("Suggest decks from Downloads", isOn: $downloads.on)
+                Toggle("Suggest decks from Downloads".cobaltText, isOn: $downloads.on)
             }
         }
     }
@@ -1040,10 +1042,10 @@ private struct BirdsPanel: View {
 
     var body: some View {
         Sections {
-            Section("Station") {
-                TextField("Address", text: $address, prompt: Text("http://localhost:8080"))
+            Section("Station".cobaltText) {
+                TextField("Address".cobaltText, text: $address, prompt: Text("http://localhost:8080"))
                     .disabled(listener?.running == true)
-                Toggle("Send new collages automatically", isOn: Binding(
+                Toggle("Send new collages automatically".cobaltText, isOn: Binding(
                     get: { listener?.running == true },
                     set: { on in
                         Task {
@@ -1057,9 +1059,9 @@ private struct BirdsPanel: View {
                 ))
                 .disabled(busy || listener == nil)
                 if let listener, listener.running {
-                    LabeledContent("Status", value: status(listener))
+                    LabeledContent("Status".cobaltText, value: status(listener))
                     if listener.state == "failing", let cause = listener.cause {
-                        Notice("Couldn’t update the collage.", detail: cause, kind: .caution)
+                        Notice("Couldn’t update the collage.".cobaltText, detail: cause, kind: .caution)
                     }
                 }
                 PanelJobRow()
@@ -1070,14 +1072,14 @@ private struct BirdsPanel: View {
             // deliveries work it is the same picture.
             if let listener, listener.running, listener.state == "working",
                let url = URL(string: (listener.source ?? source) + "/collage.png") {
-                Section("Preview") {
+                Section("Preview".cobaltText) {
                     AsyncImage(url: url) { phase in
                         switch phase {
                         case .success(let image):
                             image.resizable().scaledToFit()
-                                .accessibilityLabel("Bird collage")
+                                .accessibilityLabel("Bird collage".cobaltText)
                         case .failure:
-                            Text("Preview unavailable.").foregroundStyle(.secondary)
+                            Text("Preview unavailable.".cobaltText).foregroundStyle(.secondary)
                         default:
                             ProgressView().frame(maxWidth: .infinity, minHeight: 120)
                         }
@@ -1104,7 +1106,7 @@ private struct BirdsPanel: View {
         default:
             guard let at = listener.deliveredAt else { return "Listening" }
             let ago = store.clock.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(at)))
-            return "Last sent \(Said.elapsed(ago)) ago"
+            return InterfaceLanguage.format("Last sent {0} ago", "\(Said.elapsed(ago))")
         }
     }
 }
@@ -1123,31 +1125,31 @@ private struct PapertermPanel: View {
 
     var body: some View {
         Sections {
-            Section("On This Mac") {
+            Section("On This Mac".cobaltText) {
                 if let state {
-                    LabeledContent("Pairing", value: pairing(state))
-                    LabeledContent("Stream", value: stream(state))
-                    DisclosureGroup("Connection details") {
+                    LabeledContent("Pairing".cobaltText, value: pairing(state))
+                    LabeledContent("Stream".cobaltText, value: stream(state))
+                    DisclosureGroup("Connection details".cobaltText) {
                         if let hosts = pairedHosts(state) {
-                            LabeledContent("Paired addresses") {
+                            LabeledContent("Paired addresses".cobaltText) {
                                 Text(hosts).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        LabeledContent("Port", value: String(state.port))
+                        LabeledContent("Port".cobaltText, value: String(state.port))
                     }
                     if heldByAnother {
-                        Notice("Port \(String(state.port)) is in use. Close the app using it, then refresh.", kind: .caution)
+                        Notice(InterfaceLanguage.format("Port {0} is in use. Close the app using it, then refresh.", "\(String(state.port))"), kind: .caution)
                     }
                     if store.panels.streamInTheWay, state.running != nil {
-                        Notice("A session is using port \(String(state.port)).", detail: "Stop it to open a new one.", kind: .caution) {
-                            Button("Stop Stream") { Task { await store.stopStreamAndOpen() } }
-                            Button("Cancel") { store.keepStream() }
+                        Notice(InterfaceLanguage.format("A session is using port {0}.", "\(String(state.port))"), detail: "Stop it to open a new one.", kind: .caution) {
+                            Button("Stop Stream".cobaltText) { Task { await store.stopStreamAndOpen() } }
+                            Button("Cancel".cobaltText) { store.keepStream() }
                         }
                     }
                 }
                 HStack {
                     Spacer(minLength: 0)
-                    Button(state?.reaches == false ? "Pair and Open Terminal" : "Open Terminal") {
+                    Button(state?.reaches == false ? "Pair and Open Terminal".cobaltText : "Open Terminal".cobaltText) {
                         Task { await store.openPaperterm() }
                     }
                     .buttonStyle(.borderedProminent)
@@ -1182,19 +1184,19 @@ private struct PapertermPanel: View {
         guard state.paired, !state.pairedHosts.isEmpty else { return nil }
         let hosts = state.pairedHosts.joined(separator: ", ")
         if state.reaches { return hosts }
-        guard let now = state.address else { return "Paired at \(hosts)" }
-        return "Paired at \(hosts), this Mac is now at \(now)"
+        guard let now = state.address else { return InterfaceLanguage.format("Paired at {0}", "\(hosts)") }
+        return InterfaceLanguage.format("Paired at {0}, this Mac is now at {1}", "\(hosts)", "\(now)")
     }
 
     private func stream(_ state: PapertermState) -> String {
         guard let listener = state.listener else { return "Not running" }
         guard listener.stream else {
-            return listener.name.map { "In use by \($0)" } ?? "In use"
+            return listener.name.map { InterfaceLanguage.format("In use by {0}", "\($0)") } ?? "In use"
         }
         guard let since = listener.since else { return "Running" }
         let start = Date(timeIntervalSince1970: TimeInterval(since))
         let today = Calendar.current.isDate(start, inSameDayAs: store.clock)
-        return "Running since \(start.formatted(date: today ? .omitted : .abbreviated, time: .shortened))"
+        return InterfaceLanguage.format("Running since {0}", InterfaceLanguage.timestamp(start, today: today))
     }
 }
 
@@ -1215,7 +1217,7 @@ private struct SyncPanel: View {
 
     var body: some View {
         Sections {
-            Section("Folders on This Mac") {
+            Section("Folders on This Mac".cobaltText) {
                 ForEach(Self.folders, id: \.which) { folder in
                     let linked = sync?.folders.first { $0.which == folder.which }
                     LabeledContent {
@@ -1226,11 +1228,11 @@ private struct SyncPanel: View {
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
-                            Button(linked == nil ? "Choose…" : "Change…") { link(folder.which) }
+                            Button(linked == nil ? "Choose…".cobaltText : "Change…".cobaltText) { link(folder.which) }
                                 .disabled(busy)
                         }
                     } label: {
-                        Text(folder.title)
+                        Text(folder.title.cobaltText)
                         if let linked {
                             Text(state(linked))
                         }
@@ -1238,7 +1240,7 @@ private struct SyncPanel: View {
                 }
             }
             Section {
-                Toggle("Sync", isOn: Binding(
+                Toggle("Sync".cobaltText, isOn: Binding(
                     get: { sync?.running == true },
                     set: { on in Task { await store.helper(.syncthing, on ? "run" : "stop") } }
                 ))
@@ -1246,8 +1248,8 @@ private struct SyncPanel: View {
                 if sync?.running == true {
                     HStack {
                         Spacer(minLength: 0)
-                        Button("Pause") { Task { await store.helper(.syncthing, "pause") } }
-                        Button("Resume") { Task { await store.helper(.syncthing, "resume") } }
+                        Button("Pause".cobaltText) { Task { await store.helper(.syncthing, "pause") } }
+                        Button("Resume".cobaltText) { Task { await store.helper(.syncthing, "resume") } }
                     }
                     .disabled(busy)
                 }
@@ -1264,7 +1266,7 @@ private struct SyncPanel: View {
         if let at = folder.lastChange {
             parts.append("changed \(Said.elapsed(store.clock.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(at))))) ago")
         }
-        if folder.errors > 0 { parts.append(folder.errors == 1 ? "1 error" : "\(folder.errors) errors") }
+        if folder.errors > 0 { parts.append(folder.errors == 1 ? "1 error" : InterfaceLanguage.format("{0} errors", "\(folder.errors)")) }
         return parts.joined(separator: ", ")
     }
 

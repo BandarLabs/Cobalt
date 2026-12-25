@@ -56,14 +56,14 @@ struct SendPlace: View {
                 Sections {
                     Section {
                         Notice(problem.sentence, kind: .caution) {
-                            Button("Try Again") { Task { await store.loadSend() } }
+                            Button("Try Again".cobaltText) { Task { await store.loadSend() } }
                         }
                     }
                 }
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Looking for saved readers…").foregroundStyle(.secondary)
+                    Text("Looking for saved readers…".cobaltText).foregroundStyle(.secondary)
                 }
                 .padding(Metrics.margin)
             }
@@ -79,9 +79,9 @@ struct SendPlace: View {
                 Button {
                     Questions.chooseFile(store: store)
                 } label: {
-                    Label("Send File", systemImage: "doc.badge.plus")
+                    Label("Send File".cobaltText, systemImage: "doc.badge.plus")
                 }
-                .help("Choose a file to send to your Kobo")
+                .help("Choose a file to send to your Kobo".cobaltText)
                 .disabled(busy || store.send.info?.readers.isEmpty != false)
             }
         }
@@ -93,15 +93,15 @@ struct SendPlace: View {
     private var addressRow: some View {
         HStack(spacing: 8) {
             Image(systemName: "link").foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField("Article URL", text: $address, prompt: Text("Paste an article link"))
+            TextField("Article URL".cobaltText, text: $address, prompt: Text("Paste an article link".cobaltText))
                 .textFieldStyle(.roundedBorder)
                 .focused($addressFocused)
                 .onSubmit(sendAddress)
-                .accessibilityLabel("The page’s address")
-            Button("Send Article", action: sendAddress)
+                .accessibilityLabel("The page’s address".cobaltText)
+            Button("Send Article".cobaltText, action: sendAddress)
                 .buttonStyle(.bordered)
                 .disabled(busy || address.trimmingCharacters(in: .whitespaces).isEmpty)
-                .accessibilityLabel("Send the article")
+                .accessibilityLabel("Send the article".cobaltText)
         }
         .controlSize(.large)
         if !store.send.addressProblem.isEmpty {
@@ -112,14 +112,14 @@ struct SendPlace: View {
     @ViewBuilder
     private func destination(_ info: SendInfo) -> some View {
         if info.readers.isEmpty {
-            Notice("Set up a reader to send files.", detail: "You can save article links here until your Kobo is ready.") {
-                Button("Set Up Reader") { store.place = .reader }
+            Notice("Set up a reader to send files.".cobaltText, detail: "You can save article links here until your Kobo is ready.") {
+                Button("Set Up Reader".cobaltText) { store.place = .reader }
             }
         } else {
             HStack(spacing: 10) {
                 Image(systemName: "ipad.gen1").foregroundStyle(.secondary)
                 if info.readers.count > 1 {
-                    Picker("Send to", selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
+                    Picker("Send to".cobaltText, selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
                         ForEach(info.readers) { reader in
                             Text(reader.name).tag(reader.name)
                         }
@@ -127,13 +127,13 @@ struct SendPlace: View {
                     .disabled(busy)
                     .frame(maxWidth: 320)
                 } else if let reader = info.readers.first {
-                    Text(reader.name.lowercased() == "kobo" ? "Send to your Kobo" : "Send to \(reader.name)").font(Faces.reader(22))
+                    Text(reader.name.lowercased() == "kobo" ? "Send to your Kobo".cobaltText : InterfaceLanguage.format("Send to {0}", "\(reader.name)")).font(Faces.reader(22))
                 }
                 Spacer(minLength: 0)
             }
             let target = info.readers.count == 1 ? info.readers.first?.name : store.send.reader
             if store.wifiAppsReader == nil || store.wifiAppsReader != target {
-                Text("If your Kobo is offline, items wait here until it reconnects.")
+                Text("If your Kobo is offline, items wait here until it reconnects.".cobaltText)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -155,9 +155,9 @@ private struct PrintingSection: View {
         Section {
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("1. On your Kobo, open Cobalt Settings → Wi-Fi and turn on Print to Kobo. Keep it awake on the same network as this Mac.")
-                    Text("2. Add your Kobo in Printers & Scanners. In the app you’re printing from, choose File → Print and fit the page to the paper size.")
-                    Text("3. Tap Allow on your Kobo if you recognize this Mac. Find the pages in Books → Printed.")
+                    Text("1. On your Kobo, open Cobalt Settings → Wi-Fi and turn on Print to Kobo. Keep it awake on the same network as this Mac.".cobaltText)
+                    Text("2. Add your Kobo in Printers & Scanners. In the app you’re printing from, choose File → Print and fit the page to the paper size.".cobaltText)
+                    Text("3. Tap Allow on your Kobo if you recognize this Mac. Find the pages in Books → Printed.".cobaltText)
                     if let settings = URL(string: "x-apple.systempreferences:com.apple.Print-Scan-Settings.extension") {
                         Link("Open Printers & Scanners", destination: settings)
                     }
@@ -166,7 +166,7 @@ private struct PrintingSection: View {
                 .textSelection(.enabled)
                 .padding(.vertical, 4)
             } label: {
-                Label("Print to Kobo", systemImage: "printer")
+                Label("Print to Kobo".cobaltText, systemImage: "printer")
             }
         }
     }
@@ -198,10 +198,10 @@ private struct FileWell: View {
                     idle(problem)
                 case .uploading(let name, let size, let sent):
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Preparing \(name), \(Advice.fileSize(size))")
+                        Text(InterfaceLanguage.format("Preparing {0}, {1}", "\(name)", "\(Advice.fileSize(size))"))
                             .font(.headline)
                         ProgressView(value: Double(sent), total: Double(max(size, 1)))
-                            .accessibilityLabel("Preparing \(name)")
+                            .accessibilityLabel(InterfaceLanguage.format("Preparing {0}", "\(name)"))
                     }
                 case .asking(let upload, let to):
                     ask(upload, to: to)
@@ -224,15 +224,15 @@ private struct FileWell: View {
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(readers == 0 ? "Drop an article link" : "Drop a file or link here")
+                    Text(readers == 0 ? "Drop an article link".cobaltText : "Drop a file or link here".cobaltText)
                         .font(.title3.bold())
-                    Text(readers == 0 ? "Links are saved for later." : "Books, PDFs, comics and web articles")
+                    Text(readers == 0 ? "Links are saved for later.".cobaltText : "Books, PDFs, comics and web articles".cobaltText)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
                 if readers > 0 {
-                    Button("Choose File…") { Questions.chooseFile(store: store) }
+                    Button("Choose File…".cobaltText) { Questions.chooseFile(store: store) }
                         .controlSize(.large)
                         .buttonStyle(.borderedProminent)
                         .disabled(busy)
@@ -247,37 +247,37 @@ private struct FileWell: View {
         VStack(alignment: .leading, spacing: 10) {
             if let choices = upload.choices, !choices.isEmpty {
                 let chosen = choices.first { $0.name == to }
-                Text("\(upload.name) could go to more than one app.")
+                Text(InterfaceLanguage.format("{0} could go to more than one app.", "\(upload.name)"))
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
-                Picker("Send it to", selection: Binding(get: { to ?? "" }, set: { store.choose(app: $0) })) {
+                Picker("Send it to".cobaltText, selection: Binding(get: { to ?? "" }, set: { store.choose(app: $0) })) {
                     ForEach(choices) { app in
-                        Text(app.purpose.map { "\(app.title), for \($0)" } ?? app.title).tag(app.name)
+                        Text(app.purpose.map { InterfaceLanguage.format("{0}, for {1}", app.title.storeText, $0.cobaltText) } ?? app.title.storeText).tag(app.name)
                     }
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
                 if let chosen, let replaces = chosen.replaces {
-                    Text("Sending this file replaces the current \(replaces) in \(chosen.title).")
+                    Text(InterfaceLanguage.format("Sending this file replaces the current {0} in {1}.", replaces.cobaltText, chosen.title.storeText))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
-                    Button("Cancel", role: .cancel) { store.cancelFile() }
-                    Button(chosen?.replaces == nil ? "Send" : "Replace and Send") { Task { await store.confirmFile() } }
+                    Button("Cancel".cobaltText, role: .cancel) { store.cancelFile() }
+                    Button(chosen?.replaces == nil ? "Send".cobaltText : "Replace and Send".cobaltText) { Task { await store.confirmFile() } }
                         .buttonStyle(.borderedProminent)
                         .disabled(chosen == nil || busy)
                 }
             } else if let app = upload.app {
                 let replaces = app.replaces ?? "file"
-                Text("Sending \(upload.name) replaces the current \(replaces) in \(app.title).")
+                Text(InterfaceLanguage.format("Sending {0} replaces the current {1} in {2}.", upload.name, replaces.cobaltText, app.title.storeText))
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
-                    Button("Cancel", role: .cancel) { store.cancelFile() }
-                    Button("Replace and Send") { Task { await store.confirmFile() } }
+                    Button("Cancel".cobaltText, role: .cancel) { store.cancelFile() }
+                    Button("Replace and Send".cobaltText) { Task { await store.confirmFile() } }
                         .buttonStyle(.borderedProminent)
                         .disabled(busy)
                 }
@@ -301,20 +301,20 @@ private struct WaitingSection: View {
             }
         } header: {
             HStack(alignment: .firstTextBaseline) {
-                Text(Chrome.waitingHeading(readers: info.readers, chosen: store.send.reader))
+                Text(Chrome.waitingHeading(readers: info.readers, chosen: store.send.reader, language: InterfaceLanguage.presentation))
                 Spacer(minLength: 8)
                 if !info.waiting.isEmpty {
-                    Button("Send Now") { Task { await store.sendQueue() } }
+                    Button("Send Now".cobaltText) { Task { await store.sendQueue() } }
                         .controlSize(.small)
                         .disabled(busy)
-                        .help("Send queued items now. Wake your Kobo and open Cobalt first.")
+                        .help("Send queued items now. Wake your Kobo and open Cobalt first.".cobaltText)
                 }
             }
         } footer: {
             if let background = info.background, background.supported, !info.waiting.isEmpty {
                 // When it goes without being asked, which is the one thing
                 // somebody looking at a list of waiting things wants to know.
-                Text(background.on ? "Sends automatically when your Kobo reconnects, even if Cobalt is closed." : "Keep Cobalt open to send these items when your Kobo reconnects.")
+                Text(background.on ? "Sends automatically when your Kobo reconnects, even if Cobalt is closed.".cobaltText : "Keep Cobalt open to send these items when your Kobo reconnects.".cobaltText)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -330,7 +330,7 @@ private struct WaitingSection: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(Advice.waitingFacts(item, readers: info.readers.count, now: store.clock))
+                Text(Advice.waitingFacts(item, readers: info.readers.count, now: store.clock, language: InterfaceLanguage.presentation))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -347,13 +347,13 @@ private struct WaitingSection: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(busy || store.send.removing != nil)
-                .help("Remove this item without sending it.")
-                .accessibilityLabel("Remove \(item.title) from the queue")
+                .help("Remove this item without sending it.".cobaltText)
+                .accessibilityLabel(InterfaceLanguage.format("Remove {0} from the queue", "\(item.title)"))
             }
         }
         .contextMenu {
             if item.removable {
-                Button("Remove from Queue") { Task { await store.forget(waiting: item) } }
+                Button("Remove from Queue".cobaltText) { Task { await store.forget(waiting: item) } }
                     .disabled(busy || store.send.removing != nil)
             }
         }
@@ -390,17 +390,17 @@ private struct SentSection: View {
                 }
             } header: {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Recent Transfers")
+                    Text("Recent Transfers".cobaltText)
                     Spacer(minLength: 8)
                     if history.count > Self.first {
-                        Button(all ? "Show Fewer" : "Show All") { all.toggle() }
+                        Button(all ? "Show Fewer".cobaltText : "Show All".cobaltText) { all.toggle() }
                             .buttonStyle(.link)
                             .font(.callout)
                     }
                 }
             } footer: {
                 if history.prefix(Self.first).contains(where: { $0.kind == "book" && !$0.failed }) {
-                    Text("On your Kobo, look for new books in Books → Recent.")
+                    Text("On your Kobo, look for new books in Books → Recent.".cobaltText)
                 }
             }
         }
@@ -412,10 +412,10 @@ private struct SentSection: View {
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(item.failed ? Color.orange : Color.secondary)
                 .frame(width: 22)
-                .accessibilityLabel(item.failed ? "Not sent" : "Sent")
+                .accessibilityLabel(item.failed ? "Not sent".cobaltText : "Sent".cobaltText)
             VStack(alignment: .leading, spacing: 2) {
                 title(item)
-                Text(Advice.sentFacts(item, now: store.clock))
+                Text(Advice.sentFacts(item, now: store.clock, language: InterfaceLanguage.presentation))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 if let note = item.note, !note.isEmpty {
@@ -455,15 +455,15 @@ private struct BrowsersSection: View {
 
     var body: some View {
         if let list = store.browser.list {
-            Section("From Your Browser") {
+            Section("From Your Browser".cobaltText) {
                 if list.isEmpty {
-                    Text("Install Chrome, Edge, Brave, Chromium or Firefox to use Send to Kobo.")
+                    Text("Install Chrome, Edge, Brave, Chromium or Firefox to use Send to Kobo.".cobaltText)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(list) { browser in
                     LabeledContent {
-                        Text(Chrome.browserState(browser))
+                        Text(Chrome.browserState(browser).cobaltText)
                     } label: {
                         BrowserLabel(browser: browser)
                     }
@@ -471,7 +471,7 @@ private struct BrowsersSection: View {
                 if !list.isEmpty {
                     HStack {
                         Spacer(minLength: 0)
-                        Button("Browser Settings…") {
+                        Button("Browser Settings…".cobaltText) {
                             NSApp.sendAction(#selector(AppDelegate.showBrowserSettings(_:)), to: nil, from: nil)
                         }
                     }
@@ -524,8 +524,8 @@ struct SendStatus: View {
     var body: some View {
         if job.running {
             VStack(alignment: .leading, spacing: 8) {
-                Text(job.title).font(.headline)
-                ProgressView().progressViewStyle(.linear).accessibilityLabel(job.title)
+                Text(job.title.cobaltText).font(.headline)
+                ProgressView().progressViewStyle(.linear).accessibilityLabel(job.title.cobaltText)
                 details
             }
         } else if job.ok == true, let kept = store.stillWaiting(job) {
@@ -538,9 +538,9 @@ struct SendStatus: View {
         } else {
             Notice(job.whyFailed, kind: .caution)
             if Privacy.looksKeptOffNetwork(job.text) {
-                let advice = Privacy.localNetwork(origin: store.origin)
+                let advice = Privacy.localNetwork(origin: store.origin, language: InterfaceLanguage.presentation)
                 Notice(advice.headline, detail: advice.detail) {
-                    Button(advice.button) { NSWorkspace.shared.open(advice.settings) }
+                    Button(advice.button.cobaltText) { NSWorkspace.shared.open(advice.settings) }
                 }
             }
             details

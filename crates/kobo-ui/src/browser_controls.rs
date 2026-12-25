@@ -62,8 +62,9 @@ pub(super) fn scrollbar(
         kind: LayoutKind::BrowserScroll { fraction, of },
         // Keep the progress label in the layout for inspection even though
         // the narrow track draws the progress graphically.
-        text_lines: position
-            .map_or_else(Vec::new, |(page, total)| vec![format!("{page} of {total}")]),
+        text_lines: position.map_or_else(Vec::new, |(page, total)| {
+            vec![super::language::position(page, total)]
+        }),
     });
 }
 

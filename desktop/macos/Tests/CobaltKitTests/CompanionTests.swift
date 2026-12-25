@@ -2102,6 +2102,17 @@ struct FirstRunTests {
         }
         #expect(FirstRun.onTheReader(menuCorner: "top left")[2] == "Open the menu at the top left of its screen and choose Cobalt.")
         #expect(FirstRun.onTheReader(menuCorner: nil)[2].contains("bottom right"))
+        let language = DisplayLanguage { key in
+            switch key {
+            case "bottom right": return "unten rechts"
+            case "top left": return "oben links"
+            case "Open the menu at the {0} of its screen and choose Cobalt.":
+                return "Öffnen Sie das Menü {0} und wählen Sie Cobalt."
+            default: return key
+            }
+        }
+        #expect(FirstRun.onTheReader(menuCorner: nil, language: language)[2] == "Öffnen Sie das Menü unten rechts und wählen Sie Cobalt.")
+        #expect(FirstRun.onTheReader(menuCorner: "top left", language: language)[2].contains("oben links"))
     }
 }
 

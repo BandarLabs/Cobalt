@@ -14,24 +14,24 @@ struct WallabagPanel: View {
 
     var body: some View {
         Sections {
-            Section("Wallabag Server") {
-                TextField("Server", text: $server, prompt: Text("https://"))
-                TextField("Client ID", text: $client)
-                SecureField("Client secret", text: $secret)
+            Section("Wallabag Server".cobaltText) {
+                TextField("Server".cobaltText, text: $server, prompt: Text("https://"))
+                TextField("Client ID".cobaltText, text: $client)
+                SecureField("Client secret".cobaltText, text: $secret)
             }
-            Section("Account") {
-                TextField("Username or email", text: $username)
-                SecureField("Password", text: $password)
+            Section("Account".cobaltText) {
+                TextField("Username or email".cobaltText, text: $username)
+                SecureField("Password".cobaltText, text: $password)
                 HStack {
-                    Text("Your Kobo receives a sign-in token.").foregroundStyle(.secondary)
+                    Text("Your Kobo receives a sign-in token.".cobaltText).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Sign In") {
+                    Button("Sign In".cobaltText) {
                         let command = ToolCommand(["connect", "readlater", "--stdin", "--server", server,
                                                    "--client-id", client, "--username", username],
                                                   reader: target.reader, input: try? JSONEncoder().encode([secret, password]))
                         password = ""
                         secret = ""
-                        session.submit(target, "Signing in…", command, success: "Signed in. Open Read Later on \(target.reader).")
+                        session.submit(target, "Signing in…", command, success: InterfaceLanguage.format("Signed in. Open Read Later on {0}.", "\(target.reader)"))
                     }.buttonStyle(.borderedProminent)
                         .disabled([secret, password, username, client].contains("") || !server.hasPrefix("https://") || URL(string: server)?.host == nil)
                 }
@@ -49,7 +49,7 @@ struct AccessPanel: View {
     @State private var pem: URL?
     @State private var installing = false
     @State private var removing = false
-    private let names = ["openai", "anthropic", "gemini", "exa", "elevenlabs", "lichess", "ravelry"]
+    private let names = ["openai", "anthropic", "gemini", "exa", "elevenlabs", "lichess", "Needles".cobaltText, "ravelry"]
     private var command: String { certificate ? "trust" : "secret" }
     private var validName: Bool {
         !name.isEmpty && !name.hasPrefix("-") && name.count <= 64 &&
@@ -59,14 +59,14 @@ struct AccessPanel: View {
     var body: some View {
         Sections {
             Section {
-                Picker("Manage", selection: $certificate) {
-                    Text("API Keys").tag(false)
-                    Text("Certificates").tag(true)
+                Picker("Manage".cobaltText, selection: $certificate) {
+                    Text("API Keys".cobaltText).tag(false)
+                    Text("Certificates".cobaltText).tag(true)
                 }.pickerStyle(.segmented).labelsHidden()
                 HStack {
-                    TextField("Name", text: $name, prompt: Text(certificate ? "e.g. homeassistant" : "e.g. openai"))
+                    TextField("Name".cobaltText, text: $name, prompt: Text(InterfaceLanguage.format("e.g. {0}", certificate ? "homeassistant" : "openai")))
                     if !certificate {
-                        Menu("Service") {
+                        Menu("Service".cobaltText) {
                             ForEach(names, id: \.self) { key in Button(key) { name = key } }
                         }.fixedSize()
                     }
@@ -75,41 +75,44 @@ struct AccessPanel: View {
                     ToolFileRow(label: "PEM certificate", file: pem) {
                         if let file = chooseFiles([.data], many: false).first { pem = file }
                     }
-                    Text("Only trust a certificate from a server you manage or an administrator you know.")
+                    Text("Only trust a certificate from a server you manage or an administrator you know.".cobaltText)
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 } else {
-                    SecureField("API key", text: $value)
-                    Text("Chat uses openai, anthropic or gemini. Audiobooks uses exa, openai and elevenlabs. Use lichess for Lichess and ravelry for Needles.")
+                    SecureField("API key".cobaltText, text: $value)
+                    Text(InterfaceLanguage.format(
+                        "Chat: {0}. Audiobooks: {1}. Lichess: {2}. {3}: {4}.",
+                        "openai, anthropic, gemini", "exa, openai, elevenlabs", "lichess", "Needles".cobaltText, "ravelry"
+                    ))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
-                    Button("Remove…", role: .destructive) { removing = true }.disabled(!validName)
+                    Button("Remove…".cobaltText, role: .destructive) { removing = true }.disabled(!validName)
                     Spacer()
-                    Button(certificate ? "Trust Certificate…" : "Save Key…") { installing = true }
+                    Button(certificate ? "Trust Certificate…".cobaltText : "Save Key…".cobaltText) { installing = true }
                         .buttonStyle(.borderedProminent)
                         .disabled(!validName || (certificate ? pem == nil : value.isEmpty))
                 }
             }
-            Section("On \(target.reader)") {
-                Button(certificate ? "List Trusted Certificates" : "List Key Names") {
-                    session.submit(target, "Checking \(target.reader)…", ToolCommand([command, "list"], reader: target.reader))
+            Section(InterfaceLanguage.format("On {0}", "\(target.reader)")) {
+                Button(certificate ? "List Trusted Certificates".cobaltText : "List Key Names".cobaltText) {
+                    session.submit(target, InterfaceLanguage.format("Checking {0}…", "\(target.reader)"), ToolCommand([command, "list"], reader: target.reader))
                 }
             }
         }
         .onChange(of: certificate) { _ in name = ""; value = ""; pem = nil; session.clear(target) }
         .onChange(of: name) { _ in value = "" }
-        .alert("Save “\(name)” on \(target.reader)?", isPresented: $installing) {
-            Button("Cancel", role: .cancel) {}
-            Button(certificate ? "Trust" : "Save") { save() }
+        .alert(InterfaceLanguage.format("Save “{0}” on {1}?", "\(name)", "\(target.reader)"), isPresented: $installing) {
+            Button("Cancel".cobaltText, role: .cancel) {}
+            Button(certificate ? "Trust".cobaltText : "Save".cobaltText) { save() }
         } message: {
-            Text(certificate ? "Your Kobo will trust this certificate for secure connections. This replaces any certificate with the same name." : "This replaces any existing key with the same name.")
+            Text(certificate ? "Your Kobo will trust this certificate for secure connections. This replaces any certificate with the same name.".cobaltText : "This replaces any existing key with the same name.".cobaltText)
         }
-        .alert("Remove “\(name)” from \(target.reader)?", isPresented: $removing) {
-            Button("Cancel", role: .cancel) {}
-            Button("Remove", role: .destructive) {
-                session.submit(target, "Removing…", ToolCommand([command, "remove", name], reader: target.reader), success: "Removed \(name).")
+        .alert(InterfaceLanguage.format("Remove “{0}” from {1}?", "\(name)", "\(target.reader)"), isPresented: $removing) {
+            Button("Cancel".cobaltText, role: .cancel) {}
+            Button("Remove".cobaltText, role: .destructive) {
+                session.submit(target, "Removing…", ToolCommand([command, "remove", name], reader: target.reader), success: InterfaceLanguage.format("Removed {0}.", "\(name)"))
             }
-        } message: { Text("Apps that use it may stop connecting.") }
+        } message: { Text("Apps that use it may stop connecting.".cobaltText) }
     }
 
     private func save() {
@@ -121,7 +124,7 @@ struct AccessPanel: View {
             request = ToolCommand(["secret", "set", name, "--stdin"], reader: target.reader, input: Data(value.utf8))
             value = ""
         }
-        session.submit(target, "Saving…", request, success: "Saved \(name) on \(target.reader).")
+        session.submit(target, "Saving…", request, success: InterfaceLanguage.format("Saved {0} on {1}.", "\(name)", "\(target.reader)"))
     }
 }
 
@@ -141,22 +144,22 @@ struct ReceivePanel: View {
 
     var body: some View {
         Sections {
-            Section("From \(target.reader)") {
-                Picker("App", selection: $app) {
-                    Text("Choose an app").tag("")
+            Section(InterfaceLanguage.format("From {0}", "\(target.reader)")) {
+                Picker("App".cobaltText, selection: $app) {
+                    Text("Choose an app".cobaltText).tag("")
                     ForEach(candidates, id: \.self) { id in Text(title(id)).tag(id) }
                 }
                 if store.panelApps.contains(.fieldbook) {
-                    Button("Save a Fieldbook Checklist…") { store.panel = .fieldbook }
+                    Button("Save a Fieldbook Checklist…".cobaltText) { store.panel = .fieldbook }
                 }
                 HStack {
-                    Button("Refresh Apps") { Task { await store.loadPanelApps() } }
+                    Button("Refresh Apps".cobaltText) { Task { await store.loadPanelApps() } }
                     Spacer()
-                    Button("Save a Copy…") {
+                    Button("Save a Copy…".cobaltText) {
                         guard let folder = chooseFiles([], many: false, folders: true, prompt: "Save Here").first else { return }
-                        session.submit(target, "Receiving from \(title(app))…",
+                        session.submit(target, InterfaceLanguage.format("Receiving from {0}…", "\(title(app))"),
                                        ToolCommand(["export", "--app", app, "--out", folder.path], reader: target.reader),
-                                       success: "Saved a copy in \(folder.lastPathComponent).", show: folder)
+                                       success: InterfaceLanguage.format("Saved a copy in {0}.", "\(folder.lastPathComponent)"), show: folder)
                     }.buttonStyle(.borderedProminent).disabled(!candidates.contains(app))
                 }
             }

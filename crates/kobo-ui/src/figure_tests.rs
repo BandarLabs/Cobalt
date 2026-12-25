@@ -60,6 +60,7 @@ fn only_the_digits_are_put_on_a_cell() {
 fn the_box_the_clock_claims_does_not_change_as_it_counts() {
     let clock_rect = |time: &str| {
         let chrome = Chrome {
+            language: crate::language::Language::ENGLISH,
             back: false,
             notice: None,
             appearance: Appearance::Grey,

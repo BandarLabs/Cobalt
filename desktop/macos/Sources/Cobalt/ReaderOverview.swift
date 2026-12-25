@@ -13,45 +13,45 @@ struct ReaderOverview: View {
     var body: some View {
         Page {
             ReaderHeader(screen: nearby == nil ? .asleep : .launcher) {
-                Text(single?.name ?? "My readers")
+                Text(single?.name ?? "My readers".cobaltText)
                     .font(Faces.reader(26))
                     .accessibilityAddTraits(.isHeader)
                 HStack(spacing: 10) {
                     if let nearby {
                         let route = store.reader.onWifi[nearby]?.route ?? .wifi
                         let connection = route.name
-                        Label(single == nil ? "\(nearby) via \(connection)" : "Connected via \(connection)",
+                        Label(single == nil ? InterfaceLanguage.format("{0} via {1}", "\(nearby)", "\(connection)") : InterfaceLanguage.format("Connected via {0}", "\(connection)"),
                               systemImage: route.symbol)
                         if case .at(_, let battery?, _) = store.reader.onWifi[nearby] {
                             BatteryLevel(battery: battery)
                         }
                     } else if scanning {
                         ProgressView().controlSize(.small)
-                        Text("Looking for your Kobo…")
+                        Text("Looking for your Kobo…".cobaltText)
                     } else if !store.reader.scanError.isEmpty {
-                        Label("Couldn’t find readers", systemImage: "wifi.exclamationmark")
+                        Label("Couldn’t find readers".cobaltText, systemImage: "wifi.exclamationmark")
                     } else if single == nil, let name = store.panelReader, store.reader.onWifi[name] == .missing {
-                        Label("\(name) is offline", systemImage: "wifi.slash")
+                        Label(InterfaceLanguage.format("{0} is offline", "\(name)"), systemImage: "wifi.slash")
                     } else {
-                        Label("Offline", systemImage: "wifi.slash")
+                        Label("Offline".cobaltText, systemImage: "wifi.slash")
                     }
                 }
                 .font(.headline)
                 .foregroundStyle(nearby == nil ? Color.secondary : Color.primary)
                 if let nearby, case .at(_, let battery?, _) = store.reader.onWifi[nearby],
                    battery.percent <= 15, !battery.charging {
-                    Label("Battery low. Plug in your Kobo to keep it awake during transfers.", systemImage: "bolt.fill")
+                    Label("Battery low. Plug in your Kobo to keep it awake during transfers.".cobaltText, systemImage: "bolt.fill")
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if nearby == nil && !scanning && store.reader.scanError.isEmpty {
-                    Text("Wake your Kobo to reconnect over the same Wi-Fi or Tailscale. You can also use a USB data cable.")
+                    Text("Wake your Kobo to reconnect over the same Wi-Fi or Tailscale. You can also use a USB data cable.".cobaltText)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 10) {
                     if nearby != nil {
                         sendButton.buttonStyle(.borderedProminent)
-                        Button("Browse Apps", action: browse)
+                        Button("Browse Apps".cobaltText, action: browse)
                     } else {
                         ScanButton().buttonStyle(.borderedProminent)
                         sendButton
@@ -69,7 +69,7 @@ struct ReaderOverview: View {
                     }
                 }
                 if let single {
-                    Section("Reader Settings") {
+                    Section("Reader Settings".cobaltText) {
                         ForEach(ReaderSettingsTab.allCases) { tab in
                             Button {
                                 desk.settingsTab = tab
@@ -93,12 +93,12 @@ struct ReaderOverview: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    Section("Connection") {
+                    Section("Connection".cobaltText) {
                         if case .at(let address, _, let route) = store.reader.onWifi[single.name], route != .cable {
-                            LabeledContent("\(route.name) address") { Text(address).textSelection(.enabled) }
+                            LabeledContent(InterfaceLanguage.format("{0} address", "\(route.name)")) { Text(address).textSelection(.enabled) }
                         }
                         HStack {
-                            Menu("More Actions") {
+                            Menu("More Actions".cobaltText) {
                                 ReaderOptions(link: single)
                             }
                             .fixedSize()
@@ -110,12 +110,12 @@ struct ReaderOverview: View {
                     SavedReaders(showScan: nearby != nil)
                 }
                 if let info = store.send.info, !info.waiting.isEmpty {
-                    Section("Transfers") {
+                    Section("Transfers".cobaltText) {
                         LabeledContent {
-                            Button("View Queue") { store.place = .send }
+                            Button("View Queue".cobaltText) { store.place = .send }
                         } label: {
-                            Text(info.waiting.count == 1 ? "1 item waiting" : "\(info.waiting.count) items waiting")
-                            Text("Open Cobalt on your Kobo to receive queued items.")
+                            Text(info.waiting.count == 1 ? "1 item waiting".cobaltText : InterfaceLanguage.format("{0} items waiting", "\(info.waiting.count)"))
+                            Text("Open Cobalt on your Kobo to receive queued items.".cobaltText)
                         }
                     }
                 }
@@ -127,7 +127,7 @@ struct ReaderOverview: View {
         Button {
             store.place = .send
         } label: {
-            Label("Send to Kobo", systemImage: "paperplane.fill")
+            Label("Send to Kobo".cobaltText, systemImage: "paperplane.fill")
         }
     }
 
@@ -147,10 +147,10 @@ struct ScanButton: View {
         Button {
             Task { await store.lookForSavedReaders(again: true) }
         } label: {
-            Label(busy ? "Scanning…" : "Find Readers", systemImage: "arrow.clockwise")
+            Label(busy ? "Scanning…".cobaltText : "Find Readers".cobaltText, systemImage: "arrow.clockwise")
         }
         .disabled(busy)
-        .help("Look for saved readers over Wi-Fi or USB")
+        .help("Look for saved readers over Wi-Fi or USB".cobaltText)
     }
 }
 
@@ -159,8 +159,8 @@ struct ReaderOptions: View {
     var link: SavedLink
 
     var body: some View {
-        Button("Rename…") { Questions.askToRename(link.name, store: store) }
-        Button("Forget…", role: .destructive) { Questions.askToForget(link.name, store: store) }
+        Button("Rename…".cobaltText) { Questions.askToRename(link.name, store: store) }
+        Button("Forget…".cobaltText, role: .destructive) { Questions.askToForget(link.name, store: store) }
     }
 }
 
@@ -192,29 +192,29 @@ struct ConnectReader: View {
     var body: some View {
         Page {
             ReaderHeader(screen: .connect) {
-                Text(tap ? "Tap Connect on your Kobo" : desk.addingReader ? "Add a Kobo" : "Set up your Kobo")
+                Text(tap ? "Tap Connect on your Kobo".cobaltText : desk.addingReader ? "Add a Kobo".cobaltText : "Set up your Kobo".cobaltText)
                     .font(Faces.reader(26))
                     .accessibilityAddTraits(.isHeader)
-                Text(tap ? "Your Mac found a Kobo. Allow USB access on its screen to continue." :
-                     "Use a USB data cable to connect your Kobo to this Mac. Tap Connect on the Kobo screen.")
+                Text(tap ? "Your Mac found a Kobo. Allow USB access on its screen to continue.".cobaltText :
+                     "Use a USB data cable to connect your Kobo to this Mac. Tap Connect on the Kobo screen.".cobaltText)
                     .fixedSize(horizontal: false, vertical: true)
-                Label(tap ? "Waiting for access" : "Waiting for a USB connection",
+                Label(tap ? "Waiting for access".cobaltText : "Waiting for a USB connection".cobaltText,
                       systemImage: tap ? "hand.tap" : "cable.connector")
                     .foregroundStyle(.secondary)
                     .padding(.top, 5)
             }
             Sections {
-                Section("What happens next") {
+                Section("What happens next".cobaltText) {
                     step("arrow.down.circle", "Check compatibility", "Review your model, firmware and installation details before making changes.")
                     step("wifi", "Open Cobalt on your Kobo", "Unplug when prompted. Wait one minute after restart, then connect to Wi-Fi and open Cobalt.")
                     step("paperplane", "Send books and install apps", "Manage books, apps and settings from this Mac over Wi-Fi.")
                 }
                 Section {
-                    DisclosureGroup("Kobo not showing up?", isExpanded: $help) {
+                    DisclosureGroup("Kobo not showing up?".cobaltText, isExpanded: $help) {
                         ForEach(FirstRun.connectCauses, id: \.self) { text in
-                            Text(text).fixedSize(horizontal: false, vertical: true)
+                            Text(text.cobaltText).fixedSize(horizontal: false, vertical: true)
                         }
-                        Text("If the Connect prompt disappeared, unplug your Kobo and reconnect it.")
+                        Text("If the Connect prompt disappeared, unplug your Kobo and reconnect it.".cobaltText)
                     }
                     .onChange(of: tap) { _ in help = false }
                     .task(id: tap) {
@@ -229,10 +229,10 @@ struct ConnectReader: View {
             HStack {
                 Spacer()
                 if desk.addingReader {
-                    Button("Cancel Setup", role: .cancel) { desk.arrival = nil }
+                    Button("Cancel Setup".cobaltText, role: .cancel) { desk.arrival = nil }
                         .keyboardShortcut(.cancelAction)
                 } else {
-                    Button("Browse Apps") { store.place = .apps }
+                    Button("Browse Apps".cobaltText) { store.place = .apps }
                         .buttonStyle(.link)
                 }
             }
@@ -245,8 +245,8 @@ struct ConnectReader: View {
         HStack(spacing: 12) {
             Image(systemName: icon).font(.title2).foregroundStyle(.secondary).frame(width: 26)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.headline)
-                Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(title.cobaltText).font(.headline)
+                Text(detail.cobaltText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.vertical, 3)

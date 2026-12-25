@@ -73,27 +73,27 @@ struct ReaderPlace: View {
                    store.reader.plan == nil, store.reader.repair == nil, store.errand.open == nil,
                    !store.awaitingReader {
                     Button { desk.startAdding(store) } label: {
-                        Label("Add Reader", systemImage: "plus")
+                        Label("Add Reader".cobaltText, systemImage: "plus")
                     }
                     .labelStyle(.titleAndIcon)
                     .disabled(store.reader.planning || store.reader.ejecting)
-                    .help("Set up another Kobo with this Mac")
+                    .help("Set up another Kobo with this Mac".cobaltText)
                 }
                 if case .one(_, let among) = store.chosen, !among.isEmpty, store.reader.job == nil {
                     Button {
                         store.chooseAnother()
                     } label: {
-                        Label("Choose Another Reader", systemImage: "arrow.left.arrow.right")
+                        Label("Choose Another Reader".cobaltText, systemImage: "arrow.left.arrow.right")
                     }
-                    .help("Choose a different Kobo")
+                    .help("Choose a different Kobo".cobaltText)
                 }
                 if let reader = store.chosen.reader, store.computer?.ejects == true {
                     Button {
                         Task { await store.eject(volume: reader.volume) }
                     } label: {
-                        Label("Eject", systemImage: "eject")
+                        Label("Eject".cobaltText, systemImage: "eject")
                     }
-                    .help("Eject the \(reader.model) so it can be unplugged")
+                    .help(InterfaceLanguage.format("Eject the {0} so it can be unplugged", "\(reader.model)"))
                     .disabled(store.reader.ejecting || store.running.contains { $0.kind == .reader })
                 }
             }
@@ -108,11 +108,11 @@ private struct NoReader: View {
     var body: some View {
         switch Advice.absence(store.state) {
         case .blocked(let volume):
-            let advice = Privacy.blocked(volume: volume, origin: store.origin)
+            let advice = Privacy.blocked(volume: volume, origin: store.origin, language: InterfaceLanguage.presentation)
             EmptyState(advice.headline, message: advice.detail) {
                 ReaderShell(screen: .blank)
             } actions: {
-                Button(advice.button) { NSWorkspace.shared.open(advice.settings) }
+                Button(advice.button.cobaltText) { NSWorkspace.shared.open(advice.settings) }
             }
         case .unconnected:
             ConnectReader(tap: true)
@@ -139,7 +139,7 @@ private struct SeveralReaders: View {
 
     var body: some View {
         Page {
-            Masthead("\(readers.count) readers are connected.") {
+            Masthead(InterfaceLanguage.format("{0} readers are connected.", "\(readers.count)")) {
                 HStack(alignment: .top, spacing: 20) {
                     ForEach(readers) { reader in
                         ReaderShell(screen: shellScreen(of: reader), width: 104)
@@ -152,8 +152,8 @@ private struct SeveralReaders: View {
                 Section {
                     ForEach(readers) { reader in
                         LabeledContent {
-                            Button("Choose") { store.choose(volume: reader.volume) }
-                                .accessibilityLabel("Choose the \(reader.model), \(diskName(of: reader))")
+                            Button("Choose".cobaltText) { store.choose(volume: reader.volume) }
+                                .accessibilityLabel(InterfaceLanguage.format("Choose the {0}, {1}", "\(reader.model)", "\(diskName(of: reader))"))
                         } label: {
                             Text(reader.model)
                             Text(summary(of: reader))
@@ -182,31 +182,31 @@ private struct OneReader: View {
     var reader: Reader
 
     var body: some View {
-        let advice = Advice.standing(of: reader, on: store.computer)
+        let advice = Advice.standing(of: reader, on: store.computer, language: InterfaceLanguage.presentation)
         Page {
             ReaderHeader(screen: shellScreen(of: reader)) {
                 Text(reader.model).font(Faces.reader(26)).accessibilityAddTraits(.isHeader)
-                Label("Connected via USB", systemImage: "cable.connector")
+                Label("Connected via USB".cobaltText, systemImage: "cable.connector")
                     .font(.headline)
                 if let name = reader.savedAs {
-                    Text("Saved as “\(name)”").foregroundStyle(.secondary)
+                    Text(InterfaceLanguage.format("Saved as “{0}”", "\(name)")).foregroundStyle(.secondary)
                 }
                 if advice.primary == .install, reader.cobalt == nil, !locked {
-                    Text("Review what Cobalt will install before making changes.")
+                    Text("Review what Cobalt will install before making changes.".cobaltText)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !reader.supported, reader.cobalt == nil {
-                    Text("Installation unavailable").font(.headline)
+                    Text("Installation unavailable".cobaltText).font(.headline)
                     if store.computer?.ejects == true {
-                        Button("Eject Kobo") { Task { await store.eject(volume: reader.volume) } }
+                        Button("Eject Kobo".cobaltText) { Task { await store.eject(volume: reader.volume) } }
                             .controlSize(.large)
                             .disabled(store.reader.ejecting || !store.running.isEmpty)
                     }
                 } else if advice.primary != nil || linking || updatesComputer {
                     primaryActions(advice).controlSize(.large).padding(.top, 6)
                 } else if reader.cobalt != nil {
-                    Button("Manage Apps") { store.place = .apps }
+                    Button("Manage Apps".cobaltText) { store.place = .apps }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
                         .padding(.top, 6)
@@ -254,7 +254,7 @@ private struct OneReader: View {
                 if !advice.reason.isEmpty {
                     if !reader.supported, reader.cobalt == nil {
                         if reader.refusal?.contains("cannot start Cobalt") == true {
-                            Notice("Your Kobo’s firmware can’t open Cobalt from the Kobo menu.",
+                            Notice("Your Kobo’s firmware can’t open Cobalt from the Kobo menu.".cobaltText,
                                    detail: "Nothing was installed. You can eject your Kobo and keep using it as usual.", kind: .caution)
                         } else {
                             Notice(Said.sentence(reader.refusal), detail: "Nothing was installed. You can safely eject your Kobo.", kind: .caution)
@@ -264,7 +264,7 @@ private struct OneReader: View {
                     }
                 }
                 if linking {
-                    Notice("Pair this Mac with your Kobo to send files.")
+                    Notice("Pair this Mac with your Kobo to send files.".cobaltText)
                 }
                 if !untested.isEmpty {
                     Notice(Said.sentence(untested), kind: .caution)
@@ -273,7 +273,7 @@ private struct OneReader: View {
                     Notice(Storage.readOnly, kind: .caution)
                 }
                 if another {
-                    Notice("Tap Connect on your other Kobo to see it here.")
+                    Notice("Tap Connect on your other Kobo to see it here.".cobaltText)
                 }
                 if let finding {
                     Notice(finding.said, kind: .caution)
@@ -287,20 +287,20 @@ private struct OneReader: View {
 
     @ViewBuilder
     private func about(_ advice: ReaderAdvice) -> some View {
-        Section("About") {
+        Section("About".cobaltText) {
             if let firmware = reader.firmware, !firmware.isEmpty {
                 fact("Firmware", firmware)
             }
             fact("Cobalt", cobalt)
             fact("On this Mac", store.computer?.release.map { "Cobalt \($0)" } ?? "No release")
             if reader.cobalt != nil || reader.backup != nil {
-                LabeledContent("Last backup") {
-                    Text(Advice.lastBackup(reader.backup))
+                LabeledContent("Last backup".cobaltText) {
+                    Text(Advice.lastBackup(reader.backup, language: InterfaceLanguage.presentation))
                         .monospacedDigit()
                     if reader.cobalt != nil {
                         // Reading only, so a reader mounted read-only can
                         // still be backed up.
-                        Button("Back Up Now") { Task { await store.backUpReader() } }
+                        Button("Back Up Now".cobaltText) { Task { await store.backUpReader() } }
                             .controlSize(.small)
                             .disabled(store.reader.planning)
                     }
@@ -310,17 +310,17 @@ private struct OneReader: View {
                 fact("Free space", Advice.fileSize(free))
             }
             if repairs || advice.removable || (advice.repair && !linking) {
-                LabeledContent("Maintenance") {
+                LabeledContent("Maintenance".cobaltText) {
                     if repairs {
-                        Button("Repair…") { Task { await store.openRepairPlan() } }
+                        Button("Repair…".cobaltText) { Task { await store.openRepairPlan() } }
                     }
                     if advice.removable || (advice.repair && !linking) {
-                        Menu("More Actions") {
+                        Menu("More Actions".cobaltText) {
                             if advice.repair, !linking {
-                                Button("Install Again…") { plan(false) }
+                                Button("Install Again…".cobaltText) { plan(false) }
                             }
                             if advice.removable {
-                                Button("Remove Cobalt…", role: .destructive) { plan(true) }
+                                Button("Remove Cobalt…".cobaltText, role: .destructive) { plan(true) }
                             }
                         }
                         .fixedSize()
@@ -356,29 +356,29 @@ private struct OneReader: View {
             if store.reader.planning {
                 ProgressView()
                     .controlSize(.small)
-                    .accessibilityLabel("Reading what would change")
+                    .accessibilityLabel("Reading what would change".cobaltText)
             }
             switch advice.primary {
             case .install:
-                Button("Review Installation…") { plan(false) }
+                Button("Review Installation…".cobaltText) { plan(false) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(locked)
             case .update:
-                Button("Update to \(store.computer?.release ?? "")…") { plan(false) }
+                Button(InterfaceLanguage.format("Update to {0}…", "\(store.computer?.release ?? "")")) { plan(false) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(locked)
             case nil:
                 if linking {
-                    Button("Pair This Mac…") { plan(false) }
+                    Button("Pair This Mac…".cobaltText) { plan(false) }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                         .disabled(locked)
                 }
             }
             if updatesComputer {
-                Button("Update Cobalt on This Mac…") { store.open(errand: .update) }
+                Button("Update Cobalt on This Mac…".cobaltText) { store.open(errand: .update) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
@@ -403,7 +403,7 @@ struct SavedReaders: View {
 
     var body: some View {
         if !store.saved.isEmpty {
-            Section("Saved Readers") {
+            Section("Saved Readers".cobaltText) {
                 if store.chosen != .none, !store.reader.scanError.isEmpty {
                     Notice(store.reader.scanError, kind: .caution)
                 }
@@ -419,8 +419,8 @@ struct SavedReaders: View {
                                 Image(systemName: "gearshape")
                             }
                             .buttonStyle(.borderless)
-                            .help("Settings for “\(link.name)”")
-                            .accessibilityLabel("Settings for \(link.name)")
+                            .help(InterfaceLanguage.format("Settings for “{0}”", "\(link.name)"))
+                            .accessibilityLabel(InterfaceLanguage.format("Settings for {0}", "\(link.name)"))
                             Menu {
                                 choices(for: link)
                             } label: {
@@ -429,8 +429,8 @@ struct SavedReaders: View {
                             .menuStyle(.borderlessButton)
                             .menuIndicator(.hidden)
                             .fixedSize()
-                            .help("Rename or forget “\(link.name)”")
-                            .accessibilityLabel("Options for \(link.name)")
+                            .help(InterfaceLanguage.format("Rename or forget “{0}”", "\(link.name)"))
+                            .accessibilityLabel(InterfaceLanguage.format("Options for {0}", "\(link.name)"))
                         }
                     } label: {
                         Text(link.name)
@@ -449,7 +449,7 @@ struct SavedReaders: View {
 
     @ViewBuilder
     private func choices(for link: SavedLink) -> some View {
-        Button("Settings…") { openSettings(of: link) }
+        Button("Settings…".cobaltText) { openSettings(of: link) }
         Divider()
         ReaderOptions(link: link)
     }
@@ -472,7 +472,7 @@ struct SavedReaders: View {
         switch store.reader.onWifi[link.name] {
         case .looking: return "Looking for your Kobo…"
         case .at(_, _, .cable): return "Connected via USB"
-        case .at(let address, _, let route): return "On \(route.name) at \(address)"
+        case .at(let address, _, let route): return InterfaceLanguage.format("On {0} at {1}", "\(route.name)", "\(address)")
         case .missing: return "Offline"
         case nil: return nil
         }
@@ -524,7 +524,7 @@ struct KeepWifiOn: View {
                 LabeledContent(Self.title) {
                     ProgressView()
                         .controlSize(.small)
-                        .accessibilityLabel("Reading the Wi-Fi setting")
+                        .accessibilityLabel("Reading the Wi-Fi setting".cobaltText)
                 }
             } else {
                 Toggle(isOn: Binding(
@@ -554,9 +554,9 @@ struct BatteryLevel: View {
                 .monospacedDigit()
         }
         .foregroundStyle(battery.charging ? Color.green : battery.percent <= 15 ? Color.red : Color.secondary)
-        .help("Battery \(Chrome.battery(battery)), when last connected")
+        .help(InterfaceLanguage.format("Battery {0}, when last connected", "\(Chrome.battery(battery))"))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Battery \(Chrome.battery(battery))")
+        .accessibilityLabel(InterfaceLanguage.format("Battery {0}", "\(Chrome.battery(battery))"))
     }
 }
 
@@ -571,9 +571,9 @@ extension Companion {
 extension Questions {
     static func renaming(_ name: String) -> (NSAlert, NSTextField) {
         let alert = NSAlert()
-        alert.messageText = "Rename “\(name)”"
-        alert.addButton(withTitle: "Rename")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = InterfaceLanguage.format("Rename “{0}”", "\(name)")
+        alert.addButton(withTitle: "Rename".cobaltText)
+        alert.addButton(withTitle: "Cancel".cobaltText)
         let field = NSTextField(string: name)
         field.frame = NSRect(x: 0, y: 0, width: 228, height: 22)
         field.setAccessibilityLabel("New name")
@@ -584,10 +584,10 @@ extension Questions {
 
     static func forgetting(_ name: String) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Forget “\(name)”?"
-        alert.informativeText = "This Mac will stop sending files to your Kobo. Cobalt will stay installed."
-        alert.addButton(withTitle: "Forget")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = InterfaceLanguage.format("Forget “{0}”?", "\(name)")
+        alert.informativeText = "This Mac will stop sending files to your Kobo. Cobalt will stay installed.".cobaltText
+        alert.addButton(withTitle: "Forget".cobaltText)
+        alert.addButton(withTitle: "Cancel".cobaltText)
         alert.buttons.first?.hasDestructiveAction = true
         return alert
     }

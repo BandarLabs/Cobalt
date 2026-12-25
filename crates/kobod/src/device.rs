@@ -811,6 +811,7 @@ impl TailscaleService {
 /// a file the kernel publishes, so none of it needs `device-write` and none of
 /// it can disturb the stock reader.
 struct StatusSource {
+    language: kobo_ui::language::Language,
     last: kobo_ui::Status,
     taken: Option<Instant>,
     polled: Option<Instant>,
@@ -855,6 +856,7 @@ struct StatusSource {
 impl StatusSource {
     fn new() -> Self {
         Self {
+            language: kobod::language::stored(Path::new(STATE_ROOT)).unwrap_or_default(),
             last: kobo_ui::Status::default(),
             taken: None,
             polled: None,
@@ -1034,11 +1036,15 @@ fn chrome_for(
     } else {
         kobod::notices::Opens::List
     };
-    let notice = status.notice.clone().filter(|_| {
+    let mut notice = status.notice.clone().filter(|_| {
         kobod::notices::room_for(&opens, kobod::notices::room_on(Some(screen), false))
             == kobod::notices::Room::Show
     });
+    if let Some(card) = &mut notice {
+        kobod::language::shell_message(status.language, &mut card.heading);
+    }
     Chrome::for_screen(screen, at_home, Some(status.get().clone()))
+        .with_language(status.language)
         .with_appearance(appearance)
         .with_scheme(scheme_now())
         .with_notice(notice)
@@ -2766,7 +2772,8 @@ impl Loading {
         panel.paint_feedback(display, whole_screen, &self.frame, area)?;
         if self.version_due.is_some_and(|due| Instant::now() >= due) {
             self.version_due = None;
-            let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+            let mut version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+            kobod::language::shell_message(startup_language(), &mut version);
             let area = kobo_ui::draw_loading_version(&mut self.frame, &version);
             panel.paint_feedback(display, whole_screen, &self.frame, area)?;
         }
@@ -2792,13 +2799,26 @@ fn show_launch_screen(display: &DisplaySession, whole_screen: Rect) -> Result<Pa
     Ok(painter)
 }
 
+// These screens can appear before the launcher and its status source exist.
+fn startup_language() -> kobo_ui::language::Language {
+    kobod::language::stored(Path::new(STATE_ROOT)).unwrap_or_default()
+}
+
 /// Leave the handoff page on the panel while the reader restarts.
 fn announce_reboot(display: &DisplaySession, whole_screen: Rect) -> Result<(), String> {
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
-    kobo_ui::draw_restart_with_appearance(&mut surface, scheme_now(), true, appearance_of(display));
+    let mut message = "Restarting your Kobo".to_owned();
+    kobod::language::shell_message(startup_language(), &mut message);
+    kobo_ui::draw_restart_message(
+        &mut surface,
+        scheme_now(),
+        true,
+        appearance_of(display),
+        &message,
+    );
     // A fresh planner, so its idea of what is already on the panel is blank and
     // the whole notice is drawn rather than diffed against the session's last
     // frame.
@@ -2820,7 +2840,9 @@ fn show_battery_empty(display: &DisplaySession, whole_screen: Rect) -> Result<()
     // Metrics first, which sets the type to the owner's size, so the layout
     // that decides between one line and two measures what will be drawn.
     let metrics = metrics_for(&Screen::new(0, Vec::new()));
-    let screen = kobod::battery::empty_screen(&metrics);
+    let language = startup_language();
+    let mut screen = kobod::battery::empty_screen(&metrics);
+    kobod::language::translate(language, &mut screen, "@shell");
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
@@ -2829,6 +2851,7 @@ fn show_battery_empty(display: &DisplaySession, whole_screen: Rect) -> Result<()
         &screen,
         &metrics,
         &Chrome::with_back(false)
+            .with_language(language)
             .with_appearance(appearance_of(display))
             .with_scheme(scheme_now()),
         &(),
@@ -3020,8 +3043,11 @@ fn ask_consent(
     whole_screen: Rect,
     notice: &crate::consent::Notice,
 ) -> crate::consent::Decision {
-    let screen = consent_screen(notice);
+    let language = startup_language();
+    let mut screen = consent_screen(notice);
+    kobod::language::translate(language, &mut screen, "@shell");
     let chrome = Chrome::with_back(false)
+        .with_language(language)
         .with_appearance(appearance_of(display))
         .with_scheme(scheme_now());
     let metrics = metrics_for(&screen);
@@ -3138,7 +3164,9 @@ fn calibration_surface(
     nodes.push(kobo_ui::Node::Flex {
         id: kobo_ui::NodeId(5),
     });
-    let screen = Screen::new(0, nodes);
+    let language = startup_language();
+    let mut screen = Screen::new(0, nodes);
+    kobod::language::translate(language, &mut screen, "@shell");
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
@@ -3147,6 +3175,7 @@ fn calibration_surface(
         &screen,
         &metrics_for(&screen),
         &Chrome::with_back(false)
+            .with_language(language)
             .with_appearance(display_appearance)
             .with_scheme(scheme_now()),
         &(),
@@ -6749,7 +6778,12 @@ fn host_applications(
                         Message::DeviceRequest(request)
                             if matches!(request, kobo_protocol::DeviceRequest::TypeText { .. }) =>
                         {
-                            open_text_field(&mut apps[index], frame.request_id, &request)?;
+                            open_text_field(
+                                &mut apps[index],
+                                frame.request_id,
+                                &request,
+                                status.language,
+                            )?;
                             if id == front && notice_up.take().is_some() {
                                 notices.card_gone();
                                 status.notice = None;
@@ -7447,6 +7481,19 @@ fn host_applications(
                             }
                         }
                         Message::StoreRequest(request) => {
+                            if let Some(result) = kobod::language::save(
+                                Path::new(STATE_ROOT),
+                                &apps[index].name,
+                                &request,
+                                &mut status.language,
+                            ) {
+                                reply(
+                                    &mut apps[index],
+                                    frame.request_id,
+                                    Message::StoreResult(result),
+                                )?;
+                                continue;
+                            }
                             // This read-only key exists only for Settings. A large
                             // library must never hold up input or the watchdog.
                             #[cfg(unix)]
@@ -9613,7 +9660,9 @@ fn switch_to(
 /// shell had drawn in a place no touch could reach. A tap is laid out against
 /// the same screen it was drawn from or it is laid out against a fiction.
 fn shown_screen(app: &Hosted, screen: Screen, chrome: &Chrome) -> Screen {
-    kobo_ui::ensure_way_back_revealed(screen, chrome, &app.name, app.top_bar)
+    let mut shown = kobo_ui::ensure_way_back_revealed(screen, chrome, &app.name, app.top_bar);
+    kobod::language::translate(chrome.language, &mut shown, &app.name);
+    shown
 }
 
 /// Shared by the application switch and the status poll, which want the same
@@ -9738,8 +9787,10 @@ fn switcher_page(
         ),
         |index| (apps[index].orientation, apps[index].landscape_turn),
     );
-    let screen = open.screen(&crate::device_metrics().oriented(orientation));
+    let mut screen = open.screen(&crate::device_metrics().oriented(orientation));
+    kobod::language::translate(status.language, &mut screen, "@shell");
     let chrome = Chrome::for_screen(&screen, true, Some(status.get().clone()))
+        .with_language(status.language)
         .with_appearance(appearance_of(display))
         .with_scheme(scheme_now());
     (screen, chrome, orientation, turn)
@@ -10436,6 +10487,12 @@ fn start_application(
         identity_slot,
     } = launch;
     let mut command = application_command(&program, &child_socket, reader_offset_minutes());
+    let choice = kobod::language::stored(Path::new(STATE_ROOT));
+    if let Some(lang) = choice {
+        command.env(kobo_ui::language::VARIABLE, lang.tag());
+    } else if expected_name == "launcher" {
+        command.env(kobo_ui::language::VARIABLE, kobo_ui::language::FIRST_RUN);
+    }
     // Settings shows the reader's Wi-Fi address, which an owner needs for
     // `--device` and for their router's client list. Applications cannot open
     // sockets, so the runtime looks it up for Settings and for nothing else:
@@ -11702,9 +11759,11 @@ fn open_text_field(
     app: &mut Hosted,
     request_id: u32,
     request: &kobo_protocol::DeviceRequest,
+    language: kobo_ui::language::Language,
 ) -> Result<(), String> {
     match kobod::text_entry::Field::open(&app.name, request) {
-        Some(Ok(field)) => {
+        Some(Ok(mut field)) => {
+            field.set_language(language);
             trace(&format!("{} asked for text: {field:?}", app.name));
             if let Some(TextField::Open(previous, ..)) = app.typing.take() {
                 reply(

@@ -237,6 +237,7 @@ public final class Companion: ObservableObject {
     public var jobsEchoInTerminal: Bool
     /// Scripted previews must not read or overwrite a user's wallpapers.
     public var cacheWallpapers = true
+    public var language = DisplayLanguage()
 
     /// Opens a Terminal window running the `kobo` command at a path with
     /// these arguments. A test or a render puts something in its place
@@ -1351,18 +1352,18 @@ public final class Companion: ObservableObject {
         }
         let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
         if values?.isDirectory == true {
-            send.file = .idle(problem: "\(name) is a folder. Send the files in it one at a time.")
+            send.file = .idle(problem: language.format("{0} is a folder. Send the files in it one at a time.", name))
             return
         }
         guard let size = values?.fileSize.map(Int64.init) else {
-            send.file = .idle(problem: "\(name) could not be read. Check that it is still where it was.")
+            send.file = .idle(problem: language.format("{0} could not be read. Check that it is still where it was.", name))
             return
         }
         if !original, file.pathExtension.lowercased() == "pdf", size > 0 {
             send.file = .pdf(file)
             return
         }
-        let refusal = Advice.uploadRefusal(name: name, size: size, limit: computer?.uploadLimit)
+        let refusal = Advice.uploadRefusal(name: name, size: size, limit: computer?.uploadLimit, language: language)
         if !refusal.isEmpty {
             send.file = .idle(problem: refusal)
             return

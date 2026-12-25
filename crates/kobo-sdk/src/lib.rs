@@ -103,6 +103,7 @@ pub mod game;
 pub mod imports;
 /// Common application and builder types.
 pub mod keyboard;
+pub mod language;
 mod page_memo;
 pub mod provider;
 pub mod samples;

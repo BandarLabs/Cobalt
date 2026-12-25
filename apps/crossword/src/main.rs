@@ -198,7 +198,10 @@ impl Crossword {
                 .action_pair(("confirm-restart", "Restart"), ("board", "Keep playing"))
                 .build(),
             View::Rules => {
-                let pages = context.paginate(RULES, true);
+                let pages = context.paginate(
+                    &kobo_sdk::language::help(RULES, include_str!("help.tsv")),
+                    true,
+                );
                 let page = self.rules_page.min(pages.len().saturating_sub(1));
                 b = b.top_bar(chrome::RULES_LABEL);
                 for paragraph in &pages[page] {
@@ -901,8 +904,15 @@ impl KoboApp for Crossword {
                     if is("rules-previous") {
                         self.rules_page = self.rules_page.saturating_sub(1);
                     } else if is("rules-next") {
-                        self.rules_page = (self.rules_page + 1)
-                            .min(context.paginate(RULES, true).len().saturating_sub(1));
+                        self.rules_page = (self.rules_page + 1).min(
+                            context
+                                .paginate(
+                                    &kobo_sdk::language::help(RULES, include_str!("help.tsv")),
+                                    true,
+                                )
+                                .len()
+                                .saturating_sub(1),
+                        );
                     }
                 }
                 View::Reveal | View::Restart => (),

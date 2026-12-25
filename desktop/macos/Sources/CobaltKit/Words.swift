@@ -1,5 +1,38 @@
 import Foundation
 
+/// A snapshot of the window language. Translate the template first, then
+/// insert names, paths and commands exactly as supplied by the caller.
+public struct DisplayLanguage: Sendable {
+    public let locale: Locale?
+    public let text: @Sendable (String) -> String
+
+    public init(locale: Locale? = nil, text: @escaping @Sendable (String) -> String = { $0 }) {
+        self.locale = locale
+        self.text = text
+    }
+
+    func format(_ source: String, _ values: String...) -> String {
+        render(source, values)
+    }
+
+    // Insert values once, even when a name itself contains a placeholder.
+    public func render(_ source: String, _ values: [String]) -> String {
+        let parts = text(source).components(separatedBy: "{")
+        var result = parts[0]
+        for part in parts.dropFirst() {
+            guard let close = part.firstIndex(of: "}"), let slot = Int(part[..<close]),
+                  values.indices.contains(slot) else {
+                result += "{" + part
+                continue
+            }
+            result += values[slot]
+            result += part[part.index(after: close)...]
+        }
+        return result
+    }
+}
+
+
 // The sentences for the states no server can describe, because in each of
 // them the server is the thing that is missing, mismatched or kept away.
 
@@ -36,14 +69,16 @@ public struct Lost: Error, Equatable, Sendable {
         self.reason = reason
     }
 
-    public var headline: String {
+    public var headline: String { headline(in: DisplayLanguage()) }
+
+    public func headline(in language: DisplayLanguage) -> String {
         switch reason {
-        case .stopped: return "Cobalt lost its connection to the helper."
-        case .refused: return "Your Cobalt session expired."
-        case .missing: return "Cobalt’s helper is missing."
-        case .exited: return "Cobalt’s helper couldn’t start."
-        case .silent(let seconds): return "Cobalt’s helper timed out after \(seconds) seconds."
-        case .garbled: return "Cobalt couldn’t read the helper’s response."
+        case .stopped: return language.text("Cobalt lost its connection to the helper.")
+        case .refused: return language.text("Your Cobalt session expired.")
+        case .missing: return language.text("Cobalt’s helper is missing.")
+        case .exited: return language.text("Cobalt’s helper couldn’t start.")
+        case .silent(let seconds): return language.format("Cobalt’s helper timed out after {0} seconds.", String(seconds))
+        case .garbled: return language.text("Cobalt couldn’t read the helper’s response.")
         }
     }
 
@@ -88,12 +123,16 @@ public enum VersionTrouble: Equatable, Sendable {
         "Cobalt and its helper have different versions."
     }
 
-    public var detail: String {
+    public var detail: String { detail(in: DisplayLanguage()) }
+
+    public func detail(in language: DisplayLanguage) -> String {
+        let update = language.text("Run kobo update in Terminal, then reopen Cobalt.")
         switch self {
         case .contract(let app, let kobo):
-            return "\(app.map { "Cobalt \($0)" } ?? "Unknown Cobalt version") · kobo \(kobo). Run kobo update in Terminal, then reopen Cobalt."
+            let version = app.map { "Cobalt \($0)" } ?? language.text("Unknown Cobalt version")
+            return "\(version) · kobo \(kobo). \(update)"
         case .release(let app, let kobo):
-            return "Cobalt \(app) · kobo \(kobo). Run kobo update in Terminal, then reopen Cobalt."
+            return "Cobalt \(app) · kobo \(kobo). \(update)"
         }
     }
 }
@@ -116,12 +155,12 @@ public enum Privacy {
     /// Cobalt when Cobalt started it, the terminal when `kobo ui` did. The
     /// switch is listed under that app's name, so the sentence has to name
     /// the right one or it sends the owner to a list their app is not in.
-    public static func blocked(volume: String, origin: Origin) -> Advice {
-        let who = origin == .finder ? "Cobalt" : "the terminal that started Cobalt"
-        let entry = origin == .finder ? "Cobalt" : "that terminal"
+    public static func blocked(volume: String, origin: Origin, language: DisplayLanguage = DisplayLanguage()) -> Advice {
+        let who = origin == .finder ? "Cobalt" : language.text("the terminal that started Cobalt")
+        let entry = origin == .finder ? "Cobalt" : language.text("that terminal")
         return Advice(
-            headline: "macOS blocked USB access for \(who).",
-            detail: "In System Settings → Privacy & Security → Files and Folders, allow \(entry) to access removable volumes.",
+            headline: language.format("macOS blocked USB access for {0}.", who),
+            detail: language.format("In System Settings → Privacy & Security → Files and Folders, allow {0} to access removable volumes.", entry),
             button: "Open Privacy & Security",
             settings: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!
         )
@@ -135,11 +174,11 @@ public enum Privacy {
         said.contains("No route to host") || said.contains("os error 65")
     }
 
-    public static func localNetwork(origin: Origin) -> Advice {
-        let who = origin == .finder ? "Cobalt" : "the terminal that started Cobalt"
+    public static func localNetwork(origin: Origin, language: DisplayLanguage = DisplayLanguage()) -> Advice {
+        let who = origin == .finder ? "Cobalt" : language.text("the terminal that started Cobalt")
         return Advice(
-            headline: "Check local network access for \(who).",
-            detail: "In System Settings → Privacy & Security → Local Network, turn on \(who). Check that your Kobo and Mac are on the same Wi-Fi network.",
+            headline: language.format("Check local network access for {0}.", who),
+            detail: language.format("In System Settings → Privacy & Security → Local Network, turn on {0}. Check that your Kobo and Mac are on the same Wi-Fi network.", who),
             button: "Open Local Network Settings",
             settings: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!
         )
@@ -179,11 +218,12 @@ public enum FirstRun {
     ]
 
     /// What the owner does with the reader once Cobalt is on it.
-    public static func onTheReader(menuCorner: String?) -> [String] {
+    public static func onTheReader(menuCorner: String?, language: DisplayLanguage = .init()) -> [String] {
         [
             "Unplug your Kobo. If it shows “Updating”, let it restart. Otherwise, restart it with the power button.",
             "Wait one minute on the home screen, then join the same Wi-Fi as this Mac.",
-            "Open the menu at the \(menuCorner ?? "bottom right") of its screen and choose Cobalt.",
+            language.format("Open the menu at the {0} of its screen and choose Cobalt.",
+                            language.text(menuCorner ?? "bottom right")),
         ]
     }
 

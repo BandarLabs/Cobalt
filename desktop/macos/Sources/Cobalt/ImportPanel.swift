@@ -46,16 +46,16 @@ struct ImportPanel: View {
 
     var body: some View {
         Sections {
-            Section("On This Mac") {
+            Section("On This Mac".cobaltText) {
                 if let file {
                     ToolFileRow(label: "File", file: file, action: choose)
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "arrow.down.doc").font(.title).foregroundStyle(.secondary)
                             .accessibilityHidden(true)
-                        Text("Drop a file here").font(.headline)
+                        Text("Drop a file here".cobaltText).font(.headline)
                         Text(formats.joined(separator: ", ").uppercased()).foregroundStyle(.secondary)
-                        Button("Choose File…", action: choose).buttonStyle(.borderedProminent)
+                        Button("Choose File…".cobaltText, action: choose).buttonStyle(.borderedProminent)
                     }
                     .padding(.vertical, 18).frame(maxWidth: .infinity)
                     .background(hovering ? Color.accentColor.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -66,11 +66,11 @@ struct ImportPanel: View {
                     } isTargeted: { hovering = $0 }
                 }
                 if app == .needles, let file {
-                    TextField("Pattern title", text: $name)
-                    TextField("Section", text: $section, prompt: Text("Optional heading"))
+                    TextField("Pattern title".cobaltText, text: $name)
+                    TextField("Section".cobaltText, text: $section, prompt: Text("Optional heading".cobaltText))
                     HStack {
-                        Button("Update Preview") { preview(file) }
-                        Button("Save Markdown…") {
+                        Button("Update Preview".cobaltText) { preview(file) }
+                        Button("Save Markdown…".cobaltText) {
                             guard let out = saveToolFile("Pattern.md") else { return }
                             session.submit(target, "Preparing pattern…", ToolCommand(["needles", "prepare", file.path] + options + ["--out", out.path]),
                                            success: "Pattern saved.", show: out)
@@ -78,8 +78,8 @@ struct ImportPanel: View {
                     }
                 }
                 if app == .nonograms, let puzzles {
-                    TextField("Puzzle name", text: $name)
-                    Picker("Grid", selection: $size) {
+                    TextField("Puzzle name".cobaltText, text: $name)
+                    Picker("Grid".cobaltText, selection: $size) {
                         ForEach(puzzles.sizes, id: \.self) { side in Text("\(side) × \(side)").tag(side) }
                     }
                     if let index = puzzles.sizes.firstIndex(of: size), puzzles.grids.indices.contains(index) {
@@ -87,7 +87,7 @@ struct ImportPanel: View {
                     }
                 }
                 if let cover {
-                    Image(nsImage: cover).resizable().scaledToFit().frame(maxHeight: 195).accessibilityLabel("Comic cover")
+                    Image(nsImage: cover).resizable().scaledToFit().frame(maxHeight: 195).accessibilityLabel("Comic cover".cobaltText)
                 }
                 if !summary.isEmpty {
                     Text(summary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -96,28 +96,28 @@ struct ImportPanel: View {
                     if app != .feeds { Toggle(replacement, isOn: $replace) }
                     HStack {
                         Spacer()
-                        Button(replace ? "Review and Send…" : "Send to \(target.reader)") {
+                        Button(replace ? "Review and Send…".cobaltText : InterfaceLanguage.format("Send to {0}", "\(target.reader)")) {
                             if replace { confirming = true } else { send(file) }
                         }.buttonStyle(.borderedProminent)
                             .disabled(checkedOptions == nil || (app == .needles && checkedOptions != options)
                                       || (app == .nonograms && (size == 0 || name.isEmpty || name.count > 48)))
-                            .confirmationDialog("\(replacement) on \(target.reader)?", isPresented: $confirming) {
-                                Button("Replace and Send", role: .destructive) { send(file) }
+                            .confirmationDialog(InterfaceLanguage.format("{0} on {1}?", "\(replacement)", "\(target.reader)"), isPresented: $confirming) {
+                                Button("Replace and Send".cobaltText, role: .destructive) { send(file) }
                             } message: {
                                 Text(app == .parser ? "Other stories will stay on your Kobo." :
-                                     app == .panels ? "Other comics waiting for import will be removed. Your library won’t change." :
-                                     "Only this item will remain. This can’t be undone.")
+                                     app == .panels ? "Other comics waiting for import will be removed. Your library won’t change.".cobaltText :
+                                     "Only this item will remain. This can’t be undone.".cobaltText)
                             }
                     }
                 }
             }
             if app == .needles {
-                Section("PDF Converter") {
+                Section("PDF Converter".cobaltText) {
                     HStack {
-                        Button("Check Installation") { session.submit(target, "Checking converter…", ToolCommand(["needles", "converter", "status"])) }
-                        Button("Install…") { converter = true }
+                        Button("Check Installation".cobaltText) { session.submit(target, "Checking converter…", ToolCommand(["needles", "converter", "status"])) }
+                        Button("Install…".cobaltText) { converter = true }
                     }.confirmationDialog("Install the PDF converter on this Mac?", isPresented: $converter) {
-                        Button("Install") { session.submit(target, "Installing converter…", ToolCommand(["needles", "converter", "install"])) }
+                        Button("Install".cobaltText) { session.submit(target, "Installing converter…", ToolCommand(["needles", "converter", "install"])) }
                     }
                 }
             }
@@ -139,8 +139,8 @@ struct ImportPanel: View {
 
     private func send(_ file: URL) {
         let args = [command, "push", file.path] + options + (replace ? ["--replace"] : [])
-        let done = app == .feeds ? "Sent to \(target.reader). Open Feeds and choose Import OPML." : "Sent to \(target.reader)."
-        session.submit(target, "Sending to \(target.reader)…", ToolCommand(args, reader: target.reader), success: done)
+        let done = app == .feeds ? InterfaceLanguage.format("Sent to {0}. Open Feeds and choose Import OPML.", "\(target.reader)") : InterfaceLanguage.format("Sent to {0}.", "\(target.reader)")
+        session.submit(target, InterfaceLanguage.format("Sending to {0}…", "\(target.reader)"), ToolCommand(args, reader: target.reader), success: done)
     }
 
     private func preview(_ url: URL) {
@@ -149,7 +149,7 @@ struct ImportPanel: View {
         cover = nil
         puzzles = nil
         size = 0
-        session.perform(target, "Checking \(url.lastPathComponent)…") {
+        session.perform(target, InterfaceLanguage.format("Checking {0}…", "\(url.lastPathComponent)")) {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: folder) }
             switch app {
@@ -188,6 +188,6 @@ private struct PuzzlePreview: View {
                 context.fill(Path(rect.insetBy(dx: 0.4, dy: 0.4)), with: .color(.primary))
             }
         }.frame(width: 184, height: 184).frame(maxWidth: .infinity).padding(.vertical, 8)
-            .accessibilityLabel("Solution preview, \(side) rows and columns")
+            .accessibilityLabel(InterfaceLanguage.format("Solution preview, {0} rows and columns", "\(side)"))
     }
 }

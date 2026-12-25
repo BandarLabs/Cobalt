@@ -17,6 +17,17 @@ pub fn draw_restart_with_appearance(
     edges: bool,
     appearance: Appearance,
 ) {
+    draw_restart_message(surface, scheme, edges, appearance, "Restarting your Kobo");
+}
+
+/// Measure the localized message before choosing the type size.
+pub fn draw_restart_message(
+    surface: &mut Surface,
+    scheme: Scheme,
+    edges: bool,
+    appearance: Appearance,
+    words: &str,
+) {
     let panel_width = surface.width as i32;
     let panel_height = surface.height as i32;
     let clip = Rect {
@@ -70,7 +81,6 @@ pub fn draw_restart_with_appearance(
             }
         }
     }
-    let words = "Restarting your Kobo";
     let size = [FontSize::Heading, FontSize::Title, FontSize::Body]
         .into_iter()
         .find(|&s| measure_text_in(words, s, Face::Text).0 <= panel_width * 85 / 100)

@@ -147,7 +147,7 @@ impl ScreenBuilder {
     pub fn terminal_keys(self, keys: &TerminalKeys) -> Self {
         let control = if keys.is_control() { "CTRL" } else { "ctrl" };
         let keyboard = keys.keyboard();
-        let shifted = keyboard.is_shifted();
+
         let row = |row, characters: &str| {
             characters
                 .chars()
@@ -155,11 +155,7 @@ impl ScreenBuilder {
                 .map(|(column, character)| {
                     (
                         key_name(row, column),
-                        if shifted {
-                            character.to_ascii_uppercase().to_string()
-                        } else {
-                            character.to_string()
-                        },
+                        keyboard.key_character(character).to_string(),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -179,6 +175,9 @@ impl ScreenBuilder {
             },
         ));
         lower.extend(bottom);
+        if let Some((name, label)) = keyboard.accent_key() {
+            lower.push((name.to_string(), label.to_string()));
+        }
         lower.push((BACKSPACE.to_string(), "back".to_string()));
 
         self.fill()

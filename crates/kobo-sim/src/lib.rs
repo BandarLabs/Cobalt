@@ -907,6 +907,12 @@ impl AppServer {
             matches!(std::env::var("KOBO_MAGNET").as_deref(), Ok("1" | "present"));
         initial.observe_hardware();
         initial.app_name.clone_from(&name);
+        // A simulator session may opt into the same offline labels as the reader.
+        initial.language = std::env::var(kobo_ui::language::VARIABLE)
+            .ok()
+            .as_deref()
+            .and_then(kobo_ui::language::Language::find)
+            .unwrap_or_default();
         initial.capture_source = self.capture_source.clone();
         initial.time = self.time.clone();
         initial.clock_snapshot = initial.time.now()?;
@@ -1229,6 +1235,7 @@ struct AppState {
     /// Whether an auto-hiding top bar is currently showing.
     top_bar: kobo_ui::TopBarState,
     app_name: String,
+    language: kobo_ui::language::Language,
     capture_source: CaptureSource,
     time: clock::Time,
     hardware: kobo_policy::DeviceState,
@@ -1385,6 +1392,7 @@ impl AppState {
             drawn_screen: Screen::new(0, Vec::new()),
             top_bar: kobo_ui::TopBarState::Hidden,
             app_name: "app".into(),
+            language: kobo_ui::language::Language::default(),
             capture_source: CaptureSource::default(),
             time,
             hardware: kobo_policy::DeviceState::default(),
@@ -1976,13 +1984,18 @@ impl AppState {
                         kobod::notices::room_on(Some(&base), self.typing.is_some()),
                     ) == kobod::notices::Room::Show
             })
-            .map(|(_, _, card)| card.clone());
+            .map(|(_, _, card)| {
+                let mut card = card.clone();
+                kobod::language::shell_message(self.language, &mut card.heading);
+                card
+            });
         self.chrome = kobo_ui::Chrome::for_screen(
             &base,
             listing || self.app_name == "launcher",
             Some(status),
         )
         .with_appearance(profile_appearance())
+        .with_language(self.language)
         .with_scheme(profile_scheme())
         .with_notice(notice);
     }
@@ -2019,6 +2032,12 @@ impl AppState {
             &self.app_name,
             self.top_bar,
         );
+        let name = if self.listing() {
+            "@shell"
+        } else {
+            &self.app_name
+        };
+        kobod::language::translate(self.language, &mut self.screen, name);
     }
 
     /// Draws the text field again, or the application's screen once it
@@ -4009,6 +4028,25 @@ fn answer_store(
         kobo_protocol::StoreResult::Denied(error) => format!("denied {error:?}"),
         _ => "answered".to_owned(),
     };
+    if let (
+        kobo_protocol::StoreRequest::Save { key, value },
+        kobo_protocol::StoreResult::Saved { .. },
+    ) = (request, &result)
+    {
+        if key == kobo_ui::language::KEY {
+            let mut session = state
+                .lock()
+                .map_err(|_| io::Error::other("app state lock poisoned"))?;
+            if matches!(session.app_name.as_str(), "launcher" | "settings") {
+                if let Some(choice) = std::str::from_utf8(value)
+                    .ok()
+                    .and_then(kobo_ui::language::Language::find)
+                {
+                    session.language = choice;
+                }
+            }
+        }
+    }
     // Records and shelf chunks may contain private text or imported files.
     note(state, &format!("store: request {request_id} -> {outcome}"))?;
     write_shared(
@@ -4783,7 +4821,8 @@ fn open_text_field(
             .lock()
             .map_err(|_| io::Error::other("app state lock poisoned"))?;
         match kobod::text_entry::Field::open(caller, request) {
-            Some(Ok(field)) => {
+            Some(Ok(mut field)) => {
+                field.set_language(state.language);
                 state.record(format!("device: {request:?} -> keyboard"));
                 if let Some((previous, _)) = state.typing.take() {
                     answers.push((previous, kobod::text_entry::superseded()));

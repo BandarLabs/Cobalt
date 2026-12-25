@@ -1635,11 +1635,7 @@ fn paperterm_terminal_keys(screen: ScreenBuilder, keys: &TerminalKeys) -> Screen
             .map(|(column, character)| {
                 (
                     format!("kb.r{row}c{column}"),
-                    if shifted {
-                        character.to_ascii_uppercase().to_string()
-                    } else {
-                        character.to_string()
-                    },
+                    keyboard.key_character(character).to_string(),
                 )
             })
             .collect::<Vec<_>>()
@@ -1650,10 +1646,21 @@ fn paperterm_terminal_keys(screen: ScreenBuilder, keys: &TerminalKeys) -> Screen
     let rows = keyboard.rows();
     let top = row(0, rows[0]);
     let mut home = row(1, rows[1]);
-    home.push((
-        "term.ctrl".to_string(),
-        if keys.is_control() { "CTRL" } else { "ctrl" }.to_string(),
-    ));
+    let mut controls = Vec::new();
+    if let Some((name, label)) = keyboard.accent_key() {
+        controls.push((name.to_string(), label.to_string()));
+    }
+    if home.len() < 10 {
+        home.push((
+            "term.ctrl".to_string(),
+            if keys.is_control() { "CTRL" } else { "ctrl" }.to_string(),
+        ));
+    } else {
+        controls.push((
+            "term.ctrl".to_string(),
+            if keys.is_control() { "CTRL" } else { "ctrl" }.to_string(),
+        ));
+    }
     let mut lower = vec![(
         KB_SHIFT.to_string(),
         if shifted { "⇧•" } else { "⇧" }.to_string(),
@@ -1662,30 +1669,31 @@ fn paperterm_terminal_keys(screen: ScreenBuilder, keys: &TerminalKeys) -> Screen
     lower.push((KB_BACKSPACE.to_string(), "back".to_string()));
     lower.push(("term.esc".to_string(), "esc".to_string()));
 
+    controls.extend([
+        ("term.tab".to_string(), "tab".to_string()),
+        (
+            KB_LAYER.to_string(),
+            match keyboard.layer() {
+                Layer::Letters => "?123".to_string(),
+                Layer::Symbols => "abc".to_string(),
+            },
+        ),
+        (KB_SPACE.to_string(), "space".to_string()),
+        (KB_ENTER.to_string(), "enter".to_string()),
+        ("term.up".to_string(), "up".to_string()),
+        ("term.down".to_string(), "down".to_string()),
+        ("term.left".to_string(), "left".to_string()),
+        ("term.right".to_string(), "right".to_string()),
+    ]);
     screen
         .fill()
         .grid(u8::try_from(top.len()).unwrap_or(u8::MAX), false, top)
         .grid(u8::try_from(home.len()).unwrap_or(u8::MAX), false, home)
         .grid(u8::try_from(lower.len()).unwrap_or(u8::MAX), false, lower)
         .grid(
-            8,
+            u8::try_from(controls.len()).unwrap_or(u8::MAX),
             false,
-            [
-                ("term.tab".to_string(), "tab".to_string()),
-                (
-                    KB_LAYER.to_string(),
-                    match keyboard.layer() {
-                        Layer::Letters => "?123".to_string(),
-                        Layer::Symbols => "abc".to_string(),
-                    },
-                ),
-                (KB_SPACE.to_string(), "space".to_string()),
-                (KB_ENTER.to_string(), "enter".to_string()),
-                ("term.up".to_string(), "up".to_string()),
-                ("term.down".to_string(), "down".to_string()),
-                ("term.left".to_string(), "left".to_string()),
-                ("term.right".to_string(), "right".to_string()),
-            ],
+            controls,
         )
 }
 

@@ -25,10 +25,10 @@ struct DictionariesSection: View {
     }
 
     var body: some View {
-        Section("Dictionaries") {
+        Section("Dictionaries".cobaltText) {
             if let held = desk.held {
                 if held.dictionaries.isEmpty {
-                    Text("None on this reader.")
+                    Text("None on this reader.".cobaltText)
                         .foregroundStyle(.secondary)
                 }
                 ForEach(held.dictionaries) { dictionary in
@@ -36,12 +36,12 @@ struct DictionariesSection: View {
                 }
             } else if let problem = desk.problem {
                 Notice(problem.sentence, kind: .caution) {
-                    Button("Try Again") { Task { await store.loadDictionaries() } }
+                    Button("Try Again".cobaltText) { Task { await store.loadDictionaries() } }
                 }
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Loading dictionaries…").foregroundStyle(.secondary)
+                    Text("Loading dictionaries…".cobaltText).foregroundStyle(.secondary)
                 }
             }
             work
@@ -50,9 +50,9 @@ struct DictionariesSection: View {
             }
             HStack {
                 Spacer(minLength: 0)
-                Button("Add Dictionary…") { Questions.chooseDictionary(store: store) }
+                Button("Add Dictionary…".cobaltText) { Questions.chooseDictionary(store: store) }
                     .disabled(busy || plugged?.writable == false)
-                    .help("Choose a .tsv dictionary, or a StarDict dictionary in a .zip")
+                    .help("Choose a .tsv dictionary, or a StarDict dictionary in a .zip".cobaltText)
             }
         }
         .task(id: desk.key) { await store.loadDictionaries() }
@@ -63,17 +63,17 @@ struct DictionariesSection: View {
             if desk.removing == dictionary.name {
                 ProgressView().controlSize(.small)
             }
-            Button("Remove…") { Questions.askToRemove(dictionary: dictionary.name, store: store) }
+            Button("Remove…".cobaltText) { Questions.askToRemove(dictionary: dictionary.name, store: store) }
                 .controlSize(.small)
                 .disabled(busy || plugged?.writable == false)
-                .accessibilityLabel("Remove \(dictionary.name)")
+                .accessibilityLabel(InterfaceLanguage.format("Remove {0}", "\(dictionary.name)"))
         } label: {
             Text(dictionary.name)
             Text(Advice.dictionaryFacts(dictionary))
                 .monospacedDigit()
         }
         .contextMenu {
-            Button("Remove…", role: .destructive) { Questions.askToRemove(dictionary: dictionary.name, store: store) }
+            Button("Remove…".cobaltText, role: .destructive) { Questions.askToRemove(dictionary: dictionary.name, store: store) }
                 .disabled(busy || plugged?.writable == false)
         }
     }
@@ -87,21 +87,21 @@ struct DictionariesSection: View {
         if let name = desk.adding, desk.job == nil {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Preparing \(name)…")
+                Text(InterfaceLanguage.format("Preparing {0}…", "\(name)"))
             }
         } else if let job = desk.job {
             if job.running {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Installing the dictionary. Keep your Kobo connected.")
+                    Text("Installing the dictionary. Keep your Kobo connected.".cobaltText)
                 }
             } else if job.failed {
                 Notice(job.whyFailed, kind: .caution) {
-                    Button("Dismiss") { store.dismissDictionaryJob() }
+                    Button("Dismiss".cobaltText) { store.dismissDictionaryJob() }
                 }
             } else {
                 Notice(plugged == nil ? Self.installedWhileRunning : "Dictionary installed. Eject your Kobo before unplugging it.", kind: .done) {
-                    Button("Dismiss") { store.dismissDictionaryJob() }
+                    Button("Dismiss".cobaltText) { store.dismissDictionaryJob() }
                 }
             }
         }
@@ -111,10 +111,10 @@ struct DictionariesSection: View {
 extension Questions {
     static func removal(ofDictionary name: String) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Remove “\(name)” from this reader?"
-        alert.informativeText = "Your Kobo will stop using this dictionary for lookups."
-        alert.addButton(withTitle: "Remove")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = InterfaceLanguage.format("Remove “{0}” from this reader?", "\(name)")
+        alert.informativeText = "Your Kobo will stop using this dictionary for lookups.".cobaltText
+        alert.addButton(withTitle: "Remove".cobaltText)
+        alert.addButton(withTitle: "Cancel".cobaltText)
         alert.buttons.first?.hasDestructiveAction = true
         return alert
     }
@@ -136,8 +136,8 @@ extension Questions {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.tabSeparatedText, .zip]
-        panel.message = "Choose a .tsv dictionary, or a StarDict dictionary in a .zip."
-        panel.prompt = "Install"
+        panel.message = "Choose a .tsv dictionary, or a StarDict dictionary in a .zip.".cobaltText
+        panel.prompt = "Install".cobaltText
         // Taken as the panel opens, for the same reason as a removal.
         guard let pin = store.dictionaryPin else { return }
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }

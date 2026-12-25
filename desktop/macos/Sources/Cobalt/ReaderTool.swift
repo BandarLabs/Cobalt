@@ -33,19 +33,19 @@ struct ToolFeedback: View {
         if let active = session.active {
             HStack {
                 ProgressView().controlSize(.small)
-                Text(active == target ? session.progress : "\(active.app.title) · \(session.progress)")
+                Text(active == target ? session.progress.cobaltText : "\(active.app.title.cobaltText) · \(session.progress.cobaltText)")
                 Spacer()
                 if session.canStopWaiting {
-                    Button("Stop Waiting") { session.stopWaiting() }
+                    Button("Stop Waiting".cobaltText) { session.stopWaiting() }
                 }
             }.padding(.horizontal, Metrics.margin).padding(.top, 12)
         } else if let result = session.results[target] {
             Notice(result.message, kind: result.failed ? .caution : .done) {
                 if let file = result.file {
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+                    Button("Show in Finder".cobaltText) { NSWorkspace.shared.activateFileViewerSelecting([file]) }
                 }
                 Button { session.clear(target) } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).accessibilityLabel("Dismiss")
+                    .buttonStyle(.plain).accessibilityLabel("Dismiss".cobaltText)
             }.padding(.horizontal, Metrics.margin).padding(.top, 12)
         }
     }
@@ -57,7 +57,7 @@ extension ToolSession {
         perform(target, progress) {
             let data = try await command.run()
             let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if Advice.keptWaiting(text) != nil { return ("Queued for \(target.reader). Open Send to Kobo to see progress.", nil) }
+            if Advice.keptWaiting(text) != nil { return (InterfaceLanguage.format("Queued for {0}. Open Send to Kobo to see progress.", "\(target.reader)"), nil) }
             return (success ?? (text.isEmpty ? "Done." : String(text.prefix(1000))), show)
         }
     }
@@ -76,11 +76,11 @@ struct ToolFileRow: View {
     let file: URL?
     let action: () -> Void
     var body: some View {
-        LabeledContent(label) {
+        LabeledContent(label.cobaltText) {
             if let file {
                 Text(file.lastPathComponent).lineLimit(1).truncationMode(.middle).help(file.path)
             }
-            Button(file == nil ? "Choose…" : "Change…", action: action)
+            Button(file == nil ? "Choose…".cobaltText : "Change…".cobaltText, action: action)
         }
     }
 }

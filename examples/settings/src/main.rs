@@ -723,6 +723,7 @@ enum Detail {
 
 #[derive(Default)]
 struct Settings {
+    language: kobo_sdk::language::Picker,
     storage: storage::Storage,
     view: View,
     sleep_picture: sleep_picture::Picker,
@@ -907,6 +908,10 @@ fn reading_status(
 
 impl Settings {
     fn show(&mut self, context: &mut Context) {
+        if let Some(screen) = self.language.screen(context) {
+            context.set_screen(screen);
+            return;
+        }
         self.keep_clocks(context);
         self.clamp_page(context);
         let screen = match self.view {
@@ -1337,6 +1342,7 @@ impl Settings {
     ) -> ScreenBuilder {
         let mut screen = ScreenBuilder::new("settings")
             .top_bar("Settings")
+            .top_bar_glyph("choose-language", "Language", Glyph::Globe)
             .top_bar_action(ABOUT, "About");
         let mut pending = indices;
         while let Some(&first) = pending.first() {
@@ -3538,12 +3544,24 @@ impl KoboApp for Settings {
     }
 
     fn on_start(&mut self, context: &mut Context) {
+        self.language.start(false);
         self.address = Self::read_address();
         Self::refresh(context);
         self.show(context);
     }
 
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
+        if self.language.open() {
+            self.on_action(
+                context,
+                action_id(if forward {
+                    "language-next"
+                } else {
+                    "language-previous"
+                }),
+            );
+            return;
+        }
         if self.view == View::Storage {
             self.storage
                 .action(context, action_id(if forward { MORE } else { PREVIOUS }));
@@ -3559,6 +3577,16 @@ impl KoboApp for Settings {
         reason = "one explicit dispatch table for every screen"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if self.language.open() {
+            self.language.action(context, action);
+            self.show(context);
+            return;
+        }
+        if self.view == View::Home && action == action_id("choose-language") {
+            self.language.edit(context);
+            self.show(context);
+            return;
+        }
         if self.view == View::Storage {
             if !self.storage.action(context, action) {
                 self.view = View::Home;
@@ -4074,6 +4102,11 @@ impl KoboApp for Settings {
     }
 
     fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == kobo_sdk::language::KEY {
+            self.language.saved(&result);
+            self.show(context);
+            return;
+        }
         if key == sleep_picture::CHOICE {
             return;
         }

@@ -133,7 +133,7 @@ pub fn notice(standing: Standing, profile: &DeviceProfile, firmware: &str) -> Op
             body: vec![
                 format!(
                     "Cobalt is tested on {} builds of this Kobo. Yours is on {firmware}. Every hardware check passed.",
-                    profile.firmware_branches().join(" and ")
+                    profile.firmware_branches().join(", ")
                 ),
                 "Cobalt does not change how your Kobo starts up. Restart to return to the normal reader.".to_owned(),
                 "Provided without warranty, at your own risk.".to_owned(),

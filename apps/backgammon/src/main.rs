@@ -2127,7 +2127,10 @@ fn rules_pages(game: &Game, context: &Context) -> Vec<Vec<String>> {
             }
         })
         .collect::<Vec<_>>();
-    context.paginate(&rules.join("\n\n"), true)
+    context.paginate(
+        &kobo_sdk::language::help(&rules.join("\n\n"), include_str!("help.tsv")),
+        true,
+    )
 }
 
 /// The rules, in as many pages as the text size needs. A page that ran off

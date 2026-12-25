@@ -19,13 +19,14 @@ mod notice;
 mod restart;
 pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
 pub use notice::notice_rect;
-pub use restart::{draw_restart, draw_restart_with_appearance};
+pub use restart::{draw_restart, draw_restart_message, draw_restart_with_appearance};
 pub use wallpaper::{
     draw_chosen, draw_chosen_noted, draw_sleeping, draw_sleeping_noted, ChosenPicture, DeskData,
     LogoPlace, NewsEdition, Place as DeskPlace, SleepMoment, SleepScene, Weather as DeskWeather,
     SLEEPING,
 };
 pub mod keyboard;
+pub mod language;
 mod pencil;
 mod wallpaper;
 pub use board::{BoardCell, BoardClue, BoardMark, BoardSurface};
@@ -1248,6 +1249,8 @@ impl ActionId {
 /// cannot trap the reader on a screen with no way out.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Chrome {
+    /// The language of system controls, independent of the book being read.
+    pub language: language::Language,
     pub back: bool,
     /// What the runtime knows about the device, drawn above the top bar.
     ///
@@ -1296,6 +1299,7 @@ impl Chrome {
             status: if screen.reading { None } else { status },
             appearance: Appearance::Grey,
             scheme: Scheme::Light,
+            language: language::Language::ENGLISH,
             notice: None,
         }
     }
@@ -1307,8 +1311,15 @@ impl Chrome {
             status: None,
             appearance: Appearance::Grey,
             scheme: Scheme::Light,
+            language: language::Language::ENGLISH,
             notice: None,
         }
+    }
+
+    #[must_use]
+    pub const fn with_language(mut self, language: language::Language) -> Self {
+        self.language = language;
+        self
     }
 
     /// The same, with the runtime's notice card over it.
@@ -1366,6 +1377,7 @@ impl Chrome {
             )),
             appearance: Appearance::Grey,
             scheme: Scheme::Light,
+            language: language::Language::ENGLISH,
         }
     }
 }
@@ -2718,6 +2730,12 @@ impl Screen {
     /// secondary lines at caption size. Both passes run in the application
     /// and in the runtime alike, so the two still agree on what was drawn.
     fn layout_with_selected_font(&self, metrics: &DisplayMetrics, chrome: &Chrome) -> Layout {
+        language::during_layout(chrome.language, || {
+            self.layout_with_language(metrics, chrome)
+        })
+    }
+
+    fn layout_with_language(&self, metrics: &DisplayMetrics, chrome: &Chrome) -> Layout {
         if typography() < Typography::Quiet {
             return self.layout_once(metrics, chrome);
         }
@@ -3066,7 +3084,7 @@ impl Screen {
                 id: NodeId(0),
                 rect: band,
                 kind: LayoutKind::PagePosition,
-                text_lines: vec![format!("{page} of {of}")],
+                text_lines: vec![language::position(page, of)],
             });
             if page > 1 {
                 layout.nodes.push(LayoutNode {
@@ -4314,7 +4332,8 @@ fn layout_top_bar(
         && layout.prose_face == Face::Reading
         && !legacy_typography()
     {
-        let extra = measure_text("Back", FontSize::Body).0 + metrics.space(Space::Medium);
+        let extra = measure_text(language::caption("Back"), FontSize::Body).0
+            + metrics.space(Space::Medium);
         if title_width - extra >= 4 * control && FontSize::Body.line_height() <= height {
             if let Some(back) = layout
                 .nodes
@@ -4323,7 +4342,7 @@ fn layout_top_bar(
                 .find(|n| n.kind == LayoutKind::Back)
             {
                 back.rect.width += extra;
-                back.text_lines.push("Back".into());
+                back.text_lines.push(language::caption("Back").into());
                 title_x += extra;
                 title_width -= extra;
             }
@@ -6979,18 +6998,18 @@ impl Rect {
 /// six example applications each wrote their own and no two agreed.
 #[must_use]
 pub fn byte_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let (units, decimal) = language::byte_units();
     // Integer throughout. A float here would have been shorter and would have
     // rendered a 16 GB card as "16.000000000000004 GB" on some rounding modes,
     // which is exactly the sort of detail an e-reader has no way to hide.
     let mut scale = 1u64;
     let mut unit = 0;
-    while bytes / scale >= 1024 && unit + 1 < UNITS.len() {
+    while bytes / scale >= 1024 && unit + 1 < units.len() {
         scale *= 1024;
         unit += 1;
     }
     if unit == 0 {
-        return format!("{bytes} B");
+        return format!("{bytes} {}", units[0]);
     }
     let whole = bytes / scale;
     if whole < 10 {
@@ -7001,9 +7020,9 @@ pub fn byte_size(bytes: u64) -> String {
         } else {
             (whole, tenths)
         };
-        format!("{whole}.{tenths} {}", UNITS[unit])
+        format!("{whole}{decimal}{tenths} {}", units[unit])
     } else {
-        format!("{} {}", (bytes + scale / 2) / scale, UNITS[unit])
+        format!("{} {}", (bytes + scale / 2) / scale, units[unit])
     }
 }
 
@@ -10385,18 +10404,32 @@ fn layout_node(
             let rule = metrics.rule_thickness();
             let current = if *selected < shown { *selected } else { 0 };
             let each = width / shown as i32;
+            // Keep equal tabs when they fit. When one label is wider, share
+            // spare room from shorter tabs without shrinking any touch target.
+            let mut widths = [each; MAX_TABS];
+            let mut needed = 0;
+            for (slot, tab) in widths.iter_mut().zip(tabs.iter()).take(shown) {
+                *slot = metrics.touch_target_minimum().max(
+                    measure_text(&tab.label, FontSize::Caption).0 + metrics.space(Space::Tight) * 2,
+                );
+                needed += *slot;
+            }
+            if needed > width || widths[..shown].iter().all(|w| *w <= each) {
+                widths.fill(each);
+            } else {
+                for slot in &mut widths[..shown] {
+                    *slot += (width - needed) / shown as i32;
+                }
+            }
+            let mut tab_x = x;
             for (position, tab) in tabs.iter().take(shown).enumerate() {
                 if layout.nodes.len() >= MAX_LAYOUT_NODES {
                     break;
                 }
-                // The last tab takes the rounding remainder so the strip always
-                // sums to the panel width, exactly as a band's last fill slot
-                // does.
-                let tab_x = x + each * position as i32;
                 let tab_width = if position + 1 == shown {
                     x + width - tab_x
                 } else {
-                    each
+                    widths[position]
                 };
                 layout.nodes.push(LayoutNode {
                     id: *id,
@@ -10413,6 +10446,7 @@ fn layout_node(
                         FontSize::Caption,
                     )],
                 });
+                tab_x += tab_width;
             }
             layout.nodes.push(LayoutNode {
                 id: *id,
@@ -11434,7 +11468,7 @@ fn layout_node(
                                 count,
                                 matches!(style, CellStyle::BackgammonTop),
                             ),
-                            text_lines: vec![cell.label.clone()],
+                            text_lines: vec![language::point_label(&cell.label)],
                         });
                     }
                 } else {
@@ -12809,7 +12843,7 @@ fn layout_node(
             // unknown-length download, and a fabricated percentage is not.
             if let Some((received, total)) = transferred {
                 let text = match total {
-                    Some(total) => format!("{} of {}", byte_size(*received), byte_size(*total)),
+                    Some(total) => language::position(byte_size(*received), byte_size(*total)),
                     None => byte_size(*received),
                 };
                 let height = FontSize::Caption.line_height();
@@ -13214,9 +13248,9 @@ pub fn selection_bar_height(metrics: &DisplayMetrics) -> i32 {
 /// What the selection bar says about its count.
 fn selection_count_text(count: u32) -> String {
     if count == 0 {
-        "None selected".to_owned()
+        language::caption("None selected").to_owned()
     } else {
-        format!("{count} selected")
+        language::caption("{0} selected").replace("{0}", &count.to_string())
     }
 }
 
@@ -13474,7 +13508,11 @@ fn layout_options(
         id,
         rect: band,
         kind: LayoutKind::PagePosition,
-        text_lines: vec![format!("{} of {pages}", page + 1)],
+        text_lines: vec![if next == ActionId::from_name(language::NEXT_PAGE) {
+            format!("{} / {pages}", page + 1)
+        } else {
+            language::position(page + 1, pages)
+        }],
     });
     let side = min(metrics.touch_target_default(), width / 3);
     if page > 0 {
@@ -13532,7 +13570,9 @@ fn code_caption_lines(caption: &str, width: i32) -> Vec<String> {
 /// The words a step indicator sets: "Step 2 of 4", and the step's name after
 /// a colon when it has one.
 fn steps_text(current: u8, total: u8, labels: &[String]) -> String {
-    let position = format!("Step {} of {total}", u16::from(current) + 1);
+    let position = language::caption("Step {0} of {1}")
+        .replace("{0}", &(u16::from(current) + 1).to_string())
+        .replace("{1}", &total.to_string());
     match labels
         .get(usize::from(current))
         .filter(|label| !label.is_empty())
@@ -24254,7 +24294,7 @@ fn layout_numbered_backgammon(
                 id,
                 rect,
                 kind: LayoutKind::BackgammonStack(glyph, count, from_top),
-                text_lines: vec![cell.label.clone()],
+                text_lines: vec![language::point_label(&cell.label)],
             });
         }
         if let Some(number) = cell.corner {

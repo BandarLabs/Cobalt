@@ -25,7 +25,7 @@
 //! tens of milliseconds a repaint, and the payoff is editing in the middle of
 //! a search query.
 
-use crate::{ActionId, Cell, CellTone, FieldKind, Glyph};
+use crate::{language::Language, ActionId, Cell, CellTone, FieldKind, Glyph};
 
 /// The longest string the keyboard will accumulate, in characters.
 ///
@@ -35,7 +35,7 @@ use crate::{ActionId, Cell, CellTone, FieldKind, Glyph};
 /// access token.
 pub const MAX_TEXT: usize = 512;
 
-/// Letters, in the arrangement every reader already knows.
+/// The default layout, also used where no preference has been saved.
 const LETTERS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
 
 /// The second layer. Chosen for what these applications actually need: digits,
@@ -67,6 +67,7 @@ const SHIFTED_SYMBOLS: [&str; 3] = ["!@#$%^&*()", "[]{}<>\\|~`", ".,?!'+=#"];
 
 pub const SHIFT: &str = "kb.shift";
 pub const LAYER: &str = "kb.layer";
+pub const ACCENTS: &str = "kb.accents";
 pub const SPACE: &str = "kb.space";
 pub const BACKSPACE: &str = "kb.backspace";
 pub const ENTER: &str = "kb.enter";
@@ -146,6 +147,8 @@ pub struct Keyboard {
     shift: bool,
     layer: Layer,
     kind: FieldKind,
+    layout: Layout,
+    accents: bool,
     /// Letters only, for a word game. See [`Keyboard::for_words`].
     words: bool,
     /// The tone of each letter's key, `a` first. Only a word keyboard draws
@@ -153,7 +156,90 @@ pub struct Keyboard {
     tones: [CellTone; 26],
 }
 
+// The host supplies the preferred language when starting a standalone app.
+// Runtime fields override this with the current choice for their session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Layout(Language);
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self(
+            std::env::var(crate::language::VARIABLE)
+                .ok()
+                .and_then(|tag| Language::find(&tag))
+                .unwrap_or_default(),
+        )
+    }
+}
+
+impl Layout {
+    fn letters(self, words: bool) -> [&'static str; 3] {
+        match self.0.tag() {
+            "fr" => ["azertyuiop", "qsdfghjklm", "wxcvbn"],
+            "de" | "cs" => ["qwertzuiop", "asdfghjkl", "yxcvbnm"],
+            _ if words => LETTERS,
+            "es" => ["qwertyuiop", "asdfghjklñ", "zxcvbnm"],
+            "pt-BR" | "pt-PT" | "ca" => ["qwertyuiop", "asdfghjklç", "zxcvbnm"],
+            "da" => ["qwertyuiop", "asdfghjklæ", "zxcvbnm"],
+            "nb" => ["qwertyuiop", "asdfghjklø", "zxcvbnm"],
+            "fi" | "sv" => ["qwertyuiop", "asdfghjklö", "zxcvbnm"],
+            "tr" => ["qwertyuıop", "asdfghjkli", "zxcvbnm"],
+            _ => LETTERS,
+        }
+    }
+
+    // Dedicated page keeps the symbol rows and their action IDs unchanged.
+    fn extras(self) -> Option<[&'static str; 3]> {
+        Some(match self.0.tag() {
+            "ca" => ["àèéíï", "òóúüç", "·’¿¡"],
+            "cs" => ["ěščřžýáíé", "úůďťňó", "„“–"],
+            "da" | "nb" => ["æøåäö", "áéíóú", "üëèô"],
+            "de" => ["äöüß", "éèêë", "áàâç"],
+            "es" => ["áéíóú", "ñü¿¡", "«»ç"],
+            "fi" | "sv" => ["åäöæø", "áéíóú", "üšž"],
+            "fr" => ["àâæçéèêë", "îïôœùûüÿ", "«»’"],
+            "it" => ["àèéìòù", "áíóúî", "«»’"],
+            "nl" => ["áéíóú", "äëïöü", "àèêç"],
+            "pl" => ["ąęó", "ćłń", "śźż"],
+            "pt-BR" => ["áàâãéê", "íóôõúü", "çªº"],
+            "pt-PT" => ["áàâãéê", "íóôõúç", "«»ªº"],
+            "ro" => ["ăâî", "șț", "„”–"],
+            "tr" => ["çğıöşü", "âîû", "i’–"],
+            _ => return None,
+        })
+    }
+}
+
 impl Keyboard {
+    /// Keep the visible keys and their tap mapping on the same layout.
+    pub fn set_language(&mut self, language: Language) {
+        self.layout = Layout(language);
+        self.accents = false;
+    }
+
+    #[must_use]
+    pub fn accent_key(&self) -> Option<(&'static str, &'static str)> {
+        if self.words || self.layer != Layer::Letters {
+            return None;
+        }
+        let [first, ..] = self.layout.extras()?;
+        let (end, _) = first.char_indices().nth(2)?;
+        Some((ACCENTS, if self.accents { "abc" } else { &first[..end] }))
+    }
+
+    /// Applications with custom key rows use this same mapping for Shift.
+    #[must_use]
+    pub fn key_character(&self, c: char) -> char {
+        if !self.shift {
+            return c;
+        }
+        match c {
+            'i' if self.layout.0.tag() == "tr" => 'İ',
+            'ß' => 'ẞ',
+            _ => c.to_uppercase().next().unwrap_or(c),
+        }
+    }
+
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -320,7 +406,13 @@ impl Keyboard {
             self.shift = !self.shift;
             return Some(Pressed::Shifted);
         }
+        if action == ActionId::from_name(ACCENTS) && self.accent_key().is_some() {
+            self.accents = !self.accents;
+            self.shift = false;
+            return Some(Pressed::Shifted);
+        }
         if action == ActionId::from_name(LAYER) {
+            self.accents = false;
             self.layer = match self.layer {
                 Layer::Letters => Layer::Symbols,
                 Layer::Symbols => Layer::Letters,
@@ -347,6 +439,7 @@ impl Keyboard {
         // latched would mean reading the panel to find out what the next key
         // will do.
         if character != ' ' {
+            self.accents = false;
             self.shift = false;
         }
         Some(Pressed::Edited)
@@ -393,11 +486,7 @@ impl Keyboard {
         for (row, characters) in self.rows().iter().enumerate() {
             for (column, character) in characters.chars().enumerate() {
                 if action == ActionId::from_name(&key_name(row, column)) {
-                    return Some(if self.shift {
-                        character.to_ascii_uppercase()
-                    } else {
-                        character
-                    });
+                    return Some(self.key_character(character));
                 }
             }
         }
@@ -413,7 +502,8 @@ impl Keyboard {
     #[must_use]
     pub fn rows(&self) -> [&'static str; 3] {
         match (self.layer, self.shift) {
-            (Layer::Letters, _) => LETTERS,
+            (Layer::Letters, _) if self.accents => self.layout.extras().unwrap_or(LETTERS),
+            (Layer::Letters, _) => self.layout.letters(self.words),
             (Layer::Symbols, false) => SYMBOLS,
             (Layer::Symbols, true) => SHIFTED_SYMBOLS,
         }
@@ -449,11 +539,7 @@ impl Keyboard {
                 });
             }
             for (column, character) in characters.chars().enumerate() {
-                let label = if self.shift {
-                    character.to_ascii_uppercase()
-                } else {
-                    character
-                };
+                let label = self.key_character(character);
                 keys.push(Key::new(key_name(index, column), label.to_string()));
             }
             if index == 2 {
@@ -468,6 +554,9 @@ impl Keyboard {
             Layer::Symbols => "abc",
         };
         drawn[3].push(Key::new(LAYER, layer));
+        if let Some((name, label)) = self.accent_key() {
+            drawn[3].push(Key::new(name, label));
+        }
         if self.kind == FieldKind::Address {
             for (name, label) in [(AT, "@"), (SLASH, "/"), (DOT, ".")] {
                 drawn[3].push(Key::new(name, label));
@@ -481,7 +570,7 @@ impl Keyboard {
 
     fn word_keys(&self, submit: &str) -> [Vec<Key>; 4] {
         let mut drawn: [Vec<Key>; 4] = Default::default();
-        for (index, characters) in LETTERS.iter().enumerate() {
+        for (index, characters) in self.rows().iter().enumerate() {
             let keys = &mut drawn[index];
             if index == 2 {
                 keys.push(Key::new(ENTER, submit));
@@ -525,6 +614,81 @@ mod tests {
 
     fn tap(keyboard: &mut Keyboard, name: &str) -> Option<Pressed> {
         keyboard.press(ActionId::from_name(name))
+    }
+
+    #[test]
+    fn every_localized_key_types_what_it_shows() {
+        for language in crate::language::Language::all() {
+            for kind in [FieldKind::Text, FieldKind::Address, FieldKind::Secret] {
+                for page in ["", super::LAYER, super::ACCENTS] {
+                    if page == super::ACCENTS && language == crate::language::Language::default() {
+                        continue;
+                    }
+                    for shifted in [false, true] {
+                        let mut keyboard = Keyboard::for_kind(kind);
+                        keyboard.set_language(language);
+                        if !page.is_empty() {
+                            assert_eq!(tap(&mut keyboard, page), Some(Pressed::Shifted));
+                        }
+                        if shifted {
+                            tap(&mut keyboard, super::SHIFT);
+                        }
+                        for row in keyboard.keys("OK") {
+                            assert!(!row.is_empty() && row.len() <= 10);
+                            for key in row {
+                                if !key.name.starts_with("kb.r") {
+                                    continue;
+                                }
+                                let mut input = keyboard.clone();
+                                assert_eq!(tap(&mut input, &key.name), Some(Pressed::Edited));
+                                assert_eq!(input.text(), key.label, "{}", language.tag());
+                                assert!(!input.is_shifted());
+                            }
+                        }
+                    }
+                }
+            }
+            let mut game = Keyboard::for_words();
+            game.set_language(language);
+            let mut alphabet: Vec<_> = game.rows().concat().chars().collect();
+            alphabet.sort_unstable();
+            assert_eq!(
+                alphabet.into_iter().collect::<String>(),
+                "abcdefghijklmnopqrstuvwxyz"
+            );
+            assert!(game.accent_key().is_none());
+        }
+    }
+
+    #[test]
+    fn layouts_follow_the_field_and_keep_turkish_case_distinct() {
+        let mut keyboard = Keyboard::new();
+        for (tag, key, expected) in [
+            ("fr", "kb.r0c0", "a"),
+            ("de", "kb.r0c5", "z"),
+            ("cs", "kb.r2c0", "y"),
+            ("es", "kb.r1c9", "ñ"),
+            ("pt-BR", "kb.r1c9", "ç"),
+            ("pt-PT", "kb.r1c9", "ç"),
+            ("fi", "kb.r1c9", "ö"),
+            ("da", "kb.r1c9", "æ"),
+            ("nb", "kb.r1c9", "ø"),
+        ] {
+            keyboard.set_language(crate::language::Language::find(tag).unwrap());
+            tap(&mut keyboard, key);
+            assert_eq!(keyboard.take(), expected);
+        }
+        keyboard.set_language(crate::language::Language::find("tr").unwrap());
+        for key in ["kb.r0c7", "kb.r1c9"] {
+            tap(&mut keyboard, super::SHIFT);
+            tap(&mut keyboard, key);
+        }
+        assert_eq!(keyboard.take(), "Iİ");
+        keyboard.set_language(crate::language::Language::find("pl").unwrap());
+        tap(&mut keyboard, super::ACCENTS);
+        tap(&mut keyboard, "kb.r1c1");
+        tap(&mut keyboard, "kb.r0c0");
+        assert_eq!(keyboard.text(), "łq");
     }
 
     #[test]

@@ -102,7 +102,7 @@ struct Prose: View {
     }
 
     var body: some View {
-        Text(Self.attributed(text))
+        Text(Self.attributed(text.cobaltText))
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
     }
@@ -227,7 +227,7 @@ struct SaidView: View {
     private func row(_ block: Block) -> some View {
         switch block {
         case .heading(let text):
-            Text(text)
+            Text(text.cobaltText)
                 .font(.headline)
                 .padding(.top, 4)
                 .accessibilityAddTraits(.isHeader)
@@ -239,7 +239,7 @@ struct SaidView: View {
             Marked("•", spoken: false) { Prose(text) }
         case .fact(let name, let value):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(name)
+                Text(name.cobaltText)
                     .foregroundStyle(.secondary)
                     .frame(width: 76, alignment: .leading)
                 Text(value)
@@ -316,7 +316,7 @@ struct Folded<Content: View>: View {
                 .padding(.leading, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
-            Text(title)
+            Text(title.cobaltText)
                 .foregroundStyle(.secondary)
         }
     }
@@ -391,7 +391,7 @@ struct Masthead<Art: View, Actions: View>: View {
         VStack(spacing: 12) {
             art
             VStack(spacing: 5) {
-                Text(title)
+                Text(title.cobaltText)
                     .font(Faces.reader(22))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -463,7 +463,7 @@ struct Flow<Art: View, Content: View, Buttons: View>: View {
             HStack(spacing: 20) {
                 art
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(title)
+                    Text(title.cobaltText)
                         .font(Faces.reader(23))
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
@@ -503,7 +503,7 @@ struct Elapsed: View {
             .font(.callout)
             .monospacedDigit()
             .foregroundStyle(.secondary)
-            .accessibilityLabel("Running for \(text)")
+            .accessibilityLabel(InterfaceLanguage.format("Running for {0}", "\(text)"))
     }
 }
 
@@ -523,7 +523,7 @@ struct Heading<Trailing: View>: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(text)
+            Text(text.cobaltText)
                 .font(font)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)

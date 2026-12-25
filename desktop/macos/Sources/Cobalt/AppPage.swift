@@ -13,7 +13,7 @@ struct AppPage: View {
     var body: some View {
         if let entry = store.storefront.entry(id) ?? store.storefront(unfiltered: id) {
             Found(entry: entry)
-                .navigationTitle(entry.title)
+                .navigationTitle(entry.title.storeText)
                 .untitledToolbar()
         } else {
             // The page was opened before the store had been read, which is
@@ -85,15 +85,15 @@ private struct Found: View {
 
     private func header(offer: StoreWords.Offer, obstacle: String) -> some View {
         HStack(alignment: .top, spacing: 18) {
-            Picture(shot: entry.shots.first, title: entry.title, width: 88, radius: 8)
+            Picture(shot: entry.shots.first, title: entry.title.storeText, width: 88, radius: 8)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
-                Text(entry.title)
+                Text(entry.title.storeText)
                     .font(Faces.reader(26))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 if !entry.summary.isEmpty {
-                    Text(entry.summary)
+                    Text(entry.summary.storeText)
                         .font(.title3)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -103,38 +103,38 @@ private struct Found: View {
                 HStack(spacing: 10) {
                     switch offer {
                     case .get:
-                        Button("Install") { install() }
+                        Button("Install".cobaltText) { install() }
                             .buttonStyle(.borderedProminent)
                             .pill()
                             .controlSize(.large)
                             .disabled(store.appsBusy || locked)
-                            .accessibilityLabel("Install \(entry.title)")
+                            .accessibilityLabel(InterfaceLanguage.format("Install {0}", "\(entry.title.storeText)"))
                     case .update:
-                        Button("Update") { install() }
+                        Button("Update".cobaltText) { install() }
                             .buttonStyle(.borderedProminent)
                             .pill()
                             .controlSize(.large)
                             .disabled(store.appsBusy || locked)
-                            .accessibilityLabel("Update \(entry.title) to \(entry.version)")
+                            .accessibilityLabel(InterfaceLanguage.format("Update {0} to {1}", "\(entry.title.storeText)", "\(entry.version)"))
                     case .installed:
-                        Label("Installed", systemImage: "checkmark.circle.fill")
+                        Label("Installed".cobaltText, systemImage: "checkmark.circle.fill")
                             .symbolRenderingMode(.hierarchical)
                             .foregroundStyle(.secondary)
                     case .none:
                         if store.appsTarget == nil {
-                            Button(store.saved.isEmpty ? "Set Up Reader" : "Connect Reader") {
+                            Button(store.saved.isEmpty ? "Set Up Reader".cobaltText : "Connect Reader".cobaltText) {
                                 store.place = .reader
                             }
                             .buttonStyle(.borderedProminent)
                         }
                     }
                     if entry.isInstalled, store.toolsMatchStore, let tool = PanelApp(rawValue: entry.id), store.panelApps.contains(tool) {
-                        Button("Open Tool") { store.panel = tool }
-                            .accessibilityLabel("Open \(entry.title) in Reader Tools")
+                        Button("Open Tool".cobaltText) { store.panel = tool }
+                            .accessibilityLabel(InterfaceLanguage.format("Open {0} in Reader Tools", "\(entry.title.storeText)"))
                     }
                     if entry.isInstalled, store.appsTarget != nil {
                         Menu {
-                            Button("Remove…", role: .destructive) { Questions.askToRemove(id: entry.id, title: entry.title, store: store) }
+                            Button("Remove…".cobaltText, role: .destructive) { Questions.askToRemove(id: entry.id, title: entry.title.storeText, store: store) }
                                 .disabled(store.appsBusy || locked)
                         } label: {
                             Image(systemName: "ellipsis.circle")
@@ -143,8 +143,8 @@ private struct Found: View {
                         .menuStyle(.borderlessButton)
                         .menuIndicator(.hidden)
                         .fixedSize()
-                        .help("More for \(entry.title)")
-                        .accessibilityLabel("More for \(entry.title)")
+                        .help(InterfaceLanguage.format("More for {0}", "\(entry.title.storeText)"))
+                        .accessibilityLabel(InterfaceLanguage.format("More for {0}", "\(entry.title.storeText)"))
                     }
                     if store.appsInFlight.contains(entry.id) || store.apps.removing == entry.id {
                         ProgressView().controlSize(.small)
@@ -180,7 +180,7 @@ private struct Found: View {
         VStack(alignment: .leading, spacing: 20) {
             if !entry.description.isEmpty, entry.description != entry.summary {
                 VStack(alignment: .leading, spacing: 9) {
-                    ForEach(Array(entry.description.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, paragraph in
+                    ForEach(Array(entry.description.storeText.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, paragraph in
                         Prose(paragraph.replacingOccurrences(of: "\n", with: " "))
                             .lineSpacing(2)
                     }
@@ -190,12 +190,12 @@ private struct Found: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Heading("What’s New", font: .title3.weight(.semibold)) {
                         if !entry.version.isEmpty {
-                            Text("Version \(entry.version)")
+                            Text(InterfaceLanguage.format("Version {0}", "\(entry.version)"))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Prose(entry.releaseNotes)
+                    Prose(entry.releaseNotes.storeText)
                         .lineSpacing(2)
                 }
             }
@@ -205,18 +205,18 @@ private struct Found: View {
                     ForEach(Array(entry.setup.enumerated()), id: \.offset) { index, step in
                         Marked("\(index + 1).") {
                             VStack(alignment: .leading, spacing: 5) {
-                                Prose(step.text)
+                                Prose(step.text.storeText)
                                 if let command = step.command, entry.account != nil,
                                    command.hasPrefix("kobo connect ") || (command.hasPrefix("kobo secret set ") && command.contains(" --app ")) {
                                     // The step that was a command to copy is
                                     // a form here, which runs that command.
-                                    Button("Connect…") { store.openConnect(app: entry.id) }
-                                        .accessibilityLabel("Connect \(entry.title) to its account")
+                                    Button("Connect…".cobaltText) { store.openConnect(app: entry.id) }
+                                        .accessibilityLabel(InterfaceLanguage.format("Connect {0} to its account", "\(entry.title.storeText)"))
                                 } else if step.command == "kobo setup" {
-                                    Button("Set Up Reader") { store.place = .reader }
+                                    Button("Set Up Reader".cobaltText) { store.place = .reader }
                                 } else if let command = step.command, entry.isInstalled, store.toolsMatchStore,
                                           let tool = PanelApp.setupTool(command), store.readerTools.contains(tool) {
-                                    Button("Open \(tool.title)") { store.panel = tool }
+                                    Button(InterfaceLanguage.format("Open {0}", "\(tool.title.cobaltText)")) { store.panel = tool }
                                 } else if let command = step.command, !command.isEmpty {
                                     CodeLine(command)
                                 }
@@ -236,9 +236,9 @@ private struct Found: View {
         let rows = StoreWords.information(entry)
         if !rows.isEmpty {
             Sections {
-                Section("Information") {
+                Section("Information".cobaltText) {
                     ForEach(rows) { row in
-                        LabeledContent(row.label) {
+                        LabeledContent(row.label.cobaltText) {
                             VStack(alignment: .trailing, spacing: 2) {
                                 ForEach(row.values, id: \.self) { value in
                                     Text(value)
@@ -287,10 +287,10 @@ private struct Gallery: View {
                         Button {
                             preview(shot)
                         } label: {
-                            Picture(shot: shot, title: entry.title, width: Picture.width(for: Self.height), radius: 6)
+                            Picture(shot: shot, title: entry.title.storeText, width: Picture.width(for: Self.height), radius: 6)
                         }
                         .buttonStyle(.plain)
-                        .help(shot.caption)
+                        .help(shot.caption.storeCaption)
                         .id(shot.id)
                     }
                 }
@@ -316,7 +316,7 @@ private struct Gallery: View {
             // Another app's page has another row, which starts at its start.
             .onChange(of: entry.id) { _ in at = 0 }
         }
-        .accessibilityLabel("Pictures of \(entry.title)")
+        .accessibilityLabel(InterfaceLanguage.format("Pictures of {0}", "\(entry.title.storeText)"))
         .modifier(Previewing(item: $previewed, among: Previews.files(for: shots, in: store), off: desk.rendering))
     }
 

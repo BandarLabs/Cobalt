@@ -22,7 +22,7 @@ struct ListenSection: View {
     private var ready: Bool { models.map { band ? $0.solo && $0.band : $0.solo } ?? false }
 
     var body: some View {
-        Section("Transcribe Audio") {
+        Section("Transcribe Audio".cobaltText) {
             if let made = store.panels.draft?.made {
                 madeRows(made)
             } else {
@@ -47,10 +47,10 @@ struct ListenSection: View {
 
     @ViewBuilder
     private var recordRows: some View {
-        Picker("Audio source", selection: $listener.source) {
-            Text("Microphone").tag(Listener.Source.microphone)
+        Picker("Audio source".cobaltText, selection: $listener.source) {
+            Text("Microphone".cobaltText).tag(Listener.Source.microphone)
             if Listener.canHearThisMac {
-                Text("This Mac").tag(Listener.Source.mac)
+                Text("This Mac".cobaltText).tag(Listener.Source.mac)
                 ForEach(listener.playing, id: \.pid) { app in
                     Text(app.name).tag(Listener.Source.app(app.pid, app.name))
                 }
@@ -59,16 +59,16 @@ struct ListenSection: View {
         .disabled(listener.recording)
         HStack(spacing: 10) {
             if listener.recording {
-                Button("Stop") { listener.stop() }
+                Button("Stop".cobaltText) { listener.stop() }
                     .keyboardShortcut(.defaultAction)
                 ProgressView(value: Double(listener.level))
                     .frame(width: 140)
-                    .accessibilityLabel("Level")
+                    .accessibilityLabel("Level".cobaltText)
                 Elapsed(Said.elapsed(listener.seconds))
             } else {
-                Button("Record") { Task { await listener.start() } }
+                Button("Record".cobaltText) { Task { await listener.start() } }
                     .disabled(busy)
-                Button("Choose Audio File…") {
+                Button("Choose Audio File…".cobaltText) {
                     if let file = chooseFiles([.audio], many: false).first {
                         listener.use(file: file)
                         if title.isEmpty { title = file.deletingPathExtension().lastPathComponent }
@@ -88,28 +88,28 @@ struct ListenSection: View {
     @ViewBuilder
     private var makeRows: some View {
         if let clip = listener.clip {
-            LabeledContent("Recording", value: "\(clip.lastPathComponent), \(Said.elapsed(listener.seconds))")
+            LabeledContent("Recording".cobaltText, value: "\(clip.lastPathComponent), \(Said.elapsed(listener.seconds))")
         }
-        Picker("Instruments", selection: $band) {
-            Text("One instrument").tag(false)
-            Text("Whole band").tag(true)
+        Picker("Instruments".cobaltText, selection: $band) {
+            Text("One instrument".cobaltText).tag(false)
+            Text("Whole band".cobaltText).tag(true)
         }
         .pickerStyle(.segmented)
-        Picker("Sheet music", selection: $part) {
-            Text(band ? "Piano arrangement" : "All notes").tag("all")
-            Text("Melody only").tag("melody")
+        Picker("Sheet music".cobaltText, selection: $part) {
+            Text(band ? "Piano arrangement".cobaltText : "All notes".cobaltText).tag("all")
+            Text("Melody only".cobaltText).tag("melody")
         }
-        TextField("Title", text: $title, prompt: Text("Required"))
+        TextField("Title".cobaltText, text: $title, prompt: Text("Required".cobaltText))
         if let models, !ready {
             setupNotice(models)
         } else {
             HStack {
                 Spacer(minLength: 0)
-                Button("Clear") {
+                Button("Clear".cobaltText) {
                     listener.forget()
                     title = ""
                 }
-                Button("Create Score") { make() }
+                Button("Create Score".cobaltText) { make() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(cleanTitle.isEmpty || models == nil)
@@ -117,9 +117,9 @@ struct ListenSection: View {
             .disabled(busy)
         }
         if let models, models.solo {
-            LabeledContent("Models", value: models.band ? "One instrument, whole band" : "One instrument")
+            LabeledContent("Models".cobaltText, value: (models.band ? "One instrument, whole band" : "One instrument").cobaltText)
                 .contextMenu {
-                    Button("Remove Models") {
+                    Button("Remove Models".cobaltText) {
                         Task { await store.helper(.musicstand, "remove-models") }
                     }
                     .disabled(busy)
@@ -134,7 +134,7 @@ struct ListenSection: View {
                 "Transcribing music requires a one-time download of about 360 MB.",
                 detail: band ? "Full-band transcription needs another 740 MB. Some training music is licensed for noncommercial use only." : "The tools are saved on this Mac."
             ) {
-                Button("Download and Install") {
+                Button("Download and Install".cobaltText) {
                     Task { await store.helper(.musicstand, "models", flags: ["band": band]) }
                 }
                 .disabled(busy)
@@ -144,7 +144,7 @@ struct ListenSection: View {
                 "Full-band transcription needs another 740 MB.",
                 detail: "Some training music is licensed for noncommercial use only."
             ) {
-                Button("Download and Install") {
+                Button("Download and Install".cobaltText) {
                     Task { await store.helper(.musicstand, "models", flags: ["band": true]) }
                 }
                 .disabled(busy)
@@ -166,9 +166,9 @@ struct ListenSection: View {
             .padding(.vertical, 4)
         }
         if made.parts.count > 1 {
-            Picker("Part", selection: $part) {
-                Text("Every part, as piano").tag("all")
-                Text("Melody only").tag("melody")
+            Picker("Part".cobaltText, selection: $part) {
+                Text("Every part, as piano".cobaltText).tag("all")
+                Text("Melody only".cobaltText).tag("melody")
                 ForEach(made.parts, id: \.self) { name in
                     Text(name.capitalized).tag(name)
                 }
@@ -176,12 +176,12 @@ struct ListenSection: View {
         }
         HStack {
             if made.parts.count > 1 {
-                Button("Make Again") { make() }
+                Button("Make Again".cobaltText) { make() }
                     .disabled(listener.clip == nil)
             }
             Spacer(minLength: 0)
-            Button("Discard") { store.discardScore() }
-            Button("Send to Music Stand") {
+            Button("Discard".cobaltText) { store.discardScore() }
+            Button("Send to Music Stand".cobaltText) {
                 if store.sendableReaders.count > 1 { askingReader = true } else { Task { await store.sendScore() } }
             }
                 .buttonStyle(.borderedProminent)
@@ -234,7 +234,7 @@ private struct PagePreview: View {
         .frame(height: 280)
         .overlay(Rectangle().strokeBorder(Color(nsColor: .separatorColor)))
         .onTapGesture { NSWorkspace.shared.open(url) }
-        .accessibilityLabel("Page \(url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "page-", with: ""))")
-        .help("Open full size")
+        .accessibilityLabel(InterfaceLanguage.format("Page {0}", "\(url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "page-", with: ""))"))
+        .help("Open full size".cobaltText)
     }
 }

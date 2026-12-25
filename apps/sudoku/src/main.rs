@@ -493,7 +493,7 @@ impl Sudoku {
     }
     fn help_pages(&self, context: &Context) -> Vec<Vec<String>> {
         let each = self.puzzles.len() / Level::ALL.len();
-        context.paginate_oriented(&format!("Use 1–9 once in each row, column and 3×3 box. The shaded cross follows your selection; a bracketed number or small square marks your target. Given numbers cannot change.
+        context.paginate_oriented(&kobo_sdk::language::help(&format!("Use 1–9 once in each row, column and 3×3 box. The shaded cross follows your selection; a bracketed number or small square marks your target. Given numbers cannot change.
 
 Tap Notes, then numbers to add or remove notes; a tick over Notes shows they are on. Each note sits in its own place in the square, and the selected square's notes have outlined keys. Tap Notes again to enter answers, which are grey beside the printed numbers. Erase clears the selected square, so notes can go where an answer was.
 
@@ -503,7 +503,7 @@ Your game saves after every edit. Undo takes back the last 64 edits, even after 
 
 The three dots at the top open More: New game, Restart puzzle, Show mistakes, Reveal square, and Use landscape, which shows the whole board with the digits beside it.
 
-There are {each} original puzzles at each difficulty, and New game moves on to the next one. Easy needs only squares with one possible number. Medium also needs numbers with one possible place in a row, column or box. Hard also needs pairs and pointing: two squares in a row, column or box that share the same two possible numbers, or a number whose places in a box all lie along one line."), true, self.orientation())
+There are {each} original puzzles at each difficulty, and New game moves on to the next one. Easy needs only squares with one possible number. Medium also needs numbers with one possible place in a row, column or box. Hard also needs pairs and pointing: two squares in a row, column or box that share the same two possible numbers, or a number whose places in a box all lie along one line."), include_str!("help.tsv")), true, self.orientation())
     }
     /// A tap on the board, the digits, the foot bar or the game's own entries
     /// in More.
