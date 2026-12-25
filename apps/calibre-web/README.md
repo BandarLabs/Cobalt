@@ -62,6 +62,7 @@ Digest authentication and calibre-web's Kobo sync endpoint are not supported.
 ## Permissions
 
 - `network`: reads the catalog and downloads books.
+- `frontlight-control`: the light button on a reading page.
 
 ## Development
 
