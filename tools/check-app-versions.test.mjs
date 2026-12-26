@@ -10,6 +10,7 @@ import {
   checkBuildPackages,
   checkEntries,
   checkProtocolMinimums,
+  checkProtocolReleases,
   isContributionManifest,
   isDocumentation,
   isFilmingScript,
@@ -645,6 +646,21 @@ test("an app drawing a board the runtime learned late says which release it need
     );
   }
   assert.ok(checked >= 2, `expected the board apps, found ${checked}`);
+});
+
+test("a protocol cannot name a release that shipped without it", () => {
+  const released = new Map([["0.3.8", 21], ["0.3.9", 21]]);
+  const at = version => released.get(version) ?? null;
+  assert.throws(
+    () => checkProtocolReleases(at, new Map([[21, "0.3.8"], [22, "0.3.9"]])),
+    /protocol 22 names Cobalt 0\.3\.9, which was released with protocol 21/
+  );
+  // The next number passes until something is released under it, and goes on
+  // passing when what was released carries the protocol.
+  const next = new Map([[21, "0.3.8"], [22, "0.3.10"]]);
+  assert.doesNotThrow(() => checkProtocolReleases(at, next));
+  released.set("0.3.10", 22);
+  assert.doesNotThrow(() => checkProtocolReleases(at, next));
 });
 
 test("path dependency version-only manifest edits are not app release inputs", () => {

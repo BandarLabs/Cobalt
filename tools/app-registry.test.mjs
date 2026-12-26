@@ -82,7 +82,7 @@ test("an app that takes files is not offered before the command that sends them"
   // Never before that command, and never before the format the app is built in.
   const format = deriveMinimumCobalt([]);
   const order = (left, right) => left.localeCompare(right, "en", { numeric: true });
-  assert.equal(app.minimum_cobalt_version, ["0.3.89", format].sort(order)[1]);
+  assert.equal(app.minimum_cobalt_version, ["0.3.90", format].sort(order)[1]);
   const later = normalizeContribution(
     manifest({ minimum_cobalt_version: "0.4.0", companion: { receives: [RECEIVES] } }),
     "notes"

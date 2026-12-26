@@ -26,8 +26,8 @@ test("a send to an app known only by its manifest needs the release that reads m
   assert.equal(requiredHost([app("kobo send FILE", "0.3.78")]), null);
   assert.equal(requiredHost([app("kobo send FILE --to books", "0.3.78")]), null);
   assert.throws(
-    () => requiredHost([app("kobo send FILE --to chessbooks", "0.3.88")]),
-    /kobo send --to needs Cobalt 0.3.89/
+    () => requiredHost([app("kobo send FILE --to chessbooks", "0.3.89")]),
+    /kobo send --to needs Cobalt 0.3.90/
   );
-  assert.equal(requiredHost([app("kobo send FILE --to chessbooks", "0.3.89")]), "0.3.89");
+  assert.equal(requiredHost([app("kobo send FILE --to chessbooks", "0.3.90")]), "0.3.90");
 });

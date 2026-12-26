@@ -594,7 +594,7 @@ in kilobytes, up to 262144, and `keep` is `many`, or `one` for an app that
 keeps a single file of that kind. The files arrive on the app's shelf with the
 list `kobo-inbox` reads. The block stays on this side: it is left out of the
 signed package and of the published catalog. An app with one needs Cobalt
-0.3.89, the first whose `kobo` reads it.
+0.3.90, the first whose `kobo` reads it.
 
 ## Printing pages from another app
 
