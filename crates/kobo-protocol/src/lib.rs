@@ -428,8 +428,10 @@ pub mod channel;
 pub mod durability;
 mod keys;
 mod notices;
+pub mod packed;
 mod pencil;
 pub mod printed;
+pub mod sockets;
 
 pub use keys::{Key, KeyModifiers, KeyPress};
 
@@ -555,6 +557,30 @@ const _: () = assert!(MAX_TASK_URL_LEN <= MAX_STRING_LEN);
 /// The control header of a `Post` whose body is a request written out in
 /// full. It never leaves the reader.
 pub const EXCHANGE_HEADER: &str = "x-cobalt-exchange";
+
+/// The control header that says how the body of a request written out in full
+/// comes, when it is not the text behind it.
+///
+/// `packed` says that the text is the body written with [`packed::pack`]. A
+/// number says that nothing is behind the request and that a body of so many
+/// bytes follows in pieces, each a `Post` with [`PIECE_HEADER`]. It never
+/// leaves the reader, and an application uses it only where the runtime has
+/// offered to take a body that way when it started the application.
+pub const BODY_HEADER: &str = "x-cobalt-body";
+
+/// The control header of a `Post` that carries the next piece of a body, with
+/// the number of the task that sends it. Its own body is the piece, written
+/// with [`packed::pack`]. It is answered when the runtime wants another one,
+/// so there are never more than two of them in the runtime's memory, however
+/// slow the radio and however long the body.
+pub const PIECE_HEADER: &str = "x-cobalt-piece";
+
+/// The most bytes one such piece may hold. A multiple of seven, which packs
+/// without a rest.
+pub const MAX_PIECE: usize = 7 * 32 * 1024;
+
+/// The longest body that can be sent in pieces.
+pub const MAX_PIECED_BODY: u32 = 16 * 1024 * 1024;
 
 /// Whether a `Post` with these headers carries a request written out in full.
 #[must_use]
