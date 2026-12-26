@@ -2501,6 +2501,46 @@ fn connect_resolved(
     Err(could_not_connect())
 }
 
+/// Writes the request, with whatever body it has.
+fn send_request<T: Write>(
+    tls: &mut T,
+    address: &Address,
+    method: &Method<'_>,
+    max_bytes: u32,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), Failed> {
+    // A write failure here is the ordinary way a pooled connection reports
+    // that the far end closed it while it was idle, so it is not fatal on its
+    // own; the caller decides, knowing whether this socket was reused.
+    write_request_head(tls, &head(address, method, max_bytes), cancelled).map_err(|error| {
+        match error {
+            WriteFailure::Io => Failed::Stale,
+            WriteFailure::Cancelled | WriteFailure::TimedOut => Failed::Real(TaskError::TimedOut),
+        }
+    })?;
+    let body = match method {
+        Method::Get { .. } => None,
+        Method::Body { body, .. } => Some(*body),
+        Method::Framed(asking) => Some(asking.body.as_bytes()).filter(|body| !body.is_empty()),
+    };
+    if let Some(body) = body {
+        let body_deadline = Instant::now() + RESPONSE_TIMEOUT;
+        write_all_cancellable(tls, body, body_deadline, cancelled).map_err(
+            |error| match error {
+                WriteFailure::Io => Failed::Stale,
+                WriteFailure::Cancelled | WriteFailure::TimedOut => {
+                    Failed::Real(TaskError::TimedOut)
+                }
+            },
+        )?;
+        flush_cancellable(tls, body_deadline, cancelled).map_err(|error| match error {
+            WriteFailure::Io => Failed::Stale,
+            WriteFailure::Cancelled | WriteFailure::TimedOut => Failed::Real(TaskError::TimedOut),
+        })?;
+    }
+    Ok(())
+}
+
 /// Sends one request on `held` and reads exactly one response back.
 ///
 /// Returns the response bytes and whether the connection may carry another.
@@ -2516,35 +2556,7 @@ fn exchange(
 ) -> Result<(Vec<u8>, bool), Failed> {
     let mut tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
     let cancelled = || cancel.load(Ordering::SeqCst);
-    // A write failure here is the ordinary way a pooled connection reports
-    // that the far end closed it while it was idle, so it is not fatal on its
-    // own; the caller decides, knowing whether this socket was reused.
-    write_request_head(&mut tls, &head(address, method, max_bytes), &cancelled).map_err(
-        |error| match error {
-            WriteFailure::Io => Failed::Stale,
-            WriteFailure::Cancelled | WriteFailure::TimedOut => Failed::Real(TaskError::TimedOut),
-        },
-    )?;
-    let body = match method {
-        Method::Get { .. } => None,
-        Method::Body { body, .. } => Some(*body),
-        Method::Framed(asking) => Some(asking.body.as_bytes()).filter(|body| !body.is_empty()),
-    };
-    if let Some(body) = body {
-        let body_deadline = Instant::now() + RESPONSE_TIMEOUT;
-        write_all_cancellable(&mut tls, body, body_deadline, &cancelled).map_err(|error| {
-            match error {
-                WriteFailure::Io => Failed::Stale,
-                WriteFailure::Cancelled | WriteFailure::TimedOut => {
-                    Failed::Real(TaskError::TimedOut)
-                }
-            }
-        })?;
-        flush_cancellable(&mut tls, body_deadline, &cancelled).map_err(|error| match error {
-            WriteFailure::Io => Failed::Stale,
-            WriteFailure::Cancelled | WriteFailure::TimedOut => Failed::Real(TaskError::TimedOut),
-        })?;
-    }
+    send_request(&mut tls, address, method, max_bytes, &cancelled)?;
 
     // The ceiling is applied to the whole response as it arrives, so a server
     // that never stops sending cannot fill memory before the body is examined.
@@ -2569,7 +2581,7 @@ fn exchange(
         }
     };
     loop {
-        if cancel.load(Ordering::SeqCst) {
+        if cancelled() {
             return Err(Failed::Real(TaskError::TimedOut));
         }
         if framed.is_some() && framing.head.is_none() {
