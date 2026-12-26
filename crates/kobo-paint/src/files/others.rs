@@ -223,6 +223,32 @@ fn see_through(size: [usize; 2], own: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+pub fn avif(file: &[u8], need: [usize; 2], greys: bool) -> Option<Image> {
+    let own = kobo_avif::Avif::open(file).ok()?;
+    let need = if own.way > 4 {
+        [need[1], need[0]]
+    } else {
+        need
+    };
+    let size = own.size.map(|n| n as usize);
+    let order = kobo_avif::Order {
+        greys,
+        pixels: kobo_avif::MOST_PIXELS,
+        // Two of its pixels in one hide what is left out then.
+        rough: size[0] >= need[0] * 2 && size[1] >= need[1] * 2,
+    };
+    let mut out = Shrink::new(size, Order { need, greys })?;
+    let put = &mut |each: usize, row: &[u8]| match each {
+        1 => out.row::<1>(row),
+        2 => out.row::<2>(row),
+        3 => out.row::<3>(row),
+        _ => out.row::<4>(row),
+    };
+    // The rows that came before a fault are shown.
+    let _ = own.rows(order, put);
+    Some(super::turned(out.finish()?, own.way))
+}
+
 /// The icon of a site, and what else the oldest of pages have.
 pub fn icon(file: &[u8], order: Order) -> Option<Image> {
     let mut reader = image::ImageReader::new(Cursor::new(file))

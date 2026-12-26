@@ -7,6 +7,7 @@ members = [
     "crates/kobo-app-store",
     "crates/kobo-article",
     "crates/kobo-audio",
+    "crates/kobo-avif",
     "crates/kobo-bookview",
     "crates/kobo-cli",
     "crates/kobo-catalog",
@@ -176,3 +177,7 @@ tiny-skia-path = { path = "vendor/tiny-skia-path" }
 # The reader of web pages, with a tag of very many attributes read in the time
 # their number asks for. See vendor/html5ever/COBALT-CHANGES.md.
 html5ever = { path = "vendor/html5ever" }
+# The decoder of AVIF pictures, made to build with this compiler, and able to
+# leave out what a small grey picture does not show. See
+# vendor/heifer-av1-dec/COBALT-CHANGES.md.
+heifer-av1-dec = { path = "vendor/heifer-av1-dec" }

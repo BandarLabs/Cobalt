@@ -28,12 +28,13 @@ resvg = { version = "0.45.1", default-features = false, features = ["text", "ras
 png = { version = "0.18", optional = true }
 gif = { version = "0.13.3", optional = true }
 image-webp = { version = "0.2.4", optional = true }
+kobo-avif = { path = "../kobo-avif", optional = true }
 # Icons of sites, and what the oldest pages have.
 image = { version = "0.25", default-features = false, features = ["bmp", "ico"], optional = true }
 
 [features]
 # Makes pixels of the files of pictures.
-files = ["dep:png", "dep:gif", "dep:image-webp", "dep:image"]
+files = ["dep:png", "dep:gif", "dep:image-webp", "dep:kobo-avif", "dep:image"]
 # For the tests of that, which compare it with what a library makes of the same
 # files. Only what checks this crate wants it.
 compare = ["files", "image/png", "image/jpeg", "image/gif", "image/webp"]

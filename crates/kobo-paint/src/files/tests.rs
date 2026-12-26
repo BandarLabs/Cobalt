@@ -277,3 +277,30 @@ fn the_pictures_of_a_folder_are_read_as_a_library_reads_them() {
     }
     println!("{count} pictures, {own:.2} s, the library {other:.2} s");
 }
+
+#[test]
+fn an_avif_picture_is_read_as_large_as_it_is_wanted_and_the_way_up_it_was_taken() {
+    let plain = whole(OTHERS[7].1);
+    let file = include_bytes!("../../../kobo-avif/samples/444.avif");
+    let (middle, _) = apart(&decode(file, SIZE, false).unwrap(), &plain);
+    assert!(middle < 2.5, "{middle}");
+    let got = decode(file, SIZE.map(|n| n / 2), true).unwrap();
+    let (middle, _) = apart(&got, &greys(&small(&plain, 2)));
+    assert!(middle < 6.0, "{middle}");
+    let clear = include_bytes!("../../../kobo-avif/samples/clear.avif");
+    let (middle, _) = apart(&decode(clear, SIZE, false).unwrap(), &whole(OTHERS[6].1));
+    assert!(middle < 5.0, "{middle}");
+    // Turned to the left: what was on the right is above.
+    let turned = include_bytes!("../../../kobo-avif/samples/turned.avif");
+    let got = decode(turned, [44, 60], false).unwrap();
+    assert_eq!(got.size, [44, 60]);
+    let (got, all): (Vec<_>, Vec<_>) = (got.colors().collect(), plain.colors().collect());
+    for (x, y) in [(0, 0), (43, 0), (5, 50), (43, 59)] {
+        let (a, b) = (got[y * 44 + x], all[x * 60 + 59 - y]);
+        assert!(
+            (0..3).all(|k| a[k].abs_diff(b[k]) < 40),
+            "{x} {y}: {a:?} {b:?}"
+        );
+    }
+    assert!(decode(&file[..file.len() / 2], SIZE, false).is_none());
+}

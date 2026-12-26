@@ -55,5 +55,8 @@ tiny-skia-path = { path = "../../vendor/tiny-skia-path" }
 # The HTML reader, with a set of names for tags that have very many attributes.
 # See vendor/html5ever/COBALT-CHANGES.md.
 html5ever = { path = "../../vendor/html5ever" }
+# The decoder of AVIF pictures, made to build with this compiler. See
+# vendor/heifer-av1-dec/COBALT-CHANGES.md.
+heifer-av1-dec = { path = "../../vendor/heifer-av1-dec" }
 
 [workspace]

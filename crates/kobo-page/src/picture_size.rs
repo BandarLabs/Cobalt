@@ -70,6 +70,13 @@ pub fn look(b: &[u8]) -> Look {
             None => Look::More,
         };
     }
+    if kobo_avif::is_avif(b) {
+        return match kobo_avif::size(b) {
+            Ok([w, h]) => Look::Size(w, h),
+            Err(kobo_avif::Fault::Cut) => Look::More,
+            Err(_) => Look::None,
+        };
+    }
     if b.starts_with(b"BM") {
         let w = le16(b, 18).zip(le16(b, 20)).map(|(a, c)| a | c << 16);
         let h = le16(b, 22).zip(le16(b, 24)).map(|(a, c)| a | c << 16);
@@ -208,6 +215,9 @@ mod tests {
         assert_eq!(look(&png), Look::Size(9, 256));
         assert_eq!(look(b"GIF89a\x05\0\x06\0\0\0"), Look::Size(5, 6));
         assert_eq!(look(b"no picture at all"), Look::None);
+        let turned = include_bytes!("../../kobo-avif/samples/turned.avif");
+        assert_eq!(look(&turned[..100]), Look::More);
+        assert_eq!(look(turned), Look::Size(44, 60));
     }
 
     #[test]

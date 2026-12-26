@@ -192,9 +192,24 @@ fn choose(all: Vec<(String, f64)>, room: &Screen) -> Option<Chosen> {
     }
     best
 }
-fn known_type(t: &str) -> bool {
+/// A kind of file without its settings.
+fn kind_of(t: &str) -> String {
     let t = t.split(';').next().unwrap_or("").trim();
-    let t = t.to_ascii_lowercase();
+    t.to_ascii_lowercase()
+}
+/// The kind that takes the reader three times as long as a photo of the usual
+/// kind. It is read, but only where a page has nothing else.
+fn is_slow(t: &str) -> bool {
+    kind_of(t) == "image/avif"
+}
+/// The same for one that has only its address to tell.
+fn is_slow_name(address: &str) -> bool {
+    let path = address.split(['?', '#']).next().unwrap_or(address);
+    let end = path.len().checked_sub(5).and_then(|at| path.get(at..));
+    end.is_some_and(|end| end.eq_ignore_ascii_case(".avif"))
+}
+fn known_type(t: &str) -> bool {
+    let t = kind_of(t);
     t.is_empty()
         || matches!(
             &*t,
@@ -209,6 +224,11 @@ fn known_type(t: &str) -> bool {
                 | "image/vnd.microsoft.icon"
                 | "image/apng"
         )
+}
+/// What an address holds itself is mostly a stand-in, until a script or a
+/// source has the picture.
+fn is_real(address: &str) -> bool {
+    !address.trim_start().starts_with("data:")
 }
 /// What an `img` should show, looking at the sources of a `picture` first.
 ///
@@ -256,13 +276,21 @@ fn pick(dom: &Dom, img: NodeId, drawn: Option<f64>, room: &Screen) -> (NodeId, O
                 (c.url, d)
             })
             .collect();
-        if let Some(s) = src.filter(|s| !s.is_empty() && !has_plain) {
-            out.push((s, 1.0));
+        if let Some(s) = src.filter(|s| !s.is_empty()) {
+            // Where the others are of the slow kind, it is taken before them.
+            let is_quick = !is_slow_name(&s) && is_real(&s);
+            if !has_plain || is_quick && out.iter().all(|c| is_slow_name(&c.0)) {
+                out.push((s, 1.0));
+            }
+        }
+        if out.iter().any(|c| !is_slow_name(&c.0) && is_real(&c.0)) {
+            out.retain(|c| !is_slow_name(&c.0));
         }
         out
     };
     let picture = local_name!("picture");
     let parent = dom.parent(img).filter(|&p| dom.is_html(p, &picture));
+    let mut slow = None;
     if let Some(p) = parent {
         for c in dom.child_elements(p).take_while(|&c| c != img) {
             if !dom.is_html(c, &local_name!("source")) || attr(c, "srcset").is_none() {
@@ -271,15 +299,28 @@ fn pick(dom: &Dom, img: NodeId, drawn: Option<f64>, room: &Screen) -> (NodeId, O
             let all = from(c, None);
             if all.is_empty()
                 || attr(c, "media").is_some_and(|m| !media_fits(&m, room))
-                || attr(c, "type").is_some_and(|t| !known_type(&t))
+                || attr(c, "type").is_some_and(|t| !known_type(&t) && !is_slow(&t))
             {
+                continue;
+            }
+            let is_slow = match attr(c, "type").filter(|t| !t.trim().is_empty()) {
+                Some(t) => is_slow(&t),
+                None => all.iter().all(|c| is_slow_name(&c.0)),
+            };
+            if is_slow {
+                slow.get_or_insert((c, all));
                 continue;
             }
             return (c, choose(all, room));
         }
     }
     let src = dom.attr(img, &local_name!("src")).map(Text::to_str);
-    (img, choose(from(img, src), room))
+    let own = choose(from(img, src), room);
+    let has_own = own.as_ref().is_some_and(|c| is_real(&c.0));
+    if let Some((c, all)) = slow.filter(|_| !has_own) {
+        return (c, choose(all, room));
+    }
+    (img, own)
 }
 
 #[cfg(test)]

@@ -52,6 +52,9 @@ pub fn decode(file: &[u8], need: [u32; 2], greys: bool) -> Option<Image> {
     if file.starts_with(b"RIFF") && file.get(8..12) == Some(b"WEBP") {
         return others::webp(file, order);
     }
+    if kobo_avif::is_avif(file) {
+        return others::avif(file, need, greys);
+    }
     others::icon(file, order)
 }
 

@@ -8,6 +8,7 @@ publish = false
 description = "Runs a web page's own scripts against a live document."
 
 [dependencies]
+kobo-avif = { path = "../kobo-avif" }
 kobo-flow = { path = "../kobo-flow" }
 kobo-paint = { path = "../kobo-paint" }
 encoding_rs = "=0.8.35"
