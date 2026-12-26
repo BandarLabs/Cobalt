@@ -683,6 +683,8 @@ pub struct TaskRunner {
     exchanges: Option<Arc<Exchanger>>,
     greet: Option<Arc<Greeter>>,
     sockets: Sockets,
+    /// Whether another application is in front.
+    is_away: bool,
     /// The task that waits for something to be heard, if one does.
     hearing: Option<TaskId>,
     /// The bodies that arrive in pieces, by the task that sends each.
@@ -757,6 +759,7 @@ impl TaskRunner {
             exchanges: None,
             greet: None,
             sockets: Sockets::default(),
+            is_away: false,
             hearing: None,
             uploads: HashMap::new(),
             may_sign_in: false,
@@ -1095,7 +1098,7 @@ impl TaskRunner {
     ) -> Result<(), RejectReason> {
         let refused = |error| Err(TaskOutcome::Failed(error));
         let ready = match (&self.greet, &work) {
-            _ if self.paused => Err(TaskOutcome::Cancelled),
+            _ if self.paused || self.is_away => Err(TaskOutcome::Cancelled),
             (Some(greet), Task::Post { body, .. }) if self.may_open(body) => match fault {
                 Some(error) if error != TaskError::NoCredential => refused(error),
                 _ => self
@@ -1320,12 +1323,22 @@ impl TaskRunner {
     }
 
     /// Ends every connection that stays open, while everything else goes on.
-    /// The application hears of each.
-    ///
-    /// For an application that is put away: nobody sees what would arrive, and
-    /// each message would wake the radio and the processor.
+    /// The application hears of each. For when Wi-Fi goes.
     pub fn close_sockets(&self) {
         self.sockets.close_all();
+    }
+
+    /// Says whether another application is in front now.
+    ///
+    /// One that is put away keeps its other work, but no connection: nobody
+    /// sees what would arrive, and each message would wake the radio and the
+    /// processor. It opens none until it is back either, for a page that has
+    /// lost its connection often asks for another one at once.
+    pub fn put_away(&mut self, is_away: bool) {
+        self.is_away = is_away;
+        if is_away {
+            self.close_sockets();
+        }
     }
 
     /// Asks a task to stop.

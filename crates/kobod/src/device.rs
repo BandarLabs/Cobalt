@@ -7079,6 +7079,9 @@ fn host_applications(
                                         // The owner's own switch stands over
                                         // anything a wake still owed Wi-Fi.
                                         owed().wifi = false;
+                                        if !*enabled {
+                                            close_sockets(&apps);
+                                        }
                                         wifi.as_ref().map_or(
                                             kobo_protocol::DeviceResult::Denied(
                                                 kobo_protocol::DenyReason::Unsupported,
@@ -7093,6 +7096,7 @@ fn host_applications(
                                         kobo_hal::wifi::Wifi::scan,
                                     ),
                                     kobo_protocol::DeviceRequest::JoinWifi { ssid, password } => {
+                                        close_sockets(&apps);
                                         wifi.as_ref().map_or(
                                             kobo_protocol::DeviceResult::Denied(
                                                 kobo_protocol::DenyReason::Unsupported,
@@ -7101,6 +7105,7 @@ fn host_applications(
                                         )
                                     }
                                     kobo_protocol::DeviceRequest::DisconnectWifi => {
+                                        close_sockets(&apps);
                                         wifi.as_ref().map_or(
                                             kobo_protocol::DeviceResult::Denied(
                                                 kobo_protocol::DenyReason::Unsupported,
@@ -7573,7 +7578,11 @@ fn host_applications(
                             }
                         }
                         Message::Spawn { task, work } => {
-                            println!("task {} started for {}", task.0, apps[index].name);
+                            // One line for each message over an open
+                            // connection would bury everything else.
+                            if !kobo_policy::tasks::is_beside(&work) {
+                                println!("task {} started for {}", task.0, apps[index].name);
+                            }
                             if let Some(outcome) = apps[index]
                                 .tasks
                                 .submit(task, work)
@@ -7743,12 +7752,14 @@ fn host_applications(
                 }
                 let finished = app.tasks.drain();
                 for done in finished {
-                    println!(
-                        "task {} finished for {}: {}",
-                        done.task.0,
-                        app.name,
-                        describe_outcome(&done.outcome)
-                    );
+                    if !done.is_beside {
+                        println!(
+                            "task {} finished for {}: {}",
+                            done.task.0,
+                            app.name,
+                            describe_outcome(&done.outcome)
+                        );
+                    }
                     app.send(Message::TaskOutcome {
                         task: done.task,
                         outcome: done.outcome,
@@ -9579,6 +9590,14 @@ fn return_target(apps: &[Hosted], home: &Path, source: Option<u64>) -> Option<u6
         .or_else(|| id_of_path(apps, home))
 }
 
+/// Ends every connection that stays open. The network they went over is about
+/// to go, and none of them would notice by itself.
+fn close_sockets(apps: &[Hosted]) {
+    for app in apps {
+        app.tasks.close_sockets();
+    }
+}
+
 /// Brings `wanted` to the panel, telling both applications what happened.
 #[allow(clippy::too_many_arguments)]
 fn switch_to(
@@ -9612,6 +9631,7 @@ fn switch_to(
         // A later launch from Home starts a separate visit.
         apps[previous].web_source = None;
         apps[previous].send(Message::Lifecycle(Lifecycle::Background))?;
+        apps[previous].tasks.put_away(true);
         // A field still waiting for its application to draw is done waiting:
         // coming back shows whatever the application drew since. One that is
         // open stays open, half typed, for when the owner returns.
@@ -9620,6 +9640,7 @@ fn switch_to(
         }
     }
     apps[index].used = Instant::now();
+    apps[index].tasks.put_away(false);
     apps[index].send(Message::Lifecycle(Lifecycle::Foreground))?;
     // Painted from what the runtime already holds rather than waiting for the
     // application to draw itself again. An application with nothing drawn yet
@@ -10390,14 +10411,14 @@ fn coldest(seen: &[(u64, Instant, bool)], front: u64) -> Option<usize> {
 /// The offset is passed as a number rather than as `TZ` because an application
 /// cannot read the firmware's zone files from inside its jail, and one number
 /// cannot be resolved two different ways.
-fn application_command(program: &Path, socket: &Path, offset_minutes: i16) -> Command {
+fn application_command(name: &str, program: &Path, socket: &Path, offset_minutes: i16) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()
         .env("KOBO_SOCKET", socket)
         .env(
             kobo_policy::offers::VARIABLE,
-            kobo_policy::offers::Offers::HERE.to_words(),
+            kobo_policy::offers::Offers::for_app(name).to_words(),
         )
         .env(
             kobo_policy::clock::READER_OFFSET_VARIABLE,
@@ -10476,7 +10497,12 @@ fn start_application(
         sandbox,
         identity_slot,
     } = launch;
-    let mut command = application_command(&program, &child_socket, reader_offset_minutes());
+    let mut command = application_command(
+        &expected_name,
+        &program,
+        &child_socket,
+        reader_offset_minutes(),
+    );
     // Settings shows the reader's Wi-Fi address, which an owner needs for
     // `--device` and for their router's client list. Applications cannot open
     // sockets, so the runtime looks it up for Settings and for nothing else:
@@ -10568,6 +10594,9 @@ fn start_application(
         .with_fetch(Arc::new(kobo_net::fetch_from_controlled))
         .with_post(Arc::new(kobo_net::post_controlled))
         .with_updates(Arc::new(kobo_net::write_controlled))
+        .with_exchanges(Arc::new(kobo_net::exchange_framed))
+        .with_sockets(Arc::new(kobo_net::sockets::greet))
+        .for_app(&name)
         .with_line_streams(Arc::new(kobo_net::LineStreams::default()))
         .with_app_secrets(SECRETS, &name)
         .with_credential_policy(Arc::new(
