@@ -6,18 +6,34 @@
       "apps": [
         "arxiv",
         "audiobook",
+        "bookclock",
         "brief",
         "browser",
         "calibre-web",
+        "characters",
+        "dailyoffice",
+        "euclid",
         "fanshelf",
+        "featured",
         "gutenbird",
         "hn",
+        "instalments",
+        "japanesereader",
+        "knownwords",
         "linkwarden",
+        "morningpaper",
+        "oldnews",
+        "openpapers",
         "panels",
+        "parallel",
+        "plays",
         "readeck",
+        "readinglog",
         "readlater",
+        "rfcs",
         "rss",
         "rss-miniflux",
+        "shortstories",
         "stash",
         "verses",
         "zotero-reader"
@@ -28,22 +44,37 @@
       "title": "Games",
       "apps": [
         "backgammon",
+        "chessbooks",
+        "chessclock",
         "crossword",
+        "cryptograms",
+        "go",
+        "honeycomb",
         "inkling",
         "lichess",
         "logicpack",
+        "mahjong",
         "nonograms",
         "parlor",
         "parser",
         "pubquiz",
+        "slidingblocks",
+        "sokoban",
+        "solitaire",
+        "starbattle",
         "sudoku",
-        "tictactoe"
+        "tictactoe",
+        "wordsearch"
       ]
     },
     {
       "id": "everyday",
       "title": "Everyday tools",
       "apps": [
+        "calendar",
+        "crossstitch",
+        "dayboard",
+        "diary",
         "draft",
         "fieldbook",
         "flashcards",
@@ -52,7 +83,11 @@
         "kitchencard",
         "musicstand",
         "needles",
+        "pictureschedule",
         "post",
+        "recipebox",
+        "reference",
+        "starchart",
         "todo",
         "vault"
       ]
@@ -175,6 +210,32 @@
         "height": 1448
       }
     ],
+    "bookclock": [
+      {
+        "name": "bookclock.png",
+        "caption": "A line from a novel that names the minute",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "bookclock/line.png",
+        "caption": "The line for another hour",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "bookclock/hour.png",
+        "caption": "The lines for four in the afternoon",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "bookclock/shelf.png",
+        "caption": "Some of the books the lines come from",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "brief": [
       {
         "name": "brief.png",
@@ -190,6 +251,32 @@
       }
     ],
     "browser": [],
+    "calendar": [
+      {
+        "name": "calendar.png",
+        "caption": "A week on one page",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "calendar/day.png",
+        "caption": "A day by the hour",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "calendar/month.png",
+        "caption": "A month",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "calendar/timetable-week.png",
+        "caption": "A timetable kept beside the calendars",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "calibre-web": [
       {
         "name": "calibre-web.png",
@@ -216,6 +303,32 @@
         "height": 1448
       }
     ],
+    "characters": [
+      {
+        "name": "characters.png",
+        "caption": "The first page, with famous novels",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "characters/cast.png",
+        "caption": "The people met so far",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "characters/person.png",
+        "caption": "One person, told only as far as you have read",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "characters/chapters.png",
+        "caption": "How far you have read",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "chat": [
       {
         "name": "chat.png",
@@ -226,6 +339,84 @@
       {
         "name": "chat/service.png",
         "caption": "Choosing OpenAI, Anthropic or Google Gemini",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "chessbooks": [
+      {
+        "name": "chessbooks.png",
+        "caption": "A game in a book, with its moves to tap",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "chessbooks/moves.png",
+        "caption": "The board as the game is played through",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "chessbooks/contents.png",
+        "caption": "The contents of a book",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "chessbooks/guess.png",
+        "caption": "Guessing the next move",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "chessclock": [
+      {
+        "name": "chessclock.png",
+        "caption": "The clock while it runs",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "chessclock/home.png",
+        "caption": "The clocks to choose from",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "chessclock/result.png",
+        "caption": "The time each move took",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "chessclock/above-dials.png",
+        "caption": "Two dials instead of figures",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "crossstitch": [
+      {
+        "name": "crossstitch.png",
+        "caption": "Ten squares by ten, with their symbols",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "crossstitch/whole.png",
+        "caption": "The whole chart",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "crossstitch/closer.png",
+        "caption": "Part of the chart, larger",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "crossstitch/threads.png",
+        "caption": "The threads it needs",
         "width": 1072,
         "height": 1448
       }
@@ -256,6 +447,84 @@
         "height": 1448
       }
     ],
+    "cryptograms": [
+      {
+        "name": "cryptograms.png",
+        "caption": "A quotation partly worked out",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "cryptograms/list.png",
+        "caption": "The puzzles, from easier to harder",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "cryptograms/counts.png",
+        "caption": "How often each letter comes",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "cryptograms/solved.png",
+        "caption": "A finished puzzle and its author",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "dailyoffice": [
+      {
+        "name": "dailyoffice.png",
+        "caption": "The day, with its psalms and readings",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "dailyoffice/page.png",
+        "caption": "An office as it is read",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "dailyoffice/month.png",
+        "caption": "A month of the church year",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "dailyoffice/contents.png",
+        "caption": "The parts of an office",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "dayboard": [
+      {
+        "name": "dayboard.png",
+        "caption": "The day, the time and notes from family",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "dayboard/board.png",
+        "caption": "The board with no notes",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "dayboard/looks.png",
+        "caption": "How the board can look",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "dayboard/setup.png",
+        "caption": "Setting the board up",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "deck": [
       {
         "name": "deck.png",
@@ -266,6 +535,32 @@
       {
         "name": "deck/run-finished.png",
         "caption": "Run finished",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "diary": [
+      {
+        "name": "diary.png",
+        "caption": "The same day in two years",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "diary/writing.png",
+        "caption": "Writing the day's lines",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "diary/dates.png",
+        "caption": "The days written so far",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "diary/found.png",
+        "caption": "Finding a word",
         "width": 1072,
         "height": 1448
       }
@@ -314,6 +609,32 @@
         "height": 1448
       }
     ],
+    "euclid": [
+      {
+        "name": "euclid.png",
+        "caption": "A step of the proof beside its figure",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "euclid/statement.png",
+        "caption": "A proposition",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "euclid/contents.png",
+        "caption": "The first book",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "euclid/postulates.png",
+        "caption": "The postulates",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "fanshelf": [
       {
         "name": "fanshelf.png",
@@ -342,6 +663,32 @@
       {
         "name": "fanshelf/shelf.png",
         "caption": "Shelf",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "featured": [
+      {
+        "name": "featured.png",
+        "caption": "The day's article",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "featured/second-page.png",
+        "caption": "A page of it",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "featured/day.png",
+        "caption": "Another day's article",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "featured/kept.png",
+        "caption": "Articles kept on the reader",
         "width": 1072,
         "height": 1448
       }
@@ -440,6 +787,32 @@
       {
         "name": "gallery/buttons.png",
         "caption": "Primary, secondary and disabled actions",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "go": [
+      {
+        "name": "go.png",
+        "caption": "An old game, near its end",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "go/home.png",
+        "caption": "The first page",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "go/problem.png",
+        "caption": "A problem",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "go/graph.png",
+        "caption": "Who led, move by move",
         "width": 1072,
         "height": 1448
       }
@@ -562,6 +935,32 @@
         "height": 1448
       }
     ],
+    "honeycomb": [
+      {
+        "name": "honeycomb.png",
+        "caption": "Words made from seven letters",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "honeycomb/list.png",
+        "caption": "The words found",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "honeycomb/once-play.png",
+        "caption": "The other way, each letter once",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "honeycomb/puzzles.png",
+        "caption": "The puzzles",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "inkling": [
       {
         "name": "inkling.png",
@@ -588,6 +987,58 @@
         "height": 1448
       }
     ],
+    "instalments": [
+      {
+        "name": "instalments.png",
+        "caption": "The first page, with the novel of the week",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "instalments/first-page.png",
+        "caption": "A part as it is read",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "instalments/schedule.png",
+        "caption": "When each part comes",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "instalments/novel.png",
+        "caption": "A novel and the ways to divide it",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "japanesereader": [
+      {
+        "name": "japanesereader.png",
+        "caption": "A story with its readings",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "japanesereader/word.png",
+        "caption": "A word looked up on the page",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "japanesereader/kanji.png",
+        "caption": "A kanji and how it is written",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "japanesereader/learn.png",
+        "caption": "The kanji being learned",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "kitchencard": [
       {
         "name": "kitchencard.png",
@@ -610,6 +1061,32 @@
       {
         "name": "kitchencard/tonight.png",
         "caption": "Tonight",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "knownwords": [
+      {
+        "name": "knownwords.png",
+        "caption": "A page, with dots under the new words",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "knownwords/texts.png",
+        "caption": "The texts",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "knownwords/learning.png",
+        "caption": "The words being learned",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "knownwords/one-word.png",
+        "caption": "The words marked as known",
         "width": 1072,
         "height": 1448
       }
@@ -706,6 +1183,52 @@
         "height": 1448
       }
     ],
+    "mahjong": [
+      {
+        "name": "mahjong.png",
+        "caption": "A layout under way",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "mahjong/new.png",
+        "caption": "The six layouts",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "mahjong/tiles.png",
+        "caption": "The tiles, and which of them match",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "morningpaper": [
+      {
+        "name": "morningpaper.png",
+        "caption": "The front page",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "morningpaper/lead.png",
+        "caption": "A story and its picture",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "morningpaper/inside.png",
+        "caption": "Reading on",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "morningpaper/last-page.png",
+        "caption": "The last page",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "morse": [
       {
         "name": "morse.png",
@@ -717,25 +1240,37 @@
     "musicstand": [
       {
         "name": "musicstand.png",
-        "caption": "Music Stand showing the opening of the Prelude from Bach's Cello Suite No. 1 at reading size.",
+        "caption": "The top half of a page at reading size",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "musicstand/half-turn.png",
-        "caption": "Half turn",
+        "caption": "A half-page turn keeps the current line in view",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "musicstand/song.png",
+        "caption": "A song with its chords",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "musicstand/song-panel.png",
+        "caption": "Changing a song's key, capo and text size",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "musicstand/library.png",
-        "caption": "Library",
+        "caption": "Scores and songs in one library",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "musicstand/setlist.png",
-        "caption": "Setlist",
+        "caption": "A setlist in playing order",
         "width": 1072,
         "height": 1448
       }
@@ -782,6 +1317,58 @@
       {
         "name": "nonograms/picture-completed.png",
         "caption": "Picture completed",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "oldnews": [
+      {
+        "name": "oldnews.png",
+        "caption": "A page from this date long ago",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "oldnews/part.png",
+        "caption": "Part of the page, close enough to read",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "oldnews/text.png",
+        "caption": "The page as text",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "oldnews/papers.png",
+        "caption": "The papers of the day",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "openpapers": [
+      {
+        "name": "openpapers.png",
+        "caption": "The first page of a paper",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "openpapers/results.png",
+        "caption": "What a search found",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "openpapers/reading-figure.png",
+        "caption": "A figure from a paper",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "openpapers/home.png",
+        "caption": "Subjects to start from",
         "width": 1072,
         "height": 1448
       }
@@ -856,6 +1443,32 @@
         "height": 1448
       }
     ],
+    "parallel": [
+      {
+        "name": "parallel.png",
+        "caption": "Two languages, one under the other",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "parallel/side-by-side.png",
+        "caption": "The two side by side, with the reader turned",
+        "width": 1448,
+        "height": 1072
+      },
+      {
+        "name": "parallel/library.png",
+        "caption": "The books",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "parallel/chapters.png",
+        "caption": "The chapters",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "parlor": [
       {
         "name": "parlor.png",
@@ -886,6 +1499,58 @@
       {
         "name": "parser.png",
         "caption": "Parser opening Lamplight, with every word of the story tappable, a run of verbs such as Look and Take, and a row of compass directions.",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "pictureschedule": [
+      {
+        "name": "pictureschedule.png",
+        "caption": "What is now and what is next",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "pictureschedule/day.png",
+        "caption": "The steps of the day",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "pictureschedule/symbols.png",
+        "caption": "Pictures to choose from",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "pictureschedule/saved-days.png",
+        "caption": "Days kept for another time",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "plays": [
+      {
+        "name": "plays.png",
+        "caption": "The first page",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "plays/scene.png",
+        "caption": "A scene",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "plays/learn-covered.png",
+        "caption": "Learning a part with the lines covered",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "plays/company.png",
+        "caption": "Plays for a company of a given size",
         "width": 1072,
         "height": 1448
       }
@@ -962,6 +1627,32 @@
         "height": 1448
       }
     ],
+    "readinglog": [
+      {
+        "name": "readinglog.png",
+        "caption": "A year of books",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "readinglog/finished.png",
+        "caption": "The books finished",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "readinglog/finished-book.png",
+        "caption": "One book, with its dates and review",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "readinglog/to-read.png",
+        "caption": "The books still to read",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "readlater": [
       {
         "name": "readlater.png",
@@ -972,6 +1663,84 @@
       {
         "name": "readlater/starred.png",
         "caption": "The Starred tab",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "recipebox": [
+      {
+        "name": "recipebox.png",
+        "caption": "A step while cooking",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "recipebox/recipe.png",
+        "caption": "A recipe",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "recipebox/ingredients.png",
+        "caption": "What it needs",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "recipebox/list.png",
+        "caption": "The recipes",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "reference": [
+      {
+        "name": "reference.png",
+        "caption": "An article",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "reference/inside.png",
+        "caption": "What is in it",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "reference/manual-page.png",
+        "caption": "A page of a manual",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "reference/shelf.png",
+        "caption": "The libraries on the reader",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "rfcs": [
+      {
+        "name": "rfcs.png",
+        "caption": "An RFC as a book",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "rfcs/figure.png",
+        "caption": "A diagram kept in shape",
+        "width": 1448,
+        "height": 1072
+      },
+      {
+        "name": "rfcs/contents.png",
+        "caption": "Its contents",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "rfcs/home.png",
+        "caption": "Subjects to start from",
         "width": 1072,
         "height": 1448
       }
@@ -1016,6 +1785,32 @@
         "height": 1448
       }
     ],
+    "shortstories": [
+      {
+        "name": "shortstories.png",
+        "caption": "The first page, with a story for the day",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "shortstories/page.png",
+        "caption": "A page",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "shortstories/twenty.png",
+        "caption": "Stories for twenty minutes",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "shortstories/authors.png",
+        "caption": "The writers",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "sidekick": [
       {
         "name": "sidekick.png",
@@ -1032,6 +1827,136 @@
       {
         "name": "sidekick/pairing.png",
         "caption": "Pairing with a computer",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "slidingblocks": [
+      {
+        "name": "slidingblocks.png",
+        "caption": "A puzzle",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "slidingblocks/expert.png",
+        "caption": "A harder one",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "slidingblocks/puzzles.png",
+        "caption": "The puzzles",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "slidingblocks/out.png",
+        "caption": "The black block out of the box",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "sokoban": [
+      {
+        "name": "sokoban.png",
+        "caption": "A level",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "sokoban/levels.png",
+        "caption": "The levels",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "sokoban/expert.png",
+        "caption": "A harder level",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "sokoban/solved.png",
+        "caption": "A level finished",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "solitaire": [
+      {
+        "name": "solitaire.png",
+        "caption": "Klondike",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "solitaire/freecell.png",
+        "caption": "FreeCell",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "solitaire/spider.png",
+        "caption": "Spider",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "solitaire/won-klondike.png",
+        "caption": "A game won",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "starbattle": [
+      {
+        "name": "starbattle.png",
+        "caption": "A puzzle under way",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "starbattle/dots.png",
+        "caption": "Squares ruled out with dots",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "starbattle/hard.png",
+        "caption": "A harder puzzle",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "starbattle/puzzles.png",
+        "caption": "The puzzles",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "starchart": [
+      {
+        "name": "starchart.png",
+        "caption": "The sky, turned to face east",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "starchart/tonight.png",
+        "caption": "What is up tonight",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "starchart/close.png",
+        "caption": "One constellation, larger",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "starchart/paper.png",
+        "caption": "The sky in black on white",
         "width": 1072,
         "height": 1448
       }
@@ -1059,25 +1984,37 @@
     "sudoku": [
       {
         "name": "sudoku.png",
-        "caption": "An original Sudoku puzzle with pencil notes, an answer entered in grey and the selected square's row, column and box shaded",
+        "caption": "An Easy puzzle with pencil notes and an answer",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "sudoku/killer.png",
+        "caption": "A Killer Sudoku puzzle with notes in every square",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "sudoku/killer-step.png",
+        "caption": "A step of the reasoning toward the next digit",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "sudoku/completed.png",
-        "caption": "Completed",
+        "caption": "A completed puzzle",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "sudoku/landscape.png",
-        "caption": "Landscape",
+        "caption": "An Easy puzzle in landscape",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "sudoku/recovery.png",
-        "caption": "Recovery",
+        "caption": "Retry saving in More after a save failed",
         "width": 1072,
         "height": 1448
       }
@@ -1204,6 +2141,32 @@
       {
         "name": "verses/today.png",
         "caption": "Today",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "wordsearch": [
+      {
+        "name": "wordsearch.png",
+        "caption": "A grid under way",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "wordsearch/word-list.png",
+        "caption": "The words to find",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "wordsearch/list.png",
+        "caption": "The subjects",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "wordsearch/finished.png",
+        "caption": "A grid finished",
         "width": 1072,
         "height": 1448
       }
