@@ -16,8 +16,12 @@ dom_query = { version = "=0.30.0", default-features = false }
 image = { version = "=0.25.8", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 kobo-avif = { path = "../kobo-avif" }
 kobo-doc = { path = "../kobo-doc" }
+kobo-image = { path = "../kobo-image" }
 kobo-json = { path = "../kobo-json" }
 kobo-net = { path = "../kobo-net" }
+# Pictures are read by its rows. Its fonts and drawings go into no program that
+# only does that.
+kobo-paint = { path = "../kobo-paint", features = ["files"] }
 kobo-protocol = { path = "../kobo-protocol" }
 
 [lints]

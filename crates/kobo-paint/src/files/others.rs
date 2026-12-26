@@ -1,8 +1,7 @@
 //! Pictures that are not photos of a camera.
 
 use super::shrink::Shrink;
-use super::{Order, PIXELS, ROOM};
-use crate::scene::Image;
+use super::{Order, PIXELS};
 use image_webp::{vp8::Vp8Decoder, WebPDecoder};
 use std::io::Cursor;
 
@@ -11,13 +10,13 @@ fn pixels(size: [usize; 2]) -> Option<usize> {
     size[0].checked_mul(size[1]).filter(|n| *n <= PIXELS)
 }
 /// Whether so many bytes for each pixel are not too much.
-fn fits(size: [usize; 2], bytes: usize) -> Option<usize> {
+fn fits(size: [usize; 2], bytes: usize, room: usize) -> Option<usize> {
     let all = pixels(size)?.checked_mul(bytes)?;
-    (all <= ROOM).then_some(all)
+    (all <= room).then_some(all)
 }
 
-pub fn png(file: &[u8], order: Order) -> Option<Image> {
-    let mut d = png::Decoder::new_with_limits(Cursor::new(file), png::Limits { bytes: ROOM });
+pub fn png(file: &[u8], order: Order) -> Option<Shrink> {
+    let mut d = png::Decoder::new_with_limits(Cursor::new(file), png::Limits { bytes: order.room });
     d.set_transformations(png::Transformations::normalize_to_color8());
     let mut d = d.read_info().ok()?;
     let size = [d.info().width, d.info().height].map(|n| n as usize);
@@ -32,7 +31,7 @@ pub fn png(file: &[u8], order: Order) -> Option<Image> {
     };
     if d.info().interlaced {
         // It gets finer all over with each part, so all of it has to be there.
-        let mut all = vec![0; fits(size, each)?];
+        let mut all = vec![0; fits(size, each, order.room)?];
         d.next_frame(&mut all).ok()?;
         all.chunks_exact(size[0] * each).for_each(put);
     } else {
@@ -40,17 +39,17 @@ pub fn png(file: &[u8], order: Order) -> Option<Image> {
             put(row.data());
         }
     }
-    out.finish()
+    Some(out)
 }
 
-pub fn gif(file: &[u8], order: Order) -> Option<Image> {
+pub fn gif(file: &[u8], order: Order) -> Option<Shrink> {
     let mut o = gif::DecodeOptions::new();
     o.set_color_output(gif::ColorOutput::Indexed);
-    let most = std::num::NonZeroU64::new(ROOM as u64)?;
+    let most = std::num::NonZeroU64::new(order.room as u64)?;
     o.set_memory_limit(gif::MemoryLimit::Bytes(most));
     let mut d = o.read_info(Cursor::new(file)).ok()?;
     let size = [d.width(), d.height()].map(usize::from);
-    fits(size, 1)?;
+    fits(size, 1, order.room)?;
     let common = d.global_palette().map(<[u8]>::to_vec);
     let frame = d.read_next_frame().ok()??;
     let colors = frame.palette.clone().or(common)?;
@@ -75,7 +74,7 @@ pub fn gif(file: &[u8], order: Order) -> Option<Image> {
         }
         out.row::<4>(&line);
     }
-    out.finish()
+    Some(out)
 }
 
 /// A part of such a file by its name.
@@ -95,13 +94,13 @@ fn part<'a>(file: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
 fn le16(b: &[u8], i: usize) -> Option<usize> {
     Some(usize::from(*b.get(i)?) | (usize::from(*b.get(i + 1)?) << 8))
 }
-pub fn webp(file: &[u8], order: Order) -> Option<Image> {
+pub fn webp(file: &[u8], order: Order) -> Option<Shrink> {
     if part(file, b"ANIM").is_some() {
         // The first picture of one that moves is put on a sheet of its own.
         let mut d = WebPDecoder::new(Cursor::new(file)).ok()?;
         let size = [d.dimensions().0, d.dimensions().1].map(|n| n as usize);
-        fits(size, 10)?;
-        d.set_memory_limit(ROOM);
+        fits(size, 10, order.room)?;
+        d.set_memory_limit(order.room);
         let mut all = vec![0; d.output_buffer_size()?];
         d.read_image(&mut all).ok()?;
         let mut out = Shrink::new(size, order)?;
@@ -109,28 +108,28 @@ pub fn webp(file: &[u8], order: Order) -> Option<Image> {
             true => all.chunks_exact(size[0] * 4).for_each(|r| out.row::<4>(r)),
             false => all.chunks_exact(size[0] * 3).for_each(|r| out.row::<3>(r)),
         }
-        return out.finish();
+        return Some(out);
     }
     if let Some(own) = part(file, b"VP8L") {
         let bits = le16(own, 1)? | (le16(own, 3)? << 16);
         let size = [(bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1];
         let is_clear = (bits >> 28) & 1 == 1;
-        let mut all = exact(size, own.get(5..)?)?;
+        let mut all = exact(size, own.get(5..)?, order.room)?;
         if !is_clear {
             all.chunks_exact_mut(4).for_each(|p| p[3] = 255);
         }
         let mut out = Shrink::new(size, order)?;
         all.chunks_exact(size[0] * 4).for_each(|r| out.row::<4>(r));
-        return out.finish();
+        return Some(out);
     }
     let own = part(file, b"VP8 ")?;
     let size = [le16(own, 6)? & 0x3FFF, le16(own, 8)? & 0x3FFF];
     let alpha = match part(file, b"ALPH") {
-        Some(own) => Some(see_through(size, own)?),
+        Some(own) => Some(see_through(size, own, order.room)?),
         None => None,
     };
     // A brightness for each pixel and two colors for each four.
-    fits(size, 2 + usize::from(alpha.is_some()))?;
+    fits(size, 2 + usize::from(alpha.is_some()), order.room)?;
     let frame = Vp8Decoder::decode_frame(own).ok()?;
     if [frame.width, frame.height].map(usize::from) != size {
         return None;
@@ -147,7 +146,7 @@ pub fn webp(file: &[u8], order: Order) -> Option<Image> {
         let clear = alpha.as_ref().map(|a| &a[y * size[0]..][..size[0]]);
         let of = |x: usize| clear.map_or(255, |a| a[x]);
         line.clear();
-        if order.greys {
+        if order.is_bright() {
             for (x, v) in bright.iter().enumerate() {
                 line.extend([level(i32::from(*v) * 76309 - 16 * 76309), of(x)]);
             }
@@ -169,14 +168,14 @@ pub fn webp(file: &[u8], order: Order) -> Option<Image> {
         }
         out.row::<4>(&line);
     }
-    out.finish()
+    Some(out)
 }
 fn level(v: i32) -> u8 {
     ((v + 32768) >> 16).clamp(0, 255) as u8
 }
 /// The pixels of one that keeps every number, from what comes after its size.
-fn exact(size: [usize; 2], own: &[u8]) -> Option<Vec<u8>> {
-    let mut all = vec![0; fits(size, 4)?];
+fn exact(size: [usize; 2], own: &[u8], room: usize) -> Option<Vec<u8>> {
+    let mut all = vec![0; fits(size, 4, room)?];
     // It is told to have an alpha, or twice the room would be taken.
     let bits = (size[0] - 1) as u32 | (((size[1] - 1) as u32) << 14) | (1 << 28);
     let mut file = Vec::with_capacity(own.len() + 26);
@@ -196,12 +195,15 @@ fn exact(size: [usize; 2], own: &[u8]) -> Option<Vec<u8>> {
     Some(all)
 }
 /// How much each pixel of a photo hides, which is stored beside it.
-fn see_through(size: [usize; 2], own: &[u8]) -> Option<Vec<u8>> {
+fn see_through(size: [usize; 2], own: &[u8], room: usize) -> Option<Vec<u8>> {
     let (&how, own) = own.split_first()?;
     let all = pixels(size).filter(|n| *n > 0)?;
     let mut out = match how & 3 {
-        0 => own.get(..all).filter(|_| all <= ROOM)?.to_vec(),
-        1 => exact(size, own)?.chunks_exact(4).map(|p| p[1]).collect(),
+        0 => own.get(..all).filter(|_| all <= room)?.to_vec(),
+        1 => exact(size, own, room)?
+            .chunks_exact(4)
+            .map(|p| p[1])
+            .collect(),
         _ => return None,
     };
     // What is stored is how far each is off from those before it.
@@ -223,21 +225,16 @@ fn see_through(size: [usize; 2], own: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub fn avif(file: &[u8], need: [usize; 2], greys: bool) -> Option<Image> {
+pub fn avif(file: &[u8], order: Order) -> Option<Shrink> {
     let own = kobo_avif::Avif::open(file).ok()?;
-    let need = if own.way > 4 {
-        [need[1], need[0]]
-    } else {
-        need
-    };
     let size = own.size.map(|n| n as usize);
+    let mut out = Shrink::new(size, order)?;
     let order = kobo_avif::Order {
-        greys,
-        pixels: kobo_avif::MOST_PIXELS,
+        greys: order.is_bright(),
+        pixels: order.avif,
         // Two of its pixels in one hide what is left out then.
-        rough: size[0] >= need[0] * 2 && size[1] >= need[1] * 2,
+        rough: !order.paper && (0..2).all(|i| size[i] >= order.need[i] * 2),
     };
-    let mut out = Shrink::new(size, Order { need, greys })?;
     let put = &mut |each: usize, row: &[u8]| match each {
         1 => out.row::<1>(row),
         2 => out.row::<2>(row),
@@ -246,20 +243,20 @@ pub fn avif(file: &[u8], need: [usize; 2], greys: bool) -> Option<Image> {
     };
     // The rows that came before a fault are shown.
     let _ = own.rows(order, put);
-    Some(super::turned(out.finish()?, own.way))
+    Some(out)
 }
 
 /// The icon of a site, and what else the oldest of pages have.
-pub fn icon(file: &[u8], order: Order) -> Option<Image> {
+pub fn icon(file: &[u8], order: Order) -> Option<Shrink> {
     let mut reader = image::ImageReader::new(Cursor::new(file))
         .with_guessed_format()
         .ok()?;
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(ROOM as u64);
+    limits.max_alloc = Some(order.room as u64);
     reader.limits(limits);
     let all = reader.decode().ok()?.into_rgba8();
     let size = [all.width(), all.height()].map(|n| n as usize);
     let mut out = Shrink::new(size, order)?;
     all.chunks_exact(size[0] * 4).for_each(|r| out.row::<4>(r));
-    out.finish()
+    Some(out)
 }

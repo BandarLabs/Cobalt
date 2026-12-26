@@ -724,6 +724,26 @@ fn opaque(image: &DynamicImage) -> bool {
     )
 }
 
+/// A picture of `CHANNELS` bytes to a pixel made `to` pixels large, with the
+/// filter that every picture here goes through and no more memory than one of
+/// its rows takes.
+///
+/// # Panics
+///
+/// When `pixels` has not all the pixels that `from` says.
+#[must_use]
+pub fn scaled<const CHANNELS: usize>(pixels: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+    let all = from.0 as usize * from.1 as usize * CHANNELS;
+    assert_eq!(pixels.len(), all, "a picture has all its pixels");
+    let window = Window {
+        left: 0,
+        top: 0,
+        width: to.0,
+        height: to.1,
+    };
+    resample::<CHANNELS>(pixels, from, to, window)
+}
+
 /// The pixels of a picture the way up it is to be seen, after every check that
 /// can be made before there are any. With `greys` its colours are not needed,
 /// and may be left out where that is quicker.

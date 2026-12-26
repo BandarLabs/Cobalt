@@ -129,7 +129,9 @@ fn a_png_with_the_note_of_a_camera_is_turned_too() {
     // Behind the head of the file, which is 33 bytes long.
     let file = [&plain[..33], &long, &note, &sum, &plain[33..]].concat();
     let got = decode(&file, [SIZE[1], SIZE[0]], false).unwrap();
-    assert_eq!(got, super::turned(stored, 6));
+    let each = stored.each().unwrap();
+    let (_, want) = super::turned(stored.size, &stored.rgba, each, 6);
+    assert_eq!(got.rgba[..], want[..]);
     assert_eq!(got.size, [SIZE[1], SIZE[0]]);
 }
 #[test]
@@ -303,4 +305,52 @@ fn an_avif_picture_is_read_as_large_as_it_is_wanted_and_the_way_up_it_was_taken(
         );
     }
     assert!(decode(&file[..file.len() / 2], SIZE, false).is_none());
+}
+
+fn paper(file: &[u8], need: [u32; 2], greys: bool) -> super::Sheet {
+    let means = super::Means {
+        room: super::ROOM,
+        avif: 1 << 20,
+    };
+    super::on_paper(file, need, greys, means).unwrap()
+}
+#[test]
+fn what_goes_on_paper_has_no_holes_and_is_not_turned() {
+    let clear = OTHERS[6].1;
+    let all = whole(clear);
+    let got = paper(clear, SIZE, false);
+    assert_eq!((got.size, got.each), (SIZE, 3));
+    for (p, want) in got.pixels.chunks_exact(3).zip(all.colors()) {
+        for k in 0..3 {
+            let a = u32::from(want[3]);
+            let on = (u32::from(want[k]) * a + 255 * (255 - a) + 127) / 255;
+            assert_eq!(u32::from(p[k]), on);
+        }
+    }
+    let greys = paper(clear, SIZE, true);
+    assert_eq!((greys.each, greys.pixels.len()), (1, 60 * 44));
+    assert_eq!(paper(TURNED, SIZE, true).size, [30, 22]);
+    let turned = paper(TURNED, SIZE, false).turned(6);
+    assert_eq!(turned.size, [22, 30]);
+}
+#[test]
+fn a_photo_for_paper_that_is_read_smaller_is_the_plain_middle_of_its_pixels() {
+    for (name, file) in PHOTOS {
+        let want = small(&whole(file), 2);
+        let got = paper(file, [30, 22], false);
+        let far = got.pixels.chunks_exact(3).zip(want.colors());
+        let far = far.flat_map(|(a, b)| [0, 1, 2].map(|k| u32::from(a[k].abs_diff(b[k]))));
+        assert!(far.sum::<u32>() < 30 * 22 * 3 * 4, "{name}");
+    }
+}
+#[test]
+fn a_gradual_photo_of_a_camera_takes_no_more_than_the_room_there_is() {
+    // Six thousand by four thousand, with its colors half as fine.
+    let head = [8, 15, 160, 23, 112, 3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0];
+    for greys in [true, false] {
+        for room in [12 << 20, 20 << 20] {
+            let took = super::jpeg::took(&head, [2144, 1428], greys, room).unwrap();
+            assert!(took <= room, "{took} of {room}");
+        }
+    }
 }

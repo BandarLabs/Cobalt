@@ -1087,8 +1087,10 @@ dependencies = [
  "image",
  "kobo-avif",
  "kobo-doc",
+ "kobo-image",
  "kobo-json",
  "kobo-net",
+ "kobo-paint",
  "kobo-protocol",
 ]
 

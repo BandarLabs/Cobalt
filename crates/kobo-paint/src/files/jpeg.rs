@@ -9,8 +9,7 @@
 //! is stored by itself.
 
 use super::shrink::Shrink;
-use super::{Order, PIXELS, ROOM};
-use crate::scene::Image;
+use super::{Order, PIXELS};
 
 /// In which order the waves of a square are stored, by row and column.
 const ZIGZAG: [u8; 64] = zigzag();
@@ -234,6 +233,8 @@ struct Photo<'a> {
     /// How the colors are stored, if the file says so in this way.
     adobe: Option<u8>,
     greys: bool,
+    /// What it may take beside the picture that is made of it.
+    room: usize,
     /// Whether the planes are a brightness and two colors.
     is_mixed: bool,
     /// Pixels to eight of the picture.
@@ -250,21 +251,8 @@ struct Scan {
 }
 
 /// The picture at `order`'s size, as it is stored.
-pub fn read(file: &[u8], order: Order) -> Option<Image> {
-    let mut p = Photo {
-        file,
-        size: [0; 2],
-        planes: Vec::new(),
-        most: [1; 2],
-        is_gradual: false,
-        tables: [[1.0; 64]; 4],
-        codes: Default::default(),
-        restart: 0,
-        adobe: None,
-        greys: order.greys,
-        is_mixed: false,
-        side: 8,
-    };
+pub fn read(file: &[u8], order: Order) -> Option<Shrink> {
+    let mut p = Photo::new(file, order);
     let mut out = None;
     let mut at = 2;
     let mut scans = 0;
@@ -314,7 +302,7 @@ pub fn read(file: &[u8], order: Order) -> Option<Image> {
                     let mut bits = p.bits(at);
                     let mut out = out?;
                     p.straight(&scan, &mut bits, &mut out);
-                    return out.finish();
+                    return Some(out);
                 }
                 out.as_ref()?;
                 p.make_room()?;
@@ -330,10 +318,45 @@ pub fn read(file: &[u8], order: Order) -> Option<Image> {
     }
     let mut out = out.filter(|_| scans > 0)?;
     p.paint_all(&mut out);
-    out.finish()
+    Some(out)
+}
+
+/// What a gradual photo with this head is going to take.
+#[cfg(all(test, feature = "compare"))]
+pub fn took(head: &[u8], need: [usize; 2], greys: bool, room: usize) -> Option<usize> {
+    let order = Order {
+        need,
+        greys,
+        paper: true,
+        room,
+        avif: 0,
+    };
+    let mut p = Photo::new(&[], order);
+    p.begin(head)?;
+    p.is_gradual = true;
+    p.plan(need)?;
+    let side = p.side;
+    Some(p.with_side(side))
 }
 
 impl<'a> Photo<'a> {
+    fn new(file: &'a [u8], order: Order) -> Photo<'a> {
+        Photo {
+            file,
+            size: [0; 2],
+            planes: Vec::new(),
+            most: [1; 2],
+            is_gradual: false,
+            tables: [[1.0; 64]; 4],
+            codes: Default::default(),
+            restart: 0,
+            adobe: None,
+            greys: order.is_bright(),
+            room: order.room,
+            is_mixed: false,
+            side: 8,
+        }
+    }
     fn begin(&mut self, body: &[u8]) -> Option<()> {
         if *body.first()? != 8 {
             return None;
@@ -386,12 +409,12 @@ impl<'a> Photo<'a> {
         for side in [1, 2, 4, 8] {
             let is_enough = (0..2).all(|i| (self.size[i] * side).div_ceil(8) >= need[i]);
             let more = self.with_side(side);
-            if side > 1 && more > ROOM {
+            if side > 1 && more > self.room {
                 // The last one was not enough, but it is what there is.
                 self.with_side(side / 2);
                 return Some(());
             }
-            if side == 1 && more > ROOM {
+            if side == 1 && more > self.room {
                 return None;
             }
             if is_enough {
@@ -546,7 +569,7 @@ impl<'a> Photo<'a> {
             // gradual were not expected when it was looked at.
             let was = self.side;
             self.is_gradual = true;
-            if self.with_side(was) > ROOM {
+            if self.with_side(was) > self.room {
                 return None;
             }
             self.is_gradual = false;
