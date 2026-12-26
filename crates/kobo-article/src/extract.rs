@@ -823,6 +823,28 @@ fn picture_backgrounds(document: &Document) {
     }
 }
 
+/// Puts the still a video shows before it plays in the video's place.
+///
+/// A book cannot play a video, and leaving it out whole left the words that
+/// speak of it pointing at nothing. The still is the picture the page itself
+/// shows there. A video that starts alone and goes round without sound is
+/// decoration and names no still worth keeping.
+fn keep_video_stills(document: &Document) {
+    for video in document.select("video[poster]").nodes() {
+        let still = video.attr("poster").unwrap_or_default();
+        let still = still.trim();
+        if still.is_empty() || still.starts_with("data:") || video.has_attr("loop") {
+            continue;
+        }
+        let described = video.attr("aria-label").or_else(|| video.attr("title"));
+        video.replace_with_html(format!(
+            r#"<figure><img src="{}" alt="{}"></figure>"#,
+            crate::body::escape(&still.replace(' ', "%20")),
+            crate::body::escape(described.as_deref().unwrap_or("Video").trim())
+        ));
+    }
+}
+
 /// Gives an `img` that names no source of its own the list its `picture`
 /// offers.
 ///
@@ -1540,6 +1562,7 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     lift_headings(&document);
     part_at_double_breaks(&document);
     adopt_picture_sources(&document);
+    keep_video_stills(&document);
     let deks = find_deks(&document);
     let headlines = find_headlines(&document);
     drop_named_notes(&document);
@@ -1926,6 +1949,22 @@ mod tests {
             ["Before the list.", "Still before.", "After the list."]
         );
         assert_eq!(document.select("div > ul").length(), 1);
+    }
+
+    #[test]
+    fn a_video_leaves_the_still_it_shows_before_it_plays() {
+        let html = r#"<html><body><video poster="/a still.png?at=Dec 26" title="A harbour at dawn"><a href="/film.mp4">Film</a></video><video poster="/sea.jpg" autoplay muted loop></video><video src="/bare.mp4"></video></body></html>"#;
+        let document = Document::from(html);
+        keep_video_stills(&document);
+        let images = document.select("figure > img");
+        let images = images.nodes();
+        assert_eq!(images.len(), 1);
+        assert_eq!(
+            images[0].attr("src").as_deref(),
+            Some("/a%20still.png?at=Dec%2026")
+        );
+        assert_eq!(images[0].attr("alt").as_deref(), Some("A harbour at dawn"));
+        assert_eq!(document.select("video").length(), 2);
     }
 
     #[test]
