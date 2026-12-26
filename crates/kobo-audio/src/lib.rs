@@ -16,6 +16,7 @@
 //! Bluetooth sink wants at the speed the listener chose.
 
 pub mod resample;
+pub mod stream;
 pub mod stretch;
 
 mod mp4;
@@ -38,7 +39,7 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::{MetadataOptions, RawValue, StandardTag};
-use symphonia::core::units::{Time, TimeBase, Timestamp};
+use symphonia::core::units::{Duration, Time, TimeBase, Timestamp};
 
 /// The most chapters a description carries. A book with more is listed with
 /// its first two thousand; nothing on the device can draw more than that.
@@ -122,6 +123,58 @@ impl Container {
             "flac" => Some(Self::Flac),
             "wav" | "wave" => Some(Self::Wav),
             "mp3z" => Some(Self::Mp3z),
+            _ => None,
+        }
+    }
+
+    /// The container the first bytes of a file say it is.
+    ///
+    /// The bytes are asked before anything else for sound off the network,
+    /// because names and types there are often wrong: a podcast's address
+    /// ends in a number, and its host calls everything a stream of bytes.
+    #[must_use]
+    pub fn of_bytes(first: &[u8]) -> Option<Self> {
+        let at = |place: usize, mark: &[u8]| first.get(place..place + mark.len()) == Some(mark);
+        if at(0, b"ID3") {
+            Some(Self::Mp3)
+        } else if at(0, b"fLaC") {
+            Some(Self::Flac)
+        } else if at(0, b"OggS") {
+            Some(if first.windows(8).any(|part| part == b"OpusHead") {
+                Self::Opus
+            } else {
+                Self::Ogg
+            })
+        } else if at(0, b"RIFF") && at(8, b"WAVE") {
+            Some(Self::Wav)
+        } else if at(4, b"ftyp") {
+            Some(Self::Mp4)
+        } else {
+            // Bare frames open with eleven set bits. The layer that follows
+            // is the third for MP3, and AAC has none.
+            match first {
+                [0xff, next, ..] if next & 0xf6 == 0xf0 => Some(Self::Mp4),
+                [0xff, next, ..] if next & 0xe6 == 0xe2 && next & 0x18 != 0x08 => Some(Self::Mp3),
+                _ => None,
+            }
+        }
+    }
+
+    /// The container a server's `Content-Type` names. The generic types say
+    /// nothing, and neither does this for them.
+    #[must_use]
+    pub fn from_content_type(content_type: &str) -> Option<Self> {
+        let kind = content_type.split(';').next()?.trim().to_ascii_lowercase();
+        match kind.as_str() {
+            "audio/mpeg" | "audio/mp3" | "audio/mpeg3" | "audio/x-mp3" | "audio/x-mpeg" => {
+                Some(Self::Mp3)
+            }
+            "audio/mp4" | "audio/x-m4a" | "audio/m4a" | "audio/x-m4b" | "audio/aac"
+            | "audio/aacp" | "audio/x-aac" => Some(Self::Mp4),
+            "audio/ogg" | "application/ogg" | "audio/vorbis" => Some(Self::Ogg),
+            "audio/opus" => Some(Self::Opus),
+            "audio/flac" | "audio/x-flac" => Some(Self::Flac),
+            "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => Some(Self::Wav),
             _ => None,
         }
     }
@@ -248,6 +301,8 @@ impl Tags {
 enum Source {
     File(PathBuf),
     Memory(Arc<Vec<u8>>),
+    /// Sound that is fetched while it plays.
+    Stream(Arc<stream::Stream>),
     /// One member of an archive, read out of it each time it is opened.
     ///
     /// Not extracted up front: an archive of many small, well-compressed
@@ -268,6 +323,7 @@ impl Source {
                 .map(|file| Box::new(file) as Box<dyn MediaSource>)
                 .map_err(|_| Fault::Unreadable),
             Self::Memory(bytes) => Ok(Box::new(Cursor::new(Shared(Arc::clone(bytes))))),
+            Self::Stream(stream) => Ok(Box::new(stream.reader())),
             Self::Member { archive, name } => {
                 let archive = kobo_doc::zip::Archive::open(archive).map_err(|_| Fault::Damaged)?;
                 let member = archive.read(name).map_err(|_| Fault::Damaged)?;
@@ -280,6 +336,7 @@ impl Source {
         match self {
             Self::File(path) => std::fs::metadata(path).map_or(0, |data| data.len()),
             Self::Memory(bytes) => u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            Self::Stream(stream) => stream.total().unwrap_or(0),
             // The compressed size is near enough for a bit rate: a member is
             // MP3, which does not compress.
             Self::Member { archive, .. } => u64::try_from(archive.len()).unwrap_or(u64::MAX),
@@ -313,6 +370,9 @@ struct Playing {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
+    /// How many frames past the end the file claims for itself are not heard.
+    /// Nothing for a kind that keeps to its own end.
+    padding: Option<u64>,
     time_base: TimeBase,
     rate: u32,
     /// Decoded sound not yet handed out, interleaved stereo at `rate`.
@@ -331,6 +391,8 @@ pub struct Book {
     playing: Option<Playing>,
     /// Set once the last part has run out.
     finished: bool,
+    /// Where that was. Sound of unknown length has no other end to name.
+    ended_ms: u32,
 }
 
 /// A chunk of sound handed out by [`Book::read`].
@@ -379,6 +441,34 @@ impl Book {
             vec![part(Source::Memory(Arc::new(bytes)), container, &title)?],
             None,
         ))
+    }
+
+    /// Opens sound that is still arriving, as a book called `title` when it
+    /// does not say its own name. Waits for as much of it as its container
+    /// needs, which is the beginning and for some files the end.
+    ///
+    /// A station, and a file whose server does not tell its length, has a
+    /// duration of nothing, which everywhere here means that it is not known.
+    ///
+    /// # Errors
+    /// The sound is damaged or of an unknown codec, or stopped arriving, which
+    /// [`stream::Stream::trouble`] tells apart.
+    pub fn open_stream(
+        stream: &Arc<stream::Stream>,
+        container: Container,
+        title: &str,
+    ) -> Result<Self, Fault> {
+        let mut part = part(Source::Stream(Arc::clone(stream)), container, title)?;
+        if stream.endless() {
+            // The tag of the song that happens to be on says how long that is.
+            part.duration_ms = 0;
+        }
+        let mut book = Self::from_parts(vec![part], None);
+        // The decoder is opened here and not with the first sound: what it
+        // reads is still held now, and may not be later.
+        book.playing = Some(open_part(&book.parts[0])?);
+        stream.settled();
+        Ok(book)
     }
 
     /// Opens a folder's files as one book called `title`, each file a chapter
@@ -467,6 +557,7 @@ impl Book {
             current: 0,
             playing: None,
             finished: false,
+            ended_ms: 0,
         }
     }
 
@@ -483,11 +574,23 @@ impl Book {
     /// Where the next sound handed out comes from, in the book's timeline.
     #[must_use]
     pub fn position_ms(&self) -> u32 {
+        if self.finished {
+            return self.ended_ms;
+        }
         let start = self.starts_ms.get(self.current).copied().unwrap_or(0);
         let within = self.playing.as_ref().map_or(0, |playing| {
             frames_to_ms(playing.position_frames, playing.rate)
         });
-        start.saturating_add(within).min(self.duration_ms)
+        self.within_length(start.saturating_add(within))
+    }
+
+    /// `position_ms`, or the end when that comes first and is known.
+    fn within_length(&self, position_ms: u32) -> u32 {
+        if self.duration_ms == 0 {
+            position_ms
+        } else {
+            position_ms.min(self.duration_ms)
+        }
     }
 
     /// Whether the last part has run out.
@@ -502,7 +605,7 @@ impl Book {
     /// # Errors
     /// The part holding the position cannot be opened or seeked.
     pub fn seek(&mut self, position_ms: u32) -> Result<(), Fault> {
-        let wanted = position_ms.min(self.duration_ms);
+        let wanted = self.within_length(position_ms);
         let index = self
             .starts_ms
             .iter()
@@ -519,10 +622,17 @@ impl Book {
         playing.pending.clear();
         let time =
             Time::try_from_nanos_u128(u128::from(within) * 1_000_000).ok_or(Fault::Damaged)?;
+        // A place in sound of unknown length cannot be guessed from its share
+        // of the whole, only counted to.
+        let mode = if self.duration_ms == 0 {
+            SeekMode::Accurate
+        } else {
+            SeekMode::Coarse
+        };
         let seeked = playing
             .format
             .seek(
-                SeekMode::Coarse,
+                mode,
                 SeekTo::Time {
                     time,
                     track_id: Some(playing.track_id),
@@ -580,6 +690,7 @@ impl Book {
                     // Sound already handed out is at this part's rate; the
                     // next part's is the next call's.
                 } else {
+                    self.ended_ms = self.position_ms();
                     self.finished = true;
                     self.playing = None;
                 }
@@ -605,7 +716,7 @@ impl Book {
 fn fill(playing: &mut Playing) -> Result<bool, Fault> {
     let mut native = Vec::new();
     loop {
-        let packet = match playing.format.next_packet() {
+        let mut packet = match playing.format.next_packet() {
             Ok(Some(packet)) => packet,
             Ok(None) => return Ok(false),
             Err(Symphonia::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
@@ -619,6 +730,12 @@ fn fill(playing: &mut Playing) -> Result<bool, Fault> {
         };
         if packet.track_id != playing.track_id {
             continue;
+        }
+        if playing
+            .padding
+            .is_some_and(|padding| packet.trim_end.get() > padding)
+        {
+            packet.trim_end = Duration::ZERO;
         }
         let decoded = match playing.decoder.decode(&packet) {
             Ok(decoded) => decoded,
@@ -698,8 +815,14 @@ fn open_part(part: &Part) -> Result<Playing, Fault> {
         .time_base
         .or_else(|| TimeBase::try_new(1, rate))
         .ok_or(Fault::Damaged)?;
+    // The reader of MP3 leaves out all sound past the length it was told. In a
+    // file without a tag that length is a guess, and what a station sends
+    // first may be the tag of one song. Only the silence that a coder has
+    // added is meant to go.
+    let padding = (part.container == Container::Mp3).then(|| u64::from(track.padding.unwrap_or(0)));
     Ok(Playing {
         track_id: track.id,
+        padding,
         time_base,
         rate,
         format,
@@ -729,7 +852,8 @@ fn part(source: Source, container: Container, title: &str) -> Result<Part, Fault
     if container == Container::Mp4 && tags.chapters.is_empty() {
         // The demuxer reads the MPEG-4 tags and cover but not its chapters,
         // which live in atoms of their own.
-        mp4::read_chapters(&mut source.open()?, &mut tags);
+        let whole = !matches!(source, Source::Stream(_));
+        mp4::read_chapters(&mut source.open()?, &mut tags, whole);
     }
     let title = tags.title.clone().unwrap_or_else(|| title.to_owned());
     Ok(Part {
