@@ -417,6 +417,10 @@ impl PrivatePlace {
 
     /// What is kept under `key`: `None` when there is no such file, and
     /// `Some(None)` when there is one that does not open.
+    #[allow(
+        clippy::option_option,
+        reason = "one caller forgets a file that does not open, and leaves one that is not there"
+    )]
     fn read(&self, key: &str) -> io::Result<Option<Option<Vec<u8>>>> {
         let kept = self.folder.join(key);
         if !folder_stands(&self.home)? || !folder_stands(&self.folder)? || !file_stands(&kept)? {
@@ -1235,7 +1239,7 @@ mod tests {
         let day = std::time::Duration::from_secs(24 * 60 * 60);
         for (n, name) in ["site.a", "site.b", "site.c", "site.d"].iter().enumerate() {
             place.save(name, &[0; 100]).unwrap();
-            let written = std::time::SystemTime::now() - day * (9 - n as u32);
+            let written = std::time::SystemTime::now() - day * (9 - u32::try_from(n).unwrap());
             let file = fs::File::options()
                 .write(true)
                 .open(reader.folder().join(name))
