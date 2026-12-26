@@ -1071,8 +1071,21 @@ impl Brief {
     /// Where the open story was left, or its start at the size last chosen.
     fn memory(&self) -> kobo_read::Memory {
         self.place()
-            .map(|id| self.progress.memory(&id))
+            .map(|id| self.kept_place(&id))
             .unwrap_or_default()
+    }
+
+    /// Reads a kept place back without the light level kept beside it.
+    ///
+    /// Until this app could change the front light, its light button moved a
+    /// number and nothing else, and that number was saved. Obeying it now would
+    /// dim the lamp, or put it out, on opening an article. The page takes the
+    /// level the lamp is already at instead.
+    fn kept_place(&self, id: &str) -> kobo_read::Memory {
+        kobo_read::Memory {
+            light: None,
+            ..self.progress.memory(id)
+        }
     }
 
     /// Writes down where the open story has got to.
@@ -1277,6 +1290,19 @@ fn parse_story(body: &[u8]) -> Option<Story> {
 }
 
 impl KoboApp for Brief {
+    fn on_device_result(
+        &mut self,
+        context: &mut Context,
+        _request: kobo_sdk::DeviceRequest,
+        result: kobo_sdk::DeviceResult,
+    ) {
+        if let kobo_sdk::DeviceResult::Frontlight { percent } = result {
+            if self.book.took_light(percent) {
+                self.show(context);
+            }
+        }
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(STORED);
         context.store().load(positions::KEY);
@@ -2503,6 +2529,43 @@ mod tests {
         assert_eq!(saved.stories[0].url, "https://e.org/a");
         assert_eq!(super::over_tls("HTTP://e.org/"), "https://e.org/");
         assert_eq!(super::over_tls("https://e.org/"), "https://e.org/");
+    }
+
+    /// The light button moved a number and not the lamp before this app could
+    /// change the light, so an article may carry a level nobody ever saw.
+    #[test]
+    fn a_light_level_kept_before_the_button_worked_leaves_the_lamp_alone() {
+        let mut device = Device::default();
+        let (mut runner, mut commands) = two_stories_refreshing(&mut device);
+        for url in ["https://example.org/gone", "https://example.org/river"] {
+            let page = fetch_for(&commands, url).expect("fetched to keep");
+            let answered = runner.task_outcome(
+                page,
+                TaskOutcome::Completed(b"<article><p>The first light.</p></article>".to_vec()),
+            );
+            commands = device.settle(&mut runner, answered);
+        }
+        let commands = runner.action(action_id("story-0"));
+        device.settle(&mut runner, commands);
+        for _ in 0..5 {
+            let commands = runner.action(action_id(kobo_read::action::DIMMER));
+            device.settle(&mut runner, commands);
+        }
+        assert_eq!(runner.app().book.memory().unwrap().light, Some(0));
+        let commands = runner.action(kobo_sdk::ActionId::BACK);
+        device.settle(&mut runner, commands);
+        let commands = runner.action(action_id("story-0"));
+        let commands = device.settle(&mut runner, commands);
+        assert_eq!(runner.app().view, View::Reading);
+        assert!(
+            !commands.iter().any(|command| matches!(
+                command,
+                Command::Device(kobo_sdk::DeviceRequest::SetFrontlight { .. })
+            )),
+            "opening an article moved the lamp"
+        );
+        runner.device_result(kobo_sdk::DeviceResult::Frontlight { percent: 40 });
+        assert_eq!(runner.app().book.memory().unwrap().light, Some(40));
     }
 
     #[test]

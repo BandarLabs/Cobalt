@@ -2055,6 +2055,17 @@ mod tests {
         minimum_cobalt_version: &str,
         glyph: &str,
     ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        release_asking(seed, id, version, minimum_cobalt_version, glyph, &[])
+    }
+
+    fn release_asking(
+        seed: &[u8; 32],
+        id: &str,
+        version: &str,
+        minimum_cobalt_version: &str,
+        glyph: &str,
+        capabilities: &[&str],
+    ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let binary = format!("{id} app binary").into_bytes();
         let manifest = Manifest::new(
             ManifestInput {
@@ -2065,7 +2076,7 @@ mod tests {
                 version: version.to_owned(),
                 minimum_cobalt_version: minimum_cobalt_version.to_owned(),
                 glyph: glyph.to_owned(),
-                capabilities: Vec::new(),
+                capabilities: capabilities.iter().map(|&name| name.to_owned()).collect(),
                 binary_sha256: kobo_net::sha256::hex_digest(&binary),
                 binary_bytes: binary.len() as u64,
             },
@@ -2084,6 +2095,54 @@ mod tests {
         let json = catalog.to_canonical_bytes();
         let signature = format!("{}\n", sign(&json, seed).expect("signature")).into_bytes();
         (json, signature, package)
+    }
+
+    /// An app that starts using a control it always showed has to ask for one
+    /// more permission. The people who already have it must be able to take
+    /// that update, and must still have what they saved.
+    #[test]
+    fn an_update_that_asks_for_one_more_permission_installs_and_keeps_what_was_saved() {
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let publish = |version: &str, capabilities: &[&str]| {
+            let (json, signature, package) =
+                release_asking(&seed, "shelf", version, "0.3.34", "note", capabilities);
+            refresh_with(&root, &key, |url, _| {
+                Ok(if url == CATALOG_URL {
+                    json.clone()
+                } else {
+                    signature.clone()
+                })
+            })
+            .expect("refresh");
+            package
+        };
+        let first = publish("1.0.0", &["network"]);
+        install_with(&root, "shelf", &key, |_, _| Ok(first.clone())).expect("install");
+        let state = root.join("state/shelf");
+        fs::create_dir_all(&state).expect("state directory");
+        fs::write(state.join("place-7"), b"at 12\nlight 0\n").expect("saved place");
+
+        let next = publish("1.0.1", &["network", "frontlight-control"]);
+        // A download that breaks off leaves the version people already have.
+        assert!(install_with(&root, "shelf", &key, |_, _| Ok(next[..20].to_vec())).is_err());
+        let kept = admit_using(&root, "shelf", &key).expect("the old version still opens");
+        assert!(!kept
+            .declared
+            .holds(kobo_policy::Capability::FrontlightControl));
+
+        install_with(&root, "shelf", &key, |_, _| Ok(next.clone())).expect("update");
+        let updated = admit_using(&root, "shelf", &key).expect("the new version opens");
+        assert!(updated.declared.holds(kobo_policy::Capability::Network));
+        assert!(updated
+            .declared
+            .holds(kobo_policy::Capability::FrontlightControl));
+        assert_eq!(
+            fs::read(state.join("place-7")).expect("saved place"),
+            b"at 12\nlight 0\n"
+        );
+        let _ignored = fs::remove_dir_all(root);
     }
 
     #[test]

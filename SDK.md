@@ -2167,6 +2167,7 @@ single rule: **nothing that cannot be undone by a reboot.**
 | `kobo-xml` | A bounded XML pull scanner for feeds and Atom documents. |
 | `kobo-opds` | OPDS 1.2 and 2.0 catalogue parsing. |
 | `kobo-image` | Bounded JPEG/PNG decoding, fitting and E Ink dithering. |
+| `kobo-svg` | Refuses SVG drawings that would send the painter round in a ring. |
 | `kobo-doc` | EPUB, HTML, Markdown and plain-text bytes into a structured document. |
 | `kobo-read` | Pagination, reading positions, contents, search and annotations. |
 | `kobo-bookview` | End-to-end SDK reading surface, including deferred pictures. |

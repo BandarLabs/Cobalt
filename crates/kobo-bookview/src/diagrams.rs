@@ -193,4 +193,30 @@ mod tests {
         )
         .is_none());
     }
+
+    fn refused(svg: &str) {
+        assert!(draw(svg.as_bytes(), (90, 90)).is_none());
+    }
+
+    #[test]
+    fn drawings_that_refer_to_themselves_are_not_drawn() {
+        for file in [
+            include_str!("../../kobo-svg/drawings/three-masks.svg"),
+            include_str!("../../kobo-svg/drawings/three-clip-paths.svg"),
+            include_str!("../../kobo-svg/drawings/pattern-in-its-own-fill.svg"),
+            include_str!("../../kobo-svg/drawings/clip-path-and-mask.svg"),
+            include_str!("../../kobo-svg/drawings/clip-path-mask-and-pattern.svg"),
+        ] {
+            refused(file);
+        }
+    }
+
+    #[test]
+    fn nine_thousand_nested_groups_are_not_drawn() {
+        refused(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">{}<rect width="9" height="9"/>{}</svg>"#,
+            "<g>".repeat(9000),
+            "</g>".repeat(9000)
+        ));
+    }
 }
