@@ -1,0 +1,273 @@
+//! Tests of forms, dialogs and other elements for what the shared test suite
+//! cannot see here: what the program around a page is asked for, and what the
+//! reader does.
+
+use crate::ask::Ask;
+use crate::net::{Arrival, Net, Request};
+use crate::page::page;
+use crate::{LivePage, Options};
+use kobo_dom::NodeId;
+use std::time::Duration;
+
+struct Nothing;
+impl Net for Nothing {
+    fn start(&mut self, _: u64, _: Request) {}
+    fn cancel(&mut self, _: u64) {}
+    fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
+        None
+    }
+    fn busy(&self) -> bool {
+        false
+    }
+}
+fn page_at(url: &str, options: Options, body: &str) -> LivePage {
+    let mut p = LivePage::new(url, options, Box::new(Nothing));
+    p.read(&format!("<!doctype html><body>{body}"));
+    p.end();
+    p.run(Duration::from_millis(100));
+    p
+}
+fn page_with(body: &str) -> LivePage {
+    page_at("https://example.com/a/", Options::default(), body)
+}
+fn node(p: &mut LivePage, id: &str) -> NodeId {
+    let p = p.page();
+    p.dom.by_id(p.doc(), &id.into()).expect("it is in the page")
+}
+fn tap(p: &mut LivePage, id: &str) {
+    let n = node(p, id);
+    p.act(|vm| crate::ui::tap(vm, n, (1.0, 1.0)));
+    p.run(Duration::from_millis(100));
+}
+fn says(p: &mut LivePage, script: &str) -> String {
+    p.eval(script).unwrap_or_else(|e| format!("{e:?}"))
+}
+fn gone_to(p: &mut LivePage) -> Vec<crate::ask::Navigation> {
+    let asks = p.asks().into_iter();
+    asks.filter_map(|a| match a {
+        Ask::Go(to) => Some(to),
+        _ => None,
+    })
+    .collect()
+}
+
+#[test]
+fn a_form_hands_over_what_was_filled_in_with_the_button_that_sent_it() {
+    let fields = "<input name=q value='a b'><input type=checkbox name=c checked>
+        <input name=off disabled value=x><select name=s><option>1<option selected>2</select>
+        <textarea name=t>x\ny</textarea><button id=go name=by value=me>Go</button>";
+    let mut p = page_with(&format!("<form action='/find?old'>{fields}</form>"));
+    tap(&mut p, "go");
+    let to = gone_to(&mut p);
+    let url = "https://example.com/find?q=a+b&c=on&s=2&t=x%0D%0Ay&by=me";
+    assert_eq!((to.len(), &*to[0].url, &*to[0].method), (1, url, "GET"));
+
+    let mut p = page_with(&format!("<form action=/find method=post>{fields}</form>"));
+    tap(&mut p, "go");
+    let to = &gone_to(&mut p)[0];
+    assert_eq!(
+        (&*to.url, &*to.method),
+        ("https://example.com/find", "POST")
+    );
+    assert_eq!(to.body, b"q=a+b&c=on&s=2&t=x%0D%0Ay&by=me");
+    let kind = "application/x-www-form-urlencoded";
+    assert_eq!(to.content_type.as_deref(), Some(kind));
+}
+
+#[test]
+fn a_form_with_a_mistake_in_it_goes_nowhere_and_shows_the_field() {
+    let mut p = page_with("<form><input id=f name=q required><button id=go>Go</button></form>");
+    tap(&mut p, "go");
+    let asks = p.asks();
+    assert!(!asks.iter().any(|a| matches!(a, Ask::Go(_))), "{asks:?}");
+    assert_eq!(says(&mut p, "document.activeElement.id"), "f");
+}
+
+#[test]
+fn going_back_closes_what_opened_last_and_nothing_when_all_is_closed() {
+    let mut p = page_with(
+        "<dialog id=d>one<div id=o popover>two</div></dialog>
+        <script>d.showModal(); o.showPopover();</script>",
+    );
+    let open = "[d.open, o.matches(':popover-open')].join()";
+    assert_eq!(says(&mut p, open), "true,true");
+    let back = |p: &mut LivePage| p.act(crate::dialog::close_last);
+    assert_eq!(back(&mut p), Some(true));
+    assert_eq!(says(&mut p, open), "true,false");
+    assert_eq!(back(&mut p), Some(true));
+    assert_eq!(says(&mut p, open), "false,false");
+    assert_eq!(back(&mut p), Some(false));
+}
+
+#[test]
+fn a_tap_beside_a_popover_closes_it_and_one_inside_does_not() {
+    let mut p = page_with(
+        "<p id=out>out</p><div id=o popover><p id=in>in</p></div><script>o.showPopover()</script>",
+    );
+    let open = "o.matches(':popover-open')";
+    tap(&mut p, "in");
+    assert_eq!(says(&mut p, open), "true");
+    tap(&mut p, "out");
+    assert_eq!(says(&mut p, open), "false");
+}
+
+#[test]
+fn a_page_opened_at_a_place_shows_it_even_inside_closed_details() {
+    let mut p = page_at(
+        "https://example.com/#here",
+        Options::default(),
+        "<details id=d><summary>more</summary><p id=here>text</p></details>",
+    );
+    let here = node(&mut p, "here");
+    assert_eq!(says(&mut p, "d.open"), "true");
+    assert!(p.asks().contains(&Ask::Show(here)));
+}
+
+#[test]
+fn a_page_that_wants_to_be_elsewhere_is_taken_there_once() {
+    let metas =
+        "<meta http-equiv=refresh content='0; url=b'><meta http-equiv=refresh content='0; url=c'>";
+    let to = gone_to(&mut page_with(metas));
+    assert_eq!(to.len(), 1);
+    assert_eq!(to[0].url, "https://example.com/a/b");
+    assert!(to[0].replace);
+    // What the server says comes first.
+    let options = Options {
+        headers: vec![("Refresh".into(), "0;url=/d".into())],
+        ..Options::default()
+    };
+    let to = gone_to(&mut page_at("https://example.com/a/", options, metas));
+    assert_eq!(to[0].url, "https://example.com/d");
+}
+
+#[test]
+fn text_is_read_as_the_styles_show_it() {
+    let mut p = page_with(
+        "<style>.up { text-transform: uppercase } .no { display: none } i { display: block }</style>
+        <div id=t>a <b class=up>b</b><span class=no>c</span><i>d</i>
+        <details><summary>e</summary>f</details></div>",
+    );
+    let read = says(&mut p, "t.innerText.replaceAll('\\n', '|')");
+    assert_eq!(read, "a B|d|e");
+}
+
+#[test]
+fn a_transcript_can_be_read_from_the_tracks_of_a_player() {
+    let file =
+        "WEBVTT%0A%0A00:01.000 --> 00:02.000%0Atwo%0A%0A00:00.000 --> 00:01.000%0A<b>one</b>";
+    let mut p = page_with(&format!(
+        "<video id=v><track kind=captions src='data:text/vtt,{file}'></video>
+        <script>v.textTracks[0].mode = 'hidden'</script>"
+    ));
+    let read = "Array.from(v.textTracks[0].cues, c => c.getCueAsHTML().textContent).join()";
+    assert_eq!(says(&mut p, read), "one,two");
+}
+
+#[test]
+fn elements_with_names_are_found_on_the_window_the_document_and_the_form() {
+    let mut p = page_with(
+        "<form name=f><input name=x id=y></form><img name=pic><script>var kept = 1</script>
+        <p id=kept></p>",
+    );
+    let read = "[f === document.f, f.x === y, document.pic.localName, kept].join()";
+    assert_eq!(says(&mut p, read), "true,true,img,1");
+}
+
+/// Nothing may take longer than the page is long.
+#[test]
+fn a_long_page_is_read_as_text_in_one_go() {
+    let mut p = page_with("<div id=t></div>");
+    p.act(|vm| {
+        let p = page(vm);
+        let t = p.dom.by_id(p.doc(), &"t".into()).expect("it is there");
+        let doc = p.doc();
+        for i in 0..20_000 {
+            let e = p.dom.make_element(doc, kobo_dom::tree::html_name("p"));
+            let text = p.dom.make_text(doc, i.to_string().as_str().into());
+            p.dom.append(text, e);
+            p.dom.append(e, t);
+        }
+        crate::changes::settle(vm)
+    });
+    assert_eq!(says(&mut p, "t.innerText.split('\\n\\n').length"), "20000");
+}
+
+/// What a script answers, which has to come in a time that only work growing
+/// with the square of its size would miss.
+fn soon(p: &mut LivePage, script: &str) -> String {
+    let start = std::time::Instant::now();
+    let said = says(p, script);
+    assert!(start.elapsed().as_secs() < 10, "{script}");
+    said
+}
+#[test]
+fn an_element_with_very_many_attributes_is_filled_and_asked_in_seconds() {
+    let mut p = page_with("<p id=p>x</p><style>[a5] { color: red }</style>");
+    let set = "const p = document.getElementById('p'), n = 20000;
+        for (let i = 0; i < n; i++) p.setAttribute('a' + i, i);
+        for (let i = 0; i < n; i++) p.setAttribute('A' + i, i + 1);
+        p.attributes.length";
+    assert_eq!(soon(&mut p, set), "20001");
+    let ask = "let bad = 0; const all = p.attributes;
+        for (let i = 0; i < n; i++) {
+            if (p.getAttribute('a' + i) != i + 1 || p.hasAttribute('b' + i)) bad++;
+            if (all.getNamedItem('a' + i) !== all[i + 1]) bad++;
+            if (all['a' + i].value != i + 1 || all['b' + i]) bad++;
+        }
+        bad";
+    assert_eq!(soon(&mut p, ask), "0");
+    let names = "[Object.getOwnPropertyNames(all).length, p.getAttributeNames().length,
+        p.isEqualNode(p.cloneNode(true)), p.matches('[a5=\"6\"]:not([a6=\"6\"])')] + ''";
+    assert_eq!(soon(&mut p, names), "40002,20001,true,true");
+    let take = "for (let i = n - 1; i >= 10; i--) p.removeAttribute('a' + i);
+        [p.attributes.length, p.getAttribute('a9'), p.getAttribute('a10')] + ''";
+    assert_eq!(soon(&mut p, take), "11,10,");
+}
+#[test]
+fn an_element_with_very_many_classes_is_filled_and_asked_in_seconds() {
+    let mut p = page_with("<p id=p class='x  y x'>x</p>");
+    let add = "const p = document.getElementById('p'), l = p.classList, n = 5000;
+        for (let i = 0; i < n; i++) if (!l.contains('c' + i)) l.add('c' + i);
+        for (let i = 0; i < n; i++) l.add('c' + i);
+        [l.length, l[0], l[2], l[n + 1], p.className.slice(0, 9)] + ''";
+    assert_eq!(soon(&mut p, add), "5002,x,c0,c4999,x y c0 c1");
+    let ask = "let bad = 0, seen = 0;
+        for (const c of l) seen += c == l.item(seen);
+        for (let i = 0; i < n; i++) {
+            if (!l.contains('c' + i) || l.contains('d' + i) || l.contains('C' + i)) bad++;
+            if (l[i + 2] != 'c' + i) bad++;
+        }
+        [bad, seen, p.matches([...l].map(c => '.' + c).join('')), p.matches('.c5.d'),
+            document.getElementsByClassName(p.className).length] + ''";
+    assert_eq!(soon(&mut p, ask), "0,5002,true,false,1");
+    // Others may write the attribute in between.
+    let change = "p.className += ' z'; const had = [l.contains('z'), l.length];
+        p.setAttribute('class', p.className.replace('c7 ', 'c7a '));
+        had.push(l.contains('c7'), l.contains('c7a'), l.replace('c8', 'c7a'), l.contains('c8'));
+        l.remove('x', 'z');
+        l.remove('c0');
+        had.push(p.className == [...l].join(' '));
+        l.remove(...[...l].filter(c => c.length > 3));
+        had.push(l.length, l.toggle('c1'), l.toggle('c1'), l[l.length - 1]);
+        had + ''";
+    assert_eq!(
+        soon(&mut p, change),
+        "true,5003,false,true,true,false,true,99,false,true,c1"
+    );
+}
+#[test]
+fn very_many_tracks_come_in_the_order_of_the_page_and_go_again_soon() {
+    crate::flow::tests::at_length(|| {
+        let mut p = page_with("<video id=v><track id=a><b></b><track id=z></video>");
+        let script = "
+        const all = () => [...v.textTracks].map(t => t.id);
+        z.insertAdjacentHTML('beforebegin', '<track default>'.repeat(10000) + '<track id=y>');
+        v.prepend(document.createElement('track'));
+        const ids = all();
+        const seen = [ids.length, ids.indexOf('a'), ids.slice(-2), v.textTracks.length];
+        v.innerHTML = '';
+        seen.push(v.textTracks.length);
+        seen.join()";
+        assert_eq!(says(&mut p, script), "10004,1,y,z,10004,0");
+    });
+}

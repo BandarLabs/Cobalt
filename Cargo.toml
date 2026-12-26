@@ -23,6 +23,11 @@ members = [
     "crates/kobo-hal",
     "crates/kobo-html",
     "crates/kobo-image",
+    "crates/kobo-dom",
+    "crates/kobo-js",
+    "crates/kobo-flow",
+    "crates/kobo-page",
+    "crates/kobo-paint",
     "crates/kobo-json",
     "crates/kobo-net",
     "crates/kobo-opml",
@@ -138,6 +143,12 @@ opt-level = 1
 [profile.dev.package.fontdue]
 opt-level = 1
 
+# The drawing library asserts that its colors are numbers. A release build does
+# not, where one that is none becomes black. Tests with random drawings are to
+# try what readers run.
+[profile.dev.package.resvg]
+debug-assertions = false
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
@@ -157,3 +168,10 @@ dom_smoothie = { path = "vendor/dom_smoothie" }
 # thread: an application may not start another. See
 # vendor/jpeg-decoder/COBALT-CHANGES.md.
 jpeg-decoder = { path = "vendor/jpeg-decoder" }
+# The shapes under every drawing (SVG), with the unwraps a number in a file can
+# reach made safe: release builds end at a panic. See
+# vendor/tiny-skia-path/COBALT-CHANGES.md.
+tiny-skia-path = { path = "vendor/tiny-skia-path" }
+# The reader of web pages, with a tag of very many attributes read in the time
+# their number asks for. See vendor/html5ever/COBALT-CHANGES.md.
+html5ever = { path = "vendor/html5ever" }

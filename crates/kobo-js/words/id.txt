@@ -1,0 +1,135 @@
+%relative
+0=sekarang;dalam # detik;# detik yang lalu
+0=sekarang;dlm # dtk;# dtk lalu
+0=sekarang;dlm # dtk;# dtk lalu
+0=menit ini;dalam # menit;# menit yang lalu
+0=mnt ini;dlm # mnt;# mnt lalu
+0=mnt ini;dlm # mnt;# mnt lalu
+0=jam ini;dalam # jam;# jam yang lalu
+0=jam ini;dalam # jam;# jam lalu
+0=jam ini;dlm # jam;# jam lalu
+-2=kemarin lusa|-1=kemarin|0=hari ini|1=besok|2=lusa;dalam # hari;# hari yang lalu
+-2=selumbari|-1=kemarin|0=hari ini|1=besok|2=lusa;dalam # h;# h lalu
+-2=selumbari|-1=kemarin|0=hari ini|1=besok|2=lusa;dalam # h;# h lalu
+-1=minggu lalu|0=minggu ini|1=minggu depan;dalam # minggu;# minggu yang lalu
+-1=mgg lalu|0=mgg ini|1=mgg depan;dlm # mgg;# mgg lalu
+-1=mgg lalu|0=mgg ini|1=mgg depan;dlm # mgg;# mgg lalu
+-1=bulan lalu|0=bulan ini|1=bulan depan;dalam # bulan;# bulan yang lalu
+-1=bln lalu|0=bln ini|1=bln berikutnya;dlm # bln;# bln lalu
+-1=bln lalu|0=bln ini|1=bln berikutnya;dlm # bln;# bln lalu
+-1=Kuartal lalu|0=kuartal ini|1=kuartal berikutnya;dalam # kuartal;# kuartal yang lalu
+-1=krtl lalu|0=krtl ini|1=krtl berikutnya;dlm # krtl.;# krtl. lalu
+-1=krtl lalu|0=krtl ini|1=krtl berikutnya;dlm # krtl.;# krtl. lalu
+-1=tahun lalu|0=tahun ini|1=tahun depan;dalam # tahun;# tahun yang lalu
+-1=thn lalu|0=thn ini|1=thn depan;dlm # thn;# thn lalu
+-1=thn lalu|0=thn ini|1=thn depan;dlm # thn;# thn lalu
+%units
+# ekar;# ac
+# bit
+# bita;# bita;# B
+# derajat Celsius;#°C
+# sentimeter;# cm
+# hari;# hr
+# derajat;#°
+# derajat Fahrenheit;#°F;#°
+# fluid ounce;# fl oz
+# kaki;# ft;#′
+# galon;# gal
+# gigabit;# Gb
+# gigabita;# GB
+# gram;# g
+# hektare;# ha
+# jam;# j
+# inci;# in;#″
+# kilobit;# kb
+# kilobita;# kB
+# kilogram;# kg
+# kilometer;# km
+# liter;# L
+# megabit;# Mb
+# megabita;# MB
+# meter;# m
+# mikrodetik;# μd
+# mil;# mi
+# mil skandinavia;# smi
+# mililiter;# mL
+# milimeter;# mm
+# milidetik;# md
+# menit;# mnt;#m
+# bulan;# bln
+# nanodetik;# ndtk
+# ons;# oz
+# persen;#%
+# petabita;# PB
+# pound;# lb;##
+# detik;# dtk
+# stone;# st
+# terabit;# Tb
+# terabita;# TB
+# minggu;# mgg
+# yard;# yd
+# tahun;# thn
+%per
+@ per 
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;=;@/ft
+=
+=
+=
+=
+=
+=
+=;=;@/in
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;=;@/lb
+=
+=
+=
+=
+=
+=
+=
+%speeds
+# kilometer per jam;# km/j
+# liter per kilometer;# L/km
+# meter per detik;# m/dtk
+# mil per galon;# mpg
+# mil per jam;# mpj
+%dates
+ce=Masehi/M/M
+bce=Sebelum Masehi/SM/SM
+be=Era Buddhis/EB/EB
+cop=AM
+shaka=SAKA
+ah=H
+roc=ROC
+broc=Sebelum R.O.C.
+islamic=Muharam,Safar,Rabiulawal,Rabiulakhir,Jumadilawal,Jumadilakhir,Rajab,Syakban,Ramadan,Syawal,Zulkaidah,Zulhijah
+islamic.short=Muh.,Saf.,Rab. Awal,Rab. Akhir,Jum. Awal,Jum. Akhir,Raj.,Sya.,Ram.,Syaw.,Zulka.,Zulhi.

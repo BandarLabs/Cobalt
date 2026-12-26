@@ -112,6 +112,24 @@ impl History {
         self.set_position(page, None);
     }
 
+    /// The current page has another address now, without having been left: its
+    /// scripts gave it one. Another path is another view, which starts at its
+    /// top. A change after the path keeps the place.
+    pub fn renamed(&mut self, url: &Url) {
+        if let Some(entry) = self.entries.get_mut(self.current) {
+            let path = |url: &Url| {
+                let text = url.to_string();
+                let end = text.find(['?', '#']).unwrap_or(text.len());
+                text[..end].to_owned()
+            };
+            if path(&entry.url) != path(url) {
+                entry.page = 0;
+                entry.place = None;
+            }
+            entry.url = url.clone();
+        }
+    }
+
     /// Records the page being read and where it begins in the text.
     pub fn set_position(&mut self, page: usize, place: Option<usize>) {
         if let Some(entry) = self.entries.get_mut(self.current) {

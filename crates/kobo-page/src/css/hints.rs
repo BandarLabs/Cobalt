@@ -1,0 +1,397 @@
+//! Attributes that say how an element looks, from before there were styles:
+//! `width`, `bgcolor`, `align` and, in drawings, one for each property.
+
+use super::decl::{Block, Holds};
+use crate::page::Page;
+use kobo_dom::{local_name, ns, Dom, LocalName, NodeId};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Those that drawings take as attributes of the same name.
+pub const DRAWN: &[&str] = &[
+    "alignment-baseline",
+    "baseline-shift",
+    "clip",
+    "clip-path",
+    "clip-rule",
+    "color",
+    "color-interpolation",
+    "color-interpolation-filters",
+    "cursor",
+    "direction",
+    "display",
+    "dominant-baseline",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "filter",
+    "flood-color",
+    "flood-opacity",
+    "font-family",
+    "font-size",
+    "font-size-adjust",
+    "font-stretch",
+    "font-style",
+    "font-variant",
+    "font-weight",
+    "image-rendering",
+    "letter-spacing",
+    "lighting-color",
+    "marker-end",
+    "marker-mid",
+    "marker-start",
+    "mask",
+    "mask-type",
+    "opacity",
+    "overflow",
+    "paint-order",
+    "pointer-events",
+    "shape-rendering",
+    "stop-color",
+    "stop-opacity",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
+    "text-anchor",
+    "text-decoration",
+    "text-rendering",
+    "transform-origin",
+    "unicode-bidi",
+    "vector-effect",
+    "visibility",
+    "white-space",
+    "word-spacing",
+    "writing-mode",
+];
+
+/// What the attributes of an element ask for, if anything.
+pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
+    let dom = &p.dom;
+    let e = dom.element(n)?;
+    let by_text = e.name.ns == ns!(html) && crate::global::goes_by_text(dom, n);
+    let is_cell = matches!(&*e.name.local, "td" | "th");
+    let centers = e.name.ns == ns!(html) && &*e.name.local == "center";
+    if e.attrs.is_empty() && !by_text && !is_cell && !centers && crate::image::measured(p, n) == n {
+        return None;
+    }
+    let mut b = Block::new(Holds::Properties);
+    if centers {
+        // It moves the boxes within it and not only the text.
+        b.set("text-align", "-webkit-center", false);
+    }
+    if e.name.ns == ns!(svg) {
+        for a in &e.attrs {
+            if a.name.ns == ns!() && DRAWN.binary_search(&&*a.name.local).is_ok() {
+                // Lengths need no unit here.
+                let v = a.value.to_str();
+                let v = v.trim();
+                if !b.set(&a.name.local, v, false) {
+                    b.set(&a.name.local, &format!("{v}px"), false);
+                }
+            }
+        }
+        sizes(&mut b, dom, n);
+    } else if e.name.ns == ns!(html) {
+        let by = match &*e.name.local {
+            "img" => crate::image::measured(p, n),
+            _ => n,
+        };
+        for a in &e.attrs {
+            let is_size = matches!(&*a.name.local, "width" | "height");
+            if a.name.ns == ns!() && !(is_size && by != n) {
+                old(&mut b, dom, n, &a.name.local, a.value.to_str().trim());
+            }
+        }
+        if by != n {
+            for name in [local_name!("width"), local_name!("height")] {
+                if let Some(v) = dom.attr(by, &name) {
+                    old(&mut b, dom, n, &name, v.to_str().trim());
+                }
+            }
+        }
+    }
+    if e.name.ns == ns!(html) && matches!(&*e.name.local, "td" | "th") {
+        in_table(&mut b, dom, n);
+    }
+    if by_text {
+        b.set("direction", crate::global::direction(p, n).word(), false);
+    }
+    (!b.list.is_empty()).then(|| Rc::new(RefCell::new(b)))
+}
+/// How large a drawing is that stands in a page, which is more than the size
+/// it has by nature: a box that stretches what is in it leaves it alone.
+fn sizes(b: &mut Block, dom: &Dom, n: NodeId) {
+    let is_drawn = |n: NodeId| dom.element(n).is_some_and(|e| e.name.ns == ns!(svg));
+    let is_whole = dom.local(n).is_some_and(|t| &**t == "svg");
+    if !is_whole || dom.node(n).parent.is_some_and(is_drawn) {
+        return;
+    }
+    for name in [local_name!("width"), local_name!("height")] {
+        let Some(v) = dom.attr(n, &name) else {
+            continue;
+        };
+        let v = v.to_str();
+        let v = v.trim();
+        if !b.set(&name, v, false) {
+            b.set(&name, &format!("{v}px"), false);
+        }
+    }
+}
+fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
+    let Some(tag) = dom.local(n) else { return };
+    let cell = matches!(*tag, local_name!("td") | local_name!("th"));
+    let row = matches!(&**tag, "tr" | "thead" | "tbody" | "tfoot");
+    let framed = matches!(
+        &**tag,
+        "img" | "iframe" | "embed" | "object" | "video" | "table"
+    );
+    let lower = v.to_ascii_lowercase();
+    let mut set = |p: &str, v: &str| {
+        b.set(p, v, false);
+    };
+    match name {
+        "width" | "height" => {
+            let takes = framed
+                || cell
+                || match &**tag {
+                    "col" | "colgroup" | "hr" => name == "width",
+                    "tr" | "thead" | "tbody" | "tfoot" => name == "height",
+                    "marquee" => true,
+                    "input" => dom
+                        .attr(n, &local_name!("type"))
+                        .is_some_and(|t| t.eq_ignore_case("image")),
+                    _ => false,
+                };
+            if let (true, Some(len)) = (takes, dimension(v)) {
+                // Cells and tables do not take nothing for an answer.
+                if !(len.starts_with("0px") && (cell || **tag == *"table")) {
+                    set(name, &len);
+                }
+            }
+        }
+        "bgcolor" if cell || row || matches!(&**tag, "body" | "table") => {
+            set("background-color", &old_color(v));
+        }
+        "text" if **tag == *"body" => set("color", &old_color(v)),
+        "color" if **tag == *"font" => set("color", &old_color(v)),
+        "face" if **tag == *"font" => set("font-family", v),
+        "size" if **tag == *"font" => {
+            let size = match v.trim_start_matches(['+', '-']).parse::<i32>() {
+                Ok(n) if v.starts_with('+') => 3 + n,
+                Ok(n) if v.starts_with('-') => 3 - n,
+                Ok(n) => n,
+                Err(_) => return,
+            };
+            let words = [
+                "x-small",
+                "small",
+                "medium",
+                "large",
+                "x-large",
+                "xx-large",
+                "xxx-large",
+            ];
+            set("font-size", words[(size.clamp(1, 7) - 1) as usize]);
+        }
+        "align" if framed && matches!(&*lower, "left" | "right") => set("float", &lower),
+        "align" if **tag == *"table" => {
+            if lower == "center" {
+                set("margin-inline", "auto");
+            }
+        }
+        "align" if framed || **tag == *"input" => {
+            let to = match &*lower {
+                "top" => "top",
+                "texttop" => "text-top",
+                "middle" | "center" | "absmiddle" | "abscenter" => "middle",
+                "absbottom" => "bottom",
+                _ => return,
+            };
+            set("vertical-align", to);
+        }
+        "align" if **tag == *"hr" => match &*lower {
+            "left" => {
+                set("margin-left", "0");
+                set("margin-right", "auto");
+            }
+            "right" => {
+                set("margin-left", "auto");
+                set("margin-right", "0");
+            }
+            _ => {}
+        },
+        "align" if **tag == *"caption" && lower == "bottom" => set("caption-side", "bottom"),
+        // In these blocks go to the side as well as lines.
+        "align" if cell || row || matches!(&**tag, "div" | "caption") => {
+            let to = match &*lower {
+                "left" => "-webkit-left",
+                "right" => "-webkit-right",
+                "center" | "middle" => "-webkit-center",
+                "justify" => "justify",
+                _ => return,
+            };
+            set("text-align", to);
+        }
+        "align" if **tag == *"legend" => {
+            if matches!(&*lower, "left" | "center" | "right") {
+                set("justify-self", &lower);
+            }
+        }
+        "align"
+            if (**tag == *"p" || is_heading(tag))
+                && matches!(&*lower, "left" | "right" | "center" | "justify") =>
+        {
+            set("text-align", &lower);
+        }
+        "vspace" | "hspace" if framed || **tag == *"marquee" => {
+            if let Some(len) = dimension(v) {
+                let axis = if name == "vspace" { "block" } else { "inline" };
+                set(&format!("margin-{axis}"), &len);
+            }
+        }
+        "marginheight" | "topmargin" | "bottommargin" | "marginwidth" | "leftmargin"
+        | "rightmargin"
+            if **tag == *"body" =>
+        {
+            let Some(len) = dimension(v) else { return };
+            match name {
+                "marginheight" => set("margin-block", &len),
+                "marginwidth" => set("margin-inline", &len),
+                "topmargin" => set("margin-top", &len),
+                "bottommargin" => set("margin-bottom", &len),
+                "leftmargin" => set("margin-left", &len),
+                _ => set("margin-right", &len),
+            }
+        }
+        "frameborder" if **tag == *"iframe" && matches!(&*lower, "0" | "no") => {
+            set("border-width", "0");
+        }
+        "clear" if **tag == *"br" => match &*lower {
+            "left" | "right" => set("clear", &lower),
+            "all" | "both" => set("clear", "both"),
+            _ => {}
+        },
+        "type" if matches!(&**tag, "ol" | "ul" | "li") => {
+            let to = match v {
+                "1" => "decimal",
+                "a" => "lower-alpha",
+                "A" => "upper-alpha",
+                "i" => "lower-roman",
+                "I" => "upper-roman",
+                _ => match &*lower {
+                    "none" | "disc" | "circle" | "square" => &lower,
+                    _ => return,
+                },
+            };
+            set("list-style-type", to);
+        }
+        "color" if **tag == *"hr" => {
+            set("color", &old_color(v));
+            set("border-style", "solid");
+        }
+        "noshade" if **tag == *"hr" => set("border-style", "solid"),
+        "size" if **tag == *"hr" => match v.parse::<u32>() {
+            Ok(0 | 1) => set("border-bottom-width", "0"),
+            Ok(n) => set("height", &format!("{}px", n - 2)),
+            Err(_) => {}
+        },
+        "background" if cell || row || matches!(&**tag, "body" | "table") => {
+            set("background-image", &format!("url({v:?})"));
+        }
+        "cellspacing" if **tag == *"table" => {
+            if let Some(len) = dimension(v) {
+                set("border-spacing", &len);
+            }
+        }
+        "wrap" if **tag == *"textarea" && lower == "off" => set("white-space", "pre"),
+        "valign"
+            if (cell || row) && matches!(&*lower, "top" | "middle" | "bottom" | "baseline") =>
+        {
+            set("vertical-align", &lower);
+        }
+        "nowrap" if cell => set("white-space", "nowrap"),
+        "border" if matches!(&**tag, "img" | "table" | "object") => {
+            let table = **tag == *"table";
+            let width = dimension(v).unwrap_or(if table { "1px" } else { "0px" }.into());
+            if width != "0px" {
+                set("border-width", &width);
+                set("border-style", if table { "outset" } else { "solid" });
+            }
+        }
+        _ => {}
+    }
+}
+/// What the attributes of a table say of its cells.
+fn in_table(b: &mut Block, dom: &Dom, n: NodeId) {
+    let table = local_name!("table");
+    let mut up = dom.parent(n);
+    // Not further than through a row and a group of them.
+    for _ in 0..3 {
+        match up {
+            Some(u) if !dom.is_html(u, &table) => up = dom.parent(u),
+            _ => break,
+        }
+    }
+    let Some(t) = up.filter(|&u| dom.is_html(u, &table)) else {
+        return;
+    };
+    let attr = |name: &str| {
+        let t = dom.attr(t, &LocalName::from(name))?;
+        Some(t.to_str().trim().to_string())
+    };
+    if let Some(len) = attr("cellpadding").and_then(|v| dimension(&v)) {
+        for side in ["top", "right", "bottom", "left"] {
+            // What the cell says itself has been read before.
+            b.set(&format!("padding-{side}"), &len, false);
+        }
+    }
+    let lines = attr("border").is_some_and(|v| dimension(&v).as_deref() != Some("0px"));
+    let ruled = attr("rules").is_some_and(|v| v.eq_ignore_ascii_case("all"));
+    if lines || ruled {
+        b.set("border-width", "1px", false);
+        b.set("border-style", if ruled { "solid" } else { "inset" }, false);
+        b.set("border-color", "gray", false);
+    }
+}
+fn is_heading(tag: &str) -> bool {
+    matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+}
+/// `12`, `12.5` or `12%`, with anything behind it.
+fn dimension(v: &str) -> Option<String> {
+    let v = v.trim_start().trim_start_matches('+');
+    let end = v
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(v.len());
+    let n: f64 = v[..end].parse().ok()?;
+    let unit = if v[end..].starts_with('%') { "%" } else { "px" };
+    Some(super::value::number(n) + unit)
+}
+/// Colors of old may leave out the `#`.
+fn old_color(v: &str) -> String {
+    let hex = matches!(v.len(), 3 | 6) && v.bytes().all(|b| b.is_ascii_hexdigit());
+    match hex && super::color::parse(v).is_none() {
+        true => format!("#{v}"),
+        false => v.into(),
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_names_for_drawings_are_in_order_and_known() {
+        assert!(super::DRAWN.is_sorted());
+        for n in super::DRAWN {
+            assert!(crate::css::props::find(n).is_some(), "{n}");
+        }
+    }
+    #[test]
+    fn a_dimension_ends_where_the_number_does() {
+        assert_eq!(super::dimension("12").as_deref(), Some("12px"));
+        assert_eq!(super::dimension(" 12.5%").as_deref(), Some("12.5%"));
+        assert_eq!(super::dimension("auto"), None);
+    }
+}

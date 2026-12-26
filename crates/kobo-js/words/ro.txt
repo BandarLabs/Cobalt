@@ -1,0 +1,139 @@
+%relative
+0=acum;1peste # secundă|3peste # secunde|5peste # de secunde;1acum # secundă|3acum # secunde|5acum # de secunde
+0=acum;peste # sec.;acum # sec.
+0=acum;+# s;-# s
+0=minutul acesta;1peste # minut|3peste # minute|5peste # de minute;1acum # minut|3acum # minute|5acum # de minute
+0=minutul acesta;peste # min.;acum # min.
+0=minutul acesta;+# m;-# m
+0=ora aceasta;1peste # oră|3peste # ore|5peste # de ore;1acum # oră|3acum # ore|5acum # de ore
+0=ora aceasta;peste # h;acum # h
+0=ora aceasta;+# h;-# h
+-2=alaltăieri|-1=ieri|0=azi|1=mâine|2=poimâine;1peste # zi|3peste # zile|5peste # de zile;1acum # zi|3acum # zile|5acum # de zile
+-2=alaltăieri|-1=ieri|0=azi|1=mâine|2=poimâine;1peste # zi|3peste # zile|5peste # de zile;1acum # zi|3acum # zile|5acum # de zile
+-2=alaltăieri|-1=ieri|0=azi|1=mâine|2=poimâine;1+# zi|3+# zile|5+# zile;1-# zi|3-# zile|5-# zile
+-1=săptămâna trecută|0=săptămâna aceasta|1=săptămâna viitoare;1peste # săptămână|3peste # săptămâni|5peste # de săptămâni;1acum # săptămână|3acum # săptămâni|5acum # de săptămâni
+-1=săpt. trecută|0=săpt. aceasta|1=săpt. viitoare;peste # săpt.;acum # săpt.
+-1=săpt. trecută|0=săpt. aceasta|1=săpt. viitoare;+# săpt.;-# săpt.
+-1=luna trecută|0=luna aceasta|1=luna viitoare;1peste # lună|3peste # luni|5peste # de luni;1acum # lună|3acum # luni|5acum # de luni
+-1=luna trecută|0=luna aceasta|1=luna viitoare;1peste # lună|3peste # luni|5peste # de luni;1acum # lună|3acum # luni|5acum # de luni
+-1=luna trecută|0=luna aceasta|1=luna viitoare;1+# lună|3+# luni|5+# luni;1-# lună|3-# luni|5-# luni
+-1=trimestrul trecut|0=trimestrul acesta|1=trimestrul viitor;1peste # trimestru|3peste # trimestre|5peste # de trimestre;1acum # trimestru|3acum # trimestre|5acum # de trimestre
+-1=trim. trecut|0=trim. acesta|1=trim. viitor;peste # trim.;acum # trim.
+-1=trim. trecut|0=trim. acesta|1=trim. viitor;+# trim.;-# trim.
+-1=anul trecut|0=anul acesta|1=anul viitor;1peste # an|3peste # ani|5peste # de ani;1acum # an|3acum # ani|5acum # de ani
+-1=anul trecut|0=anul acesta|1=anul viitor;1peste # an|3peste # ani|5peste # de ani;1acum # an|3acum # ani|5acum # de ani
+-1=anul trecut|0=anul acesta|1=anul viitor;1+# an|3+# ani|5+# ani;1-# an|3-# ani|5-# ani
+%units
+1# acru|3# acri|5# de acri;# ac.
+1# bit|3# biți|5# de biți;# b
+1# byte|3# byți|5# de byți;# B
+1# grad Celsius|3# grade Celsius|5# de grade Celsius;# °C
+1# centimetru|3# centimetri|5# de centimetri;# cm
+1# zi|3# zile|5# de zile;1# zi|3# zile|5# zile;# z
+1# grad|3# grade|5# de grade;#°
+1# grad Fahrenheit|3# grade Fahrenheit|5# de grade Fahrenheit;# °F
+1# uncie lichidă|3# uncii lichide|5# de uncii lichide;# fl oz
+1# picior|3# picioare|5# de picioare;# ft
+1# galon|3# galoane|5# de galoane;# gal
+1# gigabit|3# gigabiți|5# de gigabiți;# Gb
+1# gigabyte|3# gigabyți|5# de gigabyți;# GB
+1# gram|3# grame|5# de grame;# g
+1# hectar|3# hectare|5# de hectare;# ha
+1# oră|3# ore|5# de ore;1# oră|3# ore|5# ore;# h
+1# inch|3# inchi|5# de inchi;# in
+1# kilobit|3# kilobiți|5# de kilobiți;# kb
+1# kilobyte|3# kilobyți|5# de kilobyți;# kB
+1# kilogram|3# kilograme|5# de kilograme;# kg
+1# kilometru|3# kilometri|5# de kilometri;# km
+1# litru|3# litri|5# de litri;# l
+1# megabit|3# megabiți|5# de megabiți;# Mb
+1# megabyte|3# megabyți|5# de megabyți;# MB
+1# metru|3# metri|5# de metri;# m
+1# microsecundă|3# microsecunde|5# de microsecunde;# μs
+1# milă|3# mile|5# de mile;# mi
+1# milă scandinavă|3# mile scandinave|5# de mile scandinave;# smi
+1# mililitru|3# mililitri|5# de mililitri;# ml
+1# milimetru|3# milimetri|5# de milimetri;# mm
+1# milisecundă|3# milisecunde|5# de milisecunde;# ms
+1# minut|3# minute|5# de minute;# min.;# m
+1# lună|3# luni|5# de luni;1# lună|3# luni|5# luni;# l
+1# nanosecundă|3# nanosecunde|5# de nanosecunde;# ns
+1# uncie|3# uncii|5# de uncii;# oz
+1# procent|3# procente|5# de procente;# %
+1# petabyte|3# petabyți|5# de petabyți;# PB
+1# livră|3# livre|5# de livre;# lb
+1# secundă|3# secunde|5# de secunde;# s
+1# stone|3# stone|5# de stone;# st
+1# terabit|3# terabiți|5# de terabiți;# Tb
+1# terabyte|3# terabyți|5# de terabyți;# TB
+1# săptămână|3# săptămâni|5# de săptămâni;# săpt.;#săpt
+1# iard|3# iarzi|5# de iarzi;# yd
+1# an|3# ani|5# de ani;1# an|3# ani|5# ani;# a
+%per
+@ pe 
+=
+=
+=
+=
+=
+=;@/zi;@/zi
+=
+=
+=
+=
+@ per galon;=;=
+=
+=
+@ per gram;=;=
+=
+=;@/h;=
+=
+=
+=
+@ per kilogram;=;=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;=;@/min.
+=;@/lună;@/lună
+=
+@ per uncie;=;=
+=
+=
+@ per livră;=;=
+=
+=
+=
+=
+=;=;@/săpt.
+=
+=;@/an;@/an
+%speeds
+1# kilometru pe oră|3# kilometri pe oră|5# de kilometri pe oră;# km/h
+1# litru pe kilometru|3# litri pe kilometru|5# de litri pe kilometru;# l/km
+1# metru pe secundă|3# metri pe secundă|5# de metri pe secundă;# m/s
+1# milă pe galon|3# mile pe galon|5# de mile pe galon;1# milă/gal.|3# mile/gal.|5# mile/gal.;# mi/gal
+1# milă pe oră|3# mile pe oră|5# de mile pe oră;# mi/h
+%dates
+ce=după Hristos/d.Hr./d.Hr.
+bce=înainte de Hristos/î.Hr./î.Hr.
+be=era budistă/e.b./e.b.
+cop=după Anno Martyrum/A.M./A.M.
+heb=A.M.
+ah=A.H./AH/AH
+ap=Anno Persico/A.P./A.P.
+roc=Republica China/R.C./R.C.
+broc=înainte de Republica China/î.R.C./î.R.C.
+hebrew=Tișrei,Heșvan,Kislev,Tevet,Șevat,Adar I,Adar,Nisan,Iyar,Sivan,Tammuz,Av,Elul,Adar II
+persian=Farvardin,Ordibehesht,Khordad,Tir,A-Mordad,Shahrivar,Mehr,Aban,Azar,Dey,Bahman,Esfand
+coptic=Thout,Paopi,Hathor,Koiak,Tobi,Meshir,Paremhat,Paremoude,Pashons,Paoni,Epip,Mesori,Pi Kogi Enavot
+ethiopic=meskerem,taqemt,hedar,tahsas,ter,yekatit,megabit,miazia,genbot,sene,hamle,nehase,pagumen
+indian=Chaitra,Vaisakha,Jyeshta,Aashaadha,Shraavana,Bhadrapada,Ashwin,Kartik,Margashirsha,Pausha,Magh,Phalguna

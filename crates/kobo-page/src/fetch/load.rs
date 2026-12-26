@@ -1,0 +1,1077 @@
+//! Getting something from the network by the rules of the Fetch standard:
+//! which site may ask which other for what, and what of the answer a script
+//! may see.
+//!
+//! [`Load`] knows the rules and asks for one exchange after the other. The
+//! functions at the end put exchanges on the wire and pass on what arrives, so
+//! that nothing here ever waits, except [`now`] for the requests a page wants
+//! to wait for.
+
+use super::headers::{self, List};
+use super::{data, policy};
+use crate::cookies::Owner;
+use crate::net::{Arrival, Head, Rank, Request as Exchange};
+use crate::page::{page, Part};
+use crate::url::Url;
+use kobo_js::{Marker, Res, Value, Vm};
+use std::any::Any;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Navigate,
+    SameOrigin,
+    NoCors,
+    Cors,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Credentials {
+    Omit,
+    SameOrigin,
+    Include,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Redirect {
+    Follow,
+    Error,
+    Manual,
+}
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Referrer {
+    None,
+    /// The page itself.
+    Client,
+    Url(String),
+}
+
+/// What is wanted.
+#[derive(Clone, Debug)]
+pub struct Ask {
+    pub method: String,
+    pub url: Url,
+    pub headers: List,
+    pub body: Option<Rc<Vec<u8>>>,
+    pub mode: Mode,
+    pub credentials: Credentials,
+    pub cache: &'static str,
+    pub redirect: Redirect,
+    pub referrer: Referrer,
+    pub policy: &'static str,
+    pub keepalive: bool,
+    /// Somebody follows the upload, which another site has to agree to first.
+    pub watched: bool,
+    pub rank: Rank,
+}
+impl Ask {
+    pub fn get(url: Url) -> Ask {
+        Ask {
+            method: "GET".into(),
+            url,
+            headers: List::new(),
+            body: None,
+            mode: Mode::Cors,
+            credentials: Credentials::SameOrigin,
+            cache: "default",
+            redirect: Redirect::Follow,
+            referrer: Referrer::Client,
+            policy: "",
+            keepalive: false,
+            watched: false,
+            rank: Rank::Usual,
+        }
+    }
+}
+
+/// How much of an answer a script may see.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Basic,
+    Cors,
+    Default,
+    Error,
+    Opaque,
+    OpaqueRedirect,
+}
+/// The beginning of an answer, without what must not be seen.
+#[derive(Clone, Debug)]
+pub struct Answer {
+    pub kind: Kind,
+    /// Every address on the way, the last one being where it came from.
+    pub urls: Vec<String>,
+    pub status: u16,
+    pub reason: String,
+    pub headers: List,
+}
+impl Answer {
+    fn hidden(kind: Kind, urls: Vec<String>) -> Answer {
+        Answer {
+            kind,
+            urls,
+            status: 0,
+            reason: String::new(),
+            headers: List::new(),
+        }
+    }
+    pub fn is_hidden(&self) -> bool {
+        matches!(self.kind, Kind::Opaque | Kind::OpaqueRedirect)
+    }
+    pub fn header(&self, name: &str) -> Option<String> {
+        headers::get(&self.headers, name)
+    }
+    pub fn url(&self) -> &str {
+        self.urls.last().map_or("", String::as_str)
+    }
+}
+
+/// Another site's leave for a method or a header.
+struct Leave {
+    origin: String,
+    url: String,
+    credentials: bool,
+    until: Instant,
+    what: What,
+}
+#[derive(PartialEq, Eq)]
+enum What {
+    Method(String),
+    /// In small letters.
+    Header(String),
+}
+
+enum Next {
+    Send(Exchange),
+    Have(Answer, Vec<u8>),
+}
+enum Verdict {
+    /// There is another exchange to be made first.
+    Again,
+    Take(Answer),
+}
+
+/// One request on its way through redirects and questions for leave.
+struct Load {
+    ask: Ask,
+    /// The page's origin.
+    origin: String,
+    page: String,
+    secure: bool,
+    urls: Vec<Url>,
+    kind: Kind,
+    /// Asking for leave now, and having got it.
+    asking: bool,
+    allowed: bool,
+    /// The site has been given a name and password after it asked for them.
+    logged_in: bool,
+}
+
+/// Ports of services that a page must not be able to talk to.
+pub const BAD_PORTS: &[u16] = &[
+    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101,
+    102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427,
+    465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990,
+    993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667,
+    6668, 6669, 6679, 6697, 10080,
+];
+
+/// An address nobody on the way can read along or change.
+pub fn is_trustworthy(u: &Url) -> bool {
+    let host = u.hostname();
+    matches!(
+        &*u.scheme,
+        "https" | "wss" | "data" | "file" | "blob" | "about"
+    ) || host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "[::1]"
+        || (host.starts_with("127.") && host.bytes().all(|b| b == b'.' || b.is_ascii_digit()))
+}
+fn is_simple_method(m: &str) -> bool {
+    matches!(m, "GET" | "HEAD" | "POST")
+}
+/// The names in a header such as `Access-Control-Allow-Headers`: `Ok(None)`
+/// when it is missing and an error when it cannot be read.
+fn names(list: &List, header: &str) -> Result<Option<Vec<String>>, ()> {
+    let Some(v) = headers::get(list, header) else {
+        return Ok(None);
+    };
+    let all: Vec<String> = v
+        .split(',')
+        .map(|s| s.trim_matches([' ', '\t']).to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if all.iter().all(|s| super::mime::is_token(s)) {
+        Ok(Some(all))
+    } else {
+        Err(())
+    }
+}
+pub fn base64(s: &[u8]) -> String {
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(s.len().div_ceil(3) * 4);
+    for c in s.chunks(3) {
+        let n = c.iter().fold(0u32, |n, &b| n << 8 | u32::from(b)) << (8 * (3 - c.len()));
+        for i in 0..4 {
+            let digit = ABC[(n >> (18 - 6 * i) & 63) as usize];
+            out.push(if i > c.len() { '=' } else { char::from(digit) });
+        }
+    }
+    out
+}
+
+impl Load {
+    fn new(vm: &mut Vm, mut ask: Ask) -> Load {
+        let page = crate::windows::address(vm);
+        if ask.policy.is_empty() {
+            ask.policy = policy::of_page(vm);
+        }
+        let secure = page.starts_with("https:");
+        Load {
+            origin: crate::handler::page_origin(vm),
+            page,
+            secure,
+            urls: vec![ask.url.clone()],
+            ask,
+            kind: Kind::Basic,
+            asking: false,
+            allowed: false,
+            logged_in: false,
+        }
+    }
+    fn here(&self) -> &Url {
+        self.urls.last().expect("there is always one")
+    }
+    fn is_own(&self) -> bool {
+        self.here().origin() == self.origin
+    }
+    /// The origin as other sites are told it. It is lost when a site other
+    /// than the page's own sent the request on to a third.
+    fn origin_text(&self) -> String {
+        let lost = self.urls.windows(2).any(|w| {
+            let from = w[0].origin();
+            from != w[1].origin() && from != self.origin
+        });
+        if lost {
+            "null".into()
+        } else {
+            self.origin.clone()
+        }
+    }
+    /// Whether another site has sent it to where it is going.
+    fn was_elsewhere(&self) -> bool {
+        let owner = Owner::of(self.here());
+        self.urls.iter().any(|u| Owner::of(u) != owner)
+    }
+    fn sends_credentials(&self) -> bool {
+        match self.ask.credentials {
+            Credentials::Omit => false,
+            Credentials::SameOrigin => self.kind == Kind::Basic,
+            Credentials::Include => true,
+        }
+    }
+    fn addresses(&self) -> Vec<String> {
+        self.urls.iter().map(Url::without_fragment).collect()
+    }
+
+    /// The next exchange, or the answer when none is needed.
+    fn next(&mut self, vm: &mut Vm) -> Result<Next, String> {
+        let url = self.here().clone();
+        let own = |headers, status, reason: &str, urls| Answer {
+            kind: Kind::Basic,
+            urls,
+            status,
+            reason: reason.into(),
+            headers,
+        };
+        match &*url.scheme {
+            "data" => {
+                let (mime, body) = data::read(&url).ok_or("the data address cannot be read")?;
+                let list = vec![("Content-Type".into(), mime.write())];
+                let answer = own(list, 200, "OK", self.addresses());
+                return Ok(Next::Have(answer, body));
+            }
+            "blob" => return self.blob(&url),
+            "http" | "https" => {}
+            s => return Err(format!("'{s}:' addresses cannot be loaded")),
+        }
+        if url.port.is_some_and(|p| BAD_PORTS.contains(&p)) {
+            return Err("the port is not allowed".into());
+        }
+        if self.secure && !is_trustworthy(&url) {
+            return Err("a secure page cannot load from an address that is not".into());
+        }
+        if self.ask.keepalive && self.ask.body.is_some() {
+            let size = |l: &Load| match &l.ask.body {
+                Some(b) if l.ask.keepalive => b.len(),
+                _ => 0,
+            };
+            let others = &page(vm).part::<Loads>().running;
+            let sum = size(self) + others.values().map(|r| size(&r.load)).sum::<usize>();
+            if sum > 65536 {
+                return Err("the bodies are too long to outlive the page".into());
+            }
+        }
+        if self.ask.cache == "only-if-cached" {
+            return Err("nothing is stored for the address".into());
+        }
+        if !(self.is_own() && self.kind == Kind::Basic) {
+            self.kind = self.kind_across()?;
+        }
+        // Once decided, a redirect can only make it say less.
+        let from = match &self.ask.referrer {
+            Referrer::None => None,
+            Referrer::Client => Some(self.page.as_str()),
+            Referrer::Url(u) => Some(u.as_str()),
+        };
+        let from = from.and_then(|f| policy::referrer(self.ask.policy, f, &url));
+        self.ask.referrer = from.map_or(Referrer::None, Referrer::Url);
+        if self.kind == Kind::Cors && !self.allowed && self.needs_leave(vm) {
+            self.asking = true;
+            return Ok(Next::Send(self.question()));
+        }
+        self.asking = false;
+        // Those in the address go before what is remembered, once it is known
+        // that the site wants any.
+        let logins = &page(vm).part::<Loads>().logins;
+        let login = if self.logged_in || !url.has_credentials() {
+            logins.get(&url.origin()).cloned()
+        } else {
+            None
+        };
+        Ok(Next::Send(self.exchange(login)))
+    }
+    fn kind_across(&self) -> Result<Kind, String> {
+        match self.ask.mode {
+            Mode::SameOrigin => Err("the address belongs to another site".into()),
+            Mode::NoCors if self.ask.redirect != Redirect::Follow => {
+                Err("the address belongs to another site".into())
+            }
+            Mode::NoCors | Mode::Navigate => Ok(Kind::Opaque),
+            Mode::Cors => Ok(Kind::Cors),
+        }
+    }
+    fn blob(&self, url: &Url) -> Result<Next, String> {
+        if self.ask.method != "GET" {
+            return Err("a blob can only be got".into());
+        }
+        let (data, kind) = url.blob.clone().ok_or("the blob is gone")?;
+        let body = data.get().to_vec();
+        let size = body.len();
+        let mut list = vec![("Content-Type".to_string(), kind)];
+        let (status, reason, body) = match headers::get(&self.ask.headers, "range") {
+            None => (200, "OK", body),
+            Some(r) => {
+                let (from, to) = range(&r, size).ok_or("the range is not in the blob")?;
+                let value = format!("bytes {from}-{to}/{size}");
+                list.push(("Content-Range".into(), value));
+                (206, "Partial Content", body[from..=to].to_vec())
+            }
+        };
+        list.push(("Content-Length".into(), body.len().to_string()));
+        let answer = Answer {
+            kind: Kind::Basic,
+            urls: self.addresses(),
+            status,
+            reason: reason.into(),
+            headers: list,
+        };
+        Ok(Next::Have(answer, body))
+    }
+    fn exchange(&self, login: Option<String>) -> Exchange {
+        let mut list = List::new();
+        for (n, _) in &self.ask.headers {
+            if !headers::has(&list, n) {
+                let all = headers::get(&self.ask.headers, n).unwrap_or_default();
+                list.push((n.clone(), all));
+            }
+        }
+        if !headers::has(&list, "accept") {
+            list.push(("Accept".into(), "*/*".into()));
+        }
+        let credentials = self.sends_credentials();
+        self.introduce(&mut list, &self.ask.method);
+        match self.ask.cache {
+            "no-store" | "reload" => {
+                for (n, v) in [("Pragma", "no-cache"), ("Cache-Control", "no-cache")] {
+                    if !headers::has(&list, n) {
+                        list.push((n.into(), v.into()));
+                    }
+                }
+            }
+            "no-cache" if !headers::has(&list, "cache-control") => {
+                list.push(("Cache-Control".into(), "max-age=0".into()));
+            }
+            _ => {}
+        }
+        if let (true, Some(l)) = (self.may_log_in(), login) {
+            list.push(("Authorization".into(), l));
+        }
+        Exchange {
+            method: self.ask.method.clone(),
+            url: bare(self.here()),
+            headers: list,
+            body: self.ask.body.as_ref().map_or(Vec::new(), |b| b.to_vec()),
+            follow: false,
+            credentials,
+            rank: self.ask.rank,
+            sent_on: self.was_elsewhere(),
+            report: self.ask.keepalive,
+            ..Exchange::default()
+        }
+    }
+    fn may_log_in(&self) -> bool {
+        self.sends_credentials()
+            && self.kind == Kind::Basic
+            && !headers::has(&self.ask.headers, "authorization")
+    }
+    /// Answers a site that asks for a name and a password with those in the
+    /// address, once. False when there are none.
+    fn log_in(&mut self, vm: &mut Vm, head: &Head) -> bool {
+        let url = self.here().clone();
+        let asked = headers::get(&head.headers, "www-authenticate")
+            .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("basic"));
+        if self.logged_in || !asked || !url.has_credentials() || !self.may_log_in() {
+            return false;
+        }
+        self.logged_in = true;
+        let mut pair = crate::url::percent_decode(url.username.as_bytes());
+        pair.push(b':');
+        pair.extend(crate::url::percent_decode(url.password.as_bytes()));
+        let login = format!("Basic {}", base64(&pair));
+        // Later requests to the site send it at once.
+        page(vm).part::<Loads>().logins.insert(url.origin(), login);
+        true
+    }
+    /// Adds who asks: `Referer` and `Origin`.
+    fn introduce(&self, list: &mut List, method: &str) {
+        if let Referrer::Url(r) = &self.ask.referrer {
+            list.push(("Referer".into(), r.clone()));
+        }
+        if self.kind == Kind::Cors {
+            list.push(("Origin".into(), self.origin_text()));
+        } else if !matches!(method, "GET" | "HEAD") {
+            let hide = self.ask.mode != Mode::Cors
+                && match self.ask.policy {
+                    "no-referrer" => true,
+                    "same-origin" => !self.is_own(),
+                    ""
+                    | "no-referrer-when-downgrade"
+                    | "strict-origin"
+                    | "strict-origin-when-cross-origin" => {
+                        self.secure && !is_trustworthy(self.here())
+                    }
+                    _ => false,
+                };
+            let origin = if hide {
+                "null".into()
+            } else {
+                self.origin_text()
+            };
+            list.push(("Origin".into(), origin));
+        }
+    }
+
+    // ---- Asking another site for leave ----
+
+    fn needs_leave(&self, vm: &mut Vm) -> bool {
+        let unsafe_names = headers::unsafe_names(&self.ask.headers);
+        if self.ask.watched {
+            return true;
+        }
+        if is_simple_method(&self.ask.method) && unsafe_names.is_empty() {
+            return false;
+        }
+        let now = page(vm).tasks.now();
+        let leaves = &mut page(vm).part::<Loads>().leaves;
+        leaves.retain(|l| l.until > now);
+        let has = |what: What| {
+            leaves.iter().any(|l| {
+                l.what == what
+                    && l.origin == self.origin_text()
+                    && l.url == bare(self.here())
+                    && l.credentials == (self.ask.credentials == Credentials::Include)
+            })
+        };
+        !((is_simple_method(&self.ask.method) || has(What::Method(self.ask.method.clone())))
+            && unsafe_names.into_iter().all(|n| has(What::Header(n))))
+    }
+    fn question(&self) -> Exchange {
+        let mut list = vec![
+            ("Accept".into(), "*/*".into()),
+            (
+                "Access-Control-Request-Method".into(),
+                self.ask.method.clone(),
+            ),
+        ];
+        let names = headers::unsafe_names(&self.ask.headers);
+        if !names.is_empty() {
+            list.push(("Access-Control-Request-Headers".into(), names.join(",")));
+        }
+        self.introduce(&mut list, "OPTIONS");
+        Exchange {
+            method: "OPTIONS".into(),
+            url: bare(self.here()),
+            headers: list,
+            rank: self.ask.rank,
+            ..Exchange::default()
+        }
+    }
+    /// The other site's answer to the question.
+    fn hear(&self, vm: &mut Vm, head: &Head) -> Result<(), String> {
+        self.check(&head.headers)?;
+        if !(200..300).contains(&head.status) {
+            return Err("the site did not answer whether it allows the request".into());
+        }
+        let bad = |()| "the site's answer cannot be read".to_string();
+        let methods = names(&head.headers, "access-control-allow-methods").map_err(bad)?;
+        let allowed = names(&head.headers, "access-control-allow-headers").map_err(bad)?;
+        let include = self.ask.credentials == Credentials::Include;
+        let mut methods = methods.unwrap_or_default();
+        if methods.is_empty() && self.ask.watched {
+            methods.push(self.ask.method.clone());
+        }
+        let allowed: Vec<String> = allowed
+            .unwrap_or_default()
+            .iter()
+            .map(|n| n.to_ascii_lowercase())
+            .collect();
+        let m = &self.ask.method;
+        let any = |list: &[String]| !include && list.iter().any(|x| x == "*");
+        if !is_simple_method(m) && !methods.contains(m) && !any(&methods) {
+            return Err(format!("the site does not allow the method {m}"));
+        }
+        let wanted = headers::unsafe_names(&self.ask.headers);
+        for n in &wanted {
+            let wild = n != "authorization" && any(&allowed);
+            if !allowed.contains(n) && !wild {
+                return Err(format!("the site does not allow the header {n}"));
+            }
+        }
+        let age = headers::get(&head.headers, "access-control-max-age");
+        let age = age.and_then(|a| a.trim().parse().ok()).unwrap_or(5);
+        let until = page(vm).tasks.now() + Duration::from_secs(std::cmp::min(age, 7200));
+        let new = |what| Leave {
+            origin: self.origin_text(),
+            url: bare(self.here()),
+            credentials: include,
+            until,
+            what,
+        };
+        // What a star allowed is remembered by its name.
+        let leaves = &mut page(vm).part::<Loads>().leaves;
+        for m in methods {
+            leaves.push(new(What::Method(m)));
+        }
+        for n in allowed {
+            leaves.push(new(What::Header(n)));
+        }
+        leaves.push(new(What::Method(m.clone())));
+        for n in wanted {
+            leaves.push(new(What::Header(n)));
+        }
+        Ok(())
+    }
+    /// Whether the other site lets this page read the answer.
+    fn check(&self, list: &List) -> Result<(), String> {
+        let include = self.ask.credentials == Credentials::Include;
+        let allowed = headers::get(list, "access-control-allow-origin");
+        let Some(allowed) = allowed else {
+            return Err("the other site does not let this page read its answer".into());
+        };
+        if !include && allowed == "*" {
+            return Ok(());
+        }
+        if allowed != self.origin_text() {
+            return Err("the other site lets only other pages read its answer".into());
+        }
+        let leave = headers::get(list, "access-control-allow-credentials");
+        if include && leave.as_deref() != Some("true") {
+            return Err("the other site does not allow credentials".into());
+        }
+        Ok(())
+    }
+
+    // ---- What comes back ----
+
+    fn heard(&mut self, vm: &mut Vm, head: Head) -> Result<Verdict, String> {
+        if head.headers.iter().any(|h| !headers::is_value(&h.1)) {
+            return Err("the answer's headers are broken".into());
+        }
+        if self.asking {
+            self.hear(vm, &head)?;
+            self.asking = false;
+            self.allowed = true;
+            return Ok(Verdict::Again);
+        }
+        if let Some(there) = Url::parse(&head.url, None) {
+            // A host that cannot tell of redirects has followed them itself.
+            // What it got counts as the last address's answer.
+            if bare(&there) != bare(self.here()) {
+                match self.ask.redirect {
+                    Redirect::Error => return Err("the address leads to another".into()),
+                    Redirect::Manual => {
+                        let urls = self.addresses();
+                        return Ok(Verdict::Take(Answer::hidden(Kind::OpaqueRedirect, urls)));
+                    }
+                    Redirect::Follow => {}
+                }
+                self.urls.push(there);
+                if !(self.is_own() && self.kind == Kind::Basic) {
+                    self.kind = self.kind_across()?;
+                }
+            }
+        }
+        if self.kind == Kind::Cors {
+            self.check(&head.headers)?;
+        }
+        if head.status == 401 && self.log_in(vm, &head) {
+            return Ok(Verdict::Again);
+        }
+        if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
+            match self.ask.redirect {
+                Redirect::Error => return Err("the address leads to another".into()),
+                Redirect::Manual => {
+                    let urls = self.addresses();
+                    return Ok(Verdict::Take(Answer::hidden(Kind::OpaqueRedirect, urls)));
+                }
+                Redirect::Follow => {
+                    if self.follow(&head)? {
+                        return Ok(Verdict::Again);
+                    }
+                }
+            }
+        }
+        Ok(Verdict::Take(self.answer(head)))
+    }
+    /// Goes where a redirect leads. False when it leads nowhere and is the
+    /// answer itself.
+    fn follow(&mut self, head: &Head) -> Result<bool, String> {
+        let Some(to) = headers::get(&head.headers, "location") else {
+            return Ok(false);
+        };
+        // The bytes of the header are read as UTF-8, as servers mean them.
+        let bytes: Vec<u8> = to.chars().map(|c| c as u8).collect();
+        let to = String::from_utf8(bytes).unwrap_or(to);
+        let here = self.here().clone();
+        let mut next = Url::parse(&to, Some(&here)).ok_or("the redirect leads nowhere")?;
+        if next.fragment.is_none() {
+            next.fragment.clone_from(&here.fragment);
+        }
+        if !matches!(&*next.scheme, "http" | "https") {
+            return Err("the redirect leads out of the web".into());
+        }
+        if self.urls.len() > 20 {
+            return Err("there are too many redirects".into());
+        }
+        let foreign = next.origin() != self.origin;
+        if next.has_credentials()
+            && (self.kind == Kind::Cors || (self.ask.mode == Mode::Cors && foreign))
+        {
+            return Err("the redirect holds a name and a password".into());
+        }
+        let post = self.ask.method == "POST";
+        let read_only = matches!(&*self.ask.method, "GET" | "HEAD");
+        if (matches!(head.status, 301 | 302) && post) || (head.status == 303 && !read_only) {
+            self.ask.method = "GET".into();
+            self.ask.body = None;
+            for n in [
+                "content-encoding",
+                "content-language",
+                "content-location",
+                "content-type",
+            ] {
+                headers::remove(&mut self.ask.headers, n);
+            }
+        }
+        if next.origin() != here.origin() {
+            headers::remove(&mut self.ask.headers, "authorization");
+        }
+        if let Some(p) = headers::get(&head.headers, "referrer-policy") {
+            if let Some(p) = policy::of_header(&p) {
+                self.ask.policy = p;
+            }
+        }
+        self.urls.push(next);
+        self.allowed = false;
+        Ok(true)
+    }
+    fn answer(&self, head: Head) -> Answer {
+        if self.kind == Kind::Opaque {
+            return Answer::hidden(Kind::Opaque, Vec::new());
+        }
+        let mut list = head.headers;
+        for n in ["set-cookie", "set-cookie2"] {
+            headers::remove(&mut list, n);
+        }
+        if self.kind == Kind::Cors {
+            let shown = names(&list, "access-control-expose-headers")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let all =
+                self.ask.credentials != Credentials::Include && shown.iter().any(|n| n == "*");
+            list.retain(|h| {
+                all || matches!(
+                    &*h.0.to_ascii_lowercase(),
+                    "cache-control"
+                        | "content-language"
+                        | "content-length"
+                        | "content-type"
+                        | "expires"
+                        | "last-modified"
+                        | "pragma"
+                ) || shown.iter().any(|n| n.eq_ignore_ascii_case(&h.0))
+            });
+        }
+        Answer {
+            kind: self.kind,
+            urls: self.addresses(),
+            status: head.status,
+            reason: head.reason,
+            headers: list,
+        }
+    }
+    fn body_expected(&self, a: &Answer) -> bool {
+        !(self.ask.method == "HEAD" || a.is_hidden() || matches!(a.status, 204 | 205 | 304))
+    }
+}
+/// The address as it goes over the wire.
+fn bare(url: &Url) -> String {
+    let mut u = url.clone();
+    u.username.clear();
+    u.password.clear();
+    u.fragment = None;
+    u.href()
+}
+/// The first and last byte of a single range, both of them counted.
+fn range(value: &str, size: usize) -> Option<(usize, usize)> {
+    let value = value.strip_prefix("bytes")?.trim_start_matches([' ', '\t']);
+    let value = value.strip_prefix('=')?.trim_start_matches([' ', '\t']);
+    let (from, to) = value.split_once('-')?;
+    let from = from.trim_end_matches([' ', '\t']);
+    let to = to.trim_start_matches([' ', '\t']);
+    let number = |s: &str| -> Option<Option<usize>> {
+        if s.is_empty() {
+            return Some(None);
+        }
+        let digits = s.bytes().all(|b| b.is_ascii_digit());
+        digits.then(|| Some(s.parse().unwrap_or(usize::MAX)))
+    };
+    let last = size.checked_sub(1)?;
+    match (number(from)?, number(to)?) {
+        (None, None) | (None, Some(0)) => None,
+        (None, Some(n)) => Some((size.saturating_sub(n), last)),
+        (Some(a), None) => (a <= last).then_some((a, last)),
+        (Some(a), Some(b)) => (a <= b && a <= last).then_some((a, b.min(last))),
+    }
+}
+
+// ---- On the wire ----
+
+/// What whoever started a load is told.
+pub enum News<'a> {
+    /// So many bytes of the body have gone out.
+    Sent(usize),
+    /// The beginning of the answer, and whether a body belongs to it.
+    Head(Answer, bool),
+    Data(&'a [u8]),
+    Done,
+    Failed(String),
+    /// The page was told to load nothing more.
+    Stopped,
+}
+/// Is told what happens, with the value given at the start.
+pub type Tell = fn(&mut Vm, Value, News) -> Res<()>;
+
+struct Running {
+    load: Load,
+    tell: Tell,
+    owner: Value,
+    /// Its number on the wire while an exchange is going on.
+    wire: Option<u64>,
+    /// What came of it without the network, until it can be told.
+    known: Option<Result<Next, String>>,
+    answered: bool,
+    stopped: bool,
+}
+/// Roughly how many bytes one takes with its addresses and headers.
+const LOAD: usize = 1500;
+#[derive(Default)]
+pub struct Loads {
+    last: u64,
+    running: HashMap<u64, Running>,
+    on_wire: HashMap<u64, u64>,
+    leaves: Vec<Leave>,
+    /// `Authorization` headers that sites asked for, by their origin.
+    logins: HashMap<String, String>,
+}
+impl Loads {
+    /// A site is asked for leave again after a request to it has failed.
+    fn forget_leave(&mut self, url: &Url) {
+        let url = bare(url);
+        self.leaves.retain(|l| l.url != url);
+    }
+}
+impl Part for Loads {
+    fn weigh(&self) -> usize {
+        self.running.len() * LOAD
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn trace(&self, m: &mut Marker) {
+        for r in self.running.values() {
+            m.value(r.owner);
+        }
+    }
+}
+
+/// Starts to load something. `tell` hears of it later, never from in here. The
+/// request itself goes out at once, so that the network is not idle while the
+/// script goes on.
+pub fn start(vm: &mut Vm, ask: Ask, tell: Tell, owner: Value) -> u64 {
+    let mut load = Load::new(vm, ask);
+    let mut wire = None;
+    let known = match load.next(vm) {
+        Ok(Next::Send(x)) => {
+            let x = page(vm).sign(x);
+            wire = Some(page(vm).wire.borrow_mut().start(x));
+            None
+        }
+        other => Some(other),
+    };
+    page(vm).charge(LOAD);
+    let loads = page(vm).part::<Loads>();
+    loads.last += 1;
+    let id = loads.last;
+    loads.running.insert(
+        id,
+        Running {
+            load,
+            tell,
+            owner,
+            wire,
+            known,
+            answered: false,
+            stopped: false,
+        },
+    );
+    match wire {
+        Some(w) => {
+            loads.on_wire.insert(w, id);
+        }
+        None => {
+            crate::task::queue(vm, begin, Value::num(id as f64));
+        }
+    }
+    id
+}
+pub fn cancel(vm: &mut Vm, id: u64) {
+    let loads = page(vm).part::<Loads>();
+    let Some(r) = loads.running.remove(&id) else {
+        return;
+    };
+    if let Some(w) = r.wire {
+        loads.on_wire.remove(&w);
+        page(vm).wire.borrow_mut().cancel(w);
+    }
+}
+pub fn is_running(vm: &mut Vm, id: u64) -> bool {
+    page(vm).part::<Loads>().running.contains_key(&id)
+}
+fn begin(vm: &mut Vm, id: Value) -> Res<()> {
+    let id = vm.to_number(id)? as u64;
+    let Some(r) = page(vm).part::<Loads>().running.remove(&id) else {
+        return Ok(());
+    };
+    if r.stopped {
+        let (tell, owner) = (r.tell, r.owner);
+        vm.root(owner);
+        return tell(vm, owner, News::Stopped);
+    }
+    go_on(vm, id, r)
+}
+/// Ends every load of the page. Whoever waits for one is told a little later.
+pub fn stop_all(vm: &mut Vm) {
+    let loads = page(vm).part::<Loads>();
+    let wires: Vec<u64> = loads.on_wire.drain().map(|w| w.0).collect();
+    let mut ids = Vec::new();
+    for (id, r) in &mut loads.running {
+        r.wire = None;
+        if !std::mem::replace(&mut r.stopped, true) {
+            ids.push(*id);
+        }
+    }
+    ids.sort_unstable();
+    for w in wires {
+        page(vm).wire.borrow_mut().cancel(w);
+    }
+    for id in ids {
+        crate::task::queue(vm, begin, Value::num(id as f64));
+    }
+}
+/// Makes the next exchange of a load that was taken out of the list.
+fn go_on(vm: &mut Vm, id: u64, mut r: Running) -> Res<()> {
+    let (tell, owner) = (r.tell, r.owner);
+    vm.root(owner);
+    let next = match r.known.take() {
+        Some(next) => next,
+        None => r.load.next(vm),
+    };
+    match next {
+        Ok(Next::Send(x)) => {
+            let x = page(vm).sign(x);
+            let wire = page(vm).wire.borrow_mut().start(x);
+            r.wire = Some(wire);
+            let loads = page(vm).part::<Loads>();
+            loads.on_wire.insert(wire, id);
+            loads.running.insert(id, r);
+            Ok(())
+        }
+        Ok(Next::Have(answer, body)) => {
+            let has_body = r.load.body_expected(&answer);
+            // It stays in the list so that it can be canceled in between.
+            page(vm).part::<Loads>().running.insert(id, r);
+            tell(vm, owner, News::Head(answer, has_body))?;
+            if has_body && !body.is_empty() && is_running(vm, id) {
+                tell(vm, owner, News::Data(&body))?;
+            }
+            if page(vm).part::<Loads>().running.remove(&id).is_some() {
+                tell(vm, owner, News::Done)?;
+            }
+            Ok(())
+        }
+        Err(why) => tell(vm, owner, News::Failed(why)),
+    }
+}
+/// Something arrived. True when it was for a load.
+pub fn arrived(vm: &mut Vm, wire: u64, what: &Arrival) -> Res<bool> {
+    let loads = page(vm).part::<Loads>();
+    let Some(&id) = loads.on_wire.get(&wire) else {
+        return Ok(false);
+    };
+    let Some(r) = loads.running.get_mut(&id) else {
+        return Ok(false);
+    };
+    let (tell, owner) = (r.tell, r.owner);
+    let (asking, answered) = (r.load.asking, r.answered);
+    vm.root(owner);
+    let loads = page(vm).part::<Loads>();
+    match what {
+        Arrival::Picture(..) => {}
+        Arrival::Sent(n) => {
+            if !asking {
+                tell(vm, owner, News::Sent(*n))?;
+            }
+        }
+        Arrival::Head(head) => {
+            let mut r = loads.running.remove(&id).expect("just seen");
+            match r.load.heard(vm, head.clone()) {
+                Ok(Verdict::Again) => {
+                    page(vm).part::<Loads>().on_wire.remove(&wire);
+                    page(vm).wire.borrow_mut().cancel(wire);
+                    r.wire = None;
+                    go_on(vm, id, r)?;
+                }
+                Ok(Verdict::Take(answer)) => {
+                    let body = r.load.body_expected(&answer);
+                    r.answered = true;
+                    page(vm).part::<Loads>().running.insert(id, r);
+                    tell(vm, owner, News::Head(answer, body))?;
+                }
+                Err(why) => {
+                    let loads = page(vm).part::<Loads>();
+                    loads.on_wire.remove(&wire);
+                    loads.forget_leave(r.load.here());
+                    page(vm).wire.borrow_mut().cancel(wire);
+                    tell(vm, owner, News::Failed(why))?;
+                }
+            }
+        }
+        Arrival::Data(d) => tell(vm, owner, News::Data(d))?,
+        Arrival::Done => {
+            loads.running.remove(&id);
+            loads.on_wire.remove(&wire);
+            let news = if answered {
+                News::Done
+            } else {
+                News::Failed("the answer had no beginning".into())
+            };
+            tell(vm, owner, news)?;
+        }
+        Arrival::Failed(why) => {
+            loads.on_wire.remove(&wire);
+            if let Some(r) = loads.running.remove(&id) {
+                loads.forget_leave(r.load.here());
+            }
+            tell(vm, owner, News::Failed(why.clone()))?;
+        }
+    }
+    Ok(true)
+}
+
+/// A load that somebody waits for who does not hear of it as it goes on.
+pub struct Awaited(Load);
+/// What there is of it.
+pub enum Stage {
+    /// An exchange with this number is under way. What comes of it goes to
+    /// [`Awaited::go_on`].
+    Under(u64),
+    Over(Result<(Answer, Vec<u8>), String>),
+}
+impl Awaited {
+    pub fn start(vm: &mut Vm, ask: Ask) -> (Awaited, Stage) {
+        let mut load = Awaited(Load::new(vm, ask));
+        let stage = load.next(vm);
+        (load, stage)
+    }
+    fn next(&mut self, vm: &mut Vm) -> Stage {
+        match self.0.next(vm) {
+            Ok(Next::Have(answer, body)) => Stage::Over(Ok((answer, body))),
+            Ok(Next::Send(x)) => {
+                let x = page(vm).sign(x);
+                Stage::Under(page(vm).wire.borrow_mut().start_for_page(x))
+            }
+            Err(why) => Stage::Over(Err(why)),
+        }
+    }
+    pub fn go_on(&mut self, vm: &mut Vm, got: Result<(Head, Vec<u8>), String>) -> Stage {
+        let heard = got.and_then(|(head, body)| Ok((self.0.heard(vm, head)?, body)));
+        match heard {
+            Err(why) => Stage::Over(Err(why)),
+            Ok((Verdict::Again, _)) => self.next(vm),
+            Ok((Verdict::Take(answer), body)) => {
+                let expected = self.0.body_expected(&answer);
+                Stage::Over(Ok((answer, if expected { body } else { Vec::new() })))
+            }
+        }
+    }
+}
+
+/// Loads something while everything else stands still, for synchronous
+/// requests.
+pub fn now(vm: &mut Vm, ask: Ask, limit: Option<Duration>) -> Result<(Answer, Vec<u8>), String> {
+    if !page(vm).wire.borrow().can_wait() {
+        return Err("the page cannot wait for an answer here".into());
+    }
+    let end = Instant::now() + limit.unwrap_or(Duration::from_secs(60));
+    let mut load = Load::new(vm, ask);
+    loop {
+        match load.next(vm)? {
+            Next::Have(answer, body) => return Ok((answer, body)),
+            Next::Send(x) => {
+                let left = end.saturating_duration_since(Instant::now());
+                let wire = page(vm).wire.clone();
+                let x = page(vm).sign(x);
+                let (head, body) = wire.borrow_mut().fetch_now(x, left)?;
+                if let Verdict::Take(answer) = load.heard(vm, head)? {
+                    let expected = load.body_expected(&answer);
+                    return Ok((answer, if expected { body } else { Vec::new() }));
+                }
+            }
+        }
+    }
+}

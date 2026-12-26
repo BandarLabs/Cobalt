@@ -1,0 +1,2082 @@
+//! Declarations: reading `name: value`, taking shorthands apart and putting
+//! them together again, and the block that holds them.
+
+use super::fill::{arguments, is_later};
+use super::grammar::{self, is_wide, plain, sound, Out, WIDE};
+use super::props::{self, How, Prop};
+use super::value::{self, Cur, Nest};
+use kobo_dom::token::{preprocess, write_ident, Tok, Token, Tokenizer};
+use std::rc::Rc;
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Name {
+    Long(u16),
+    Custom(Rc<str>),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum Val {
+    /// The value in its usual spelling.
+    Text(Rc<str>),
+    /// One with something to put in later, as it was written.
+    Var(Rc<str>),
+    /// The same for a longhand whose shorthand was written so.
+    Pending(u16, Rc<str>),
+}
+impl Val {
+    /// The text a script gets to see.
+    pub fn shown(&self) -> &str {
+        match self {
+            Val::Text(s) | Val::Var(s) => s,
+            Val::Pending(..) => "",
+        }
+    }
+    fn wide(&self) -> Option<&str> {
+        match self {
+            Val::Text(s) if WIDE.contains(&&**s) => Some(s),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Decl {
+    pub name: Name,
+    pub val: Val,
+    pub important: bool,
+}
+/// Longhands with their values, as one declaration gives them.
+pub type Set = Vec<(u16, Val)>;
+
+/// Functions whose value is only known at the element.
+fn later(toks: &[Tok]) -> Result<bool, ()> {
+    let mut any = false;
+    let mut nest = value::Nest::default();
+    for (i, t) in toks.iter().enumerate() {
+        nest.see(&t.t);
+        let Token::Function(f) = &t.t else { continue };
+        let f = f.to_ascii_lowercase();
+        if !is_later(&f) {
+            continue;
+        }
+        if nest.depth() > super::grammar::DEEPEST {
+            return Err(());
+        }
+        any = true;
+        let end = value::close_of(toks, i);
+        let (name, _) = arguments(&toks[i + 1..end]).ok_or(())?;
+        if f == "env" && !matches!(name[0].t, Token::Ident(_)) {
+            return Err(());
+        }
+    }
+    Ok(any)
+}
+/// Whether a value may be kept as it is: brackets match, nothing is broken
+/// and nothing ends the declaration.
+fn keepable(toks: &[Tok]) -> bool {
+    let mut open = Vec::new();
+    for t in toks {
+        match &t.t {
+            Token::BadStr | Token::BadUrl => return false,
+            Token::Close(c) if open.pop() != Some(*c) => return false,
+            Token::Semicolon | Token::Delim('!') if open.is_empty() => return false,
+            t => open.extend(t.closer()),
+        }
+    }
+    true
+}
+/// Text without white space around it, closing what the end cut off.
+fn trimmed(src: &str, toks: &[Tok]) -> String {
+    let first = toks.iter().position(|t| t.t != Token::White);
+    let last = toks.iter().rposition(|t| t.t != Token::White);
+    let (Some(a), Some(b)) = (first, last) else {
+        return String::new();
+    };
+    let mut out = src[toks[a].from..toks[b].to].to_string();
+    let end = toks[b].to == src.len();
+    if end {
+        // A string or a comment may lack its end, too.
+        out = close(&out, &toks[a..=b]);
+    }
+    out
+}
+fn close(text: &str, toks: &[Tok]) -> String {
+    let mut out = text.to_string();
+    if let Some(t) = toks.last() {
+        let src = &text[text.len() - (t.to - t.from)..];
+        match &t.t {
+            Token::Str(_) => {
+                let quote = src.chars().next().unwrap_or('"');
+                let ended = src.len() > 1 && src.ends_with(quote) && {
+                    let body = &src[1..src.len() - 1];
+                    let slashes = body.len() - body.trim_end_matches('\\').len();
+                    slashes % 2 == 0
+                };
+                if !ended {
+                    out.push(quote);
+                }
+            }
+            Token::Url(_) if !src.ends_with(')') => out.push(')'),
+            _ => {}
+        }
+    }
+    let mut open = Vec::new();
+    for t in toks {
+        if matches!(t.t, Token::Close(_)) {
+            open.pop();
+        }
+        open.extend(t.t.closer());
+    }
+    out.extend(open.into_iter().rev());
+    out
+}
+
+/// Reads the value of a property, `None` when it does not take it.
+pub fn parse(p: Prop, src: &str) -> Option<Set> {
+    let all = kobo_dom::token::all(src);
+    parse_tokens(p, src, &all)
+}
+fn each(p: Prop, val: impl Fn(u16) -> Val) -> Set {
+    match p {
+        Prop::Long(i) => vec![(i, val(i))],
+        Prop::Short(s) => props::longs_of(s).iter().map(|i| (*i, val(*i))).collect(),
+    }
+}
+pub fn parse_tokens(p: Prop, src: &str, all: &[Tok]) -> Option<Set> {
+    let toks: Vec<Tok> = all
+        .iter()
+        .filter(|t| t.t != Token::White)
+        .cloned()
+        .collect();
+    if toks.is_empty() || !sound(&toks) {
+        return None;
+    }
+    if let [Tok {
+        t: Token::Ident(s), ..
+    }] = &toks[..]
+    {
+        if is_wide(s) {
+            let s: Rc<str> = s.to_ascii_lowercase().into();
+            return Some(each(p, |_| Val::Text(s.clone())));
+        }
+    }
+    if later(&toks).ok()? {
+        if !keepable(&toks) {
+            return None;
+        }
+        let text: Rc<str> = trimmed(src, all).into();
+        return Some(match p {
+            Prop::Long(i) => vec![(i, Val::Var(text))],
+            Prop::Short(s) => each(p, |_| Val::Pending(s, text.clone())),
+        });
+    }
+    let set = match p {
+        Prop::Long(i) => vec![(i, read_long(i, &toks)?)],
+        Prop::Short(s) => {
+            let given = expand(s, &toks)?;
+            let long = |i: u16| {
+                let found = given.iter().rev().find(|g| g.0 == i);
+                found.map_or_else(|| props::long(i).initial.to_string(), |g| g.1.clone())
+            };
+            each(p, |i| Val::Text(long(i).into()))
+        }
+    };
+    Some(set)
+}
+fn read_long(i: u16, toks: &[Tok]) -> Option<Val> {
+    let text = whole(props::grammar_of(props::long(i).name)?, toks)?.text();
+    Some(Val::Text(tidy(i, text).into()))
+}
+fn whole(g: &'static str, toks: &[Tok]) -> Option<Out> {
+    let mut cur = Cur::new(toks);
+    let out = grammar::read(&grammar::grammar(g), &mut cur)?;
+    cur.done().then_some(out)
+}
+/// What goes without saying is not said.
+fn tidy(i: u16, text: String) -> String {
+    let name = props::long(i).name;
+    match name {
+        "background-repeat" | "mask-repeat" => {
+            let one = |l: &str| match l.trim() {
+                "repeat repeat" => "repeat".into(),
+                "repeat no-repeat" => "repeat-x".into(),
+                "no-repeat repeat" => "repeat-y".into(),
+                l => same_twice(l),
+            };
+            commas(&text)
+                .into_iter()
+                .map(one)
+                .collect::<Vec<String>>()
+                .join(", ")
+        }
+        "background-size" | "mask-size" => {
+            let one = |l: &str| match l.trim() {
+                "auto auto" => "auto".to_string(),
+                l => l.to_string(),
+            };
+            commas(&text)
+                .into_iter()
+                .map(one)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+        "border-spacing" | "scroll-snap-align" | "border-image-repeat" => same_twice(&text),
+        "border-image-outset" | "border-image-width" => sides(&words(&text)),
+        "border-image-slice" => {
+            let w = words(&text);
+            match w.split_last() {
+                Some((f, rest)) if f == "fill" => sides(rest) + " fill",
+                _ => sides(&w),
+            }
+        }
+        _ if name.ends_with("-radius") => same_twice(&text),
+        "scale" => {
+            // Three that say no more than one.
+            let w: Vec<String> = words(&text)
+                .iter()
+                .map(|w| match value::single(w) {
+                    Some((n, u)) if u == "%" => value::number(n / 100.0),
+                    _ => w.clone(),
+                })
+                .collect();
+            match &w[..] {
+                [x, y, z] if z == "1" && x == y => x.clone(),
+                [x, y, z] if z == "1" => format!("{x} {y}"),
+                [x, y] if x == y => x.clone(),
+                w => w.join(" "),
+            }
+        }
+        "translate" => {
+            let mut w = words(&text);
+            while w.len() > 1 && w.last().is_some_and(|w| w == "0px") {
+                w.pop();
+            }
+            w.join(" ")
+        }
+        "font-style" if text == "oblique 0deg" => "normal".into(),
+        "font-style" if text == "oblique 14deg" => "oblique".into(),
+        "font-feature-settings" => {
+            let one = |l: &str| {
+                let l = l.trim();
+                let l = l.strip_suffix(" on").or(l.strip_suffix(" 1")).unwrap_or(l);
+                match l.strip_suffix(" off") {
+                    Some(l) => format!("{l} 0"),
+                    None => l.to_string(),
+                }
+            };
+            commas(&text)
+                .into_iter()
+                .map(one)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+        "text-emphasis-style" => match text.strip_prefix("filled ") {
+            Some(s) => s.into(),
+            None => text,
+        },
+        "text-emphasis-position" => text.trim_end_matches(" right").into(),
+        "grid-auto-flow" => match &*text {
+            "row dense" => "dense".into(),
+            _ => text,
+        },
+        "zoom" if text == "reset" => "normal".into(),
+        "position" if text == "-webkit-sticky" => "sticky".into(),
+        // Written with commas, whichever way it was given.
+        "clip" => match text.strip_prefix("rect(").and_then(|t| t.strip_suffix(')')) {
+            Some(sides) => format!("rect({})", words(&sides.replace(", ", " ")).join(", ")),
+            None => text,
+        },
+        "contain-intrinsic-width" | "contain-intrinsic-height" => text,
+        "overflow-x" | "overflow-y" if text == "overlay" => "auto".into(),
+        "scroll-snap-type" => text.trim_end_matches(" proximity").into(),
+        _ if text == "first baseline" => "baseline".into(),
+        _ => text,
+    }
+}
+fn same_twice(s: &str) -> String {
+    match &words(s)[..] {
+        [a, b] if a == b => a.clone(),
+        _ => s.into(),
+    }
+}
+/// The words of a value, each function with all it holds being one.
+pub fn words(s: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let (mut depth, mut quote) = (0, None);
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (_, '\\') => {
+                out.last_mut().unwrap_or(&mut String::new()).push(c);
+                if let Some(c) = chars.next() {
+                    out.last_mut().unwrap_or(&mut String::new()).push(c);
+                }
+                continue;
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"') => quote = Some(c),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => depth -= 1,
+            (None, ' ') if depth == 0 => {
+                out.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(l) = out.last_mut() {
+            l.push(c);
+        }
+    }
+    out.retain(|w| !w.is_empty());
+    out
+}
+/// The parts of a list with commas.
+pub fn commas(s: &str) -> Vec<&str> {
+    let (mut depth, mut quote, mut from) = (0, None, 0);
+    let mut out = Vec::new();
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (_, '\\') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"') => quote = Some(c),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => depth -= 1,
+            (None, ',') if depth == 0 => {
+                out.push(s[from..i].trim());
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(s[from..].trim());
+    out
+}
+/// Four sides with as few words as say it.
+fn sides(all: &[String]) -> String {
+    let get = |i: usize| match i {
+        3 if all.len() < 4 => &all[usize::from(all.len() > 1)],
+        2 if all.len() < 3 => &all[0],
+        1 if all.len() < 2 => &all[0],
+        i => &all[i],
+    };
+    let (t, r, b, l) = (get(0), get(1), get(2), get(3));
+    if l != r {
+        [t.as_str(), r, b, l].join(" ")
+    } else if b != t {
+        [t.as_str(), r, b].join(" ")
+    } else if r != t {
+        [t.as_str(), r].join(" ")
+    } else {
+        t.clone()
+    }
+}
+
+// ---- Shorthands ----
+
+type Given = Vec<(u16, String)>;
+
+fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
+    let longs = props::longs_of(s);
+    let given = |out: &Out| -> Given {
+        out.parts
+            .iter()
+            .filter_map(|(n, v)| match props::find(n) {
+                Some(Prop::Long(i)) => Some((i, tidy(i, v.clone()))),
+                _ => None,
+            })
+            .collect()
+    };
+    match props::short(s).how {
+        How::Sides | How::Pair => {
+            let g = grammar::grammar(props::grammar_of(props::long(longs[0]).name)?);
+            let mut cur = Cur::new(toks);
+            let mut all = Vec::new();
+            while !cur.done() && all.len() < longs.len() {
+                all.push(tidy(longs[0], grammar::read(&g, &mut cur)?.text()));
+            }
+            if !cur.done() {
+                return None;
+            }
+            let n = all.len();
+            Some(
+                longs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| {
+                        let from = match (i, n) {
+                            (i, n) if i < n => i,
+                            (3, 2..) => 1,
+                            _ => 0,
+                        };
+                        (*l, all[from].clone())
+                    })
+                    .collect(),
+            )
+        }
+        How::Place(g) => {
+            let out = whole(g, toks)?;
+            let mut all = given(&out);
+            if all.len() == 1 {
+                let v = all[0].1.clone();
+                // One word that only says something across is not for both.
+                let second =
+                    if props::long(longs[1]).name == "justify-content" && v.contains("baseline") {
+                        "start".into()
+                    } else {
+                        v
+                    };
+                all.push((longs[1], second));
+            }
+            Some(all)
+        }
+        How::By(g) => {
+            let out = whole(g, toks)?;
+            let mut all = given(&out);
+            match props::short(s).name {
+                "marker" => {
+                    let v = all[0].1.clone();
+                    all = longs.iter().map(|l| (*l, v.clone())).collect();
+                }
+                // `auto` for one may be meant for the other as well.
+                "animation-range" if all.len() == 1 => {
+                    let v = all[0].1.clone();
+                    let named = v.split(' ').next().unwrap_or("").to_string();
+                    let word = !named.starts_with(|c: char| c.is_ascii_digit() || c == '-');
+                    if word {
+                        all.push((longs[1], named));
+                    }
+                }
+                "text-box" if all.len() == 1 && all[0].0 == longs[1] => {
+                    all.push((longs[0], "trim-both".into()));
+                }
+                _ => {}
+            }
+            Some(all)
+        }
+        How::Border | How::BorderPair | How::Line => {
+            let out = whole("<line-width> || <line-style> || <color>", toks)?;
+            // Which of the three each word is follows from the words.
+            let line = |i: usize| ["-width", "-style", "-color"][i];
+            let texts: Vec<&String> = out.words.iter().collect();
+            let mut all = Vec::new();
+            for t in texts {
+                let own = value::tokens(t);
+                let i = ["<line-width>", "<line-style>", "<color>"]
+                    .iter()
+                    .position(|g| whole(g, &own).is_some())?;
+                for l in longs {
+                    let name = props::long(*l).name;
+                    if name.ends_with(line(i)) && !name.starts_with("border-image") {
+                        all.push((*l, t.clone()));
+                    }
+                }
+            }
+            Some(all)
+        }
+        How::Radius => {
+            let slash = toks.iter().position(|t| t.t == Token::Delim('/'));
+            let read = |toks: &[Tok]| -> Option<[String; 4]> {
+                let w = whole("<lp+>{1,4}", toks)?.words;
+                let get = |i: usize| match (i, w.len()) {
+                    (i, n) if i < n => w[i].clone(),
+                    (3, 2..) => w[1].clone(),
+                    _ => w[0].clone(),
+                };
+                Some([get(0), get(1), get(2), get(3)])
+            };
+            let across = read(&toks[..slash.unwrap_or(toks.len())])?;
+            let down = match slash {
+                Some(i) => read(&toks[i + 1..])?,
+                None => across.clone(),
+            };
+            Some(
+                (0..4)
+                    .map(|i| {
+                        let v = if across[i] == down[i] {
+                            across[i].clone()
+                        } else {
+                            format!("{} {}", across[i], down[i])
+                        };
+                        (longs[i], v)
+                    })
+                    .collect(),
+            )
+        }
+        How::BorderImage => {
+            let out = whole(
+                "<'border-image-source'> || [ <'border-image-slice'> [ [ / <'border-image-width'> [ / <'border-image-outset'> ]? ] | [ / / <'border-image-outset'> ] ]? ] || <'border-image-repeat'>",
+                toks,
+            )?;
+            Some(given(&out))
+        }
+        How::Position => {
+            let out = whole("<bg-position>#", toks)?;
+            Some(vec![
+                (longs[0], parts(&out, "across")),
+                (longs[1], parts(&out, "down")),
+            ])
+        }
+        How::Layers(g) => layers(s, g, toks),
+        How::Font => font(longs, toks),
+        How::FontVariant => {
+            if let [t] = toks {
+                if t.t.is_ident("normal") {
+                    return Some(vec![]);
+                }
+                if t.t.is_ident("none") {
+                    return Some(vec![(longs[0], "none".into())]);
+                }
+            }
+            // The longhands do not share a word, so each takes its own.
+            let mut cur = Cur::new(toks);
+            let mut own: Vec<(u16, Vec<String>)> = Vec::new();
+            while !cur.done() {
+                let mut found = false;
+                for &l in longs {
+                    let g = grammar::grammar(props::grammar_of(props::long(l).name)?);
+                    let from = cur.at;
+                    let one = value::close_of(cur.toks, from);
+                    let one = if cur.function().is_some() {
+                        one + 1
+                    } else {
+                        from + 1
+                    };
+                    let mut c = Cur::new(&cur.toks[from..one.min(cur.toks.len())]);
+                    let Some(o) = grammar::read(&g, &mut c).filter(|_| c.done()) else {
+                        continue;
+                    };
+                    let t = o.text();
+                    if t == "normal" || t == "none" {
+                        return None;
+                    }
+                    match own.iter_mut().find(|o| o.0 == l) {
+                        Some(o) => o.1.push(t),
+                        None => own.push((l, vec![t])),
+                    }
+                    cur.at = one;
+                    found = true;
+                    break;
+                }
+                if !found {
+                    return None;
+                }
+            }
+            own.into_iter()
+                .map(|(l, w)| {
+                    let text = w.join(" ");
+                    let toks = value::tokens(&text);
+                    match read_long(l, &toks)? {
+                        Val::Text(t) => Some((l, t.to_string())),
+                        _ => None,
+                    }
+                })
+                .collect()
+        }
+        How::FontSynthesis => {
+            let none = |l: &u16| (*l, "none".to_string());
+            if let [t] = toks {
+                if t.t.is_ident("none") {
+                    return Some(longs.iter().map(none).collect());
+                }
+            }
+            let out = whole("weight || style || small-caps", toks)?;
+            let off = ["weight", "style", "small-caps"]
+                .iter()
+                .zip(longs)
+                .filter(|(w, _)| !out.words.iter().any(|x| x == *w));
+            Some(off.map(|(_, l)| none(l)).collect())
+        }
+        How::Flex => {
+            if let [t] = toks {
+                if t.t.is_ident("none") {
+                    let v = ["0", "0", "auto"];
+                    return Some(longs.iter().copied().zip(v.map(String::from)).collect());
+                }
+            }
+            let out = whole("[ <'flex-grow'> <'flex-shrink'>? ] || <'flex-basis'>", toks)?;
+            let get = |n: &str, or: &str| out.part(n).unwrap_or(or).to_string();
+            Some(vec![
+                (longs[0], get("flex-grow", "1")),
+                (longs[1], get("flex-shrink", "1")),
+                // A share of nothing known is as much as the contents need, which
+                // `0px` would not be.
+                (longs[2], get("flex-basis", "0%")),
+            ])
+        }
+        How::GridLines => {
+            let lines: Vec<String> = toks
+                .split(|t| t.t == Token::Delim('/'))
+                .map(|l| whole("<grid-line>", l).map(|o| o.text()))
+                .collect::<Option<_>>()?;
+            if lines.len() > longs.len() {
+                return None;
+            }
+            // A name that is left out is that of the opposite line.
+            let like = |s: &String| {
+                let t = value::tokens(s);
+                let named = matches!(
+                    &t[..],
+                    [Tok {
+                        t: Token::Ident(_),
+                        ..
+                    }]
+                ) && s != "auto";
+                if named {
+                    s.clone()
+                } else {
+                    "auto".into()
+                }
+            };
+            let mut all = lines;
+            while all.len() < longs.len() {
+                let from = match all.len() {
+                    3 => 1,
+                    2 => 0,
+                    _ => 0,
+                };
+                let v = like(&all[from]);
+                all.push(v);
+            }
+            Some(longs.iter().copied().zip(all).collect())
+        }
+        How::GridTemplate => grid_template(toks),
+        How::Grid => {
+            if let Some(t) = grid_template(toks) {
+                return Some(t);
+            }
+            let slash = toks.iter().position(|t| t.t == Token::Delim('/'))?;
+            let (rows, cols) = (&toks[..slash], &toks[slash + 1..]);
+            let auto = |toks: &[Tok]| -> Option<(bool, Option<String>)> {
+                let out = whole("[ auto-flow && dense? ] <'grid-auto-rows'>?", toks)?;
+                Some((
+                    out.words.iter().any(|w| w == "dense"),
+                    out.part("grid-auto-rows").map(String::from),
+                ))
+            };
+            let mut all = Vec::new();
+            if let Some((dense, size)) = auto(rows) {
+                all.push((id("grid-template-columns"), whole("<tracks>", cols)?.text()));
+                all.extend(size.map(|s| (id("grid-auto-rows"), s)));
+                all.push((
+                    id("grid-auto-flow"),
+                    if dense { "dense" } else { "row" }.into(),
+                ));
+            } else {
+                let (dense, size) = auto(cols)?;
+                all.push((id("grid-template-rows"), whole("<tracks>", rows)?.text()));
+                all.extend(size.map(|s| (id("grid-auto-columns"), s)));
+                all.push((
+                    id("grid-auto-flow"),
+                    if dense { "column dense" } else { "column" }.into(),
+                ));
+            }
+            Some(all)
+        }
+        How::ListStyle => {
+            let none = toks.iter().filter(|t| t.t.is_ident("none")).count();
+            let rest: Vec<Tok> = toks
+                .iter()
+                .filter(|t| !t.t.is_ident("none"))
+                .cloned()
+                .collect();
+            let mut all = if rest.is_empty() {
+                Vec::new()
+            } else {
+                given(&whole(
+                    "<'list-style-position'> || <'list-style-image'> || <'list-style-type'>",
+                    &rest,
+                )?)
+            };
+            let has = |all: &Given, l: u16| all.iter().any(|a| a.0 == l);
+            let open = usize::from(!has(&all, longs[1])) + usize::from(!has(&all, longs[2]));
+            if none > open {
+                return None;
+            }
+            if none > 0 && !has(&all, longs[2]) {
+                all.push((longs[2], "none".into()));
+            }
+            Some(all)
+        }
+        How::WhiteSpace => {
+            let whole_word = match toks {
+                [t] => WHITE_SPACE.iter().find(|w| t.t.is_ident(w.0)),
+                _ => None,
+            };
+            if let Some((_, c, w)) = whole_word {
+                return Some(vec![(longs[0], (*c).into()), (longs[1], (*w).into())]);
+            }
+            let out = whole("<'white-space-collapse'> || <'text-wrap-mode'>", toks)?;
+            Some(given(&out))
+        }
+        // Only the words that every property takes.
+        How::All => None,
+    }
+}
+const WHITE_SPACE: &[(&str, &str, &str)] = &[
+    ("normal", "collapse", "wrap"),
+    ("nowrap", "collapse", "nowrap"),
+    ("pre", "preserve", "nowrap"),
+    ("pre-wrap", "preserve", "wrap"),
+    ("pre-line", "preserve-breaks", "wrap"),
+];
+use props::id;
+
+/// All parts that have one name, as a list.
+fn parts(out: &Out, name: &str) -> String {
+    let all: Vec<&str> = out
+        .parts
+        .iter()
+        .filter(|p| p.0 == name)
+        .map(|p| p.1.as_str())
+        .collect();
+    all.join(", ")
+}
+/// Lists with one entry for every layer.
+fn layers(s: u16, g: &'static str, toks: &[Tok]) -> Option<Given> {
+    let longs = props::longs_of(s);
+    let name = props::short(s).name;
+    let mut slices = Vec::new();
+    let mut from = 0;
+    let mut depth = 0;
+    for (i, t) in toks.iter().enumerate() {
+        match &t.t {
+            Token::Close(_) => depth -= 1,
+            Token::Comma if depth == 0 => {
+                slices.push(&toks[from..i]);
+                from = i + 1;
+            }
+            t if t.closer().is_some() => depth += 1,
+            _ => {}
+        }
+    }
+    slices.push(&toks[from..]);
+    let mut all: Vec<(u16, Vec<String>)> = longs.iter().map(|l| (*l, vec![])).collect();
+    let count = slices.len();
+    for (i, slice) in slices.into_iter().enumerate() {
+        let out = whole(g, slice)?;
+        let color = out.part("background-color");
+        if color.is_some() && i + 1 < count {
+            return None;
+        }
+        if name == "transition"
+            && count > 1
+            && out.part("transition-layer-property") == Some("none")
+        {
+            return None;
+        }
+        for (l, vals) in &mut all {
+            let long = props::long(*l);
+            let part = match long.name {
+                "background-position-x" => out.part("across"),
+                "background-position-y" => out.part("down"),
+                "transition-property" => out.part("transition-layer-property"),
+                // One box says both, two say one each.
+                "background-clip" | "mask-clip" => {
+                    out.part(long.name).or(out.part(if name == "mask" {
+                        "mask-origin"
+                    } else {
+                        "background-origin"
+                    }))
+                }
+                n => out.part(n),
+            };
+            if long.name == "background-color" && i + 1 < count {
+                continue;
+            }
+            vals.push(tidy(*l, part.unwrap_or(long.initial).into()));
+        }
+    }
+    let all = all.into_iter().map(|(l, v)| (l, v.join(", ")));
+    Some(all.collect())
+}
+
+fn font(longs: &[u16], toks: &[Tok]) -> Option<Given> {
+    let system = [
+        "caption",
+        "icon",
+        "menu",
+        "message-box",
+        "small-caption",
+        "status-bar",
+    ];
+    if let [t] = toks {
+        if system.iter().any(|s| t.t.is_ident(s)) {
+            return Some(vec![
+                (id("font-size"), "16px".into()),
+                (id("font-family"), "system-ui".into()),
+            ]);
+        }
+    }
+    let mut cur = Cur::new(toks);
+    let mut all: Given = Vec::new();
+    let first = [
+        ("font-style", "normal | italic | oblique <angle0>?"),
+        ("font-variant-caps", "normal | small-caps"),
+        ("font-weight", "normal | bold | bolder | lighter | <weight>"),
+        (
+            "font-stretch",
+            "normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded",
+        ),
+    ];
+    let mut normals = 0;
+    'words: while all.len() + normals < 4 {
+        if cur.take_word("normal") {
+            normals += 1;
+            continue;
+        }
+        for (name, g) in first {
+            let mut c = cur;
+            let Some(o) = grammar::read(&grammar::grammar(g), &mut c) else {
+                continue;
+            };
+            // A number with a unit behind it is the size, not the weight.
+            if all.iter().any(|a| a.0 == id(name)) {
+                return None;
+            }
+            all.push((id(name), tidy(id(name), o.text())));
+            cur = c;
+            continue 'words;
+        }
+        break;
+    }
+    let size = grammar::grammar(props::grammar_of("font-size")?);
+    all.push((id("font-size"), grammar::read(&size, &mut cur)?.text()));
+    if cur.take(&Token::Delim('/')) {
+        let g = grammar::grammar(props::grammar_of("line-height")?);
+        all.push((id("line-height"), grammar::read(&g, &mut cur)?.text()));
+    }
+    let g = grammar::grammar(props::grammar_of("font-family")?);
+    all.push((id("font-family"), grammar::read(&g, &mut cur)?.text()));
+    debug_assert!(all.iter().all(|a| longs.contains(&a.0)));
+    cur.done().then_some(all)
+}
+
+fn grid_template(toks: &[Tok]) -> Option<Given> {
+    if let [t] = toks {
+        if t.t.is_ident("none") {
+            return Some(vec![]);
+        }
+    }
+    if let Some(o) = whole("<'grid-template-rows'> / <'grid-template-columns'>", toks) {
+        return Some(vec![
+            (
+                id("grid-template-rows"),
+                o.part("grid-template-rows")?.into(),
+            ),
+            (
+                id("grid-template-columns"),
+                o.part("grid-template-columns")?.into(),
+            ),
+        ]);
+    }
+    // Rows drawn as strings, each with its height behind it.
+    let slash = toks.iter().position(|t| t.t == Token::Delim('/'));
+    let rows = &toks[..slash.unwrap_or(toks.len())];
+    let mut cur = Cur::new(rows);
+    let (mut areas, mut heights): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let names = grammar::grammar("<line-names>");
+    let size = grammar::grammar("<track-size>");
+    while !cur.done() {
+        let mut c = cur;
+        if let Some(o) = grammar::read(&names, &mut c) {
+            cur = c;
+            // Names at the end of one row and the start of the next are one.
+            match heights.last_mut() {
+                Some(h) if h.starts_with('[') => {
+                    let more = o.text();
+                    *h = format!("{} {}", h.trim_end_matches(']'), &more[1..]);
+                }
+                _ => heights.push(o.text()),
+            }
+        }
+        let Some(Token::Str(_)) = cur.peek() else {
+            if cur.done() {
+                break;
+            }
+            return None;
+        };
+        let one = &cur.toks[cur.at..=cur.at];
+        areas.push(whole("<strings>", one)?.text());
+        cur.at += 1;
+        let mut c = cur;
+        match grammar::read(&size, &mut c) {
+            Some(o) => {
+                cur = c;
+                heights.push(o.text());
+            }
+            None => heights.push("auto".into()),
+        }
+        let mut c = cur;
+        if let Some(o) = grammar::read(&names, &mut c) {
+            cur = c;
+            heights.push(o.text());
+        }
+    }
+    let areas = areas.join(" ");
+    whole("<strings>", &value::tokens(&areas))?;
+    let columns = match slash {
+        Some(i) => {
+            let o = whole("<track-list>", &toks[i + 1..])?.text();
+            if o.contains("repeat(") {
+                return None;
+            }
+            o
+        }
+        None => "none".into(),
+    };
+    Some(vec![
+        (id("grid-template-areas"), areas),
+        (id("grid-template-rows"), heights.join(" ")),
+        (id("grid-template-columns"), columns),
+    ])
+}
+
+/// The value of a shorthand from those of its longhands, empty when it
+/// cannot say them.
+pub fn put_together(s: u16, vals: &[&Val]) -> String {
+    if vals.is_empty() {
+        return String::new();
+    }
+    if let Val::Pending(from, text) = vals[0] {
+        let same = *from == s && vals.iter().all(|v| *v == vals[0]);
+        return if same {
+            text.to_string()
+        } else {
+            String::new()
+        };
+    }
+    if let Some(w) = vals[0].wide() {
+        return if vals.iter().all(|v| v.wide() == Some(w)) {
+            w.into()
+        } else {
+            String::new()
+        };
+    }
+    let mut v: Vec<&str> = Vec::with_capacity(vals.len());
+    for x in vals {
+        match x {
+            Val::Text(t) if x.wide().is_none() => v.push(t),
+            _ => return String::new(),
+        }
+    }
+    let longs = props::longs_of(s);
+    let start = |i: usize| props::long(longs[i]).initial;
+    let owned = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    match props::short(s).how {
+        How::Sides => sides(&owned(&v)),
+        How::Pair | How::Place(_) => {
+            if v[0] == v[1] {
+                v[0].into()
+            } else {
+                v.join(" ")
+            }
+        }
+        How::By(_) => match props::short(s).name {
+            "marker" if v.iter().any(|x| *x != v[0]) => String::new(),
+            "marker" => v[0].into(),
+            "container" => match v[1] {
+                "normal" => v[0].into(),
+                t => format!("{} / {t}", v[0]),
+            },
+            "offset" => {
+                let mut out: Vec<&str> = (0..4)
+                    .filter(|i| v[*i] != start(*i))
+                    .map(|i| v[i])
+                    .collect();
+                if out.is_empty() {
+                    out.push(v[0]);
+                }
+                let out = out.join(" ");
+                if v[4] == start(4) {
+                    out
+                } else {
+                    format!("{out} / {}", v[4])
+                }
+            }
+            "animation-range" if v[1] == "normal" => v[0].into(),
+            "text-box" if v == ["trim-both", "auto"] => "trim-both".into(),
+            "columns" if v == ["auto", "auto"] => "auto".into(),
+            _ => {
+                let said: Vec<&str> = (0..v.len())
+                    .filter(|i| v[*i] != start(*i))
+                    .map(|i| v[i])
+                    .collect();
+                if said.is_empty() {
+                    v[0].into()
+                } else {
+                    said.join(" ")
+                }
+            }
+        },
+        How::Border => {
+            let same = |r: std::ops::Range<usize>| v[r.clone()].iter().all(|x| *x == v[r.start]);
+            if !same(0..4) || !same(4..8) || !same(8..12) || (12..17).any(|i| v[i] != start(i)) {
+                return String::new();
+            }
+            line([v[0], v[4], v[8]])
+        }
+        How::BorderPair => {
+            if v[0] != v[1] || v[2] != v[3] || v[4] != v[5] {
+                return String::new();
+            }
+            line([v[0], v[2], v[4]])
+        }
+        How::Line => line([v[0], v[1], v[2]]),
+        How::Radius => {
+            let all: Vec<Vec<String>> = v.iter().map(|x| words(x)).collect();
+            let across: Vec<String> = all.iter().map(|w| w[0].clone()).collect();
+            let down: Vec<String> = all.iter().map(|w| w[w.len() - 1].clone()).collect();
+            if across == down {
+                sides(&across)
+            } else {
+                format!("{} / {}", sides(&across), sides(&down))
+            }
+        }
+        How::BorderImage => {
+            let mut out = Vec::new();
+            if v[0] != start(0) {
+                out.push(v[0].to_string());
+            }
+            let (w, o) = (v[2] != start(2), v[3] != start(3));
+            if v[1] != start(1) || w || o {
+                let mut t = v[1].to_string();
+                if w || o {
+                    t += &format!(" / {}", if w { v[2] } else { "1" });
+                }
+                if o {
+                    t += &format!(" / {}", v[3]);
+                }
+                out.push(t);
+            }
+            if v[4] != start(4) {
+                out.push(v[4].into());
+            }
+            if out.is_empty() {
+                "none".into()
+            } else {
+                out.join(" ")
+            }
+        }
+        How::Position => {
+            let (x, y) = (commas(v[0]), commas(v[1]));
+            if x.len() != y.len() {
+                return String::new();
+            }
+            let all: Vec<String> = x.iter().zip(&y).map(|(x, y)| place(x, y)).collect();
+            all.join(", ")
+        }
+        How::Layers(_) => put_layers(s, longs, &v),
+        How::Font => put_font(longs, &v),
+        How::FontVariant => {
+            let others: Vec<&str> = v[1..].iter().filter(|x| **x != "normal").copied().collect();
+            match v[0] {
+                "none" if others.is_empty() => "none".into(),
+                "none" => String::new(),
+                "normal" if others.is_empty() => "normal".into(),
+                "normal" => others.join(" "),
+                l => {
+                    let mut all = vec![l];
+                    all.extend(others);
+                    all.join(" ")
+                }
+            }
+        }
+        How::FontSynthesis => {
+            let on: Vec<&str> = ["weight", "style", "small-caps"]
+                .into_iter()
+                .zip(&v)
+                .filter(|(_, v)| **v == "auto")
+                .map(|x| x.0)
+                .collect();
+            if v[1] == "oblique-only" {
+                String::new()
+            } else if on.is_empty() {
+                "none".into()
+            } else {
+                on.join(" ")
+            }
+        }
+        How::Flex => match v[..] {
+            ["0", "0", "auto"] => "none".into(),
+            _ => v.join(" "),
+        },
+        How::GridLines => {
+            let named = |s: &str| {
+                s != "auto"
+                    && matches!(
+                        &value::tokens(s)[..],
+                        [Tok {
+                            t: Token::Ident(_),
+                            ..
+                        }]
+                    )
+            };
+            let implied = |of: &str, x: &str| if named(of) { x == of } else { x == "auto" };
+            let mut n = v.len();
+            if n == 4 && implied(v[1], v[3]) {
+                n = 3;
+            }
+            if n == 3 && implied(v[0], v[2]) {
+                n = 2;
+            }
+            if n == 2 && implied(v[0], v[1]) {
+                n = 1;
+            }
+            v[..n].join(" / ")
+        }
+        How::GridTemplate => put_grid_template(&v),
+        How::Grid => {
+            let auto = v[3] == start(3) && v[4] == start(4) && v[5] == start(5);
+            if auto {
+                return put_grid_template(&v[..3]);
+            }
+            if v[2] != "none" {
+                return String::new();
+            }
+            let flow = |size: &str| {
+                let mut out = String::from("auto-flow");
+                if v[5].contains("dense") {
+                    out += " dense";
+                }
+                if size != "auto" {
+                    out += &format!(" {size}");
+                }
+                out
+            };
+            if v[5].starts_with("column") {
+                if v[3] != "auto" || v[1] != "none" {
+                    return String::new();
+                }
+                format!("{} / {}", v[0], flow(v[4]))
+            } else {
+                if v[4] != "auto" || v[0] != "none" {
+                    return String::new();
+                }
+                format!("{} / {}", flow(v[3]), v[1])
+            }
+        }
+        How::ListStyle => {
+            let mut out: Vec<&str> = Vec::new();
+            if v[0] != "outside" {
+                out.push(v[0]);
+            }
+            if v[1] != "none" {
+                out.push(v[1]);
+            }
+            if v[2] != "disc" {
+                out.push(v[2]);
+            }
+            if out.is_empty() {
+                "outside".into()
+            } else {
+                out.join(" ")
+            }
+        }
+        How::WhiteSpace => {
+            let word = WHITE_SPACE.iter().find(|w| w.1 == v[0] && w.2 == v[1]);
+            match word {
+                Some(w) => w.0.into(),
+                None if v[1] == "wrap" => v[0].into(),
+                None => v.join(" "),
+            }
+        }
+        How::All => String::new(),
+    }
+}
+fn line(v: [&str; 3]) -> String {
+    let start = ["medium", "none", "currentcolor"];
+    let said: Vec<&str> = (0..3)
+        .filter(|i| v[*i] != start[*i])
+        .map(|i| v[i])
+        .collect();
+    if said.is_empty() {
+        "medium".into()
+    } else {
+        said.join(" ")
+    }
+}
+/// A place from its two parts. If one says from which side, so must the
+/// other.
+fn place(x: &str, y: &str) -> String {
+    let four = |s: &str, side: &str| {
+        let w = words(s);
+        if w.len() == 2 {
+            s.to_string()
+        } else if ["left", "right", "top", "bottom"].contains(&s) {
+            format!("{s} 0%")
+        } else if s == "center" {
+            format!("{side} 50%")
+        } else {
+            format!("{side} {s}")
+        }
+    };
+    if words(x).len() == 2 || words(y).len() == 2 {
+        return format!("{} {}", four(x, "left"), four(y, "top"));
+    }
+    format!("{x} {y}")
+}
+fn put_layers(s: u16, longs: &[u16], v: &[&str]) -> String {
+    let name = props::short(s).name;
+    let lists: Vec<Vec<&str>> = v.iter().map(|x| commas(x)).collect();
+    let count = lists[0].len();
+    let at = |i: usize| props::long(longs[i]).name;
+    let long = |n: &str| (0..longs.len()).find(|i| at(*i) == n);
+    let mut out = Vec::new();
+    for (i, l) in lists.iter().enumerate() {
+        let alone = matches!(
+            at(i),
+            "background-color" | "animation-range-start" | "animation-range-end"
+        );
+        if !alone && l.len() != count {
+            return String::new();
+        }
+        if at(i).starts_with("animation-range") && v[i] != "normal" {
+            return String::new();
+        }
+    }
+    for k in 0..count {
+        let get = |n: &str| long(n).map_or("", |i| lists[i][k]);
+        let start = |n: &str| long(n).map_or("", |i| props::long(longs[i]).initial);
+        let said = |n: &str| get(n) != start(n);
+        let mut w: Vec<String> = Vec::new();
+        match name {
+            "background" | "mask" => {
+                let p = |s: &str| format!("{name}-{s}");
+                if said(&p("image")) {
+                    w.push(get(&p("image")).into());
+                }
+                let (pos, moved) = if name == "mask" {
+                    (get("mask-position").to_string(), said("mask-position"))
+                } else {
+                    let (x, y) = ("background-position-x", "background-position-y");
+                    (place(get(x), get(y)), said(x) || said(y))
+                };
+                if moved || said(&p("size")) {
+                    w.push(pos);
+                    if said(&p("size")) {
+                        w.push(format!("/ {}", get(&p("size"))));
+                    }
+                }
+                if said(&p("repeat")) {
+                    w.push(get(&p("repeat")).into());
+                }
+                if name == "background" && said("background-attachment") {
+                    w.push(get("background-attachment").into());
+                }
+                let (origin, clip) = (get(&p("origin")), get(&p("clip")));
+                if said(&p("origin")) || said(&p("clip")) {
+                    w.push(origin.into());
+                    if clip != origin {
+                        w.push(clip.into());
+                    }
+                }
+                if name == "mask" {
+                    for n in ["mask-composite", "mask-mode"] {
+                        if said(n) {
+                            w.push(get(n).into());
+                        }
+                    }
+                } else if k + 1 == count {
+                    let c = v[v.len() - 1];
+                    if c != "transparent" {
+                        w.push(c.into());
+                    }
+                }
+                if w.is_empty() {
+                    w.push("none".into());
+                }
+            }
+            _ => {
+                let (length, delay) = (format!("{name}-duration"), format!("{name}-delay"));
+                for (i, _) in longs.iter().enumerate() {
+                    let n = at(i);
+                    if n.starts_with("animation-range") {
+                        continue;
+                    }
+                    // Of two times the first is the length.
+                    if said(n) || (n == length && said(&delay)) {
+                        w.push(get(n).into());
+                    }
+                }
+                if w.is_empty() {
+                    w.push(match name {
+                        "transition" => "all".into(),
+                        _ => "none".to_string(),
+                    });
+                }
+            }
+        }
+        out.push(w.join(" "));
+    }
+    out.join(", ")
+}
+fn put_font(longs: &[u16], v: &[&str]) -> String {
+    let get = |n: &str| {
+        let i = longs.iter().position(|l| *l == id(n));
+        i.map_or("", |i| v[i])
+    };
+    let widths = [
+        ("50%", "ultra-condensed"),
+        ("62.5%", "extra-condensed"),
+        ("75%", "condensed"),
+        ("87.5%", "semi-condensed"),
+        ("100%", "normal"),
+        ("112.5%", "semi-expanded"),
+        ("125%", "expanded"),
+        ("150%", "extra-expanded"),
+        ("200%", "ultra-expanded"),
+    ];
+    for l in longs {
+        let l = props::long(*l);
+        let said = get(l.name) != l.initial;
+        let may = matches!(
+            l.name,
+            "font-style"
+                | "font-variant-caps"
+                | "font-weight"
+                | "font-stretch"
+                | "font-size"
+                | "line-height"
+                | "font-family"
+        );
+        if said && !may {
+            return String::new();
+        }
+    }
+    let mut out = Vec::new();
+    for n in [
+        "font-style",
+        "font-variant-caps",
+        "font-weight",
+        "font-stretch",
+    ] {
+        let mut x = get(n);
+        if x == "normal" || (n == "font-weight" && x == "400") {
+            continue;
+        }
+        if n == "font-variant-caps" && x != "small-caps" {
+            return String::new();
+        }
+        if n == "font-stretch" {
+            if let Some(w) = widths.iter().find(|w| w.0 == x) {
+                x = w.1;
+            }
+            if x.ends_with('%') {
+                return String::new();
+            }
+            if x == "normal" {
+                continue;
+            }
+        }
+        out.push(x.to_string());
+    }
+    out.push(get("font-size").into());
+    if get("line-height") != "normal" {
+        out.push(format!("/ {}", get("line-height")));
+    }
+    out.push(get("font-family").into());
+    out.join(" ")
+}
+fn put_grid_template(v: &[&str]) -> String {
+    if v[2] == "none" {
+        return match (v[0], v[1]) {
+            ("none", "none") => "none".into(),
+            (r, c) => format!("{r} / {c}"),
+        };
+    }
+    let mut out = Vec::new();
+    let mut rows = words(v[0]).into_iter().peekable();
+    for area in words(v[2]) {
+        if rows.peek().is_some_and(|r| r.starts_with('[')) {
+            out.extend(rows.next());
+        }
+        out.push(area);
+        match rows.next() {
+            Some(r) if r.starts_with("repeat(") || r == "none" => return String::new(),
+            Some(r) if r != "auto" => out.push(r),
+            Some(_) => {}
+            None => return String::new(),
+        }
+    }
+    match rows.next() {
+        Some(r) if r.starts_with('[') && rows.peek().is_none() => out.push(r),
+        Some(_) => return String::new(),
+        None => {}
+    }
+    if v[1] != "none" {
+        if v[1].contains("repeat(") {
+            return String::new();
+        }
+        out.push(format!("/ {}", v[1]));
+    }
+    out.join(" ")
+}
+
+// ---- Blocks ----
+
+/// What a block may hold.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Holds {
+    #[default]
+    Properties,
+    /// Properties but those about animation, and nothing important.
+    Keyframe,
+    /// Of `@page`: the margins, and the size of the sheet.
+    Page,
+    /// Of `@position-try`: where a box is and how large.
+    Place,
+    /// The descriptors of another rule, by name and grammar.
+    Descriptors(&'static [(&'static str, &'static str)]),
+}
+const PAGE: &[(&str, &str)] = &[
+    ("size", "<length+>{1,2} | auto | [ [ a5 | a4 | a3 | b5 | b4 | jis-b5 | jis-b4 | letter | legal | ledger ] || [ portrait | landscape ] ]"),
+    ("page-orientation", "upright | rotate-left | rotate-right"),
+    ("marks", "none | [ crop || cross ]"),
+    ("bleed", "auto | <length>"),
+];
+#[derive(Clone, Default, Debug)]
+pub struct Block {
+    pub list: Vec<Decl>,
+    pub holds: Holds,
+}
+
+/// A custom property's value, `None` if it cannot be one.
+pub fn custom(src: &str, toks: &[Tok]) -> Option<Val> {
+    if !keepable(toks) {
+        return None;
+    }
+    let text = trimmed(src, toks);
+    let only: Vec<&Tok> = toks.iter().filter(|t| t.t != Token::White).collect();
+    if let [Tok {
+        t: Token::Ident(s), ..
+    }] = &only[..]
+    {
+        if is_wide(s) {
+            return Some(Val::Text(s.to_ascii_lowercase().into()));
+        }
+    }
+    if later(toks).ok()? {
+        return Some(Val::Var(text.into()));
+    }
+    Some(Val::Text(text.into()))
+}
+/// Takes `!important` off the end.
+pub fn importance<'t, 'a>(toks: &'t [Tok<'a>]) -> (&'t [Tok<'a>], bool) {
+    let mut rest = toks
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|t| t.1.t != Token::White);
+    if let (Some((_, a)), Some((i, b))) = (rest.next(), rest.next()) {
+        if a.t.is_ident("important") && b.t == Token::Delim('!') {
+            return (&toks[..i], true);
+        }
+    }
+    (toks, false)
+}
+
+impl Holds {
+    /// The grammar of a descriptor.
+    fn descriptor(self, name: &str) -> Option<&'static str> {
+        let list = match self {
+            Holds::Page => PAGE,
+            Holds::Descriptors(l) => l,
+            _ => return None,
+        };
+        let d = list.iter().find(|d| d.0.eq_ignore_ascii_case(name))?;
+        Some(d.1)
+    }
+    /// Whether a property may stand here.
+    fn takes(self, name: &str) -> bool {
+        match self {
+            Holds::Properties => true,
+            Holds::Keyframe => {
+                !name.starts_with("animation") || name == "animation-timing-function"
+            }
+            Holds::Page => [
+                "margin",
+                "padding",
+                "border",
+                "width",
+                "height",
+                "min-",
+                "max-",
+                "background",
+                "color",
+                "font",
+                "outline",
+                "text",
+                "line-height",
+                "visibility",
+                "counter",
+                "direction",
+                "quotes",
+                "white-space",
+                "word",
+                "letter",
+            ]
+            .iter()
+            .any(|p| name.starts_with(p)),
+            Holds::Place => {
+                let logical = props::find(name).is_some_and(|p| match p {
+                    Prop::Long(i) => props::group(i).is_some_and(|g| {
+                        matches!(
+                            g.name,
+                            "margin" | "inset" | "size" | "min-size" | "max-size"
+                        )
+                    }),
+                    Prop::Short(_) => name.starts_with("margin") || name.starts_with("inset"),
+                });
+                logical
+                    || matches!(
+                        name,
+                        "align-self"
+                            | "justify-self"
+                            | "place-self"
+                            | "position-anchor"
+                            | "position-area"
+                    )
+            }
+            Holds::Descriptors(_) => false,
+        }
+    }
+}
+/// Reads the value of a descriptor.
+fn descriptor(g: &'static str, toks: &[Tok]) -> Option<Val> {
+    let toks: Vec<Tok> = toks
+        .iter()
+        .filter(|t| t.t != Token::White)
+        .cloned()
+        .collect();
+    if toks.is_empty() || !sound(&toks) {
+        return None;
+    }
+    Some(Val::Text(whole(g, &toks)?.text().into()))
+}
+
+impl Block {
+    pub fn list(&self) -> &[Decl] {
+        &self.list
+    }
+    pub fn new(holds: Holds) -> Block {
+        Block {
+            list: Vec::new(),
+            holds,
+        }
+    }
+    /// The name a declaration goes by here, for one that is not a property.
+    fn own(&self, name: &str) -> Option<Name> {
+        if name.starts_with("--") {
+            return Some(Name::Custom(name.into()));
+        }
+        self.holds.descriptor(name)?;
+        Some(Name::Custom(name.to_ascii_lowercase().into()))
+    }
+    /// Adds what one declaration says, as a style sheet does it: what comes
+    /// later wins over what came before, unless that is important.
+    pub fn add(&mut self, name: Name, val: Val, important: bool) {
+        if let Some(i) = self.list.iter().position(|d| d.name == name) {
+            if self.list[i].important && !important {
+                return;
+            }
+            self.list.remove(i);
+        }
+        self.list.push(Decl {
+            name,
+            val,
+            important,
+        });
+    }
+    /// Reads one declaration from its name and the tokens behind the colon.
+    /// `false` if it says nothing.
+    pub fn read(&mut self, name: &str, src: &str, toks: &[Tok]) -> bool {
+        let (toks, important) = importance(toks);
+        if name.starts_with("--") {
+            if name.len() == 2 || name.contains(|c: char| c.is_ascii_whitespace()) {
+                return false;
+            }
+            let Some(v) = custom(src, toks) else {
+                return false;
+            };
+            self.add(Name::Custom(name.into()), v, important);
+            return true;
+        }
+        if let Some(g) = self.holds.descriptor(name) {
+            let Some(v) = descriptor(g, toks).filter(|_| !important || self.holds == Holds::Page)
+            else {
+                return false;
+            };
+            self.add(Name::Custom(name.to_ascii_lowercase().into()), v, important);
+            return true;
+        }
+        if important && matches!(self.holds, Holds::Keyframe | Holds::Place) {
+            return false;
+        }
+        let Some(p) = props::find(name).filter(|p| self.holds.takes(props::name(*p))) else {
+            return false;
+        };
+        let Some(set) = parse_tokens(p, src, toks) else {
+            return false;
+        };
+        if set.len() > 40 {
+            // `all` names every one of them; those from before go at once.
+            let important_before: Vec<u16> = self
+                .list
+                .iter()
+                .filter(|d| d.important && !important)
+                .filter_map(|d| match d.name {
+                    Name::Long(i) => Some(i),
+                    Name::Custom(_) => None,
+                })
+                .collect();
+            let gone = |d: &Decl| match d.name {
+                Name::Long(i) => set.iter().any(|s| s.0 == i) && !important_before.contains(&i),
+                Name::Custom(_) => false,
+            };
+            self.list.retain(|d| !gone(d));
+            for (i, v) in set {
+                if !important_before.contains(&i) {
+                    self.list.push(Decl {
+                        name: Name::Long(i),
+                        val: v,
+                        important,
+                    });
+                }
+            }
+            return true;
+        }
+        for (i, v) in set {
+            self.add(Name::Long(i), v, important);
+        }
+        true
+    }
+    pub fn find(&self, name: &Name) -> Option<&Decl> {
+        self.list.iter().find(|d| d.name == *name)
+    }
+    fn long(&self, i: u16) -> Option<&Decl> {
+        self.list.iter().find(|d| d.name == Name::Long(i))
+    }
+    /// The value of a property by its name, a shorthand's put together.
+    pub fn value(&self, name: &str) -> String {
+        if let Some(n) = self.own(name) {
+            let d = self.find(&n);
+            return d.map_or(String::new(), |d| d.val.shown().into());
+        }
+        match props::find(name) {
+            Some(Prop::Long(i)) => self.long(i).map_or(String::new(), |d| d.val.shown().into()),
+            Some(Prop::Short(s)) => self.shorthand(s),
+            None => String::new(),
+        }
+    }
+    fn shorthand(&self, s: u16) -> String {
+        let mut vals = Vec::new();
+        let mut important = None;
+        for l in props::longs_of(s) {
+            let Some(d) = self.long(*l) else {
+                return String::new();
+            };
+            if *important.get_or_insert(d.important) != d.important {
+                return String::new();
+            }
+            vals.push(&d.val);
+        }
+        put_together(s, &vals)
+    }
+    pub fn important(&self, name: &str) -> bool {
+        if let Some(n) = self.own(name) {
+            return self.find(&n).is_some_and(|d| d.important);
+        }
+        match props::find(name) {
+            Some(Prop::Long(i)) => self.long(i).is_some_and(|d| d.important),
+            Some(Prop::Short(s)) => props::longs_of(s)
+                .iter()
+                .all(|l| self.long(*l).is_some_and(|d| d.important)),
+            None => false,
+        }
+    }
+    /// What `setProperty` does. `false` if nothing changed.
+    pub fn set(&mut self, name: &str, value: &str, important: bool) -> bool {
+        let value = &*preprocess(value);
+        let toks = kobo_dom::token::all(value);
+        if name.starts_with("--") {
+            if name.len() == 2 || name.contains(|c: char| c.is_ascii_whitespace()) {
+                return false;
+            }
+            let Some(v) = custom(value, &toks) else {
+                return false;
+            };
+            return self.put(Name::Custom(name.into()), v, important);
+        }
+        if let (Some(g), Some(n)) = (self.holds.descriptor(name), self.own(name)) {
+            return descriptor(g, &toks).is_some_and(|v| self.put(n, v, important));
+        }
+        if important && matches!(self.holds, Holds::Keyframe | Holds::Place) {
+            return false;
+        }
+        let p = props::find(name).filter(|p| self.holds.takes(props::name(*p)));
+        let Some(set) = p.and_then(|p| parse_tokens(p, value, &toks)) else {
+            return false;
+        };
+        let mut changed = false;
+        for (i, v) in set {
+            changed |= self.put(Name::Long(i), v, important);
+        }
+        changed
+    }
+    /// Puts a value where the property already is, or at the end. It also
+    /// goes to the end when something after it would win over it.
+    fn put(&mut self, name: Name, val: Val, important: bool) -> bool {
+        if let Some(i) = self.list.iter().position(|d| d.name == name) {
+            let mut behind = false;
+            if let Name::Long(l) = name {
+                if let Some(g) = props::group(l) {
+                    behind = self.list[i + 1..].iter().any(|d| match d.name {
+                        Name::Long(o) => props::group(o).is_some_and(|h| {
+                            h.name == g.name && h.side.logical() != g.side.logical()
+                        }),
+                        Name::Custom(_) => false,
+                    });
+                }
+            }
+            if !behind {
+                let d = &mut self.list[i];
+                let changed = d.val != val || d.important != important;
+                d.val = val;
+                d.important = important;
+                return changed;
+            }
+            self.list.remove(i);
+        }
+        self.list.push(Decl {
+            name,
+            val,
+            important,
+        });
+        true
+    }
+    pub fn remove(&mut self, name: &str) -> bool {
+        let before = self.list.len();
+        if let Some(n) = self.own(name) {
+            self.list.retain(|d| d.name != n);
+        } else {
+            match props::find(name) {
+                Some(Prop::Long(i)) => self.list.retain(|d| d.name != Name::Long(i)),
+                Some(Prop::Short(s)) => {
+                    let longs = props::longs_of(s);
+                    self.list
+                        .retain(|d| !matches!(d.name, Name::Long(i) if longs.contains(&i)));
+                }
+                None => {}
+            }
+        }
+        self.list.len() != before
+    }
+
+    /// The whole block as text, with as few shorthands as say the most.
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        let mut done = vec![false; self.list.len()];
+        let mut add = |name: &str, value: &str, important: bool| {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            write_ident(&mut out, name);
+            out.push_str(": ");
+            out.push_str(value);
+            if important {
+                out.push_str(" !important");
+            }
+            out.push(';');
+        };
+        // Where each longhand is, so that finding them is quick.
+        let mut place = vec![usize::MAX; usize::from(props::count())];
+        for (i, d) in self.list.iter().enumerate() {
+            if let Name::Long(l) = d.name {
+                place[l as usize] = i;
+            }
+        }
+        for (i, d) in self.list.iter().enumerate() {
+            if done[i] {
+                continue;
+            }
+            let l = match &d.name {
+                Name::Custom(n) => {
+                    add(n, d.val.shown(), d.important);
+                    continue;
+                }
+                Name::Long(l) => *l,
+            };
+            let mut written = false;
+            for &s in props::shorts_of(l) {
+                let longs = props::longs_of(s);
+                let at: Vec<usize> = longs.iter().map(|l| place[*l as usize]).collect();
+                if at.iter().any(|a| *a == usize::MAX || done[*a]) {
+                    continue;
+                }
+                if at.iter().any(|a| self.list[*a].important != d.important) {
+                    continue;
+                }
+                // A logical name in between would change what wins.
+                let (first, last) = (
+                    at.iter().min().copied().unwrap_or(0),
+                    at.iter().max().copied().unwrap_or(0),
+                );
+                if last - first >= longs.len() && self.crossed(&at, first, last) {
+                    continue;
+                }
+                let vals: Vec<&Val> = at.iter().map(|a| &self.list[*a].val).collect();
+                let text = put_together(s, &vals);
+                if text.is_empty() {
+                    continue;
+                }
+                add(props::short(s).name, &text, d.important);
+                for a in at {
+                    done[a] = true;
+                }
+                written = true;
+                break;
+            }
+            if !written {
+                done[i] = true;
+                add(props::long(l).name, d.val.shown(), d.important);
+            }
+        }
+        out
+    }
+    /// Whether between these declarations stands one of the same box under
+    /// the other kind of name.
+    fn crossed(&self, at: &[usize], first: usize, last: usize) -> bool {
+        let group = |i: usize| match self.list[i].name {
+            Name::Long(l) => props::group(l),
+            Name::Custom(_) => None,
+        };
+        (first..last).filter(|i| !at.contains(i)).any(|i| {
+            group(i).is_some_and(|g| {
+                at.iter().any(|a| {
+                    group(*a)
+                        .is_some_and(|h| g.name == h.name && g.side.logical() != h.side.logical())
+                })
+            })
+        })
+    }
+}
+
+/// The declarations of a text that holds nothing else, such as a `style`
+/// attribute. Rules in it are gone past.
+pub fn block_of(text: &str, holds: Holds) -> Block {
+    let mut block = Block::new(holds);
+    let mut pos = 0;
+    loop {
+        let mut t = Tokenizer::new(text);
+        t.pos = pos;
+        let Some(first) = t.next() else { return block };
+        match &first.t {
+            Token::White | Token::Semicolon => {
+                pos = first.to;
+                continue;
+            }
+            Token::At(_) => {
+                let mut depth = 0;
+                for k in t.by_ref() {
+                    if k.t.closer().is_some() {
+                        depth += 1;
+                    } else if let Token::Close(c) = k.t {
+                        depth -= 1;
+                        if depth == 0 && c == '}' {
+                            break;
+                        }
+                    } else if k.t == Token::Semicolon && depth == 0 {
+                        break;
+                    }
+                }
+                pos = t.pos;
+                continue;
+            }
+            _ => {}
+        }
+        if let Some((name, toks, end)) = declaration(text, pos) {
+            block.read(&name, text, &toks);
+            pos = end;
+        } else {
+            pos = past_semicolon(text, pos);
+        }
+    }
+}
+/// Where to go on after something that cannot be read: behind the next
+/// semicolon outside of brackets.
+pub fn past_semicolon(src: &str, pos: usize) -> usize {
+    let mut t = Tokenizer::new(src);
+    t.pos = pos;
+    let mut nest = Nest::default();
+    for k in t.by_ref() {
+        if k.t == Token::Semicolon && !nest.is_open() {
+            break;
+        }
+        nest.see(&k.t);
+    }
+    t.pos
+}
+/// The declaration that begins here: its name, its value, and where it ends.
+/// `None` for what is a rule or nothing.
+pub fn declaration(src: &str, pos: usize) -> Option<(String, Vec<Tok<'_>>, usize)> {
+    let mut t = Tokenizer::new(src);
+    t.pos = pos;
+    let Token::Ident(name) = t.next()?.t else {
+        return None;
+    };
+    let mut k = t.next()?;
+    if k.t == Token::White {
+        k = t.next()?;
+    }
+    if k.t != Token::Colon {
+        return None;
+    }
+    let mut toks = Vec::new();
+    let mut nest = Nest::default();
+    let (mut braces, mut others) = (0, false);
+    for k in t.by_ref() {
+        if !nest.is_open() {
+            match k.t {
+                Token::Semicolon => break,
+                Token::Open('{') => braces += 1,
+                Token::White => {}
+                _ => others = true,
+            }
+        }
+        nest.see(&k.t);
+        kobo_dom::token::keep(&mut toks, k);
+    }
+    // A block is a value only when it is all of it. Otherwise this is likely
+    // a rule within the rule.
+    if braces > 0 && (braces > 1 || others) && !name.starts_with("--") {
+        return None;
+    }
+    Some((name.into_owned(), toks, t.pos))
+}
+
+/// Text of tokens from a source, as it stands.
+pub fn verbatim<'s>(src: &'s str, toks: &[Tok]) -> &'s str {
+    match (toks.first(), toks.last()) {
+        (Some(a), Some(b)) => src[a.from..b.to].trim(),
+        _ => "",
+    }
+}
+/// The same in its usual spelling.
+pub fn usual(toks: &[Tok]) -> String {
+    let toks: Vec<Tok> = toks
+        .iter()
+        .filter(|t| t.t != Token::White)
+        .cloned()
+        .collect();
+    plain(&toks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(all: &[(&str, &str)]) -> Block {
+        let mut b = Block::default();
+        for (n, v) in all {
+            let toks = kobo_dom::token::all(v);
+            b.read(n, v, &toks);
+        }
+        b
+    }
+    fn shown(n: &str, v: &str) -> String {
+        block(&[(n, v)]).value(n)
+    }
+
+    #[test]
+    fn a_shorthand_says_again_what_it_was_told() {
+        for (n, v) in [
+            ("margin", "1px 2px"),
+            (
+                "background",
+                "url(\"a.png\") 10px 20px / 30px 40px no-repeat red",
+            ),
+            ("background", "url(\"a\"), rgb(1, 2, 3)"),
+            ("font", "italic bold 12px / 1.5 Arial, sans-serif"),
+            ("border-radius", "1px 2px / 3px"),
+            ("flex", "1 1 0%"),
+            ("flex", "none"),
+            ("grid-area", "1 / 2 / span 3"),
+            ("grid-area", "main"),
+            ("grid-template", "[a] \"x y\" 10px [b] \"z z\" / 1fr 2fr"),
+            ("grid", "auto-flow dense 10px / 1fr"),
+            ("transition", "opacity 1s 2s, color 1s linear"),
+            ("animation", "3s linear infinite spin"),
+            ("list-style", "inside url(\"a\")"),
+            ("text-decoration", "underline dotted red"),
+            ("border-image", "url(\"a\") 1 / 2px / 3px round"),
+            ("place-items", "center start"),
+            ("white-space", "pre-wrap"),
+            ("overflow", "hidden scroll"),
+            ("inset", "1px 2px 3px 4px"),
+            ("columns", "2"),
+            ("outline", "2px solid red"),
+            ("border-inline", "1px solid"),
+            ("background-position", "right 10px bottom 20px"),
+            ("clip", "rect(1px, auto, calc(1em + 2px), 0px)"),
+        ] {
+            assert_eq!(shown(n, v), v, "{n}");
+        }
+        assert_eq!(shown("clip", "rect(0 0 0 0)"), "rect(0px, 0px, 0px, 0px)");
+    }
+
+    #[test]
+    fn what_a_property_does_not_take_is_left_out() {
+        for (n, v) in [
+            ("margin", "1px red"),
+            ("margin", "1px 2px 3px 4px 5px"),
+            ("width", "-1px"),
+            ("color", "12"),
+            ("font", "bold Arial"),
+            ("display", "blok"),
+            ("background-position", "center 10px center"),
+            ("background", "red, url(a)"),
+            ("color", "var()"),
+        ] {
+            assert_eq!(shown(n, v), "", "{n}: {v}");
+        }
+    }
+
+    #[test]
+    fn a_block_is_written_with_the_shorthands_that_say_the_most() {
+        let sides = [
+            ("border-top", "1px solid red"),
+            ("border-right", "1px solid red"),
+            ("border-bottom", "1px solid red"),
+            ("border-left", "1px solid red"),
+        ];
+        assert_eq!(
+            block(&sides).text(),
+            "border-width: 1px; border-style: solid; border-color: red;"
+        );
+        assert_eq!(
+            block(&[("border", "1px solid red")]).text(),
+            "border: 1px solid red;"
+        );
+        assert_eq!(
+            block(&[("margin", "var(--a)"), ("margin-left", "1px")]).text(),
+            "margin-top: ; margin-right: ; margin-bottom: ; margin-left: 1px;"
+        );
+        assert_eq!(
+            block(&[("all", "inherit"), ("--a", " x ")]).text(),
+            "all: inherit; --a: x;"
+        );
+    }
+
+    #[test]
+    fn a_value_set_again_stays_in_its_place_unless_something_later_would_win() {
+        let mut b = block(&[("top", "1px"), ("left", "2px")]);
+        b.set("top", "3px", false);
+        assert_eq!(b.text(), "top: 3px; left: 2px;");
+        let mut b = block(&[("margin-left", "1px"), ("margin-inline-start", "2px")]);
+        b.set("margin-left", "3px", false);
+        assert_eq!(b.text(), "margin-inline-start: 2px; margin-left: 3px;");
+    }
+}

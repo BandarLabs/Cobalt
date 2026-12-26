@@ -1,0 +1,327 @@
+//! What stands in a box that is not made of the page's own text: pictures,
+//! frames and controls, and how large they are by themselves.
+
+use super::look::Dress;
+use crate::forms::{self, Type};
+use crate::page::{page, Page};
+use kobo_dom::{local_name, ns, LocalName, NodeId};
+use kobo_flow::text::{self, Fonts};
+use kobo_flow::{Kind, Natural};
+use kobo_js::Vm;
+use std::collections::HashSet;
+
+/// What there is within a box.
+pub enum Inside {
+    Kids,
+    Nothing,
+    /// A text that is no part of the tree, such as that of a button.
+    Text(String),
+}
+
+fn fixed(w: f32, h: f32) -> Kind {
+    Kind::Replaced(Natural {
+        size: [Some(w), Some(h)],
+        ratio: None,
+    })
+}
+fn number(p: &Page, n: NodeId, name: &str) -> Option<f32> {
+    let t = p.dom.attr(n, &LocalName::from(name))?;
+    let t = t.to_str();
+    let t = t.trim();
+    let end = t
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(t.len());
+    if t[end..].starts_with('%') {
+        return None;
+    }
+    t[..end].parse().ok().filter(|x: &f32| x.is_finite())
+}
+/// What an attribute with a count says, if it is one.
+fn count(p: &Page, n: NodeId, name: &str, usual: u32, most: u32) -> u32 {
+    let t = p.dom.attr(n, &LocalName::from(name));
+    t.and_then(crate::number::integer)
+        .filter(|x| *x >= 1.0)
+        .map_or(usual, |x| x.min(f64::from(most)) as u32)
+}
+/// How many columns and rows a cell or a column goes over.
+pub fn spans(p: &Page, n: NodeId) -> [u16; 2] {
+    let Some(e) = p.dom.element(n).filter(|e| e.name.ns == ns!(html)) else {
+        return [1, 1];
+    };
+    match &*e.name.local {
+        "td" | "th" => [
+            count(p, n, "colspan", 1, 1000) as u16,
+            count(p, n, "rowspan", 1, 1000) as u16,
+        ],
+        "col" | "colgroup" => [count(p, n, "span", 1, 1000) as u16, 1],
+        _ => [1, 1],
+    }
+}
+
+/// What an element is and how large by itself. It is told in `wait` if a picture
+/// that comes can change that.
+pub fn of(
+    vm: &mut Vm,
+    fonts: &dyn Fonts,
+    n: NodeId,
+    d: &Dress,
+    wait: &mut HashSet<NodeId>,
+) -> (Kind, Inside) {
+    let kids = (Kind::Box, Inside::Kids);
+    let p = page(vm);
+    let Some(e) = p.dom.element(n) else {
+        return kids;
+    };
+    let tag = e.name.local.clone();
+    if e.name.ns == ns!(svg) {
+        return match &*tag {
+            "svg" => (drawing(vm, n, d.look.style.font.size), Inside::Nothing),
+            _ => kids,
+        };
+    }
+    if e.name.ns != ns!(html) {
+        return kids;
+    }
+    let style = &d.look.style;
+    let em = style.font.size;
+    let line = text::line_height(fonts, &d.look);
+    // Fields are measured by the width of a usual letter.
+    let letter = fonts.width(&style.font, "0");
+    let kind = match &*tag {
+        "br" => Kind::Break,
+        "wbr" => Kind::MayBreak,
+        "img" => match crate::image::words_for(p, n) {
+            Some(t) => return (Kind::Box, Inside::Text(t)),
+            None => picture(vm, n),
+        },
+        "canvas" => {
+            let size = [
+                number(p, n, "width").unwrap_or(300.0),
+                number(p, n, "height").unwrap_or(150.0),
+            ];
+            Kind::Replaced(Natural {
+                size: size.map(Some),
+                ratio: (size[0] > 0.0 && size[1] > 0.0).then(|| size[0] / size[1]),
+            })
+        }
+        "video" => poster(vm, n, wait).unwrap_or_else(|| fixed(300.0, 150.0)),
+        "audio" => fixed(300.0, 54.0),
+        "iframe" | "embed" => fixed(300.0, 150.0),
+        "object" => {
+            let has = |a: &str| p.dom.has_attr(n, &LocalName::from(a));
+            match has("data") && crate::frame::shown_in(p, n).is_some() {
+                true => fixed(300.0, 150.0),
+                false => return kids,
+            }
+        }
+        "progress" => fixed(10.0 * em, em),
+        "meter" => fixed(5.0 * em, em),
+        "textarea" => {
+            let cols = count(p, n, "cols", 20, 10_000) as f32;
+            let rows = count(p, n, "rows", 2, 10_000) as f32;
+            // With the room for a bar to scroll by.
+            fixed((cols * letter).ceil() + 16.0, rows * line)
+        }
+        "select" => {
+            // Its words stand close, whatever lines are like around it.
+            let m = *text::metrics(fonts, &d.look);
+            let close = m.ascent.round() + m.descent.round();
+            let options = crate::choice::options_of(&p.dom, n);
+            let several = p.dom.has_attr(n, &local_name!("multiple"));
+            let rows = count(p, n, "size", if several { 4 } else { 1 }, 10_000);
+            let widest = options.iter().take(500).map(|&o| {
+                let t = crate::choice::label_of(&p.dom, o).to_str().to_string();
+                text::width(fonts, &style.font, &t)
+            });
+            let widest = widest.fold(0.0, f32::max).ceil();
+            match rows > 1 || several {
+                true => fixed(widest + 4.0, rows as f32 * (close + 2.0)),
+                false => {
+                    // Without its own looks it has no arrow, and lines like
+                    // any other text.
+                    match d.bare {
+                        true => fixed(widest, line),
+                        false => fixed(widest + 16.0, close + 2.0),
+                    }
+                }
+            }
+        }
+        "input" => {
+            // Letters are narrower on average than a zero, but where all are
+            // the same.
+            let narrow = fonts.width(&style.font, "i") == letter;
+            let letter = if narrow { letter } else { em * 0.521_25 };
+            return input(vm, n, line, letter, d.bare);
+        }
+        _ => return kids,
+    };
+    (kind, Inside::Nothing)
+}
+fn input(vm: &mut Vm, n: NodeId, line: f32, letter: f32, bare: bool) -> (Kind, Inside) {
+    let p = page(vm);
+    let ty = forms::input_type(&p.dom, n);
+    let kind = match ty {
+        // A box like any other, in which pages draw a tick of their own.
+        Type::Checkbox | Type::Radio if bare => return (Kind::Box, Inside::Kids),
+        Type::Checkbox | Type::Radio => fixed(13.0, 13.0),
+        Type::Range => fixed(129.0, 16.0),
+        Type::Color => fixed(42.0, 21.0),
+        Type::Image => picture(vm, n),
+        Type::File => fixed(253.0, line + 6.0),
+        Type::Date | Type::Month | Type::Week => fixed(14.6 * letter, line),
+        Type::Time => fixed(11.9 * letter, line),
+        Type::DateTime => fixed(25.0 * letter, line),
+        Type::Submit | Type::Reset | Type::Button => {
+            let given = p.dom.attr(n, &local_name!("value"));
+            let text = match (given, ty) {
+                (Some(t), _) => t.to_str().to_string(),
+                (None, Type::Submit) => "Submit".into(),
+                (None, Type::Reset) => "Reset".into(),
+                _ => String::new(),
+            };
+            // One without a name is as high as one with a name: this takes
+            // no width, but makes a line.
+            let text = match text.is_empty() {
+                true => "\u{200b}".into(),
+                false => text,
+            };
+            return (Kind::Box, Inside::Text(text));
+        }
+        _ => {
+            let sized = !matches!(ty, Type::Number);
+            let size = match sized {
+                true => count(p, n, "size", 20, 10_000) as f32,
+                false => 20.0,
+            };
+            fixed(size * letter, line)
+        }
+    };
+    (kind, Inside::Nothing)
+}
+/// A picture that styles put before or after an element.
+pub fn picture_at(vm: &mut Vm, address: &str) -> Kind {
+    use crate::scene::pictures::{Gallery, Of};
+    let art = Of(vm).art(address);
+    let (size, ratio) = art.map_or(([Some(0.0); 2], None), |a| a.natural());
+    Kind::Replaced(Natural { size, ratio })
+}
+/// The picture that a film shows before it runs, once it is there.
+fn poster(vm: &mut Vm, n: NodeId, wait: &mut HashSet<NodeId>) -> Option<Kind> {
+    use crate::scene::pictures::{is_on, Gallery, Of};
+    let address = crate::image::poster(vm, n).filter(|_| is_on(vm))?;
+    wait.insert(n);
+    let (size, ratio) = Of(vm).art(&address)?.natural();
+    Some(Kind::Replaced(Natural { size, ratio }))
+}
+fn picture(vm: &mut Vm, n: NodeId) -> Kind {
+    let p = page(vm);
+    // Before it has come, its attributes tell its shape.
+    let by = crate::image::measured(p, n);
+    let given = [number(p, by, "width"), number(p, by, "height")];
+    let by_words = match given {
+        [Some(w), Some(h)] if w > 0.0 && h > 0.0 => Some(w / h),
+        _ => None,
+    };
+    match crate::image::natural_size(p, n) {
+        Some((size, shaped)) => {
+            let [w, h] = size.map(|x| x as f32);
+            Kind::Replaced(Natural {
+                size: [Some(w), Some(h)],
+                ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h).or(by_words),
+            })
+        }
+        None => Kind::Replaced(Natural {
+            size: [Some(0.0), Some(0.0)],
+            ratio: by_words,
+        }),
+    }
+}
+fn drawing(vm: &mut Vm, n: NodeId, em: f32) -> Kind {
+    let p = page(vm);
+    let attr = |name: &str| {
+        p.dom
+            .attr(n, &LocalName::from(name))
+            .map(|t| t.to_str().to_string())
+    };
+    let one = |name: &str| {
+        let t = attr(name)?;
+        let (x, unit) = crate::svg::shape::number(&t)?;
+        let unit = unit.trim();
+        if unit == "%" {
+            return None;
+        }
+        Some((x * crate::svg::shape::dots(unit, f64::from(em), 0.0)?) as f32)
+    };
+    let (w, h) = (one("width"), one("height"));
+    let frame = attr("viewBox").map(|t| crate::svg::numbers(&t));
+    let ratio = match (w, h, frame.as_deref()) {
+        (Some(w), Some(h), _) if w > 0.0 && h > 0.0 => Some(w / h),
+        (_, _, Some(&[_, _, w, h])) if w > 0.0 && h > 0.0 => Some((w / h) as f32),
+        _ => None,
+    };
+    Kind::Replaced(Natural {
+        size: [w, h],
+        ratio,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::net::{Arrival, Net, Request};
+    use crate::scene::pictures::Decoder;
+    use crate::{LivePage, Options};
+    use kobo_paint::scene::Image;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    /// Every address is that of a picture, but those that say otherwise.
+    #[derive(Default)]
+    struct Pictures(Vec<(u64, Arrival)>);
+    impl Net for Pictures {
+        fn start(&mut self, id: u64, request: Request) {
+            self.0.push(match request.url.ends_with("none") {
+                true => (id, Arrival::Failed("it is not there".into())),
+                false => (id, Arrival::Picture(40, 20)),
+            });
+        }
+        fn cancel(&mut self, _: u64) {}
+        fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
+            self.0.pop()
+        }
+        fn busy(&self) -> bool {
+            !self.0.is_empty()
+        }
+    }
+    struct Nobody;
+    impl Decoder for Nobody {
+        fn decode(&mut self, _: &str, _: Option<&[u8]>, _: [u32; 2], _: bool) -> Option<Image> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_film_has_the_usual_size_until_the_picture_before_it_is_there() {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let mut p = LivePage::new("https://example.com/", options, Box::<Pictures>::default());
+        p.set_decoder(Box::new(Nobody));
+        p.read("<!doctype html><video id=v></video><video id=w poster=none></video>");
+        p.end();
+        let mut sizes = |change: &str| {
+            let ask = "[v, w].map(e => e.offsetWidth + ' ' + e.offsetHeight).join()";
+            let first = p.eval(&format!("{change}; {ask}")).expect("it answers");
+            for _ in 0..50 {
+                p.step(Duration::ZERO);
+            }
+            [first, p.eval(ask).expect("it answers")]
+        };
+        assert_eq!(sizes(""), ["300 150,300 150"; 2]);
+        assert_eq!(
+            sizes("v.poster = 'a'"),
+            ["300 150,300 150", "40 20,300 150"]
+        );
+        assert_eq!(sizes("v.poster = ''"), ["300 150,300 150"; 2]);
+    }
+}

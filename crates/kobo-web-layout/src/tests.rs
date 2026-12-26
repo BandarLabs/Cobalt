@@ -28,7 +28,9 @@ fn text_of_piece(piece: &Piece) -> String {
             .map(|row| row.cells.join(" "))
             .collect::<Vec<_>>()
             .join(" "),
-        Piece::Rule | Piece::Picture { .. } | Piece::Form { .. } => String::new(),
+        Piece::Rule | Piece::Picture { .. } | Piece::Form { .. } | Piece::Buttons(_) => {
+            String::new()
+        }
     }
 }
 

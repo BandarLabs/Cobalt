@@ -30,12 +30,15 @@ mod arrival_timing;
 mod browser_chrome;
 mod bundled_pair_adapter;
 mod css_stage;
+mod decoder;
 mod downloads;
 mod forms;
+mod glass;
 #[cfg(test)]
 mod hn_tests;
 mod image_supply;
 mod inline_field;
+mod left_out;
 mod live;
 mod local_art;
 mod native_font_adapter;
@@ -48,6 +51,7 @@ mod renderer;
 #[cfg(test)]
 mod s0_native;
 mod saved;
+mod scripted;
 mod search;
 mod sheet_supply;
 mod svg_image;
@@ -56,6 +60,9 @@ use css_stage::CssStage;
 use inline_field::InlineField;
 use pictures::Pictures;
 use saved::{Heard, Saved};
+
+/// Where the choice about advertising and tracking is kept.
+const BLOCKS_ADS: &str = "browser-block-ads";
 
 /// Where the sample pages live. `.invalid` can never be a real host, so a
 /// sample address can never be confused with a page on the web.
@@ -191,6 +198,8 @@ enum View {
     Sections(usize),
     /// The navigation choices where the reader switch uses a bar slot.
     Navigate,
+    /// What the owner can choose for all pages.
+    Settings,
     Bookmarks(usize),
     Recent(usize),
     /// One form, at this screen of its controls.
@@ -209,6 +218,14 @@ enum View {
     /// The reviewed form and the submit button that requested the write.
     PostConfirm(usize, Option<usize>),
     PostFailed(Failure),
+}
+
+/// A page that is asked for next.
+enum Next {
+    /// With where history was before a step whose page this is.
+    Get(Url, Option<usize>),
+    /// With what a form sends.
+    Post(Url, String),
 }
 
 /// A fetch in flight, and what to do with history when it lands.
@@ -310,6 +327,10 @@ enum LibraryState {
     ConfirmClear,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is about another part of the screen, and any two may be set"
+)]
 struct Browser {
     history: History,
     /// History depth at which Back returns to the app that opened this link.
@@ -320,12 +341,34 @@ struct Browser {
     companion: renderer::Companion,
     render_after_pairing: Option<Url>,
     live: Option<live::Session>,
+    /// The page being read, when it has scripts of its own to run.
+    scripted: Option<scripted::Scripted>,
+    /// The page as its styles have it, while its engine is running.
+    glass: Option<glass::Glass>,
+    /// Whether the page in front is painted from its own styles, or will be
+    /// once its engine has it. Its text then has no need of pictures.
+    to_paint: bool,
+    /// The reader asked for plain text in place of that.
+    plain: bool,
+    /// The page of the document it opened at, until pages are turned.
+    opened_at: Option<usize>,
+    /// What pages have asked to be remembered while Browse is open.
+    kept: scripted::Kept,
+    /// What those scripts made of the page while somebody was typing.
+    changed_page: Option<String>,
+    /// A field that was changed on the page itself, for its scripts to hear of.
+    changed_form: Option<usize>,
     optional_font: Option<kobo_sdk::ShelfDownload>,
     library: Library,
     library_state: LibraryState,
     menu_open: bool,
     zoom_panel: bool,
     home_page: Option<Url>,
+    /// Whether pages go without advertising and tracking. The page in front
+    /// has it too, so that what it asks for next follows the switch.
+    blocks_ads: std::rc::Rc<std::cell::Cell<bool>>,
+    /// What the switch said when the page in front was asked for.
+    page_blocks_ads: bool,
     opening_home: bool,
     zoom: u16,
     scroll_places: std::collections::BTreeMap<String, (u16, u32)>,
@@ -336,6 +379,9 @@ struct Browser {
     form_entry: InlineField,
     editing: Option<(usize, usize)>,
     pending: Option<Pending>,
+    /// What is asked for as soon as there is a place for a task: the requests
+    /// of the page that was left keep theirs until their end is confirmed.
+    next: Option<Next>,
     /// Where history was before a Back or Forward whose page is being loaded.
     stepped_from: Option<usize>,
     /// The last page that failed, for Retry.
@@ -389,12 +435,23 @@ impl Default for Browser {
             companion: renderer::Companion::default(),
             render_after_pairing: None,
             live: None,
+            scripted: None,
+            glass: None,
+            // Most tests are about the text, those of painted pages say so.
+            to_paint: false,
+            plain: cfg!(test),
+            opened_at: None,
+            kept: scripted::Kept::default(),
+            changed_page: None,
+            changed_form: None,
             optional_font: None,
             library: Library::default(),
             library_state: LibraryState::Loading,
             menu_open: false,
             zoom_panel: false,
             home_page: None,
+            blocks_ads: std::rc::Rc::new(std::cell::Cell::new(true)),
+            page_blocks_ads: true,
             opening_home: !samples_enabled(),
             zoom: 100,
             scroll_places: BTreeMap::default(),
@@ -404,6 +461,7 @@ impl Default for Browser {
             form_entry: InlineField::new(kobo_ui::FieldKind::Text),
             editing: None,
             pending: None,
+            next: None,
             stepped_from: None,
             retry: None,
             pager: None,
@@ -548,6 +606,9 @@ impl Browser {
                 self.history.return_to(position);
             }
         }
+        if let Some(Next::Get(_, Some(position))) = self.next.take() {
+            self.history.return_to(position);
+        }
         if let Some(pending) = self.pending.take() {
             self.companion.cancel(context);
             context.cancel(pending.task);
@@ -676,7 +737,454 @@ impl Browser {
         })
     }
 
+    /// Runs the scripts of the page that has just arrived, if it has any.
+    /// `kept` is what to say above a copy that comes off the shelf.
+    fn run_scripts(
+        &mut self,
+        context: &mut Context,
+        url: &Url,
+        bytes: &[u8],
+        came_back: bool,
+        kept: Option<&str>,
+    ) {
+        self.end_scripts(context);
+        // As text, a kept copy is shown as it was, and at once.
+        if kept.is_some() && self.plain {
+            return;
+        }
+        // Plain text needs the engine only for what scripts put there.
+        if sample(url).is_some() || (self.plain && !scripted::wanted(bytes)) {
+            return;
+        }
+        let mut page = scripted::Scripted::new(
+            url,
+            bytes,
+            &context.metrics(),
+            self.zoom,
+            self.pictures.colour(),
+            self.kept.clone(),
+            std::rc::Rc::clone(&self.blocks_ads),
+        );
+        self.page_blocks_ads = self.blocks_ads.get();
+        if let Some(note) = kept {
+            page.say_it_is_kept(note);
+        }
+        page.begin(context);
+        self.scripted = Some(page);
+        self.to_paint = true;
+        // Back leads to where the page was left, not to where it opens.
+        self.opened_at = self
+            .loaded
+            .as_ref()
+            .filter(|_| !came_back)
+            .map(|loaded| loaded.page);
+        // A page that its scripts have yet to fill in has nothing to read.
+        // One that is about to be painted would show twice, first as text.
+        if !self.plain || self.loaded.as_ref().is_some_and(needs_scripts) {
+            self.view = View::Loading(url.clone());
+            self.clock.start(context);
+        }
+    }
+
+    /// Brings what a form says now to the page's own controls, whose scripts
+    /// may answer to each change.
+    fn tell_form(&mut self, context: &mut Context, index: usize) {
+        let (Some(loaded), Some(page)) = (&self.loaded, &mut self.scripted) else {
+            return;
+        };
+        if let Some(form) = forms::forms(&loaded.document.blocks).get(index) {
+            page.fill(context, &forms::entries(form));
+        }
+    }
+
+    /// Has the page send the form itself. False when it has no scripts, or
+    /// they have stopped, and Browse has to.
+    fn page_sends_form(
+        &mut self,
+        context: &mut Context,
+        index: usize,
+        submit: Option<usize>,
+    ) -> bool {
+        self.tell_form(context, index);
+        let (Some(loaded), Some(page)) = (&self.loaded, &mut self.scripted) else {
+            return false;
+        };
+        let news = forms::forms(&loaded.document.blocks)
+            .get(index)
+            .and_then(|form| forms::sender(form, submit))
+            .and_then(|node| page.send_form(context, node));
+        let Some(news) = news else { return false };
+        self.view = View::Page;
+        self.page_news(context, news);
+        true
+    }
+
+    /// Lets the page's scripts have a tap first. What comes back is a link
+    /// they were not there to hear of, for Browse to follow by itself.
+    fn tap_link(&mut self, context: &mut Context, target: Url) -> Option<Url> {
+        let Some((node, own)) = kobo_page::snapshot::unmark(&target.to_string()) else {
+            return Some(target);
+        };
+        let news = self
+            .scripted
+            .as_mut()
+            .and_then(|page| page.tap(context, node));
+        match news {
+            Some(news) => {
+                self.page_news(context, news);
+                None
+            }
+            None => own.and_then(|own| Url::parse(&own).ok()),
+        }
+    }
+
+    fn end_scripts(&mut self, context: &mut Context) {
+        self.changed_page = None;
+        self.to_paint = false;
+        self.glass = None;
+        if let Some(mut page) = self.scripted.take() {
+            page.end(context);
+        }
+    }
+
+    /// Takes over the address that scripts gave the page without leaving it.
+    fn follow_address(&mut self) {
+        if let (Some(page), Some(loaded)) = (&self.scripted, &mut self.loaded) {
+            if page.url != loaded.url && page.url.origin() == loaded.url.origin() {
+                self.history.renamed(&page.url);
+                loaded.url = page.url.clone();
+            }
+        }
+    }
+
+    /// Steps within the page, if its scripts have made steps of their own.
+    fn page_travels(&mut self, context: &mut Context, by: i32) -> bool {
+        self.pending.is_none()
+            && matches!(self.view, View::Page)
+            && self
+                .scripted
+                .as_mut()
+                .is_some_and(|page| page.travel(context, by))
+    }
+
+    /// Hands an answer to the page's scripts if it is one of theirs.
+    fn page_task(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> bool {
+        if let Some(news) = self
+            .scripted
+            .as_mut()
+            .and_then(|page| page.on_task(context, task, outcome))
+        {
+            self.shelve_sheets(context);
+            self.page_news(context, news);
+            return true;
+        }
+        false
+    }
+
+    /// Keeps the sheets that have come, and gets those off the shelf that a
+    /// kept copy could not have from the network.
+    fn shelve_sheets(&mut self, context: &mut Context) {
+        let Some(page) = &mut self.scripted else {
+            return;
+        };
+        for (url, bytes) in page.sheets() {
+            self.saved.keep_sheet(context, &url, &bytes);
+        }
+        for url in page.missed() {
+            if !self.saved.read(context, &saved::sheet_key(&url)) {
+                self.sheet_off_shelf(context, &url, None);
+            }
+        }
+    }
+
+    /// A page without its sheets is a long list of everything it holds, which
+    /// is worse to read than its text as Browse sets it.
+    fn sheet_off_shelf(&mut self, context: &mut Context, url: &str, bytes: Option<Vec<u8>>) {
+        if bytes.is_none() && matches!(self.view, View::Loading(_)) && self.pending.is_none() {
+            self.end_scripts(context);
+            self.clock.stop(context);
+            self.view = View::Page;
+            self.show(context);
+            return;
+        }
+        let page = self.scripted.as_mut();
+        if let Some(news) = page.map(|page| page.off_shelf(context, url, bytes)) {
+            self.page_news(context, news);
+        }
+    }
+
+    /// Does what the page's scripts came to.
+    fn page_news(&mut self, context: &mut Context, news: scripted::News) {
+        use scripted::News;
+        self.follow_address();
+        match news {
+            News::Nothing => {}
+            News::Page(html) => {
+                self.paint_page(context);
+                self.scripts_changed(context, html);
+            }
+            News::Look => {
+                self.paint_page(context);
+                if self.on_glass() {
+                    self.show(context);
+                }
+            }
+            News::Go(url) => self.open(context, &url),
+            News::Post(url, kind, body) if kind == "application/x-www-form-urlencoded" => {
+                self.submit_target(context, forms::Target::Post(url, body));
+            }
+            News::Post(..) => {
+                self.view = View::FormUnavailable(
+                    "This form sends files or another kind of data that Browse cannot send.".into(),
+                );
+                self.show(context);
+            }
+            News::Reload => {
+                if let Some(url) = self.loaded.as_ref().map(|page| page.url.clone()) {
+                    self.fetch(context, &url, Some(self.history.position()));
+                    self.show(context);
+                }
+            }
+            News::Travel(steps) => {
+                self.stepped_from = Some(self.history.position());
+                let go = match steps {
+                    -1 => self.history.back(),
+                    1 => self.history.forward(),
+                    _ => Go::Stay,
+                };
+                self.carry_out(context, go);
+            }
+        }
+    }
+
+    /// Has the page painted as it is now.
+    fn paint_page(&mut self, context: &mut Context) {
+        let Some(page) = self.scripted.as_mut().filter(|page| !page.too_heavy) else {
+            return;
+        };
+        let metrics = context.metrics();
+        let wide = page.wide();
+        match &mut self.glass {
+            Some(glass) if glass.is_for(&metrics, self.zoom, wide) => {
+                if let Some(scene) = page.scene() {
+                    glass.change(scene);
+                }
+            }
+            old => {
+                // The same part of the page stays in front of the reader as
+                // it is enlarged, as near as its height tells.
+                let part = old.as_ref().map(glass::Glass::part);
+                *old = page.glass(&metrics, self.zoom);
+                if let (Some(glass), Some(part)) = (old, part) {
+                    glass.go_to_part(part);
+                }
+            }
+        }
+        if self.glass.is_none() {
+            self.show_as_text(context);
+            return;
+        }
+        self.to_paint = true;
+        // Last, as a script may scroll to what it has only just put there.
+        let goes_to = self.scripted.as_mut().and_then(scripted::Scripted::goes_to);
+        if let (Some(glass), Some(top)) = (&mut self.glass, goes_to) {
+            glass.go_to(top);
+        }
+    }
+
+    /// The page cannot be painted, and its text is shown with its pictures.
+    fn show_as_text(&mut self, context: &mut Context) {
+        self.glass = None;
+        if std::mem::replace(&mut self.to_paint, false) {
+            self.fetch_pictures(context);
+        }
+    }
+
+    /// Whether what is on the screen is the painted page.
+    fn on_glass(&self) -> bool {
+        self.glass.is_some()
+            && !self.plain
+            && self.loaded.as_ref().is_some_and(|page| page.full.is_none())
+            && matches!(self.view, View::Page)
+            && !self.form_entry.is_open()
+    }
+
+    /// Turns the painted page, or passes a tap on it to the page itself.
+    fn glass_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if !self.on_glass() || self.address.is_open() || self.pending.is_some() {
+            return false;
+        }
+        let Some(glass) = self.glass.as_mut() else {
+            return false;
+        };
+        let forward = action == action_id("next-page")
+            || action == action_id(kobo_ui::PageTurns::SCROLL_DOWN);
+        let back = action == action_id("previous-page")
+            || kobo_ui::PageTurns::scroll_fraction(action).is_some();
+        if forward || back {
+            if glass.turn(forward) {
+                let top = glass.top();
+                if let Some(page) = &mut self.scripted {
+                    page.scrolled(context, top);
+                }
+            } else if let (true, Some(page)) = (forward, &mut self.scripted) {
+                page.go_on(glass.bottom());
+            }
+            return true;
+        }
+        if let Some(fraction) = action.browser_scroll() {
+            glass.go_to_part(f32::from(fraction) / f32::from(u16::MAX));
+            let top = glass.top();
+            if let Some(page) = &mut self.scripted {
+                page.scrolled(context, top);
+            }
+            return true;
+        }
+        let Some(target) = glass.target(action) else {
+            return false;
+        };
+        let (node, kind) = (target.node, target.kind);
+        self.menu_open = false;
+        if matches!(
+            kind,
+            kobo_paint::scene::TargetKind::Entry | kobo_paint::scene::TargetKind::Choice
+        ) && self.fill_in_on_glass(node)
+        {
+            return true;
+        }
+        let news = self
+            .scripted
+            .as_mut()
+            .and_then(|page| page.tap(context, node));
+        if let Some(news) = news {
+            self.page_news(context, news);
+        }
+        true
+    }
+
+    /// Opens the keyboard or the choices for a control of the painted page.
+    fn fill_in_on_glass(&mut self, node: u32) -> bool {
+        let Some(loaded) = &self.loaded else {
+            return false;
+        };
+        let blocks = &loaded.document.blocks;
+        let Some((index, at)) = forms::find_control(blocks, node) else {
+            return false;
+        };
+        let field = forms::forms(blocks)
+            .get(index)
+            .and_then(|form| form.fields.get(at));
+        match field {
+            Some(Field::Text { value, .. } | Field::TextArea { value, .. }) => {
+                self.editing = Some((index, at));
+                self.form_entry.open_with(value.clone());
+                true
+            }
+            Some(Field::Select { radio: false, .. }) => {
+                self.view = View::Options(index, at, 0);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether Return in this form sends it: it has one field, by itself or
+    /// on a painted page, where no other button of it is on the screen.
+    fn return_sends(&self, index: usize) -> bool {
+        self.stands_alone(index)
+            || (self.glass.is_some()
+                && !self.plain
+                && self.loaded.as_ref().is_some_and(|loaded| {
+                    forms::forms(&loaded.document.blocks)
+                        .get(index)
+                        .is_some_and(|form| forms::asks_one_thing(form))
+                }))
+    }
+
+    /// Shows a change that came while something else was on the screen.
+    fn show_changed_page(&mut self, context: &mut Context) {
+        if matches!(self.view, View::Page) {
+            if let Some(html) = self.changed_page.take() {
+                self.scripts_changed(context, html);
+            }
+        }
+    }
+
+    /// Shows what the page's scripts have made of it, at the same place.
+    fn scripts_changed(&mut self, context: &mut Context, html: String) {
+        let waiting = matches!(self.view, View::Loading(_)) && self.pending.is_none();
+        let reading = matches!(self.view, View::Page)
+            && !self.address.is_open()
+            && !self.form_entry.is_open()
+            && !self.menu_open
+            && !self.zoom_panel;
+        if !waiting && !reading {
+            self.changed_page = Some(html);
+            return;
+        }
+        self.changed_page = None;
+        let Some(url) = self.scripted.as_ref().map(|page| page.url.clone()) else {
+            return;
+        };
+        if waiting {
+            self.clock.stop(context);
+        }
+        self.view = View::Page;
+        // The page numbers of a changed page mean nothing, so a reader who has
+        // turned pages is taken back to the text that was in front of them.
+        // Before that it is a page that is still arriving, and opens like one.
+        let reading = self
+            .loaded
+            .as_ref()
+            .filter(|loaded| !waiting && self.opened_at != Some(loaded.page))
+            .map(Reading::of);
+        if self.opened_at.is_some() {
+            self.history.set_position(0, None);
+        }
+        self.show_document_noted(context, &url, html.as_bytes(), None, None);
+        if let Some(reading) = reading {
+            let place = self
+                .loaded
+                .as_ref()
+                .and_then(|loaded| Some(reading.find(loaded)? + loaded.lead));
+            let page = place.and_then(|place| self.place_page(context, place));
+            self.turn_to(context, page.unwrap_or(0));
+            self.opened_at = None;
+        } else {
+            self.opened_at = self.loaded.as_ref().map(|loaded| loaded.page);
+        }
+        self.show(context);
+    }
+
+    /// Moves the bar that says how long a page has been on its way. False when
+    /// the answer was for something else.
+    fn clock_task(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> bool {
+        let previous_step = self.loading_step();
+        if !self.clock.on_task(context, task, outcome) {
+            return false;
+        }
+        let waits = matches!(self.view, View::Loading(_))
+            || self.live.as_ref().is_some_and(live::Session::starting);
+        if waits && !self.address.is_open() && self.loading_step() != previous_step {
+            self.show(context);
+        }
+        true
+    }
+
+    /// Asks for the page that had to wait for a place.
+    fn ask_for_next(&mut self, context: &mut Context) {
+        match self.next.take() {
+            Some(Next::Get(url, stepped_from)) => self.fetch(context, &url, stepped_from),
+            Some(Next::Post(url, body)) => {
+                self.submit_target(context, forms::Target::Post(url, body));
+            }
+            None => {}
+        }
+    }
+
     fn begin_navigation(&mut self, context: &mut Context) {
+        self.end_scripts(context);
+        self.next = None;
         self.render_after_pairing = None;
         self.forget_reading();
         if let Some(pending) = self.pending.take() {
@@ -703,7 +1211,7 @@ impl Browser {
                 self.begin_navigation(context);
                 let task = context.spawn(Task::Post {
                     url: url.to_string(),
-                    body,
+                    body: body.clone(),
                     content_type: "application/x-www-form-urlencoded".into(),
                     credential: None,
                     headers: vec![Header::new("Accept", fetch::ACCEPT)],
@@ -722,9 +1230,8 @@ impl Browser {
                     self.clock.stop(context);
                     self.clock.start(context);
                 } else {
-                    self.view = View::FormUnavailable(
-                        "Could not start the request. Nothing was sent.".into(),
-                    );
+                    self.view = View::Loading(url.clone());
+                    self.next = Some(Next::Post(url, body));
                 }
                 self.show(context);
             }
@@ -735,24 +1242,22 @@ impl Browser {
         self.begin_navigation(context);
         // Pairing is permission to offer JavaScript, never to share navigation.
         let report_address = archive::Page::for_url(url).is_none();
-        let task = Self::direct(context, url, report_address);
-        match task {
-            Some(task) => {
-                self.pending = Some(Pending {
-                    report_address,
-                    post: false,
-                    refreshes: 0,
-                    task,
-                    url: url.clone(),
-                    stepped_from,
-                });
-                self.view = View::Loading(url.clone());
-                // A new request is a new wait.
-                self.clock.stop(context);
-                self.clock.start(context);
-            }
-            None => self.failed(context, url, Failure::Unreachable, stepped_from),
-        }
+        self.view = View::Loading(url.clone());
+        let Some(task) = Self::direct(context, url, report_address) else {
+            self.next = Some(Next::Get(url.clone(), stepped_from));
+            return;
+        };
+        self.pending = Some(Pending {
+            report_address,
+            post: false,
+            refreshes: 0,
+            task,
+            url: url.clone(),
+            stepped_from,
+        });
+        // A new request is a new wait.
+        self.clock.stop(context);
+        self.clock.start(context);
     }
 
     fn failed(
@@ -820,7 +1325,11 @@ impl Browser {
 
     fn arrived(&mut self, context: &mut Context, pending: &Pending, body: &[u8]) {
         let adapted = archive::Page::for_url(&pending.url).and_then(|page| page.render(body));
-        let article = wikipedia::article(&pending.url, body);
+        // Painted, the page has its own order and brings its own menus.
+        let article = self
+            .plain
+            .then(|| wikipedia::article(&pending.url, body))
+            .flatten();
         let body = adapted.as_deref().or(article.as_deref()).unwrap_or(body);
         if self.display(
             context,
@@ -880,7 +1389,13 @@ impl Browser {
                         self.observation_input =
                             Some(arrival_observation::ObservationInput::Markup { len: body.len() });
                     }
+                    let kept = note.clone();
+                    self.to_paint = !self.plain && sample(&url).is_none();
                     self.show_document_noted(context, &url, body, note, None);
+                    self.view = View::Page;
+                    let came_back = stepped_from.is_some();
+                    self.run_scripts(context, &url, body, came_back, kept.as_deref());
+                    return true;
                 }
                 self.view = View::Page;
                 true
@@ -910,6 +1425,10 @@ impl Browser {
                         self.open(context, &url);
                     }
                 }
+                return;
+            }
+            if key == BLOCKS_ADS {
+                self.blocks_ads.set(value.as_deref() != Some(b"off"));
                 return;
             }
             if key == "browser-library" && self.library_state == LibraryState::Loading {
@@ -944,6 +1463,14 @@ impl Browser {
         }
         match self.saved.heard(context, from, result) {
             Heard::Elsewhere | Heard::Handled => {}
+            Heard::Read {
+                url: key, bytes, ..
+            } if key.starts_with("sheet ") => {
+                self.sheet_off_shelf(context, &key["sheet ".len()..], Some(bytes));
+            }
+            Heard::Unreadable { url: key } if key.starts_with("sheet ") => {
+                self.sheet_off_shelf(context, &key["sheet ".len()..], None);
+            }
             Heard::Read {
                 url: key, bytes, ..
             } if self.pictures.reads(&key) => {
@@ -1152,8 +1679,11 @@ impl Browser {
             self.sheets.begin(context, &census);
         }
         // Avoid paginating hundreds of menu links to reach an article.
-        // Keep the full document available through the Reader switch.
-        let article = restore == 0
+        // Keep the full document available through the Reader switch. A page
+        // that is to be painted shows its own order, and a trimmed one would
+        // stand in the way of that.
+        let article = !self.to_paint
+            && restore == 0
             && lead == 0
             && url.fragment().is_none()
             && initial.is_none()
@@ -1703,7 +2233,7 @@ impl Browser {
         let document = &self.loaded.as_ref()?.document;
         let main = document.main.clone()?;
         // A lead photograph belongs with the story, before its first line.
-        if has_lead_photo(document) {
+        if has_lead_photo(document) || titled_before(document, &main) {
             return Some(0);
         }
         // Skipping a short header is useful. Searching through a long menu
@@ -1986,7 +2516,10 @@ impl Browser {
     }
 
     fn fetch_pictures(&mut self, context: &mut Context) {
-        if self.panel.is_some() {
+        // A painted page fetches its own.
+        let painted = self.to_paint && !self.plain;
+        let whole = self.loaded.as_ref().is_some_and(|page| page.full.is_none());
+        if self.panel.is_some() || (painted && whole) {
             return;
         }
         let Some(loaded) = self.loaded.as_ref() else {
@@ -2132,7 +2665,9 @@ impl Browser {
                     }
                 });
                 if let Some(index) = selected {
-                    self.view = View::Form(index, 0);
+                    if !self.fill_in_alone(index) {
+                        self.view = View::Form(index, 0);
+                    }
                     return true;
                 }
             }
@@ -2205,6 +2740,61 @@ impl Browser {
         false
     }
 
+    /// Whether a form is one field that the page's scripts use by itself.
+    fn stands_alone(&self, index: usize) -> bool {
+        self.loaded.as_ref().is_some_and(|loaded| {
+            forms::forms(&loaded.document.blocks)
+                .get(index)
+                .is_some_and(|form| form.stands_alone())
+        })
+    }
+
+    /// Fills in a field that stands alone, on the page itself. False for a
+    /// form that has a screen of its own.
+    fn fill_in_alone(&mut self, index: usize) -> bool {
+        if !self.stands_alone(index) {
+            return false;
+        }
+        let field = self
+            .loaded
+            .as_mut()
+            .and_then(|loaded| forms::form_mut(&mut loaded.document.blocks, index))
+            .and_then(|form| form.fields.first_mut());
+        match field {
+            Some(
+                Field::Text {
+                    value,
+                    readonly: false,
+                    ..
+                }
+                | Field::TextArea {
+                    value,
+                    readonly: false,
+                    ..
+                },
+            ) => {
+                self.editing = Some((index, 0));
+                self.form_entry.open_with(value.clone());
+            }
+            Some(Field::Checkbox { checked, .. }) => {
+                *checked = !*checked;
+                self.changed_form = Some(index);
+            }
+            Some(Field::Select {
+                options,
+                chosen,
+                radio: true,
+                ..
+            }) if options.len() == 1 => {
+                *chosen = Some(0);
+                self.changed_form = Some(index);
+            }
+            Some(Field::Select { .. }) => self.view = View::Options(index, 0, 0),
+            _ => {}
+        }
+        true
+    }
+
     fn choose_option(
         &mut self,
         context: &Context,
@@ -2235,7 +2825,12 @@ impl Browser {
                 .find(|i| *i < options.len() && action_id(&format!("option-{i}")) == action)
             {
                 *chosen = Some(option);
-                self.view = View::Form(index, 0);
+                self.view = if self.stands_alone(index) {
+                    self.changed_form = Some(index);
+                    View::Page
+                } else {
+                    View::Form(index, 0)
+                };
                 return true;
             }
         }
@@ -2269,9 +2864,18 @@ impl Browser {
             self.show(context);
             return true;
         }
-        let to = form.and_then(|form| {
-            forms::get_url(form, selected.or_else(|| forms::default_submit(form)))
-        });
+        if self.page_sends_form(context, index, selected) {
+            self.show(context);
+            return true;
+        }
+        let Some(loaded) = self.loaded.as_ref() else {
+            return false;
+        };
+        let to = forms::forms(&loaded.document.blocks)
+            .get(index)
+            .and_then(|form| {
+                forms::get_url(form, selected.or_else(|| forms::default_submit(form)))
+            });
         if let Some(to) = to {
             self.open(context, &to);
         } else {
@@ -2313,6 +2917,19 @@ impl Browser {
     }
 
     fn page_mode_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        // Both views are there at once while the page's engine runs.
+        if self.glass.is_some()
+            && (action == action_id("page-view") || action == action_id("native-reader"))
+            && self.loaded.as_ref().is_some_and(|page| page.full.is_none())
+        {
+            self.plain = action == action_id("native-reader");
+            self.view = View::Page;
+            if self.plain {
+                context.drop_picture(page_mode::HANDLE);
+                self.fetch_pictures(context);
+            }
+            return true;
+        }
         if action == action_id("page-view") || action == action_id("native-reader") {
             self.clear_panel(context);
         }
@@ -2678,6 +3295,36 @@ impl Browser {
             live.show(context, self.loading_step());
             return;
         }
+        if self.on_glass() {
+            let wide = self.scripted.as_mut().map_or(1.0, scripted::Scripted::wide);
+            let zoomed = self
+                .glass
+                .as_ref()
+                .is_some_and(|glass| !glass.is_for(&context.metrics(), self.zoom, wide));
+            if zoomed {
+                if let Some(page) = &mut self.scripted {
+                    page.resize(context, self.zoom);
+                }
+                self.paint_page(context);
+            }
+            if let (Some(page), Some(glass)) = (&mut self.scripted, &mut self.glass) {
+                page.develop(glass);
+            }
+            let color = self.pictures.colour();
+            let keyboard = self.address.is_open().then(|| self.address.keyboard());
+            if self
+                .glass
+                .as_ref()
+                .is_some_and(|glass| glass.publish(context, color, keyboard))
+            {
+                context.set_screen(self.screen(&context.metrics()).build());
+                return;
+            }
+            if let (Some(page), Some(glass)) = (&mut self.scripted, &self.glass) {
+                page.too_heavy = glass.gave_up();
+            }
+            self.show_as_text(context);
+        }
         if matches!(self.view, View::Page) {
             self.restore_declined_article(context);
             if let (Some(panel), Some(loaded)) = (&mut self.panel, &self.loaded) {
@@ -2873,6 +3520,7 @@ impl Browser {
         // Form values are data, not address/search queries. Save whitespace
         // verbatim, including empty text when the reader clears a field.
         let typing = self.form_entry.press_verbatim(action);
+        let mut edited = None;
         match typing {
             Some(Typing::Submitted(value)) => {
                 if let (Some((index, field)), Some(loaded)) =
@@ -2885,6 +3533,7 @@ impl Browser {
                     {
                         *current = value;
                     }
+                    edited = Some(index);
                     if self.view == View::Page {
                         if let Some(panel) = self
                             .panel
@@ -2911,6 +3560,13 @@ impl Browser {
                 if max.is_some_and(|limit| units > limit && units > before_units) {
                     self.form_entry = before;
                 }
+            }
+        }
+        if let Some(index) = edited {
+            // Return in a field that stands alone is for the page's scripts,
+            // as it is on a keyboard.
+            if !self.return_sends(index) || !self.page_sends_form(context, index, None) {
+                self.tell_form(context, index);
             }
         }
         self.show(context);
@@ -3248,9 +3904,59 @@ impl Browser {
             )
     }
 
+    fn settings_screen(&self) -> ScreenBuilder {
+        ScreenBuilder::new("browser-settings")
+            .top_bar("Settings")
+            .top_bar_action("return", "Done")
+            .toggle(
+                "block-ads",
+                "Block ads and trackers",
+                "If a site doesn't work, try turning this off.",
+                self.blocks_ads.get(),
+            )
+    }
+
+    /// Whether this was for the settings.
+    fn settings_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if action == action_id("settings") {
+            if self.pending.is_some() || self.reading.is_some() {
+                self.stop(context);
+            }
+            self.menu_open = false;
+            self.zoom_panel = false;
+            self.view = View::Settings;
+        } else if self.view != View::Settings {
+            return false;
+        } else if action == action_id("block-ads") {
+            let on = !self.blocks_ads.get();
+            self.blocks_ads.set(on);
+            let word: &[u8] = if on { b"on" } else { b"off" };
+            context.store().save(BLOCKS_ADS, word.to_vec());
+        } else if action == action_id("back") || action == action_id("return") {
+            if self.loaded.is_none() {
+                self.view = View::Start;
+            } else {
+                self.view = View::Page;
+                // Whoever has turned the switch wants to see what it does to
+                // the page they came from.
+                if self.scripted.is_some() && self.page_blocks_ads != self.blocks_ads.get() {
+                    return self.browser_toolbar_action(context, action_id("reload"));
+                }
+            }
+        } else {
+            return false;
+        }
+        self.show(context);
+        true
+    }
+
     fn handle_form_return(&mut self, context: &mut Context, action: ActionId) -> bool {
         if let View::PostConfirm(index, selected) = self.view {
             if action == action_id("send-post") {
+                if self.page_sends_form(context, index, selected) {
+                    self.show(context);
+                    return true;
+                }
                 let target = self.loaded.as_ref().and_then(|loaded| {
                     let f = *forms::forms(&loaded.document.blocks).get(index)?;
                     forms::post_target(f, selected)
@@ -3392,6 +4098,7 @@ impl Browser {
                 ("bookmarks", "Bookmarks", "", Glyph::Bookmark),
                 ("recent", "History", "", Glyph::Clock),
                 ("downloads", "Downloads", "", Glyph::Download),
+                ("settings", "Settings", "", Glyph::Settings),
             ]);
         if samples {
             screen.fill().divider().rows([(
@@ -3469,7 +4176,13 @@ impl Browser {
         let Some(loaded) = &self.loaded else {
             return builder;
         };
-        let (position, last) = if let Some(painted) = &loaded.painted {
+        let glass = self.glass.as_ref().filter(|_| self.on_glass());
+        let (position, last) = if let Some(glass) = glass {
+            // The text underneath has pages of its own, which say nothing
+            // about how far down the painted page is.
+            let last = glass.screens().saturating_sub(1);
+            (glass.at() as u64, last as u64)
+        } else if let Some(painted) = &loaded.painted {
             let max = painted.view.max_scroll();
             (
                 u64::from(painted.scroll_position().min(max)),
@@ -3579,6 +4292,7 @@ impl Browser {
             .button("recent", "History")
             .button("go-home", "Home")
             .button("set-home", "Set as home")
+            .button("settings", "Settings")
     }
 
     fn browser_screen(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
@@ -3884,6 +4598,7 @@ impl Browser {
                 )
             }
             (View::Navigate, Some(_)) => self.navigate_screen(),
+            (View::Settings, _) => self.settings_screen(),
             (View::Bookmarks(page), _) => self.library_screen(false, *page, metrics),
             (View::Recent(page), _) => self.library_screen(true, *page, metrics),
             (View::Sections(page), Some(loaded)) => {
@@ -3902,6 +4617,13 @@ impl Browser {
                 .as_ref()
                 .expect("active form")
                 .screen(&self.displayed_address()),
+            (View::Page, Some(loaded)) if self.on_glass() => {
+                self.glass.as_ref().expect("on the glass").screen(
+                    &loaded.title,
+                    &self.displayed_address(),
+                    self.address.is_open().then(|| self.address.keyboard()),
+                )
+            }
             (View::Page, Some(loaded)) if loaded.painted.is_some() => {
                 loaded.painted.as_ref().expect("painted").screen(
                     &loaded.title,
@@ -3969,6 +4691,7 @@ impl KoboApp for Browser {
         Saved::start(context);
         context.store().load("browser-library");
         context.store().load("browser-home");
+        context.store().load(BLOCKS_ADS);
         context.store().load(kobo_browser_core::chromium::KEY);
         context.device().read_identity();
         self.view = View::Start;
@@ -4149,6 +4872,13 @@ impl KoboApp for Browser {
             self.menu_open = false;
             self.zoom_panel = false;
         }
+        if self.settings_action(context, action) {
+            return;
+        }
+        if self.glass_action(context, action) {
+            self.show(context);
+            return;
+        }
         if let Some(fraction) = action.browser_scroll() {
             self.seek_document(context, fraction);
             return;
@@ -4242,6 +4972,14 @@ impl KoboApp for Browser {
             return;
         }
         if self.form_action(context, action) {
+            let changed = match self.view {
+                View::Form(index, _) => Some(index),
+                _ => self.changed_form.take(),
+            };
+            if let Some(index) = changed {
+                self.tell_form(context, index);
+            }
+            self.show_changed_page(context);
             self.show(context);
             return;
         }
@@ -4305,6 +5043,8 @@ impl KoboApp for Browser {
             } else {
                 View::Start
             };
+        } else if action == action_id("back") && self.page_travels(context, -1) {
+            return;
         } else if action == action_id("back")
             && matches!(
                 self.view,
@@ -4321,6 +5061,8 @@ impl KoboApp for Browser {
             self.stepped_from = Some(self.history.position());
             let go = self.history.back();
             self.carry_out(context, go);
+            return;
+        } else if action == action_id("forward") && self.page_travels(context, 1) {
             return;
         } else if action == action_id("forward") {
             if self.pending.is_some() || self.reading.is_some() {
@@ -4377,7 +5119,10 @@ impl KoboApp for Browser {
                 .and_then(|loaded| loaded.document.links.get(index))
                 .map(|link| link.target.clone())
             {
-                self.open(context, &target);
+                match self.tap_link(context, target) {
+                    Some(target) => self.open(context, &target),
+                    None => self.show(context),
+                }
                 return;
             }
         }
@@ -4385,18 +5130,24 @@ impl KoboApp for Browser {
     }
 
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        // Whatever has ended made room for one more.
+        self.ask_for_next(context);
         if self.pictures.waiting_for_slot()
             && self.pending.is_none()
             && matches!(self.view, View::Page)
         {
             self.fetch_pictures(context);
         }
-        if self.pdf_result(context, task, &outcome) {
+        if self.pdf_result(context, task, &outcome) || self.page_task(context, task, &outcome) {
             return;
         }
         if self.display_task(context, task, &outcome) {
             self.show(context);
             return;
+        }
+        if let Some(page) = &mut self.scripted {
+            let news = page.take_place(context);
+            self.page_news(context, news);
         }
         self.validate_css(context);
         self.refresh_painted_sheets(context);
@@ -4443,15 +5194,7 @@ impl KoboApp for Browser {
             }
             return;
         }
-        let previous_step = self.loading_step();
-        if self.clock.on_task(context, task, &outcome) {
-            if (matches!(self.view, View::Loading(_))
-                || self.live.as_ref().is_some_and(live::Session::starting))
-                && !self.address.is_open()
-                && self.loading_step() != previous_step
-            {
-                self.show(context);
-            }
+        if self.clock_task(context, task, &outcome) {
             return;
         }
         let Some(outcome) = self.export_task(context, task, outcome) else {
@@ -4771,8 +5514,9 @@ fn links_screen(
     builder.rows(entries.iter().filter_map(|&index| {
         let link = loaded.document.links.get(index)?;
         let label = link.text.trim();
-        let url = link.target.to_string();
-        let destination = link_destination(&loaded.url, &link.target);
+        let target = page_address(&link.target);
+        let url = target.to_string();
+        let destination = link_destination(&loaded.url, &target);
         let (title, detail) = if label.is_empty() || label == url || label == destination {
             (url, String::new())
         } else {
@@ -4878,9 +5622,13 @@ mod css_stage_tests;
 #[cfg(all(test, debug_assertions))]
 mod fixture_tests;
 #[cfg(test)]
+mod glass_tests;
+#[cfg(test)]
 mod image_supply_tests;
 #[cfg(test)]
 mod image_tests;
+#[cfg(test)]
+mod scripted_tests;
 #[cfg(test)]
 mod sheet_supply_tests;
 
@@ -4939,6 +5687,20 @@ fn long_article_menu(document: &Document) -> bool {
         }
     }
     false
+}
+
+/// The address of a link as the page wrote it, without the mark that leads a
+/// tap back to its element.
+fn page_address(target: &Url) -> Url {
+    kobo_page::snapshot::unmark(&target.to_string())
+        .and_then(|(_, own)| Url::parse(&own?).ok())
+        .unwrap_or_else(|| target.clone())
+}
+
+/// Whether there is next to nothing to read before the page's scripts have
+/// run.
+fn needs_scripts(loaded: &Loaded) -> bool {
+    script_only(&loaded.document) || loaded.document.visible_text().trim().chars().count() < 200
 }
 
 // A script mount surrounded only by branding and footer links can look
@@ -5001,6 +5763,81 @@ fn is_loading_placeholder(pieces: &[Piece]) -> bool {
 
 fn has_lead_photo(document: &Document) -> bool {
     matches!(document.blocks.first(), Some(kobo_web_document::Block::Image(image)) if image.width >= Some(480) && image.link.is_none())
+}
+
+/// Where somebody is in a document, by what it says there. Finds the place
+/// again after scripts have added or removed something before it.
+struct Reading {
+    /// The first few pieces from the top of the page.
+    words: Vec<String>,
+    place: usize,
+}
+
+impl Reading {
+    fn of(loaded: &Loaded) -> Self {
+        let place = loaded
+            .paginator
+            .place_of(loaded.page)
+            .unwrap_or(0)
+            .saturating_sub(loaded.lead);
+        let (pieces, _) = pieces(&loaded.document);
+        let words = pieces.iter().skip(place).take(12);
+        Self {
+            words: words.map(piece_words).collect(),
+            place,
+        }
+    }
+
+    /// The piece of the changed document that says the same. When a tap has
+    /// changed the top of the page itself, what came after it leads back.
+    fn find(&self, loaded: &Loaded) -> Option<usize> {
+        let now: Vec<String> = pieces(&loaded.document).0.iter().map(piece_words).collect();
+        self.words
+            .iter()
+            .enumerate()
+            .filter(|(_, words)| !words.is_empty())
+            .find_map(|(after, words)| {
+                now.iter()
+                    .enumerate()
+                    .filter(|(_, other)| *other == words)
+                    .map(|(at, _)| at)
+                    .min_by_key(|at| at.abs_diff(self.place + after))
+                    .map(|at| at.saturating_sub(after))
+            })
+    }
+}
+
+fn piece_words(piece: &Piece) -> String {
+    match piece {
+        Piece::Heading { text, .. }
+        | Piece::Quote { text, .. }
+        | Piece::Preformatted(text)
+        | Piece::ColouredPreformatted { text, .. }
+        | Piece::Note(text) => text.clone(),
+        Piece::Form { label, .. } => label.clone(),
+        Piece::Buttons(buttons) => {
+            let words: Vec<&str> = buttons.iter().map(|(_, label)| label.as_str()).collect();
+            words.join(" ")
+        }
+        Piece::Prose(runs) => runs.iter().map(|run| run.text.as_str()).collect(),
+        Piece::Table { .. } | Piece::Rule | Piece::Picture { .. } => String::new(),
+    }
+}
+
+/// Whether the page's title stands before its main part, which then has none.
+/// Opening at the main part would leave out what the page is.
+fn titled_before(document: &Document, main: &str) -> bool {
+    use kobo_web_document::Block;
+    let mut titled = false;
+    for block in &document.blocks {
+        if let Block::Heading { anchor, .. } | Block::Paragraph { anchor, .. } = block {
+            if anchor.as_deref() == Some(main) {
+                return titled && !matches!(block, Block::Heading { level: 1, .. });
+            }
+        }
+        titled |= matches!(block, Block::Heading { level: 1, .. });
+    }
+    false
 }
 
 /// Pages `document`, with the saved-copy note first when there is one.

@@ -183,14 +183,46 @@ fn lowercase(ch: char) -> char {
 /// every offset is a character boundary of `word` as given.
 #[must_use]
 pub fn breaks(word: &str, language: Hyphenation) -> Vec<usize> {
-    breaks_in(table(language), word, true)
+    let table = table(language);
+    breaks_in(table, word, true, table.right)
+}
+
+/// The letters that a web page may leave after a hyphen. Browsers go one
+/// further than the files do, and a narrow column of a page is laid out with
+/// that in mind.
+const RIGHT_ON_A_PAGE: usize = 2;
+
+impl Hyphenation {
+    /// The spelling behind a language tag such as `en-GB`, or none when there
+    /// are no patterns for it. English that names no other place breaks as in
+    /// the US, which is also what browsers do.
+    #[must_use]
+    pub fn of_language(tag: &str) -> Option<Self> {
+        let mut parts = tag.split('-');
+        if !parts.next()?.eq_ignore_ascii_case("en") {
+            return None;
+        }
+        let british = parts.next().is_some_and(|p| p.eq_ignore_ascii_case("gb"));
+        Some(if british {
+            Self::BritishEnglish
+        } else {
+            Self::UsEnglish
+        })
+    }
+
+    /// The byte offsets after which a word on a web page may be broken. The
+    /// same places as in a book, and those that leave two letters as well.
+    #[must_use]
+    pub fn breaks_on_a_page(self, word: &str) -> Vec<usize> {
+        breaks_in(table(self), word, true, RIGHT_ON_A_PAGE)
+    }
 }
 
 /// The work behind [`breaks`], with the exception list optional so that a
 /// test can show what the patterns alone would have done to a listed word.
-fn breaks_in(table: &Table, word: &str, use_exceptions: bool) -> Vec<usize> {
+fn breaks_in(table: &Table, word: &str, use_exceptions: bool, right: usize) -> Vec<usize> {
     let letters = word.chars().count();
-    if letters < table.left + table.right
+    if letters < table.left + right
         || letters > LONGEST_WORD
         || !word.chars().all(char::is_alphabetic)
     {
@@ -233,7 +265,7 @@ fn breaks_in(table: &Table, word: &str, use_exceptions: bool) -> Vec<usize> {
         }
     }
 
-    let last_allowed = letters - table.right;
+    let last_allowed = letters - right;
     let mut offsets = Vec::new();
     for (index, (byte, ch)) in word.char_indices().enumerate() {
         let after = index + 1;
@@ -297,6 +329,23 @@ mod tests {
     }
 
     #[test]
+    fn a_web_page_may_leave_two_letters_after_the_hyphen() {
+        let us = Hyphenation::of_language("en-US").unwrap();
+        assert_eq!(us.breaks_on_a_page("computer"), [3, 6]);
+        assert!(us.breaks_on_a_page("the").is_empty());
+    }
+
+    #[test]
+    fn a_language_tag_leads_to_its_spelling_and_others_to_none() {
+        let of = Hyphenation::of_language;
+        assert_eq!(of("en"), Some(Hyphenation::UsEnglish));
+        assert_eq!(of("EN-gb"), Some(Hyphenation::BritishEnglish));
+        assert_eq!(of("en-AU"), Some(Hyphenation::UsEnglish));
+        assert_eq!(of("de"), None);
+        assert_eq!(of(""), None);
+    }
+
+    #[test]
     fn a_word_shorter_than_both_minimums_together_is_never_broken() {
         for word in ["into", "also", "the", "a", ""] {
             assert!(breaks(word, Hyphenation::UsEnglish).is_empty(), "{word}");
@@ -328,7 +377,7 @@ mod tests {
         let us = table(Hyphenation::UsEnglish);
         let patterns_alone = |word: &str| {
             let mut out = String::from(word);
-            for at in breaks_in(us, word, false).into_iter().rev() {
+            for at in breaks_in(us, word, false, us.right).into_iter().rev() {
                 out.insert(at, '-');
             }
             out

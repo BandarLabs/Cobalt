@@ -1,0 +1,41 @@
+[package]
+name = "kobo-page"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Runs a web page's own scripts against a live document."
+
+[dependencies]
+kobo-flow = { path = "../kobo-flow" }
+kobo-paint = { path = "../kobo-paint" }
+encoding_rs = "=0.8.35"
+kobo-dom = { path = "../kobo-dom" }
+kobo-js = { path = "../kobo-js" }
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
+unicode-normalization = "0.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+# Shifts and masks next to `|` read the way they do in any code about bits.
+precedence = "allow"
+# A condition is written the way the standards put it.
+nonminimal_bool = "allow"
+# Constants of color spaces are written as they are published.
+excessive_precision = "allow"
+# `clamp` keeps what is no number, where `max` and `min` turn it into a limit.
+manual_clamp = "allow"
+# Names here are those of the operations of the standards.
+should_implement_trait = "allow"
+wrong_self_convention = "allow"
+# What is put into a table is made with the page in hand, which the table is
+# part of, so its entry cannot be held meanwhile.
+map_entry = "allow"
+# Only tests make words this way.
+format_collect = "allow"
+type_complexity = "allow"
+too_many_arguments = "allow"

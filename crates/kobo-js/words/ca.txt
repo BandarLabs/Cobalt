@@ -1,0 +1,140 @@
+%relative
+0=ara;1d’aquí a # segon|4d’aquí a # segons|5d’aquí a # segons;1fa # segon|4fa # segons|5fa # segons
+0=ara;d’aquí a # s;fa # s
+0=ara;d’aquí a # s;fa # s
+0=aquest minut;1d’aquí a # minut|4d’aquí a # minuts|5d’aquí a # minuts;1fa # minut|4fa # minuts|5fa # minuts
+0=aquest minut;d’aquí a # min;fa # min
+0=aquest minut;d’aquí a # min;fa # min
+0=aquesta hora;1d’aquí a # hora|4d’aquí a # hores|5d’aquí a # hores;1fa # hora|4fa # hores|5fa # hores
+0=aquesta hora;d’aquí a # h;fa # h
+0=aquesta hora;d‘aquí a # h;fa # h
+-2=abans-d’ahir|-1=ahir|0=avui|1=demà|2=demà passat;1d’aquí a # dia|4d’aquí a # dies|5d’aquí a # dies;1fa # dia|4fa # dies|5fa # dies
+-2=abans-d’ahir|-1=ahir|0=avui|1=demà|2=demà passat;1d’aquí a # dia|4d’aquí a # dies|5d’aquí a # dies;1fa # dia|4fa # dies|5fa # dies
+-2=abans-d’ahir|-1=ahir|0=avui|1=demà|2=demà passat;1d’aquí a # dia|4d’aquí a # dies|5d’aquí a # dies;1fa # dia|4fa # dies|5fa # dies
+-1=la setmana passada|0=aquesta setmana|1=la setmana que ve;1d’aquí a # setmana|4d’aquí a # setmanes|5d’aquí a # setmanes;1fa # setmana|4fa # setmanes|5fa # setmanes
+-1=la setm. passada|0=aquesta setm.|1=la setm. que ve;d’aquí a # setm.;fa # setm.
+-1=la setm. passada|0=aquesta setm.|1=la setm. que ve;d’aquí a # setm.;fa # setm.
+-1=el mes passat|0=aquest mes|1=el mes que ve;1d’aquí a # mes|4d’aquí a # mesos|5d’aquí a # mesos;1fa # mes|4fa # mesos|5fa # mesos
+-1=el mes passat|0=aquest mes|1=el mes que ve;1d’aquí a # mes|4d’aquí a # mesos|5d’aquí a # mesos;1fa # mes|4fa # mesos|5fa # mesos
+-1=el mes passat|0=aquest mes|1=el mes que ve;1d’aquí a # mes|4d’aquí a # mesos|5d’aquí a # mesos;1fa # mes|4fa # mesos|5fa # mesos
+-1=el trimestre passat|0=aquest trimestre|1=el trimestre que ve;1d’aquí a # trimestre|4d’aquí a # trimestres|5d’aquí a # trimestres;1fa # trimestre|4fa # trimestres|5fa # trimestres
+-1=el trim. passat|0=aquest trim.|1=el trim. que ve;d’aquí a # trim.;fa # trim.
+-1=trim. passat|0=aquest trim.|1=trim. vinent;d’aquí a # trim.;fa # trim.
+-1=l’any passat|0=enguany|1=l’any que ve;1d’aquí a # any|4d’aquí a # anys|5d’aquí a # anys;1fa # any|4fa # anys|5fa # anys
+-1=l’any passat|0=enguany|1=l’any que ve;1d’aquí a # any|4d’aquí a # anys|5d’aquí a # anys;1fa # any|4fa # anys|5fa # anys
+-1=l’any passat|0=enguany|1=l’any que ve;1d’aquí a # any|4d’aquí a # anys|5d’aquí a # anys;1fa # any|4fa # anys|5fa # anys
+%units
+1# acre|4# acres|5# acres;# ac
+1# bit|4# bits|5# bits
+1# byte|4# bytes|5# bytes;# B
+1# grau Celsius|4# graus Celsius|5# graus Celsius;# °C
+1# centímetre|4# centímetres|5# centímetres;# cm;#cm
+1# dia|4# dies|5# dies;1# dia|4# dies|5# dies;# d
+1# grau|4# graus|5# graus;#°
+1# grau Fahrenheit|4# graus Fahrenheit|5# graus Fahrenheit;# °F;#°F
+1# unça líquida|4# unces líquides|5# unces líquides;# fl oz
+1# peu|4# peus|5# peus;# ft;#ft
+1# galó|4# galons|5# galons;# gal
+1# gigabit|4# gigabits|5# gigabits;# Gb
+1# gigabyte|4# gigabytes|5# gigabytes;# GB
+1# gram|4# grams|5# grams;# g
+1# hectàrea|4# hectàrees|5# hectàrees;# ha
+1# hora|4# hores|5# hores;# h
+1# polzada|4# polzades|5# polzades;# in;#in
+1# kilobit|4# kilobits|5# kilobits;# kb
+1# kilobyte|4# kilobytes|5# kilobytes;# kB
+1# quilogram|4# quilograms|5# quilograms;# kg
+1# quilòmetre|4# quilòmetres|5# quilòmetres;# km;#km
+1# litre|4# litres|5# litres;# l
+1# megabit|4# megabits|5# megabits;# Mbit
+1# megabyte|4# megabytes|5# megabytes;# MB
+1# metre|4# metres|5# metres;# m;#m
+1# microsegon|4# microsegons|5# microsegons;# μs
+1# milla|4# milles|5# milles;# mi;#mi
+1# milla escandinava|4# milles escandinaves|5# milles escandinaves;# smi
+1# mil·lilitre|4# mil·lilitres|5# mil·lilitres;# ml
+1# mil·límetre|4# mil·límetres|5# mil·límetres;# mm;#mm
+1# mil·lisegon|4# mil·lisegons|5# mil·lisegons;# ms
+1# minut|4# minuts|5# minuts;# min
+1# mes|4# mesos|5# mesos;1# mes|4# m|5# m;# m
+1# nanosegon|4# nanosegons|5# nanosegons;# ns
+1# unça|4# unces|5# unces;# oz
+# per cent;# %
+1# petabyte|4# petabytes|5# petabytes;# PB
+1# lliura|4# lliures|5# lliures;# lb
+1# segon|4# segons|5# segons;# s
+1# pedra|4# pedres|5# pedres;# st
+1# terabit|4# terabits|5# terabits;# Tb
+1# terabyte|4# terabytes|5# terabytes;# TB
+1# setmana|4# setmanes|5# setmanes;# setm.;#setm
+1# iarda|4# iardes|5# iardes;# yd;#yd
+1# any|4# anys|5# anys;1# any|4# anys|5# anys;1#any|4#anys|5#anys
+%per
+@ per 
+=
+=;@/bit;@/bit
+=
+=
+=
+=;@/d;=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/a;@/any
+%speeds
+1# quilòmetre per hora|4# quilòmetres per hora|5# quilòmetres per hora;# km/h
+1# litre per quilòmetre|4# litres per quilòmetre|5# litres per quilòmetre;# l/km
+1# metre per segon|4# metres per segon|5# metres per segon;# m/s;#m/s
+1# milla per galó|4# milles per galó|5# milles per galó;# mi/gal
+1# milla per hora|4# milles per hora|5# milles per hora;# mi/h;#mi/h
+%dates
+ce=després de Crist/dC/dC
+bce=abans de Crist/aC/aC
+be=eB
+cop=eC
+am=eE
+shaka=Saka
+ah=AH
+roc=ROC/dRdX/dRdX
+broc=Abans de ROC/aRdX/aRdX
+islamic=de muharram,de safar,de rabiʻ I,de rabiʻ II,de jumada I,de jumada II,de rajab,de shaʻban,de ramadan,de shawwal,de dhuʻl-qiʻdah,de dhuʻl-hijjah
+hebrew=de tishri,de heshvan,de kislev,de tevet,de shevat,d’adar I,d’adar,de nisan,de iyar,de sivan,de tamuz,d’av,d’elul,d’adar II
+persian=de farvardin,d’ordibehesht,de khordad,de tir,de mordad,de shahrivar,de mehr,d’aban,d’azar,de dey,de bahman,d’esfand
+coptic=de tout,de baba,de hator,de kiahk,de toba,d’amshir,de baramhat,de baramouda,de bashans,de paona,d’epep,de mesra,de nasie
+ethiopic=de meskerem,de tekemt,de hedar,de tahsas,de ter,de yekatit,de megabit,de miazia,de genbot,de sene,de hamle,de nehasse,de pagumen
+indian=de chaitra,de vaisakha,de jyaistha,d’asadha,de sravana,de bhadra,d’asvina,de kartika,d’agrahayana,de pausa,de magha,de phalguna

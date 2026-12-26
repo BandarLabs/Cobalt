@@ -1,0 +1,387 @@
+//! The faces that come with Browse.
+
+use super::matching::{Request, Slope, Span};
+
+/// One file and what it is good for.
+pub struct Bundled {
+    pub bytes: &'static [u8],
+    pub weight: f32,
+    pub italic: bool,
+}
+const fn face(bytes: &'static [u8], weight: f32, italic: bool) -> Bundled {
+    Bundled {
+        bytes,
+        weight,
+        italic,
+    }
+}
+macro_rules! file {
+    ($name:literal) => {
+        include_bytes!(concat!("../../../kobo-text/fonts/", $name))
+    };
+}
+macro_rules! sans {
+    ($name:literal) => {
+        include_bytes!(concat!("../../fonts/LiberationSans-", $name, ".ttf"))
+    };
+}
+
+/// All files, by the number that [`Family`] and [`FALLBACK`] know them by.
+pub static FILES: [Bundled; 21] = [
+    face(sans!("Regular"), 400.0, false),
+    face(sans!("Italic"), 400.0, true),
+    face(sans!("Bold"), 700.0, false),
+    face(sans!("BoldItalic"), 700.0, true),
+    face(file!("Literata-Regular.ttf"), 400.0, false),
+    face(file!("Literata-Italic.ttf"), 400.0, true),
+    face(file!("Literata-SemiBold.ttf"), 600.0, false),
+    face(file!("DejaVuSansMono.ttf"), 400.0, false),
+    face(file!("DejaVuSansMono-Bold.ttf"), 700.0, false),
+    face(file!("KoboPage-arabic.ttf"), 400.0, false),
+    face(file!("KoboPage-arabic-bold.ttf"), 700.0, false),
+    face(file!("KoboPage-hebrew.ttf"), 400.0, false),
+    face(file!("KoboPage-hebrew-bold.ttf"), 700.0, false),
+    face(file!("NotoSansDevanagari.ttf"), 400.0, false),
+    face(file!("KoboPage-devanagari-bold.ttf"), 700.0, false),
+    face(file!("indic/NotoSansBengali-Regular.ttf"), 400.0, false),
+    face(file!("indic/NotoSansGurmukhi-Regular.ttf"), 400.0, false),
+    face(file!("indic/NotoSansGujarati-Regular.ttf"), 400.0, false),
+    face(file!("indic/NotoSansTamil-Regular.ttf"), 400.0, false),
+    face(file!("indic/NotoSansTelugu-Regular.ttf"), 400.0, false),
+    face(file!("indic/NotoSansKannada-Regular.ttf"), 400.0, false),
+];
+/// Two that come last, as they are looked at only for their own letters.
+pub static LATE: [Bundled; 2] = [
+    face(file!("indic/NotoSansMalayalam-Regular.ttf"), 400.0, false),
+    face(file!("CobaltHan-Regular.ttf"), 400.0, false),
+];
+pub fn file(n: usize) -> &'static Bundled {
+    FILES.get(n).unwrap_or_else(|| &LATE[n - FILES.len()])
+}
+pub const COUNT: usize = FILES.len() + LATE.len();
+
+pub static SANS: &[usize] = &[0, 1, 2, 3];
+pub static SERIF: &[usize] = &[4, 5, 6];
+pub static MONO: &[usize] = &[7, 8];
+
+/// Where to look for a letter that no face of the style has: the letters each
+/// family is there for, and its files. The order counts where two have one.
+pub static FALLBACK: &[(&[Span], &[usize])] = &[
+    (&[(0x20, 0x4ff), (0x1e00, 0x2070), (0x20a0, 0x22ff)], SANS),
+    (
+        &[
+            (0x600, 0x6ff),
+            (0x750, 0x77f),
+            (0x8a0, 0x8ff),
+            (0xfb50, 0xfdff),
+            (0xfe70, 0xfeff),
+        ],
+        &[9, 10],
+    ),
+    (&[(0x590, 0x5ff), (0xfb1d, 0xfb4f)], &[11, 12]),
+    (&[(0x900, 0x97f), (0xa8e0, 0xa8ff)], &[13, 14]),
+    (&[(0x980, 0x9ff)], &[15]),
+    (&[(0xa00, 0xa7f)], &[16]),
+    (&[(0xa80, 0xaff)], &[17]),
+    (&[(0xb80, 0xbff)], &[18]),
+    (&[(0xc00, 0xc7f)], &[19]),
+    (&[(0xc80, 0xcff)], &[20]),
+    (&[(0xd00, 0xd7f)], &[21]),
+    (
+        &[(0x3000, 0x30ff), (0x4e00, 0x9fff), (0xff01, 0xffee)],
+        &[22],
+    ),
+    // Arrows, boxes, signs and letters of other languages.
+    (&[(0x20, 0xffff), (0x1d400, 0x1d7ff)], MONO),
+];
+
+/// A family that pages ask for by its name, and what stands for it here.
+pub struct Family {
+    pub files: &'static [usize],
+    /// How large the letters are drawn, so that lines hold as much text as
+    /// they do elsewhere.
+    pub scale: f32,
+    /// Room behind each letter in units of the em, for families that are wide
+    /// without being high.
+    pub apart: f32,
+    /// Above the line, below it and between two of them, where that is not up
+    /// to the files.
+    pub height: Option<[f32; 3]>,
+    /// Lines of the oldest families are higher than their files say.
+    pub is_raised: bool,
+    /// No computer has it by itself, or not every one. Another family that the
+    /// page names is nearer to what its author saw.
+    pub is_rare: bool,
+    /// How wide each number is, in units of the em, or 0 where that is up to
+    /// the files. Pages count on columns of numbers that line up.
+    pub numbers: f32,
+}
+/// The width of all numbers in the oldest family.
+const HALF: f32 = 0.5;
+
+/// A family for the text of a language, where the names that are no family of
+/// their own stand for another one there. `None` where nothing is different.
+/// An empty name is what text is in when nothing is said.
+pub fn family_in(language: &str, name: &str) -> Option<Family> {
+    let is = |files, scale, apart, height| Family {
+        files,
+        scale,
+        apart,
+        height: Some(height),
+        is_raised: false,
+        is_rare: false,
+        numbers: 0.0,
+    };
+    Some(match (language, name) {
+        ("ja", "sans-serif" | "") => is(SANS, 1.04, 0.0421, KANA),
+        ("ja", "serif") => is(SERIF, 0.95, 0.0377, KANA),
+        ("zh", "sans-serif" | "cursive" | "") => is(SANS, 1.0, 0.0317, HAN),
+        ("zh", "serif") => is(SERIF, NARROW, 0.0, HAN),
+        ("ko", "sans-serif" | "") => is(SANS, 0.95, 0.0, HANGUL),
+        ("ko", "serif") => is(SERIF, 0.95, 0.0259, [0.87, 0.32, 0.0]),
+        ("hi", "sans-serif") => is(SANS, 1.0, 0.0082, [1.05, 0.35, 0.1]),
+        ("hi", "serif" | "") => is(SERIF, 0.905, 0.0, [0.925, 0.685, 0.0]),
+        ("ur", "sans-serif" | "serif" | "") => is(SERIF, 0.895, 0.0, [1.905, 0.595, 0.0]),
+        _ => return None,
+    })
+}
+
+/// The families of a name in small letters.
+pub fn family(name: &str) -> Option<Family> {
+    let is = |files, scale, a, d, g| Family {
+        files,
+        scale,
+        apart: 0.0,
+        height: Some([a, d, g]),
+        is_raised: false,
+        is_rare: false,
+        numbers: 0.0,
+    };
+    let wide = |scale, apart, height| Family {
+        files: SANS,
+        scale,
+        apart,
+        height: Some(height),
+        is_raised: false,
+        is_rare: false,
+        numbers: 0.0,
+    };
+    let own = |files| Family {
+        files,
+        scale: 1.0,
+        apart: 0.0,
+        height: None,
+        is_raised: false,
+        is_rare: false,
+        numbers: 0.0,
+    };
+    let rare = |files, scale| Family {
+        files,
+        scale,
+        apart: 0.0,
+        height: None,
+        is_raised: false,
+        is_rare: true,
+        numbers: 0.0,
+    };
+    Some(match name {
+        "arial" | "arimo" | "liberation sans" => own(SANS),
+        "sans-serif" | "helvetica" => Family {
+            is_raised: true,
+            ..is(SANS, 1.0, 0.77, 0.23, 0.0)
+        },
+        "helvetica neue" => wide(1.0, 0.0044, [0.952, 0.213, 0.028]),
+        "system-ui" | "blinkmacsystemfont" => wide(1.0, 0.0081, [0.9668, 0.2109375, 0.0]),
+        "lucida grande" => wide(1.03, 0.0317, [0.9668, 0.2109375, 0.0]),
+        "verdana" => wide(1.03, 0.053, [1.00537, 0.21, 0.0]),
+        "geneva" => wide(1.03, 0.0308, [1.0, 0.25, 0.0835]),
+        "tahoma" => is(SANS, 1.007, 1.00049, 0.20654, 0.0),
+        "trebuchet ms" => is(SANS, 1.026, 0.939, 0.22217, 0.0),
+        "literata" => own(SERIF),
+        "serif" | "ui-serif" | "times" => USUAL,
+        "times new roman" | "tinos" | "liberation serif" => Family {
+            numbers: HALF,
+            ..is(SERIF, NARROW, 0.89111, 0.21631, 0.04248)
+        },
+        "georgia" => is(SERIF, 0.935, 0.917, 0.21924, 0.0),
+        "palatino" => is(SERIF, 0.941, 0.82275, 0.27734, 0.0),
+        "charter" => is(SERIF, 0.929, 0.98, 0.24023, 0.0),
+        "baskerville" => is(SERIF, NARROW, 0.89795, 0.24609, 0.0),
+        "iowan old style" => is(SERIF, 0.949, 1.03613, 0.3291, 0.0),
+        "cursive" => is(SERIF, NARROW, 1.11768, 0.46484, 0.0),
+        "fantasy" => is(SERIF, NARROW, 0.93994, 0.603, 0.0),
+        "monospace" | "menlo" | "dejavu sans mono" => own(MONO),
+        "courier" => Family {
+            is_raised: true,
+            ..is(MONO, 1.0, 0.7539, 0.2461, 0.0)
+        },
+        "courier new" | "cousine" | "liberation mono" => is(MONO, 1.0, 0.83252, 0.30029, 0.0),
+        "monaco" => is(MONO, 1.0, 1.0, 0.25, 0.0835),
+        "andale mono" => is(MONO, 1.0, 0.90723, 0.21777, 0.0),
+        "-apple-system" | "ui-sans-serif" | "ui-rounded" | "san francisco" | "sf pro text"
+        | "sf pro display" | "segoe ui" | "roboto" | "noto sans" | "open sans" | "ubuntu"
+        | "cantarell" | "oxygen" | "oxygen-sans" | "fira sans" | "droid sans" | "calibri"
+        | "math" | "emoji" | "fangsong" => rare(SANS, 1.0),
+        "cambria" | "palatino linotype" | "book antiqua" | "noto serif" => rare(SERIF, 0.95),
+        "garamond" => rare(SERIF, NARROW),
+        "ui-monospace" | "consolas" | "sfmono-regular" | "sf mono" | "lucida console"
+        | "roboto mono" => rare(MONO, 1.0),
+        "hiragino sans"
+        | "hiragino kaku gothic pron"
+        | "hiragino kaku gothic pro"
+        | "hiragino sans gb"
+        | "hiragino maru gothic pron" => is(SANS, 1.0, KANA[0], KANA[1], KANA[2]),
+        "hiragino mincho pron" | "hiragino mincho pro" | "yumincho" => {
+            is(SERIF, NARROW, KANA[0], KANA[1], KANA[2])
+        }
+        "pingfang sc" | "pingfang tc" | "pingfang hk" => is(SANS, 1.0, HAN[0], HAN[1], HAN[2]),
+        "songti sc" | "songti tc" => is(SERIF, NARROW, HAN[0], HAN[1], HAN[2]),
+        "apple sd gothic neo" => is(SANS, 1.0, 0.9, 0.3, 0.0),
+        "noto sans arabic" => own(&[9, 10]),
+        "noto sans hebrew" => own(&[11, 12]),
+        "noto sans devanagari" => own(&[13, 14]),
+        "noto sans bengali" => own(&[15]),
+        "noto sans gurmukhi" => own(&[16]),
+        "noto sans gujarati" => own(&[17]),
+        "noto sans tamil" => own(&[18]),
+        "noto sans telugu" => own(&[19]),
+        "noto sans kannada" => own(&[20]),
+        "noto sans malayalam" => own(&[21]),
+        "noto sans sc" | "noto sans jp" | "noto sans cjk sc" | "noto sans cjk jp" => own(&[22]),
+        _ => return None,
+    })
+}
+/// Bold and slanted letters are wider or narrower beside the upright ones than
+/// those that stand for them here: how much more room is behind each letter
+/// when text is bold and when it is slanted, in units of the em.
+const STYLES: &[(&str, f32, f32)] = &[
+    ("serif", 0.0086, 0.0234),
+    ("ui-serif", 0.0086, 0.0234),
+    ("times", 0.0086, 0.0234),
+    ("times new roman", 0.0086, 0.0234),
+    ("tinos", 0.0086, 0.0234),
+    ("liberation serif", 0.0086, 0.0234),
+    ("georgia", 0.0542, 0.034),
+    ("palatino", -0.0036, -0.0146),
+    ("charter", 0.0112, 0.0088),
+    ("baskerville", 0.0532, -0.0387),
+    ("iowan old style", 0.0167, -0.0326),
+    ("helvetica neue", -0.0052, -0.0028),
+    ("system-ui", -0.0037, 0.0012),
+    ("blinkmacsystemfont", -0.0037, 0.0012),
+    ("lucida grande", -0.005, 0.0),
+    ("verdana", 0.024, 0.0014),
+    ("geneva", -0.0352, 0.0),
+    ("tahoma", 0.0266, 0.0),
+    ("trebuchet ms", -0.0143, 0.0046),
+];
+pub fn room_in_style(name: &str, is_bold: bool, is_slanted: bool) -> f32 {
+    let found = STYLES.iter().find(|s| s.0 == name);
+    found.map_or(0.0, |&(_, bold, slanted)| {
+        f32::from(is_bold) * bold + f32::from(is_slanted) * slanted
+    })
+}
+/// The scale at which the letters for reading fill as much of a line as those
+/// that text is in elsewhere when nothing is said.
+const NARROW: f32 = 0.853;
+/// What a page is written in when it does not say.
+pub const USUAL: Family = Family {
+    files: SERIF,
+    scale: NARROW,
+    apart: 0.0,
+    height: Some([0.75, 0.25, 0.0]),
+    is_raised: true,
+    is_rare: false,
+    numbers: HALF,
+};
+
+/// The best of some files for a style.
+pub fn best(files: &[usize], wanted: &Request) -> usize {
+    let of = |&n: &usize| {
+        let f = file(n);
+        let slope = if f.italic {
+            Slope::Italic
+        } else {
+            Slope::Normal
+        };
+        wanted.distance((100.0, 100.0), slope, (f.weight, f.weight))
+    };
+    let first = files[0];
+    files
+        .iter()
+        .copied()
+        .fold(first, |a, b| if of(&b) < of(&a) { b } else { a })
+}
+
+/// Above and below the line and between two of them, for the faces that letters
+/// of other languages come from elsewhere when the page names none.
+pub fn height_of(c: char, language: &str) -> Option<[f32; 3]> {
+    let n = u32::from(c);
+    // The same signs come from a face of the language.
+    let is_han = matches!(n, 0x2e80..=0x9fff | 0xf900..=0xfaff | 0xff00..=0xffef);
+    if is_han && language == "ja" {
+        return Some(KANA);
+    }
+    if is_han && language == "ko" {
+        return Some(HANGUL);
+    }
+    Some(match n {
+        0x590..=0x5ff | 0xfb1d..=0xfb4f => [0.967, 0.2105, 0.0],
+        0x600..=0x6ff | 0x750..=0x77f | 0x8a0..=0x8ff | 0xfb50..=0xfdff | 0xfe70..=0xfefe => {
+            [0.8951, 0.3309, 0.1356]
+        }
+        0x900..=0x9ff | 0xc00..=0xc7f => [1.05, 0.35, 0.1],
+        0xa00..=0xa7f => [1.13, 0.532, 0.0],
+        0xa80..=0xaff => [1.05, 0.45, 0.0],
+        0xb80..=0xbff => [0.7568, 0.3501, -0.1025],
+        0xc80..=0xcff => [0.809, 0.54, 0.0],
+        0xd00..=0xd7f => [0.8125, 0.375, 0.1172],
+        0xe00..=0xe7f => [1.0816, 0.2281, 0.0668],
+        0x1100..=0x11ff | 0xac00..=0xd7a3 | 0x3130..=0x318f => HANGUL,
+        0x3040..=0x30ff => KANA,
+        0x2e80..=0x9fff | 0xf900..=0xfaff | 0xff00..=0xffef | 0x2_0000..=0x3_ffff => HAN,
+        _ => return None,
+    })
+}
+const HANGUL: [f32; 3] = [0.9, 0.3, 0.0];
+const KANA: [f32; 3] = [0.88, 0.12, 0.5];
+const HAN: [f32; 3] = [1.06, 0.34, 0.0];
+
+/// How wide the box is that stands for a letter which no face has, in units of
+/// the em: as wide as such letters are elsewhere, so that lines end alike.
+pub fn box_width(c: char) -> Option<f32> {
+    Some(match u32::from(c) {
+        0x531..=0x58f => 0.65,
+        0x700..=0x74f => 0.7,
+        0x780..=0x7bf => 0.53,
+        0x7c0..=0x7ff => 0.5,
+        0xb00..=0xb7f => 0.63,
+        0xd80..=0xdff => 0.6,
+        0xe00..=0xeff => 0.6,
+        0xf00..=0xfff => 0.55,
+        0x1000..=0x109f => 0.8,
+        0x10a0..=0x10ff => 0.52,
+        0x1100..=0x11ff | 0xac00..=0xd7a3 | 0x3130..=0x318f => 0.87,
+        0x1200..=0x139f => 0.63,
+        0x13a0..=0x13ff => 0.73,
+        0x1400..=0x167f => 0.79,
+        0x1780..=0x17ff => 0.6,
+        0x1800..=0x18af => 0.6,
+        // Spaces are as wide as their names say.
+        0x2000 | 0x2002 => 0.5,
+        0x2001 | 0x2003 => 1.0,
+        0x2004 => 1.0 / 3.0,
+        0x2005 => 0.25,
+        0x2006 => 1.0 / 6.0,
+        0x2007 => 0.556,
+        0x2008 => 0.278,
+        0x2009 | 0x202f => 0.2,
+        0x200a => 1.0 / 12.0,
+        0x205f => 4.0 / 18.0,
+        0x2800..=0x28ff => 0.68,
+        0x2600..=0x27bf | 0x2b00..=0x2bff | 0x1_f000..=0x1_faff => 1.0,
+        0x2e80..=0x4dbf | 0x4e00..=0xa4cf | 0xf900..=0xfaff | 0xff00..=0xffef => 1.0,
+        0x2_0000..=0x3_ffff => 1.0,
+        _ => return None,
+    })
+}

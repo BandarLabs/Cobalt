@@ -1,0 +1,1695 @@
+//! The page laid out for its scripts: a tree of boxes beside the tree of
+//! nodes, brought up to date when somebody asks where something is.
+//!
+//! Nothing here draws. Changes to the tree are only written down as they
+//! happen; what they mean is found out when a box is asked for, so a page
+//! that never asks pays next to nothing.
+
+mod anchors;
+pub mod counters;
+pub mod grid;
+mod initials;
+pub mod lists;
+pub mod look;
+pub mod query;
+pub mod scroll;
+pub mod sizes;
+pub mod stick;
+
+use crate::css::cascade;
+use crate::css::containers;
+use crate::css::matching;
+use crate::page::{page, Page, Part};
+use kobo_dom::{local_name, ns, Change, Data, Dom, LocalName, NodeId, SlotAssignment};
+use kobo_flow::style::Display;
+use kobo_flow::text::Fonts;
+use kobo_flow::{Flow, Id, Kind, PAGE};
+use kobo_js::watch::Watcher;
+use kobo_js::{Res, Vm};
+use look::{Dress, Shows, Trade, Wardrobe};
+use sizes::Inside;
+use std::any::Any;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// One document with the boxes of its elements.
+pub struct Doc {
+    pub flow: Flow,
+    wardrobe: Wardrobe,
+    /// Which node each box is for: the element itself, or one of the boxes
+    /// made for it.
+    owners: Vec<Option<(NodeId, u8)>>,
+    /// The elements whose first letter has a look of its own.
+    initials: HashMap<NodeId, initials::Initial>,
+    /// The styles of the boxes made before and after what is in an element.
+    made: HashMap<Id, Rc<Dress>>,
+}
+/// What there is of a node.
+#[derive(Default)]
+struct Rec {
+    dress: Option<Rc<Dress>>,
+    id: Option<Id>,
+    /// What is in it may have boxes.
+    open: bool,
+    more: Option<Box<More>>,
+}
+/// What only few elements have, as there is a record for every node.
+#[derive(Default)]
+struct More {
+    /// `::before` and `::after`, and the mark of an item of a list.
+    made: [Option<Id>; 3],
+    /// Boxes of what is in an element that has none itself.
+    list: Vec<Id>,
+}
+impl Rec {
+    fn made(&self) -> [Option<Id>; 3] {
+        self.more.as_ref().map_or([None; 3], |m| m.made)
+    }
+    fn make(&mut self, i: usize, id: Option<Id>) {
+        if id.is_some() || self.more.is_some() {
+            self.more.get_or_insert_default().made[i] = id;
+        }
+    }
+    fn list(&self) -> &[Id] {
+        self.more.as_ref().map_or(&[], |m| &m.list)
+    }
+}
+
+/// What may be different about a node, a bit for each.
+mod mark {
+    /// Its own style, and with that perhaps those of what is in it.
+    pub const OWN: u8 = 1;
+    /// The styles of all in it.
+    pub const DEEP: u8 = 2;
+    /// Which children it has.
+    pub const KIDS: u8 = 4;
+    /// Its text.
+    pub const TEXT: u8 = 8;
+    /// The natural size of what it shows.
+    pub const SIZE: u8 = 16;
+}
+
+#[derive(Default)]
+pub struct Boxes {
+    fonts: Option<Rc<dyn Fonts>>,
+    docs: HashMap<NodeId, Doc>,
+    /// How much text there is in all of them.
+    held: Rc<kobo_flow::held::Held>,
+    recs: Vec<Rec>,
+    marks: HashMap<NodeId, u8>,
+    /// The nodes in `marks`, in the order in which they changed.
+    order: Vec<NodeId>,
+    /// Everything has to be looked at again.
+    all: bool,
+    /// The tree, the states and the sheets that the boxes are for.
+    seen: Option<(u64, u64, (u64, u32, u32))>,
+    /// How far elements are scrolled that are not the window.
+    scrolls: HashMap<NodeId, (f64, f64)>,
+    /// The elements that lie over the page.
+    top: Vec<NodeId>,
+    /// Texts put before and after elements that hold counters, with their
+    /// styles.
+    counted: HashMap<(NodeId, u8), Rc<Dress>>,
+    /// Elements with a picture before or after them, and films that show one
+    /// before they run.
+    pictured: HashSet<NodeId>,
+    /// Those that a `scroll` event is still to be sent to.
+    scrolled: Vec<NodeId>,
+    /// Elements that are placed by others, those others, and how far things
+    /// were scrolled when that was done.
+    /// With 1 for the box before what is in the element, and 2 for the one after.
+    anchored: HashSet<(NodeId, u8)>,
+    named: HashSet<NodeId>,
+    stood: Scrolls,
+    /// All was looked at anew, and that was broken off before the frames had
+    /// their turn.
+    frames_wait: bool,
+    /// For tests: breaks the work off after so many questions.
+    #[cfg(test)]
+    trial: Option<Rc<std::cell::Cell<u32>>>,
+}
+type Scrolls = ((f64, f64), HashMap<NodeId, (f64, f64)>);
+impl Part for Boxes {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn nodes(&self) -> Vec<NodeId> {
+        self.scrolled.clone()
+    }
+    fn weigh(&self) -> usize {
+        crate::budget::of_text(self.held.takes())
+    }
+    fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.marks.retain(|n, _| !gone(*n));
+        self.order.retain(|n| !gone(*n));
+        self.counted.retain(|k, _| !gone(k.0));
+        self.pictured.retain(|n| !gone(*n));
+        self.anchored.retain(|n| !gone(n.0));
+        self.named.retain(|n| !gone(*n));
+        self.scrolls.retain(|n, _| !gone(*n));
+        let docs: Vec<NodeId> = self.docs.keys().copied().filter(|d| gone(*d)).collect();
+        for d in docs {
+            self.drop_doc(d);
+        }
+        for raw in 1..self.recs.len() {
+            let Some(n) = NodeId::from_raw(raw as u32) else {
+                continue;
+            };
+            if self.recs[raw].dress.is_some() && gone(n) {
+                self.forget(n);
+            }
+        }
+    }
+}
+/// How large what a frame shows is, for the queries of its styles. It stands
+/// apart since styles are asked for while boxes are being made.
+#[derive(Default)]
+struct Views(HashMap<NodeId, [f64; 2]>);
+impl Part for Views {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.0.retain(|n, _| !gone(*n));
+    }
+}
+pub fn view_of(p: &Page, doc: NodeId) -> Option<[f64; 2]> {
+    p.part_ref::<Views>()?.0.get(&doc).copied()
+}
+
+/// Turns the layout of this crate on, with the fonts it measures text by.
+pub fn set(p: &mut Page, fonts: Option<Rc<dyn Fonts>>) {
+    p.dom.follows_text = fonts.is_some();
+    cascade::measure_by(p, fonts.clone());
+    *p.part::<Boxes>() = Boxes {
+        fonts,
+        all: true,
+        ..Boxes::default()
+    };
+}
+/// Whether the page has more text than can be laid out.
+pub fn leaves_text_out(p: &Page) -> bool {
+    p.part_ref::<Boxes>().is_some_and(|b| b.held.is_cut())
+}
+pub fn is_on(p: &Page) -> bool {
+    p.part_ref::<Boxes>().is_some_and(|b| b.fonts.is_some())
+}
+
+impl Boxes {
+    pub fn shown(&self, doc: NodeId) -> Option<&Doc> {
+        self.docs.get(&doc)
+    }
+    pub fn id(&self, n: NodeId) -> Option<Id> {
+        self.rec(n)?.id
+    }
+    pub fn scrolled_by(&self, n: NodeId) -> [f32; 2] {
+        let (x, y) = self.scrolls.get(&n).copied().unwrap_or_default();
+        [x as f32, y as f32]
+    }
+    /// How large a document is, its window included.
+    pub fn whole(&mut self, doc: NodeId) -> Option<[f32; 2]> {
+        let f = &mut self.docs.get_mut(&doc)?.flow;
+        let ([w, h], [vw, vh]) = (f.page_reach(), f.view());
+        Some([w.max(vw), h.max(vh)])
+    }
+    fn rec(&self, n: NodeId) -> Option<&Rec> {
+        let r = self.recs.get(n.raw() as usize)?;
+        r.dress.is_some().then_some(r)
+    }
+    fn rec_mut(&mut self, n: NodeId) -> &mut Rec {
+        let i = n.raw() as usize;
+        if i >= self.recs.len() {
+            self.recs.resize_with(i + 1, Rec::default);
+        }
+        &mut self.recs[i]
+    }
+    /// Drops what there is of one node.
+    fn forget(&mut self, n: NodeId) {
+        let Some(r) = self.recs.get_mut(n.raw() as usize) else {
+            return;
+        };
+        let r = std::mem::take(r);
+        // Its document may not be the one it is in now.
+        let ids = r.id.into_iter().chain(r.made().into_iter().flatten());
+        for id in ids {
+            let owns = |d: &&mut Doc| {
+                let o = d.owners.get(id as usize);
+                o.is_some_and(|o| o.is_some_and(|o| o.0 == n))
+            };
+            if let Some(d) = self.docs.values_mut().find(owns) {
+                d.remove(id);
+            }
+        }
+    }
+    /// Lets go of the layout of a document that is not shown, and of what its
+    /// nodes know of their boxes in it: another one counts from the start.
+    fn drop_doc(&mut self, doc: NodeId) {
+        let Some(d) = self.docs.remove(&doc) else {
+            return;
+        };
+        for (n, _) in d.owners.into_iter().flatten() {
+            if let Some(r) = self.recs.get_mut(n.raw() as usize) {
+                *r = Rec::default();
+            }
+        }
+    }
+    fn mark(&mut self, n: NodeId, bits: u8) {
+        if self.all {
+            return;
+        }
+        let m = self.marks.entry(n).or_insert(0);
+        if *m == 0 {
+            self.order.push(n);
+        }
+        *m |= bits;
+    }
+}
+impl Doc {
+    fn new(fonts: Rc<dyn Fonts>) -> Doc {
+        Doc {
+            flow: Flow::new(fonts),
+            wardrobe: Wardrobe::default(),
+            owners: Vec::new(),
+            initials: HashMap::new(),
+            made: HashMap::default(),
+        }
+    }
+    fn add(&mut self, kind: Kind, look: Rc<kobo_flow::style::Look>, of: (NodeId, u8)) -> Id {
+        let id = self.flow.add(kind, look);
+        let i = id as usize;
+        if i >= self.owners.len() {
+            self.owners.resize(i + 1, None);
+        }
+        self.owners[i] = Some(of);
+        id
+    }
+    fn remove(&mut self, id: Id) {
+        // A box made for an element may hold the text made for it.
+        let kids: Vec<Id> = self.flow.kids(id).to_vec();
+        for k in kids {
+            if self
+                .owners
+                .get(k as usize)
+                .is_some_and(|o| o.is_some_and(|o| o.1 == 9))
+            {
+                self.owners[k as usize] = None;
+                self.flow.remove(k);
+            }
+        }
+        if let Some(o) = self.owners.get_mut(id as usize) {
+            *o = None;
+        }
+        self.made.remove(&id);
+        self.flow.remove(id);
+    }
+    /// The node a box is for, and which of its boxes it is.
+    pub fn of(&self, id: Id) -> Option<(NodeId, u8)> {
+        *self.owners.get(id as usize)?
+    }
+    /// The element that is touched where a box is: its own, or the one that a
+    /// box before or after its contents was made for.
+    pub fn touched(&self, id: Id) -> Option<NodeId> {
+        match self.owners.get(id as usize)? {
+            Some((n, 0..=2)) => Some(*n),
+            _ => None,
+        }
+    }
+    /// The element a box is for, if it is its own.
+    pub fn owner(&self, id: Id) -> Option<NodeId> {
+        match self.owners.get(id as usize)? {
+            Some((n, 0)) => Some(*n),
+            _ => None,
+        }
+    }
+}
+
+// ---- What has changed ----
+
+/// Controls and what else is as large as its attributes or its contents say.
+fn has_own_size(dom: &Dom, n: NodeId) -> bool {
+    dom.element(n).is_some_and(|e| {
+        matches!(
+            &*e.name.local,
+            "img"
+                | "input"
+                | "textarea"
+                | "select"
+                | "canvas"
+                | "video"
+                | "object"
+                | "svg"
+                | "td"
+                | "th"
+                | "col"
+                | "colgroup"
+        )
+    })
+}
+/// Those that [`crate::css::hints`] makes styles of.
+const HINTS: &[&str] = &[
+    "align",
+    "background",
+    "border",
+    "bottommargin",
+    "cellpadding",
+    "cellspacing",
+    "clear",
+    "color",
+    "cols",
+    "dir",
+    "face",
+    "frameborder",
+    "height",
+    "hspace",
+    "leftmargin",
+    "marginheight",
+    "marginwidth",
+    "noshade",
+    "nowrap",
+    "rightmargin",
+    "rows",
+    "rules",
+    "size",
+    "start",
+    "topmargin",
+    "type",
+    "valign",
+    "vspace",
+    "width",
+    "wrap",
+];
+
+/// Writes down what a change may mean for boxes.
+pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
+    let p = page(vm);
+    let Some(b) = p.part_ref::<Boxes>().filter(|b| b.fonts.is_some()) else {
+        return Ok(());
+    };
+    // Whoever has not asked yet will see it all when they do.
+    if b.all || b.seen.is_none() {
+        return Ok(());
+    }
+    let parent = |n: NodeId| p.dom.parent(n);
+    let mut marks: Vec<(NodeId, u8)> = Vec::new();
+    match c {
+        Change::Connected(n) => {
+            marks.push((*n, mark::DEEP));
+            marks.extend(parent(*n).map(|u| (u, mark::KIDS)));
+        }
+        Change::Moved(n, old) => {
+            marks.push((*n, mark::DEEP));
+            marks.push((*old, mark::KIDS));
+            marks.extend(parent(*n).map(|u| (u, mark::KIDS)));
+        }
+        Change::Disconnected(n, old) => {
+            let all: Vec<NodeId> = p.dom.composed_subtree(*n).collect();
+            let b = p.part::<Boxes>();
+            for n in all {
+                b.forget(n);
+            }
+            marks.push((*old, mark::KIDS));
+        }
+        Change::Text(n) => marks.push((*n, mark::TEXT)),
+        Change::Attribute {
+            target, name, ns, ..
+        } if ns.is_empty() => {
+            let n = *target;
+            let is_drawn = p.dom.element(n).is_some_and(|e| e.name.ns == ns!(svg));
+            let mut bits = 0;
+            match &**name {
+                "style" => bits = mark::OWN,
+                "dir" | "popover" | "multiple" => bits = mark::DEEP,
+                "open" if p.dom.is_html(n, &local_name!("details")) => bits = mark::DEEP,
+                "slot" => marks.extend(parent(n).map(|u| (u, mark::DEEP))),
+                "name" if p.dom.is_html(n, &local_name!("slot")) => {
+                    let host = p.dom.shadow(p.dom.root(n)).map(|s| s.host);
+                    marks.extend(host.map(|h| (h, mark::DEEP)));
+                }
+                "cellpadding" | "border" | "rules" if p.dom.is_html(n, &local_name!("table")) => {
+                    bits = mark::DEEP;
+                }
+                x if is_drawn || HINTS.binary_search(&x).is_ok() => bits = mark::OWN,
+                // Text before or after it may say what the attribute does.
+                _ if b.rec(n).is_some_and(|r| r.made() != [None; 3]) => bits = mark::OWN,
+                _ => {}
+            }
+            if has_own_size(&p.dom, n) {
+                bits |= mark::SIZE;
+            }
+            if bits != 0 {
+                marks.push((n, bits));
+            }
+        }
+        _ => {}
+    }
+    let b = p.part::<Boxes>();
+    for (n, bits) in marks {
+        b.mark(n, bits);
+    }
+    if b.all {
+        b.marks.clear();
+        b.order.clear();
+    }
+    Ok(())
+}
+/// A picture has come, so its element may have another size.
+pub fn resized(p: &mut Page, n: NodeId) {
+    if is_on(p) {
+        p.part::<Boxes>().mark(n, mark::SIZE);
+        // Those who watch have to hear of it, though the tree is as it was.
+        crate::layout::changed(p);
+        p.part::<Boxes>().seen_none();
+    }
+}
+/// Something else stands in the slots of a shadow tree, or it is new.
+pub fn slotted(p: &mut Page, root: NodeId) {
+    let host = p.dom.shadow(root).map(|s| s.host);
+    if let Some(h) = host.filter(|_| is_on(p)) {
+        p.part::<Boxes>().mark(h, mark::DEEP);
+    }
+}
+/// Elements have other styles, though nothing in the tree has changed.
+pub fn restyled(p: &mut Page, all: &[NodeId]) {
+    if is_on(p) {
+        let b = p.part::<Boxes>();
+        all.iter().for_each(|n| b.mark(*n, mark::OWN));
+    }
+    all.iter().for_each(|n| p.dom.looks_otherwise(*n));
+}
+/// A picture has come that styles may have put before or after elements.
+pub fn picture_came(p: &mut Page) {
+    if is_on(p) {
+        let b = p.part::<Boxes>();
+        for n in b.pictured.clone() {
+            b.mark(n, mark::OWN | mark::SIZE);
+        }
+        if !b.pictured.is_empty() {
+            b.seen_none();
+            crate::layout::changed(p);
+        }
+    }
+}
+/// Text is as wide as other fonts say now.
+pub fn fonts_changed(p: &mut Page) {
+    if is_on(p) {
+        if crate::css::value::has_shares_of_letters() {
+            cascade::forget_values(p);
+        }
+        let b = p.part::<Boxes>();
+        // The looks keep what they have been told of their fonts.
+        b.docs.clear();
+        b.recs.clear();
+        b.all = true;
+        crate::layout::changed(p);
+    }
+}
+impl Boxes {
+    /// What there is has to be looked over again, though the counters may say
+    /// that nothing has changed.
+    fn seen_none(&mut self) {
+        if let Some(s) = &mut self.seen {
+            s.0 = u64::MAX;
+        }
+    }
+}
+
+// ---- Bringing the boxes up to date ----
+
+/// Works on the boxes while they are out of the page.
+struct Work<'a> {
+    vm: &'a mut Vm,
+    b: Boxes,
+    fonts: Rc<dyn Fonts>,
+    /// All is looked at anew this time.
+    all: bool,
+    /// Tells whether the script that waits for this is to be ended.
+    over: Option<Over>,
+    asked: u32,
+    /// It is. What is left to do is only noted from then on, for the next
+    /// time.
+    cut: bool,
+    /// Those without a box of their own whose list is as they are now.
+    listed: HashSet<NodeId>,
+    /// Controls that may have another size because of what is in them. Each is
+    /// looked at once, after all that has changed in it: a field may have as
+    /// many options as there is room for.
+    refits: HashSet<NodeId>,
+    /// What does not show what is in it, as far as somebody went up through it.
+    closed: HashSet<NodeId>,
+}
+pub type Over = Rc<dyn Fn() -> bool>;
+/// So many elements are looked at between two such questions, and so many
+/// boxes laid out.
+const EVERY: [u32; 2] = if cfg!(test) { [1, 1] } else { [32, 128] };
+/// What to do next in the walk through the tree.
+enum Step {
+    /// The node, and whether all in it is to be looked at whatever comes out.
+    Enter(NodeId, bool),
+    Leave(NodeId),
+}
+
+/// Lays the page out anew as far as it has changed. A script that waits for
+/// that may be ended before all is done. The page itself is always finished,
+/// when no script runs.
+pub fn refresh(vm: &mut Vm) {
+    let Some(b) = page(vm).part_ref::<Boxes>() else {
+        return;
+    };
+    let Some(fonts) = b.fonts.clone() else {
+        return;
+    };
+    crate::viewport::settle(vm);
+    crate::fonts::renew_all(vm);
+    let sheets = cascade::sheets_now(vm);
+    let p = page(vm);
+    let now = (p.dom.version, p.states, sheets);
+    let b = p.part::<Boxes>();
+    if b.seen == Some(now) && !b.all {
+        if !b.anchored.is_empty() {
+            stand_again(vm, fonts);
+        }
+        return;
+    }
+    let b = std::mem::take(b);
+    let beside = vm.heap.beside.saturating_sub(b.weigh());
+    b.held.set_budget(crate::budget::for_text(beside));
+    vm.heap.worked_long();
+    #[cfg(test)]
+    let trial = b.trial.clone();
+    let (watcher, over) = watch(vm);
+    #[cfg(test)]
+    let over = trial.map(steps).or(over);
+    let mut w = Work {
+        vm,
+        b,
+        fonts,
+        all: false,
+        over,
+        asked: 0,
+        cut: false,
+        listed: HashSet::new(),
+        refits: HashSet::default(),
+        closed: HashSet::default(),
+    };
+    w.catch_up(now);
+    w.lay_out();
+    w.ask_again(now);
+    if w.cut {
+        let mut b = w.b;
+        b.seen_none();
+        *page(vm).part::<Boxes>() = b;
+        crate::layout::changed(page(vm));
+        if let Some(w) = watcher {
+            vm.heed(&w);
+        }
+        return;
+    }
+    w.place_by_others();
+    let mut b = w.b;
+    b.frames_wait = false;
+    b.hold(page(vm));
+    *page(vm).part::<Boxes>() = b;
+    crate::fonts::fetch(vm);
+}
+
+/// Does something for which the page may have to be laid out while no script
+/// waits for it. The pulse of the engine is asked meanwhile, as somebody may
+/// have tapped the page. `None` if it is not laid out to the end, so that what
+/// came out says nothing; the next time goes on from there.
+pub fn giving_way<R>(vm: &mut Vm, what: impl FnOnce(&mut Vm) -> R) -> Option<R> {
+    let old = page(vm).over.clone();
+    let host = vm.watcher_of_host();
+    let ask = old
+        .clone()
+        .or(host.map(|w| Rc::new(move || w.is_over()) as Over));
+    let said = Rc::new(std::cell::Cell::new(false));
+    let says = said.clone();
+    page(vm).over = ask.map(|over| {
+        Rc::new(move || {
+            says.set(says.get() || over());
+            says.get()
+        }) as Over
+    });
+    let out = what(vm);
+    page(vm).over = old;
+    (!said.get()).then_some(out)
+}
+/// Whom to ask whether the script that waits for some work is over, if one
+/// does, and who has to be told afterwards.
+pub fn watch(vm: &mut Vm) -> (Option<Rc<Watcher>>, Option<Over>) {
+    let watcher = vm.watcher().map(Rc::new);
+    let over = watcher
+        .clone()
+        .map(|w| Rc::new(move || w.is_over()) as Over)
+        .or(page(vm).over.clone());
+    #[cfg(test)]
+    let over = {
+        let b = page(vm).part_ref::<Boxes>();
+        b.and_then(|b| b.trial.clone()).map(steps).or(over)
+    };
+    (watcher, over)
+}
+#[cfg(test)]
+fn steps(left: Rc<std::cell::Cell<u32>>) -> Over {
+    Rc::new(move || {
+        left.set(left.get().saturating_sub(1));
+        left.get() == 0
+    })
+}
+/// Brings the boxes up to date until this has counted down to nothing.
+#[cfg(test)]
+pub fn try_to_break_off(vm: &mut Vm, after: Rc<std::cell::Cell<u32>>) {
+    page(vm).part::<Boxes>().trial = Some(after);
+    refresh(vm);
+    page(vm).part::<Boxes>().trial = None;
+}
+
+/// What is placed by another box follows it when that is scrolled.
+fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) {
+    let p = page(vm);
+    let window = p
+        .part_ref::<crate::ui::Ui>()
+        .map_or((0.0, 0.0), |u| u.scroll);
+    let b = p.part::<Boxes>();
+    if b.stood.0 == window && b.stood.1 == b.scrolls {
+        return;
+    }
+    let b = std::mem::take(b);
+    vm.heap.worked_long();
+    let mut w = Work {
+        vm,
+        b,
+        fonts,
+        all: false,
+        over: None,
+        asked: 0,
+        cut: false,
+        listed: HashSet::new(),
+        refits: HashSet::default(),
+        closed: HashSet::default(),
+    };
+    w.place_by_others();
+    let b = w.b;
+    *page(vm).part::<Boxes>() = b;
+}
+
+/// The tree, the states and the sheets that boxes are for.
+type Now = (u64, u64, (u64, u32, u32));
+/// The number that styles know `::before` by, or `::after`.
+fn beside(vm: &mut Vm, i: usize) -> u16 {
+    let which = kobo_dom::select::PseudoElement {
+        name: ["before", "after"][i].into(),
+        arg: None,
+    };
+    cascade::pseudo(vm, &Rc::new(which))
+}
+impl Work<'_> {
+    /// Containers may be of another size than the styles in them were told.
+    /// Each round settles at least the outermost of those that are left.
+    fn ask_again(&mut self, now: Now) {
+        for _ in 0..8 {
+            if self.cut {
+                // Nobody knows how large they are.
+                return;
+            }
+            let p = page(self.vm);
+            let sizes: Vec<_> = containers::sized(p)
+                .into_iter()
+                .map(|n| (n, self.b.content_size(p, n)))
+                .collect();
+            if sizes.is_empty() {
+                return;
+            }
+            let all = containers::measured(self.vm, sizes);
+            if all.is_empty() {
+                return;
+            }
+            for &n in &all {
+                matching::resized(self.vm, n);
+            }
+            for &n in &all {
+                let mut up = self.around(n);
+                while let Some(u) = up.filter(|u| !all.contains(u)) {
+                    up = self.around(u);
+                }
+                if up.is_none() {
+                    self.b.mark(n, mark::DEEP);
+                }
+            }
+            self.all = false;
+            self.catch_up(now);
+            self.lay_out();
+        }
+    }
+    fn catch_up(&mut self, now: (u64, u64, (u64, u32, u32))) {
+        let before = self.b.seen.replace(now);
+        match before {
+            None => {
+                self.b.all = true;
+                self.b.top = crate::popover::top_layer(page(self.vm));
+            }
+            Some(old) => {
+                // Rules that are others now have told of the elements they are
+                // for, but the looks are by the rules there were.
+                if old.2 != now.2 {
+                    self.b.all |= (old.2 .1, old.2 .2) != (now.2 .1, now.2 .2);
+                    for d in self.b.docs.values_mut() {
+                        d.wardrobe.forget();
+                    }
+                }
+                if old.1 != now.1 && !self.b.all {
+                    let top = crate::popover::top_layer(page(self.vm));
+                    let old = std::mem::replace(&mut self.b.top, top.clone());
+                    for &n in old.iter().filter(|n| !top.contains(n)) {
+                        self.b.mark(n, mark::DEEP);
+                    }
+                    for &n in top.iter().filter(|n| !old.contains(n)) {
+                        self.b.mark(n, mark::DEEP);
+                    }
+                }
+            }
+        }
+        match cascade::turned(self.vm) {
+            None => self.b.all = true,
+            Some(all) => all.into_iter().for_each(|n| self.b.mark(n, mark::OWN)),
+        }
+        let main = page(self.vm).main_doc();
+        if self.b.all {
+            self.b.marks.clear();
+            self.b.order.clear();
+            self.refits.clear();
+            self.b.all = false;
+            self.all = true;
+            self.document(main, true);
+            return;
+        }
+        let mut order = std::mem::take(&mut self.b.order).into_iter();
+        while !self.cut {
+            let Some(n) = order.next() else { break };
+            if let Some(bits) = self.b.marks.remove(&n) {
+                self.look_at(n, bits);
+                if self.b.all {
+                    // It turned out to matter everywhere.
+                    return self.catch_up(now);
+                }
+            }
+        }
+        if self.b.held.has_room_again() {
+            self.b.all = true;
+            return self.catch_up(now);
+        }
+        self.b.order.extend(order);
+        let mut refits: Vec<NodeId> = std::mem::take(&mut self.refits).into_iter().collect();
+        refits.sort_unstable_by_key(|n| n.raw());
+        for n in refits {
+            match self.is_over() {
+                true => self.b.mark(n, mark::SIZE),
+                false => self.refit(n),
+            }
+        }
+        self.document(main, false);
+    }
+    /// Says it when a layout could not be finished, see [`Flow::gave_up`].
+    fn look_for_faults(&mut self, doc: NodeId) {
+        let Some(d) = self.b.docs.get(&doc).filter(|d| d.flow.gave_up) else {
+            return;
+        };
+        let what = format!("the layout was given up: {}", d.flow.circle());
+        assert!(!cfg!(any(test, debug_assertions)), "{what}");
+        crate::console::line(self.vm, &what);
+    }
+    /// Makes the boxes of a document that is shown.
+    fn document(&mut self, doc: NodeId, deep: bool) {
+        let root = page(self.vm).dom.document_element(doc);
+        if !self.b.docs.contains_key(&doc) {
+            let mut made = Doc::new(self.fonts.clone());
+            made.flow.share(self.b.held.clone());
+            made.flow.set_hyphens(page(self.vm).options.hyphens.clone());
+            self.b.docs.insert(doc, made);
+        }
+        if let Some(r) = root {
+            if deep || self.b.rec(r).is_none() {
+                self.listed.clear();
+                self.build(r, deep);
+            }
+        }
+        let id = root.and_then(|r| self.b.rec(r)).and_then(|r| r.id);
+        let dot = 1.0 / page(self.vm).options.scale.max(0.1) as f32;
+        let old = page(self.vm)
+            .dom
+            .document(doc)
+            .is_some_and(|d| d.quirks != kobo_dom::Quirks::No);
+        if let Some(d) = self.b.docs.get_mut(&doc) {
+            // Lines are as high as what is on them, also where a page is read
+            // as in old times only in part.
+            d.flow.set_old(old);
+            d.flow.set_dot(dot);
+            d.flow.set_root(id);
+        }
+    }
+    /// The element a node is laid out in: `None` for the outermost.
+    fn around(&mut self, n: NodeId) -> Option<NodeId> {
+        cascade::above(self.vm, (n, 0)).map(|k| k.0)
+    }
+    fn look_at(&mut self, n: NodeId, mut bits: u8) {
+        self.listed.clear();
+        let p = page(self.vm);
+        if !p.dom.node(n).connected {
+            return;
+        }
+        // What is in a shadow tree is laid out in its host, and what is beside
+        // one goes where the slots are.
+        if let Some(host) = p.dom.shadow(n).map(|s| s.host) {
+            bits |= mark::KIDS;
+            return self.look_at(host, bits & !(mark::OWN | mark::TEXT));
+        }
+        if p.dom.element(n).is_some_and(|e| e.shadow.is_some()) && bits & mark::KIDS != 0 {
+            bits |= mark::DEEP;
+        }
+        if !p.dom.is_element(n) && !p.dom.is_text(n) {
+            return;
+        }
+        if bits & mark::DEEP != 0 {
+            self.drop_unslotted(n);
+        }
+        let doc = page(self.vm).dom.node(n).doc;
+        if !self.b.docs.contains_key(&doc) {
+            // It may have come from one that is shown.
+            return self.drop_all(n);
+        }
+        if !has_place(&page(self.vm).dom, n) {
+            return self.drop_all(n);
+        }
+        if let Some(up) = self.around(n) {
+            if !self.b.rec(up).is_some_and(|r| r.open) {
+                // It may have been moved there from where it was shown.
+                self.drop_all(n);
+                // A control may be as wide as its widest option.
+                let mut at = Some(up);
+                while let Some(a) = at.filter(|&a| self.closed.insert(a)) {
+                    if self.b.rec(a).is_some() {
+                        self.refits.insert(a);
+                        return;
+                    }
+                    at = self.around(a);
+                }
+                return;
+            }
+        }
+        if bits & mark::KIDS != 0 && page(self.vm).dom.is_html(n, &local_name!("details")) {
+            // Another summary may be the first one now.
+            bits |= mark::DEEP;
+        }
+        if bits & (mark::OWN | mark::DEEP | mark::TEXT) != 0 || self.b.rec(n).is_none() {
+            let before = self.boxes_of(n);
+            self.build(n, bits & mark::DEEP != 0);
+            // Those that were taken away and put back are not where they were.
+            if self.boxes_of(n) != before || !self.is_in_place(n) {
+                if let Some(up) = self.around(n) {
+                    self.relist(up);
+                }
+            }
+        }
+        // Its own look may be as it was though it was looked at, and then
+        // nobody has seen that other children are in it.
+        if bits & mark::KIDS != 0 && bits & mark::DEEP == 0 {
+            self.relist(n);
+        }
+        // A control may be as wide as what was in it.
+        let is_closed = self.b.rec(n).is_some_and(|r| !r.open);
+        if bits & mark::SIZE != 0 || (bits & mark::KIDS != 0 && is_closed) {
+            self.refit(n);
+        }
+    }
+    fn boxes_of(&self, n: NodeId) -> Vec<Id> {
+        match self.b.rec(n) {
+            Some(r) => match r.id {
+                Some(i) => vec![i],
+                None => r.list().to_vec(),
+            },
+            None => Vec::new(),
+        }
+    }
+    fn doc_of(&mut self, n: NodeId) -> Option<&mut Doc> {
+        let doc = page(self.vm).dom.node(n).doc;
+        self.b.docs.get_mut(&doc)
+    }
+    /// Whether the box around a node has it among its own.
+    fn is_in_place(&mut self, n: NodeId) -> bool {
+        let Some(&id) = self.boxes_of(n).first() else {
+            return true;
+        };
+        self.doc_of(n).is_some_and(|d| {
+            let up = d.flow.parent(id);
+            up != PAGE && d.flow.kids(up).contains(&id)
+        })
+    }
+
+    /// The natural size of a control or a picture may be another.
+    fn refit(&mut self, n: NodeId) {
+        let Some((dress, Some(id))) = self.b.rec(n).and_then(|r| Some((r.dress.clone()?, r.id)))
+        else {
+            return;
+        };
+        let (kind, inside) = sizes::of(self.vm, &*self.fonts, n, &dress, &mut self.b.pictured);
+        let shows_kids = dress.look.display != Display::Column && !dress.look.skips_contents;
+        let open = shows_kids && matches!(inside, Inside::Kids);
+        if self.b.rec(n).is_some_and(|r| r.open != open) {
+            // An `object` shows its own page now instead of what stands in it,
+            // or the other way round.
+            return self.build(n, true);
+        }
+        let spans = sizes::spans(page(self.vm), n);
+        if let Some(d) = self.doc_of(n) {
+            d.flow.set_kind(id, kind);
+            d.flow.set_spans(id, spans);
+        }
+        match inside {
+            Inside::Text(t) => self.own_text(n, id, &t, &dress),
+            // The words for a picture go when it comes after all.
+            Inside::Nothing => self.own_text(n, id, "", &dress),
+            Inside::Kids => {}
+        }
+    }
+    /// Gives a box a text that is no part of the tree.
+    fn own_text(&mut self, n: NodeId, id: Id, t: &str, dress: &Dress) {
+        let Some(d) = self.doc_of(n) else { return };
+        let t = &*dress.case.of(t);
+        // Its first letter may stand before it.
+        let mut kids = d.flow.kids(id).iter().copied();
+        let had = kids.find(|&k| d.of(k).is_some_and(|o| o.1 == 9));
+        match (had, t.is_empty()) {
+            (Some(k), false) => {
+                d.flow.set_kind(k, Kind::Text(t.into()));
+                d.flow.set_look(k, dress.text.clone());
+            }
+            (Some(k), true) => {
+                d.take_letter_from(k);
+                d.flow.set_kids(id, Vec::new());
+                d.remove(k);
+            }
+            (None, false) => {
+                let k = d.add(Kind::Text(t.into()), dress.text.clone(), (n, 9));
+                d.flow.set_kids(id, vec![k]);
+            }
+            (None, true) => {}
+        }
+    }
+
+    /// Looks at the styles of a node and, where they or it are new, at what is
+    /// in it.
+    fn build(&mut self, top: NodeId, deep: bool) {
+        let mut work = vec![Step::Enter(top, deep)];
+        while let Some(s) = work.pop() {
+            match s {
+                Step::Enter(n, deep) if self.is_over() => {
+                    // The box around it goes without it until then.
+                    self.b.mark(n, if deep { mark::DEEP } else { mark::OWN });
+                }
+                Step::Enter(n, deep) => self.enter(n, deep, &mut work),
+                Step::Leave(n) => self.gather(n),
+            }
+        }
+    }
+    /// Whether to break off. It is asked once in a while only.
+    fn is_over(&mut self) -> bool {
+        self.asked += 1;
+        if self.asked >= EVERY[0] && !self.cut {
+            self.asked = 0;
+            self.cut = self.over.as_ref().is_some_and(|o| o());
+        }
+        self.cut
+    }
+    fn enter(&mut self, n: NodeId, deep: bool, work: &mut Vec<Step>) {
+        let up = self.around(n);
+        let outer = up.and_then(|u| self.b.rec(u)).and_then(|r| r.dress.clone());
+        let p = page(self.vm);
+        match &p.dom.node(n).data {
+            Data::Text(t) | Data::CData(t) => {
+                let Some(outer) = outer else { return };
+                let up = p.dom.parent(n);
+                // It is no summary, so closed details do not show it.
+                let t = t.to_str().to_string();
+                let hidden = up.is_some_and(|u| {
+                    p.dom.is_html(u, &local_name!("details"))
+                        && !p.dom.has_attr(u, &local_name!("open"))
+                });
+                self.b.marks.remove(&n);
+                if hidden || is_in_columns(&outer, None) {
+                    return self.b.forget(n);
+                }
+                self.text(n, &t, &outer);
+                return;
+            }
+            Data::Element(_) => {}
+            _ => return,
+        }
+        let parent = p.dom.parent(n);
+        let details = local_name!("details");
+        if parent.is_some_and(|u| p.dom.is_html(u, &details)) && cascade::is_left_out(self.vm, n) {
+            return self.drop_all(n);
+        }
+        if deep {
+            self.drop_unslotted(n);
+        }
+        let p = page(self.vm);
+        let trade = trade_of(p, n, up);
+        let rules = cascade::moving(self.vm, (n, 0));
+        let old = self.b.rec(n).and_then(|r| r.dress.clone());
+        let doc = page(self.vm).dom.node(n).doc;
+        let Some(mut d) = self.b.docs.remove(&doc) else {
+            return;
+        };
+        let vm = &mut *self.vm;
+        let (flow, wardrobe) = (&mut d.flow, &mut d.wardrobe);
+        let dress = look::dress(
+            vm,
+            wardrobe,
+            flow,
+            (n, 0),
+            trade,
+            &rules,
+            outer.as_ref(),
+            old.as_ref(),
+        );
+        let same = old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &dress));
+        // Those within ask it, so it is told before them.
+        let kind = dress
+            .container
+            .as_ref()
+            .filter(|_| dress.shows == Shows::Box);
+        let deep = containers::meet(vm, n, kind) || deep;
+        let display = Some(dress.look.display);
+        let nowhere = outer.is_some_and(|o| is_in_columns(&o, display));
+        if dress.shows == Shows::None || nowhere {
+            self.b.docs.insert(doc, d);
+            self.drop_all(n);
+            // Its own look is kept, so that it can be told that it has none.
+            return;
+        }
+        if same && !deep {
+            let has_initial = d.initials.contains_key(&n);
+            self.b.docs.insert(doc, d);
+            // Boxes made for it have rules of their own. Where nothing in it is
+            // shown, as in a field, there are none.
+            let r = self.b.rec(n).filter(|r| r.open);
+            if r.is_some_and(|r| rules.made != 0 || has_initial || r.made() != [None; 3]) {
+                self.made(n, rules.made, &dress);
+                work.push(Step::Leave(n));
+            }
+            return;
+        }
+        // From here on all in it is looked at, whatever was still to be done
+        // for it. What was read into a deep page has a mark for each element,
+        // and would else be made again for every one around it.
+        if deep || old.is_none() {
+            self.b.marks.remove(&n);
+        }
+        let (kind, inside) = sizes::of(vm, &*self.fonts, n, &dress, &mut self.b.pictured);
+        let had = self.b.rec(n).and_then(|r| r.id);
+        let id = match (dress.shows, had) {
+            (Shows::Contents, Some(id)) => {
+                d.remove(id);
+                None
+            }
+            (Shows::Contents, None) => None,
+            (_, Some(id)) => {
+                d.flow.set_look(id, dress.look.clone());
+                d.flow.set_kind(id, kind);
+                Some(id)
+            }
+            (_, None) => Some(d.add(kind, dress.look.clone(), (n, 0))),
+        };
+        if let Some(id) = id {
+            d.flow.set_spans(id, sizes::spans(page(vm), n));
+        }
+        self.b.docs.insert(doc, d);
+        let customs = old.as_ref().is_none_or(|o| !o.same_customs(&dress));
+        let open = matches!(inside, Inside::Kids)
+            && !dress.look.skips_contents
+            && dress.look.display != Display::Column;
+        let was_open = self.b.rec(n).is_some_and(|r| r.open);
+        let r = self.b.rec_mut(n);
+        r.dress = Some(dress.clone());
+        r.id = id;
+        r.open = open;
+        if dress.anchored {
+            self.b.anchored.insert((n, 0));
+        }
+        if !matches!(&*dress.anchor_name, "" | "none") {
+            self.b.named.insert(n);
+        }
+        if !open {
+            if was_open {
+                self.drop_kids(n);
+            }
+            match (inside, id) {
+                (Inside::Text(t), Some(id)) => self.own_text(n, id, &t, &dress),
+                (Inside::Nothing, Some(id)) => self.own_text(n, id, "", &dress),
+                _ => {}
+            }
+            return;
+        }
+        self.made(n, rules.made, &dress);
+        work.push(Step::Leave(n));
+        let deep = deep || customs;
+        for k in flat_kids(&page(self.vm).dom, n) {
+            if deep || !same || self.b.rec(k).is_none() {
+                work.push(Step::Enter(k, deep));
+            }
+        }
+    }
+    fn text(&mut self, n: NodeId, t: &str, outer: &Rc<Dress>) {
+        let had = self.b.rec(n).and_then(|r| r.id);
+        let Some(d) = self.doc_of(n) else { return };
+        let t = &*outer.case.of(kobo_flow::held::at_most(t));
+        let kind = match d.flow.root().is_some() || had.is_some() {
+            _ if had.is_some_and(|id| d.flow.has_text(id, t)) => None,
+            _ => Some(Kind::Text(t.into())),
+        };
+        let id = match (had, kind) {
+            (Some(id), kind) => {
+                if let Some(k) = kind {
+                    d.flow.set_kind(id, k);
+                }
+                d.flow.set_look(id, outer.text.clone());
+                id
+            }
+            (None, Some(k)) => d.add(k, outer.text.clone(), (n, 0)),
+            (None, None) => return,
+        };
+        let r = self.b.rec_mut(n);
+        r.dress = Some(outer.clone());
+        r.id = Some(id);
+    }
+    /// Makes the boxes that styles ask for before and after what is in an
+    /// element, and the mark of an item that stands in the line.
+    fn made(&mut self, n: NodeId, mut which: u8, outer: &Rc<Dress>) {
+        if is_in_columns(outer, None) {
+            which = 0;
+        }
+        if let Some(d) = self.doc_of(n) {
+            // It is made, or taken away, once all is there.
+            if which & 4 != 0 {
+                d.initials.entry(n).or_default().wanted = true;
+            } else if let Some(i) = d.initials.get_mut(&n) {
+                i.wanted = false;
+            }
+        }
+        for i in 0..2usize {
+            let has = which & (1 << i) != 0;
+            let had = self.b.rec(n).and_then(|r| r.made()[i]);
+            let dress = has.then(|| self.dress_made(n, i, outer));
+            let dress = dress.flatten();
+            let Some(d) = self.doc_of(n) else { return };
+            let id = match (dress, had) {
+                (None, None) => None,
+                (None, Some(id)) => {
+                    d.remove(id);
+                    None
+                }
+                (Some((dress, text, kind)), had) => {
+                    let id = match had {
+                        Some(id) => {
+                            d.flow.set_look(id, dress.look.clone());
+                            d.flow.set_kind(id, kind);
+                            id
+                        }
+                        None => d.add(kind, dress.look.clone(), (n, i as u8 + 1)),
+                    };
+                    d.made.insert(id, dress.clone());
+                    if let Some(text) = text {
+                        self.own_text(n, id, &text, &dress);
+                    }
+                    Some(id)
+                }
+            };
+            self.b.rec_mut(n).make(i, id);
+        }
+        let list = &outer.list;
+        let marks = outer.look.display == kobo_flow::style::Display::ListItem && list.inside;
+        let text = marks.then(|| lists::mark(self.vm, n, &list.kind)).flatten();
+        let had = self.b.rec(n).and_then(|r| r.made()[2]);
+        let Some(d) = self.doc_of(n) else { return };
+        let id = match (text, had) {
+            (None, None) => None,
+            (None, Some(id)) => {
+                d.remove(id);
+                None
+            }
+            (Some(t), Some(id)) => {
+                d.flow.set_kind(id, Kind::Text(t.into()));
+                d.flow.set_look(id, outer.text.clone());
+                Some(id)
+            }
+            (Some(t), None) => Some(d.add(Kind::Text(t.into()), outer.text.clone(), (n, 3))),
+        };
+        self.b.rec_mut(n).make(2, id);
+    }
+    fn dress_made(
+        &mut self,
+        n: NodeId,
+        i: usize,
+        outer: &Rc<Dress>,
+    ) -> Option<(Rc<Dress>, Option<String>, Kind)> {
+        let which = beside(self.vm, i);
+        let rules = cascade::moving(self.vm, (n, which));
+        let doc = page(self.vm).dom.node(n).doc;
+        let mut d = self.b.docs.remove(&doc)?;
+        let dress = look::dress(
+            self.vm,
+            &mut d.wardrobe,
+            &mut d.flow,
+            (n, which),
+            Trade::Pseudo,
+            &rules,
+            Some(outer),
+            None,
+        );
+        self.b.docs.insert(doc, d);
+        if dress.shows == Shows::None {
+            return None;
+        }
+        if dress.anchored {
+            self.b.anchored.insert((n, i as u8 + 1));
+        }
+        let at = (n, i as u8);
+        self.b.counted.remove(&at);
+        if let Some(address) = picture_in(&dress.content) {
+            if crate::scene::pictures::is_on(self.vm) {
+                self.b.pictured.insert(n);
+                let kind = sizes::picture_at(self.vm, &address);
+                return Some((dress, Some(String::new()), kind));
+            }
+        }
+        if counters::is_counted(&dress.content) {
+            // It is written once all that is before it is there.
+            self.b.counted.insert(at, dress.clone());
+            return Some((dress, None, Kind::Box));
+        }
+        let dom = &page(self.vm).dom;
+        let text = content(dom, n, within(dom, &dress.content))?;
+        let text = bounded(dom, text);
+        Some((dress, Some(text), Kind::Box))
+    }
+    /// The boxes that go right into that of an element, with those of what is
+    /// in it but has none itself. What such a one had the last time does not
+    /// count, as some of that may be gone and nobody has looked at it yet, but
+    /// what was listed since the last mark does: many may be in each other.
+    fn boxes_in(&mut self, top: NodeId) -> Vec<Id> {
+        enum One {
+            Made(Option<Id>),
+            Of(NodeId),
+        }
+        let dom = &page(self.vm).dom;
+        let mut out = Vec::new();
+        let mut work = vec![One::Of(top)];
+        while let Some(one) = work.pop() {
+            let n = match one {
+                One::Made(id) => {
+                    out.extend(id);
+                    continue;
+                }
+                One::Of(n) => n,
+            };
+            let Some(r) = self.b.rec(n) else { continue };
+            match r.id {
+                Some(id) if n != top => out.push(id),
+                _ if n != top && self.listed.contains(&n) => out.extend(r.list()),
+                _ if r.open => {
+                    let made = r.made();
+                    work.push(One::Made(made[1]));
+                    work.extend(flat_kids(dom, n).into_iter().rev().map(One::Of));
+                    work.push(One::Made(made[0]));
+                    work.push(One::Made(made[2]));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+    /// Puts the boxes of what is in an element into its own.
+    fn gather(&mut self, n: NodeId) {
+        let out = self.boxes_in(n);
+        let Some(r) = self.b.rec(n) else { return };
+        if r.dress.as_ref().is_some_and(|d| d.shows == Shows::Contents) {
+            self.b.rec_mut(n).more.get_or_insert_default().list = out;
+            self.listed.insert(n);
+        } else if let Some(id) = r.id {
+            if let Some(d) = self.doc_of(n) {
+                d.flow.set_kids(id, out);
+            }
+        }
+    }
+    /// The same when some of them came or went.
+    fn relist(&mut self, n: NodeId) {
+        let mut at = Some(n);
+        while let Some(n) = at {
+            let Some(r) = self.b.rec(n).filter(|r| r.open) else {
+                return;
+            };
+            let has_box = r.id.is_some();
+            let new: Vec<NodeId> = flat_kids(&page(self.vm).dom, n)
+                .into_iter()
+                .filter(|k| self.b.rec(*k).is_none())
+                .collect();
+            for k in new {
+                // All in it is made now, whatever was still to be done there.
+                self.b.marks.remove(&k);
+                self.build(k, false);
+            }
+            self.gather(n);
+            if has_box {
+                return;
+            }
+            at = self.around(n);
+        }
+    }
+    fn drop_all(&mut self, n: NodeId) {
+        if self.b.rec(n).is_some() {
+            self.drop_kids(n);
+            self.b.forget(n);
+        }
+    }
+    /// What is beside a shadow tree and in none of its slots does not show, nor
+    /// does what stands in a slot for want of anything else once something
+    /// came. Nobody finds those from the boxes there will be.
+    fn drop_unslotted(&mut self, host: NodeId) {
+        let dom = &page(self.vm).dom;
+        let Some(root) = dom.element(host).and_then(|e| e.shadow) else {
+            return;
+        };
+        let mut lost: Vec<NodeId> = dom
+            .children(host)
+            .filter(|&k| self.b.rec(k).is_some() && dom.assigned_slot(k).is_none())
+            .collect();
+        let slots: Vec<NodeId> = match dom.shadow(root).map(|s| s.slots) {
+            Some(SlotAssignment::Manual) => {
+                let all = dom.manual_nodes.keys().copied();
+                all.filter(|&s| dom.root(s) == root).collect()
+            }
+            _ => dom.slot_map(root).order.iter().map(|x| x.1).collect(),
+        };
+        for s in slots {
+            let mut kids = dom.children(s).filter(|&k| self.b.rec(k).is_some());
+            if let Some(first) = kids.next().filter(|_| dom.is_given(s)) {
+                lost.push(first);
+                lost.extend(kids);
+            }
+        }
+        for k in lost {
+            self.drop_all(k);
+        }
+    }
+    /// Takes away all boxes within an element.
+    fn drop_kids(&mut self, n: NodeId) {
+        let mut work = flat_kids(&page(self.vm).dom, n);
+        while let Some(k) = work.pop() {
+            if self.b.rec(k).is_some() {
+                self.b.forget(k);
+                work.extend(flat_kids(&page(self.vm).dom, k));
+            }
+        }
+        let rec = self.b.rec_mut(n);
+        let made = rec.made();
+        if let Some(m) = &mut rec.more {
+            m.made = [None; 3];
+            m.list.clear();
+        }
+        let id = self.b.rec(n).and_then(|r| r.id);
+        if let Some(d) = self.doc_of(n) {
+            for m in made.into_iter().flatten() {
+                d.remove(m);
+            }
+            if let Some(id) = id {
+                d.flow.set_kids(id, Vec::new());
+            }
+        }
+    }
+
+    // ---- Laying out ----
+
+    fn lay_out_one(&mut self, doc: NodeId) {
+        let Some(d) = self.b.docs.get_mut(&doc) else {
+            return;
+        };
+        match self.over.clone().filter(|_| !self.cut) {
+            Some(o) => self.cut = !d.flow.lay_out_unless(o, EVERY[1]),
+            None if self.cut => {}
+            None => d.flow.lay_out(),
+        }
+    }
+    /// Lays out all documents that are shown, each frame after the page it is
+    /// in, since that says how large the frame is.
+    fn lay_out(&mut self) {
+        self.b.frames_wait |= self.all;
+        if self.cut {
+            return;
+        }
+        let p = page(self.vm);
+        let main = p.main_doc();
+        let size = [p.options.width as f32, p.options.height as f32];
+        self.count(main);
+        if self.cut {
+            return;
+        }
+        self.initials(main);
+        if let Some(d) = self.b.docs.get_mut(&main) {
+            d.flow.set_view(size);
+        }
+        self.lay_out_one(main);
+        self.look_for_faults(main);
+        let p = page(self.vm);
+        let frames: Vec<NodeId> = crate::frame::documents(p).filter(|d| *d != main).collect();
+        // One in a frame comes after the one that frame is in.
+        let mut work = frames;
+        let mut again = 0;
+        while !work.is_empty() && again <= 32 && !self.cut {
+            again += 1;
+            let mut rest = Vec::new();
+            let ahead: HashSet<NodeId> = work.iter().copied().collect();
+            for doc in std::mem::take(&mut work) {
+                let p = page(self.vm);
+                let Some(f) = crate::frame::frame_of(p, doc) else {
+                    continue;
+                };
+                let own = crate::frame::popup::of(p, f).map(|w| w.place);
+                if own.is_none() && !p.dom.node(f).connected {
+                    continue;
+                }
+                let outer = p.dom.node(f).doc;
+                if own.is_none() && (ahead.contains(&outer) || !self.b.docs.contains_key(&outer)) {
+                    rest.push(doc);
+                    continue;
+                }
+                let view = match own {
+                    Some(w) => Some([w.width.into(), w.height.into()]),
+                    None => self.b.content_size(p, f),
+                };
+                let old = p.part_ref::<Views>().and_then(|v| v.0.get(&doc).copied());
+                let Some(view) = view else {
+                    if self.b.docs.contains_key(&doc) {
+                        // Those without a box of their own know of others.
+                        if let Some(r) = page(self.vm).dom.document_element(doc) {
+                            self.drop_all(r);
+                        }
+                        self.b.drop_doc(doc);
+                    }
+                    continue;
+                };
+                if old != Some(view) {
+                    page(self.vm).part::<Views>().0.insert(doc, view);
+                    cascade::forget_in(page(self.vm), doc);
+                    if let Some(d) = self.b.docs.get_mut(&doc) {
+                        d.wardrobe.forget();
+                    }
+                    self.document(doc, true);
+                } else {
+                    let is_new = self.b.frames_wait || !self.b.docs.contains_key(&doc);
+                    self.document(doc, is_new);
+                }
+                self.count(doc);
+                if self.cut {
+                    return;
+                }
+                self.initials(doc);
+                if let Some(d) = self.b.docs.get_mut(&doc) {
+                    d.flow.set_view(view.map(|x| x as f32));
+                }
+                self.lay_out_one(doc);
+                self.look_for_faults(doc);
+                if self.cut {
+                    // Those that follow would hear of a wrong size.
+                    return;
+                }
+            }
+            work = rest;
+        }
+    }
+}
+
+/// Columns say how wide cells are, and nothing in them is shown. A group of
+/// them has its columns, and nothing else either.
+fn is_in_columns(outer: &Dress, own: Option<Display>) -> bool {
+    match outer.look.display {
+        Display::Column => true,
+        Display::ColumnGroup => own != Some(Display::Column),
+        _ => false,
+    }
+}
+
+fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
+    use crate::forms::Type;
+    let Some(up) = up else {
+        return Trade::Root;
+    };
+    if crate::popover::in_top_layer(p, n) {
+        return Trade::Top;
+    }
+    let e = p.dom.element(n);
+    if e.is_some_and(|e| e.name.ns == ns!(svg) && &*e.name.local == "svg") {
+        return Trade::Drawing;
+    }
+    let Some(e) = e.filter(|e| e.name.ns == ns!(html)) else {
+        return Trade::Plain;
+    };
+    match &*e.name.local {
+        "body"
+            if p.dom
+                .parent(up)
+                .is_some_and(|d| p.dom.document(d).is_some()) =>
+        {
+            Trade::Body
+        }
+        "button" => Trade::Button,
+        "input" => match crate::forms::input_type(&p.dom, n) {
+            Type::Submit | Type::Reset | Type::Button => Trade::Button,
+            Type::Checkbox | Type::Radio | Type::Range => Trade::Tick,
+            Type::Color => Trade::Swatch,
+            Type::File => Trade::File,
+            Type::Image | Type::Hidden => Trade::Thing,
+            _ => Trade::Field,
+        },
+        "select" if crate::choice::is_list(&p.dom, n) => Trade::List,
+        "select" => Trade::Field,
+        "fieldset" => Trade::Fieldset,
+        "legend" => Trade::Legend,
+        "audio" | "canvas" | "embed" | "iframe" | "img" | "meter" | "progress" | "textarea"
+        | "video" => Trade::Thing,
+        "br" | "wbr" => Trade::LineEnd,
+        _ => Trade::Plain,
+    }
+}
+/// What is laid out in an element: what is in its shadow tree, what goes into
+/// a slot, or its own children.
+fn flat_kids(dom: &Dom, n: NodeId) -> Vec<NodeId> {
+    let Some(e) = dom.element(n) else {
+        return Vec::new();
+    };
+    if let Some(s) = e.shadow {
+        return dom.children(s).collect();
+    }
+    if dom.shadows && dom.is_html(n, &local_name!("slot")) {
+        let given = dom.assigned_nodes(n);
+        if !given.is_empty() {
+            return given;
+        }
+    }
+    let mut kids: Vec<NodeId> = dom.children(n).collect();
+    if dom.is_html(n, &local_name!("details")) {
+        // The summary comes first wherever it is written.
+        let summary = |k: &NodeId| dom.is_html(*k, &local_name!("summary"));
+        if let Some(i) = kids.iter().position(summary) {
+            kids[..=i].rotate_right(1);
+        }
+    }
+    kids
+}
+/// Whether the element around a node shows it. What is beside a shadow tree
+/// needs a slot, and what stands in a slot for want of anything else goes when
+/// something comes.
+fn has_place(dom: &Dom, n: NodeId) -> bool {
+    let Some(up) = dom.parent(n).filter(|_| dom.shadows) else {
+        return true;
+    };
+    match dom.element(up).is_some_and(|e| e.shadow.is_some()) {
+        true => dom.assigned_slot(n).is_some(),
+        false => !dom.is_html(up, &local_name!("slot")) || !dom.is_given(up),
+    }
+}
+/// The address, where all that is put there is a picture.
+pub fn picture_in(t: &str) -> Option<Rc<str>> {
+    use kobo_dom::token::Token;
+    if !t.starts_with("url(") {
+        return None;
+    }
+    let toks = crate::css::value::tokens(t);
+    if let Token::Url(u) = &toks.first()?.t {
+        return Some((&**u).into());
+    }
+    let mut cur = crate::css::value::Cur::new(&toks);
+    match cur.enter()?.next()? {
+        Token::Str(s) => Some((&**s).into()),
+        _ => None,
+    }
+}
+/// What `attr()` stands for.
+fn attribute(dom: &Dom, n: NodeId, args: &crate::css::value::Cur) -> String {
+    let Some(a) = args.word() else {
+        return String::new();
+    };
+    let v = dom.attr(n, &LocalName::from(a.as_str()));
+    v.map_or(String::new(), |t| t.to_str().to_string())
+}
+/// The text of a `content`; `None` when there is no box for it.
+/// So many letters may be put before or after each element. A rule needs only
+/// a few to say it of all elements there are, so the more there are, the fewer
+/// letters each of them gets.
+fn most_made(dom: &Dom) -> usize {
+    (MADE / dom.size().next_power_of_two()).max(200)
+}
+const MADE: usize = 1 << 22;
+/// The text a style gives for that, unless nobody could read what comes of it.
+fn within<'a>(dom: &Dom, t: &'a str) -> &'a str {
+    match t.len() > 8 * most_made(dom) {
+        true => "",
+        false => t,
+    }
+}
+fn bounded(dom: &Dom, mut text: String) -> String {
+    if let Some((at, _)) = text.char_indices().nth(most_made(dom)) {
+        text.truncate(at);
+    }
+    text
+}
+fn content(dom: &Dom, n: NodeId, t: &str) -> Option<String> {
+    use kobo_dom::token::Token;
+    if matches!(t, "none" | "normal" | "") {
+        return None;
+    }
+    let toks = crate::css::value::tokens(t);
+    let mut cur = crate::css::value::Cur::new(&toks);
+    let mut out = String::new();
+    while !cur.done() {
+        if let Some(name) = cur.function() {
+            let Some(inner) = cur.enter() else { break };
+            if name == "attr" {
+                out += &attribute(dom, n, &inner);
+            }
+            continue;
+        }
+        match cur.next() {
+            Some(Token::Str(s)) => out += s,
+            // What follows is only to be read aloud.
+            Some(Token::Delim('/')) => break,
+            _ => {}
+        }
+    }
+    Some(out)
+}

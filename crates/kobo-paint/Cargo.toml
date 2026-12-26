@@ -1,0 +1,46 @@
+[package]
+name = "kobo-paint"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Paints a laid out page: the fonts, the scene and the pixels."
+
+[dependencies]
+kobo-flow = { path = "../kobo-flow" }
+rustybuzz = "0.20.1"
+# Already in the tree through rustybuzz. Fonts with many masters need `gvar-alloc`.
+ttf-parser = { version = "0.25.1", default-features = false, features = ["gvar-alloc"] }
+unicode-script = "0.5"
+# The order of text that is written from both sides.
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
+# Unpacks WOFF. The page engine has it for the network already.
+miniz_oxide = "=0.9.1"
+tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
+resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"], optional = true }
+# The same versions that the picture library of the other apps has. Photos of
+# cameras are read by this crate itself, as those libraries need the whole
+# picture in memory or a thread of their own.
+png = { version = "0.18", optional = true }
+gif = { version = "0.13.3", optional = true }
+image-webp = { version = "0.2.4", optional = true }
+# Icons of sites, and what the oldest pages have.
+image = { version = "0.25", default-features = false, features = ["bmp", "ico"], optional = true }
+
+[features]
+# Makes pixels of the files of pictures.
+files = ["dep:png", "dep:gif", "dep:image-webp", "dep:image"]
+# For the tests of that, which compare it with what a library makes of the same
+# files. Only what checks this crate wants it.
+compare = ["files", "image/png", "image/jpeg", "image/gif", "image/webp"]
+# Reads and paints the drawings of a page. Whoever shows pages wants it.
+drawings = ["dep:resvg"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+type_complexity = "allow"
+too_many_arguments = "allow"

@@ -1,0 +1,708 @@
+//! Boxes: shadows, backgrounds, borders and outlines.
+
+use super::pictures::{Art, Gallery};
+use super::read::{is_clear, Picture, Shadow, Size};
+use super::skin::{Area, BorderPicture, Cut, Fit, Layer as Back, Reach, Repeat, Skin, Slice};
+use kobo_paint::scene::{Brush, Image, Item, Layer, LineStyle, Rect, Shape};
+use std::rc::Rc;
+
+/// Things to paint, the lowest first, and where to put the pictures among
+/// them once they are decoded.
+#[derive(Debug, Default)]
+pub struct Sink {
+    pub items: Vec<Item>,
+    /// The place in the list, and the address.
+    pub pictures: Vec<(usize, Rc<str>)>,
+}
+impl Sink {
+    pub fn push(&mut self, i: Item) {
+        self.items.push(i);
+    }
+    /// A picture whose pixels are only there while it is on the screen.
+    pub fn picture(&mut self, address: Rc<str>, size: [f32; 2], to: Rect, shown: Shape) {
+        self.repeated(address, size, to, shown, [false; 2], false);
+    }
+    pub fn repeated(
+        &mut self,
+        address: Rc<str>,
+        size: [f32; 2],
+        to: Rect,
+        shown: Shape,
+        repeats: [bool; 2],
+        pixelated: bool,
+    ) {
+        self.pictures.push((self.items.len(), address));
+        self.items.push(Item::Image {
+            image: Image {
+                size: size.map(|x| x.max(1.0) as u32),
+                rgba: Rc::new([]),
+            },
+            to,
+            shown,
+            repeats,
+            pixelated,
+        });
+    }
+}
+
+/// Where a box is, with its edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Frame {
+    pub border: Rect,
+    /// Top, right, bottom, left.
+    pub widths: [f32; 4],
+    pub padding: [f32; 4],
+    /// Sides at which it goes on in another piece, so that it has no corners
+    /// there.
+    pub open: [bool; 4],
+}
+/// A rectangle with so much taken off its sides.
+pub fn inset(r: Rect, [top, right, bottom, left]: [f32; 4]) -> Rect {
+    Rect {
+        at: [r.at[0] + left, r.at[1] + top],
+        size: [
+            (r.size[0] - left - right).max(0.0),
+            (r.size[1] - top - bottom).max(0.0),
+        ],
+    }
+}
+pub fn plain(rect: Rect) -> Shape {
+    Shape {
+        rect,
+        radii: [[0.0; 2]; 4],
+    }
+}
+pub fn holds(a: Rect, b: Rect) -> bool {
+    (0..2).all(|i| a.at[i] <= b.at[i] + 0.01 && a.at[i] + a.size[i] >= b.at[i] + b.size[i] - 0.01)
+}
+/// The smallest box with both in it.
+pub fn around(a: Rect, b: Rect) -> Rect {
+    let at = [a.at[0].min(b.at[0]), a.at[1].min(b.at[1])];
+    let end = |i: usize| (a.at[i] + a.size[i]).max(b.at[i] + b.size[i]);
+    Rect {
+        at,
+        size: [end(0) - at[0], end(1) - at[1]],
+    }
+}
+pub fn common(a: Rect, b: Rect) -> Rect {
+    let at = [a.at[0].max(b.at[0]), a.at[1].max(b.at[1])];
+    let end = |i: usize| (a.at[i] + a.size[i]).min(b.at[i] + b.size[i]);
+    Rect {
+        at,
+        size: [(end(0) - at[0]).max(0.0), (end(1) - at[1]).max(0.0)],
+    }
+}
+
+impl Frame {
+    pub fn area(&self, a: Area) -> Rect {
+        match a {
+            Area::Border => self.border,
+            Area::Padding | Area::Text => inset(self.border, self.widths),
+            Area::Content => {
+                let all = std::array::from_fn(|i| self.widths[i] + self.padding[i]);
+                inset(self.border, all)
+            }
+        }
+    }
+    /// The same with corners as round as those of the box are there.
+    pub fn shape(&self, skin: &Skin, a: Area) -> Shape {
+        let rect = self.area(a);
+        let Some(radii) = &skin.radii else {
+            return plain(rect);
+        };
+        let mut outer = corners(radii, self.border.size);
+        for (i, sides) in [[0, 3], [0, 1], [2, 1], [2, 3]].into_iter().enumerate() {
+            if sides.iter().any(|s| self.open[*s]) {
+                outer[i] = [0.0; 2];
+            }
+        }
+        let within = |r: [f32; 2], x: f32, y: f32| {
+            let r = [r[0] - x, r[1] - y];
+            // A corner that is round one way only is none.
+            if r[0] <= 0.0 || r[1] <= 0.0 {
+                [0.0; 2]
+            } else {
+                r
+            }
+        };
+        let e: [f32; 4] = std::array::from_fn(|i| match a {
+            Area::Border => 0.0,
+            Area::Padding | Area::Text => self.widths[i],
+            Area::Content => self.widths[i] + self.padding[i],
+        });
+        Shape {
+            rect,
+            radii: [
+                within(outer[0], e[3], e[0]),
+                within(outer[1], e[1], e[0]),
+                within(outer[2], e[1], e[2]),
+                within(outer[3], e[3], e[2]),
+            ],
+        }
+    }
+}
+/// The radii of a box, less where two of them would meet.
+fn corners(radii: &[[Size; 2]; 4], size: [f32; 2]) -> [[f32; 2]; 4] {
+    let mut r: [[f32; 2]; 4] =
+        std::array::from_fn(|i| std::array::from_fn(|j| radii[i][j].of(size[j]).max(0.0)));
+    let sides = [
+        (size[0], r[0][0] + r[1][0]),
+        (size[1], r[1][1] + r[2][1]),
+        (size[0], r[2][0] + r[3][0]),
+        (size[1], r[3][1] + r[0][1]),
+    ];
+    let share = |(room, sum): (f32, f32)| if sum > room { room / sum } else { 1.0 };
+    let by = sides.into_iter().map(share).fold(1.0, f32::min);
+    for x in r.iter_mut().flatten() {
+        *x *= by;
+    }
+    r
+}
+/// A shape made larger on all sides, its round corners with it.
+pub fn grown(s: Shape, by: f32) -> Shape {
+    Shape {
+        rect: Rect {
+            at: [s.rect.at[0] - by, s.rect.at[1] - by],
+            size: [
+                (s.rect.size[0] + 2.0 * by).max(0.0),
+                (s.rect.size[1] + 2.0 * by).max(0.0),
+            ],
+        },
+        radii: s.radii.map(|r| {
+            if r[0] > 0.0 && r[1] > 0.0 {
+                r.map(|x| (x + by).max(0.0))
+            } else {
+                r
+            }
+        }),
+    }
+}
+
+/// Everything of a box but its outline. `whole` is the box its pictures are
+/// laid out in, when that is another one, as with the rows of a table.
+pub fn paint(out: &mut Sink, skin: &Skin, f: &Frame, whole: Option<&Frame>, art: &mut dyn Gallery) {
+    let edge = f.shape(skin, Area::Border);
+    for s in skin.shadows.iter().rev().filter(|s| !s.inset) {
+        out.push(shadow(edge, s));
+    }
+    background(out, skin, f, whole, art);
+    let inner = f.shape(skin, Area::Padding);
+    for s in skin.shadows.iter().rev().filter(|s| s.inset) {
+        out.push(shadow(inner, s));
+    }
+    let picture = skin.border_picture.as_ref();
+    if !picture.is_some_and(|p| border_picture(out, p, f, art)) {
+        border(out, skin, f, edge);
+    }
+}
+/// The parts of a picture along the sides and in the corners of a box. False
+/// as long as the picture is not there, when the border is painted as usual.
+fn border_picture(out: &mut Sink, b: &BorderPicture, f: &Frame, art: &mut dyn Gallery) -> bool {
+    let found = match &b.picture {
+        Picture::Address(url) => match art.art(url) {
+            Some(a) => Some(a),
+            None => return false,
+        },
+        _ => None,
+    };
+    let reach = |r: &Reach, i: usize, whole: f32, own: f32| match r {
+        Reach::Times(n) => n * f.widths[i],
+        Reach::Size(s) => s.of(whole).max(0.0),
+        Reach::Auto => own,
+    };
+    let around: [f32; 4] = std::array::from_fn(|i| -reach(&b.outsets[i], i, 0.0, 0.0));
+    let area = Rect {
+        at: [f.border.at[0] + around[3], f.border.at[1] + around[0]],
+        size: [
+            f.border.size[0] - around[1] - around[3],
+            f.border.size[1] - around[0] - around[2],
+        ],
+    };
+    let own = Fit::Sizes([Size::Auto, Size::Auto]);
+    let (natural, ratio) = found.as_ref().map_or(([None; 2], None), Art::natural);
+    let whole = fitted(&own, natural, ratio, area.size);
+    if whole.iter().chain(&area.size).any(|x| *x <= 0.0) {
+        return true;
+    }
+    // Sides at the top and the bottom are measured by the height.
+    let along = |i: usize| (i + 1) % 2;
+    let slices: [f32; 4] = std::array::from_fn(|i| {
+        let all = whole[along(i)];
+        let s = match b.slices[i] {
+            Slice::Dots(x) => x,
+            Slice::Share(x) => x * all,
+        };
+        s.clamp(0.0, all)
+    });
+    let mut wide: [f32; 4] =
+        std::array::from_fn(|i| reach(&b.widths[i], i, area.size[along(i)], slices[i]));
+    let less = (area.size[0] / (wide[1] + wide[3])).min(area.size[1] / (wide[0] + wide[2]));
+    if less < 1.0 {
+        wide = wide.map(|w| w * less);
+    }
+    let lines = |at: f32, size: f32, first: f32, last: f32| {
+        [
+            at,
+            at + first,
+            (at + size - last).max(at + first),
+            at + size,
+        ]
+    };
+    let from = [
+        lines(0.0, whole[0], slices[3], slices[1]),
+        lines(0.0, whole[1], slices[0], slices[2]),
+    ];
+    let to = [
+        lines(area.at[0], area.size[0], wide[3], wide[1]),
+        lines(area.at[1], area.size[1], wide[0], wide[2]),
+    ];
+    let scale = |w: f32, s: f32| {
+        if s > 0.0 && w > 0.0 {
+            Some(w / s)
+        } else {
+            None
+        }
+    };
+    // How much larger the middle is than in the picture: as much as a side.
+    let middle = [
+        scale(wide[0], slices[0]).or(scale(wide[2], slices[2])),
+        scale(wide[3], slices[3]).or(scale(wide[1], slices[1])),
+    ];
+    for (row, column) in (0..9).map(|i| (i / 3, i % 3)) {
+        let cell = [column, row];
+        if cell == [1, 1] && !b.fills {
+            continue;
+        }
+        let part = |lines: &[[f32; 4]; 2]| Rect {
+            at: std::array::from_fn(|i| lines[i][cell[i]]),
+            size: std::array::from_fn(|i| lines[i][cell[i] + 1] - lines[i][cell[i]]),
+        };
+        let (of, room) = (part(&from), part(&to));
+        if of.size.iter().chain(&room.size).any(|x| *x <= 0.0) {
+            continue;
+        }
+        let mut one = room;
+        let mut step = [0.0; 2];
+        for i in 0..2 {
+            let Some(repeat) = b.repeat[i].filter(|_| cell[i] == 1) else {
+                continue;
+            };
+            // It keeps the shape it has in the picture.
+            let by = match cell[1 - i] {
+                1 => middle[i].unwrap_or(1.0),
+                _ => room.size[1 - i] / of.size[1 - i],
+            };
+            let size = (of.size[i] * by).max(0.5);
+            let times = room.size[i] / size;
+            (one.at[i], one.size[i], step[i]) = match repeat {
+                Repeat::Round => {
+                    let size = room.size[i] / times.round().max(1.0);
+                    (room.at[i], size, size)
+                }
+                Repeat::Space => {
+                    let n = (times + 0.001).floor();
+                    let gap = (room.size[i] - n * size) / (n + 1.0);
+                    if n < 1.0 {
+                        (room.at[i], 0.0, 0.0)
+                    } else {
+                        (room.at[i] + gap, size, size + gap)
+                    }
+                }
+                _ => (room.at[i] + (room.size[i] - size) / 2.0, size, size),
+            };
+        }
+        if one.size.iter().any(|x| *x <= 0.0) {
+            continue;
+        }
+        // Where the whole picture is, for this part of it to be there.
+        let by: [f32; 2] = std::array::from_fn(|i| one.size[i] / of.size[i]);
+        let all = Rect {
+            at: std::array::from_fn(|i| one.at[i] - of.at[i] * by[i]),
+            size: std::array::from_fn(|i| whole[i] * by[i]),
+        };
+        let once = step == [0.0; 2];
+        let shown = plain(one);
+        let items = match (&b.picture, &found) {
+            (Picture::Address(url), Some(Art::Pixels(size))) => {
+                if once {
+                    out.repeated(url.clone(), *size, all, shown, [false; 2], false);
+                    continue;
+                }
+                let Some(image) = art.pixels(url, all.size) else {
+                    continue;
+                };
+                vec![Item::Image {
+                    image,
+                    to: all,
+                    shown,
+                    repeats: [false; 2],
+                    pixelated: false,
+                }]
+            }
+            (_, Some(Art::Drawing { svg, .. })) => vec![Item::Drawing {
+                svg: svg.clone(),
+                to: all,
+                shown,
+            }],
+            (Picture::Gradient(g), _) => {
+                let whole = Rect {
+                    at: [0.0; 2],
+                    size: whole,
+                };
+                let layer = Layer {
+                    matrix: Some([by[0], 0.0, 0.0, by[1], all.at[0], all.at[1]]),
+                    ..Layer::default()
+                };
+                let part = Item::Fill {
+                    shape: plain(of),
+                    brush: g.brush(whole),
+                };
+                vec![Item::layer(layer), part, Item::Pop]
+            }
+            _ => continue,
+        };
+        if once {
+            out.items.extend(items);
+        } else {
+            out.push(Item::Tiles {
+                items: items.into(),
+                tile: one,
+                step,
+                shown: plain(room),
+            });
+        }
+    }
+    true
+}
+fn shadow(shape: Shape, s: &Shadow) -> Item {
+    Item::Shadow {
+        shape,
+        offset: s.offset,
+        blur: s.blur,
+        spread: s.spread,
+        color: s.color,
+        inset: s.inset,
+    }
+}
+pub fn border(out: &mut Sink, skin: &Skin, f: &Frame, edge: Shape) {
+    let is_seen = |i: usize| {
+        f.widths[i] > 0.0
+            && skin.border_styles[i] != LineStyle::None
+            && !is_clear(skin.border_colors[i])
+    };
+    if !(0..4).any(is_seen) {
+        return;
+    }
+    out.push(Item::Border {
+        shape: edge,
+        widths: f.widths,
+        styles: skin.border_styles,
+        colors: skin.border_colors,
+    });
+}
+pub fn background(
+    out: &mut Sink,
+    skin: &Skin,
+    f: &Frame,
+    whole: Option<&Frame>,
+    art: &mut dyn Gallery,
+) {
+    if !is_clear(skin.background) && skin.background_clip != Area::Text {
+        out.push(Item::Fill {
+            shape: f.shape(skin, skin.background_clip),
+            brush: Brush::Solid(skin.background),
+        });
+    }
+    for l in skin.layers.iter().rev() {
+        if l.clip == Area::Text {
+            continue;
+        }
+        let shown = f.shape(skin, l.clip);
+        layer(out, l, whole.unwrap_or(f).area(l.origin), shown, art);
+    }
+}
+/// One picture of a background, laid out in `room`.
+pub fn layer(out: &mut Sink, l: &Back, room: Rect, shown: Shape, art: &mut dyn Gallery) {
+    if shown.rect.size.iter().any(|x| *x <= 0.0) {
+        return;
+    }
+    let found = match &l.picture {
+        Picture::None => return,
+        Picture::Gradient(_) => None,
+        Picture::Address(url) => match art.art(url) {
+            Some(a) => Some(a),
+            None => return,
+        },
+    };
+    let (natural, ratio) = found.as_ref().map_or(([None; 2], None), Art::natural);
+    let mut tile = fitted(&l.fit, natural, ratio, room.size);
+    if tile.iter().any(|x| *x < 0.05 || !x.is_finite()) {
+        return;
+    }
+    let mut step = [0.0; 2];
+    let mut at = [0.0; 2];
+    for i in 0..2 {
+        let free = room.size[i] - tile[i];
+        at[i] = room.at[i] + l.at[i].of(free);
+        match l.repeat[i] {
+            Repeat::No => {}
+            Repeat::Yes => step[i] = tile[i],
+            Repeat::Round => {
+                let n = (room.size[i] / tile[i]).round().max(1.0);
+                tile[i] = room.size[i] / n;
+                step[i] = tile[i];
+                at[i] = room.at[i];
+            }
+            Repeat::Space => {
+                let n = (room.size[i] / tile[i] + 0.001).floor();
+                if n >= 2.0 {
+                    step[i] = (room.size[i] - tile[i]) / (n - 1.0);
+                    at[i] = room.at[i];
+                }
+            }
+        }
+        // Once is enough where one goes over all there is to see.
+        let (a, b) = (shown.rect.at[i], shown.rect.at[i] + shown.rect.size[i]);
+        if step[i] > 0.0 {
+            let first = at[i] + ((a - at[i]) / step[i]).floor() * step[i];
+            if first + tile[i] >= b - 0.01 && first + step[i] >= b - 0.01 {
+                at[i] = first;
+                step[i] = 0.0;
+            }
+        }
+    }
+    let tile = Rect { at, size: tile };
+    let once = step == [0.0; 2];
+    match (&l.picture, found) {
+        (Picture::Address(url), Some(Art::Pixels(natural))) => {
+            let close = |i: usize| step[i] == 0.0 || (step[i] - tile.size[i]).abs() < 0.01;
+            if close(0) && close(1) {
+                let repeats = step.map(|s| s > 0.0);
+                out.repeated(url.clone(), natural, tile, shown, repeats, false);
+            } else if let Some(image) = art.pixels(url, tile.size) {
+                let one = Item::Image {
+                    image,
+                    to: tile,
+                    shown: plain(tile),
+                    repeats: [false; 2],
+                    pixelated: false,
+                };
+                tiles(out, one, tile, step, shown);
+            }
+        }
+        (_, Some(art @ Art::Drawing { .. })) => {
+            let Some(svg) = art.drawing(tile.size) else {
+                return;
+            };
+            let one = |shown| Item::Drawing {
+                svg: svg.clone(),
+                to: tile,
+                shown,
+            };
+            match once {
+                true => out.push(one(shown)),
+                false => tiles(out, one(plain(tile)), tile, step, shown),
+            }
+        }
+        (Picture::Gradient(g), None) => {
+            let brush = g.brush(tile);
+            if once {
+                fill(out, tile, shown, brush);
+            } else {
+                let one = Item::Fill {
+                    shape: plain(tile),
+                    brush,
+                };
+                tiles(out, one, tile, step, shown);
+            }
+        }
+        _ => {}
+    }
+}
+fn tiles(out: &mut Sink, one: Item, tile: Rect, step: [f32; 2], shown: Shape) {
+    out.push(Item::Tiles {
+        items: Rc::new([one]),
+        tile,
+        step,
+        shown,
+    });
+}
+/// A brush on a rectangle that is seen only within a shape.
+fn fill(out: &mut Sink, to: Rect, shown: Shape, brush: Brush) {
+    if holds(to, shown.rect) {
+        out.push(Item::Fill {
+            shape: shown,
+            brush,
+        });
+        return;
+    }
+    let both = common(to, shown.rect);
+    if both.size.iter().any(|x| *x <= 0.0) {
+        return;
+    }
+    let round = shown.radii.iter().flatten().any(|r| *r > 0.0);
+    let one = Item::Fill {
+        shape: plain(both),
+        brush,
+    };
+    if round {
+        let clip = Layer {
+            clip: Some(shown),
+            ..Layer::default()
+        };
+        out.items.extend([Item::layer(clip), one, Item::Pop]);
+    } else {
+        out.push(one);
+    }
+}
+/// How large a picture is drawn.
+pub fn fitted(
+    fit: &Fit,
+    natural: [Option<f32>; 2],
+    ratio: Option<f32>,
+    room: [f32; 2],
+) -> [f32; 2] {
+    let by_ratio = |cover: bool| {
+        let Some(r) = ratio.filter(|r| *r > 0.0) else {
+            return room;
+        };
+        let wide = [room[0], room[0] / r];
+        let high = [room[1] * r, room[1]];
+        if (wide[1] >= room[1]) == cover {
+            wide
+        } else {
+            high
+        }
+    };
+    match fit {
+        Fit::Cover => by_ratio(true),
+        Fit::Contain => by_ratio(false),
+        Fit::Sizes([w, h]) => {
+            let one = |s: &Size, i: usize| (!s.is_auto()).then(|| s.of(room[i]).max(0.0));
+            match (one(w, 0), one(h, 1), ratio) {
+                (Some(w), Some(h), _) => [w, h],
+                (Some(w), None, Some(r)) => [w, w / r],
+                (None, Some(h), Some(r)) => [h * r, h],
+                (Some(w), None, None) => [w, natural[1].unwrap_or(room[1])],
+                (None, Some(h), None) => [natural[0].unwrap_or(room[0]), h],
+                (None, None, r) => match (natural, r) {
+                    ([Some(w), Some(h)], _) => [w, h],
+                    ([Some(w), None], Some(r)) => [w, w / r],
+                    ([None, Some(h)], Some(r)) => [h * r, h],
+                    ([None, None], Some(_)) => by_ratio(false),
+                    ([w, h], None) => [w.unwrap_or(room[0]), h.unwrap_or(room[1])],
+                },
+            }
+        }
+    }
+}
+
+pub fn outline(out: &mut Sink, skin: &Skin, f: &Frame) {
+    let Some(o) = &skin.outline else { return };
+    let edge = f.shape(skin, Area::Border);
+    out.push(Item::Border {
+        shape: grown(edge, o.offset + o.width),
+        widths: [o.width; 4],
+        styles: [o.style; 4],
+        colors: [o.color; 4],
+    });
+}
+
+/// What of a box a `clip-path` leaves.
+pub fn cut(l: &mut Layer, c: &Cut, r: Rect) {
+    let [w, h] = r.size;
+    match c {
+        Cut::Inset(sides, radii) => {
+            let wide = |i: usize| if i % 2 == 1 { w } else { h };
+            let rect = inset(r, std::array::from_fn(|i| sides[i].of(wide(i))));
+            l.clip = Some(Shape {
+                rect,
+                radii: corners(radii, rect.size),
+            });
+        }
+        Cut::Ellipse(radii, at, circle) => {
+            let c = [at[0].of(w), at[1].of(h)];
+            let near = |i: usize| c[i].abs().min((r.size[i] - c[i]).abs());
+            let whole = [w, h];
+            let both = w.hypot(h) / std::f32::consts::SQRT_2;
+            let r_of = |i: usize| match &radii[if *circle { 0 } else { i }] {
+                Some(s) if *circle => s.of(both),
+                Some(s) => s.of(whole[i]),
+                None if *circle => near(0).min(near(1)),
+                None => near(i),
+            };
+            let radii = [r_of(0).max(0.0), r_of(1).max(0.0)];
+            l.clip = Some(Shape {
+                rect: Rect {
+                    at: [r.at[0] + c[0] - radii[0], r.at[1] + c[1] - radii[1]],
+                    size: [radii[0] * 2.0, radii[1] * 2.0],
+                },
+                radii: [radii; 4],
+            });
+        }
+        Cut::Polygon(all) => {
+            let one = |p: &[Size; 2]| [r.at[0] + p[0].of(w), r.at[1] + p[1].of(h)];
+            l.corners = Some(all.iter().map(one).collect());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect {
+            at: [x, y],
+            size: [w, h],
+        }
+    }
+    #[test]
+    fn corners_that_would_meet_become_a_half_circle() {
+        let r = std::array::from_fn(|_| [Size::Sum(999.0, 0.0), Size::Sum(999.0, 0.0)]);
+        assert_eq!(corners(&r, [100.0, 40.0]), [[20.0; 2]; 4]);
+    }
+    #[test]
+    fn a_picture_that_covers_keeps_its_shape() {
+        let natural = [Some(200.0), Some(100.0)];
+        let cover = fitted(&Fit::Cover, natural, Some(2.0), [100.0, 100.0]);
+        let contain = fitted(&Fit::Contain, natural, Some(2.0), [100.0, 100.0]);
+        assert_eq!((cover, contain), ([200.0, 100.0], [100.0, 50.0]));
+    }
+    #[test]
+    fn a_picture_at_the_right_edge_is_painted_once() {
+        let l = Back {
+            picture: Picture::Address("a".into()),
+            at: [Size::Sum(0.0, 1.0), Size::Sum(0.0, 0.5)],
+            fit: Fit::Sizes([Size::Auto, Size::Auto]),
+            repeat: [Repeat::No; 2],
+            origin: Area::Padding,
+            clip: Area::Border,
+        };
+        struct One;
+        impl Gallery for One {
+            fn art(&mut self, _: &str) -> Option<Art> {
+                Some(Art::Pixels([10.0, 10.0]))
+            }
+            fn pixels(&mut self, _: &str, _: [f32; 2]) -> Option<Image> {
+                None
+            }
+        }
+        let mut out = Sink::default();
+        let room = rect(0.0, 0.0, 100.0, 30.0);
+        layer(&mut out, &l, room, plain(room), &mut One);
+        let [Item::Image { to, repeats, .. }] = &out.items[..] else {
+            panic!("not one picture")
+        };
+        assert_eq!((*to, *repeats), (rect(90.0, 10.0, 10.0, 10.0), [false; 2]));
+    }
+    #[test]
+    fn a_circle_cut_out_of_a_box_reaches_the_nearest_side() {
+        let mut l = Layer::default();
+        let half = || [Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)];
+        let c = Cut::Ellipse([None, None], half(), true);
+        cut(&mut l, &c, rect(0.0, 0.0, 40.0, 20.0));
+        let clip = l.clip.expect("a shape");
+        assert_eq!(clip.rect, rect(10.0, 0.0, 20.0, 20.0));
+    }
+}

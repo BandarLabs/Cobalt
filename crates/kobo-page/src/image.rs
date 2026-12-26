@@ -1,0 +1,1102 @@
+//! `img`: which picture it shows, how large that is, and when the page hears
+//! that it has arrived.
+//!
+//! Nothing is decoded. The file is only read as far as its size goes, or the
+//! program that fetches it says the size itself with [`Arrival::Picture`].
+
+use crate::conv;
+use crate::css::watch::screen;
+use crate::error::dom_error;
+use crate::event::{fire, Target, QUIET};
+use crate::global::this_is;
+use crate::html::IMAGE;
+use crate::idl::{op, ro};
+use crate::net::{Arrival, Rank, Request};
+use crate::number;
+use crate::page::{page, wrap, Page, Part};
+use crate::picture_size::{look, Look};
+use crate::reflect::{CROSS_ORIGIN, REFERRER};
+use crate::srcset::{measured_by, select};
+use crate::url::Url;
+use kobo_dom::{local_name, Dom, LocalName, NodeId, Text};
+use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
+use std::any::Any;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Phase {
+    /// There is nothing to load.
+    #[default]
+    Empty,
+    /// It has been decided to look again, but not at what yet.
+    Looking,
+    /// It is far from what is in sight, and is not fetched before it is near.
+    Waiting,
+    Loading,
+    Done,
+    Broken,
+}
+/// How large a picture is. A density only shrinks what its file says, not what
+/// was made up for a drawing without a size.
+#[derive(Clone, Copy, Default)]
+struct Size {
+    sides: [u32; 2],
+    from_file: [bool; 2],
+    shaped: bool,
+}
+impl Size {
+    fn of(w: u32, h: u32) -> Size {
+        Size {
+            sides: [w, h],
+            from_file: [true; 2],
+            shaped: true,
+        }
+    }
+    /// `None` for what is no picture.
+    fn seen(look: Look) -> Option<Size> {
+        match look {
+            Look::Size(w, h) => Some(Size::of(w, h)),
+            Look::Drawing(w, h, from_file, shaped) => Some(Size {
+                sides: [w, h],
+                from_file,
+                shaped,
+            }),
+            Look::More | Look::None => None,
+        }
+    }
+}
+#[derive(Default)]
+struct Image {
+    phase: Phase,
+    /// What it shows, or is about to.
+    url: String,
+    density: f64,
+    size: Size,
+    /// Counts the decisions to look again, of which only the last counts.
+    turn: u32,
+    /// The window whose `load` waits for it.
+    holds: Option<RealmId>,
+    /// Promises of `decode()`.
+    decoding: Vec<Obj>,
+    /// What it shows until the next one is there.
+    before: Option<(String, f64, Size)>,
+}
+impl Image {
+    /// What is to be seen of it now: its address, density and size. It stays when the address changes, as the
+    /// next picture can take long to come. Pages often want another size of
+    /// the same one as soon as their scripts run.
+    fn shown(&self) -> Option<(&str, f64, Size)> {
+        match self.phase {
+            Phase::Done => Some((&self.url, self.density, self.size)),
+            Phase::Looking | Phase::Waiting | Phase::Loading => {
+                let (url, density, size) = self.before.as_ref()?;
+                Some((url, *density, *size))
+            }
+            Phase::Empty | Phase::Broken => None,
+        }
+    }
+}
+struct Coming {
+    url: String,
+    /// What has come of it.
+    body: Vec<u8>,
+    /// Somebody looks at the place where it goes.
+    is_seen: bool,
+}
+#[derive(Default)]
+struct Images {
+    all: HashMap<NodeId, Image>,
+    /// Files on their way.
+    coming: HashMap<u64, Coming>,
+    /// Pictures that have been seen, so that a second one is there at once.
+    seen: HashMap<String, Size>,
+    /// Where files came from in the end, and whom they may be read by.
+    heads: HashMap<String, (String, Option<String>)>,
+    /// Those that wait until they are near.
+    waiting: Vec<NodeId>,
+    /// Those whose size is said by a source of their `picture`.
+    measured: HashMap<NodeId, NodeId>,
+}
+impl Part for Images {
+    fn weigh(&self) -> usize {
+        let files: usize = self.coming.values().map(|c| c.body.len()).sum();
+        files + self.all.values().map(|i| 200 + i.url.len()).sum::<usize>()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn trace(&self, m: &mut Marker) {
+        for i in self.all.values() {
+            for &p in &i.decoding {
+                m.object(p);
+            }
+        }
+    }
+    fn nodes(&self) -> Vec<NodeId> {
+        // One that is loading stays for as long as somebody may hear of it.
+        self.all
+            .iter()
+            .filter(|(_, i)| matches!(i.phase, Phase::Looking | Phase::Loading))
+            .map(|x| *x.0)
+            .collect()
+    }
+    fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.all.retain(|&n, _| !gone(n));
+        self.waiting.retain(|&n| !gone(n));
+        self.measured.retain(|&n, &mut s| !gone(n) && !gone(s));
+    }
+}
+fn images(vm: &mut Vm) -> &mut Images {
+    page(vm).part()
+}
+/// An `img`, or a button that is one.
+fn is_image(dom: &Dom, n: NodeId) -> bool {
+    dom.is_html(n, &local_name!("img")) || is_button(dom, n)
+}
+fn is_button(dom: &Dom, n: NodeId) -> bool {
+    crate::forms::is_input(dom, n) && crate::forms::input_type(dom, n) == crate::forms::Type::Image
+}
+/// The address to show and its density.
+fn chosen(vm: &mut Vm, n: NodeId) -> Option<(String, f64)> {
+    let room = screen(vm);
+    let p = page(vm);
+    if is_button(&p.dom, n) {
+        let src = p.dom.attr(n, &local_name!("src"));
+        return src.map(|t| (t.to_str(), 1.0));
+    }
+    let drawn = crate::layout::element(p, n).map(|b| b.content.width);
+    select(&p.dom, n, drawn, &room)
+}
+
+pub fn install(vm: &mut Vm) {
+    let proto = crate::idl::install(vm, &IMAGE);
+    crate::idl::members(
+        vm,
+        proto,
+        &[
+            ro("naturalWidth", |vm, c| natural(vm, c, 0)),
+            ro("naturalHeight", |vm, c| natural(vm, c, 1)),
+            ro("complete", |vm, c| {
+                let n = this_is(vm, c, &IMAGE)?;
+                Ok(Value::bool(is_complete(page(vm), n)))
+            }),
+            ro("currentSrc", |vm, c| {
+                let n = this_is(vm, c, &IMAGE)?;
+                let i = images(vm).all.get(&n);
+                let url = i.map(|i| i.shown().map_or(&*i.url, |s| s.0).to_string());
+                Ok(vm.new_str(&url.unwrap_or_default()))
+            }),
+            ro("x", |vm, c| {
+                this_is(vm, c, &IMAGE)?;
+                Ok(Value::ZERO)
+            }),
+            ro("y", |vm, c| {
+                this_is(vm, c, &IMAGE)?;
+                Ok(Value::ZERO)
+            }),
+        ],
+        &[op("decode", 0, decode)],
+    );
+    crate::global::factory(vm, "Image", 0, make, &IMAGE);
+}
+/// `new Image(width, height)`
+fn make(vm: &mut Vm, c: &Call) -> Res<Value> {
+    if !c.is_construct() {
+        return Err(vm.type_error("Constructor Image requires 'new'"));
+    }
+    let p = page(vm);
+    let doc = p.doc();
+    let n = p.dom.make_element(doc, kobo_dom::tree::html_name("img"));
+    for (i, name) in ["width", "height"].into_iter().enumerate() {
+        let v = c.arg(vm, i);
+        if !v.is_undefined() {
+            let x = conv::unsigned_long(vm, v)?;
+            let x = if x > i32::MAX as u32 { 0 } else { x };
+            let dom = &mut page(vm).dom;
+            dom.set_attr(n, LocalName::from(name), Text::from(x.to_string()));
+        }
+    }
+    crate::changes::settle(vm)?;
+    crate::global::made(vm, c, &IMAGE, n)
+}
+
+fn image_of(p: &Page, n: NodeId) -> Option<&Image> {
+    p.part_ref::<Images>()?.all.get(&n)
+}
+fn size_of(p: &Page, n: NodeId) -> (u32, u32) {
+    let Some((_, density, size)) = image_of(p, n).and_then(Image::shown) else {
+        return (0, 0);
+    };
+    let side = |s: usize| {
+        let x = f64::from(size.sides[s]);
+        let d = if size.from_file[s] { density } else { 1.0 };
+        (x / d).round() as u32
+    };
+    (side(0), side(1))
+}
+/// The size of a picture that has come, and whether it has a shape to keep.
+pub fn natural_size(p: &Page, n: NodeId) -> Option<([u32; 2], bool)> {
+    let (_, _, size) = image_of(p, n)?.shown()?;
+    let (w, h) = size_of(p, n);
+    Some(([w, h], size.shaped))
+}
+/// The elements that show this picture hear that it cannot be shown after all.
+/// False if there are none.
+pub fn lost(vm: &mut Vm, address: &str) -> bool {
+    let all = images(vm).all.iter();
+    let is_one = |i: &Image| i.phase == Phase::Done && i.url == address;
+    let all: Vec<NodeId> = all.filter(|(_, i)| is_one(i)).map(|x| *x.0).collect();
+    for n in &all {
+        crate::boxes::resized(page(vm), *n);
+    }
+    !all.is_empty()
+}
+/// The words that stand for a picture that has failed or was never named.
+/// While one is on its way its place stays empty.
+pub fn words_for(p: &Page, n: NodeId) -> Option<String> {
+    // One that never had an address was never looked at.
+    let stands = |i: &Image| match i.phase {
+        Phase::Broken | Phase::Empty => true,
+        // Its size was fine, and the rest of it was not.
+        Phase::Done => crate::scene::pictures::is_broken(p, &i.url),
+        _ => false,
+    };
+    if !image_of(p, n).is_none_or(stands) {
+        return None;
+    }
+    let t = p.dom.attr(n, &local_name!("alt"))?.to_str();
+    let t = t.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    (!t.is_empty()).then_some(t)
+}
+/// The address of the picture a film shows before it runs.
+pub fn poster(vm: &mut Vm, n: NodeId) -> Option<String> {
+    let p = page(vm);
+    let t = p.dom.attr(n, &LocalName::from("poster"))?.to_str();
+    let t = t.trim().to_string();
+    let doc = p.dom.node(n).doc;
+    if t.is_empty() {
+        return None;
+    }
+    let base = crate::document::base_url(vm, doc);
+    crate::url::resolve(&base, &t)
+}
+/// The address of the picture an element shows.
+pub fn address(p: &Page, n: NodeId) -> Option<&str> {
+    Some(image_of(p, n)?.shown()?.0)
+}
+/// Whether scripts of the document may read the pixels of a picture in it: it
+/// comes from the same place, or the place it is from allows it.
+pub fn can_be_read(p: &Page, n: NodeId) -> bool {
+    let doc = p.dom.node(n).doc;
+    let own = p.dom.document(doc).map(|d| d.url.as_str());
+    let (Some(url), Some(own)) = (address(p, n), own) else {
+        return false;
+    };
+    if url.starts_with("data:") || url.starts_with("blob:") {
+        return true;
+    }
+    let head = p.part_ref::<Images>().and_then(|i| i.heads.get(url));
+    let Some((from, allowed)) = head else {
+        // Whoever fetched it did not say.
+        return false;
+    };
+    let same = |a: &str| crate::url::same_origin(a, own);
+    let asked = p.dom.has_attr(n, &local_name!("crossorigin"));
+    let is_allowed = |a: &String| a == "*" || *a == crate::url::origin(own);
+    same(url) && same(from) || asked && allowed.as_ref().is_some_and(is_allowed)
+}
+fn natural(vm: &mut Vm, c: &Call, side: u8) -> Res<Value> {
+    let n = this_is(vm, c, &IMAGE)?;
+    let (w, h) = size_of(page(vm), n);
+    Ok(Value::from_u32(if side == 0 { w } else { h }))
+}
+/// `width` and `height`: what the attribute says, then what the other one and
+/// the shape of the picture make of it, then the picture itself.
+fn shown(vm: &mut Vm, n: NodeId, name: &str, other: &str, side: u8) -> Res<Value> {
+    let p = page(vm);
+    let read = |name: &str| {
+        p.dom
+            .attr(n, &LocalName::from(name))
+            .and_then(number::integer)
+            .filter(|&x| (0.0..=2_147_483_647.0).contains(&x))
+    };
+    if let Some(x) = read(name) {
+        return Ok(Value::num(x));
+    }
+    let (w, h) = size_of(p, n);
+    let (own, across) = if side == 0 { (w, h) } else { (h, w) };
+    let shaped = image_of(p, n).is_some_and(|i| i.size.shaped);
+    let drawn = across > 0 && shaped && crate::focus::is_shown(p, n);
+    if let Some(o) = read(other).filter(|_| drawn) {
+        return Ok(Value::num((o * f64::from(own) / f64::from(across)).round()));
+    }
+    Ok(Value::from_u32(own))
+}
+pub fn width(vm: &mut Vm, n: NodeId) -> Res<Value> {
+    if !is_image(&page(vm).dom, n) {
+        return Ok(Value::ZERO);
+    }
+    shown(vm, n, "width", "height", 0)
+}
+pub fn height(vm: &mut Vm, n: NodeId) -> Res<Value> {
+    if !is_image(&page(vm).dom, n) {
+        return Ok(Value::ZERO);
+    }
+    shown(vm, n, "height", "width", 1)
+}
+fn is_complete(p: &Page, n: NodeId) -> bool {
+    let src = p.dom.attr(n, &local_name!("src"));
+    let set = p.dom.has_attr(n, &local_name!("srcset"));
+    if !set && src.is_none_or(Text::is_empty) {
+        return true;
+    }
+    let image = p.part_ref::<Images>().and_then(|i| i.all.get(&n));
+    image.is_some_and(|i| matches!(i.phase, Phase::Done | Phase::Broken | Phase::Empty))
+}
+
+/// Something that decides about the picture has changed.
+pub fn attribute_changed(
+    vm: &mut Vm,
+    n: NodeId,
+    name: &LocalName,
+    [old, new]: [Option<&Text>; 2],
+) -> Res<()> {
+    let dom = &page(vm).dom;
+    if is_image(dom, n) {
+        let matters = match &**name {
+            "src" | "srcset" | "sizes" => true,
+            // Another word for the same thing changes nothing.
+            "crossorigin" => CROSS_ORIGIN.say(old) != CROSS_ORIGIN.say(new),
+            "referrerpolicy" => REFERRER.say(old) != REFERRER.say(new),
+            // One that waited does not have to any more.
+            "loading" => {
+                let i = image_of(page(vm), n);
+                i.is_some_and(|i| i.phase == Phase::Waiting) && !is_lazy(&page(vm).dom, n)
+            }
+            _ => false,
+        };
+        if matters {
+            update(vm, n)?;
+        }
+    } else if dom.is_html(n, &local_name!("source"))
+        && matches!(&**name, "srcset" | "sizes" | "media" | "type")
+    {
+        if let Some(p) = dom.parent(n) {
+            source_changed(vm, p, Some(n))?;
+        }
+    } else if dom.is_html(n, &local_name!("source")) && matches!(&**name, "width" | "height") {
+        let all: Vec<NodeId> = std::iter::successors(dom.next(n), |&n| dom.next(n))
+            .filter(|&c| is_image(dom, c))
+            .collect();
+        for n in all {
+            measure(vm, n, true);
+        }
+    }
+    Ok(())
+}
+/// The sources of a `picture` changed, which matters to the images from
+/// `first` on.
+fn source_changed(vm: &mut Vm, picture: NodeId, first: Option<NodeId>) -> Res<()> {
+    let dom = &page(vm).dom;
+    if !dom.is_html(picture, &local_name!("picture")) {
+        return Ok(());
+    }
+    let all: Vec<NodeId> = std::iter::successors(first, |&n| dom.next(n))
+        .filter(|&c| is_image(dom, c))
+        .collect();
+    for n in all {
+        update(vm, n)?;
+    }
+    Ok(())
+}
+/// Something came into a `picture` or left it. An image that did looks again,
+/// and so do those behind a source that did.
+pub fn children_changed(
+    vm: &mut Vm,
+    picture: NodeId,
+    added: &[NodeId],
+    removed: &[NodeId],
+    next: Option<NodeId>,
+) -> Res<()> {
+    if !page(vm).dom.is_html(picture, &local_name!("picture")) {
+        return Ok(());
+    }
+    let source = local_name!("source");
+    let mut first = None;
+    for &n in added.iter().chain(removed) {
+        let dom = &page(vm).dom;
+        if is_image(dom, n) {
+            update(vm, n)?;
+        } else if first.is_none() && dom.is_html(n, &source) {
+            let here = dom.parent(n) == Some(picture);
+            first = if here { Some(n) } else { next };
+        }
+    }
+    let first = first.filter(|&n| page(vm).dom.parent(n) == Some(picture));
+    source_changed(vm, picture, first)
+}
+/// Images that come from a document nobody sees start to load.
+pub fn adopted(vm: &mut Vm, top: NodeId, old: NodeId) -> Res<()> {
+    let p = page(vm);
+    if crate::legacy::is_seen(p, old) || !crate::legacy::is_seen(p, p.dom.node(top).doc) {
+        return Ok(());
+    }
+    let mut all = Vec::new();
+    let mut at = Some(top);
+    while let Some(n) = at {
+        if is_image(&p.dom, n) {
+            all.push(n);
+        }
+        at = p.dom.following(n, top);
+    }
+    for n in all {
+        cloned(vm, n)?;
+    }
+    Ok(())
+}
+/// One that was made without anybody looking is looked at now.
+pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let p = page(vm);
+    let known = p.part_ref::<Images>();
+    if !is_image(&p.dom, n) || known.is_some_and(|i| i.all.contains_key(&n)) {
+        return Ok(());
+    }
+    cloned(vm, n)
+}
+pub fn cloned(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let dom = &page(vm).dom;
+    let name = |s: &str| dom.has_attr(n, &LocalName::from(s));
+    if is_image(dom, n) && (name("src") || name("srcset")) {
+        return update(vm, n);
+    }
+    Ok(())
+}
+
+fn full(vm: &mut Vm, n: NodeId, url: &str) -> Option<String> {
+    crate::html::address(vm, n, &Text::from(url))
+}
+/// "Update the image data": looks again at what to show, at once when the
+/// picture is known already and otherwise when the script is done.
+fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let p = page(vm);
+    if !crate::legacy::is_seen(p, p.dom.node(n).doc) {
+        return Ok(());
+    }
+    settle_ready(vm, n);
+    drop_decoding(vm, n);
+    measure(vm, n, false);
+    if let Some((url, density)) = chosen(vm, n) {
+        if !url.is_empty() {
+            if let Some(url) = full(vm, n, &url) {
+                let known = images(vm).seen.get(&url).copied();
+                if let Some(size) = known {
+                    let i = images(vm).all.entry(n).or_default();
+                    i.turn += 1;
+                    (i.phase, i.url, i.size, i.density) = (Phase::Done, url, size, density);
+                    i.before = None;
+                    release(vm, n);
+                    tell_later(vm, n, true);
+                    return Ok(());
+                }
+            }
+        }
+    }
+    let i = images(vm).all.entry(n).or_default();
+    i.turn += 1;
+    let turn = i.turn;
+    i.before = i.shown().map(|(url, d, size)| (url.to_string(), d, size));
+    i.phase = Phase::Looking;
+    hold(vm, n);
+    let node = wrap(vm, n);
+    let job = vm.new_array(vec![node, Value::from_u32(turn)]);
+    crate::task::microtask(vm, look_again, job.into());
+    Ok(())
+}
+/// Finds out whose attributes tell the size of an image. `changed` is for when
+/// those of a source are others now.
+fn measure(vm: &mut Vm, n: NodeId, changed: bool) {
+    let room = screen(vm);
+    let p = page(vm);
+    let by = match is_button(&p.dom, n) {
+        true => n,
+        false => measured_by(&p.dom, n, &room),
+    };
+    let all = &mut images(vm).measured;
+    let old = match by == n {
+        true => all.remove(&n),
+        false => all.insert(n, by),
+    };
+    if old != (by != n).then_some(by) || (changed && by != n) {
+        let dom = &mut page(vm).dom;
+        dom.attributes_from_elsewhere(n, local_name!("width"));
+    }
+}
+/// The element whose attributes tell the size of an image.
+pub fn measured(p: &Page, n: NodeId) -> NodeId {
+    let known = p.part_ref::<Images>();
+    known.and_then(|i| i.measured.get(&n).copied()).unwrap_or(n)
+}
+fn look_again(vm: &mut Vm, job: Value) -> Res<()> {
+    let v = vm.collect(job)?;
+    let n = conv::node(vm, v[0])?;
+    let turn = vm.to_uint32(v[1])?;
+    if images(vm).all.get(&n).is_none_or(|i| i.turn != turn) {
+        return Ok(());
+    }
+    begin(vm, n)
+}
+/// Does without its microtask what [`look_again`] does, as none of them has a
+/// turn once the scripts of the page are off.
+pub fn without_scripts(vm: &mut Vm) {
+    let all = images(vm).all.iter();
+    let found = all.filter(|(_, i)| i.phase == Phase::Looking);
+    let mut found: Vec<NodeId> = found.map(|(n, _)| *n).collect();
+    found.sort_unstable();
+    for n in found {
+        let _ = crate::windows::in_realm_of(vm, n, |vm| begin(vm, n));
+    }
+}
+fn begin(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let p = page(vm);
+    // Before there are boxes nobody can tell what is near. When this one has
+    // been in sight there is no use in waiting for the next frame.
+    let is_far = is_lazy(&p.dom, n) && p.dom.node(n).connected && !is_near(p, n, 0.0);
+    if is_far && crate::layout::is_there(p) {
+        let s = images(vm);
+        s.all.entry(n).or_default().phase = Phase::Waiting;
+        if !s.waiting.contains(&n) {
+            s.waiting.push(n);
+        }
+        release(vm, n);
+        page(vm).tasks.draw();
+        return Ok(());
+    }
+    load(vm, n)
+}
+fn is_lazy(dom: &Dom, n: NodeId) -> bool {
+    let t = dom.attr(n, &local_name!("loading"));
+    t.is_some_and(|t| t.eq_ignore_case("lazy"))
+}
+/// Whether there are images that wait until they are near what is in sight.
+pub fn is_waiting(p: &Page) -> bool {
+    p.part_ref::<Images>()
+        .is_some_and(|i| !i.waiting.is_empty())
+}
+/// Fetches those that have come near, in a frame that has the boxes up to
+/// date. How wide one is drawn is known by now, which says which of its files
+/// will do.
+pub fn look_near(vm: &mut Vm) -> Res<()> {
+    let all = std::mem::take(&mut images(vm).waiting);
+    let mut left = Vec::new();
+    for n in all {
+        let still = images(vm).all.get(&n).map(|i| i.phase);
+        if still != Some(Phase::Waiting) {
+            continue;
+        }
+        let p = page(vm);
+        let far = crate::intersection::ahead(p).max(2.0);
+        match is_near(p, n, far) {
+            true => crate::windows::in_realm_of(vm, n, |vm| load(vm, n))?,
+            false => left.push(n),
+        }
+    }
+    images(vm).waiting.append(&mut left);
+    Ok(())
+}
+/// Somebody sees this part of the page now: pictures that are on it are fetched
+/// before all that only scripts want. Each is moved up once.
+pub fn hurry(vm: &mut Vm) {
+    if !crate::first::is_told(page(vm)) {
+        return;
+    }
+    let s = images(vm);
+    let later = s.coming.iter().filter(|(_, c)| !c.is_seen);
+    let later: HashMap<&str, u64> = later.map(|(id, c)| (&*c.url, *id)).collect();
+    if later.is_empty() {
+        return;
+    }
+    let loading = s.all.iter().filter(|(_, i)| i.phase == Phase::Loading);
+    let id = |(n, i): (&NodeId, &Image)| Some((*later.get(&*i.url)?, *n));
+    let mut all: Vec<(u64, NodeId)> = loading.filter_map(id).collect();
+    all.sort_unstable();
+    for (id, n) in all {
+        let p = page(vm);
+        if !is_near(p, n, 0.0) {
+            continue;
+        }
+        let wire = p.wire.clone();
+        // Two may show the same file.
+        let moves = |c: &mut Coming| !std::mem::replace(&mut c.is_seen, true);
+        if images(vm).coming.get_mut(&id).is_some_and(moves) {
+            wire.borrow_mut().hurry(id, Rank::Seen);
+        }
+    }
+}
+/// Within so many screens of what is in sight, with which the next page is
+/// there when it is turned to. One that has no box is nowhere.
+fn is_near(p: &Page, n: NodeId, far: f64) -> bool {
+    let Some(b) = crate::layout::element(p, n) else {
+        return false;
+    };
+    // What is in a frame is measured from the corner of the frame.
+    let view = crate::layout::viewport(p);
+    let (across, down) = (far.min(2.0) * view.width, far * view.height);
+    let r = b.border;
+    r.y < view.height + down
+        && r.y + r.height >= -down
+        && r.x < view.width + across
+        && r.x + r.width >= -across
+}
+/// Decides on a file and fetches it.
+fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let found = chosen(vm, n).filter(|c| !c.0.is_empty());
+    let Some((url, density)) = found else {
+        // An empty address is a mistake; no address at all is not.
+        let p = page(vm);
+        let wrong =
+            p.dom.has_attr(n, &local_name!("src")) || p.dom.has_attr(n, &local_name!("srcset"));
+        let i = images(vm).all.entry(n).or_default();
+        i.url.clear();
+        i.phase = if wrong { Phase::Broken } else { Phase::Empty };
+        crate::boxes::resized(page(vm), n);
+        release(vm, n);
+        if wrong {
+            tell_later(vm, n, false);
+        } else {
+            settle_decoding(vm, n);
+        }
+        return Ok(());
+    };
+    let Some(full) = full(vm, n, &url) else {
+        let i = images(vm).all.entry(n).or_default();
+        i.url = url;
+        i.phase = Phase::Broken;
+        crate::boxes::resized(page(vm), n);
+        release(vm, n);
+        tell_later(vm, n, false);
+        return Ok(());
+    };
+    let lazy = is_lazy(&page(vm).dom, n);
+    let i = images(vm).all.entry(n).or_default();
+    i.url = full.clone();
+    i.density = density;
+    i.phase = Phase::Loading;
+    if lazy {
+        release(vm, n);
+    }
+    if full.starts_with("data:") {
+        // There is nothing to fetch.
+        let file = Url::parse(&full, None).and_then(|u| crate::fetch::data::read(&u));
+        let size = file.and_then(|f| Size::seen(look(&f.1)));
+        arrived_at(vm, &full, size);
+        return Ok(());
+    }
+    if images(vm).coming.values().any(|c| c.url == full) {
+        return Ok(());
+    }
+    let mut request = Request::picture(&full);
+    let p = page(vm);
+    let is_seen = crate::first::is_told(p) && is_near(p, n, 0.0);
+    if is_seen {
+        request.rank = Rank::Seen;
+    }
+    let request = p.sign(request);
+    let id = page(vm).wire.borrow_mut().start(request);
+    // An image of another window may want the same file.
+    page(vm).wire.borrow_mut().of_page(id);
+    let coming = Coming {
+        url: full,
+        body: Vec::new(),
+        is_seen,
+    };
+    images(vm).coming.insert(id, coming);
+    Ok(())
+}
+/// Lets the page's `load` event come without this image.
+fn release(vm: &mut Vm, n: NodeId) {
+    let i = images(vm).all.get_mut(&n);
+    if let Some(r) = i.and_then(|i| i.holds.take()) {
+        if vm.has_realm(r) {
+            vm.in_realm(r, |vm| crate::reader::hold_load(vm, false));
+        }
+    }
+}
+fn hold(vm: &mut Vm, n: NodeId) {
+    let r = vm.realm();
+    if let Some(i) = images(vm).all.get_mut(&n) {
+        if i.holds.is_none() {
+            i.holds = Some(r);
+            crate::reader::hold_load(vm, true);
+        }
+    }
+}
+/// A frame shows another document now, and nobody hears of the images in the
+/// one before.
+pub fn forget(vm: &mut Vm, doc: NodeId) {
+    let all: Vec<NodeId> = images(vm).all.keys().copied().collect();
+    for n in all {
+        if page(vm).dom.node(n).doc == doc {
+            crate::windows::in_realm_of(vm, n, |vm| drop_decoding(vm, n));
+            release(vm, n);
+            images(vm).all.remove(&n);
+        }
+    }
+}
+
+/// Something came from the network. False when it was not for an image.
+pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
+    let i = images(vm);
+    let Some(Coming { url, body, .. }) = i.coming.get_mut(&id) else {
+        return false;
+    };
+    if let Arrival::Head(h) = what {
+        if i.heads.len() > 1000 {
+            i.heads.clear();
+        }
+        let allowed = h.header("access-control-allow-origin");
+        let from = (h.url.clone(), allowed.map(|a| a.trim().to_string()));
+        i.heads.insert(url.clone(), from);
+    }
+    let size = match what {
+        Arrival::Head(_) | Arrival::Sent(_) => return true,
+        Arrival::Picture(w, h) => Some(Size::of(*w, *h)),
+        Arrival::Data(d) => {
+            body.extend_from_slice(d);
+            match look(body) {
+                Look::More => return true,
+                seen => Size::seen(seen),
+            }
+        }
+        Arrival::Done | Arrival::Failed(_) => None,
+    };
+    let Some(Coming { url, body, .. }) = images(vm).coming.remove(&id) else {
+        return true;
+    };
+    if !matches!(what, Arrival::Done | Arrival::Failed(_)) {
+        // The rest of it is for whoever draws it.
+        if !crate::scene::pictures::is_on(vm) {
+            page(vm).wire.borrow_mut().cancel(id);
+        } else if let Arrival::Picture(w, h) = what {
+            crate::scene::pictures::is_outside(vm, &url, [*w, *h]);
+        } else {
+            crate::scene::pictures::take_over(vm, id, &url, body);
+        }
+    }
+    arrived_at(vm, &url, size);
+    true
+}
+fn arrived_at(vm: &mut Vm, url: &str, size: Option<Size>) {
+    let s = images(vm);
+    if let Some(size) = size {
+        if s.seen.len() > 1000 {
+            s.seen.clear();
+        }
+        s.seen.insert(url.to_string(), size);
+    }
+    let mut all: Vec<NodeId> = s
+        .all
+        .iter()
+        .filter(|(_, i)| i.phase == Phase::Loading && i.url == url)
+        .map(|x| *x.0)
+        .collect();
+    let dom = &page(vm).dom;
+    dom.sort(&mut all, |&n| n);
+    for n in all {
+        if let Some(i) = images(vm).all.get_mut(&n) {
+            i.phase = if size.is_some() {
+                Phase::Done
+            } else {
+                Phase::Broken
+            };
+            i.size = size.unwrap_or_default();
+            i.before = None;
+        }
+        crate::windows::in_realm_of(vm, n, |vm| {
+            crate::boxes::resized(page(vm), n);
+            tell_later(vm, n, size.is_some());
+        });
+    }
+}
+fn tell_later(vm: &mut Vm, n: NodeId, good: bool) {
+    // `load` of the page comes after that of its images.
+    images(vm).all.entry(n).or_default();
+    hold(vm, n);
+    let turn = i_turn(vm, n);
+    let node = wrap(vm, n);
+    let job = vm.new_array(vec![node, Value::from_u32(turn), Value::bool(good)]);
+    crate::task::queue(vm, told, job.into());
+}
+fn i_turn(vm: &mut Vm, n: NodeId) -> u32 {
+    images(vm).all.get(&n).map_or(0, |i| i.turn)
+}
+fn told(vm: &mut Vm, job: Value) -> Res<()> {
+    let v = vm.collect(job)?;
+    let n = conv::node(vm, v[0])?;
+    let turn = vm.to_uint32(v[1])?;
+    if i_turn(vm, n) != turn {
+        return Ok(());
+    }
+    settle_decoding(vm, n);
+    let kind = if v[2] == Value::TRUE { "load" } else { "error" };
+    let r = fire(vm, Target::Node(n), kind, QUIET);
+    if i_turn(vm, n) == turn {
+        release(vm, n);
+    }
+    r.map(|_| ())
+}
+
+fn decode(vm: &mut Vm, c: &Call) -> Res<Value> {
+    crate::idl::promised(vm, |vm| {
+        let n = this_is(vm, c, &IMAGE)?;
+        let p = vm.new_promise();
+        vm.root(p.into());
+        let live = {
+            let p = page(vm);
+            p.is_shown(p.dom.node(n).doc)
+        };
+        if !live {
+            refuse(vm, p);
+            return Ok(p.into());
+        }
+        images(vm).all.entry(n).or_default().decoding.push(p);
+        if images(vm)
+            .all
+            .get(&n)
+            .is_some_and(|i| i.phase != Phase::Done)
+        {
+            settle_decoding(vm, n);
+            return Ok(p.into());
+        }
+        // The picture may still go away while it is made ready.
+        let node = crate::page::wrap(vm, n);
+        let run = |vm: &mut Vm, v: Value| {
+            let n = conv::node(vm, v)?;
+            settle_decoding(vm, n);
+            Ok(())
+        };
+        crate::task::queue(vm, run, node);
+        Ok(p.into())
+    })
+}
+fn refuse(vm: &mut Vm, p: Obj) {
+    let e = dom_error(vm, "EncodingError", "There is no picture to decode.");
+    vm.reject_promise(p, e.value());
+}
+/// Answers those who wait for the picture, if it is known what comes of it.
+fn settle_decoding(vm: &mut Vm, n: NodeId) {
+    let i = images(vm).all.entry(n).or_default();
+    let good = match i.phase {
+        Phase::Looking | Phase::Waiting | Phase::Loading => return,
+        Phase::Done => true,
+        Phase::Broken | Phase::Empty => false,
+    };
+    for p in std::mem::take(&mut i.decoding) {
+        if good {
+            vm.resolve_promise(p, Value::UNDEFINED);
+        } else {
+            refuse(vm, p);
+        }
+    }
+}
+/// Those who wait for a picture that is there get it, whatever comes next.
+fn settle_ready(vm: &mut Vm, n: NodeId) {
+    if images(vm)
+        .all
+        .get(&n)
+        .is_some_and(|i| i.phase == Phase::Done)
+    {
+        settle_decoding(vm, n);
+    }
+}
+/// The picture is about to be another, so nobody will see the old one.
+fn drop_decoding(vm: &mut Vm, n: NodeId) {
+    let old = images(vm)
+        .all
+        .get_mut(&n)
+        .map(|i| std::mem::take(&mut i.decoding))
+        .unwrap_or_default();
+    for p in old {
+        refuse(vm, p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::live::{LivePage, Options};
+    use crate::net::{Arrival, Net, Rank, Request};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    /// What has been asked for, and answers that somebody else puts in.
+    #[derive(Default)]
+    struct Desk {
+        asked: Vec<(u64, String, Rank)>,
+        came: VecDeque<(u64, Arrival)>,
+    }
+    struct Slow(Rc<RefCell<Desk>>);
+    impl Net for Slow {
+        fn start(&mut self, id: u64, r: Request) {
+            self.0.borrow_mut().asked.push((id, r.url, r.rank));
+        }
+        fn cancel(&mut self, _: u64) {}
+        fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
+            self.0.borrow_mut().came.pop_front()
+        }
+        fn busy(&self) -> bool {
+            !self.0.borrow().came.is_empty()
+        }
+    }
+    /// A page that draws one frame and no other, and its desk.
+    fn slow(html: &str) -> (LivePage, Rc<RefCell<Desk>>) {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            frame: Duration::from_secs(600),
+            early: true,
+            ..Options::default()
+        };
+        let desk = Rc::new(RefCell::new(Desk::default()));
+        let mut p = LivePage::new("https://a.test/", options, Box::new(Slow(desk.clone())));
+        p.read(html);
+        p.end();
+        (p, desk)
+    }
+
+    #[test]
+    fn a_picture_stays_until_the_one_a_script_puts_in_its_place_is_there() {
+        let html = "<!DOCTYPE html><img id=a style='display:block' loading=lazy src=/one>";
+        let (mut p, desk) = slow(html);
+        let come = |p: &mut LivePage, name: &str, w, h| {
+            p.run(Duration::from_millis(100));
+            let mut desk = desk.borrow_mut();
+            let asked: Vec<_> = desk.asked.iter().map(|a| a.1.clone()).collect();
+            let found = desk.asked.iter().find(|a| a.1.ends_with(name));
+            let id = found
+                .unwrap_or_else(|| panic!("{name} is not in {asked:?}"))
+                .0;
+            desk.came.push_back((id, Arrival::Picture(w, h)));
+            drop(desk);
+            p.run(Duration::from_millis(100));
+        };
+        let ask = "[a.currentSrc.split('/').pop(), a.naturalWidth, a.offsetHeight, a.complete]";
+        come(&mut p, "/one", 40, 30);
+        assert_eq!(p.eval(ask).unwrap(), "one,40,30,true");
+        p.eval("a.src = '/two'").unwrap();
+        p.run(Duration::from_millis(100));
+        assert_eq!(p.eval(ask).unwrap(), "one,40,30,false");
+        // It was asked for though no frame was drawn since.
+        come(&mut p, "/two", 80, 60);
+        assert_eq!(p.eval(ask).unwrap(), "two,80,60,true");
+        p.eval("a.src = '/none'; a.removeAttribute('src')").unwrap();
+        p.run(Duration::from_millis(100));
+        assert_eq!(p.eval("a.naturalWidth + a.currentSrc").unwrap(), "0");
+    }
+    #[test]
+    fn a_lazy_picture_of_the_first_screen_is_asked_for_as_soon_as_that_is_there() {
+        let html = "<!DOCTYPE html><img loading=lazy src=/one><p>a<p>b<p>c<p>d<p>e<p>f
+            <img loading=lazy src=/two style='position:absolute;top:9000px'>";
+        let (mut p, desk) = slow(html);
+        while !p.first_screen() {
+            p.step(Duration::ZERO);
+        }
+        let desk = desk.borrow();
+        let asked: Vec<_> = desk.asked.iter().map(|a| (&*a.1, a.2)).collect();
+        assert_eq!(asked, [("https://a.test/one", Rank::Seen)]);
+    }
+
+    #[test]
+    fn a_lazy_picture_is_fetched_once_it_is_near_and_then_by_the_width_it_is_drawn_at() {
+        let options = Options {
+            width: 500,
+            height: 100,
+            scale: 2.0,
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        let img = |id: &str| {
+            format!(
+                "<img id={id} loading=lazy sizes='auto, 100vw' width=900 height=10
+                 style='width:200px;display:block' srcset='/s 300w, /m 500w, /l 1200w'>"
+            )
+        };
+        p.read(&format!(
+            "<!DOCTYPE html>{}<div style='height:2000px'></div>{}{}",
+            img("a"),
+            img("b"),
+            img("c").replace("display:block", "display:none"),
+        ));
+        p.end();
+        let mut said = |js: &str| {
+            p.run(Duration::from_millis(200));
+            p.eval(js).expect("the page answers")
+        };
+        let ask = "[a, b, c].map(i => i.currentSrc.split('/').pop() + i.complete)";
+        assert_eq!(said(ask), "mtrue,false,false");
+        assert_eq!(said("document.readyState"), "complete");
+        // As when a person turns to a later screen.
+        p.act(|vm| {
+            crate::ui::scrolled_to(vm, 0.0, 1800.0);
+            Ok(())
+        });
+        p.run(Duration::from_millis(200));
+        let mut said = |js: &str| {
+            p.run(Duration::from_millis(200));
+            p.eval(js).expect("the page answers")
+        };
+        assert_eq!(said(ask), "mtrue,mtrue,false");
+        said("c.loading = 'eager'");
+        assert_eq!(said(ask), "mtrue,mtrue,ltrue");
+    }
+    #[test]
+    fn a_picture_that_was_never_named_is_as_wide_as_its_words_and_one_on_its_way_is_not() {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><img id=a width=24 height=24 alt='a long name'>
+             <img id=b width=24 height=24 alt='a long name' loading=lazy src=/b
+                  style='position:absolute;top:9000px'>
+             <img id=c width=24 height=24 alt='a long name' style='display:block'><i id=d></i>",
+        );
+        p.end();
+        p.run(Duration::from_millis(200));
+        let wide = "[a, b, c].map(i => i.offsetWidth > 24 ? 'words' : i.offsetWidth)";
+        assert_eq!(p.eval(wide).unwrap(), "words,24,24");
+        let shorter = "let w = a.offsetWidth; a.alt = 'name'; a.offsetWidth < w";
+        assert_eq!(p.eval(shorter).unwrap(), "true");
+        assert_eq!(p.eval("a.alt = ''; a.offsetWidth").unwrap(), "24");
+    }
+    #[test]
+    fn the_source_that_a_picture_shows_says_how_large_it_is() {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            width: 600,
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><picture><source id=s media='(min-width: 500px)' srcset=/w width=84 height=29>
+             <img id=a style='display:block' src=/n width=25 height=25></picture>
+             <picture><source media='(min-width: 900px)' srcset=/w width=84 height=29>
+             <img id=b style='display:block' src=/n width=25 height=25></picture>",
+        );
+        p.end();
+        p.run(Duration::from_millis(200));
+        let size = "[a, b].map(i => i.offsetWidth + 'x' + i.offsetHeight)";
+        assert_eq!(p.eval(size).unwrap(), "84x29,25x25");
+        let wider = format!("s.width = 90; {size}");
+        assert_eq!(p.eval(&wider).unwrap(), "90x29,25x25");
+        let own = format!("s.removeAttribute('width'); s.removeAttribute('height'); {size}");
+        assert_eq!(p.eval(&own).unwrap(), "25x25,25x25");
+    }
+}

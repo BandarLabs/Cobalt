@@ -22,6 +22,26 @@ const DROPPED: &[&str] = &[
     "textarea", "datalist", "noembed", "noframes", "dialog", "head", "link", "meta",
 ];
 
+/// On a button or dialog of a page whose scripts run on the reader. Without
+/// them a button outside a form does nothing, and is better left out.
+pub const LIVE_ATTRIBUTE: &str = "data-kobo-live";
+
+/// The name a page gave a control. A page whose scripts run has its controls
+/// numbered in front of their names, as `kobo-17-email`.
+fn own_name(name: &str) -> &str {
+    let Some((number, own)) = name
+        .strip_prefix("kobo-")
+        .map(|rest| rest.split_once('-').unwrap_or((rest, "")))
+    else {
+        return name;
+    };
+    if number.parse::<u32>().is_ok() {
+        own
+    } else {
+        name
+    }
+}
+
 /// End the paragraph being gathered and hold their own content.
 const CONTAINERS: &[&str] = &[
     "div",
@@ -528,6 +548,11 @@ impl Converter<'_> {
             })
     }
 
+    fn dropped(&self, handle: Handle, tag: &str) -> bool {
+        DROPPED.contains(&tag)
+            && !(matches!(tag, "button" | "dialog") && self.attr(handle, LIVE_ATTRIBUTE).is_some())
+    }
+
     fn hidden(&self, handle: Handle) -> bool {
         if self.attr(handle, "hidden").is_some() || self.attr(handle, "aria-hidden") == Some("true")
         {
@@ -564,7 +589,7 @@ impl Converter<'_> {
             match &self.nodes[node].data {
                 Data::Text(text) => out.push_str(text),
                 Data::Element { .. } => {
-                    if self.tag(node).is_some_and(|tag| DROPPED.contains(&tag)) {
+                    if self.tag(node).is_some_and(|tag| self.dropped(node, tag)) {
                         continue;
                     }
                     if self.tag(node) == Some("br") {
@@ -657,7 +682,8 @@ impl Converter<'_> {
                     runs.push((text.clone(), colour, treatment));
                 }
                 Data::Element { .. } => {
-                    if self.hidden(node) || self.tag(node).is_some_and(|tag| DROPPED.contains(&tag))
+                    if self.hidden(node)
+                        || self.tag(node).is_some_and(|tag| self.dropped(node, tag))
                     {
                         continue;
                     }
@@ -956,7 +982,7 @@ impl Converter<'_> {
             }
             return;
         }
-        if DROPPED.contains(&tag.as_str()) {
+        if self.dropped(handle, &tag) {
             if matches!(
                 tag.as_str(),
                 "script" | "iframe" | "object" | "embed" | "applet" | "frame"
@@ -1149,7 +1175,7 @@ impl Converter<'_> {
             }
             return;
         }
-        if DROPPED.contains(&tag.as_str()) {
+        if self.dropped(handle, &tag) {
             if matches!(
                 tag.as_str(),
                 "script" | "iframe" | "object" | "embed" | "applet" | "frame"
@@ -1361,7 +1387,15 @@ impl Converter<'_> {
                         }
                     }
                 }
-                self.links.push(Link { target, text });
+                let button = self.nodes[handle].parent.is_some_and(|around| {
+                    self.tag(around) == Some("button")
+                        && self.attr(around, LIVE_ATTRIBUTE).is_some()
+                });
+                self.links.push(Link {
+                    target,
+                    text,
+                    button,
+                });
                 for mut image in inner.images {
                     image.link = Some(index);
                     gather.images.push(image);
@@ -1805,7 +1839,7 @@ impl Converter<'_> {
         let id = self.attr(input, "id");
         let mut stack = vec![form];
         while let Some(node) = stack.pop() {
-            if self.hidden(node) || self.tag(node).is_some_and(|t| DROPPED.contains(&t)) {
+            if self.hidden(node) || self.tag(node).is_some_and(|tag| self.dropped(node, tag)) {
                 continue;
             }
             if self.tag(node) == Some("label")
@@ -1816,7 +1850,9 @@ impl Converter<'_> {
             {
                 let mut children = vec![node];
                 while let Some(child) = children.pop() {
-                    if self.hidden(child) || self.tag(child).is_some_and(|t| DROPPED.contains(&t)) {
+                    if self.hidden(child)
+                        || self.tag(child).is_some_and(|tag| self.dropped(child, tag))
+                    {
                         continue;
                     }
                     if self.tag(child) == Some("img") {
@@ -1899,7 +1935,7 @@ impl Converter<'_> {
             .or(written.as_deref())
             .or_else(|| self.attr(field, "placeholder"))
             .or_else(|| self.attr(field, "title"))
-            .unwrap_or(fallback)
+            .unwrap_or_else(|| own_name(fallback))
             .to_owned()
     }
 

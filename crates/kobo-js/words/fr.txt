@@ -1,0 +1,147 @@
+%relative
+0=maintenant;1dans # seconde|4dans # secondes|5dans # secondes;1il y a # seconde|4il y a # secondes|5il y a # secondes
+0=maintenant;dans # s;il y a # s
+0=maintenant;+# s;-# s
+0=cette minute-ci;1dans # minute|4dans # minutes|5dans # minutes;1il y a # minute|4il y a # minutes|5il y a # minutes
+0=cette minute-ci;dans # min;il y a # min
+0=cette minute-ci;+# min;-# min
+0=cette heure-ci;1dans # heure|4dans # heures|5dans # heures;1il y a # heure|4il y a # heures|5il y a # heures
+0=cette heure-ci;dans # h;il y a # h
+0=cette heure-ci;+# h;-# h
+-2=avant-hier|-1=hier|0=aujourd’hui|1=demain|2=après-demain;1dans # jour|4dans # jours|5dans # jours;1il y a # jour|4il y a # jours|5il y a # jours
+-2=avant-hier|-1=hier|0=aujourd’hui|1=demain|2=après-demain;dans # j;il y a # j
+-2=avant-hier|-1=hier|0=aujourd’hui|1=demain|2=après-demain;+# j;-# j
+-1=la semaine dernière|0=cette semaine|1=la semaine prochaine;1dans # semaine|4dans # semaines|5dans # semaines;1il y a # semaine|4il y a # semaines|5il y a # semaines
+-1=la semaine dernière|0=cette semaine|1=la semaine prochaine;dans # sem.;il y a # sem.
+-1=la semaine dernière|0=cette semaine|1=la semaine prochaine;+# sem.;-# sem.
+-1=le mois dernier|0=ce mois-ci|1=le mois prochain;dans # mois;il y a # mois
+-1=le mois dernier|0=ce mois-ci|1=le mois prochain;dans # m.;il y a # m.
+-1=le mois dernier|0=ce mois-ci|1=le mois prochain;+# m.;-# m.
+-1=le trimestre dernier|0=ce trimestre|1=le trimestre prochain;1dans # trimestre|4dans # trimestres|5dans # trimestres;1il y a # trimestre|4il y a # trimestres|5il y a # trimestres
+-1=le trimestre dernier|0=ce trimestre|1=le trimestre prochain;dans # trim.;il y a # trim.
+-1=le trimestre dernier|0=ce trimestre|1=le trimestre prochain;+# trim.;-# trim.
+-1=l’année dernière|0=cette année|1=l’année prochaine;1dans # an|4dans # ans|5dans # ans;1il y a # an|4il y a # ans|5il y a # ans
+-1=l’an dernier|0=cette année|1=l’an prochain;dans # a;il y a # a
+-1=l’an dernier|0=cette année|1=l’an prochain;+# a;-# a
+%units
+1# acre anglo-saxonne|4# acres anglo-saxonnes|5# acres anglo-saxonnes;# ac
+1# bit|4# bits|5# bits;# bit;#bit
+1# octet|4# octets|5# octets;# o;#o
+1# degré Celsius|4# degrés Celsius|5# degrés Celsius;# °C;#°C
+1# centimètre|4# centimètres|5# centimètres;# cm
+1# jour|4# jours|5# jours;# j;#j
+1# degré|4# degrés|5# degrés;#°
+1# degré Fahrenheit|4# degrés Fahrenheit|5# degrés Fahrenheit;# °F;#°F
+1# once liquide|4# onces liquides|5# onces liquides;# fl oz;# fl oz
+1# pied|4# pieds|5# pieds;# pi
+1# gallon|4# gallons|5# gallons;# gal;# gal
+1# gigabit|4# gigabits|5# gigabits;# Gbit;#Gbit
+1# gigaoctet|4# gigaoctets|5# gigaoctets;# Go;#Go
+1# gramme|4# grammes|5# grammes;# g
+1# hectare|4# hectares|5# hectares;# ha
+1# heure|4# heures|5# heures;# h;#h
+1# pouce|4# pouces|5# pouces;# po
+1# kilobit|4# kilobits|5# kilobits;# kbit;#kbit
+1# kilooctet|4# kilooctets|5# kilooctets;# ko;#ko
+1# kilogramme|4# kilogrammes|5# kilogrammes;# kg
+1# kilomètre|4# kilomètres|5# kilomètres;# km
+1# litre|4# litres|5# litres;# l
+1# mégabit|4# mégabits|5# mégabits;# Mbit;#Mbit
+1# mégaoctet|4# mégaoctets|5# mégaoctets;# Mo;#Mo
+1# mètre|4# mètres|5# mètres;# m
+1# microseconde|4# microsecondes|5# microsecondes;# μs
+1# mile|4# miles|5# miles;# mi
+1# mille scandinave|4# milles scandinaves|5# milles scandinaves;# smi
+1# millilitre|4# millilitres|5# millilitres;# ml;# ml
+1# millimètre|4# millimètres|5# millimètres;# mm
+1# milliseconde|4# millisecondes|5# millisecondes;# ms;#ms
+1# minute|4# minutes|5# minutes;# min;#min
+# mois;# m;#m
+1# nanoseconde|4# nanosecondes|5# nanosecondes;# ns;#ns
+1# once|4# onces|5# onces;# oz
+# pour cent;# %
+1# pétaoctet|4# pétaoctets|5# pétaoctets;# Po;#Po
+1# livre|4# livres|5# livres;# lb
+1# seconde|4# secondes|5# secondes;# s;#s
+1# stone|4# stones|5# stones;# st
+1# térabit|4# térabits|5# térabits;1# Tbit|4# Tbit|5# Tbit;#Tbit
+1# téraoctet|4# téraoctets|5# téraoctets;# To;#To
+1# semaine|4# semaines|5# semaines;# sem.;#sem
+1# yard|4# yards|5# yards;# yd
+1# an|4# ans|5# ans;1# an|4# ans|5# ans;#a
+%per
+@ par 
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/mois;=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/an;=
+%speeds
+1# kilomètre par heure|4# kilomètres par heure|5# kilomètres par heure;# km/h
+1# litre au kilomètre|4# litres au kilomètre|5# litres au kilomètre;# l/km;#l/km
+1# mètre par seconde|4# mètres par seconde|5# mètres par seconde;# m/s
+1# mile par gallon|4# miles par gallon|5# miles par gallon;# mi/gal;#mi/gal
+1# mile par heure|4# miles par heure|5# miles par heure;# mi/h
+%dates
+ce=après Jésus-Christ/ap. J.-C./ap. J.-C.
+bce=avant Jésus-Christ/av. J.-C./av. J.-C.
+be=ère bouddhique/E. B./EB
+cop=après Dioclétien/ap. D./ap. D.
+heb=Anno Mundi/A. M./A. M.
+shaka=ère Saka/Śaka/Śaka
+ah=ère de l’Hégire/AH/H
+ap=Anno Persico/A. P./A. P.
+roc=RdC
+broc=avant RdC/av. RdC/av. RdC
+islamic=mouharram,safar,rabia al awal,rabia ath-thani,joumada al oula,joumada ath-thania,rajab,chaabane,ramadan,chawwal,dhou al qi`da,dhou al-hijja
+islamic.short=mouh.,saf.,rab. aw.,rab. th.,joum. oul.,joum. tha.,raj.,chaa.,ram.,chaw.,dhou. q.,dhou. h.
+hebrew=tichri,hèchvan,kislev,téveth,chevat,adar I,adar,nissan,iyar,sivan,tamouz,av,éloul,adar II
+hebrew.short=tich.,hèch.,kis.,tév.,chev.,ad.I,adar,nis.,iyar,siv.,tam.,av,él.,ad.II
+persian=farvardin,ordibehešt,khordâd,tir,mordâd,šahrivar,mehr,âbân,âzar,dey,bahman,esfand
+persian.short=far.,ord.,kho.,tir,mor.,šah.,mehr,âbân,âzar,dey,bah.,esf.
+coptic=tout,bâbâ,hâtour,kyahk,toubah,amshîr,barmahât,barmoudah,bashans,ba’ounah,abîb,misra,al-nasi
+coptic.short=tout,bâb.,hât.,kya.,toub.,amsh.,barma.,barmo.,bash.,ba’o.,abî.,mis.,al-n.
+ethiopic=mäskäräm,teqemt,hedar,tahesas,ter,yäkatit,mägabit,miyazya,guenbot,säné,hamlé,nähasé,pagumén
+ethiopic.short=mäs.,teq.,hed.,tah.,ter,yäk.,mäg.,miy.,gue.,sän.,ham.,näh.,pag.
+indian=chaitra,vaishākh,jyaishtha,āshādha,shrāvana,bhādrapad,āshwin,kārtik,mārgashīrsha,paush,māgh,phālgun
+indian.short=chai.,vai.,jyai.,āsha.,shrā.,bhā.,āshw.,kār.,mār.,pau.,māgh,phāl.

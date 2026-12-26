@@ -1,0 +1,1509 @@
+//! What goes along lines: text, boxes among text, and where each line ends.
+
+use crate::block::{shows_all, Ended, Run, Strut};
+use crate::ends::Limit;
+use crate::held::MARK;
+use crate::order::Levels;
+use crate::style::{Breaks, Display, Stands, TextAlign, VerticalAlign};
+use crate::text::{self, Kind as Piece_, Piece};
+use crate::{Ask, Edges, End, Flow, Fragment, Got, Id, Kind, Len, Room};
+use std::rc::Rc;
+
+/// What stands in the way of a line, in the order of the text.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Item {
+    Open(Id),
+    Close(Id),
+    Text(Id, u32),
+    Atom(Id),
+    Float(Id),
+    Out(Id),
+    Break(Id),
+    MayBreak,
+    Block(Id),
+}
+
+/// A box that runs along a line.
+#[derive(Clone, Debug)]
+pub(crate) struct Open {
+    pub id: Id,
+    pub parent: Option<usize>,
+    /// The number of the item that opened it on this line, if one did.
+    pub opened: Option<usize>,
+    pub closed: Option<usize>,
+    pub start: f32,
+    pub end: f32,
+}
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum What {
+    Text {
+        from: u32,
+        to: u32,
+    },
+    Space {
+        from: u32,
+        to: u32,
+        goes: bool,
+    },
+    Atom {
+        got: Got,
+    },
+    Mark,
+    /// The place of a box with nothing in it.
+    Nothing,
+}
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Part {
+    /// The box it is in, on this line.
+    pub inside: Option<usize>,
+    pub id: Id,
+    pub x: f32,
+    pub width: f32,
+    pub what: What,
+    /// Its place in the text of the paragraph, and which way it goes there.
+    pub at: u32,
+    pub level: u8,
+}
+#[derive(Default)]
+pub(crate) struct Line {
+    pub boxes: Vec<Open>,
+    pub parts: Vec<Part>,
+    pub x: f32,
+    /// Boxes that would stand here if they were not taken out, by the item
+    /// they are, with how far along and whether something came before.
+    stood: Vec<(Id, usize, f32, bool)>,
+    /// Something is in it that takes room, so it is a line.
+    pub solid: bool,
+    /// Whether a line may end after the last text at all.
+    pub wraps: bool,
+    /// It ends within a word that is parted by its language.
+    is_parted: bool,
+    /// Which way things go in the paragraph, if not all to the right.
+    levels: Option<Rc<Levels>>,
+    /// In so many of its parts no word can be parted, with that room.
+    pub whole: (usize, f32),
+}
+impl Line {
+    /// The place of something of an item in the text of the paragraph.
+    fn place(&self, item: usize, more: u32) -> u32 {
+        self.levels.as_ref().map_or(0, |l| l.start(item) + more)
+    }
+    fn inside(&self) -> Option<usize> {
+        self.open().next()
+    }
+    /// The boxes that are not closed yet, the innermost first. There may be
+    /// very many beside them that are.
+    fn open(&self) -> impl Iterator<Item = usize> + '_ {
+        let last = self.boxes.len().checked_sub(1);
+        let all = std::iter::successors(last, |&b| self.boxes[b].parent);
+        all.filter(|&b| self.boxes[b].closed.is_none())
+    }
+    /// How much of its end is white space that does not count.
+    fn loose(&self) -> f32 {
+        let is_loose = |p: &&Part| matches!(p.what, What::Space { goes: true, .. });
+        let end = self.parts.iter().rev().take_while(is_loose);
+        end.map(|p| p.width).sum()
+    }
+    /// The letters that something goes right after, if there are any and a
+    /// line may end there at all.
+    fn last_letters(&self, flow: &Flow) -> [Option<char>; 2] {
+        match self.parts.last() {
+            Some(p) if self.wraps => match p.what {
+                What::Text { to, .. } => flow.letters_before(p.id, to),
+                _ => [None; 2],
+            },
+            _ => [None; 2],
+        }
+    }
+    fn ends_loose(&self) -> bool {
+        let last = self.parts.last();
+        last.is_some_and(|p| matches!(p.what, What::Space { goes: true, .. }))
+    }
+}
+/// A place the line may end at after all, once it turns out too long.
+#[derive(Clone, Copy)]
+pub(crate) struct Chance {
+    pub item: usize,
+    /// How much of the word of the item stays on the line.
+    pub cut: u32,
+    pub parts: usize,
+    pub x: f32,
+    pub solid: bool,
+}
+
+const SLACK: f32 = 0.01;
+/// So many boxes that neither begin nor end on a line have a place on it.
+const THROUGH: usize = 64;
+/// So many places of boxes that go through a line are kept in all. It is more
+/// than a book has. Each box has its first and its last place even beyond that.
+const ALL_THROUGH: usize = 200_000;
+/// A line ends after so many words and spaces even where it may not. All of a
+/// long text on one line would take several times the memory it takes else.
+const LONGEST: usize = 100_000;
+
+impl Flow {
+    pub(crate) fn pieces(&mut self, id: Id) -> Rc<Vec<Piece>> {
+        let n = self.node(id);
+        if let Some(p) = &n.pieces {
+            return p.clone();
+        }
+        let Kind::Text(t) = &n.kind else {
+            return Rc::default();
+        };
+        let rest = t.get(n.taken as usize..).unwrap_or_default();
+        let most = self.held.pieces_left();
+        let mut all = text::split(&*self.fonts, &n.look, rest, most);
+        let mut end = all.last().map_or(0, |p| p.to);
+        if all.len() >= most && (end as usize) < rest.len() {
+            // It ends here from now on, with a mark that says so.
+            let mark = if most > 0 { MARK } else { "" };
+            for p in text::split(&*self.fonts, &n.look, mark, usize::MAX) {
+                all.push(Piece {
+                    from: end + p.from,
+                    to: end + p.to,
+                    ..p
+                });
+            }
+            end += n.taken;
+            let cut = t[..end as usize].to_string() + mark;
+            self.held.note_cut();
+            self.held.count_letters(cut.len(), t.len());
+            self.node_mut(id).kind = Kind::Text(cut.into());
+        }
+        let taken = self.node(id).taken;
+        for p in &mut all {
+            p.from += taken;
+            p.to += taken;
+        }
+        // It is there for as long as the text is.
+        all.shrink_to_fit();
+        let all = Rc::new(all);
+        self.held.count_pieces(all.len(), 0);
+        self.node_mut(id).pieces = Some(all.clone());
+        all
+    }
+    /// The last two letters of a text up to there, the nearer one second.
+    pub(crate) fn letters_before(&self, id: Id, to: u32) -> [Option<char>; 2] {
+        let Kind::Text(t) = &self.node(id).kind else {
+            return [None; 2];
+        };
+        let mut back = t.get(..to as usize).unwrap_or_default().chars().rev();
+        let last = back.next();
+        [back.next(), last]
+    }
+    fn letter_at(&self, id: Id, at: u32) -> Option<char> {
+        match &self.node(id).kind {
+            Kind::Text(t) => t.get(at as usize..)?.chars().next(),
+            _ => None,
+        }
+    }
+    /// Whether lines may end right after a box within the lines.
+    pub(crate) fn wraps_after(&self, id: Id) -> bool {
+        let parent = self.node(id).parent;
+        parent != crate::PAGE && self.node(parent).look.space.wrap
+    }
+    /// Whether a line may end between a letter and the beginning of a text.
+    pub(crate) fn parts_before(&self, before: [Option<char>; 2], id: Id) -> bool {
+        let n = self.node(id);
+        let Kind::Text(t) = &n.kind else { return false };
+        let rest = t.get(n.taken as usize..).unwrap_or_default();
+        let next = rest.chars().next();
+        next.is_some_and(|c| text::may_split(&n.look, before, c))
+    }
+    /// All there is along the lines of these boxes, with those within them.
+    pub(crate) fn items(&mut self, kids: &[Id]) -> Vec<Item> {
+        let mut out = Vec::new();
+        let mut work: Vec<(Id, bool)> = kids.iter().rev().map(|&k| (k, false)).collect();
+        while let Some((id, is_end)) = work.pop() {
+            if is_end {
+                out.push(Item::Close(id));
+                continue;
+            }
+            if matches!(self.node(id).kind, Kind::Box) && !self.node(id).kids.is_empty() {
+                self.flow_boxes(id);
+            }
+            let n = self.node(id);
+            if n.look.is_out() {
+                out.push(Item::Out(id));
+                continue;
+            }
+            if n.look.floats() {
+                out.push(Item::Float(id));
+                continue;
+            }
+            match &n.kind {
+                Kind::Text(_) => {
+                    let count = self.pieces(id).len() as u32;
+                    out.extend((0..count).map(|i| Item::Text(id, i)));
+                }
+                Kind::Break => out.push(Item::Break(id)),
+                Kind::MayBreak => out.push(Item::MayBreak),
+                Kind::Box if n.look.display == Display::Inline => {
+                    out.push(Item::Open(id));
+                    work.push((id, true));
+                    let kids = n.boxes.clone().unwrap_or_else(|| n.kids.clone());
+                    work.extend(kids.iter().rev().map(|&k| (k, false)));
+                    // A block within may have told so before the boxes around
+                    // this one were laid out again.
+                    self.node_mut(id).parted = false;
+                }
+                _ if n.look.display.is_inline() => out.push(Item::Atom(id)),
+                _ => {
+                    out.push(Item::Block(id));
+                    let mut up = n.parent;
+                    while up != crate::PAGE && self.is_in_lines(up) && !self.node(up).parted {
+                        let n = self.node_mut(up);
+                        n.parted = true;
+                        up = n.parent;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// How far a box is moved along a line, with those around it, which come
+    /// before it and have their own sum by then.
+    fn moved_along(&self, b: &Open, all: &[Open], whole: [Option<f32>; 2]) -> [f32; 2] {
+        let own = self.moved(b.id, whole);
+        let up = |p: usize| self.node(all[p].id).place.moved;
+        let outer = b.parent.map_or([0.0; 2], up);
+        [own[0] + outer[0], own[1] + outer[1]]
+    }
+    /// Fills lines with these boxes, below what is there. Lines may be kept
+    /// shorter than there is room.
+    pub(crate) fn fill(&mut self, run: &mut Run, items: &[Item], limit: Limit) {
+        for i in items {
+            if let Item::Open(id) | Item::Text(id, 0) | Item::Break(id) = i {
+                self.node_mut(*id).place.fragments.clear();
+                run.placed.push(*id);
+            }
+        }
+        let owner = self.node(run.owner).look.clone();
+        let strut = text::line_height(&*self.fonts, &owner);
+        let mut indent = match owner.indent {
+            Len::Px(0.0) => 0.0,
+            _ if run.first.is_some() => 0.0,
+            l => self.len(l, Some(run.line)).unwrap_or(0.0),
+        };
+        let mut line = Line {
+            levels: self.levels(items, run.mode).map(Rc::new),
+            ..Line::default()
+        };
+        let mut chance: Option<Chance> = None;
+        // The same place right after the last text, for when what comes next
+        // shows that a line may end there.
+        let mut after: Option<Chance> = None;
+        // That place when the last text may be cut anywhere if need be.
+        let mut loose: Option<Chance> = None;
+        // Floats that are placed already, for lines that are taken back.
+        let mut done_until = 0;
+        let mut later: Vec<Id> = Vec::new();
+        let mut i = 0;
+        // Whether some boxes have an end on every line they are on.
+        let clones = items.iter().any(|i| match i {
+            Item::Open(id) => self.node(*id).look.clones,
+            _ => false,
+        });
+        // How much of a word went into lines before.
+        let mut cut = 0;
+        // Room below floats that a wide word had to go to.
+        let mut below: Option<f32> = None;
+        // The line is over before this item.
+        macro_rules! end {
+            ($last:expr) => {{
+                self.finish(run, &mut line, indent, $last, below.take());
+                if line.solid {
+                    indent = 0.0;
+                }
+                chance = None;
+                after = None;
+                loose = None;
+                let mut boxes: Vec<Open> = Vec::new();
+                let mut map: Vec<Option<usize>> = Vec::new();
+                let mut x = 0.0;
+                for b in &line.boxes {
+                    if b.closed.is_some() {
+                        map.push(None);
+                        continue;
+                    }
+                    map.push(Some(boxes.len()));
+                    boxes.push(Open {
+                        parent: b.parent.and_then(|p| map[p]),
+                        opened: None,
+                        start: x,
+                        ..b.clone()
+                    });
+                    if clones {
+                        x += self.cloned(b.id, run.mode).0;
+                    }
+                }
+                line = Line {
+                    boxes,
+                    levels: line.levels.take(),
+                    x,
+                    ..Line::default()
+                };
+                for f in std::mem::take(&mut later) {
+                    let y = run.next_y();
+                    self.float(run, f, y);
+                }
+            }};
+        }
+        let mut steps = 0_u32;
+        while i < items.len() {
+            steps += 1;
+            if steps % 8 == 0 && self.is_over() {
+                return;
+            }
+            if run.ends.len() > crate::held::LINES {
+                return;
+            }
+            if line.parts.len() > LONGEST {
+                end!(false);
+            }
+            let item = items[i];
+            let y = below.unwrap_or_else(|| run.next_y());
+            let (from, to) = run.free(y, strut);
+            let mut room = match limit {
+                Limit::None => to - from - indent,
+                Limit::All(most) => (to - from - indent).min(most),
+                Limit::Line(n, most) if n == run.ends.len() => (to - from - indent).min(most),
+                Limit::Line(..) => to - from - indent,
+                Limit::Each(first, all) => {
+                    let most = run.ends.len().checked_sub(first).and_then(|n| all.get(n));
+                    (to - from - indent).min(most.copied().unwrap_or(f32::MAX))
+                }
+            };
+            if clones {
+                let open = line.open().map(|b| line.boxes[b].id);
+                room -= open.map(|b| self.cloned(b, run.mode).1).sum::<f32>();
+            }
+            // The width that goes in next, and whether a line may end before.
+            let take_back = |line: &mut Line, chance: Chance, i: &mut usize, cut: &mut u32| {
+                line.parts.truncate(chance.parts);
+                line.stood.retain(|s| s.1 < chance.item);
+                line.x = chance.x;
+                line.solid = chance.solid;
+                while line
+                    .boxes
+                    .last()
+                    .is_some_and(|b| b.opened.is_some_and(|o| o >= chance.item))
+                {
+                    line.boxes.pop();
+                }
+                for b in &mut line.boxes {
+                    if b.closed.is_some_and(|c| c >= chance.item) {
+                        b.closed = None;
+                    }
+                }
+                *i = chance.item;
+                *cut = chance.cut;
+            };
+            let here = |line: &Line, item: usize| Chance {
+                item,
+                cut: 0,
+                parts: line.parts.len(),
+                x: line.x,
+                solid: line.solid,
+            };
+            match item {
+                Item::Open(id) => {
+                    let e = self.edges(id, Some(run.line));
+                    self.store_edges(id, &e);
+                    let mode = run.mode;
+                    let start = mode.sides(e.margin).start;
+                    let edge = mode.sides(e.inner()).start;
+                    let parent = line.inside();
+                    line.x += start;
+                    line.boxes.push(Open {
+                        id,
+                        parent,
+                        opened: Some(i),
+                        closed: None,
+                        start: line.x,
+                        end: 0.0,
+                    });
+                    line.x += edge;
+                    line.solid |= start != 0.0 || edge != 0.0;
+                }
+                Item::Close(id) => {
+                    let e = self.edges(id, Some(run.line));
+                    let edge = run.mode.sides(e.inner()).end;
+                    let margin = run.mode.sides(e.margin).end;
+                    line.x += edge;
+                    // Its edge has to go in with the last word.
+                    if edge > 0.0 && line.x > room + SLACK {
+                        if let Some(c) = chance.filter(|c| c.parts > 0) {
+                            line.x -= edge;
+                            take_back(&mut line, c, &mut i, &mut cut);
+                            end!(false);
+                            continue;
+                        }
+                    }
+                    line.solid |= margin != 0.0 || edge != 0.0;
+                    if let Some(b) = line.boxes.iter_mut().rfind(|b| b.id == id) {
+                        b.closed = Some(i);
+                        b.end = line.x;
+                    }
+                    line.x += margin;
+                    line.wraps = self.wraps_after(id);
+                    // What ends before a line does stays on that line.
+                    for c in [&mut chance, &mut after, &mut loose].into_iter().flatten() {
+                        if c.item == i && c.cut == 0 {
+                            c.item = i + 1;
+                            c.x = line.x;
+                            c.solid = line.solid;
+                        }
+                    }
+                }
+                Item::Text(id, at) => {
+                    let mut piece = self.pieces(id)[at as usize];
+                    let look = self.node(id).look.clone();
+                    if self.is_tab(id, piece.from) {
+                        piece.width = text::tab(&*self.fonts, &look, line.x + indent);
+                    }
+                    let wraps = look.space.wrap;
+                    if at == 0 && cut == 0 && self.is_right_after(&line, &items[..i]) {
+                        let p = line.parts.last().expect("it is after one");
+                        if let What::Text { to, .. } | What::Space { to, .. } = p.what {
+                            line.x += self.nearness((p.id, to), id);
+                        }
+                    }
+                    match piece.kind {
+                        Piece_::Break => {
+                            let what = What::Mark;
+                            line.parts.push(Part {
+                                inside: line.inside(),
+                                at: line.place(i, 0),
+                                level: 0,
+                                id,
+                                x: line.x,
+                                width: 0.0,
+                                what,
+                            });
+                            line.solid = true;
+                            i += 1;
+                            end!(true);
+                            continue;
+                        }
+                        Piece_::Space => {
+                            let goes = look.space.collapse;
+                            // Spaces at the start of a line, and after another
+                            // one, are nothing.
+                            let is_first =
+                                !line.parts.iter().any(|p| !matches!(p.what, What::Mark));
+                            let skip = goes && (is_first || line.ends_loose());
+                            if !skip {
+                                line.parts.push(Part {
+                                    inside: line.inside(),
+                                    at: line.place(i, 0),
+                                    level: 0,
+                                    id,
+                                    x: line.x,
+                                    width: piece.width,
+                                    what: What::Space {
+                                        from: piece.from,
+                                        to: piece.to,
+                                        goes,
+                                    },
+                                });
+                                line.x += piece.width;
+                                line.solid |= !goes;
+                            }
+                            // The line would end at the first of them, and
+                            // what begins after that goes to the next.
+                            let known = chance.is_some_and(|c| {
+                                let is_new =
+                                    |b: usize| line.boxes[b].opened.is_some_and(|o| o >= c.item);
+                                c.parts == line.parts.len() && line.open().any(is_new)
+                            });
+                            if wraps && !(skip && known) {
+                                chance = Some(here(&line, i + 1));
+                            }
+                        }
+                        Piece_::Word => {
+                            let start = piece.from + cut;
+                            // What is left of a long word is not measured to
+                            // its end on each of its lines.
+                            let known = match cut {
+                                0 => Some(piece.width),
+                                _ => self.width_within(id, start, piece.to, room - line.x),
+                            };
+                            let width = known.unwrap_or(f32::INFINITY);
+                            if piece.splits && cut == 0 && wraps && !line.parts.is_empty() {
+                                // A hyphen that shows then has to fit as well.
+                                let more = match line.last_letters(self)[1] {
+                                    Some('\u{ad}') => text::hyphen(&*self.fonts, &look),
+                                    _ => 0.0,
+                                };
+                                if chance.is_none() || line.x + more <= room + SLACK {
+                                    chance = Some(here(&line, i));
+                                }
+                            } else if at == 0 && cut == 0 {
+                                // Whether it may is up to the text before.
+                                if self.parts_before(line.last_letters(self), id) {
+                                    chance = after;
+                                }
+                            }
+                            // What must stay with the word counts too.
+                            if line.x + width > room + SLACK {
+                                // Lines that are to be about as long as each
+                                // other end between words.
+                                let mut parts =
+                                    wraps && matches!(limit, Limit::None | Limit::Line(..));
+                                // The last word of all stays whole if it can
+                                // go to a line of its own, and if the line can
+                                // end right before it in the same text.
+                                if at > 0 && chance.is_some_and(|c| c.item == i && c.parts > 0) {
+                                    parts &= !self.is_end(&items[i + 1..]);
+                                }
+                                let left = room - line.x;
+                                let whole = (piece.from, piece.to);
+                                let part = move |w: f32, n: u32, line: &mut Line| {
+                                    line.parts.push(Part {
+                                        inside: line.inside(),
+                                        at: line.place(i, start - piece.from),
+                                        level: 0,
+                                        id,
+                                        x: line.x,
+                                        width: w,
+                                        what: What::Text { from: start, to: n },
+                                    });
+                                    line.x += w;
+                                    line.solid = true;
+                                };
+                                let last = match parts {
+                                    true => self.syllable(id, whole, start, left),
+                                    false => None,
+                                };
+                                if let Some((to, w)) = last {
+                                    part(w, to, &mut line);
+                                    line.is_parted = true;
+                                    cut = to - piece.from;
+                                    end!(false);
+                                    continue;
+                                }
+                                // A word that began in a box before this one
+                                // may be parted there.
+                                let since = chance.map_or(0, |c| c.parts);
+                                let before = match parts {
+                                    true => {
+                                        self.syllable_before(&mut line, &items[..i], since, room)
+                                    }
+                                    false => None,
+                                };
+                                if let Some(c) = before {
+                                    take_back(&mut line, c, &mut i, &mut cut);
+                                    line.is_parted = true;
+                                    end!(false);
+                                    continue;
+                                }
+                                if let Some(c) = chance.filter(|c| c.parts > 0 || c.solid) {
+                                    take_back(&mut line, c, &mut i, &mut cut);
+                                    end!(false);
+                                    continue;
+                                }
+                                let is_empty = !line.solid;
+                                if is_empty && run.floats.reaches(run.top + y) {
+                                    let next = run.under_next(y);
+                                    if let Some(next) = next.filter(|_| to - from < run.line) {
+                                        below = Some(next);
+                                        continue;
+                                    }
+                                }
+                                let cuts = wraps
+                                    && (look.cut_words.0
+                                        || look.cut_words.1
+                                        || look.breaks == Breaks::All);
+                                if let Some(c) = loose.filter(|_| !cuts) {
+                                    take_back(&mut line, c, &mut i, &mut cut);
+                                    end!(false);
+                                    continue;
+                                }
+                                if cuts {
+                                    let left = room - line.x;
+                                    let (n, w) = self.cut_of(id, start, piece.to, left);
+                                    let fits = w <= left + SLACK;
+                                    if !fits && line.solid {
+                                        end!(false);
+                                        continue;
+                                    }
+                                    if start + n < piece.to {
+                                        part(w, start + n, &mut line);
+                                        cut += n;
+                                        end!(false);
+                                        continue;
+                                    }
+                                } else if let Some(&to) = self
+                                    .syllables(id, piece.from, piece.to)
+                                    .iter()
+                                    .find(|&&to| parts && to > start)
+                                {
+                                    // Not even its first part has room.
+                                    part(self.width_of(id, start, to), to, &mut line);
+                                    line.is_parted = true;
+                                    cut = to - piece.from;
+                                    end!(false);
+                                    continue;
+                                }
+                            }
+                            let width = known.unwrap_or_else(|| self.width_of(id, start, piece.to));
+                            line.parts.push(Part {
+                                inside: line.inside(),
+                                at: line.place(i, start - piece.from),
+                                level: 0,
+                                id,
+                                x: line.x,
+                                width,
+                                what: What::Text {
+                                    from: start,
+                                    to: piece.to,
+                                },
+                            });
+                            line.x += width;
+                            line.solid = true;
+                            cut = 0;
+                            line.wraps = wraps;
+                            after = Some(here(&line, i + 1));
+                            let cuts = look.cut_words.0 || look.cut_words.1;
+                            if wraps && cuts {
+                                loose = after;
+                            }
+                        }
+                    }
+                }
+                Item::Atom(id) => {
+                    let mode = run.mode;
+                    let l = mode.line();
+                    let wraps = owner.space.wrap;
+                    let e = self.edges(id, Some(run.line));
+                    let m = mode.sides(e.margin);
+                    let mut whole = [Some(run.line); 2];
+                    whole[1 - l] = run.base;
+                    let mut rooms = [Room::Most; 2];
+                    rooms[l] = Room::Is((run.line - m.along()).max(0.0));
+                    let got = self.by_itself(
+                        id,
+                        Ask {
+                            known: [None; 2],
+                            room: rooms,
+                            whole,
+                            own: true,
+                            lift: 0.0,
+                            loose: false,
+                        },
+                    );
+                    let mut width = got.size[l] + m.along();
+                    let over = self.overhang(id, l, &line, &items[i + 1..]);
+                    width -= over[0] + over[1];
+                    if wraps && line.solid && !text::keeps(line.last_letters(self)[1]) {
+                        chance = Some(here(&line, i));
+                    }
+                    if line.x + width > room + SLACK {
+                        if let Some(c) = chance.filter(|c| c.solid) {
+                            take_back(&mut line, c, &mut i, &mut cut);
+                            end!(false);
+                            continue;
+                        }
+                        if !line.solid && run.floats.reaches(run.top + y) {
+                            let next = run.under_next(y);
+                            if let Some(next) = next.filter(|_| to - from < run.line) {
+                                below = Some(next);
+                                continue;
+                            }
+                        }
+                    }
+                    let moved = self.moved(id, whole);
+                    let p = &mut self.node_mut(id).place;
+                    p.margin = e.margin;
+                    p.moved = moved;
+                    line.parts.push(Part {
+                        inside: line.inside(),
+                        at: line.place(i, 0),
+                        level: 0,
+                        id,
+                        x: line.x - over[0],
+                        width: width + over[0],
+                        what: What::Atom { got },
+                    });
+                    line.x += width;
+                    line.solid = true;
+                    if wraps {
+                        chance = Some(here(&line, i + 1));
+                    }
+                }
+                Item::Float(id) => {
+                    if i >= done_until {
+                        done_until = i + 1;
+                        let width = self.float_width(run, id);
+                        let used = line.x - line.loose();
+                        // Lines already begun make room only for what fits.
+                        if later.is_empty() && (!line.solid || used + width <= room + SLACK) {
+                            self.float(run, id, y);
+                        } else {
+                            later.push(id);
+                        }
+                    }
+                }
+                Item::Out(id) => {
+                    line.stood.push((id, i, line.x, line.solid));
+                    // Where the line may end before it, it may end after it too.
+                    if let Some(c) = chance.as_mut().filter(|c| c.item == i && c.cut == 0) {
+                        c.item = i + 1;
+                    }
+                }
+                Item::Break(id) => {
+                    line.parts.push(Part {
+                        inside: line.inside(),
+                        at: line.place(i, 0),
+                        level: 0,
+                        id,
+                        x: line.x,
+                        width: 0.0,
+                        what: What::Mark,
+                    });
+                    line.solid = true;
+                    i += 1;
+                    end!(true);
+                    let look = self.node(id).look.clone();
+                    if look.clear.left || look.clear.right {
+                        if let Some(y) = run.floats.below(look.clear) {
+                            run.mixed = true;
+                            run.y = run.y.max(y - run.top);
+                        }
+                    }
+                    continue;
+                }
+                Item::MayBreak => chance = Some(here(&line, i + 1)),
+                Item::Block(id) => {
+                    end!(true);
+                    self.block(run, id);
+                    // The boxes it stands in take it along.
+                    let mut whole = [Some(run.line); 2];
+                    whole[run.mode.block()] = run.base;
+                    let mut up = line.inside();
+                    while let Some(b) = up {
+                        let more = self.moved(line.boxes[b].id, whole);
+                        let p = &mut self.node_mut(id).place;
+                        p.moved = [p.moved[0] + more[0], p.moved[1] + more[1]];
+                        up = line.boxes[b].parent;
+                    }
+                }
+            }
+            i += 1;
+        }
+        let _ = chance;
+        self.finish(run, &mut line, indent, true, below);
+        // Whatever took up room keeps the margins around it apart.
+        for f in later {
+            let y = run.next_y();
+            self.float(run, f, y);
+        }
+    }
+    /// How much nearer the first letter of a text draws to the last one of the
+    /// text before, when both are in the same font. Only when nothing but the
+    /// ends of boxes without any room is between them.
+    pub(crate) fn nearness(&self, last: (Id, u32), id: Id) -> f32 {
+        let (a, b) = (&self.node(last.0).look.font, &self.node(id).look.font);
+        if !(Rc::ptr_eq(a, b) || a == b) {
+            return 0.0;
+        }
+        let blank = |c: char| match c.is_ascii_whitespace() {
+            true => ' ',
+            false => c,
+        };
+        let before = self.letters_before(last.0, last.1)[1].map(blank);
+        let start = self.node(id).taken;
+        let (Some(a), Some(c)) = (before, self.letter_at(id, start).map(blank)) else {
+            return 0.0;
+        };
+        if a == ' ' && c == ' ' {
+            return 0.0;
+        }
+        let both: String = [a, c].iter().collect();
+        let (first, second) = both.split_at(a.len_utf8());
+        let of = |t: &str| self.fonts.width(b, t);
+        of(&both) - of(first) - of(second)
+    }
+    /// Whether the last thing on a line is right before what comes after some
+    /// items: only the ends of boxes that take no room may be between.
+    fn is_right_after(&mut self, line: &Line, items: &[Item]) -> bool {
+        let Some(last) = line.parts.last().map(|p| p.id) else {
+            return false;
+        };
+        for item in items.iter().rev() {
+            match *item {
+                Item::Text(id, _) => return id == last,
+                Item::Open(id) if self.has_side(id, 0) => return false,
+                Item::Close(id) if self.has_side(id, 1) => return false,
+                Item::Open(_) | Item::Close(_) => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+    /// Whether a box within a line takes room at its start or its end.
+    fn has_side(&mut self, id: Id, end: usize) -> bool {
+        let mode = self.node(id).look.mode;
+        let e = self.edges(id, None);
+        let (m, inner) = (mode.sides(e.margin), mode.sides(e.inner()));
+        let room = match end {
+            0 => [m.start, inner.start],
+            _ => [m.end, inner.end],
+        };
+        room != [0.0; 2]
+    }
+    /// Whether nothing but white space comes there.
+    fn is_end(&mut self, items: &[Item]) -> bool {
+        items.iter().all(|i| match *i {
+            Item::Text(id, at) => self.pieces(id)[at as usize].kind == Piece_::Space,
+            _ => false,
+        })
+    }
+    /// How far small text that is wider than what it stands above goes over
+    /// the words before and after it, unless those are larger: half of one of
+    /// its letters at most, or half of a space.
+    fn overhang(&mut self, id: Id, axis: usize, line: &Line, next: &[Item]) -> [f32; 2] {
+        let n = self.node(id);
+        let (Kind::Anonymous, [small, below]) = (&n.kind, &n.kids[..]) else {
+            return [0.0; 2];
+        };
+        let (small, below) = (*small, *below);
+        // Across its own lines it is as wide as it was laid out, and to ask for
+        // that would lay it out once more.
+        let look = &self.node(small).look;
+        if look.display != Display::RubyText || look.mode.line() != axis {
+            return [0.0; 2];
+        }
+        let more = self.wide_outside(small, axis)[1] - self.wide_outside(below, axis)[1];
+        let most = (more / 2.0).clamp(0.0, self.node(small).look.font.size / 2.0);
+        let size = self.node(below).look.font.size;
+        let is_small = |flow: &Flow, id: Id| flow.node(id).look.font.size <= size;
+        let mut next = next
+            .iter()
+            .filter(|i| !matches!(i, Item::Open(_) | Item::Close(_)));
+        let after = match next.next() {
+            Some(&Item::Text(id, at)) if is_small(self, id) => {
+                let p = self.pieces(id)[at as usize];
+                match p.kind {
+                    Piece_::Word => most,
+                    Piece_::Space => most.min(p.width / 2.0),
+                    Piece_::Break => 0.0,
+                }
+            }
+            _ => 0.0,
+        };
+        let before = match line.parts.last() {
+            Some(p) if is_small(self, p.id) => match p.what {
+                What::Text { .. } => most,
+                What::Space { .. } => most.min(p.width / 2.0),
+                _ => 0.0,
+            },
+            _ => 0.0,
+        };
+        [before, after]
+    }
+    fn float_width(&mut self, run: &Run, id: Id) -> f32 {
+        let l = run.mode.line();
+        let e = self.edges(id, Some(run.line));
+        let m = run.mode.sides(e.margin).along();
+        let mut whole = [Some(run.line); 2];
+        whole[1 - l] = run.base;
+        let mut room = [Room::Most; 2];
+        room[l] = Room::Is((run.line - m).max(0.0));
+        let ask = Ask {
+            known: [None; 2],
+            room,
+            whole,
+            own: true,
+            lift: 0.0,
+            loose: false,
+        };
+        self.by_itself(id, ask).size[l] + m
+    }
+    pub(crate) fn width_of(&self, id: Id, from: u32, to: u32) -> f32 {
+        let n = self.node(id);
+        let Kind::Text(t) = &n.kind else { return 0.0 };
+        text::width(&*self.fonts, &n.look.font, &t[from as usize..to as usize])
+    }
+    fn width_within(&self, id: Id, from: u32, to: u32, room: f32) -> Option<f32> {
+        let n = self.node(id);
+        let Kind::Text(t) = &n.kind else {
+            return Some(0.0);
+        };
+        let t = &t[from as usize..to as usize];
+        text::width_within(&*self.fonts, &n.look.font, t, room)
+    }
+    pub(crate) fn cut_of(&self, id: Id, from: u32, to: u32, room: f32) -> (u32, f32) {
+        let n = self.node(id);
+        let Kind::Text(t) = &n.kind else {
+            return (0, 0.0);
+        };
+        let (at, w) = text::cut(
+            &*self.fonts,
+            &n.look.font,
+            &t[from as usize..to as usize],
+            room,
+        );
+        (at as u32, w)
+    }
+
+    /// The sides of a box at which its lines begin and end, if each of them
+    /// has its own.
+    fn cloned(&self, id: Id, mode: crate::style::Mode) -> (f32, f32) {
+        let n = self.node(id);
+        if !n.look.clones {
+            return (0.0, 0.0);
+        }
+        let e = Edges {
+            padding: n.place.padding,
+            border: n.place.border,
+            ..Edges::default()
+        };
+        let sides = mode.sides(e.inner());
+        (sides.start, sides.end)
+    }
+    /// Puts what is on a line where it goes, and moves on below it.
+    fn finish(
+        &mut self,
+        run: &mut Run,
+        line: &mut Line,
+        indent: f32,
+        is_last: bool,
+        below: Option<f32>,
+    ) {
+        let owner = self.node(run.owner).look.clone();
+        let y = below.unwrap_or_else(|| run.next_y());
+        // One that ends within a word says so.
+        let hyphen = line.parts.len().wrapping_sub(1);
+        let hyphen = match line.parts.last().copied() {
+            Some(p)
+                if line.is_parted || (!is_last && line.last_letters(self)[1] == Some('\u{ad}')) =>
+            {
+                let w = text::hyphen(&*self.fonts, &self.node(p.id).look);
+                line.parts[hyphen].width += w;
+                line.x += w;
+                for b in &mut line.boxes {
+                    if b.closed.is_some() && b.end >= p.x + p.width - SLACK {
+                        b.end += w;
+                    }
+                }
+                Some(hyphen)
+            }
+            _ => None,
+        };
+        // White space at the end is as if it were not there, before what ends
+        // the line as well.
+        let mut end = line.x;
+        for i in (0..line.parts.len()).rev() {
+            let p = line.parts[i];
+            match p.what {
+                What::Space { goes: true, .. } => {}
+                What::Mark => continue,
+                _ => break,
+            }
+            let w = std::mem::take(&mut line.parts[i].width);
+            end -= w;
+            for q in &mut line.parts[i + 1..] {
+                q.x -= w;
+            }
+            for b in &mut line.boxes {
+                if b.closed.is_some() && b.end >= p.x + w - SLACK {
+                    b.end -= w;
+                }
+                if b.start >= p.x + w - SLACK {
+                    b.start -= w;
+                }
+            }
+        }
+        // The inner ones end first.
+        for b in line.boxes.iter_mut().rev() {
+            if b.closed.is_none() {
+                end += self.cloned(b.id, run.mode).1;
+                b.end = end;
+            }
+        }
+        let align = match (is_last, owner.align_last, owner.align) {
+            _ if owner.display == Display::RubyText => TextAlign::Around,
+            (true, Some(a), _) => a,
+            (true, None, TextAlign::Justify) => TextAlign::Start,
+            (.., a) => a,
+        };
+        let share = match align {
+            TextAlign::Start | TextAlign::Justify | TextAlign::Around => 0.0,
+            TextAlign::Left if !run.mode.reversed => 0.0,
+            TextAlign::Right if run.mode.reversed => 0.0,
+            TextAlign::End | TextAlign::Left | TextAlign::Right => 1.0,
+            TextAlign::Center => 0.5,
+        };
+        if !line.solid {
+            if !line.stood.is_empty() {
+                let (from, to) = run.free(y, text::line_height(&*self.fonts, &owner));
+                let x = from + indent + (to - from - indent).max(0.0) * share;
+                for (id, ..) in std::mem::take(&mut line.stood) {
+                    let p = &mut self.node_mut(id);
+                    p.place.still = [if p.look.was_inline { x } else { 0.0 }, y];
+                    run.placed.push(id);
+                }
+            }
+            // Nothing is on it that anybody would see.
+            let mut whole = [Some(run.line); 2];
+            whole[run.mode.block()] = run.base;
+            for b in &line.boxes {
+                let moved = self.moved_along(b, &line.boxes, whole);
+                let n = self.node_mut(b.id);
+                n.place.moved = moved;
+                if b.closed.is_some() && (n.parted || n.place.fragments.is_empty()) {
+                    n.place.add(Fragment {
+                        at: [0.0, y],
+                        ..Fragment::default()
+                    });
+                }
+            }
+            return;
+        }
+        crate::held::grow(&mut run.ends);
+        run.ends.push(Ended {
+            width: end,
+            has_words: line
+                .parts
+                .iter()
+                .any(|p| matches!(p.what, What::Space { .. }) && p.width > 0.0),
+        });
+        let spans = match line.levels.clone() {
+            Some(l) => self.put_in_order(line, &l, run.mode, run.line),
+            None => {
+                let whole = |b: &Open| vec![[b.start, b.end]];
+                line.boxes.iter().map(whole).collect()
+            }
+        };
+        let strut = text::line_height(&*self.fonts, &owner);
+        let (from, to) = run.free(y, strut);
+
+        // How high each box stands: `shift` is how far its own line is below
+        // that of the first one.
+        #[derive(Clone, Copy, Default)]
+        struct Stand {
+            shift: f32,
+            /// The box it hangs together with, if it goes to the top or the
+            /// bottom of the line.
+            loose: Option<(usize, bool)>,
+        }
+        let fonts = self.fonts.clone();
+        let base = *text::metrics(&*fonts, &owner);
+        let dot = self.dot;
+        let half = |look: &crate::Look| text::around(&*fonts, look, dot);
+        // In documents of old only boxes that have text of their own make a
+        // line higher, and that goes for the block it is in too.
+        let is_old = self.old;
+        let mut has_text = Vec::new();
+        if is_old {
+            has_text.resize(line.boxes.len() + 1, false);
+            // White space that has gone is not text.
+            let is_text = |p: &Part| match p.what {
+                What::Atom { .. } => false,
+                What::Space { goes, .. } => !goes || p.width > 0.0,
+                _ => true,
+            };
+            // The end of a line counts where nothing comes before it.
+            let is_within = |p: &Part, b: Option<usize>| {
+                let mut up = p.inside;
+                while up.is_some() && up != b {
+                    up = up.and_then(|u| line.boxes[u].parent);
+                }
+                up == b
+            };
+            for (n, p) in line.parts.iter().enumerate().filter(|(_, p)| is_text(p)) {
+                let is_last = matches!(p.what, What::Mark);
+                if !(is_last && line.parts[..n].iter().any(|q| is_within(q, p.inside))) {
+                    has_text[p.inside.map_or(0, |b| b + 1)] = true;
+                }
+            }
+        }
+        let counts = |b: Option<usize>, flow: &Flow| {
+            let has_edges = b.is_some_and(|b| {
+                let p = &flow.node(line.boxes[b].id).place;
+                p.border.iter().chain(&p.padding).any(|x| *x != 0.0)
+            });
+            !is_old || has_edges || has_text[b.map_or(0, |b| b + 1)]
+        };
+        let mut groups: Vec<(f32, f32)> = vec![match counts(None, self) {
+            true => half(&owner),
+            false => (0.0, 0.0),
+        }];
+        let mut stands: Vec<Stand> = Vec::with_capacity(line.boxes.len());
+        let place = |stands: &[Stand],
+                     groups: &mut Vec<(f32, f32)>,
+                     inside: Option<&crate::Look>,
+                     parent: Option<usize>,
+                     look: &crate::Look,
+                     (up, down): (f32, f32),
+                     flow: &Flow| {
+            let outer = parent.map_or(Stand::default(), |p| stands[p]);
+            let outer_look = inside.unwrap_or(&owner);
+            let om = match inside {
+                Some(l) => *text::metrics(&*fonts, l),
+                None => base,
+            };
+            let mut s = outer;
+            let by = match look.vertical_align {
+                VerticalAlign::Baseline => 0.0,
+                VerticalAlign::Sub => outer_look.font.size / 5.0 + dot,
+                VerticalAlign::Super => -(outer_look.font.size / 3.0 + dot),
+                VerticalAlign::Middle => -om.x_height / 2.0 + (up - down) / 2.0,
+                VerticalAlign::TextTop => up - om.ascent,
+                VerticalAlign::TextBottom => om.descent - down,
+                VerticalAlign::Raise(l) => {
+                    let whole = text::line_height(&*fonts, look);
+                    -flow.len(l, Some(whole)).unwrap_or(0.0)
+                }
+                v @ (VerticalAlign::Top | VerticalAlign::Bottom) => {
+                    groups.push((up, down));
+                    return Stand {
+                        shift: 0.0,
+                        loose: Some((groups.len() - 1, v == VerticalAlign::Bottom)),
+                    };
+                }
+            };
+            s.shift += by;
+            let g = &mut groups[s.loose.map_or(0, |l| l.0)];
+            g.0 = g.0.max(up - s.shift);
+            g.1 = g.1.max(down + s.shift);
+            s
+        };
+        for (i, b) in line.boxes.iter().enumerate() {
+            let look = self.node(b.id).look.clone();
+            let inside = b.parent.map(|p| self.node(line.boxes[p].id).look.clone());
+            let s = place(
+                &stands,
+                &mut groups,
+                inside.as_deref(),
+                b.parent,
+                &look,
+                match counts(Some(i), self) {
+                    true => half(&look),
+                    false => (0.0, 0.0),
+                },
+                self,
+            );
+            stands.push(s);
+        }
+        let b = run.mode.block();
+        let mut atoms: Vec<(usize, Stand, f32)> = Vec::new();
+        for (i, p) in line.parts.iter().enumerate() {
+            let What::Atom { got } = p.what else { continue };
+            let n = self.node(p.id);
+            let look = n.look.clone();
+            let m = run.mode.sides(n.place.margin);
+            let height = got.size[b];
+            // An empty one, one that cuts off what is in it and a picture all
+            // stand on the line with their lower edge.
+            let last = match look.display {
+                _ if matches!(n.kind, Kind::Replaced(_)) => got.last,
+                Display::InlineBlock if look.stands == Stands::Middle => {
+                    // With nothing in it, it stands on the edge of its inside.
+                    let p = &n.place;
+                    got.last.or(Some(height - p.border[2] - p.padding[2]))
+                }
+                Display::InlineBlock if !shows_all(look.overflow) => None,
+                Display::InlineBlock => got.last,
+                _ => got.first.or(got.last),
+            };
+            let (up, down) = match last {
+                Some(base) => (base + m.before, height - base + m.after),
+                None => (height + m.across(), 0.0),
+            };
+            let inside = p.inside.map(|x| self.node(line.boxes[x].id).look.clone());
+            let s = place(
+                &stands,
+                &mut groups,
+                inside.as_deref(),
+                p.inside,
+                &look,
+                (up, down),
+                self,
+            );
+            atoms.push((i, s, up));
+        }
+        // Letters that come from another font make a line higher that nothing
+        // is said about.
+        for p in &line.parts {
+            let What::Text { from, to } = p.what else {
+                continue;
+            };
+            let Kind::Text(text) = &self.node(p.id).kind else {
+                continue;
+            };
+            let Some(text) = text.get(from as usize..to as usize) else {
+                continue;
+            };
+            let look = &self.node(p.id).look;
+            // Small text and what it stands above are as near as they can.
+            let is_above = owner.display == Display::RubyText || owner.align == TextAlign::Around;
+            if text.is_ascii() || look.line_height.is_some() || is_above {
+                continue;
+            }
+            if let Some((up, down)) = fonts.borrowed(&look.font, text) {
+                let s = p.inside.map_or(Stand::default(), |b| stands[b]);
+                let g = &mut groups[s.loose.map_or(0, |l| l.0)];
+                g.0 = g.0.max(up - s.shift);
+                g.1 = g.1.max(down + s.shift);
+            }
+        }
+        let (mut up, mut down) = groups[0];
+        let mut is_bottom = vec![false; groups.len()];
+        for s in stands.iter().chain(atoms.iter().map(|a| &a.1)) {
+            if let Some((g, true)) = s.loose {
+                is_bottom[g] = true;
+            }
+        }
+        for (i, g) in groups.iter().enumerate().skip(1) {
+            let height = g.0 + g.1;
+            if height > up + down {
+                match is_bottom[i] {
+                    true => up = height - down,
+                    false => down = height - up,
+                }
+            }
+        }
+        let height = up + down;
+        let stand_y = |s: &Stand| {
+            y + s.shift
+                + match s.loose {
+                    None => up,
+                    Some((g, false)) => groups[g].0,
+                    Some((g, true)) => height - groups[g].1,
+                }
+        };
+
+        // Along the line.
+        let left = (to - from - indent - end).max(0.0);
+        let mut stretch = 0.0;
+        // Spaces that keep words together get wider too.
+        let mut gaps: Vec<f32> = Vec::new();
+        // Room between letters of scripts without spaces, by where the second
+        // one begins.
+        let mut between: Vec<f32> = Vec::new();
+        if matches!(align, TextAlign::Justify | TextAlign::Around) {
+            for (i, p) in line.parts.iter().enumerate() {
+                if let (Some(q), What::Text { from, .. }) = (i.checked_sub(1), p.what) {
+                    let q = line.parts[q];
+                    let first = self.letter_at(p.id, from);
+                    let last = match q.what {
+                        What::Text { to, .. } => self.letters_before(q.id, to)[1],
+                        _ => None,
+                    };
+                    if let (Some(a), Some(b)) = (last, first) {
+                        if text::is_wide(a) || text::is_wide(b) {
+                            between.push(p.x);
+                        }
+                    }
+                }
+                match p.what {
+                    What::Space { .. } if p.width > 0.0 => gaps.push(p.x),
+                    What::Text { from, to } => {
+                        let Kind::Text(t) = &self.node(p.id).kind else {
+                            continue;
+                        };
+                        let t = &t[from as usize..to as usize];
+                        for (at, _) in t.match_indices('\u{a0}') {
+                            gaps.push(p.x + self.width_of(p.id, from, from + at as u32));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let offset = left * share
+            + match align {
+                TextAlign::Justify if gaps.len() + between.len() > 0 => {
+                    stretch = left / (gaps.len() + between.len()) as f32;
+                    0.0
+                }
+                TextAlign::Around => {
+                    stretch = left / (gaps.len() + between.len() + 1) as f32;
+                    stretch / 2.0
+                }
+                _ => 0.0,
+            };
+        // They are in the order of the text, which may not be that of the line.
+        gaps.sort_by(f32::total_cmp);
+        between.sort_by(f32::total_cmp);
+        // Where something stands that begins, or ends, so far along the line.
+        let at = |x: f32, begins: bool| {
+            let mut before = gaps.partition_point(|&g| g < x - SLACK);
+            let own = if begins { SLACK } else { -SLACK };
+            before += between.partition_point(|&g| g < x + own);
+            from + indent + offset + x + stretch * before as f32
+        };
+        for (id, _, x, solid) in std::mem::take(&mut line.stood) {
+            let p = &mut self.node_mut(id);
+            p.place.still = match p.look.was_inline {
+                // White space before it would have gone at the end.
+                true => [at(x.min(end), true), y],
+                // A block would have begun a line of its own.
+                false if solid => [0.0, y + height],
+                false => [0.0, y],
+            };
+            run.placed.push(id);
+        }
+        let mut whole = [Some(run.line); 2];
+        whole[b] = run.base;
+        // Boxes with the break in them that ends the line.
+        let mut broken = vec![false; line.boxes.len()];
+        let end = line.parts.last().filter(|p| matches!(p.what, What::Mark));
+        let mut around = end.and_then(|p| p.inside);
+        while let Some(b) = around {
+            broken[b] = true;
+            around = line.boxes[b].parent;
+        }
+        // A thousand of them in each other over a thousand lines would be a
+        // million places to keep. Those that so many others go on through as well
+        // have one where they begin and one where they end.
+        let goes_through = |o: &Open| o.opened.is_none() && o.closed.is_none();
+        let through = line.boxes.iter().filter(|o| goes_through(o)).count();
+        let kept = match self.through < ALL_THROUGH {
+            true => through.min(THROUGH),
+            false => 0,
+        };
+        self.through += kept;
+        let mut left_out = through - kept;
+        for (i, ((o, s), spans)) in line.boxes.iter().zip(&stands).zip(&spans).enumerate() {
+            let look = self.node(o.id).look.clone();
+            let m = *text::metrics(&*fonts, &look);
+            let moved = self.moved_along(o, &line.boxes, whole);
+            let n = self.node_mut(o.id);
+            let e = Edges {
+                padding: n.place.padding,
+                border: n.place.border,
+                ..Edges::default()
+            };
+            let inner = run.mode.sides(e.inner());
+            n.place.moved = moved;
+            if left_out > 0 && goes_through(o) {
+                left_out -= 1;
+                if !n.place.fragments.is_empty() {
+                    continue;
+                }
+            }
+            for &[start, end] in spans {
+                let (x0, x1) = (at(start, true), at(end, false));
+                let mut f = Fragment {
+                    at: [x0, stand_y(s) - m.ascent - inner.before],
+                    ..Fragment::default()
+                };
+                f.size[run.mode.line()] = (x1 - x0).max(0.0);
+                f.size[b] = m.ascent + m.descent + inner.across();
+                f.base = stand_y(s);
+                // One that only begins or ends here shows nothing of itself,
+                // unless what goes between that and the rest of it is a block,
+                // or a break.
+                let goes_on = !n.parted
+                    && !broken[i]
+                    && (o.closed.is_none() || o.opened.is_none() || !n.place.fragments.is_empty());
+                if goes_on && x1 - x0 < SLACK && inner.start == 0.0 && inner.end == 0.0 {
+                    continue;
+                }
+                n.place.add(f);
+            }
+        }
+        // The pieces of a text stay in its order wherever they stand.
+        let mut by_text: Vec<&Part> = Vec::new();
+        if line.levels.is_some() {
+            by_text.extend(&line.parts);
+            by_text.sort_by_key(|p| p.at);
+        }
+        let as_they_are = line.parts.iter().filter(|_| line.levels.is_none());
+        for p in by_text.into_iter().chain(as_they_are) {
+            let (from, to) = match p.what {
+                What::Text { from, to } | What::Space { from, to, .. } => (from, to),
+                What::Mark => (0, 0),
+                What::Atom { .. } | What::Nothing => continue,
+            };
+            let look = self.node(p.id).look.clone();
+            let m = *text::metrics(&*fonts, &look);
+            let s = p.inside.map_or(Stand::default(), |i| stands[i]);
+            let moved = p
+                .inside
+                .map_or([0.0; 2], |i| self.node(line.boxes[i].id).place.moved);
+            let (x0, x1) = (at(p.x, true), at(p.x + p.width, false));
+            let y = stand_y(&s) - m.ascent;
+            let l = run.mode.line();
+            let n = self.node_mut(p.id);
+            n.place.moved = moved;
+            let kind = &n.kind;
+            let is_tab = |at: u32| match kind {
+                Kind::Text(t) if !look.space.collapse => {
+                    t.as_bytes().get(at as usize) == Some(&b'\t')
+                }
+                _ => false,
+            };
+            let leftward = p.level % 2 == 1;
+            let end = match hyphen {
+                Some(n) if line.parts[n].id == p.id && line.parts[n].at == p.at => End::Hyphen,
+                _ => End::None,
+            };
+            // White space that has gone would stand before the words when they
+            // are drawn, and move them.
+            if leftward && p.width == 0.0 && matches!(p.what, What::Space { goes: true, .. }) {
+                continue;
+            }
+            // Words that stand side by side make one piece.
+            if let Some(f) = n.place.fragments.last_mut() {
+                let right = f.at[0] + f.size[l];
+                let goes_on = f.at[1] == y
+                    && f.to == from
+                    && f.leftward == leftward
+                    && !is_tab(from)
+                    && !is_tab(f.from);
+                if goes_on && (right - x0).abs() < 0.05 {
+                    f.size[l] = x1 - f.at[0];
+                    f.to = to;
+                    f.end = end;
+                    continue;
+                }
+                if goes_on && (x1 - f.at[0]).abs() < 0.05 {
+                    f.size[l] = right - x0;
+                    f.at[0] = x0;
+                    f.to = to;
+                    f.end = end;
+                    continue;
+                }
+            }
+            let mut size = [0.0; 2];
+            size[l] = x1 - x0;
+            size[b] = m.ascent + m.descent;
+            n.place.add(Fragment {
+                at: [x0, y],
+                size,
+                from,
+                to,
+                base: y + m.ascent,
+                stretch,
+                leftward,
+                end,
+            });
+        }
+        for (i, s, above) in atoms {
+            let p = line.parts[i];
+            let m = run.mode.sides(self.node(p.id).place.margin);
+            let x = at(p.x, true) + m.start;
+            let top = stand_y(&s) - above + m.before;
+            let moved = p
+                .inside
+                .map_or([0.0; 2], |i| self.node(line.boxes[i].id).place.moved);
+            let place = &mut self.node_mut(p.id).place;
+            place.at = [x, top];
+            place.moved = [place.moved[0] + moved[0], place.moved[1] + moved[1]];
+            run.placed.push(p.id);
+        }
+        let stands_at = y + up;
+        run.first = run.first.or(Some(stands_at));
+        run.last = Some(stands_at);
+        run.y = y + height;
+        run.lined = run.y;
+        run.strut = Strut::default();
+        run.lead = false;
+    }
+}

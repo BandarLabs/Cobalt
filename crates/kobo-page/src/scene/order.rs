@@ -1,0 +1,776 @@
+//! What lies over what.
+//!
+//! The rules are those of appendix E of CSS 2: every box that keeps what is
+//! in it together paints its background, what lies below, blocks, floats,
+//! lines, and what is placed by hand. Pages may be nested deeper than a stack
+//! of calls goes, so what is still to be painted is kept in a list.
+
+use super::boxes::{self, Frame};
+use super::pictures::{Art, Gallery, Of};
+use super::read::{self, Size};
+use super::skin::{self, get, Area, Fit, Skin, P};
+use super::Painter;
+use crate::css::cascade;
+use crate::flow::Source;
+use crate::page::page;
+use kobo_dom::{local_name, LocalName, NodeId};
+use kobo_flow::style::{Display, Position};
+use kobo_flow::{Id, Kind, PAGE};
+use kobo_paint::scene::{Brush, Item, Layer, Rect, Shape, Stick};
+use std::rc::Rc;
+
+#[derive(Debug)]
+pub enum Work {
+    /// A box with everything in it. True for one that keeps all of it
+    /// together; otherwise what is placed by hand in it is painted by the one
+    /// around it.
+    Context(Id, bool),
+    Back(Id),
+    /// What there is within a box that is not made of others: text, pictures
+    /// and controls.
+    Front(Id),
+    Mark(Id),
+    /// The edges that the cells of a table share.
+    Edges(Id),
+    Outline(Id),
+    /// What lies between the page and an element that was opened over it.
+    Behind(NodeId),
+    /// The end of a layer, with where its clips begin.
+    End(usize, Option<Stick>),
+    /// Back to what moves with the page.
+    Return(Vec<u32>, usize),
+}
+
+/// How a box takes part in the order.
+struct Rank {
+    /// It is painted by the nearest box that keeps things together.
+    lifted: bool,
+    whole: bool,
+    z: i32,
+}
+
+impl Painter<'_, '_> {
+    fn rank(&mut self, id: Id) -> Rank {
+        let look = self.d.look(id);
+        let position = look.position;
+        if position == Position::Static && matches!(self.d.kind(id), Kind::Text(_)) {
+            return Rank {
+                lifted: false,
+                whole: false,
+                z: 0,
+            };
+        }
+        if self.is_on_top(id) {
+            // It is painted at the very end.
+            return Rank {
+                lifted: true,
+                whole: true,
+                z: i32::MAX,
+            };
+        }
+        let skin = self.skin(id);
+        let parent = self.d.parent(id);
+        let is_item = parent != PAGE && {
+            let p = self.d.look(parent).display;
+            p.is_flex() || p.is_grid()
+        };
+        let placed = position != Position::Static;
+        let z = skin.z.filter(|_| placed || is_item);
+        let apart = skin.effects.is_some() || skin.isolated || !skin.mask.is_empty();
+        let stays = matches!(position, Position::Fixed | Position::Sticky);
+        Rank {
+            lifted: placed || z.is_some() || apart,
+            whole: z.is_some() || apart || stays,
+            z: z.unwrap_or(0),
+        }
+    }
+    /// Whether it is over the page, whatever its styles say.
+    fn is_on_top(&mut self, id: Id) -> bool {
+        let n = self.element(id);
+        n.is_some_and(|n| crate::popover::in_top_layer(page(self.vm), n))
+    }
+    pub(super) fn step(&mut self, w: Work) {
+        match w {
+            Work::Context(id, whole) => self.context(id, whole),
+            Work::Back(id) => {
+                let c = self.clip_of(id);
+                self.go_to(c);
+                self.back(id);
+            }
+            Work::Front(id) => {
+                let c = self.clip_of(id);
+                self.go_to(c);
+                match self.d.kind(id) {
+                    Kind::Text(_) => self.text(id),
+                    _ => self.content(id),
+                }
+            }
+            Work::Edges(id) => {
+                let c = self.clip_of(id);
+                self.go_to(c);
+                self.edges(id);
+            }
+            Work::Mark(id) => {
+                let c = self.clip_of(id);
+                self.go_to(c);
+                self.mark(id);
+            }
+            Work::Outline(id) => {
+                let c = self.clip_of(id);
+                self.go_to(c);
+                let skin = self.skin(id);
+                for f in self.frames(id) {
+                    boxes::outline(self.out(), &skin, &f);
+                }
+            }
+            Work::Behind(n) => self.behind(n),
+            Work::End(floor, stick) => {
+                self.stick = stick;
+                while self.open.len() > self.floor {
+                    self.open.pop();
+                    self.push(Item::Pop);
+                }
+                self.push(Item::Pop);
+                self.floor = floor;
+            }
+            Work::Return(open, floor) => {
+                self.go_to(0);
+                self.on = 0;
+                let [page, bars] = [0, 1].map(|i| self.sinks[i].items.len() as u32);
+                self.between.push((page, bars));
+                (self.open, self.floor) = (open, floor);
+            }
+        }
+    }
+    /// What comes next stays at its place on the screen.
+    fn stand_still(&mut self) {
+        // Clips are closed, so that it can be painted right here.
+        self.go_to(0);
+        let open = std::mem::take(&mut self.open);
+        let floor = std::mem::take(&mut self.floor);
+        self.work.push(Work::Return(open, floor));
+        self.on = 1;
+    }
+    /// What is behind a box is seen through it in another way.
+    fn glass(&mut self, skin: &Skin, f: &Frame, through: bool) {
+        let glass = skin.effects.as_ref().and_then(|e| e.glass);
+        if let Some((blur, filter)) = glass.filter(|_| skin.visible) {
+            self.push(Item::Glass {
+                shape: f.shape(skin, Area::Border),
+                blur,
+                filter,
+                through,
+            });
+        }
+    }
+    /// The backdrop of a dialog covers the screen.
+    fn behind(&mut self, n: NodeId) {
+        let name = kobo_dom::select::PseudoElement {
+            name: "backdrop".into(),
+            arg: None,
+        };
+        let k = (n, cascade::pseudo(self.vm, &Rc::new(name)));
+        if &*get(self.vm, k, P::Display) == "none" {
+            return;
+        }
+        let skin = skin::skin(self.vm, k);
+        if !skin.visible || !skin.has_back() {
+            return;
+        }
+        if self.on == 0 && self.depth == 0 {
+            self.stand_still();
+        }
+        let f = Frame {
+            border: Rect {
+                at: [0.0; 2],
+                size: self.d.view(),
+            },
+            ..Frame::default()
+        };
+        let opacity = skin
+            .effects
+            .as_ref()
+            .map(|e| e.opacity)
+            .filter(|o| *o < 1.0);
+        if opacity.is_some() {
+            self.push(Item::layer(Layer {
+                opacity,
+                ..Layer::default()
+            }));
+        }
+        self.glass(&skin, &f, false);
+        let mut of = Of(self.vm);
+        boxes::paint(&mut self.sinks[self.on], &skin, &f, None, &mut of);
+        if opacity.is_some() {
+            self.push(Item::Pop);
+        }
+    }
+    fn context(&mut self, id: Id, whole: bool) {
+        let p = self.d.place(id);
+        if self.on == 0
+            && self.d.look(id).position == Position::Fixed
+            && p.holder == PAGE
+            && self.depth == 0
+        {
+            self.stand_still();
+        }
+        let c = self.clip_of(id);
+        self.go_to(c);
+        let skin = self.skin(id);
+        let stick = self.stick_of(id);
+        let mut layer = self.layer(id, &skin);
+        if stick.is_some() {
+            layer.get_or_insert_with(Layer::default).stick = stick;
+        }
+        // Within pixels of its own there would be nothing behind it.
+        let apart = layer.as_ref().is_some_and(|l| {
+            let still = Layer {
+                stick: l.stick,
+                ..Layer::default()
+            };
+            *l != still && l.matrix.is_none()
+        });
+        let glass = skin.effects.as_ref().is_some_and(|e| e.glass.is_some());
+        let frames = if glass { self.frames(id) } else { Vec::new() };
+        if let Some(l) = layer.as_ref().filter(|_| apart && glass) {
+            // It is cut and faded the way the rest of the box is.
+            let around = Layer {
+                clip: l.clip,
+                corners: l.corners.clone(),
+                opacity: l.opacity,
+                mask: l.mask.clone(),
+                stick: l.stick,
+                ..Layer::default()
+            };
+            let through = l.mask.is_some() || l.opacity.is_some();
+            self.push(Item::layer(around));
+            frames.iter().for_each(|f| self.glass(&skin, f, through));
+            self.push(Item::Pop);
+        }
+        if let Some(l) = layer {
+            self.push(Item::layer(l));
+            self.work.push(Work::End(self.floor, self.stick));
+            self.stick = stick.or(self.stick);
+            self.floor = self.open.len();
+        }
+        if !apart {
+            frames.iter().for_each(|f| self.glass(&skin, f, false));
+        }
+
+        let (mut below, mut above) = (Vec::new(), Vec::new());
+        if whole {
+            let mut all = self.lifted(id);
+            all.sort_by_key(|x| x.0);
+            for (z, id, whole) in all {
+                let list = if z < 0 { &mut below } else { &mut above };
+                list.push(Work::Context(id, whole));
+            }
+        }
+        let f = self.in_flow(id);
+        // The last one that is put on the list is done first.
+        let work = &mut self.work;
+        work.extend(f.outlines.into_iter().rev().map(Work::Outline));
+        work.extend(above.into_iter().rev());
+        work.extend(f.lines.into_iter().rev());
+        work.extend(f.floats.into_iter().rev().map(|i| Work::Context(i, false)));
+        work.extend(f.blocks.into_iter().rev().map(Work::Back));
+        work.extend(below.into_iter().rev());
+        work.push(Work::Back(id));
+    }
+    /// How a box goes along with the screens. What stays in place anyway does
+    /// not, and neither does what is in a frame, which is as high as it is.
+    fn stick_of(&self, id: Id) -> Option<Stick> {
+        if self.d.look(id).position != Position::Sticky || self.on == 1 || self.depth > 0 {
+            return None;
+        }
+        let hold = self.d.hold(id).filter(|h| h.around == PAGE)?;
+        Some(hold.on_page())
+    }
+    /// What is painted as one because of how it is changed as a whole.
+    fn layer(&mut self, id: Id, skin: &Skin) -> Option<Layer> {
+        let e = skin.effects.as_ref();
+        if e.is_none() && skin.mask.is_empty() {
+            return None;
+        }
+        let f = self.frames(id).first().copied().unwrap_or_default();
+        let r = f.border;
+        let mut l = Layer::default();
+        if let Some(e) = e {
+            l.opacity = (e.opacity < 1.0).then_some(e.opacity);
+            // Moves are not for what runs along lines.
+            if !self.d.is_in_lines(id) {
+                l.matrix = e.transform.as_ref().and_then(|t| t.matrix(r.at, r.size));
+            }
+            l.filter = e.filter;
+            l.multiply = e.multiply;
+            // What is cut away casts none, and it is cut away itself.
+            l.blur = e.blur;
+            l.shadow = e.shadow.filter(|_| e.cut.is_none());
+            if let Some(c) = &e.cut {
+                boxes::cut(&mut l, c, r);
+            }
+        }
+        if !skin.mask.is_empty() {
+            let mut sink = boxes::Sink::default();
+            for m in skin.mask.iter().rev() {
+                let shown = f.shape(skin, m.clip);
+                boxes::layer(&mut sink, m, f.area(m.origin), shown, &mut Of(self.vm));
+            }
+            // They are small, and seldom more than a drawing.
+            for (i, address) in std::mem::take(&mut sink.pictures) {
+                if let Some(Item::Image { image, to, .. }) = sink.items.get_mut(i) {
+                    if let Some(p) = Of(self.vm).pixels(&address, to.size) {
+                        *image = p;
+                    }
+                }
+            }
+            l.mask = Some(sink.items.into());
+        }
+        (l != Layer::default()).then_some(l)
+    }
+    /// Everything that a box which keeps things together has to paint beside
+    /// what is in line with it.
+    fn lifted(&mut self, id: Id) -> Vec<(i32, Id, bool)> {
+        let mut out = Vec::new();
+        let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
+        while let Some(i) = work.pop() {
+            if matches!(self.d.kind(i), Kind::Text(_)) {
+                continue;
+            }
+            let r = self.rank(i);
+            if r.lifted && !self.is_on_top(i) {
+                out.push((r.z, i, r.whole));
+            }
+            if !r.whole {
+                work.extend(self.d.kids(i).iter().rev());
+            }
+        }
+        out
+    }
+    fn in_flow(&mut self, id: Id) -> InFlow {
+        let mut out = InFlow::default();
+        self.sort_in(id, &mut out, true);
+        let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
+        while let Some(i) = work.pop() {
+            if matches!(self.d.kind(i), Kind::Text(_)) {
+                out.lines.push(Work::Front(i));
+                continue;
+            }
+            if self.rank(i).lifted {
+                continue;
+            }
+            if self.sort_in(i, &mut out, false) {
+                work.extend(self.d.kids(i).iter().rev());
+            }
+        }
+        out
+    }
+    /// Puts one box where it belongs. False when what is in it comes with it.
+    fn sort_in(&mut self, i: Id, out: &mut InFlow, is_first: bool) -> bool {
+        let look = self.d.look(i);
+        let in_lines = self.d.is_in_lines(i);
+        if !is_first {
+            if look.floats() {
+                out.floats.push(i);
+                return false;
+            }
+            let parent = self.d.parent(i);
+            let is_item = parent != PAGE && {
+                let p = self.d.look(parent).display;
+                p.is_flex() || p.is_grid()
+            };
+            if !in_lines && (look.display.is_inline() || is_item) {
+                out.lines.push(Work::Context(i, false));
+                return false;
+            }
+            match in_lines {
+                true => out.lines.push(Work::Back(i)),
+                false => out.blocks.push(i),
+            }
+        }
+        if self.skin(i).outline.is_some() {
+            out.outlines.push(i);
+        }
+        // Rows may stand in a box that is no table, and have one all the same.
+        for &t in [i].iter().chain(self.d.made(i)) {
+            let d = self.d.look(t).display;
+            if matches!(d, Display::Table | Display::InlineTable) && self.is_collapsed(t) {
+                out.lines.push(Work::Edges(t));
+            }
+        }
+        if look.display == Display::ListItem {
+            out.lines.push(Work::Mark(i));
+        }
+        if self.has_content(i) {
+            out.lines.push(Work::Front(i));
+        }
+        true
+    }
+    /// Whether it shows something that is no box.
+    fn has_content(&self, id: Id) -> bool {
+        matches!(self.d.kind(id), Kind::Replaced(_))
+    }
+
+    // ---- One box ----
+
+    fn back(&mut self, id: Id) {
+        let skin = self.skin(id);
+        let look = self.d.look(id);
+        if matches!(self.d.kind(id), Kind::Break | Kind::MayBreak) {
+            return;
+        }
+        if look.display.is_group() || look.display == Display::Row {
+            self.row(id, &skin);
+            return;
+        }
+        let frames = match look.display {
+            Display::Table | Display::InlineTable => vec![self.grid_frame(id)],
+            _ => self.frames(id),
+        };
+        if skin.visible {
+            let mut skin = skin;
+            let shared = self.is_collapsed(id);
+            if self.canvas == Some(id) || shared {
+                let mut s = (*skin).clone();
+                if shared {
+                    // They are painted for the table as a whole.
+                    s.border_styles = [Default::default(); 4];
+                } else {
+                    // The page has it.
+                    s.background = super::read::CLEAR;
+                    s.layers.clear();
+                }
+                skin = Rc::new(s);
+            }
+            if self.hides_empty(id) {
+                return;
+            }
+            let is_control = self.canvas != Some(id) && self.control_back(id, &skin);
+            if skin.has_back() && !is_control && !self.fieldset(id, &skin) {
+                for f in &frames {
+                    let mut of = Of(self.vm);
+                    boxes::paint(&mut self.sinks[self.on], &skin, f, None, &mut of);
+                }
+            }
+        }
+        self.target(id, &frames);
+    }
+    /// Whether a cell shows nothing because there is nothing in it.
+    fn hides_empty(&mut self, id: Id) -> bool {
+        let look = self.d.look(id);
+        if look.display != Display::Cell || look.collapse_borders {
+            return false;
+        }
+        let blank = |i: &Id| match self.d.kind(*i) {
+            Kind::Text(t) => t.trim_matches([' ', '\n', '\t', '\r', '\u{c}']).is_empty(),
+            _ => false,
+        };
+        self.d.kids(id).iter().all(blank)
+            && (self.d.key(self.vm, id)).is_some_and(|k| &*get(self.vm, k, P::EmptyCells) == "hide")
+    }
+    /// The edge of a `fieldset` runs through the middle of its legend and
+    /// leaves out where that stands. False for any other box.
+    fn fieldset(&mut self, id: Id, skin: &Rc<Skin>) -> bool {
+        let is = |p: &mut Self, id: Id, name: &str| {
+            let n = p.element(id);
+            n.filter(|n| page(p.vm).dom.is_html(*n, &LocalName::from(name)))
+        };
+        if is(self, id, "fieldset").is_none() {
+            return false;
+        }
+        let kids = self.d.kids(id);
+        let Some(&legend) = kids.iter().find(|k| is(self, **k, "legend").is_some()) else {
+            return false;
+        };
+        let look = self.d.look(legend);
+        if look.is_out() || look.floats() {
+            return false;
+        }
+        let l = self.frame(legend).border;
+        let mut f = self.frame(id);
+        let down = ((l.size[1] - f.widths[0]) / 2.0).max(0.0);
+        f.border.at[1] += down;
+        f.border.size[1] -= down;
+        let mut of = Of(self.vm);
+        let sink = &mut self.sinks[self.on];
+        boxes::background(sink, skin, &f, None, &mut of);
+        let edge = f.shape(skin, Area::Border);
+        let [x, y] = f.border.at;
+        let [w, h] = f.border.size;
+        let end = l.at[1] + l.size[1];
+        let part = |x0: f32, y0: f32, x1: f32, y1: f32| Rect {
+            at: [x0, y0],
+            size: [(x1 - x0).max(0.0), (y1 - y0).max(0.0)],
+        };
+        let rooms = [
+            part(x, y, l.at[0], end),
+            part(l.at[0] + l.size[0], y, x + w, end),
+            part(x, end, x + w, y + h),
+        ];
+        for r in rooms {
+            sink.push(Item::layer(Layer {
+                clip: Some(boxes::plain(r)),
+                ..Layer::default()
+            }));
+            boxes::border(sink, skin, &f, edge);
+            sink.push(Item::Pop);
+        }
+        true
+    }
+    /// The background of a row shows in its cells, but not between them.
+    fn row(&mut self, id: Id, skin: &Rc<Skin>) {
+        if !skin.visible || !skin.has_back() {
+            return;
+        }
+        let whole = self.frame(id);
+        let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
+        while let Some(i) = work.pop() {
+            match self.d.look(i).display {
+                Display::Row => work.extend(self.d.kids(i).iter().rev()),
+                Display::Cell => {
+                    let f = Frame {
+                        border: self.frame(i).border,
+                        ..Frame::default()
+                    };
+                    let mut of = Of(self.vm);
+                    let sink = &mut self.sinks[self.on];
+                    boxes::background(sink, skin, &f, Some(&whole), &mut of);
+                }
+                _ => {}
+            }
+        }
+    }
+    /// Pictures and the like.
+    fn content(&mut self, id: Id) {
+        let skin = self.skin(id);
+        if !skin.visible {
+            return;
+        }
+        let f = self.frame(id);
+        let n = match self.d.source(id) {
+            Some(Source::Element(n)) => n,
+            Some(Source::Before(_) | Source::After(_)) => return self.put_there(id, &skin, &f),
+            _ => return,
+        };
+        self.replaced(id, n, &skin, &f);
+    }
+    /// Headings for those who listen are often words in a box of one point that
+    /// cuts them off. What nobody sees must not move the end of a screen.
+    pub(super) fn keep_whole(&mut self, r: Rect) {
+        let r = self.in_sight(r);
+        if self.on == 0 && r.size.iter().all(|x| *x > 1.0) {
+            self.whole.push([r.at[1], r.at[1] + r.size[1]]);
+        }
+    }
+    fn replaced(&mut self, id: Id, n: NodeId, skin: &Skin, f: &Frame) {
+        let room = f.shape(skin, Area::Content);
+        if room.rect.size.iter().any(|x| *x <= 0.0) {
+            return;
+        }
+        let Some(tag) = page(self.vm).dom.local(n).map(|l| l.to_string()) else {
+            return;
+        };
+        match &*tag {
+            "svg" => {
+                let svg = super::drawing::write(self.vm, n, room.rect.size);
+                if svg.is_empty() {
+                    return;
+                }
+                let svg = self.keep_text(svg);
+                self.keep_whole(room.rect);
+                self.push(Item::Drawing {
+                    svg,
+                    to: room.rect,
+                    shown: room,
+                });
+            }
+            "img" | "video" => self.picture(n, room),
+            "input" if is_picture(page(self.vm), n) => self.picture(n, room),
+            "canvas" => self.sketch(n, room),
+            "iframe" | "object" | "embed" => self.document(n, f),
+            _ => self.control(id, n, skin, f),
+        }
+    }
+    /// A picture that styles put before or after an element.
+    fn put_there(&mut self, id: Id, skin: &Skin, f: &Frame) {
+        let Some(k) = self.d.key(self.vm, id) else {
+            return;
+        };
+        let address = crate::boxes::picture_in(&get(self.vm, k, P::Content));
+        let Some(address) = address else { return };
+        let room = f.shape(skin, Area::Content);
+        match Of(self.vm).art(&address) {
+            Some(Art::Pixels(s)) => self.out().picture(address, s, room.rect, room),
+            art => {
+                if let Some(svg) = art.and_then(|a| a.drawing(room.rect.size)) {
+                    self.push(Item::Drawing {
+                        svg,
+                        to: room.rect,
+                        shown: room,
+                    });
+                }
+            }
+        }
+    }
+    fn picture(&mut self, n: NodeId, room: Shape) {
+        let p = page(self.vm);
+        let address = match p.dom.is_html(n, &local_name!("video")) {
+            true => crate::image::poster(self.vm, n),
+            false => crate::image::address(p, n).map(str::to_string),
+        };
+        let art = address.as_ref().and_then(|a| Of(self.vm).art(a));
+        let (Some(address), Some(art)) = (address, art) else {
+            // Its words, if it has failed, are a text of its own.
+            return;
+        };
+        let k = (n, 0);
+        let names = cascade::names(self.vm, k);
+        let one = |vm: &mut kobo_js::Vm, p: P| match names.has(skin::id(p)) {
+            true => get(vm, k, p),
+            false => "".into(),
+        };
+        let fit = one(self.vm, P::ObjectFit);
+        let place = one(self.vm, P::ObjectPosition);
+        let coarse = matches!(
+            &*one(self.vm, P::ImageRendering),
+            "pixelated" | "crisp-edges"
+        );
+        let (natural, ratio) = art.natural();
+        let r = room.rect;
+        let own = by_itself();
+        let size = match &*fit {
+            "contain" => boxes::fitted(&Fit::Contain, natural, ratio, r.size),
+            "cover" => boxes::fitted(&Fit::Cover, natural, ratio, r.size),
+            "none" => boxes::fitted(&own, natural, ratio, r.size),
+            "scale-down" => {
+                let whole = boxes::fitted(&own, natural, ratio, r.size);
+                let less = boxes::fitted(&Fit::Contain, natural, ratio, r.size);
+                if whole[0] < less[0] {
+                    whole
+                } else {
+                    less
+                }
+            }
+            _ => r.size,
+        };
+        let at = match place.is_empty() {
+            true => [Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)],
+            false => {
+                let toks = crate::css::value::tokens(&place);
+                let mut c = crate::css::value::Cur::new(&toks);
+                read::read_place(&mut c).unwrap_or([Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)])
+            }
+        };
+        let to = Rect {
+            at: std::array::from_fn(|i| r.at[i] + at[i].of(r.size[i] - size[i])),
+            size,
+        };
+        self.keep_whole(r);
+        match &art {
+            Art::Pixels(s) => {
+                self.out()
+                    .repeated(address.as_str().into(), *s, to, room, [false; 2], coarse);
+            }
+            Art::Drawing { .. } => {
+                if let Some(svg) = art.drawing(size) {
+                    self.push(Item::Drawing {
+                        svg,
+                        to,
+                        shown: room,
+                    });
+                }
+            }
+        }
+    }
+    /// What a script has drawn on a canvas.
+    fn sketch(&mut self, n: NodeId, room: Shape) {
+        let Some(image) = crate::canvas::pixels::shown(self.vm, n) else {
+            return;
+        };
+        self.keep_whole(room.rect);
+        let k = (n, 0);
+        let coarse = cascade::names(self.vm, k).has(skin::id(P::ImageRendering))
+            && matches!(
+                &*get(self.vm, k, P::ImageRendering),
+                "pixelated" | "crisp-edges"
+            );
+        self.push(Item::Image {
+            image,
+            to: room.rect,
+            shown: room,
+            repeats: [false; 2],
+            pixelated: coarse,
+        });
+    }
+    /// A document in a frame of this one.
+    fn document(&mut self, n: NodeId, f: &Frame) {
+        const DEEPEST: u32 = 8;
+        let Some(doc) = crate::frame::shown_in(page(self.vm), n) else {
+            return;
+        };
+        let Some(d) = self.tree.document(doc) else {
+            return;
+        };
+        if self.depth >= DEEPEST {
+            return;
+        }
+        let r = f.area(Area::Content);
+        let mut p = Painter::new(self.vm, self.tree, d, self.fonts, r.size, self.depth + 1);
+        p.doc = doc;
+        p.run();
+        let has_ground = p.canvas.is_some();
+        let scene = p.done();
+        let [x, y] = r.at;
+        self.push(Item::layer(Layer {
+            clip: Some(f.shape(&Skin::plain(), Area::Content)),
+            ..Layer::default()
+        }));
+        if has_ground {
+            self.push(Item::Fill {
+                shape: boxes::plain(r),
+                brush: Brush::Solid(scene.ground),
+            });
+        }
+        self.push(Item::layer(Layer {
+            matrix: Some([1.0, 0.0, 0.0, 1.0, x, y]),
+            ..Layer::default()
+        }));
+        let from = self.out().items.len();
+        for s in scene.pictures.iter().filter(|s| !s.fixed) {
+            self.out().pictures.push((from + s.item, s.address.clone()));
+        }
+        self.out().items.extend(scene.items);
+        self.push(Item::Pop);
+        self.push(Item::Pop);
+        for t in scene.targets {
+            let rect = Rect {
+                at: [t.rect.at[0] + x, t.rect.at[1] + y],
+                size: t.rect.size,
+            };
+            let rect = boxes::common(rect, r);
+            if rect.size.iter().all(|x| *x > 0.0) {
+                let fixed = self.on == 1;
+                self.targets
+                    .push(kobo_paint::scene::Target { rect, fixed, ..t });
+            }
+        }
+        if self.on == 0 {
+            let whole = scene.whole.iter().map(|w| [w[0] + y, w[1] + y]);
+            self.whole.extend(whole.filter(|w| w[1] <= y + r.size[1]));
+        }
+    }
+}
+fn is_picture(p: &crate::page::Page, n: NodeId) -> bool {
+    crate::forms::input_type(&p.dom, n) == crate::forms::Type::Image
+}
+/// As large as it is by itself.
+fn by_itself() -> Fit {
+    Fit::Sizes([Size::Auto, Size::Auto])
+}
+#[derive(Default)]
+struct InFlow {
+    blocks: Vec<Id>,
+    floats: Vec<Id>,
+    lines: Vec<Work>,
+    outlines: Vec<Id>,
+}

@@ -1,0 +1,332 @@
+//! Lines written from both sides. Which way each piece of a paragraph goes is
+//! worked out for all of its text at once, across the boxes within its lines,
+//! and each line is put in order once it is known what stands on it.
+
+use crate::lines::{Item, Line, Part, What};
+use crate::style::{Bidi, Mode};
+use crate::text::Kind;
+use crate::{Flow, Id};
+use unicode_bidi::{BidiInfo, Level};
+
+/// The direction of all that goes along the lines of a paragraph: an even
+/// number for what goes to the right and an odd one for what goes to the left.
+#[derive(Debug)]
+pub(crate) struct Levels {
+    /// Where each item begins in `all`.
+    starts: Vec<u32>,
+    all: Vec<Level>,
+    base: Level,
+}
+impl Levels {
+    pub fn start(&self, item: usize) -> u32 {
+        self.starts[item]
+    }
+    fn at(&self, at: u32) -> Level {
+        self.all.get(at as usize).copied().unwrap_or(self.base)
+    }
+}
+/// Letters that may turn the order of a text around.
+fn turns(c: char) -> bool {
+    matches!(u32::from(c), 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff | 0x1_0800..=0x1_0fff
+        | 0x1_e800..=0x1_efff | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069)
+}
+/// What a box puts around its text to say which way it goes.
+fn marks(bidi: Bidi, leftward: bool) -> (&'static str, &'static str) {
+    match (bidi, leftward) {
+        (Bidi::Normal, _) => ("", ""),
+        (Bidi::Embed, false) => ("\u{202a}", "\u{202c}"),
+        (Bidi::Embed, true) => ("\u{202b}", "\u{202c}"),
+        (Bidi::Override, false) => ("\u{202d}", "\u{202c}"),
+        (Bidi::Override, true) => ("\u{202e}", "\u{202c}"),
+        (Bidi::Isolate, false) => ("\u{2066}", "\u{2069}"),
+        (Bidi::Isolate, true) => ("\u{2067}", "\u{2069}"),
+        (Bidi::IsolateOverride, false) => ("\u{2066}\u{202d}", "\u{202c}\u{2069}"),
+        (Bidi::IsolateOverride, true) => ("\u{2067}\u{202e}", "\u{202c}\u{2069}"),
+        (Bidi::Plaintext, _) => ("\u{2068}", "\u{2069}"),
+    }
+}
+
+impl Flow {
+    /// Nothing when all goes to the right, which is most of what there is.
+    pub(crate) fn levels(&mut self, items: &[Item], mode: Mode) -> Option<Levels> {
+        let mut is_plain = !mode.reversed;
+        for i in items {
+            is_plain &= match i {
+                Item::Text(id, 0) => match &self.node(*id).kind {
+                    crate::Kind::Text(t) => t.is_ascii() || !t.chars().any(turns),
+                    _ => true,
+                },
+                Item::Open(id) => {
+                    let look = &self.node(*id).look;
+                    look.bidi == Bidi::Normal || !look.mode.reversed
+                }
+                _ => true,
+            };
+        }
+        if is_plain {
+            return None;
+        }
+        let mut text = String::new();
+        let mut starts = Vec::with_capacity(items.len());
+        let mut open: Vec<(&str, &str)> = Vec::new();
+        for i in items {
+            starts.push(text.len() as u32);
+            // Each paragraph begins anew, within the same boxes.
+            let mut end = false;
+            match *i {
+                Item::Open(id) => {
+                    let look = &self.node(id).look;
+                    let m = marks(look.bidi, look.mode.reversed);
+                    text.push_str(m.0);
+                    open.push(m);
+                    // The box itself begins inside.
+                }
+                Item::Close(_) => text.push_str(open.pop().unwrap_or_default().1),
+                Item::Text(id, at) => {
+                    let piece = self.pieces(id)[at as usize];
+                    let look = &self.node(id).look;
+                    let crate::Kind::Text(t) = &self.node(id).kind else {
+                        continue;
+                    };
+                    match piece.kind {
+                        Kind::Break => end = true,
+                        Kind::Space if look.space.collapse => text.push(' '),
+                        _ => text.push_str(&t[piece.from as usize..piece.to as usize]),
+                    }
+                }
+                Item::Atom(_) => text.push('\u{fffc}'),
+                Item::Break(_) | Item::Block(_) => end = true,
+                Item::Float(_) | Item::Out(_) | Item::MayBreak => {}
+            }
+            if end {
+                text.push('\u{2029}');
+                open.iter().for_each(|m| text.push_str(m.0));
+            }
+        }
+        let base = match mode.reversed {
+            true => Level::rtl(),
+            false => Level::ltr(),
+        };
+        let all = BidiInfo::new(&text, Some(base)).levels;
+        Some(Levels { starts, all, base })
+    }
+
+    /// Puts the parts of a line where they are seen, counted from the side
+    /// where the line begins. Gives the stretches each box covers then.
+    pub(crate) fn put_in_order(
+        &mut self,
+        line: &mut Line,
+        levels: &Levels,
+        mode: Mode,
+        whole: f32,
+    ) -> Vec<Vec<[f32; 2]>> {
+        self.part_by_direction(line, levels);
+        add_empty(line);
+        // White space at the end stands where the line ends.
+        for p in line.parts.iter_mut().rev() {
+            if !matches!(p.what, What::Space { .. } | What::Mark) {
+                break;
+            }
+            p.level = levels.base.number();
+        }
+        let number = |p: &Part| Level::new(p.level).unwrap_or(levels.base);
+        let given: Vec<Level> = line.parts.iter().map(number).collect();
+        let mut order = BidiInfo::reorder_visual(&given);
+        if mode.reversed {
+            order.reverse();
+        }
+
+        // The first and the last place each box covers.
+        let mut ends: Vec<Option<(usize, usize)>> = vec![None; line.boxes.len()];
+        for (k, &p) in order.iter().enumerate() {
+            for b in around(line, p) {
+                ends[b] = Some((ends[b].map_or(k, |e| e.0), k));
+            }
+        }
+        // The edges at either end: what is outside of it and what within.
+        let mut edges = Vec::with_capacity(line.boxes.len());
+        for b in &line.boxes {
+            let e = self.edges(b.id, Some(whole));
+            let (margin, inner) = (mode.sides(e.margin), mode.sides(e.inner()));
+            let mut shown = [b.opened.is_some(), b.closed.is_some()];
+            if self.node(b.id).look.mode.reversed != mode.reversed {
+                shown.reverse();
+            }
+            let keep = |is: bool, a: f32, b: f32| if is { (a, b) } else { (0.0, 0.0) };
+            edges.push([
+                keep(shown[0], margin.start, inner.start),
+                keep(shown[1], margin.end, inner.end),
+            ]);
+        }
+
+        let mut out = vec![Vec::new(); line.boxes.len()];
+        let mut x = 0.0;
+        // The boxes around the part before this one, around this one and
+        // around the next, the outermost first.
+        let mut here = Vec::new();
+        let boxes_at = |line: &Line, k: usize| {
+            let mut all: Vec<usize> = match order.get(k) {
+                Some(&p) => around(line, p).collect(),
+                None => Vec::new(),
+            };
+            all.reverse();
+            all
+        };
+        let mut next = boxes_at(line, 0);
+        for (k, &p) in order.iter().enumerate() {
+            let before = std::mem::replace(&mut here, std::mem::take(&mut next));
+            next = boxes_at(line, k + 1);
+            for &b in &here {
+                let is_first = ends[b].is_some_and(|e| e.0 == k);
+                if !is_first && before.binary_search(&b).is_ok() {
+                    continue;
+                }
+                let (outer, inner) = if is_first { edges[b][0] } else { (0.0, 0.0) };
+                x += outer;
+                out[b].push([x, x]);
+                x += inner;
+            }
+            line.parts[p].x = x;
+            x += line.parts[p].width;
+            for &b in here.iter().rev() {
+                let is_last = ends[b].is_some_and(|e| e.1 == k);
+                if !is_last && next.binary_search(&b).is_ok() {
+                    continue;
+                }
+                let (outer, inner) = if is_last { edges[b][1] } else { (0.0, 0.0) };
+                x += inner;
+                if let Some(s) = out[b].last_mut() {
+                    s[1] = x;
+                }
+                x += outer;
+            }
+        }
+        for (b, spans) in line.boxes.iter().zip(&mut out) {
+            // The first one has the edge where the box itself begins.
+            if self.node(b.id).look.mode.reversed != mode.reversed {
+                spans.reverse();
+            }
+        }
+        line.parts.retain(|p| !matches!(p.what, What::Nothing));
+        out
+    }
+
+    /// Cuts words in which the direction changes, a number in brackets for
+    /// one, and notes the direction of each part.
+    fn part_by_direction(&mut self, line: &mut Line, levels: &Levels) {
+        let old = std::mem::take(&mut line.parts);
+        for p in old {
+            let What::Text { from, to } = p.what else {
+                let level = levels.at(p.at).number();
+                line.parts.push(Part { level, ..p });
+                continue;
+            };
+            let ends = self.changes(p.id, from, to, p.at, levels);
+            let mut x = p.x;
+            for (i, end) in ends.iter().enumerate() {
+                let start = if i == 0 { from } else { ends[i - 1] };
+                let width = match ends.len() {
+                    1 => p.width,
+                    _ => self.width_of(p.id, start, *end),
+                };
+                let at = p.at + start - from;
+                line.parts.push(Part {
+                    x,
+                    width,
+                    at,
+                    level: levels.at(at).number(),
+                    what: What::Text {
+                        from: start,
+                        to: *end,
+                    },
+                    ..p
+                });
+                x += width;
+            }
+        }
+    }
+    /// Where in a text the direction changes, and its end.
+    fn changes(&self, id: Id, from: u32, to: u32, at: u32, levels: &Levels) -> Vec<u32> {
+        let mut out = Vec::new();
+        if let crate::Kind::Text(t) = &self.node(id).kind {
+            let part = &t[from as usize..to as usize];
+            let first = levels.at(at);
+            let mut last = first;
+            for (i, _) in part.char_indices() {
+                let l = levels.at(at + i as u32);
+                if l != last {
+                    out.push(from + i as u32);
+                    last = l;
+                }
+            }
+        }
+        out.push(to);
+        out
+    }
+}
+
+/// The boxes around a part, the innermost first.
+fn around(line: &Line, part: usize) -> impl Iterator<Item = usize> + '_ {
+    std::iter::successors(line.parts[part].inside, |&b| line.boxes[b].parent)
+}
+
+/// A box with nothing in it stands somewhere too: before the first part that
+/// is as far along. All of them are put in at once, as there may be very many.
+fn add_empty(line: &mut Line) {
+    let mut is_covered = vec![false; line.boxes.len()];
+    let mut empty = Vec::new();
+    let boxes = &line.boxes;
+    let cover = |is_covered: &mut [bool], mut at: Option<usize>| {
+        while let Some(b) = at.filter(|b| !std::mem::replace(&mut is_covered[*b], true)) {
+            at = boxes[b].parent;
+        }
+    };
+    for p in &line.parts {
+        cover(&mut is_covered, p.inside);
+    }
+    // The inner ones first: what is around one of these is not empty.
+    for b in (0..boxes.len()).rev() {
+        if !is_covered[b] {
+            empty.push(b);
+            cover(&mut is_covered, Some(b));
+        }
+    }
+    if empty.is_empty() {
+        return;
+    }
+    // How far along the parts up to each one get.
+    let mut most = f32::MIN;
+    let far: Vec<f32> = line
+        .parts
+        .iter()
+        .map(|p| {
+            most = most.max(p.x);
+            most
+        })
+        .collect();
+    let place = |b: usize| {
+        let x = boxes[b].start;
+        (far.partition_point(|f| *f < x), x, b)
+    };
+    let mut empty: Vec<(usize, f32, usize)> = empty.into_iter().map(place).collect();
+    empty.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let old = std::mem::take(&mut line.parts);
+    let mut new = Vec::with_capacity(old.len() + empty.len());
+    let mut empty = empty.into_iter().peekable();
+    for i in 0..=old.len() {
+        let beside = old.get(i.saturating_sub(1));
+        while let Some((_, x, b)) = empty.next_if(|e| e.0 == i) {
+            new.push(Part {
+                inside: Some(b),
+                id: boxes[b].id,
+                x,
+                width: 0.0,
+                what: What::Nothing,
+                at: u32::MAX,
+                level: beside.map_or(0, |p| p.level),
+            });
+        }
+        new.extend(old.get(i).copied());
+    }
+    line.parts = new;
+}

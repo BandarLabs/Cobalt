@@ -1,0 +1,93 @@
+address, article, aside, blockquote, body, center, dd, details, dialog, dir, div, dl, dt, fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, html, legend, listing, main, menu, nav, ol, optgroup, option, p, plaintext, pre, search, section, summary, ul, xmp { display: block; }
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title { display: none; }
+[hidden]:not([hidden=until-found i], embed), dialog:not([open], :popover-open) { display: none; }
+[hidden=until-found i], details:not([open]) > :not(summary:first-of-type) { content-visibility: hidden; }
+[popover]:not(:popover-open):not(dialog[open]) { display: none; }
+noscript, input[type=hidden i], audio:not([controls]) { display: none !important; }
+slot { display: contents; }
+html { color: canvastext; }
+body { margin: 8px; }
+p, dl, blockquote, figure, menu, ol, ul, dir, pre, listing, xmp, plaintext { margin-block: 1em; }
+blockquote, figure { margin-inline: 40px; }
+dd { margin-inline-start: 40px; }
+menu, ol, ul, dir { padding-inline-start: 40px; }
+:is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) { margin-block: 0; }
+ol { list-style-type: decimal; }
+menu, ul, dir { list-style-type: disc; }
+:is(ol, ul, menu, dir) :is(ul, menu, dir) { list-style-type: circle; }
+:is(ol, ul, menu, dir) :is(ol, ul, menu, dir) :is(ul, menu, dir) { list-style-type: square; }
+li, summary { display: list-item; }
+summary { list-style: disclosure-closed inside; }
+details[open] > summary:first-of-type { list-style-type: disclosure-open; }
+h1 { font-size: 2em; margin-block: 0.67em; font-weight: bold; }
+h2 { font-size: 1.5em; margin-block: 0.83em; font-weight: bold; }
+h3 { font-size: 1.17em; margin-block: 1em; font-weight: bold; }
+h4 { margin-block: 1.33em; font-weight: bold; }
+h5 { font-size: 0.83em; margin-block: 1.67em; font-weight: bold; }
+h6 { font-size: 0.67em; margin-block: 2.33em; font-weight: bold; }
+b, strong { font-weight: bolder; }
+address, cite, dfn, em, i, var { font-style: italic; }
+code, kbd, listing, plaintext, pre, samp, tt, xmp { font-family: monospace; }
+listing, plaintext, pre, xmp { white-space: pre; }
+textarea { white-space: pre-wrap; }
+nobr { white-space: nowrap; }
+wbr { display: inline; }
+big { font-size: larger; }
+small, sub, sup { font-size: smaller; }
+sub { vertical-align: sub; }
+sup { vertical-align: super; }
+s, strike, del { text-decoration-line: line-through; }
+u, ins { text-decoration-line: underline; }
+abbr[title], acronym[title] { text-decoration: dotted underline; }
+mark { background-color: yellow; color: black; }
+:link, :visited { text-decoration-line: underline; cursor: pointer; }
+:link { color: #0000ee; }
+:visited { color: #551a8b; }
+:focus-visible { outline: auto 1px; }
+q::before { content: open-quote; }
+q::after { content: close-quote; }
+hr { border: 1px inset gray; margin: 0.5em auto; overflow: hidden; color: gray; }
+table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: initial; }
+caption { display: table-caption; text-align: center; }
+colgroup { display: table-column-group; }
+col { display: table-column; }
+thead { display: table-header-group; vertical-align: middle; border-color: inherit; }
+tbody { display: table-row-group; vertical-align: middle; border-color: inherit; }
+tfoot { display: table-footer-group; vertical-align: middle; border-color: inherit; }
+tr { display: table-row; vertical-align: inherit; border-color: inherit; }
+td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
+th { font-weight: bold; text-align: center; }
+ruby { display: ruby; }
+rt { display: ruby-text; font-size: 50%; line-height: normal; text-indent: 0; }
+button, input, meter, progress, select, textarea, marquee { display: inline-block; }
+button, input, select, textarea { font: 13.3333px Arial; letter-spacing: normal; word-spacing: normal; line-height: normal; text-transform: none; text-indent: 0; text-shadow: none; text-align: start; cursor: text; margin: 0; border: 2px inset #767676; background-color: field; color: fieldtext; }
+button, select, meter, progress, input:is([type=search i], [type=checkbox i], [type=radio i], [type=button i], [type=submit i], [type=reset i], [type=color i]) { box-sizing: border-box; }
+meter, progress { vertical-align: -0.2em; }
+input { padding: 1px 2px; }
+textarea { padding: 2px; }
+input:is([type=checkbox i], [type=radio i], [type=range i], [type=file i]) { border: none; background-color: transparent; padding: 0; }
+textarea { font-family: monospace; border: 1px solid #767676; }
+select { border: 1px solid #767676; }
+input:is([type=date i], [type=time i], [type=month i], [type=week i], [type=datetime-local i]) { font-family: monospace; }
+button, select, input:is([type=button i], [type=submit i], [type=reset i], [type=checkbox i], [type=radio i], [type=image i], [type=color i], [type=range i], [type=file i]) { cursor: default; }
+button, input:is([type=button i], [type=submit i], [type=reset i]) { text-align: center; padding: 1px 6px; background-color: buttonface; color: buttontext; }
+input:is([type=checkbox i], [type=radio i]) { margin: 3px 3px 3px 4px; }
+input[type=radio i] { margin: 3px 3px 0 5px; }
+input[type=range i] { margin: 2px; }
+button:disabled, select:disabled, input:is([type=button i], [type=submit i], [type=reset i]):disabled { color: rgba(16, 16, 16, 0.3); }
+img, video, audio, canvas, iframe, embed, object, svg { overflow: clip; }
+iframe { border: 2px inset; }
+fieldset { margin-inline: 2px; border: 2px groove threedface; padding: 0.35em 0.75em 0.625em; min-inline-size: min-content; }
+legend { padding-inline: 2px; }
+dialog { position: absolute; inset-inline: 0; margin: auto; border: solid; padding: 1em; background-color: canvas; color: canvastext; }
+dialog:modal { position: fixed; inset-block: 0; overflow: auto; visibility: visible; user-select: text; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); }
+dialog:modal::backdrop { background-color: rgb(0 0 0 / 10%); }
+[popover] { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 0.25em; overflow: auto; color: canvastext; background-color: canvas; }
+center { text-align: center; }
+[dir=rtl i], bdo[dir=rtl i] { direction: rtl; }
+[dir=ltr i] { direction: ltr; }
+[dir], bdi, output { unicode-bidi: isolate; }
+input[type=tel i]:dir(ltr) { direction: ltr; }
+bdo, bdo[dir] { unicode-bidi: isolate-override; }
+optgroup { font-weight: bolder; }
+video { object-fit: contain; }

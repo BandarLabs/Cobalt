@@ -907,15 +907,15 @@ fn len32(blob: &[u8]) -> u32 {
 
 /// The reader's store and shelf, kept in memory and answered in order.
 #[derive(Default)]
-struct Store {
+pub(super) struct Store {
     keys: std::collections::BTreeMap<String, Vec<u8>>,
-    shelf: std::collections::BTreeMap<String, Vec<u8>>,
+    pub(super) shelf: std::collections::BTreeMap<String, Vec<u8>>,
     /// Refuse shelf writes, as a full reader does.
     full: bool,
 }
 
 impl Store {
-    fn answer(&mut self, request: kobo_sdk::StoreRequest) -> StoreResult {
+    pub(super) fn answer(&mut self, request: kobo_sdk::StoreRequest) -> StoreResult {
         use kobo_sdk::{StoreError, StoreRequest as R};
         match request {
             R::Save { key, value } => {

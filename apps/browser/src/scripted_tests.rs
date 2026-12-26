@@ -1,0 +1,856 @@
+//! Browse with pages that run their own scripts, against a web of a few files.
+
+use super::*;
+use kobo_sdk::{AppRunner, Command};
+use kobo_web_layout::Look;
+
+/// A reader with Browse open, whose requests are answered from a list.
+pub(super) struct Reader {
+    pub(super) runner: AppRunner<Browser>,
+    files: Vec<(&'static str, Vec<u8>)>,
+    pub(super) asked: Vec<String>,
+    /// Where Browse keeps things, for tests that open it with one.
+    pub(super) store: Option<tests::Store>,
+    pub(super) offline: bool,
+    /// Its waits of a second or more, which never end by themselves here.
+    asleep: std::collections::HashSet<kobo_sdk::TaskId>,
+    /// A file that is not sent before [`Reader::send_late`].
+    pub(super) late: Option<&'static str>,
+    on_their_way: Vec<kobo_sdk::TaskId>,
+    /// How often a page has let Browse see to its events and wanted to go on
+    /// at once.
+    pauses: usize,
+    /// Leaves a page that wants to go on at once as it is, as if somebody did
+    /// something at just that moment.
+    pub(super) interrupts: bool,
+}
+
+impl Reader {
+    pub(super) fn new(files: &[(&'static str, &str)]) -> Self {
+        let mut runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+        runner.start();
+        Self {
+            runner,
+            files: files
+                .iter()
+                .map(|f| (f.0, f.1.as_bytes().to_vec()))
+                .collect(),
+            asked: Vec::new(),
+            store: None,
+            offline: false,
+            asleep: std::collections::HashSet::new(),
+            late: None,
+            on_their_way: Vec::new(),
+            pauses: 0,
+            interrupts: false,
+        }
+    }
+
+    /// One that keeps what it has read.
+    pub(super) fn with_shelf(files: &[(&'static str, &str)]) -> Self {
+        let mut reader = Self::new(&[]);
+        reader.store = Some(tests::Store::default());
+        reader.runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+        reader.files = files
+            .iter()
+            .map(|f| (f.0, f.1.as_bytes().to_vec()))
+            .collect();
+        let started = reader.runner.start();
+        reader.serve(started);
+        reader
+    }
+
+    pub(super) fn open(&mut self, url: &str) {
+        self.runner.app_mut().retry = Some(Url::parse(url).unwrap());
+        self.act("retry");
+    }
+
+    pub(super) fn act(&mut self, action: &str) {
+        let commands = self.runner.action(action_id(action));
+        self.serve(commands);
+    }
+
+    /// Answers everything Browse asks for until it asks for nothing but to be
+    /// woken much later.
+    pub(super) fn serve(&mut self, commands: Vec<Command>) {
+        self.serve_until(commands, |_| false);
+    }
+
+    /// The same, but stops as soon as something is so, and says what Browse
+    /// was still asking for then.
+    pub(super) fn serve_until(
+        &mut self,
+        commands: Vec<Command>,
+        is_so: fn(&Browser) -> bool,
+    ) -> Vec<Command> {
+        let mut queue: std::collections::VecDeque<Command> = commands.into();
+        for _ in 0..2_000 {
+            if is_so(self.runner.app()) {
+                return queue.into();
+            }
+            let Some(command) = queue.pop_front() else {
+                return Vec::new();
+            };
+            let (task, work) = match (command, &mut self.store) {
+                (Command::Spawn { task, work }, _) => (task, work),
+                // A task keeps its place until its end has been confirmed.
+                (Command::Cancel(task), _) => {
+                    let was_out = self.on_their_way.len();
+                    self.on_their_way.retain(|t| *t != task);
+                    if self.asleep.remove(&task) || self.on_their_way.len() < was_out {
+                        let over = self.runner.task_outcome(task, TaskOutcome::Cancelled);
+                        queue.extend(over);
+                    }
+                    continue;
+                }
+                (Command::Store(request), Some(store)) => {
+                    let answer = store.answer(request);
+                    queue.extend(self.runner.store_result(answer));
+                    continue;
+                }
+                _ => continue,
+            };
+            let outcome = match work {
+                Task::Sleep { seconds: 0 } if !self.interrupts => {
+                    self.pauses += 1;
+                    TaskOutcome::Completed(Vec::new())
+                }
+                Task::Sleep { .. } => {
+                    self.asleep.insert(task);
+                    continue;
+                }
+                Task::Fetch { .. } if self.offline => TaskOutcome::Failed(TaskError::Offline),
+                Task::Fetch { url, .. } if self.late == Some(url.as_str()) => {
+                    self.on_their_way.push(task);
+                    continue;
+                }
+                Task::Fetch { url, .. } | Task::Post { url, .. } => {
+                    self.asked.push(url.clone());
+                    self.files
+                        .iter()
+                        .find(|f| f.0 == url)
+                        .map_or(TaskOutcome::Failed(TaskError::NotFound), |f| {
+                            TaskOutcome::Completed(f.1.clone())
+                        })
+                }
+                _ => continue,
+            };
+            queue.extend(self.runner.task_outcome(task, outcome));
+        }
+        panic!("the page never came to rest");
+    }
+
+    /// The late file comes, and then some time goes by.
+    pub(super) fn send_late(&mut self) {
+        let url = self.late.take().expect("a late file");
+        let bytes = self.files.iter().find(|f| f.0 == url).expect("a file");
+        let bytes = bytes.1.clone();
+        for task in std::mem::take(&mut self.on_their_way) {
+            let outcome = TaskOutcome::Completed(bytes.clone());
+            let commands = self.runner.task_outcome(task, outcome);
+            self.serve(commands);
+        }
+        self.wait();
+    }
+
+    /// Some time goes by, and the waits Browse has begun end.
+    pub(super) fn wait(&mut self) {
+        if let Some(page) = &mut self.runner.app_mut().scripted {
+            page.let_time_pass();
+        }
+        for task in std::mem::take(&mut self.asleep) {
+            let outcome = TaskOutcome::Completed(Vec::new());
+            let commands = self.runner.task_outcome(task, outcome);
+            self.serve(commands);
+        }
+    }
+
+    pub(super) fn text(&self) -> String {
+        let loaded = self.runner.app().loaded.as_ref().expect("a page");
+        loaded.document.visible_text()
+    }
+
+    /// What is on the page in front of the reader, a line for each piece.
+    fn pieces(&self) -> String {
+        let pieces = self.runner.app().current_pieces().iter();
+        pieces.map(piece_words).collect::<Vec<_>>().join("\n")
+    }
+
+    /// What the page's form buttons and lone fields say.
+    fn fields(&self) -> String {
+        let mut said = String::new();
+        for piece in self.runner.app().current_pieces() {
+            let Piece::Form { label, look, .. } = piece else {
+                continue;
+            };
+            said.push_str(label);
+            match look {
+                Look::Tick(on) => said.push_str(if *on { ": on" } else { ": off" }),
+                Look::Entry(value) if !value.is_empty() => {
+                    said.push_str(": ");
+                    said.push_str(value);
+                }
+                _ => {}
+            }
+            said.push('\n');
+        }
+        said
+    }
+
+    fn tap(&mut self, words: &str) {
+        let loaded = self.runner.app().loaded.as_ref().expect("a page");
+        let index = loaded
+            .document
+            .links
+            .iter()
+            .position(|link| link.text.contains(words))
+            .unwrap_or_else(|| panic!("nothing to tap says {words}: {}", self.text()));
+        let commands = self.runner.action(action_id(&link_action(index)));
+        self.serve(commands);
+    }
+}
+
+const HOME: &str = "https://example.com/";
+
+#[test]
+fn a_page_that_is_nothing_without_its_scripts_is_shown_as_they_made_it() {
+    let mut reader = Reader::new(&[
+        (
+            HOME,
+            "<title>App</title><div id=root></div><script src=/app.js></script>",
+        ),
+        (
+            "https://example.com/app.js",
+            "const root = document.getElementById('root');
+             const title = document.createElement('h1');
+             title.textContent = 'Made by a script';
+             root.append(title);",
+        ),
+    ]);
+    reader.open(HOME);
+    assert!(
+        reader.text().contains("Made by a script"),
+        "{}",
+        reader.text()
+    );
+    assert_eq!(reader.runner.app().view, View::Page);
+}
+
+#[test]
+fn a_tap_on_a_button_reaches_the_script_and_the_page_shows_what_it_did() {
+    let mut reader = Reader::new(&[(
+        HOME,
+        "<p id=count>Tapped 0 times</p><button id=more>Add one</button>
+         <script>
+           let n = 0;
+           document.getElementById('more').addEventListener('click', () => {
+             n += 1;
+             setTimeout(() => {
+               document.getElementById('count').textContent = `Tapped ${n} times`;
+             }, 50);
+           });
+         </script>",
+    )]);
+    reader.open(HOME);
+    assert!(reader.text().contains("Tapped 0 times"));
+    reader.tap("Add one");
+    assert!(
+        reader.text().contains("Tapped 1 times"),
+        "{}",
+        reader.text()
+    );
+    reader.tap("Add one");
+    assert!(
+        reader.text().contains("Tapped 2 times"),
+        "{}",
+        reader.text()
+    );
+}
+
+#[test]
+fn a_script_can_keep_a_link_to_itself_and_leave_the_others_to_browse() {
+    let mut reader = Reader::new(&[
+        (
+            HOME,
+            "<p id=place>Home</p><a href=/one>One</a> <a href=/two>Two</a>
+             <script>
+               document.addEventListener('click', (event) => {
+                 const link = event.target.closest('a');
+                 if (link.getAttribute('href') === '/one') {
+                   event.preventDefault();
+                   document.getElementById('place').textContent = 'Shown without leaving';
+                 }
+               });
+             </script>",
+        ),
+        (
+            "https://example.com/two",
+            "<title>Two</title><p>The second page",
+        ),
+    ]);
+    reader.open(HOME);
+    reader.tap("One");
+    assert!(
+        reader.text().contains("Shown without leaving"),
+        "{}",
+        reader.text()
+    );
+    assert_eq!(reader.asked, [HOME]);
+    reader.tap("Two");
+    assert!(reader.text().contains("The second page"));
+}
+
+#[test]
+fn a_page_cannot_reach_machines_on_the_readers_own_network() {
+    let mut reader = Reader::new(&[(
+        HOME,
+        "<p>Long enough</p><script src='https://192.168.1.1/a.js'></script>
+         <script src='https://printer.local/b.js'></script>",
+    )]);
+    reader.open(HOME);
+    assert_eq!(reader.asked, [HOME]);
+}
+
+#[test]
+fn a_page_whose_timers_never_end_is_still_shown() {
+    let mut reader = Reader::new(&[(
+        HOME,
+        "<p id=a></p><script>
+           let n = 0;
+           const tick = () => { n += 1; document.getElementById('a').textContent = 'Tick ' + n; setTimeout(tick, 100); };
+           tick();
+         </script>",
+    )]);
+    reader.open(HOME);
+    assert!(reader.text().contains("Tick"), "{}", reader.text());
+}
+
+#[test]
+fn a_page_without_scripts_starts_no_engine() {
+    let mut reader = Reader::new(&[(HOME, "<p>Only words</p>")]);
+    reader.open(HOME);
+    assert!(reader.runner.app().scripted.is_none());
+}
+
+#[test]
+fn a_script_that_goes_elsewhere_takes_browse_with_it() {
+    let mut reader = Reader::new(&[
+        (
+            HOME,
+            "<p>Long enough</p><script>location.href = '/next'</script>",
+        ),
+        (
+            "https://example.com/next",
+            "<title>Next</title><p>The next page",
+        ),
+    ]);
+    reader.open(HOME);
+    assert!(reader.text().contains("The next page"), "{}", reader.text());
+}
+
+#[test]
+fn what_is_typed_in_a_field_outside_any_form_reaches_the_script_with_return() {
+    let mut reader = Reader::new(&[(
+        HOME,
+        "<h1>List</h1><input id=new placeholder='What is next?'><ul id=list></ul>
+         <script>
+           document.getElementById('new').addEventListener('keydown', (event) => {
+             if (event.key !== 'Enter') return;
+             const item = document.createElement('li');
+             item.textContent = event.target.value;
+             document.getElementById('list').append(item);
+             event.target.value = '';
+           });
+         </script>",
+    )]);
+    reader.open(HOME);
+    assert_eq!(reader.fields(), "What is next?\n");
+    reader.act("form-0");
+    reader.runner.app_mut().form_entry.insert("tea");
+    reader.act("kb.enter");
+    assert!(reader.text().contains("tea"), "{}", reader.text());
+    assert!(
+        !reader.text().contains("What is next?: tea"),
+        "{}",
+        reader.text()
+    );
+}
+
+#[test]
+fn a_checkbox_outside_any_form_flips_on_the_page() {
+    let mut reader = Reader::new(&[(
+        HOME,
+        "<h1>List</h1><label><input id=all type=checkbox> Show all</label><p id=out>Some</p>
+         <script>
+           document.getElementById('all').addEventListener('change', (event) => {
+             document.getElementById('out').textContent = event.target.checked ? 'Every one' : 'Some';
+           });
+         </script>",
+    )]);
+    reader.open(HOME);
+    assert_eq!(reader.fields(), "Show all: off\n");
+    reader.act("form-0");
+    assert_eq!(reader.fields(), "Show all: on\n");
+    assert!(reader.text().contains("Every one"), "{}", reader.text());
+}
+
+#[test]
+fn a_form_is_sent_by_the_page_with_the_names_it_gave_its_fields() {
+    let mut reader = Reader::new(&[
+        (
+            HOME,
+            "<form action=/find><input name=q value=ink><button name=go value=1>Find</button></form>
+             <script>window.ran = true</script>",
+        ),
+        ("https://example.com/find?q=ink&go=1", "<p>Found it</p>"),
+    ]);
+    reader.open(HOME);
+    reader.act("form-0");
+    reader.act("submit-form");
+    assert_eq!(
+        reader.asked.last().unwrap(),
+        "https://example.com/find?q=ink&go=1"
+    );
+    assert!(reader.text().contains("Found it"), "{}", reader.text());
+}
+
+#[test]
+fn a_script_can_answer_a_form_without_leaving_the_page() {
+    let mut reader = Reader::new(&[(
+        HOME,
+        "<form><label>Name <input name=name></label><button>Greet</button></form><p id=out>
+         <script>
+           document.querySelector('form').addEventListener('submit', (event) => {
+             event.preventDefault();
+             const name = new FormData(event.target).get('name');
+             document.getElementById('out').textContent = `Hello, ${name}`;
+           });
+         </script>",
+    )]);
+    reader.open(HOME);
+    reader.act("form-0");
+    reader.act("field-0");
+    reader.runner.app_mut().form_entry.insert("Ada");
+    reader.act("kb.enter");
+    reader.act("submit-form");
+    assert!(reader.text().contains("Hello, Ada"), "{}", reader.text());
+    assert_eq!(reader.asked, [HOME]);
+}
+
+#[test]
+fn back_first_undoes_the_steps_a_page_made_itself() {
+    let mut reader = Reader::new(&[
+        (HOME, "<p><a href=/app>App</a></p>"),
+        (
+            "https://example.com/app",
+            "<h1 id=at>List</h1><button onclick='go(\"/app/one\")'>One</button>
+             <script>
+               const draw = () => {
+                 document.getElementById('at').textContent = location.pathname;
+               };
+               const go = (path) => { history.pushState(null, '', path); draw(); };
+               addEventListener('popstate', draw);
+             </script>",
+        ),
+    ]);
+    reader.open(HOME);
+    reader.tap("App");
+    reader.tap("One");
+    assert!(reader.text().contains("/app/one"), "{}", reader.text());
+    let loaded = reader.runner.app().loaded.as_ref().unwrap();
+    assert_eq!(loaded.url.to_string(), "https://example.com/app/one");
+    reader.act("back");
+    assert!(!reader.text().contains("/app/one"), "{}", reader.text());
+    assert!(reader.text().contains("/app"), "{}", reader.text());
+    assert_eq!(reader.asked.len(), 2);
+    reader.act("back");
+    assert!(reader.text().contains("App"), "{}", reader.text());
+}
+
+#[test]
+fn a_site_finds_what_it_kept_on_its_next_page_and_no_other_site_does() {
+    let show = "<p id=out>-</p><script>
+        document.getElementById('out').textContent =
+          `${localStorage.getItem('size')} ${document.cookie}`;
+        localStorage.setItem('size', 'large');
+        document.cookie = 'seen=1; path=/';
+      </script>";
+    let mut reader = Reader::new(&[
+        (HOME, show),
+        ("https://example.com/two", show),
+        ("https://example.org/", show),
+    ]);
+    reader.open(HOME);
+    assert!(reader.text().contains("null"), "{}", reader.text());
+    reader.open("https://example.com/two");
+    assert!(reader.text().contains("large seen=1"), "{}", reader.text());
+    reader.open("https://example.org/");
+    assert!(reader.text().contains("null"), "{}", reader.text());
+}
+
+#[test]
+fn a_reader_who_has_turned_pages_stays_at_the_text_when_a_script_removes_what_is_before_it() {
+    let filler = |name: &str| {
+        let line = |n| format!("<p>{name} {n} with enough words to be a line of its own.</p>");
+        (0..60).map(line).collect::<Vec<_>>().concat()
+    };
+    let page = format!(
+        "<h1>Long</h1><div id=menu>{}</div><div>{}</div><button id=less>Less</button><p>The end</p>
+         <script>
+           const less = document.getElementById('less');
+           less.onclick = () => document.getElementById('menu').remove();
+         </script>",
+        filler("Menu"),
+        filler("Story")
+    );
+    let mut reader = Reader::new(&[(HOME, &page)]);
+    reader.open(HOME);
+    while !reader.pieces().contains("Less") {
+        reader.act("next-page");
+    }
+    let before = reader.pieces();
+    let first = before.lines().next().unwrap().to_owned();
+    reader.tap("Less");
+    assert!(!reader.text().contains("Menu 1 "), "{}", reader.text());
+    assert_eq!(reader.pieces().lines().next(), Some(first.as_str()));
+}
+
+#[test]
+fn fields_boxes_and_buttons_of_a_page_look_like_what_they_are() {
+    let mut reader = Reader::new(&[(
+        HOME,
+        "<title>Controls</title><h1>Controls</h1><p><label>Your name <input id=who></label></p>
+         <p><input type=checkbox checked> Send me a copy</p>
+         <ul><li><input type=checkbox><label>buy milk</label>
+         <li><input type=checkbox><span>return books</span></ul>
+         <p><label><input type=radio name=r value=1 checked> Morning</label>
+         <label><input type=radio name=r value=2> Evening</label></p>
+         <p><label>Size <select><option>Small<option selected>Large</select></label></p>
+         <p><span id=n>0 saved</span> <button id=save>Save</button> <button>Cancel</button>
+         <button>Start over</button> <button>Help</button></p>
+         <form action=/f><input type=search name=q aria-label='Search this site'>
+         <button>Go</button></form>
+         <form action=/g><input name=x aria-label=First><input name=y><button>Send</button></form>
+         <p>A sentence with <a href=/z>a link</a> stays as it is.</p>
+         <script>let c = 0; document.getElementById('save').onclick = () => {
+           document.getElementById('n').textContent = ++c + ' saved'}</script>",
+    )]);
+    reader.open(HOME);
+    let look = |reader: &Reader, words: &str| {
+        reader
+            .runner
+            .app()
+            .loaded
+            .as_ref()
+            .and_then(|loaded| {
+                kobo_web_layout::pieces(&loaded.document)
+                    .0
+                    .into_iter()
+                    .find_map(|piece| match piece {
+                        Piece::Form { label, look, .. } if label == words => Some(look),
+                        _ => None,
+                    })
+            })
+            .unwrap_or_else(|| panic!("no control is called {words}: {}", reader.text()))
+    };
+    assert_eq!(look(&reader, "Your name"), Look::Entry(String::new()));
+    assert_eq!(look(&reader, "Send me a copy"), Look::Tick(true));
+    assert_eq!(look(&reader, "buy milk"), Look::Tick(false));
+    assert_eq!(look(&reader, "return books"), Look::Tick(false));
+    assert_eq!(look(&reader, "Morning"), Look::Tick(true));
+    assert_eq!(look(&reader, "Evening"), Look::Tick(false));
+    assert_eq!(look(&reader, "Size"), Look::Entry("Large".into()));
+    assert_eq!(
+        look(&reader, "Search this site"),
+        Look::Entry(String::new())
+    );
+    assert_eq!(look(&reader, "Open form: First"), Look::Button);
+    // The words beside a box are its name, and not written a second time.
+    assert!(!reader.text().contains("buy milk"), "{}", reader.text());
+    let buttons: Vec<Vec<String>> = reader
+        .runner
+        .app()
+        .loaded
+        .iter()
+        .flat_map(|loaded| kobo_web_layout::pieces(&loaded.document).0)
+        .filter_map(|piece| match piece {
+            Piece::Buttons(row) => Some(row.into_iter().map(|(_, label)| label).collect()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(buttons, [["Save", "Cancel", "Start over", "Help"]]);
+    reader.act("next-page");
+    reader.tap("Save");
+    assert!(reader.text().contains("1 saved"), "{}", reader.text());
+}
+
+#[test]
+fn choosing_one_of_several_round_boxes_lets_go_of_the_other() {
+    let mut reader = Reader::new(&[(
+        HOME,
+        "<title>Choose</title><p>When</p><label><input type=radio name=r value=1 checked> Morning</label>
+         <label><input type=radio name=r value=2> Evening</label><p id=p></p>
+         <script>document.addEventListener('change', (e) => {
+           document.getElementById('p').textContent = 'You chose ' + e.target.value})</script>",
+    )]);
+    reader.open(HOME);
+    let ticked = |reader: &Reader| -> Vec<bool> {
+        let pieces = reader.runner.app().current_pieces().iter();
+        pieces
+            .filter_map(|piece| match piece {
+                Piece::Form {
+                    look: Look::Tick(on),
+                    ..
+                } => Some(*on),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(ticked(&reader), [true, false]);
+    reader.act("form-1");
+    assert_eq!(ticked(&reader), [false, true]);
+    assert!(reader.text().contains("You chose 2"), "{}", reader.text());
+}
+
+#[test]
+fn a_page_in_an_older_encoding_reads_right_after_its_scripts_have_run() {
+    let mut reader = Reader::new(&[(HOME, "")]);
+    reader.files[0].1 = b"<meta charset=windows-1252><title>Menu</title><p>Caf\xe9</p><p id=p></p>\
+        <script>document.getElementById('p').textContent = 'Cr\xe8me'</script>"
+        .to_vec();
+    reader.open(HOME);
+    for word in ["Caf\u{e9}", "Cr\u{e8}me"] {
+        assert!(reader.text().contains(word), "{}", reader.text());
+    }
+}
+
+#[test]
+fn a_tap_ends_a_script_that_never_would_and_the_page_goes_on_without_it() {
+    let mut reader = Reader::new(&[(
+        HOME,
+        "<title>Busy</title><p>What the page says</p><p>One</p><p>Two</p><p>Three</p>
+         <p>Four</p><button onclick='document.body.append(`the tap was heard`)'>Go</button>
+         <script>setTimeout(() => { for (;;); }, 1)</script>
+         <script>setTimeout(() => document.body.append('and what came after'), 5)</script>",
+    )]);
+    reader.interrupts = true;
+    reader.open(HOME);
+    for _ in 0..200 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let page = reader.runner.app_mut().scripted.as_mut();
+        if page.expect("a page with scripts").is_at_it() {
+            break;
+        }
+        reader.wait();
+    }
+    assert!(reader.text().contains("What the page says"));
+    reader.interrupts = false;
+    let start = std::time::Instant::now();
+    reader.tap("Go");
+    // The pause the script was put aside for is over only now.
+    reader.wait();
+    let took = start.elapsed().as_secs_f32();
+    assert!((1.0..15.0).contains(&took), "{took}");
+    let text = reader.text();
+    assert!(text.contains("the tap was heard"), "{text}");
+    assert!(text.contains("and what came after"), "{text}");
+}
+
+#[test]
+fn a_tap_does_not_wait_for_a_page_that_has_gone_to_sleep_for_a_second() {
+    let mut reader = Reader::new(&[(
+        HOME,
+        "<p id=count>Tapped 0 times</p><button id=more>Add one</button>
+         <script>
+           let n = 0;
+           setInterval(() => {}, 700);
+           document.getElementById('more').addEventListener('click', () => {
+             n += 1;
+             document.getElementById('count').textContent = `Tapped ${n} times`;
+           });
+         </script>",
+    )]);
+    reader.open(HOME);
+    // Naps of a second are never over in these tests.
+    reader.tap("Add one");
+    reader.tap("Add one");
+    assert!(
+        reader.text().contains("Tapped 2 times"),
+        "{}",
+        reader.text()
+    );
+}
+
+#[test]
+fn a_script_that_takes_long_lets_browse_see_to_its_events_in_between() {
+    let mut reader = Reader::new(&[(
+        HOME,
+        "<p id=said>Still at it</p>
+         <script>
+           const until = performance.now() + 1500;
+           let rounds = 0;
+           while (performance.now() < until) rounds++;
+           document.getElementById('said').textContent = rounds > 0 ? 'All done' : 'Nothing';
+         </script>",
+    )]);
+    reader.open(HOME);
+    assert!(reader.text().contains("All done"), "{}", reader.text());
+    // Once for each 120 milliseconds, but a busy computer may take longer to
+    // come to a place where the script can be put aside.
+    assert!(reader.pauses >= 5, "only {} times", reader.pauses);
+}
+
+/// A page whose requests are never answered and which looks at the clock, so
+/// that it takes every place there is for a task.
+const GREEDY: &str = "<p>Still loading</p><a href=/next>Go on</a>
+    <script>
+      for (let i = 0; i < 6; i++) fetch('/late');
+      setInterval(() => {}, 700);
+    </script>";
+
+#[test]
+fn a_page_can_be_left_for_another_while_it_still_waits_for_everything() {
+    let next = "https://example.com/next";
+    let mut reader = Reader::new(&[(HOME, GREEDY), (next, "<p>The next page</p>")]);
+    reader.late = Some("https://example.com/late");
+    reader.open(HOME);
+    assert_eq!(reader.on_their_way.len() + reader.asleep.len(), 4);
+    reader.open(next);
+    let view = &reader.runner.app().view;
+    assert!(matches!(view, View::Page), "{view:?}");
+    assert!(reader.text().contains("The next page"), "{}", reader.text());
+}
+
+#[test]
+fn a_page_that_waits_for_an_answer_that_never_comes_is_shown_again_when_it_changes() {
+    // A page of a line or two that waits for something is taken for one that is
+    // yet to be filled, and not shown for a while.
+    let page = format!(
+        "<p id=story>First words</p>{}
+         <script>
+           fetch('/late');
+           const say = (words) => document.getElementById('story').textContent = words;
+           setTimeout(() => {{
+             say('Second words');
+             setTimeout(() => say('Third words'), 1);
+           }}, 1);
+         </script>",
+        "<p>More of the story</p>".repeat(12)
+    );
+    let mut reader = Reader::new(&[(HOME, &page)]);
+    reader.late = Some("https://example.com/late");
+    reader.open(HOME);
+    for _ in 0..4 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        reader.wait();
+    }
+    assert!(reader.text().contains("Third words"), "{}", reader.text());
+}
+
+#[test]
+fn a_page_at_rest_hears_that_something_was_refused() {
+    let page = "<!doctype html><title>News</title><p id=a>Quiet</p><script>\
+        fetch('/late').then(() => fetch('https://192.168.1.1/a'))\
+          .catch(() => { a.textContent = 'Heard'; });\
+        </script>";
+    let late = "https://example.com/late";
+    let mut reader = Reader::new(&[(HOME, page), (late, "late")]);
+    reader.late = Some(late);
+    reader.open(HOME);
+    // It is shown and left alone long before the late file is there.
+    for _ in 0..4 {
+        reader.wait();
+    }
+    assert!(reader.text().contains("Quiet"), "{}", reader.text());
+    reader.send_late();
+    reader.wait();
+    assert!(reader.text().contains("Heard"), "{}", reader.text());
+}
+
+#[test]
+fn a_page_goes_without_what_counts_its_readers_and_is_shown_all_the_same() {
+    let page = "<!doctype html><title>News</title><h1>News</h1>\
+        <script src='https://www.googletagmanager.com/gtag/js'></script>\
+        <script src='https://cdn.example.org/words.js'></script>\
+        <script>fetch('https://other.example/g/collect?x=1')\
+        .catch(() => document.body.append('went on'));\
+        navigator.sendBeacon('https://stats.example.org/seen', 'x');\
+        navigator.sendBeacon('https://api.example.com/seen', 'x');</script>";
+    let mut reader = Reader::with_shelf(&[
+        ("https://example.com/", page),
+        ("https://stats.example.org/seen", "ok"),
+        ("https://api.example.com/seen", "ok"),
+        (
+            "https://www.googletagmanager.com/gtag/js",
+            "document.body.append('counted')",
+        ),
+        (
+            "https://cdn.example.org/words.js",
+            "document.body.append('words, ')",
+        ),
+        ("https://other.example/g/collect?x=1", "counted"),
+    ]);
+    reader.open("https://example.com/");
+    let text = reader.text();
+    assert!(
+        text.contains("words, ") && text.contains("went on"),
+        "{text}"
+    );
+    assert!(!text.contains("counted"), "{text}");
+    let asked = |part: &str| reader.asked.iter().any(|url| url.contains(part));
+    // Its own site may hear that it was read, others may not.
+    assert!(asked("words.js") && asked("api.example.com/seen"));
+    assert!(
+        !asked("googletagmanager") && !asked("collect") && !asked("stats.example.org"),
+        "{:?}",
+        reader.asked
+    );
+
+    // With the switch off the page is asked for again and gets everything.
+    reader.act("settings");
+    reader.act("block-ads");
+    reader.act("return");
+    let text = reader.text();
+    assert!(text.contains("counted"), "{text}");
+    assert!(reader
+        .asked
+        .iter()
+        .any(|url| url.contains("googletagmanager")));
+
+    // It stays off after a restart.
+    let mut again = Reader::with_shelf(&[]);
+    again.store = reader.store.take();
+    again.runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+    let started = again.runner.start();
+    again.serve(started);
+    assert!(!again.runner.app().blocks_ads.get());
+}
+
+#[test]
+fn the_settings_fit_at_every_text_size_and_lead_back_to_where_they_were_opened() {
+    let mut reader = Reader::new(&[(HOME, "<!doctype html><p>Only words</p>")]);
+    reader.act("settings");
+    assert_eq!(reader.runner.app().view, View::Settings);
+    for text_scale in [
+        kobo_ui::TextScale::Default,
+        kobo_ui::TextScale::Large,
+        kobo_ui::TextScale::ExtraLarge,
+    ] {
+        let metrics = DisplayMetrics {
+            text_scale,
+            ..kobo_ui::CLARA_BW_METRICS
+        };
+        let screen = reader.runner.app().screen(&metrics).build();
+        assert!(kobo_web_layout::fits(&screen, &metrics), "{text_scale:?}");
+    }
+    reader.act("return");
+    assert_eq!(reader.runner.app().view, View::Start);
+    reader.open(HOME);
+    reader.act("browser-more");
+    reader.act("settings");
+    let asked = reader.asked.len();
+    reader.act("back");
+    assert_eq!(reader.runner.app().view, View::Page);
+    // Nothing was changed, so nothing is asked for again.
+    assert_eq!(reader.asked.len(), asked);
+}

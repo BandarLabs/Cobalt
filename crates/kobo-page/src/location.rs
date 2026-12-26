@@ -1,0 +1,1210 @@
+//! `location`, `history` and `navigator`.
+
+use crate::ask::{ask, Ask, Navigation};
+use crate::boxes::scroll::Rest;
+use crate::cloning::Message;
+use crate::conv;
+use crate::error::dom_error;
+use crate::event::{Target, HASH_CHANGE_EVENT, POP_STATE_EVENT, QUIET};
+use crate::frame::Stand;
+use crate::idl::{self, need, op, ro, rw, Attr, Interface, Method, INTERFACE};
+use crate::page::{page, Part};
+use crate::shell::shell;
+use crate::url::Url;
+use crate::windows::{caller, for_owner, may_look, Origin, MAIN};
+use kobo_dom::{local_name, NodeId, Text};
+use kobo_js::atom::sym;
+use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub static LOCATION: Interface = Interface {
+    name: "Location",
+    ..INTERFACE
+};
+pub static HISTORY: Interface = Interface {
+    name: "History",
+    attrs: &[
+        ro("length", length),
+        rw(
+            "scrollRestoration",
+            scroll_restoration,
+            set_scroll_restoration,
+        ),
+        ro("state", state),
+    ],
+    methods: &[
+        op("go", 0, |vm, c| for_owner(vm, c, go)).with(0),
+        op("back", 0, |vm, c| for_owner(vm, c, go)).with(1),
+        op("forward", 0, |vm, c| for_owner(vm, c, go)).with(2),
+        op("pushState", 2, change_state).with(0),
+        op("replaceState", 2, change_state).with(1),
+    ],
+    ..INTERFACE
+};
+/// Whether the person has touched the page, which some things are only
+/// allowed after.
+pub static USER_ACTIVATION: Interface = Interface {
+    name: "UserActivation",
+    attrs: &[
+        ro("hasBeenActive", |vm, c| {
+            idl::this_single(vm, c, &USER_ACTIVATION)?;
+            Ok(Value::bool(crate::ui::activation(page(vm)).0))
+        }),
+        ro("isActive", |vm, c| {
+            idl::this_single(vm, c, &USER_ACTIVATION)?;
+            Ok(Value::bool(crate::ui::activation(page(vm)).1))
+        }),
+    ],
+    ..INTERFACE
+};
+pub static NAVIGATOR: Interface = Interface {
+    name: "Navigator",
+    attrs: &[
+        ro("appCodeName", word).with(0),
+        ro("appName", word).with(1),
+        ro("appVersion", word).with(2),
+        ro("platform", word).with(3),
+        ro("product", word).with(4),
+        ro("productSub", word).with(5),
+        ro("userAgent", word).with(6),
+        ro("vendor", word).with(7),
+        ro("vendorSub", word).with(8),
+        ro("language", word).with(9),
+        ro("languages", languages),
+        ro("onLine", |vm, c| {
+            this_navigator(vm, c)?;
+            Ok(Value::bool(page(vm).options.online))
+        }),
+        ro("userActivation", |vm, c| {
+            idl::this_single(vm, c, &NAVIGATOR)?;
+            let o = c.this.as_object().expect("just looked");
+            let slot = page(vm).slots.slot_d;
+            idl::same(vm, o, slot, |vm| {
+                Ok(idl::single(vm, &USER_ACTIVATION).into())
+            })
+        }),
+        ro("cookieEnabled", |vm, c| {
+            idl::this_single(vm, c, &NAVIGATOR)?;
+            Ok(Value::TRUE)
+        }),
+        ro("plugins", plugins).with(0),
+        ro("mimeTypes", plugins).with(1),
+        ro("pdfViewerEnabled", nothing),
+        ro("webdriver", nothing),
+        ro("hardwareConcurrency", |vm, c| {
+            this_navigator(vm, c)?;
+            Ok(Value::int(1))
+        }),
+        ro("maxTouchPoints", |vm, c| {
+            idl::this_single(vm, c, &NAVIGATOR)?;
+            Ok(Value::int(1))
+        }),
+    ],
+    methods: &[
+        op("javaEnabled", 0, nothing),
+        op("sendBeacon", 1, send_beacon),
+    ],
+    ..INTERFACE
+};
+/// There are no plug-ins; the lists of them are empty and always will be.
+macro_rules! empty_lists {
+    ($($id:ident $name:literal [$($method:literal $needs:literal),*])*) => {
+        $(pub static $id: Interface = Interface {
+            name: $name,
+            attrs: &[ro("length", |vm, c| {
+                idl::this_single(vm, c, &$id)?;
+                Ok(Value::ZERO)
+            })],
+            methods: &[$(op($method, $needs, |vm, c| {
+                idl::this_single(vm, c, &$id)?;
+                need(vm, c, $needs)?;
+                Ok(match $method {
+                    "refresh" => Value::UNDEFINED,
+                    _ => Value::NULL,
+                })
+            })),*],
+            later: Some(crate::lists::iterable_values),
+            ..INTERFACE
+        };)*
+    };
+}
+empty_lists! {
+    PLUGIN_ARRAY "PluginArray" ["refresh" 0, "item" 1, "namedItem" 1]
+    MIME_TYPE_ARRAY "MimeTypeArray" ["item" 1, "namedItem" 1]
+}
+
+/// Where a window is or was: what `pushState`, following a `#` and, in a frame,
+/// going to another page add.
+struct Place {
+    url: String,
+    state: Option<Message>,
+    /// The number of the document it was shown by; see [`History::number`].
+    by: u32,
+    /// For an empty page in a frame.
+    stand: Option<Stand>,
+}
+type SharedPlace = Rc<RefCell<Place>>;
+fn weigh_place(p: &SharedPlace) -> usize {
+    let p = p.borrow();
+    200 + p.url.len() + p.state.as_ref().map_or(0, Message::weigh)
+}
+/// `None` for the page itself, or the frame.
+type Who = Option<NodeId>;
+/// The history of the page and all its frames, which is one. Each step took
+/// one of them from a place to another.
+#[derive(Default)]
+struct Steps {
+    list: Vec<(Who, SharedPlace, SharedPlace)>,
+    /// How many of them led to where everything is now.
+    at: usize,
+    /// How many pages lie before and after this one.
+    outside: (u32, u32),
+}
+/// The histories: `None` for that of the page itself, or the window of its own.
+#[derive(Default)]
+struct Histories {
+    of: HashMap<Who, Steps>,
+    now: HashMap<Who, SharedPlace>,
+    documents: u32,
+}
+impl Part for Histories {
+    fn weigh(&self) -> usize {
+        let steps = self.of.values().flat_map(|s| &s.list);
+        steps.map(|s| weigh_place(&s.1)).sum()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+/// What `history` of one window is told apart by.
+#[derive(Default)]
+pub struct History {
+    /// Counts the documents that windows have shown; 0 until it is asked for.
+    number: u32,
+    /// `history.state`, made from the place when it is asked for.
+    state: Option<Value>,
+    manual_scroll: bool,
+}
+impl Part for History {
+    fn per_window() -> bool {
+        true
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn trace(&self, m: &mut Marker) {
+        if let Some(v) = self.state {
+            m.value(v);
+        }
+    }
+}
+/// More entries than this and the oldest is forgotten.
+const MOST_ENTRIES: usize = 100;
+
+fn histories(vm: &mut Vm) -> &mut Histories {
+    page(vm).part()
+}
+/// The history that a window takes part in.
+fn steps(vm: &mut Vm, who: Who) -> &mut Steps {
+    let whose = crate::frame::popup::top_of(page(vm), who);
+    histories(vm).of.entry(whose).or_default()
+}
+fn history(vm: &mut Vm) -> &mut History {
+    page(vm).part()
+}
+fn who(vm: &mut Vm) -> Who {
+    let p = page(vm);
+    crate::frame::frame_at(p, p.realm)
+}
+/// The number of the document that the running window shows.
+fn number(vm: &mut Vm) -> u32 {
+    if history(vm).number == 0 {
+        let s = histories(vm);
+        s.documents += 1;
+        let n = s.documents;
+        history(vm).number = n;
+    }
+    history(vm).number
+}
+/// Where the running window is.
+fn place(vm: &mut Vm) -> SharedPlace {
+    let who = who(vm);
+    if let Some(p) = histories(vm).now.get(&who) {
+        return p.clone();
+    }
+    let place = Rc::new(RefCell::new(Place {
+        url: crate::handler::page_url(vm),
+        state: None,
+        by: number(vm),
+        stand: who.and_then(|n| crate::frame::stands(page(vm), n)),
+    }));
+    histories(vm).now.insert(who, place.clone());
+    place
+}
+fn set_url(vm: &mut Vm, url: &str) {
+    let doc = page(vm).doc();
+    if let Some(d) = page(vm).dom.document_mut(doc) {
+        d.url = url.into();
+    }
+    page(vm).dom.gone_to.remove(&doc);
+    // Another element may be the `:target` now.
+    page(vm).states += 1;
+    if vm.realm() == MAIN {
+        ask(vm, Ask::Address(url.into()));
+    }
+}
+
+/// Tells how many pages lie around this one, for `history.length`.
+pub fn set_outside(vm: &mut Vm, before: u32, after: u32) {
+    steps(vm, None).outside = (before, after);
+}
+/// Goes back or forward within the page. What is left over of `by` leads out
+/// of it; zero when it does not.
+pub fn travel(vm: &mut Vm, by: i32) -> Res<i32> {
+    let from = vm.realm();
+    let own = who(vm);
+    let s = steps(vm, own);
+    let last = s.list.len() as i64;
+    let to = s.at as i64 + i64::from(by);
+    if to < 0 || to > last {
+        return Ok((if to < 0 { to } else { to - last }) as i32);
+    }
+    let to = to as usize;
+    // Each window goes once, to where the last of its steps leads.
+    let mut goals: Vec<(Who, SharedPlace)> = Vec::new();
+    let mut note = |who: Who, p: &SharedPlace| {
+        goals.retain(|g| g.0 != who);
+        goals.push((who, p.clone()));
+    };
+    if to < s.at {
+        s.list[to..s.at].iter().rev().for_each(|x| note(x.0, &x.1));
+    } else {
+        s.list[s.at..to].iter().for_each(|x| note(x.0, &x.2));
+    }
+    // A page in a sandbox does not get to move those around it.
+    let p = page(vm);
+    if goals.iter().any(|g| !crate::frame::may_send(p, from, g.0)) {
+        return Ok(0);
+    }
+    steps(vm, own).at = to;
+    for (who, goal) in goals {
+        let r = match who {
+            None => MAIN,
+            Some(n) => match crate::frame::ensure(vm, n) {
+                Some(r) => r,
+                None => continue,
+            },
+        };
+        histories(vm).now.insert(who, goal.clone());
+        vm.in_realm(r, |vm| {
+            let old = crate::handler::page_url(vm);
+            let (new, by) = (goal.borrow().url.clone(), goal.borrow().by);
+            let stand = goal.borrow().stand.clone();
+            if by != number(vm) {
+                if let Some(n) = who {
+                    crate::frame::show_again(vm, n, &new, stand);
+                }
+                return Ok(());
+            }
+            set_url(vm, &new);
+            arrived(vm, &old, &new)
+        })?;
+    }
+    Ok(0)
+}
+/// A frame has a new document. It takes the place of the one before in the
+/// history, or adds a step.
+pub fn document_came(vm: &mut Vm, n: NodeId, r: Option<RealmId>, url: &str, step: bool) {
+    let by = match r {
+        Some(r) => vm.in_realm(r, |vm| {
+            *history(vm) = History::default();
+            number(vm)
+        }),
+        None => 0,
+    };
+    let stand = crate::frame::stands(page(vm), n);
+    let s = histories(vm);
+    let new = Rc::new(RefCell::new(Place {
+        url: url.into(),
+        state: None,
+        by,
+        stand: stand.clone(),
+    }));
+    match s.now.get(&Some(n)).cloned() {
+        Some(old) if step => add(vm, Some(n), old, new),
+        Some(old) => {
+            let mut old = old.borrow_mut();
+            // One that is gone back to has what was kept for it.
+            let state = old.state.take().filter(|_| old.url == url);
+            *old = Place {
+                url: url.into(),
+                state,
+                by,
+                stand,
+            };
+        }
+        None => {
+            s.now.insert(Some(n), new);
+        }
+    }
+}
+/// A frame is gone, and its steps with it.
+pub fn forget_frame(vm: &mut Vm, n: NodeId) {
+    let all = histories(vm);
+    all.now.remove(&Some(n));
+    all.of.remove(&Some(n));
+    let gone = |x: &(Who, SharedPlace, SharedPlace)| x.0 == Some(n);
+    for s in all.of.values_mut() {
+        s.at -= s.list[..s.at].iter().filter(|x| gone(x)).count();
+        s.list.retain(|x| !gone(x));
+    }
+}
+fn add(vm: &mut Vm, who: Who, old: SharedPlace, new: SharedPlace) {
+    let size = weigh_place(&new);
+    page(vm).charge(size);
+    histories(vm).now.insert(who, new.clone());
+    let s = steps(vm, who);
+    s.list.truncate(s.at);
+    s.list.push((who, old, new));
+    s.outside.1 = 0;
+    if s.list.len() >= MOST_ENTRIES {
+        s.list.remove(0);
+    }
+    s.at = s.list.len();
+}
+/// Sends what a page is told when its address has changed under it.
+fn arrived(vm: &mut Vm, old: &str, new: &str) -> Res<()> {
+    history(vm).state = None;
+    let state = current_state(vm)?;
+    let e = crate::event::trusted(
+        vm,
+        &POP_STATE_EVENT,
+        "popstate",
+        QUIET,
+        &[("state", state), ("hasUAVisualTransition", Value::FALSE)],
+    );
+    crate::event::dispatch(vm, Target::Obj(vm.global), e)?;
+    let fragment = |s: &str| s.split_once('#').map(|x| x.1.to_string());
+    if fragment(old) != fragment(new) {
+        let (old, new) = (vm.new_str(old), vm.new_str(new));
+        vm.root(old);
+        vm.root(new);
+        let e = crate::event::trusted(
+            vm,
+            &HASH_CHANGE_EVENT,
+            "hashchange",
+            QUIET,
+            &[("oldURL", old), ("newURL", new)],
+        );
+        crate::task::queue(
+            vm,
+            |vm, e| match e.as_object() {
+                Some(e) => crate::event::dispatch(vm, Target::Obj(vm.global), e).map(|_| ()),
+                None => Ok(()),
+            },
+            e.into(),
+        );
+    }
+    Ok(())
+}
+/// The element that the page's address points to after the `#`.
+pub fn pointed_at(p: &crate::page::Page) -> Option<NodeId> {
+    let url = &p.dom.document(p.document?)?.url;
+    place_in(p, url)
+}
+/// The element in the page that an address points to after the `#`.
+fn place_in(p: &crate::page::Page, url: &str) -> Option<NodeId> {
+    let doc = p.document?;
+    let (_, name) = url.split_once('#')?;
+    let find = |name: &Text| {
+        let by_id = p.dom.by_id(doc, name);
+        by_id.or_else(|| {
+            let mut at = p.dom.following(doc, doc);
+            while let Some(n) = at {
+                let is_it = p.dom.is_html(n, &local_name!("a"))
+                    && p.dom.attr(n, &local_name!("name")) == Some(name);
+                if is_it {
+                    return Some(n);
+                }
+                at = p.dom.following(n, doc);
+            }
+            None
+        })
+    };
+    if name.is_empty() {
+        return None;
+    }
+    find(&name.into()).or_else(|| {
+        let plain = crate::url::percent_decode(name.as_bytes());
+        find(&String::from_utf8_lossy(&plain).as_ref().into())
+    })
+}
+/// Brings the reader to what the address of a page just read points to.
+pub fn show_first(vm: &mut Vm) -> Res<()> {
+    if pointed_at(page(vm)).is_none() {
+        return Ok(());
+    }
+    let url = crate::handler::page_url(vm);
+    show_fragment(vm, &url)
+}
+/// Brings the reader to what the new address points to. A listener that hears
+/// of the address may have given the page another by now.
+fn show_fragment(vm: &mut Vm, url: &str) -> Res<()> {
+    let Some(n) = place_in(page(vm), url) else {
+        let name = url.split_once('#').map_or("", |x| x.1);
+        if name.is_empty() || name.eq_ignore_ascii_case("top") {
+            // A program that did not say where the reader is is asked as well.
+            if vm.realm() == MAIN && crate::ui::is_at_top(vm) {
+                ask(vm, Ask::Scroll(0, 0));
+            }
+            crate::ui::scroll_by_script(vm, (0.0, 0.0));
+        }
+        return Ok(());
+    };
+    crate::reveal::reveal(vm, n)?;
+    // Scripts that heard of it may have put something else there.
+    let Some(n) = place_in(page(vm), url) else {
+        return Ok(());
+    };
+    let rest = [Rest::Nearest, Rest::Start];
+    crate::boxes::scroll::into_view(vm, n, rest, false);
+    // The reader stays where they are for the sake of a frame.
+    if vm.realm() == MAIN {
+        crate::ui::want_shown(vm, n);
+    }
+    let to = Some(n).filter(|&n| crate::focus::is_focusable(page(vm), n));
+    crate::focus::set(vm, to, false)
+}
+fn put_entry(vm: &mut Vm, url: String, state: Option<Message>, replace: bool) {
+    let old = place(vm);
+    history(vm).state = None;
+    let stand = old.borrow().stand.clone();
+    let new = Place {
+        url,
+        state,
+        by: number(vm),
+        stand,
+    };
+    if replace {
+        *old.borrow_mut() = new;
+        return;
+    }
+    let who = who(vm);
+    add(vm, who, old, Rc::new(RefCell::new(new)));
+}
+
+/// Goes where a script in the window of the realm `from` sends this one.
+pub fn navigate(vm: &mut Vm, url: &str, replace: bool, from: RealmId) -> Res<()> {
+    // Before all of it is there a page is not worth going back to, unless the
+    // person has asked to leave it.
+    let p = page(vm);
+    let replace = replace || !p.settled && !crate::ui::activation(p).1;
+    let to = Navigation {
+        replace,
+        from: crate::asker::origin(p, from),
+        ..Navigation::get(url)
+    };
+    if vm.realm() == MAIN {
+        let p = page(vm);
+        if !crate::frame::may_send(p, from, None) {
+            return vm.in_realm(from, |vm| Err(crate::across::refused(vm)));
+        }
+        if url.starts_with("javascript:") && !may_look(p, from, MAIN) {
+            return Ok(());
+        }
+        return follow(vm, to);
+    }
+    // A window that is no longer shown goes nowhere.
+    if let Some(n) = who(vm) {
+        if !crate::frame::may_send(page(vm), from, Some(n)) {
+            return vm.in_realm(from, |vm| Err(crate::across::refused(vm)));
+        }
+        crate::frame::sent(vm, n, to, from);
+    }
+    Ok(())
+}
+/// Sends the page to where a script, a link or a form says: within it when only
+/// what follows the `#` is different, and out of it otherwise.
+pub fn follow(vm: &mut Vm, mut nav: Navigation) -> Res<()> {
+    let Some(to) = Url::parse(&nav.url, None) else {
+        return Ok(());
+    };
+    let name = crate::window::name(vm).to_str();
+    let own = nav.target == name
+        || ["", "_self", "_top", "_parent"]
+            .iter()
+            .any(|n| nav.target.eq_ignore_ascii_case(n));
+    if own {
+        nav.target.clear();
+    }
+    if !own || nav.download.is_some() {
+        ask(vm, Ask::Go(nav));
+        return Ok(());
+    }
+    if to.scheme == "javascript" {
+        let v = vm.new_str(&to.href());
+        let run = |vm: &mut Vm, v: Value| {
+            let address = vm.to_text(v)?;
+            run_address(vm, &address).map(|_| ())
+        };
+        crate::task::queue(vm, run, v);
+        return Ok(());
+    }
+    let here = crate::handler::page_url(vm);
+    let from = Url::parse(&here, None);
+    if nav.method == "GET"
+        && to.fragment.is_some()
+        && from.is_some_and(|f| f.without_fragment() == to.without_fragment())
+    {
+        return to_fragment(vm, &to.href(), nav.replace);
+    }
+    nav.url = to.href();
+    ask(vm, Ask::Go(nav));
+    Ok(())
+}
+/// Goes to another place in the document of the running window.
+pub fn to_fragment(vm: &mut Vm, new: &str, replace: bool) -> Res<()> {
+    let here = crate::handler::page_url(vm);
+    put_entry(vm, new.into(), None, replace || new == here);
+    set_url(vm, new);
+    arrived(vm, &here, new)?;
+    show_fragment(vm, new)
+}
+/// Runs the script in a `javascript:` address. When it gives a text, that is
+/// meant to be shown.
+pub fn run_address(vm: &mut Vm, address: &str) -> Res<Option<String>> {
+    let code = address.split_once(':').map_or("", |x| x.1);
+    let code = crate::url::percent_decode(code.as_bytes());
+    let code = String::from_utf8_lossy(&code).into_owned();
+    let url = crate::handler::page_url(vm);
+    let given = match vm.eval_script(&code, &url) {
+        Err(t) if t.is_stopped() => return Err(t),
+        Err(t) => {
+            crate::script::report(vm, t.value())?;
+            None
+        }
+        Ok(v) if v.is_string() => Some(vm.to_text(v)?.to_string()),
+        Ok(_) => None,
+    };
+    crate::script::checkpoint(vm)?;
+    Ok(given)
+}
+
+// ---- location ----
+
+static LOCATION_ATTRS: &[Attr] = &[
+    rw("href", get, set).with(0),
+    ro("origin", get).with(1),
+    rw("protocol", get, set).with(2),
+    rw("host", get, set).with(5),
+    rw("hostname", get, set).with(6),
+    rw("port", get, set).with(7),
+    rw("pathname", get, set).with(8),
+    rw("search", get, set).with(9),
+    rw("hash", get, set).with(10),
+    ro("ancestorOrigins", |vm, c| {
+        idl::this_single(vm, c, &LOCATION)?;
+        let o = c.this.as_object().expect("just looked");
+        let slot = page(vm).slots.slot_a;
+        idl::same(vm, o, slot, |vm| Ok(crate::names::new_list(vm, Vec::new())))
+    }),
+];
+static LOCATION_METHODS: &[Method] = &[
+    op("assign", 1, assign).with(0),
+    op("replace", 1, assign).with(1),
+    op("reload", 0, |vm, c| {
+        idl::this_single(vm, c, &LOCATION)?;
+        reload(vm)?;
+        Ok(Value::UNDEFINED)
+    }),
+    op("toString", 0, get).with(0),
+];
+
+/// Loads the page of the running window once more.
+fn reload(vm: &mut Vm) -> Res<()> {
+    if vm.realm() == MAIN {
+        ask(vm, Ask::Reload);
+        return Ok(());
+    }
+    match who(vm) {
+        Some(n) => crate::frame::reload(vm, n),
+        None => Ok(()),
+    }
+}
+fn here(vm: &mut Vm) -> Url {
+    let url = crate::handler::page_url(vm);
+    Url::parse(&url, None)
+        .or_else(|| Url::parse("about:blank", None))
+        .expect("a fixed address")
+}
+fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
+    idl::this_single(vm, c, &LOCATION)?;
+    let s = if c.data == 0 {
+        crate::handler::page_url(vm)
+    } else {
+        crate::url_class::part(&here(vm), c.data)
+    };
+    Ok(vm.new_str(&s))
+}
+/// Whether the running window is no longer shown, and so goes nowhere.
+fn is_gone(vm: &mut Vm) -> bool {
+    let p = page(vm);
+    !crate::frame::is_live(p, p.realm)
+}
+/// An address as the script that is running means it, whose own page is what
+/// it is relative to.
+pub fn address_from(vm: &mut Vm, v: Value) -> Res<String> {
+    let t = conv::usv(vm, v)?;
+    let from = caller(vm);
+    match vm.in_realm(from, |vm| crate::url_class::found(vm, &t)) {
+        Some(u) => Ok(u),
+        None => crate::url_class::refuse(vm),
+    }
+}
+fn go_to_text(vm: &mut Vm, v: Value, replace: bool) -> Res<()> {
+    if is_gone(vm) {
+        return conv::usv(vm, v).map(|_| ());
+    }
+    let url = address_from(vm, v)?;
+    let from = caller(vm);
+    navigate(vm, &url, replace, from)
+}
+fn assign(vm: &mut Vm, c: &Call) -> Res<Value> {
+    idl::this_single(vm, c, &LOCATION)?;
+    need(vm, c, 1)?;
+    let v = c.arg(vm, 0);
+    go_to_text(vm, v, c.data == 1)?;
+    Ok(Value::UNDEFINED)
+}
+fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
+    if let (Some(of), 0) = (crate::across::place_of(vm, c.this), c.data) {
+        let v = c.arg(vm, 0);
+        return crate::across::send(vm, of, v, false);
+    }
+    idl::this_single(vm, c, &LOCATION)?;
+    let v = c.arg(vm, 0);
+    if c.data == 0 {
+        go_to_text(vm, v, false)?;
+        return Ok(Value::UNDEFINED);
+    }
+    let v = conv::usv(vm, v)?.to_str();
+    if is_gone(vm) {
+        return Ok(Value::UNDEFINED);
+    }
+    let mut url = here(vm);
+    match c.data {
+        2 => {
+            let scheme = v.split(':').next().unwrap_or("").to_ascii_lowercase();
+            let good = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+            if !good {
+                return Err(dom_error(vm, "SyntaxError", "The protocol is not valid."));
+            }
+            url.set_protocol(&v);
+            if !matches!(&*url.scheme, "http" | "https") {
+                return Ok(Value::UNDEFINED);
+            }
+        }
+        10 => {
+            let old = url.fragment.clone();
+            url.fragment = Some(String::new());
+            url.set_hash(if v.is_empty() { "#" } else { &v });
+            let empty = |f: &Option<String>| f.as_ref().is_none_or(String::is_empty);
+            if url.fragment == old || (empty(&url.fragment) && empty(&old)) {
+                return Ok(Value::UNDEFINED);
+            }
+        }
+        part => {
+            let doc = page(vm).doc();
+            let encoding = encoding_of(vm, doc);
+            crate::url_class::set_part(&mut url, part, &v, encoding);
+        }
+    }
+    let from = caller(vm);
+    navigate(vm, &url.href(), false, from)?;
+    Ok(Value::UNDEFINED)
+}
+/// The encoding a document's queries are sent in.
+pub fn encoding_of(vm: &mut Vm, doc: kobo_dom::NodeId) -> &'static encoding_rs::Encoding {
+    page(vm)
+        .dom
+        .document(doc)
+        .and_then(|d| encoding_rs::Encoding::for_label(d.charset.as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8)
+}
+fn make_location(vm: &mut Vm) -> Obj {
+    let o = idl::single(vm, &LOCATION);
+    idl::fixed_members(vm, o, LOCATION_ATTRS, LOCATION_METHODS);
+    // Nothing a page does may make the address look like another one.
+    let key = vm.intern("valueOf");
+    if let Ok(f) = vm.get(vm.intr.object_proto, key) {
+        vm.put_new(o, key, f, 0);
+    }
+    vm.put_new(o, sym::TO_PRIMITIVE, Value::UNDEFINED, 0);
+    vm.heap.obj_mut(o).flags |= kobo_js::heap::flag::FIXED_PROTO;
+    o
+}
+
+// ---- history ----
+
+fn this_history(vm: &mut Vm, c: &Call) -> Res<()> {
+    idl::this_single(vm, c, &HISTORY)
+}
+fn length(vm: &mut Vm, c: &Call) -> Res<Value> {
+    this_history(vm, c)?;
+    let own = who(vm);
+    let s = steps(vm, own);
+    let n = s.list.len() as u32 + 1 + s.outside.0 + s.outside.1;
+    Ok(Value::from_u32(n))
+}
+fn scroll_restoration(vm: &mut Vm, c: &Call) -> Res<Value> {
+    this_history(vm, c)?;
+    let s = if history(vm).manual_scroll {
+        "manual"
+    } else {
+        "auto"
+    };
+    Ok(vm.new_str(s))
+}
+fn set_scroll_restoration(vm: &mut Vm, c: &Call) -> Res<Value> {
+    this_history(vm, c)?;
+    let v = c.arg(vm, 0);
+    match &*vm.to_text(v)? {
+        "auto" => history(vm).manual_scroll = false,
+        "manual" => history(vm).manual_scroll = true,
+        _ => {}
+    }
+    Ok(Value::UNDEFINED)
+}
+fn current_state(vm: &mut Vm) -> Res<Value> {
+    if let Some(v) = history(vm).state {
+        return Ok(v);
+    }
+    let place = place(vm);
+    let kept = place.borrow_mut().state.take();
+    let v = match kept {
+        Some(mut m) => {
+            let v = crate::cloning::read(vm, &mut m)?.0;
+            place.borrow_mut().state = Some(m);
+            v
+        }
+        None => Value::NULL,
+    };
+    history(vm).state = Some(v);
+    Ok(v)
+}
+fn state(vm: &mut Vm, c: &Call) -> Res<Value> {
+    this_history(vm, c)?;
+    current_state(vm)
+}
+fn go(vm: &mut Vm, c: &Call) -> Res<Value> {
+    this_history(vm, c)?;
+    let by = match c.data {
+        0 => {
+            let v = c.arg(vm, 0);
+            conv::long(vm, v)?
+        }
+        1 => -1,
+        _ => 1,
+    };
+    if by == 0 {
+        reload(vm)?;
+        return Ok(Value::UNDEFINED);
+    }
+    crate::task::queue(
+        vm,
+        |vm, v| {
+            let by = v.as_int().unwrap_or(0);
+            let left = travel(vm, by)?;
+            let own = who(vm);
+            // What lies around the page is of no concern to other windows.
+            if left != 0 && crate::frame::popup::top_of(page(vm), own).is_none() {
+                ask(vm, Ask::Travel(left));
+            }
+            Ok(())
+        },
+        Value::int(by),
+    );
+    Ok(Value::UNDEFINED)
+}
+fn change_state(vm: &mut Vm, c: &Call) -> Res<Value> {
+    this_history(vm, c)?;
+    need(vm, c, 2)?;
+    let title = c.arg(vm, 1);
+    conv::text(vm, title)?;
+    let address = c.arg(vm, 2);
+    let address = conv::text_or_null(vm, address)?.map(|t: Text| t.well_formed());
+    let v = c.arg(vm, 0);
+    let state = crate::cloning::write(vm, v, &[])?;
+    let here = here(vm);
+    let mut url = here.href();
+    if let Some(a) = address.filter(|a| !a.is_empty()) {
+        let doc = page(vm).doc();
+        let base = crate::document::base_url(vm, doc);
+        let encoding = encoding_of(vm, doc);
+        let new = crate::url::resolve_in(&base, &a.to_str(), encoding);
+        let new = new.and_then(|u| Url::parse(&u, None));
+        match new {
+            Some(n) if may_become(&here, &n) => url = n.href(),
+            _ => {
+                return Err(dom_error(
+                    vm,
+                    "SecurityError",
+                    "The page cannot take this address.",
+                ))
+            }
+        }
+    }
+    put_entry(vm, url.clone(), Some(state), c.data == 1);
+    // The new address takes nobody anywhere.
+    let p = page(vm);
+    let doc = p.doc();
+    let old = p.dom.document(doc).map(|d| d.url.clone());
+    let old = old.and_then(|u| Some(u.split_once('#')?.1.to_string()));
+    let gone_to = p.dom.gone_to.get(&doc).cloned().or(old);
+    set_url(vm, &url);
+    let gone_to = gone_to.unwrap_or_default();
+    page(vm).dom.gone_to.insert(doc, gone_to);
+    Ok(Value::UNDEFINED)
+}
+/// Whether a page may show this address as its own.
+fn may_become(old: &Url, new: &Url) -> bool {
+    let same_place = old.scheme == new.scheme
+        && old.username == new.username
+        && old.password == new.password
+        && old.host == new.host
+        && old.port == new.port;
+    let same_path = old.path == new.path;
+    same_place
+        && match &*new.scheme {
+            "http" | "https" => true,
+            "file" => same_path,
+            _ => same_path && old.query == new.query,
+        }
+}
+
+/// `location` of a worker, which leads nowhere.
+pub static WORKER_LOCATION: Interface = Interface {
+    name: "WorkerLocation",
+    attrs: &[
+        ro("href", part_of_worker).with(0),
+        ro("origin", part_of_worker).with(1),
+        ro("protocol", part_of_worker).with(2),
+        ro("host", part_of_worker).with(5),
+        ro("hostname", part_of_worker).with(6),
+        ro("port", part_of_worker).with(7),
+        ro("pathname", part_of_worker).with(8),
+        ro("search", part_of_worker).with(9),
+        ro("hash", part_of_worker).with(10),
+    ],
+    methods: &[op("toString", 0, part_of_worker).with(0)],
+    ..INTERFACE
+};
+fn part_of_worker(vm: &mut Vm, c: &Call) -> Res<Value> {
+    idl::this_single(vm, c, &WORKER_LOCATION)?;
+    let url = crate::handler::page_url(vm);
+    let s = match Url::parse(&url, None) {
+        Some(u) if c.data != 0 => crate::url_class::part(&u, c.data),
+        _ => url,
+    };
+    Ok(vm.new_str(&s))
+}
+
+// ---- navigator ----
+
+/// What a worker has in its place.
+pub static WORKER_NAVIGATOR: Interface = Interface {
+    name: "WorkerNavigator",
+    attrs: &[
+        ro("appCodeName", word).with(0),
+        ro("appName", word).with(1),
+        ro("appVersion", word).with(2),
+        ro("platform", word).with(3),
+        ro("product", word).with(4),
+        ro("userAgent", word).with(6),
+        ro("language", word).with(9),
+        ro("languages", languages),
+        ro("onLine", |vm, c| {
+            this_navigator(vm, c)?;
+            Ok(Value::bool(page(vm).options.online))
+        }),
+        ro("hardwareConcurrency", |vm, c| {
+            this_navigator(vm, c)?;
+            Ok(Value::int(1))
+        }),
+    ],
+    ..INTERFACE
+};
+fn this_navigator(vm: &mut Vm, c: &Call) -> Res<()> {
+    let i = match crate::workers::is_worker(vm) {
+        true => &WORKER_NAVIGATOR,
+        false => &NAVIGATOR,
+    };
+    idl::this_single(vm, c, i)
+}
+
+fn word(vm: &mut Vm, c: &Call) -> Res<Value> {
+    this_navigator(vm, c)?;
+    let o = &page(vm).options;
+    let s = match c.data {
+        // Four that the standard fixes, because pages compare with them.
+        0 => "Mozilla".to_string(),
+        1 => "Netscape".into(),
+        4 => "Gecko".into(),
+        5 => "20030107".into(),
+        2 => o
+            .user_agent
+            .strip_prefix("Mozilla/")
+            .unwrap_or(&o.user_agent)
+            .into(),
+        3 => "Linux armv7l".into(),
+        6 => o.user_agent.clone(),
+        9 => o.languages.first().cloned().unwrap_or_default(),
+        _ => String::new(),
+    };
+    Ok(vm.new_str(&s))
+}
+fn nothing(vm: &mut Vm, c: &Call) -> Res<Value> {
+    this_navigator(vm, c)?;
+    Ok(Value::FALSE)
+}
+fn languages(vm: &mut Vm, c: &Call) -> Res<Value> {
+    this_navigator(vm, c)?;
+    let o = c.this.as_object().expect("just looked");
+    let slot = page(vm).slots.slot_a;
+    idl::same(vm, o, slot, |vm| {
+        let list = page(vm).options.languages.clone();
+        let list = list
+            .iter()
+            .map(|s| {
+                let v = vm.new_str(s);
+                vm.root(v)
+            })
+            .collect();
+        conv::frozen(vm, list)
+    })
+}
+fn plugins(vm: &mut Vm, c: &Call) -> Res<Value> {
+    this_navigator(vm, c)?;
+    let o = c.this.as_object().expect("just looked");
+    let (slot, i) = if c.data == 0 {
+        (page(vm).slots.slot_b, &PLUGIN_ARRAY)
+    } else {
+        (page(vm).slots.slot_c, &MIME_TYPE_ARRAY)
+    };
+    idl::same(vm, o, slot, |vm| Ok(idl::single(vm, i).into()))
+}
+/// Sends something without waiting for the answer, as pages do on leaving.
+fn send_beacon(vm: &mut Vm, c: &Call) -> Res<Value> {
+    use crate::fetch::{body, headers, load};
+    /// All that may be on its way when a page is left.
+    const MOST: usize = 64 << 10;
+    this_navigator(vm, c)?;
+    crate::idl::need(vm, c, 1)?;
+    let (url, data) = (c.arg(vm, 0), c.arg(vm, 1));
+    let url = conv::usv(vm, url)?;
+    let doc = page(vm).doc();
+    let base = Url::parse(&crate::document::base_url(vm, doc), None);
+    let there = Url::parse(&url.to_str(), base.as_ref());
+    let there = there.filter(|u| matches!(&*u.scheme, "http" | "https"));
+    let Some(there) = there else {
+        return Err(vm.type_error(&format!("'{url}' is not an address to send to.")));
+    };
+    let mut ask = load::Ask::get(there);
+    ask.method = "POST".into();
+    ask.mode = load::Mode::NoCors;
+    ask.credentials = load::Credentials::Include;
+    ask.keepalive = true;
+    if !data.is_nullish() {
+        let (data, kind) = body::extract_data(vm, data)?;
+        if data.len() > MOST {
+            return Ok(Value::FALSE);
+        }
+        if let Some(kind) = kind {
+            if !headers::is_safelisted("content-type", &kind) {
+                ask.mode = load::Mode::Cors;
+            }
+            ask.headers.push(("Content-Type".into(), kind));
+        }
+        ask.body = Some(Rc::new(data));
+    }
+    load::start(vm, ask, |_, _, _| Ok(()), Value::NULL);
+    Ok(Value::TRUE)
+}
+/// Only there when nobody can have changed the page on its way.
+static CLIPBOARD: &[Attr] = &[ro("clipboard", |vm, c| {
+    this_navigator(vm, c)?;
+    let o = c.this.as_object().expect("just looked");
+    let slot = page(vm).slots.slot_d;
+    idl::same(vm, o, slot, |vm| {
+        Ok(idl::single(vm, &crate::clipboard::CLIPBOARD).into())
+    })
+})];
+/// Once, this let pages of one owner on several hosts reach into each other.
+/// Nothing does that here, so only the wrong values are told apart.
+pub fn set_domain(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let doc = conv::this_document(vm, c)?;
+    let v = c.arg(vm, 0);
+    let wanted = conv::usv(vm, v)?.to_str();
+    let own = page(vm).dom.document(doc).map(|d| d.url.clone());
+    let own = own.and_then(|u| Url::parse(&u, None));
+    let host = own.map_or_else(String::new, |u| u.hostname());
+    let wanted = crate::url::Host::parse(&wanted, true).map_or_else(String::new, |h| h.text());
+    let fits = !wanted.is_empty()
+        && (host == wanted
+            || wanted.contains('.')
+                && host
+                    .strip_suffix(&wanted)
+                    .is_some_and(|rest| rest.ends_with('.')));
+    if !fits {
+        let why = "The page's host is not within this domain.";
+        return Err(dom_error(vm, "SecurityError", why));
+    }
+    if vm.realm() != MAIN && who(vm).is_none() || page(vm).origin.text() == "null" {
+        let why = "The document has no domain to change.";
+        return Err(dom_error(vm, "SecurityError", why));
+    }
+    page(vm).origin.set_domain(wanted);
+    Ok(Value::UNDEFINED)
+}
+/// The connection came or went.
+pub fn set_online(vm: &mut Vm, online: bool) -> Res<()> {
+    if std::mem::replace(&mut page(vm).options.online, online) == online {
+        return Ok(());
+    }
+    let kind = if online { "online" } else { "offline" };
+    crate::event::fire(vm, Target::Obj(vm.global), kind, QUIET).map(|_| ())
+}
+
+// ---- Where they are found ----
+
+static WINDOW_ATTRS: &[Attr] = &[
+    ro("history", kept),
+    ro("navigator", kept).with(1),
+    ro("clientInformation", kept).with(1).replaceable(),
+];
+#[derive(Default)]
+struct Kept(Vec<Obj>);
+impl Part for Kept {
+    fn per_window() -> bool {
+        true
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn trace(&self, m: &mut Marker) {
+        for &o in &self.0 {
+            m.object(o);
+        }
+    }
+}
+fn kept(vm: &mut Vm, c: &Call) -> Res<Value> {
+    Ok(page(vm).part::<Kept>().0[c.data as usize].into())
+}
+/// `window.location` and `document.location`: writing to it goes there.
+static LOCATION_HERE: &[Attr] = &[rw(
+    "location",
+    |vm, _| Ok(page(vm).part::<Kept>().0[2].into()),
+    |vm, c| {
+        need(vm, c, 1)?;
+        let v = c.arg(vm, 0);
+        go_to_text(vm, v, false)?;
+        Ok(Value::UNDEFINED)
+    },
+)];
+static DOCUMENT_ATTRS: &[Attr] = &[
+    rw("cookie", cookie, set_cookie),
+    // The page's document has one of its own. The others are not anywhere.
+    ro("location", |_, _| Ok(Value::NULL)),
+];
+
+fn cookie_address(vm: &mut Vm, c: &Call) -> Res<Option<String>> {
+    let doc = conv::this_document(vm, c)?;
+    if page(vm).document != Some(doc) {
+        return Ok(None);
+    }
+    if matches!(page(vm).origin, Origin::Opaque(n) if n > 0) {
+        return Err(dom_error(
+            vm,
+            "SecurityError",
+            "A page in a sandbox has no cookies.",
+        ));
+    }
+    let url = Url::parse(&crate::windows::address(vm), None).unwrap_or_else(|| here(vm));
+    // Whoever is only a frame in the page of another site could tell from them
+    // who reads it, on every page that it is in.
+    let r = vm.realm();
+    if crate::asker::is_stranger(page(vm), r) {
+        return Ok(None);
+    }
+    if matches!(&*url.scheme, "http" | "https") {
+        return Ok(Some(url.href()));
+    }
+    if url.origin() == "null" && url.scheme != "about" && url.scheme != "file" {
+        return Err(dom_error(
+            vm,
+            "SecurityError",
+            "A page without an origin has no cookies.",
+        ));
+    }
+    Ok(None)
+}
+fn cookie(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let s = match cookie_address(vm, c)? {
+        Some(url) => shell(vm).cookies(&url),
+        None => String::new(),
+    };
+    Ok(vm.new_str(&s))
+}
+fn set_cookie(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let url = cookie_address(vm, c)?;
+    let v = c.arg(vm, 0);
+    let line = conv::usv(vm, v)?.to_str();
+    if let Some(url) = url {
+        shell(vm).set_cookie(&url, &line);
+    }
+    Ok(Value::UNDEFINED)
+}
+
+pub fn install(vm: &mut Vm) {
+    for i in [&PLUGIN_ARRAY, &MIME_TYPE_ARRAY] {
+        idl::install(vm, i);
+    }
+    let h = idl::single(vm, &HISTORY);
+    if crate::window::is_secure(vm) {
+        idl::install(vm, &crate::clipboard::CLIPBOARD);
+        let proto = idl::install(vm, &NAVIGATOR);
+        idl::members(vm, proto, CLIPBOARD, &[]);
+    }
+    let n = idl::single(vm, &NAVIGATOR);
+    let l = make_location(vm);
+    page(vm).part::<Kept>().0 = vec![h, n, l];
+    let g = vm.global;
+    idl::members(vm, g, WINDOW_ATTRS, &[]);
+    idl::fixed_members(vm, g, LOCATION_HERE, &[]);
+    let doc = page(vm).doc();
+    on_document(vm, doc);
+    let proto = idl::install(vm, &crate::document::DOCUMENT);
+    idl::members(vm, proto, DOCUMENT_ATTRS, &[]);
+}
+/// Gives the document of the running window its own `location`, which cannot
+/// be taken from it.
+pub fn on_document(vm: &mut Vm, doc: NodeId) {
+    if let Some(doc) = crate::page::wrap(vm, doc).as_object() {
+        idl::fixed_members(vm, doc, LOCATION_HERE, &[]);
+    }
+}

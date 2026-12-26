@@ -1,0 +1,646 @@
+//! `element.style` and the other objects that hold declarations.
+
+use super::cascade;
+use super::decl::{block_of, put_together, Block, Holds, Name, Val};
+use super::objects::{css, make, thing, this, SharedBlock, Thing};
+use super::props::{self, Prop as Property};
+use super::value::number;
+use crate::conv;
+use crate::error::dom_error;
+use crate::idl::{illegal_this, op, ro, rw, same, Interface, INTERFACE};
+use crate::page::page;
+use kobo_dom::{local_name, NodeId, Text};
+use kobo_js::atom::Atom;
+use kobo_js::data::Kind;
+use kobo_js::heap::flag;
+use kobo_js::shape::attr;
+use kobo_js::vm::HostClass;
+use kobo_js::{Call, Obj, Res, Value, Vm};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+pub static STYLE_DECLARATION: Interface = Interface {
+    name: "CSSStyleDeclaration",
+    attrs: &[
+        rw("cssText", text, set_text),
+        ro("length", length),
+        ro("parentRule", parent_rule),
+    ],
+    methods: &[
+        op("item", 1, item),
+        op("getPropertyValue", 1, value),
+        op("getPropertyPriority", 1, priority),
+        op("setProperty", 2, set_property),
+        op("removeProperty", 1, remove_property),
+    ],
+    later: Some(|vm, i, proto| {
+        crate::lists::iterable_values(vm, i, proto);
+    }),
+    ..INTERFACE
+};
+pub static STYLE_PROPERTIES: Interface = Interface {
+    name: "CSSStyleProperties",
+    parent: Some(&STYLE_DECLARATION),
+    setup: Some(|vm, _, proto, _| accessors(vm, proto)),
+    ..INTERFACE
+};
+
+/// The declarations of other rules have a fixed list of names.
+macro_rules! descriptors {
+    ($($id:ident $name:literal $list:literal $holds:expr;)*) => {
+        $(pub static $id: Interface = Interface {
+            name: $name,
+            parent: Some(&STYLE_DECLARATION),
+            later: Some(|vm, _, proto| few_accessors(vm, proto, $list, $holds)),
+            ..INTERFACE
+        };)*
+    };
+}
+descriptors! {
+    PAGE_DESCRIPTORS "CSSPageDescriptors" 0 PAGE_NAMES;
+    FONT_FACE_DESCRIPTORS "CSSFontFaceDescriptors" 1 FONT_FACE_NAMES;
+    POSITION_DESCRIPTORS "CSSPositionTryDescriptors" 2 POSITION_NAMES;
+}
+const PAGE_NAMES: &[&str] = &[
+    "margin",
+    "margin-top",
+    "margin-right",
+    "margin-bottom",
+    "margin-left",
+    "size",
+    "page-orientation",
+    "marks",
+    "bleed",
+];
+const FONT_FACE_NAMES: &[&str] = &[
+    "src",
+    "font-family",
+    "font-style",
+    "font-weight",
+    "font-stretch",
+    "font-width",
+    "font-size",
+    "size-adjust",
+    "unicode-range",
+    "font-feature-settings",
+    "font-variation-settings",
+    "font-named-instance",
+    "font-display",
+    "font-language-override",
+    "ascent-override",
+    "descent-override",
+    "line-gap-override",
+];
+const POSITION_NAMES: &[&str] = &[
+    "margin",
+    "margin-top",
+    "margin-right",
+    "margin-bottom",
+    "margin-left",
+    "margin-block",
+    "margin-block-start",
+    "margin-block-end",
+    "margin-inline",
+    "margin-inline-start",
+    "margin-inline-end",
+    "inset",
+    "inset-block",
+    "inset-block-start",
+    "inset-block-end",
+    "inset-inline",
+    "inset-inline-start",
+    "inset-inline-end",
+    "top",
+    "left",
+    "right",
+    "bottom",
+    "width",
+    "min-width",
+    "max-width",
+    "height",
+    "min-height",
+    "max-height",
+    "block-size",
+    "min-block-size",
+    "max-block-size",
+    "inline-size",
+    "min-inline-size",
+    "max-inline-size",
+    "place-self",
+    "align-self",
+    "justify-self",
+    "position-anchor",
+    "position-area",
+];
+const FEW: u32 = 1 << 17;
+fn few_accessors(vm: &mut Vm, proto: Obj, list: u32, names: &[&str]) {
+    for (i, name) in names.iter().enumerate() {
+        let data = FEW | list << 8 | i as u32;
+        pair(vm, proto, name, data);
+        if name.contains('-') {
+            pair(vm, proto, &camel(name), data);
+        }
+    }
+}
+
+pub fn install(vm: &mut Vm) {
+    for i in [
+        &STYLE_PROPERTIES,
+        &PAGE_DESCRIPTORS,
+        &FONT_FACE_DESCRIPTORS,
+        &POSITION_DESCRIPTORS,
+    ] {
+        crate::idl::install(vm, i);
+    }
+    for name in ["HTMLElement", "SVGElement", "MathMLElement"] {
+        if let Some(proto) = page(vm).proto_named(name) {
+            crate::idl::members(vm, proto, &[rw("style", inline, set_inline)], &[]);
+        }
+    }
+}
+
+// ---- A property for every property ----
+
+/// Hundreds of names, each with a getter and a setter: a pair is made when a
+/// script first asks for it.
+fn accessors(vm: &mut Vm, proto: Obj) {
+    let class = page(vm).claim_class("style");
+    crate::lists::set_class(
+        vm,
+        class,
+        HostClass {
+            behind: false,
+            item: None,
+            get: |vm, proto, _, key| {
+                let of = vm.realm_of(proto);
+                vm.in_realm(of, |vm| accessor(vm, proto, key));
+                Ok(None)
+            },
+            set: None,
+            delete: None,
+            keys: Some(|vm, proto, _| {
+                let of = vm.realm_of(proto);
+                vm.in_realm(of, |vm| {
+                    for name in all_names() {
+                        let key = vm.intern(&name);
+                        accessor(vm, proto, key);
+                    }
+                });
+                vec![]
+            }),
+        },
+    );
+    let o = vm.heap.obj_mut(proto);
+    o.kind = Kind::Page { class, id: 0 };
+    o.flags |= flag::EXOTIC;
+}
+fn accessor(vm: &mut Vm, proto: Obj, key: Atom) {
+    if key.is_symbol() || key.index().is_some() {
+        return;
+    }
+    let name = crate::lists::atom_text(vm, key).to_str();
+    let Some(p) = by_script_name(&name) else {
+        return;
+    };
+    if !page(vm).part::<super::objects::Made>().0.insert(key) {
+        return;
+    }
+    let data = match p {
+        Property::Long(i) => u32::from(i),
+        Property::Short(i) => SHORT | u32::from(i),
+    };
+    pair(vm, proto, &name, data);
+}
+fn pair(vm: &mut Vm, proto: Obj, name: &str, data: u32) {
+    let key = vm.intern(name);
+    let get = vm.intern(&format!("get {name}"));
+    let get = vm.new_native_data(get, 0, get_one, data);
+    vm.root(get.into());
+    let set = vm.intern(&format!("set {name}"));
+    let set = vm.new_native_data(set, 1, set_one, data);
+    vm.root(set.into());
+    let pair = vm.heap.pair(get.into(), set.into());
+    vm.put_new(proto, key, pair, attr::E | attr::C | attr::ACCESSOR);
+}
+const SHORT: u32 = 1 << 16;
+/// `background-color`, `backgroundColor`, `WebkitTransform`, and the rest.
+/// A property as style sheets name it, from the name scripts have for it.
+pub fn sheet_name(name: &str) -> Option<String> {
+    if name.starts_with("--") {
+        return Some(name.into());
+    }
+    if name.contains('-') {
+        return None;
+    }
+    Some(match by_script_name(name)? {
+        Property::Long(p) => props::long(p).name.into(),
+        Property::Short(s) => props::short(s).name.into(),
+    })
+}
+fn by_script_name(name: &str) -> Option<Property> {
+    if name == "cssFloat" {
+        return props::find("float");
+    }
+    if !name.bytes().any(|b| b.is_ascii_uppercase()) {
+        return props::find(name);
+    }
+    if name.contains('-') {
+        return None;
+    }
+    let mut out = String::with_capacity(name.len() + 4);
+    if name.starts_with("webkit") {
+        out.push('-');
+    }
+    for c in name.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('-');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    let p = props::find(&out)?;
+    // A capital at the start is only for names that begin with a dash.
+    (out.starts_with('-') == (name.starts_with("webkit") || name.starts_with("Webkit")))
+        .then_some(p)
+}
+fn camel(name: &str) -> String {
+    let mut out = String::new();
+    let mut up = false;
+    for c in name.trim_start_matches('-').chars() {
+        if c == '-' {
+            up = true;
+        } else if std::mem::take(&mut up) {
+            out.push(c.to_ascii_uppercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+fn all_names() -> Vec<String> {
+    let mut out = vec!["cssFloat".to_string()];
+    for name in props::all_names() {
+        let camel = camel(name);
+        if name.starts_with('-') {
+            let mut c = camel.chars();
+            if let Some(first) = c.next() {
+                out.push(first.to_ascii_uppercase().to_string() + c.as_str());
+            }
+        }
+        out.push(camel);
+        if name.contains('-') {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+fn named(data: u32) -> &'static str {
+    if data & FEW != 0 {
+        let list = [PAGE_NAMES, FONT_FACE_NAMES, POSITION_NAMES][data as usize >> 8 & 3];
+        return list[data as usize & 0xFF];
+    }
+    let i = data as u16;
+    props::name(if data & SHORT == 0 {
+        Property::Long(i)
+    } else {
+        Property::Short(i)
+    })
+}
+fn get_one(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let t = this_style(vm, c)?;
+    let s = text_of(vm, &t, named(c.data));
+    Ok(vm.new_str(&s))
+}
+fn set_one(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let t = this_style(vm, c)?;
+    let v = c.arg(vm, 0);
+    let v = conv::text_null_empty(vm, v)?.to_str();
+    let name = named(c.data);
+    change(vm, &t, |b| {
+        if v.is_empty() {
+            b.remove(name)
+        } else {
+            b.set(name, &v, false)
+        }
+    })?;
+    Ok(Value::UNDEFINED)
+}
+
+// ---- The block behind an object ----
+
+fn this_style(vm: &mut Vm, c: &Call) -> Res<Thing> {
+    match this(vm, c)? {
+        t @ (Thing::Inline(_) | Thing::Style(_) | Thing::Computed(..)) => Ok(t),
+        _ => illegal_this(vm),
+    }
+}
+/// The declarations of an element's `style` attribute. They are read once for
+/// each text it has.
+pub fn inline_block(vm: &mut Vm, n: NodeId) -> Option<SharedBlock> {
+    let p = page(vm);
+    let text = p.dom.attr(n, &local_name!("style"))?.clone();
+    if let Some((t, b)) = css(vm).inline.get(&n) {
+        if *t == text {
+            return Some(b.clone());
+        }
+    }
+    let block = match css(vm).alike.get(&text) {
+        Some(b) => b,
+        None => {
+            let source = text.to_str();
+            let source = kobo_dom::token::preprocess(&source);
+            let mut block = block_of(&source, Holds::Properties);
+            block.list.shrink_to_fit();
+            let block = Rc::new(RefCell::new(block));
+            css(vm).alike.keep(&text, &block);
+            block
+        }
+    };
+    css(vm).inline.insert(n, (text, block.clone()));
+    Some(block)
+}
+fn read<R>(vm: &mut Vm, t: &Thing, f: impl FnOnce(&Block) -> R) -> R {
+    match t {
+        Thing::Inline(n) => match inline_block(vm, *n) {
+            Some(b) => f(&b.borrow()),
+            None => f(&Block::default()),
+        },
+        Thing::Style(r) => match r.what.body() {
+            Some(b) => f(&b.get()),
+            None => f(&Block::default()),
+        },
+        _ => f(&Block::default()),
+    }
+}
+/// The value of any property, a computed one if that is what was asked for.
+fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
+    let Thing::Computed(n, which) = t else {
+        return read(vm, t, |b| {
+            let v = b.value(name);
+            let there = v.is_empty() && name.starts_with("--");
+            // One that holds nothing is not one that is not there.
+            match there && b.find(&Name::Custom(name.into())).is_some() {
+                true => " ".into(),
+                false => v,
+            }
+        });
+    };
+    let Some(which) = which.filter(|_| cascade::is_styled(vm, *n)) else {
+        return String::new();
+    };
+    super::motion::look(vm);
+    // Styles that ask how large a box is are known once it is laid out.
+    if cascade::hangs_on_boxes(vm, *n) && crate::layout::is_there(page(vm)) {
+        crate::layout::refresh_for_script(vm);
+    }
+    let k = (*n, which);
+    if name.starts_with("--") {
+        return match cascade::custom(vm, k, name) {
+            Some(v) if v.is_empty() => " ".into(),
+            Some(v) => v.to_string(),
+            None => String::new(),
+        };
+    }
+    match props::find(name) {
+        None => String::new(),
+        Some(Property::Long(i)) => {
+            let v = cascade::value(vm, k, i).to_string();
+            used(vm, k, props::long(i).name, &v).unwrap_or(v)
+        }
+        Some(Property::Short(i)) => {
+            let longs = props::longs_of(i).iter();
+            let vals: Vec<Val> = longs
+                .map(|l| Val::Text(cascade::value(vm, k, *l)))
+                .collect();
+            let vals: Vec<&Val> = vals.iter().collect();
+            put_together(i, &vals)
+        }
+    }
+}
+/// What the layout made of a size: scripts have always been told that instead
+/// of what the styles ask for, where there is a box.
+fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    let across = matches!(name, "width" | "inline-size");
+    let size = across || matches!(name, "height" | "block-size");
+    let edge = name.starts_with("padding-") || name.starts_with("margin-");
+    let open = edge && (v.contains('%') || v.contains("calc("));
+    if k.1 != 0 || !(size || open) || !crate::layout::is_there(page(vm)) {
+        return None;
+    }
+    let display = cascade::named(vm, k, "display");
+    if matches!(&*display, "none" | "contents") {
+        return None;
+    }
+    crate::layout::refresh_for_script(vm);
+    let b = crate::layout::element(page(vm), k.0)?;
+    if open {
+        // Shares of the width of what is around it.
+        let whole = match b.container {
+            Some(c) => crate::layout::element(page(vm), c)?.content.width,
+            None => crate::layout::viewport(page(vm)).width,
+        };
+        let env = cascade::base(vm, k).env;
+        return super::compute::share(v, &env, whole).map(|n| number(n) + "px");
+    }
+    if &*display == "inline" && !is_replaced(vm, k.0) {
+        return None;
+    }
+    let whole = &*cascade::named(vm, k, "box-sizing") == "border-box";
+    let r = if whole { b.border } else { b.content };
+    // Logical names follow the lines.
+    let across = across != (b.vertical && name.ends_with("-size"));
+    let n = if across { r.width } else { r.height };
+    Some(number(n) + "px")
+}
+fn is_replaced(vm: &mut Vm, n: NodeId) -> bool {
+    let tag = page(vm).dom.local(n);
+    let all = ["img", "iframe", "video", "canvas", "svg", "object", "embed"];
+    tag.is_some_and(|t| all.contains(&&**t))
+}
+
+/// `window.getComputedStyle(element, pseudo)`
+pub fn get_computed(vm: &mut Vm, c: &Call) -> Res<Value> {
+    crate::idl::need(vm, c, 1)?;
+    let v = c.arg(vm, 0);
+    let n = conv::element(vm, v)?;
+    let which = c.arg(vm, 1);
+    let mut number = Some(0);
+    if !which.is_nullish() {
+        let t = conv::text(vm, which)?.to_str();
+        if t.starts_with(':') {
+            let list = kobo_dom::select::parse(&t, &Default::default()).ok();
+            let one = list.filter(|l| l.all.len() == 1);
+            let e = one.and_then(|l| {
+                let s = &l.all[0];
+                let alone = s
+                    .parts
+                    .iter()
+                    .filter(|p| !matches!(p, kobo_dom::select::Part::Any(_)));
+                (alone.count() == 1).then(|| s.element().cloned())?
+            });
+            number = e.map(|e| cascade::pseudo(vm, &e));
+        }
+    }
+    let owner = c.arg(vm, 0);
+    Ok(make(vm, &STYLE_PROPERTIES, Thing::Computed(n, number), owner).into())
+}
+
+/// Changes a block. `f` says whether it did, and only then does anybody hear
+/// of it.
+fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool) -> Res<()> {
+    if let Thing::Style(r) = t {
+        if r.what.body().is_some_and(|b| f(&mut b.change())) {
+            r.touched();
+            super::sheets::changed(vm);
+        }
+        return Ok(());
+    }
+    let Thing::Inline(n) = t else {
+        return Err(dom_error(
+            vm,
+            "NoModificationAllowedError",
+            "Computed styles cannot be written",
+        ));
+    };
+    let n = *n;
+    // A copy, for `cloneNode` and others may still use the old one.
+    let mut block = match inline_block(vm, n) {
+        Some(b) => b.borrow().clone(),
+        None => Block::default(),
+    };
+    if !f(&mut block) {
+        return Ok(());
+    }
+    let text = Text::from(&*block.text());
+    let block = Rc::new(RefCell::new(block));
+    css(vm).inline.insert(n, (text.clone(), block));
+    page(vm).dom.set_attr(n, local_name!("style"), text);
+    crate::changes::settle(vm)
+}
+/// The names in a block, as its numbered properties give them.
+pub fn names(vm: &mut Vm, t: &Thing) -> Vec<Rc<str>> {
+    if let Thing::Computed(n, which) = t {
+        let Some(which) = which.filter(|_| cascade::is_styled(vm, *n)) else {
+            return Vec::new();
+        };
+        let known = props::sorted().iter().map(|i| props::long(*i).name.into());
+        let mut all: Vec<Rc<str>> = known.collect();
+        all.extend(cascade::custom_names(vm, (*n, which)));
+        return all;
+    }
+    read(vm, t, |b| {
+        b.list
+            .iter()
+            .map(|d| match &d.name {
+                Name::Long(i) => props::long(*i).name.into(),
+                Name::Custom(n) => n.clone(),
+            })
+            .collect()
+    })
+}
+
+fn inline(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let n = conv::this_element(vm, c)?;
+    let Some(o) = c.this.as_object() else {
+        return illegal_this(vm);
+    };
+    let slot = page(vm).slots.style;
+    let owner = c.this;
+    same(vm, o, slot, |vm| {
+        Ok(make(vm, &STYLE_PROPERTIES, Thing::Inline(n), owner).into())
+    })
+}
+fn set_inline(vm: &mut Vm, c: &Call) -> Res<Value> {
+    crate::idl::forward(vm, c, "style", "cssText")
+}
+
+// ---- CSSStyleDeclaration ----
+
+fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let t = this_style(vm, c)?;
+    let s = read(vm, &t, Block::text);
+    Ok(vm.new_str(&s))
+}
+fn set_text(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let t = this_style(vm, c)?;
+    let v = c.arg(vm, 0);
+    let v = conv::text(vm, v)?.to_str();
+    change(vm, &t, |b| {
+        let new = block_of(&kobo_dom::token::preprocess(&v), b.holds);
+        b.list = new.list;
+        true
+    })?;
+    Ok(Value::UNDEFINED)
+}
+fn length(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let t = this_style(vm, c)?;
+    let n = names(vm, &t).len();
+    Ok(Value::from_u32(n as u32))
+}
+fn parent_rule(vm: &mut Vm, c: &Call) -> Res<Value> {
+    match thing(vm, c.this) {
+        Some(Thing::Inline(_) | Thing::Computed(..)) => Ok(Value::NULL),
+        Some(Thing::Style(r)) => Ok(super::cssom::rule_object(vm, &r)),
+        _ => illegal_this(vm),
+    }
+}
+fn item(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let t = this_style(vm, c)?;
+    crate::idl::need(vm, c, 1)?;
+    let i = c.arg(vm, 0);
+    let i = conv::unsigned_long(vm, i)?;
+    let names = names(vm, &t);
+    let s = names.get(i as usize).map_or("", |s| s);
+    Ok(vm.new_str(s))
+}
+/// A property's name from a script. Only custom ones care about case.
+fn name_arg(vm: &mut Vm, c: &Call) -> Res<String> {
+    crate::idl::need(vm, c, 1)?;
+    let v = c.arg(vm, 0);
+    let s = conv::text(vm, v)?.to_str();
+    Ok(if s.starts_with("--") {
+        s
+    } else {
+        s.to_ascii_lowercase()
+    })
+}
+fn value(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let t = this_style(vm, c)?;
+    let name = name_arg(vm, c)?;
+    let s = text_of(vm, &t, &name);
+    Ok(vm.new_str(&s))
+}
+fn priority(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let t = this_style(vm, c)?;
+    let name = name_arg(vm, c)?;
+    let yes = read(vm, &t, |b| b.important(&name));
+    Ok(vm.new_str(if yes { "important" } else { "" }))
+}
+fn set_property(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let t = this_style(vm, c)?;
+    crate::idl::need(vm, c, 2)?;
+    let name = name_arg(vm, c)?;
+    let v = c.arg(vm, 1);
+    let v = conv::text_null_empty(vm, v)?.to_str();
+    let p = c.arg(vm, 2);
+    let p = if p.is_undefined() {
+        String::new()
+    } else {
+        conv::text_null_empty(vm, p)?.to_str()
+    };
+    let important = p.eq_ignore_ascii_case("important");
+    let empty = v.trim_matches([' ', '\t', '\n', '\r', '\x0c']).is_empty();
+    change(vm, &t, |b| {
+        if v.is_empty() || (empty && !name.starts_with("--")) {
+            return b.remove(&name);
+        }
+        (important || p.is_empty()) && b.set(&name, &v, important)
+    })?;
+    Ok(Value::UNDEFINED)
+}
+fn remove_property(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let t = this_style(vm, c)?;
+    let name = name_arg(vm, c)?;
+    let was = text_of(vm, &t, &name);
+    change(vm, &t, |b| b.remove(&name))?;
+    Ok(vm.new_str(&was))
+}

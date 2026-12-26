@@ -1,0 +1,518 @@
+//! How narrow and how wide a box can be by what is in it.
+
+use crate::lines::Item;
+use crate::style::{AlignContent, AlignItems, Breaks, FlexDirection, FlexWrap};
+use crate::text::{self, Kind as Piece_};
+use crate::tracks::is_share;
+use crate::{Ask, Flow, Id, Kind, Len, Room, PAGE};
+
+impl Flow {
+    /// The narrowest and the widest border box along an axis that the contents
+    /// ask for. The size the style names does not count here.
+    pub(crate) fn wide(&mut self, id: Id, axis: usize) -> [f32; 2] {
+        if let Some(w) = self.node(id).wide[axis] {
+            return w;
+        }
+        // Those that share out room among tracks take more of the stack.
+        let look = &self.node(id).look;
+        let by = match look.display.is_grid() || look.display.is_flex() || look.columns.is_some() {
+            true => 3,
+            false => 1,
+        };
+        let w = self.deeper(by, |flow| flow.wide_now(id, axis));
+        if !self.cut {
+            self.node_mut(id).wide[axis] = Some(w);
+        }
+        w
+    }
+    fn wide_now(&mut self, id: Id, axis: usize) -> [f32; 2] {
+        let look = self.node(id).look.clone();
+        let e = self.edges(id, None);
+        let inner = e.inner_along(axis);
+        let ask = |room: Room| {
+            let mut rooms = [Room::Most; 2];
+            rooms[axis] = room;
+            Ask {
+                known: [None; 2],
+                room: rooms,
+                whole: [None; 2],
+                own: false,
+                lift: 0.0,
+                loose: false,
+            }
+        };
+        if matches!(self.node(id).kind, Kind::Replaced(_)) {
+            let mut a = ask(Room::Most);
+            // A height that is named says how wide it is.
+            let other = 1 - axis;
+            let whole = self.known_height(id, other);
+            a.known[other] = self.named(id, look.size[other], other, whole, &e);
+            if a.known[other].is_none() && whole.is_some() && self.is_stretched(id, other) {
+                a.known[other] = whole.map(|w| w - e.margin_along(other));
+            }
+            let w = self.replaced(id, a).size[axis];
+            // One that is a share of what is around it may get as small as that
+            // does.
+            let shrinks = [look.size[axis], look.max[axis]]
+                .iter()
+                .any(|l| is_share(*l));
+            return [if shrinks { inner.min(w) } else { w }, w];
+        }
+        if look.ignores_contents[axis] || look.skips_contents {
+            return [inner + look.instead[axis]; 2];
+        }
+        if look.display.is_table() && axis == 0 {
+            return self.table_wide(id);
+        }
+        if look.display.is_grid() && look.mode.line() == axis {
+            return self.grid_wide(id);
+        }
+        if look.display.is_flex() && look.mode.line() == axis {
+            return self.flex_wide(id);
+        }
+        if look.display.is_flex() || look.display.is_grid() {
+            let most = self.size_of(id, ask(Room::Most)).size[axis];
+            let least = self.size_of(id, ask(Room::Least)).size[axis];
+            return [least.min(most), most.max(least)];
+        }
+        if look.mode.line() != axis || look.display.is_table() {
+            let s = self.size_of(id, ask(Room::Most)).size[axis];
+            return [s, s];
+        }
+        let kids = self.flow_boxes(id);
+        let [mut least, mut most] = self.wide_kids(id, &kids, axis);
+        if let Some((count, width)) = look.columns {
+            let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(look.font.size);
+            let n = f32::from(count.unwrap_or(1).max(1));
+            if let Some(w) = width {
+                least = least.min(w);
+                most = most.max(w);
+            }
+            most = most * n + gap * (n - 1.0);
+        }
+        [least + inner, most + inner]
+    }
+    /// How high the box around one is, where the styles alone tell that: shares
+    /// of it are known before anything is laid out.
+    fn known_height(&self, id: Id, axis: usize) -> Option<f32> {
+        if axis != 1 || self.node(id).look.is_out() {
+            return None;
+        }
+        // In a grid they are shares of an area. That is as high as the grid for a
+        // drawing that is alone in it and has a shape only.
+        let up = self.node(id).parent;
+        if up != PAGE && self.node(up).look.display.is_grid() {
+            let n = self.node(up);
+            let has_size = !matches!(&self.node(id).kind,
+                Kind::Replaced(natural) if natural.size == [None; 2]);
+            let sides = n.look.tracks.as_ref().and_then(|t| t.align_content);
+            let is_alone = n.kids.len() == 1;
+            if has_size || !is_alone || !matches!(sides, None | Some(AlignContent::Stretch)) {
+                return None;
+            }
+        }
+        // Shares of shares, up to one that is so many pixels high.
+        let mut shares = Vec::new();
+        let mut at = self.node(id).parent;
+        let mut whole = loop {
+            if at == PAGE || shares.len() > 16 {
+                return None;
+            }
+            let n = self.node(at);
+            if !matches!(n.kind, Kind::Anonymous) {
+                match n.look.size[1] {
+                    Len::Px(h) => {
+                        let e = self.edges(at, None);
+                        let inner = e.inner_along(1);
+                        break if n.look.border_box { h - inner } else { h };
+                    }
+                    l if is_share(l) && !n.look.is_out() => shares.push(at),
+                    _ => return None,
+                }
+            }
+            at = n.parent;
+        };
+        for id in shares.into_iter().rev() {
+            let l = self.node(id).look.size[1];
+            let e = self.edges(id, None);
+            let inner = e.inner_along(1);
+            whole = self.len(l, Some(whole))?;
+            if self.node(id).look.border_box {
+                whole -= inner;
+            }
+        }
+        Some(whole.max(0.0))
+    }
+    /// Whether an item is as high as the row it stands in.
+    fn is_stretched(&self, id: Id, axis: usize) -> bool {
+        let n = self.node(id);
+        if n.parent == PAGE || !n.look.size[axis].is_auto() {
+            return false;
+        }
+        let up = &self.node(n.parent).look;
+        let own = n.look.tracks.as_ref().and_then(|t| t.align_self);
+        let all = up
+            .tracks
+            .as_ref()
+            .map(|t| (t.align_items, t.wrap, t.direction));
+        let (items, wrap, direction) = all.unwrap_or_default();
+        up.display.is_flex()
+            && up.mode.line() != axis
+            && wrap == FlexWrap::NoWrap
+            && matches!(direction, FlexDirection::Row | FlexDirection::RowReverse)
+            && matches!(own.or(items), None | Some(AlignItems::Stretch))
+            && !n.look.margin[0].is_auto()
+            && !n.look.margin[2].is_auto()
+    }
+    /// The size of a box with its margins, as it counts for the one around it.
+    pub(crate) fn wide_outside(&mut self, id: Id, axis: usize) -> [f32; 2] {
+        let look = self.node(id).look.clone();
+        let e = self.edges(id, None);
+        let margin = e.margin_along(axis);
+        let named = match look.size[axis] {
+            Len::MinContent => Some(self.wide(id, axis)[0]),
+            Len::MaxContent => Some(self.wide(id, axis)[1]),
+            Len::Px(_) => self.named(id, look.size[axis], axis, None, &e),
+            _ => None,
+        };
+        let is_shown = matches!(self.node(id).kind, Kind::Replaced(_));
+        let [mut least, mut most] = match named {
+            Some(w) if is_shown && is_share(look.max[axis]) => [e.inner_along(axis).min(w), w],
+            Some(w) => [w, w],
+            None => {
+                let ratio = look.ratio.filter(|_| look.size[axis].is_auto());
+                let other = 1 - axis;
+                let by_ratio = ratio.and_then(|r| {
+                    let h = self.named(id, look.size[other], other, None, &e)?;
+                    Some(crate::block::across_ratio(
+                        h,
+                        r.0,
+                        axis,
+                        look.border_box,
+                        &e,
+                    ))
+                });
+                match by_ratio {
+                    Some(w) => [w, w],
+                    None => {
+                        let w = self.wide(id, axis);
+                        // A share of what is not known yet can be nothing.
+                        let share = matches!(look.size[axis], Len::Part(_) | Len::Math(_));
+                        match share && matches!(self.node(id).kind, Kind::Replaced(_)) {
+                            true => [0.0, w[1]],
+                            false => w,
+                        }
+                    }
+                }
+            }
+        };
+        let (low, high) = self.bounds(id, axis, None, &e);
+        // What fits the contents is, where there is no room, as narrow as they
+        // can be.
+        let (mut low_least, mut high_least) = (low, high);
+        if look.min[axis] == Len::FitContent || look.max[axis] == Len::FitContent {
+            let narrow = self.wide(id, axis)[0];
+            if look.min[axis] == Len::FitContent {
+                low_least = narrow;
+            }
+            if look.max[axis] == Len::FitContent {
+                high_least = narrow;
+            }
+        }
+        least = least.min(high_least).max(low_least);
+        most = most.min(high).max(low);
+        [(least + margin).max(0.0), (most + margin).max(0.0)]
+    }
+    fn wide_kids(&mut self, id: Id, kids: &[Id], axis: usize) -> [f32; 2] {
+        let (mut least, mut most) = (0.0f32, 0.0f32);
+        let mut floats = 0.0;
+        let mut i = 0;
+        while i < kids.len() {
+            let k = kids[i];
+            let look = self.node(k).look.clone();
+            i += 1;
+            if look.is_out() {
+                continue;
+            }
+            if look.floats() {
+                let w = self.wide_outside(k, axis);
+                least = least.max(w[0]);
+                if look.clear.left || look.clear.right {
+                    floats = 0.0;
+                }
+                floats += w[1];
+                most = most.max(floats);
+                continue;
+            }
+            if !self.is_inline(k) {
+                let w = self.wide_outside(k, axis);
+                least = least.max(w[0]);
+                match self.is_closed(k, self.node(id).look.mode) {
+                    true => most = most.max(w[1] + floats),
+                    false => most = most.max(w[1]),
+                }
+                if look.clear.left || look.clear.right {
+                    floats = 0.0;
+                }
+                continue;
+            }
+            let from = i - 1;
+            while i < kids.len() {
+                let look = &self.node(kids[i]).look;
+                if !(look.is_out() || look.floats() || self.is_inline(kids[i])) {
+                    break;
+                }
+                i += 1;
+            }
+            let w = self.wide_lines(id, &kids[from..i], axis, floats);
+            least = least.max(w[0]);
+            most = most.max(w[1]);
+        }
+        [least, most]
+    }
+    /// The widest of some letters of a text.
+    fn widest_letter(&self, id: Id, from: u32, to: u32) -> f32 {
+        let n = self.node(id);
+        let Kind::Text(text) = &n.kind else {
+            return 0.0;
+        };
+        let part = text.get(from as usize..to as usize).unwrap_or("");
+        let mut room = [0; 4];
+        part.chars()
+            .map(|c| text::width(&*self.fonts, &n.look.font, c.encode_utf8(&mut room)))
+            .fold(0.0, f32::max)
+    }
+    fn wide_lines(&mut self, id: Id, kids: &[Id], axis: usize, mut floats: f32) -> [f32; 2] {
+        let owner = self.node(id).look.clone();
+        let indent = self.len(owner.indent, None).unwrap_or(0.0);
+        let mut most = 0.0f32;
+        // What cannot be parted so far, and the line as a whole.
+        let mut word = Unparted::new(indent);
+        let mut line = indent;
+        let mut space = 0.0;
+        let mut starts = true;
+        let mut held = 0.0;
+        let (mut last, mut wraps) = ([None; 2], false);
+        // The text that ends right here, and where.
+        let mut beside: Option<(Id, u32)> = None;
+        for item in self.items(kids) {
+            if !matches!(item, Item::Open(_) | Item::Close(_) | Item::Text(..)) {
+                beside = None;
+            }
+            match item {
+                Item::Open(k) | Item::Close(k) => {
+                    if matches!(item, Item::Close(_)) {
+                        wraps = self.wraps_after(k);
+                    }
+                    let mode = self.node(k).look.mode;
+                    let e = self.edges(k, None);
+                    let (m, inner) = (mode.sides(e.margin), mode.sides(e.inner()));
+                    let w = match item {
+                        Item::Open(_) => m.start + inner.start,
+                        _ => m.end + inner.end,
+                    };
+                    word.wide += w;
+                    line += w;
+                    if w != 0.0 {
+                        beside = None;
+                    }
+                }
+                Item::Text(k, at) => {
+                    let all = self.pieces(k);
+                    let mut p = all[at as usize];
+                    let is_within = at > 0 && at as usize + 1 < all.len();
+                    if self.is_tab(k, p.from) {
+                        p.width = text::tab(&*self.fonts, &self.node(k).look, line + space);
+                    }
+                    if p.kind != Piece_::Word {
+                        last = [None; 2];
+                    }
+                    let look = self.node(k).look.clone();
+                    if let (Some(b), true) = (beside.filter(|_| !starts), at == 0) {
+                        let more = self.nearness(b, k);
+                        line += more;
+                        if space == 0.0 {
+                            word.wide += more;
+                        }
+                    }
+                    beside = Some((k, p.to));
+                    match p.kind {
+                        Piece_::Break => {
+                            word.next_line();
+                            most = most.max(line + floats);
+                            (line, space, held) = (0.0, 0.0, 0.0);
+                            starts = true;
+                        }
+                        Piece_::Space => {
+                            if look.space.collapse {
+                                if look.space.wrap && held > 0.0 {
+                                    word.may_part(is_within, std::mem::take(&mut held));
+                                }
+                                if starts || space > 0.0 {
+                                    continue;
+                                }
+                                space = p.width;
+                                // One that ends the text takes no room, so it
+                                // is up to what comes next.
+                                if !look.space.wrap {
+                                    held = p.width;
+                                    continue;
+                                }
+                            } else {
+                                line += space + p.width;
+                                space = 0.0;
+                            }
+                            if look.space.wrap {
+                                word.may_part(is_within, p.width);
+                            } else {
+                                word.wide += p.width;
+                            }
+                        }
+                        Piece_::Word => {
+                            let splits = (p.splits && look.space.wrap)
+                                || (at == 0
+                                    && self.parts_before(if wraps { last } else { [None; 2] }, k));
+                            let is_soft = last[1] == Some('\u{ad}');
+                            last = self.letters_before(k, p.to);
+                            wraps = look.space.wrap;
+                            word.wide += std::mem::take(&mut held);
+                            if splits {
+                                if is_soft {
+                                    word.wide += text::hyphen(&*self.fonts, &look);
+                                }
+                                word.may_part(at > 0, 0.0);
+                            }
+                            let cuts =
+                                look.space.wrap && (look.cut_words.1 || look.breaks == Breaks::All);
+                            if cuts {
+                                let letter = self.widest_letter(k, p.from, p.to);
+                                word.add_letters(p.width, letter.min(p.width));
+                            } else {
+                                let ends = match look.space.wrap {
+                                    true => self.syllables(k, p.from, p.to),
+                                    false => Vec::new(),
+                                };
+                                let mut from = p.from;
+                                for end in ends {
+                                    word.wide += self.width_of(k, from, end)
+                                        + text::hyphen(&*self.fonts, &look);
+                                    word.may_part(true, 0.0);
+                                    from = end;
+                                }
+                                word.wide += match from == p.from {
+                                    true => p.width,
+                                    false => self.width_of(k, from, p.to),
+                                };
+                                word.has_letters = true;
+                            }
+                            line += space + p.width;
+                            (space, starts) = (0.0, false);
+                        }
+                    }
+                }
+                Item::Atom(k) => {
+                    word.wide += std::mem::take(&mut held);
+                    let is_kept = text::keeps(std::mem::take(&mut last)[1]);
+                    let w = self.wide_outside(k, axis);
+                    if owner.space.wrap && !is_kept {
+                        word.may_part(false, 0.0);
+                    }
+                    word.wide += w[0];
+                    if owner.space.wrap {
+                        word.may_part(false, 0.0);
+                    }
+                    line += space + w[1];
+                    (space, starts) = (0.0, false);
+                }
+                Item::Float(k) => {
+                    let w = self.wide_outside(k, axis);
+                    word.least = word.least.max(w[0]);
+                    floats += w[1];
+                }
+                Item::Out(_) => {}
+                Item::Break(_) => {
+                    word.next_line();
+                    most = most.max(line + floats);
+                    (line, space, held) = (0.0, 0.0, 0.0);
+                    starts = true;
+                }
+                Item::MayBreak => word.may_part(false, 0.0),
+                Item::Block(k) => {
+                    word.next_line();
+                    most = most.max(line + floats);
+                    (line, space, held) = (0.0, 0.0, 0.0);
+                    starts = true;
+                    let w = self.wide_outside(k, axis);
+                    word.least = word.least.max(w[0]);
+                    most = most.max(w[1]);
+                }
+            }
+        }
+        word.next_line();
+        [word.least, most.max(line + floats)]
+    }
+}
+
+/// What of a line cannot be parted so far, for the least width of lines.
+///
+/// A first line that begins far before its box has room there, and takes as
+/// many words of a text as go into it. That is how pages hide the words of a
+/// button.
+struct Unparted {
+    /// Where it ends, from where the lines begin.
+    wide: f32,
+    has_letters: bool,
+    /// Where it began, as long as the first line has room before the box, and
+    /// whether there is anything before it in that line.
+    before: Option<(f32, bool)>,
+    /// The widest one so far.
+    least: f32,
+}
+impl Unparted {
+    fn new(indent: f32) -> Unparted {
+        Unparted {
+            wide: indent,
+            has_letters: false,
+            before: (indent < 0.0).then_some((indent, false)),
+            least: 0.0,
+        }
+    }
+    /// The line may end here, before a space so wide. What comes after it in
+    /// the same text may go on in the room before the box.
+    fn may_part(&mut self, is_within: bool, space: f32) {
+        self.has_letters = false;
+        if self.before.is_some() && self.wide <= 0.0 {
+            self.wide = if is_within { self.wide + space } else { 0.0 };
+            self.before = is_within.then_some((self.wide, true));
+            return;
+        }
+        let own = match self.before.take() {
+            // It goes to the next line, since there is not room enough.
+            Some((from, true)) => self.wide - from,
+            _ => self.wide,
+        };
+        self.least = self.least.max(own);
+        self.wide = 0.0;
+    }
+    /// A word that may be parted between any two letters.
+    fn add_letters(&mut self, all: f32, widest: f32) {
+        let is_first = !std::mem::replace(&mut self.has_letters, true);
+        if self.before.is_some() {
+            if self.wide + all <= 0.0 {
+                self.wide += all;
+                return;
+            }
+            // What does not fit into the room goes to the next lines.
+            (self.wide, self.before) = (widest, None);
+        } else if is_first {
+            // Borders and the like stay with the first letter.
+            self.least = self.least.max(self.wide + widest);
+            self.wide = widest;
+        } else {
+            self.wide = self.wide.max(widest);
+        }
+    }
+    fn next_line(&mut self) {
+        self.may_part(false, 0.0);
+    }
+}

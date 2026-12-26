@@ -1,0 +1,1791 @@
+//! What styles an element has: which rules are for it, which of their values
+//! win, and what those come to.
+//!
+//! Nothing is worked out before it is asked for. An element's rules are found
+//! once, its values one by one. [`super::matching`] finds the rules, and what
+//! a change makes of them.
+
+use super::color::{self, Around, Rgba, BLACK};
+use super::compute;
+use super::containers;
+use super::customs::{Customs, Known};
+use super::decl::{self, Decl, Name, Val};
+use super::fill::{fill, Look, Stop};
+use super::grammar::WIDE;
+use super::index::{self, Bloom, Index, Tree};
+use super::lays;
+use super::matching::{
+    customs_in, fresh, groups, rules_of, Asks, Group, Hit, Kept, Owed, Question, Shared,
+};
+use super::matching::{Source, LAYS, SLOW};
+use super::objects::SharedBlock;
+use super::props::{self, Prop};
+use super::registry::Registered;
+use super::rules::Rule;
+use super::value::{Env, Letters};
+use crate::page::{page, Page, Part};
+use crate::ui::Touched;
+use kobo_dom::select::PseudoElement;
+use kobo_dom::{local_name, NodeId};
+use kobo_flow::style::Font;
+use kobo_flow::Fonts;
+use kobo_js::shape::QuickMap;
+use kobo_js::Vm;
+use std::any::Any;
+use std::cell::{OnceCell, RefCell};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::rc::{Rc, Weak};
+
+/// An element, or one of its pseudo-elements by a number.
+pub type Key = (NodeId, u16);
+
+/// What orders two declarations; the greater wins.
+type Weight = (bool, u8, i8, bool, u32, u32, u32, (u32, u32), u32);
+
+/// What of an element its other values and its children build on.
+pub struct Base {
+    pub env: Env,
+    pub color: Rgba,
+    pub dark: bool,
+    pub mode: Mode,
+    pub weight: f64,
+    /// So many times that of the font is the height of lines, and is so for
+    /// what is within too. `None` where it is a length.
+    lines: Option<f64>,
+    family: Rc<str>,
+    size: Size,
+}
+struct OwnFont {
+    family: Rc<str>,
+    weight: f64,
+    size: Size,
+}
+/// How the size of a font was told.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Size {
+    /// By a word such as `medium`, of which this is the number.
+    Word(usize),
+    /// As a share of one that was told by a word.
+    Share,
+    /// As a length.
+    Fixed,
+}
+/// Which way lines and letters go.
+#[derive(Clone, Copy, Default)]
+pub struct Mode {
+    pub vertical: bool,
+    /// Lines begin at the right, for vertical ones.
+    pub block_from_far: bool,
+    /// Letters go from the bottom up.
+    pub upward: bool,
+    pub right_to_left: bool,
+}
+
+/// What the values of an element, or of a pseudo-element, come to, as far as
+/// somebody asked. Elements side by side for which the same rules count share
+/// one of these, and so do those in them.
+#[derive(Default)]
+pub struct Done {
+    group: Rc<Group>,
+    customs: RefCell<Option<Rc<Customs>>>,
+    base: OnceCell<Rc<Base>>,
+    /// By the number of the longhand.
+    values: RefCell<Vec<(u16, Rc<str>)>>,
+    /// Those of what is right within, by the rules and the pseudo-element.
+    within: RefCell<QuickMap<usize, Vec<(u16, Weak<Done>)>>>,
+}
+impl Done {
+    fn customs(&self) -> Option<Rc<Customs>> {
+        self.customs.borrow().clone()
+    }
+    fn value(&self, p: u16) -> Option<Rc<str>> {
+        let all = self.values.borrow();
+        let at = all.binary_search_by_key(&p, |v| v.0).ok()?;
+        Some(all[at].1.clone())
+    }
+    fn keep(&self, p: u16, v: Rc<str>) {
+        let mut all = self.values.borrow_mut();
+        match all.binary_search_by_key(&p, |v| v.0) {
+            Ok(at) => all[at].1 = v,
+            Err(at) => all.insert(at, (p, v)),
+        }
+    }
+    /// The one for what is within and has these rules.
+    fn one_within(&self, group: &Rc<Group>, which: u16) -> Rc<Done> {
+        let mut all = self.within.borrow_mut();
+        let of = Rc::as_ptr(group) as usize;
+        if all.len() >= 64 && all.len().is_power_of_two() && !all.contains_key(&of) {
+            all.retain(|_, l| {
+                l.retain(|d| d.1.strong_count() > 0);
+                !l.is_empty()
+            });
+        }
+        let list = all.entry(of).or_default();
+        let old = list.iter().find(|d| d.0 == which);
+        if let Some(d) = old.and_then(|d| d.1.upgrade()) {
+            return d;
+        }
+        let d = Rc::new(Done {
+            group: group.clone(),
+            ..Done::default()
+        });
+        list.retain(|d| d.0 != which);
+        list.push((which, Rc::downgrade(&d)));
+        d
+    }
+}
+
+type Alike = (*const Group, Option<*const Customs>);
+type OfAlike = (Rc<Group>, Option<Rc<Customs>>, Rc<Known>);
+/// See the fields; most of them are the business of [`super::matching`].
+#[derive(Default)]
+pub struct Styles {
+    /// The tree, the states, the sheets and the window these are for.
+    pub(super) of: (u64, u64, u64, u32, u32),
+    /// See [`sheets::Sheets::whole`].
+    pub(super) whole: u64,
+    /// The rules of each document and shadow tree.
+    pub(super) trees: HashMap<NodeId, Tree>,
+    pub(super) usual: Option<Rc<Index>>,
+    pub(super) in_quirks: Option<Rc<Index>>,
+    /// What is known of the elements that are in a document.
+    pub(super) kept: QuickMap<NodeId, Kept>,
+    /// The same of others, which any change forgets.
+    pub(super) loose: QuickMap<NodeId, Kept>,
+    pub(super) shared: Shared,
+    /// Blocks made of attributes, by what is in them.
+    pub(super) hints: QuickMap<u64, Vec<SharedBlock>>,
+    /// Elements whose direction hangs on the text in them.
+    pub(super) by_text: HashSet<NodeId>,
+    /// Elements for which there are rules that ask a container, whether the
+    /// answer was the right one or not, and those whose animations go by custom
+    /// properties. Their rules hang on values from further out.
+    pub(super) asking: HashSet<NodeId>,
+    /// The elements the person points at or that have the focus.
+    pub(super) touched: Option<Rc<Touched>>,
+    pub(super) blooms: RefCell<QuickMap<NodeId, Bloom>>,
+    pub(super) asks: Asks,
+    /// Custom properties by the rules they are from and what is further out.
+    /// Both are held, so that no others get their places.
+    pub(super) alike: HashMap<Alike, (OfAlike, Rc<Customs>)>,
+    /// The same for elements that differ further out in what does not matter.
+    pub(super) made: HashMap<*const Group, Made>,
+    /// See [`read_filled`].
+    read: HashMap<(Prop, String), Option<Rc<decl::Set>>>,
+    /// Work that a script was ended in.
+    pub(super) owed: Option<Owed>,
+    pub(super) questions: Option<Rc<QuickMap<usize, Question>>>,
+    /// What lies over the page.
+    pub(super) top: Vec<NodeId>,
+    /// Elements that may be laid out otherwise since that was asked last.
+    /// `None` is for all of them.
+    pub(super) turned: Option<Vec<NodeId>>,
+    /// The properties with a type that a document knows.
+    known: HashMap<NodeId, Rc<Known>>,
+    pub(super) shown: HashMap<NodeId, bool>,
+    pub(super) styled: Option<(NodeId, bool)>,
+    pub(super) pseudos: Vec<Rc<PseudoElement>>,
+    /// Properties that scripts have registered.
+    pub registered: Vec<Registered>,
+    /// What tells how large letters are.
+    fonts: Option<Rc<dyn Fonts>>,
+}
+impl Part for Styles {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.trees.retain(|n, _| !gone(*n));
+        self.questions = None;
+        self.kept.retain(|n, _| !gone(*n));
+        self.asks.retain(|n| !gone(n));
+        if let Some(o) = &mut self.owed {
+            o.freed(gone);
+        }
+        self.known.retain(|n, _| !gone(*n));
+        self.by_text.retain(|n| !gone(*n));
+        self.asking.retain(|n| !gone(*n));
+        self.top.retain(|n| !gone(*n));
+        if let Some(t) = &mut self.turned {
+            t.retain(|n| !gone(*n));
+        }
+        self.loose.clear();
+        self.touched = None;
+        self.alike.clear();
+        self.made.clear();
+        self.blooms.get_mut().clear();
+        self.shown.clear();
+        self.styled = None;
+    }
+}
+/// More elements than this that have to be laid out anew need no list.
+const TURNED: usize = 1 << 15;
+impl Styles {
+    /// Forgets everything about elements.
+    pub(super) fn forget(&mut self) {
+        self.kept.clear();
+        self.loose.clear();
+        self.shared = Shared::default();
+        self.hints.clear();
+        self.by_text.clear();
+        self.asking.clear();
+        self.blooms.get_mut().clear();
+        self.asks.clear();
+        self.touched = None;
+        self.alike.clear();
+        self.made.clear();
+        self.owed = None;
+        self.questions = None;
+        self.known.clear();
+        self.shown.clear();
+        self.styled = None;
+        self.turned = None;
+    }
+    /// Notes that an element may be laid out otherwise.
+    pub(super) fn turn(&mut self, n: NodeId) {
+        if let Some(all) = &mut self.turned {
+            all.push(n);
+            if all.len() > TURNED {
+                self.turned = None;
+            }
+        }
+    }
+    fn done_of(&self, k: Key) -> Option<&Rc<Done>> {
+        let kept = self.kept.get(&k.0).or_else(|| self.loose.get(&k.0))?;
+        kept.done.iter().find(|d| d.0 == k.1).map(|d| &d.1)
+    }
+    fn customs_of(&self, k: Key) -> Option<Rc<Customs>> {
+        self.done_of(k)?.customs()
+    }
+    fn base_of(&self, k: Key) -> Option<Rc<Base>> {
+        self.done_of(k)?.base.get().cloned()
+    }
+}
+/// Those of the version the styles are for.
+pub(super) fn touched(vm: &mut Vm) -> Rc<Touched> {
+    if let Some(t) = &styles(vm).touched {
+        return t.clone();
+    }
+    let t = Rc::new(Touched::of(page(vm)));
+    styles(vm).touched = Some(t.clone());
+    t
+}
+pub fn styles(vm: &mut Vm) -> &mut Styles {
+    page(vm).part::<Styles>()
+}
+
+// ---- Which rules are for an element ----
+
+/// The number of a pseudo-element, given out as they are met.
+pub fn pseudo(vm: &mut Vm, p: &Rc<PseudoElement>) -> u16 {
+    index::number(&mut styles(vm).pseudos, p)
+}
+pub fn pseudo_name(vm: &mut Vm, i: u16) -> Option<Rc<PseudoElement>> {
+    let i = usize::from(i).checked_sub(1)?;
+    styles(vm).pseudos.get(i).cloned()
+}
+fn group(vm: &mut Vm, k: Key) -> Rc<Group> {
+    let all = groups(vm, k.0);
+    let own = all.iter().find(|g| g.0 == k.1);
+    own.map_or_else(no_rules, |g| g.1.clone())
+}
+fn no_rules() -> Rc<Group> {
+    thread_local! {
+        static NONE: Rc<Group> = Rc::default();
+    }
+    NONE.with(Rc::clone)
+}
+/// The place for the values of an element. Those further out have theirs then
+/// too.
+/// What an element has its values from. It is another one as soon as any of
+/// them may be another.
+pub fn held(vm: &mut Vm, k: Key) -> Rc<dyn Any> {
+    fresh(vm);
+    done(vm, k)
+}
+fn done(vm: &mut Vm, k: Key) -> Rc<Done> {
+    if let Some(d) = styles(vm).done_of(k) {
+        return d.clone();
+    }
+    let mut last = None;
+    for k in line(vm, k, |s, k| s.done_of(*k).is_some()) {
+        let group = group(vm, k);
+        let up = above(vm, k);
+        let outer = up.and_then(|u| styles(vm).done_of(u).cloned());
+        let own = outer.filter(|_| may_share(vm, k, &group));
+        let d = match own {
+            Some(o) => o.one_within(&group, k.1),
+            None => Rc::new(Done {
+                group,
+                ..Done::default()
+            }),
+        };
+        let connected = page(vm).dom.node(k.0).connected;
+        if let Some(kept) = styles(vm).kept_of(connected).get_mut(&k.0) {
+            kept.done.push((k.1, d.clone()));
+        }
+        last = Some(d);
+    }
+    last.unwrap_or_default()
+}
+/// Whether all that has the same rules in the same place has the same values:
+/// not what lies over the page, nor what closed `details` leave out, nor what
+/// may be a container, whose size is its own.
+fn may_share(vm: &mut Vm, k: Key, group: &Group) -> bool {
+    if k.1 != 0 {
+        return true;
+    }
+    if group.names().has(props::id("container-type")) {
+        return false;
+    }
+    let p = page(vm);
+    let up = p.dom.parent(k.0);
+    let in_details = up.is_some_and(|u| p.dom.is_html(u, &local_name!("details")));
+    !in_details && !crate::popover::in_top_layer(p, k.0)
+}
+
+// ---- What hides an element ----
+
+/// It or what is in it is not shown at all, it is placed on its own, it may be
+/// cut off to next to nothing.
+const GONE: u8 = 1;
+const PLACED: u8 = 2;
+const CUT: u8 = 4;
+
+/// What declarations may do to keep an element from being seen. Those whose
+/// value is only known at the element may do anything.
+pub(super) fn hiding(b: &decl::Block) -> u8 {
+    let mut out = 0;
+    for d in &b.list {
+        let Name::Long(p) = d.name else { continue };
+        let what = match props::long(p).name {
+            "display" | "visibility" => GONE,
+            "position" => PLACED,
+            "clip" | "clip-path" | "width" | "height" | "inline-size" | "block-size" => CUT,
+            _ => continue,
+        };
+        let harmless = match &d.val {
+            Val::Text(t) if WIDE.iter().any(|w| **w == **t) => false,
+            Val::Text(t) => match what {
+                GONE => !matches!(&**t, "none" | "hidden"),
+                PLACED => !matches!(&**t, "absolute" | "fixed"),
+                _ => {
+                    let other = |unit: &str| {
+                        let number = t.strip_suffix(unit).and_then(|n| n.parse::<f64>().ok());
+                        number.is_some_and(|n| n != 1.0)
+                    };
+                    &**t == "auto" || &**t == "none" || other("px") || other("%")
+                }
+            },
+            _ => false,
+        };
+        if !harmless {
+            out |= what;
+        }
+    }
+    out
+}
+/// Whether an element, whose parent is shown, may be hidden: `false` where no
+/// declaration for it does that. This needs none of its values.
+pub fn may_be_hidden(vm: &mut Vm, n: NodeId) -> bool {
+    fresh(vm);
+    let all = group(vm, (n, 0)).marks();
+    all & GONE != 0 || all & (PLACED | CUT) == PLACED | CUT
+}
+
+// ---- What the layout has to know ----
+
+/// The rules for an element that have a say in its layout.
+pub struct Moving {
+    group: Rc<Group>,
+    /// See [`lays::made_by`].
+    pub made: u8,
+}
+impl Moving {
+    /// See [`Group::key`].
+    pub fn key(&self, more: u64) -> u64 {
+        let mut h = DefaultHasher::new();
+        (more, self.group.key()).hash(&mut h);
+        h.finish()
+    }
+    /// See [`Group::moving`].
+    pub fn names(&self) -> (Rc<[u16]>, bool) {
+        self.group.moving()
+    }
+}
+pub fn moving(vm: &mut Vm, k: Key) -> Moving {
+    fresh(vm);
+    let all = groups(vm, k.0);
+    let mut made = 0;
+    for (which, g) in all.iter() {
+        if *which != k.1 && g.marks() & LAYS != 0 {
+            let name = pseudo_name(vm, *which);
+            made |= lays::made_by(name.as_ref());
+        }
+    }
+    Moving {
+        group: group(vm, k),
+        made,
+    }
+}
+/// The elements whose rules that move boxes are others since this was asked
+/// last. `None` is for all of them.
+pub fn turned(vm: &mut Vm) -> Option<Vec<NodeId>> {
+    fresh(vm);
+    styles(vm).turned.replace(Vec::new())
+}
+/// The `@font-face` rules in force in a document.
+pub fn faces(vm: &mut Vm, doc: NodeId) -> Vec<Rc<Rule>> {
+    fresh(vm);
+    let all = rules_of(vm, doc);
+    all.iter().flat_map(|r| r.faces.iter().cloned()).collect()
+}
+/// The `@font-feature-values` rules in force in a document.
+pub fn font_features(vm: &mut Vm, doc: NodeId) -> Vec<Rc<Rule>> {
+    let all = rules_of(vm, doc);
+    all.iter()
+        .flat_map(|r| r.features.iter().cloned())
+        .collect()
+}
+/// The `@position-try` rule with a name that is in force in a document.
+pub fn position_try(vm: &mut Vm, doc: NodeId, name: &str) -> Option<Rc<Rule>> {
+    fresh(vm);
+    let all = rules_of(vm, doc);
+    all.iter().rev().find_map(|r| r.tries.get(name).cloned())
+}
+/// The number of what the sheets and the window are now.
+pub fn sheets_now(vm: &mut Vm) -> (u64, u32, u32) {
+    fresh(vm);
+    let of = styles(vm).of;
+    (of.2, of.3, of.4)
+}
+/// Everything is worked out anew.
+#[cfg(test)]
+pub fn forget_all(vm: &mut Vm) {
+    styles(vm).forget();
+}
+/// Works everything about one document out anew, as after its frame has
+/// another size: rules for such a window hold in there, and lengths may be
+/// shares of it. Tells which elements it knew of.
+pub fn forget_in(p: &mut Page, doc: NodeId) -> Vec<NodeId> {
+    let dom = &p.dom;
+    let Some(s) = p.part_ref::<Styles>() else {
+        return Vec::new();
+    };
+    let is_in = |n: &&NodeId| dom.node(**n).doc == doc;
+    let trees: Vec<NodeId> = s.trees.keys().filter(is_in).copied().collect();
+    let known = s.kept.keys().chain(s.loose.keys());
+    let all: Vec<NodeId> = known.filter(is_in).copied().collect();
+    let s = p.part::<Styles>();
+    for r in &trees {
+        s.trees.remove(r);
+    }
+    for n in &all {
+        s.kept.remove(n);
+        s.loose.remove(n);
+        s.by_text.remove(n);
+        s.asking.remove(n);
+        s.shown.remove(n);
+    }
+    let gone: HashSet<NodeId> = all.iter().copied().collect();
+    s.asks.retain(|n| !gone.contains(&n));
+    s.questions = None;
+    s.styled = None;
+    all
+}
+/// Lengths in the size of letters go by these fonts.
+pub fn measure_by(p: &mut Page, fonts: Option<Rc<dyn Fonts>>) {
+    p.part::<Styles>().fonts = fonts;
+    forget_values(p);
+}
+fn letters(vm: &mut Vm, family: &str, weight: f64) -> Option<Letters> {
+    let fonts = styles(vm).fonts.as_ref()?;
+    let font = Font {
+        family: family.to_ascii_lowercase().into(),
+        weight: weight as f32,
+        ..Font::default()
+    };
+    let [ex, ch, cap] = fonts.letters(&font)?.map(f64::from);
+    Some(Letters { ex, ch, cap })
+}
+/// The same, for when letters have another size.
+pub fn forget_values(p: &mut Page) {
+    p.part::<Styles>().forget();
+}
+/// The custom properties of an element, as one set that can be compared.
+pub fn all_customs(vm: &mut Vm, k: Key) -> Rc<Customs> {
+    fresh(vm);
+    base(vm, k);
+    customs(vm, k)
+}
+
+// ---- Which value wins ----
+
+struct Found {
+    weight: Weight,
+    val: Val,
+    source: Source,
+    author: bool,
+    inline: bool,
+    layer: u32,
+    depth: i8,
+}
+/// All declarations of a property for an element, the winner last.
+fn found(hits: &[Hit], names: &[Name]) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::new();
+    for h in hits {
+        h.source.with(|b| {
+            for (at, d) in b.list.iter().enumerate() {
+                if !names.contains(&d.name) {
+                    continue;
+                }
+                out.push(found_in(h, d, at));
+            }
+        });
+    }
+    out.sort_by_key(|f| f.weight);
+    out
+}
+fn found_in(h: &Hit, d: &Decl, at: usize) -> Found {
+    Found {
+        weight: weight(h, d.important, at as u32),
+        val: d.val.clone(),
+        source: h.source.clone(),
+        author: h.author,
+        inline: h.inline,
+        layer: h.layer(),
+        depth: h.depth,
+    }
+}
+fn weight(h: &Hit, important: bool, at: u32) -> Weight {
+    let (origin, depth, layer) = if important {
+        // What is important counts the other way round between origins, trees
+        // and layers.
+        let layer = if h.inline {
+            u32::MAX
+        } else {
+            u32::MAX - 1 - h.layer()
+        };
+        (u8::from(!h.author), h.depth.saturating_neg(), layer)
+    } else {
+        (u8::from(h.author) + u8::from(h.moved), h.depth, h.layer())
+    };
+    (
+        important,
+        origin,
+        depth,
+        h.inline,
+        layer,
+        h.specificity(),
+        h.steps,
+        h.place(),
+        at,
+    )
+}
+
+/// The longhands that some declaration for an element may be about. Most
+/// elements have few, so most questions are answered by this alone.
+#[derive(Clone, Copy, Default)]
+pub struct Names([u64; 8]);
+impl Names {
+    pub fn has(&self, p: u16) -> bool {
+        let word = self.0.get(usize::from(p / 64));
+        word.is_none_or(|w| w >> (p % 64) & 1 == 1)
+    }
+    fn add(&mut self, p: u16) {
+        let mut one = |p: u16| {
+            if let Some(w) = self.0.get_mut(usize::from(p / 64)) {
+                *w |= 1 << (p % 64);
+            }
+        };
+        // Which side a logical one is about hangs on the direction of text.
+        match props::group(p) {
+            Some(g) => group_members(g.name).iter().for_each(|i| one(*i)),
+            None => one(p),
+        }
+    }
+}
+pub fn names(vm: &mut Vm, k: Key) -> Names {
+    fresh(vm);
+    group(vm, k).names()
+}
+impl Group {
+    fn names(&self) -> Names {
+        *self.names.get_or_init(|| {
+            let mut out = Names::default();
+            for h in &self.hits {
+                h.source.with(|b| {
+                    for d in &b.list {
+                        if let Name::Long(p) = d.name {
+                            out.add(p);
+                        }
+                    }
+                });
+            }
+            out
+        })
+    }
+}
+/// Whether a sheet or the `style` attribute of the page says something about
+/// one of these, which attributes such as `width` do not count as.
+pub fn is_authored(vm: &mut Vm, k: Key, all: &[u16]) -> bool {
+    let names = names(vm, k);
+    if !all.iter().any(|p| names.has(*p)) {
+        return false;
+    }
+    group(vm, k).hits.iter().any(|h| {
+        h.author
+            && (h.inline || h.depth != i8::MIN)
+            && h.source.with(|b| {
+                b.list.iter().any(|d| match d.name {
+                    Name::Long(p) => all.contains(&p),
+                    _ => false,
+                })
+            })
+    })
+}
+
+/// What a declaration, or the lack of one, says a value is.
+enum Raw {
+    Inherit,
+    Initial,
+    /// A value, and the address its own addresses start from.
+    Given(Rc<str>, Rc<str>),
+}
+fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
+    let group = done(vm, k).group.clone();
+    if !group.names().has(p) {
+        return match props::long(p).inherited() {
+            true => Raw::Inherit,
+            false => Raw::Initial,
+        };
+    }
+    let names = same_side(vm, k, p);
+    let mut all = found(&group.hits, &names);
+    let missing = if props::long(p).inherited() {
+        Raw::Inherit
+    } else {
+        Raw::Initial
+    };
+    while let Some(f) = all.pop() {
+        let own: Option<Rc<str>> = match &f.val {
+            Val::Text(t) => Some(t.clone()),
+            Val::Var(t) => {
+                let map = customs(vm, k);
+                filled(t, &map)
+                    .and_then(|t| read_filled(vm, Prop::Long(p), t))
+                    .and_then(|s| first_text(s.iter(), p))
+            }
+            Val::Pending(short, t) => {
+                let map = customs(vm, k);
+                filled(t, &map)
+                    .and_then(|t| read_filled(vm, Prop::Short(*short), t))
+                    .and_then(|s| {
+                        // The shorthand may speak of the same side by its
+                        // other name.
+                        let is_it = |i: u16| names.iter().any(|n| *n == Name::Long(i));
+                        first_text(s.iter().filter(|x| x.0 == p || is_it(x.0)), p)
+                    })
+            }
+        };
+        // What cannot be read once everything is put in is as if unset.
+        let Some(t) = own else { return missing };
+        match &*t {
+            "inherit" => return Raw::Inherit,
+            "initial" => return Raw::Initial,
+            "unset" => return missing,
+            w @ ("revert" | "revert-layer" | "revert-rule") => {
+                let word = w.to_string();
+                all.push(f);
+                go_back(&mut all, &word);
+            }
+            _ => {
+                let base = match &f.source {
+                    Source::Rule(ix, e) => {
+                        let home = ix.entries[*e as usize].rule.home();
+                        home.map(|s| s.base.clone())
+                    }
+                    Source::Frame(r, _) => r.home().map(|s| s.base.clone()),
+                    Source::Inline(_) => None,
+                };
+                let base = base.unwrap_or_else(|| {
+                    let doc = page(vm).dom.node(k.0).doc;
+                    crate::document::base_url(vm, doc).into()
+                });
+                return Raw::Given(t, base);
+            }
+        }
+    }
+    missing
+}
+/// A longhand as the rules of an element have it, before anything is worked out
+/// from it.
+pub fn plain(vm: &mut Vm, k: Key, p: u16) -> Option<Rc<str>> {
+    match raw(vm, k, p) {
+        Raw::Given(t, _) => Some(t),
+        _ => None,
+    }
+}
+/// The tree is again what it was at this version, after somebody has looked at
+/// what styles it had before.
+pub(super) fn looked_back(vm: &mut Vm, version: u64) {
+    fresh(vm);
+    page(vm).dom.version = version;
+    styles(vm).of.0 = version;
+}
+/// Whether a change to an element may take time.
+pub(super) fn takes_time(vm: &mut Vm, n: NodeId) -> bool {
+    fresh(vm);
+    group(vm, (n, 0)).marks() & SLOW != 0
+}
+fn first_text<'a>(set: impl Iterator<Item = &'a (u16, Val)>, p: u16) -> Option<Rc<str>> {
+    // A logical longhand has the grammar of the physical one.
+    let all: Vec<_> = set.collect();
+    let one = match &all[..] {
+        [one] => Some(*one),
+        _ => all.into_iter().find(|s| s.0 == p),
+    };
+    match &one?.1 {
+        Val::Text(t) => Some(t.clone()),
+        _ => None,
+    }
+}
+/// How many sets of custom properties are remembered.
+const ALIKE: usize = 1024;
+/// How many texts are remembered, and how long the longest may be.
+const READ: (usize, usize) = (1024, 512);
+/// What a declaration says once its custom properties are put in. Many elements
+/// come to the same text, and a shorthand is asked for each of its longhands.
+fn read_filled(vm: &mut Vm, p: Prop, text: String) -> Option<Rc<decl::Set>> {
+    if text.len() > READ.1 {
+        return decl::parse(p, &text).map(Rc::new);
+    }
+    let key = (p, text);
+    if let Some(known) = styles(vm).read.get(&key) {
+        return known.clone();
+    }
+    let set = decl::parse(p, &key.1).map(Rc::new);
+    let read = &mut styles(vm).read;
+    if read.len() >= READ.0 {
+        read.clear();
+    }
+    read.insert(key, set.clone());
+    set
+}
+/// The names that lead to the same side of a box as this one does.
+fn same_side(vm: &mut Vm, k: Key, p: u16) -> Vec<Name> {
+    let Some(g) = props::group(p) else {
+        return vec![Name::Long(p)];
+    };
+    let m = base(vm, k).mode;
+    let from_far = m.right_to_left != m.upward;
+    let map = |i| props::physical(i, m.vertical, m.block_from_far, from_far);
+    let to = map(p);
+    group_members(g.name)
+        .iter()
+        .filter(|i| map(**i) == to)
+        .map(|i| Name::Long(*i))
+        .collect()
+}
+fn group_members(name: &'static str) -> Rc<[u16]> {
+    thread_local! {
+        static ALL: RefCell<HashMap<&'static str, Rc<[u16]>>> = RefCell::default();
+    }
+    ALL.with(|a| {
+        let mut a = a.borrow_mut();
+        let list = a.entry(name).or_insert_with(|| {
+            let all = 0..props::count();
+            all.filter(|i| props::group(*i).is_some_and(|g| g.name == name))
+                .collect()
+        });
+        list.clone()
+    })
+}
+
+// ---- Custom properties ----
+
+/// Puts in what `var()` and its like stand for. `None` if there is nothing.
+pub fn filled(text: &str, map: &Rc<Customs>) -> Option<String> {
+    let mut look = |n: &str| match map.get(n) {
+        Some(v) => Look::Is(v),
+        None => Look::Missing,
+    };
+    fill(text, &mut look).ok()
+}
+
+/// Whether a custom property, as a container has it, is what is asked for.
+pub fn says(have: Option<&str>, want: Option<&str>, map: &Rc<Customs>) -> Option<bool> {
+    let bare = |t: &str| super::grammar::plain(&super::value::tokens(t));
+    let Some(want) = want else {
+        return Some(have.is_some());
+    };
+    let want = filled(want, map)?;
+    Some(match have {
+        Some(h) => bare(h) == bare(&want),
+        None => want == "initial",
+    })
+}
+/// Has the rules of the tree of a node read, and tells whether some of them
+/// hang on the layout.
+pub fn hangs_on_boxes(vm: &mut Vm, n: NodeId) -> bool {
+    fresh(vm);
+    let root = page(vm).dom.root(n);
+    rules_of(vm, root);
+    containers::matter(page(vm))
+}
+
+fn registered(vm: &mut Vm, k: Key) -> Rc<Known> {
+    let doc = page(vm).dom.node(k.0).doc;
+    if let Some(known) = styles(vm).known.get(&doc) {
+        return known.clone();
+    }
+    let known = Rc::new(known_in(vm, doc));
+    styles(vm).known.insert(doc, known.clone());
+    known
+}
+/// What scripts have registered counts more than what sheets say, and of those
+/// the last one.
+fn known_in(vm: &mut Vm, doc: NodeId) -> Known {
+    let mut all = styles(vm).registered.clone();
+    for run in rules_of(vm, doc).iter().rev() {
+        for r in run.registered.iter().rev() {
+            if all.iter().all(|a| a.name != r.name) {
+                all.push(r.clone());
+            }
+        }
+    }
+    Known::new(all)
+}
+/// Finds out whether other custom properties have a type now.
+pub(super) fn renew_known(vm: &mut Vm) -> bool {
+    let docs: Vec<NodeId> = styles(vm).known.keys().copied().collect();
+    let mut other = false;
+    for doc in docs {
+        let now = known_in(vm, doc);
+        if *styles(vm).known[&doc] != now {
+            styles(vm).known.insert(doc, Rc::new(now));
+            other = true;
+        }
+    }
+    other
+}
+/// The custom properties of an element. All of its ancestors' are there when
+/// this is asked, so it never goes further than one step out.
+fn customs(vm: &mut Vm, k: Key) -> Rc<Customs> {
+    if let Some(c) = done(vm, k).customs() {
+        return c;
+    }
+    let mut last = Rc::default();
+    for k in line(vm, k, |s, k| s.customs_of(*k).is_some()) {
+        let d = done(vm, k);
+        let own = d.customs().unwrap_or_else(|| {
+            let up = above(vm, k).and_then(|u| styles(vm).customs_of(u));
+            let (outer, env) = outer_env(vm, k);
+            let said = customs_in(vm, &d.group);
+            let known = registered(vm, k);
+            if known.list.is_empty() {
+                let own = by_rules(vm, &said, up.as_ref(), &known, &env);
+                d.customs.replace(Some(own.clone()));
+                return own;
+            }
+            let (own, by_font) = own_customs(&said.hits, &known, up.clone(), &env, None);
+            d.customs.replace(Some(own.clone()));
+            if !by_font {
+                return own;
+            }
+            // Lengths that hang on the font are those of the font of the
+            // element itself, which may have been said by one of these.
+            let (env, ..) = own_font(vm, k, outer.as_deref(), &env);
+            let own = own_customs(&said.hits, &known, up, &env, None).0;
+            d.customs.replace(Some(own.clone()));
+            own
+        });
+        last = own;
+    }
+    last
+}
+/// What the custom properties of some rules came to in one place, and what of
+/// further out they hang on. Wherever that is the same they come to the same.
+struct Recipe {
+    asked: Vec<(Rc<str>, Option<Rc<str>>)>,
+    came: Vec<(Rc<str>, Option<Rc<str>>)>,
+}
+pub(super) struct Made {
+    /// Held, so that no others get their place.
+    _group: Rc<Group>,
+    /// The names in them, on both sides of the colon. `None` where a name may be
+    /// written in another way.
+    names: Option<HashSet<String>>,
+    recipes: Vec<Recipe>,
+}
+/// So many different places are told apart for each group of rules.
+const RECIPES: usize = 16;
+
+/// The custom properties of an element where none has a type. Many pages say
+/// hundreds of them anew for every element by one rule, so what that comes to
+/// is worked out once for all that agree in what it hangs on.
+fn by_rules(
+    vm: &mut Vm,
+    said: &Rc<Group>,
+    up: Option<&Rc<Customs>>,
+    known: &Rc<Known>,
+    env: &Env,
+) -> Rc<Customs> {
+    // What a script writes into a `style` attribute changes in place.
+    let is_steady = |h: &&Hit| !matches!(h.source, Source::Inline(_));
+    if said.hits.iter().all(|h| is_steady(&h)) {
+        return by_steady(vm, said, up, known, env);
+    }
+    let steady: Vec<Hit> = said.hits.iter().filter(is_steady).cloned().collect();
+    let own: Vec<Hit> = said
+        .hits
+        .iter()
+        .filter(|h| !is_steady(h))
+        .cloned()
+        .collect();
+    if !steady.is_empty() {
+        let steady = super::matching::one_group(vm, steady);
+        let below = by_steady(vm, &steady, up, known, env);
+        let names = styles(vm).made.get(&Rc::as_ptr(&steady));
+        let names = names.and_then(|m| m.names.as_ref());
+        let is_apart = |h: &Hit| {
+            h.source.with(|b| {
+                b.list.iter().all(|d| match &d.name {
+                    Name::Custom(n) => names.is_some_and(|all| !all.contains(&**n)),
+                    _ => true,
+                })
+            })
+        };
+        // Neither has a word in what the other says.
+        if own.iter().all(is_apart) {
+            return own_customs(&own, known, Some(below), env, None).0;
+        }
+    }
+    own_customs(&said.hits, known, up.cloned(), env, None).0
+}
+fn by_steady(
+    vm: &mut Vm,
+    said: &Rc<Group>,
+    up: Option<&Rc<Customs>>,
+    known: &Rc<Known>,
+    env: &Env,
+) -> Rc<Customs> {
+    let alike = (Rc::as_ptr(said), up.map(Rc::as_ptr));
+    if let Some((o, own)) = styles(vm).alike.get(&alike) {
+        if Rc::ptr_eq(&o.2, known) {
+            return own.clone();
+        }
+    }
+    let further = |n: &str| up.and_then(|u| u.get(n));
+    let s = styles(vm);
+    let recipes = s.made.get(&Rc::as_ptr(said)).map(|m| &m.recipes);
+    let fits = |r: &&Recipe| r.asked.iter().all(|(n, v)| further(n) == *v);
+    let own = match recipes.and_then(|all| all.iter().find(fits)) {
+        Some(r) => {
+            let mut map = Customs::within(up, known);
+            for (n, v) in &r.came {
+                map.set(n.clone(), v.clone());
+            }
+            map.done()
+        }
+        None => {
+            let mut asked = HashSet::new();
+            let own = own_customs(&said.hits, known, up.cloned(), env, Some(&mut asked)).0;
+            let value = |n: Rc<str>| (n.clone(), own.get(&n));
+            let recipe = Recipe {
+                asked: asked
+                    .into_iter()
+                    .map(|n| (n.clone(), further(&n)))
+                    .collect(),
+                came: names_said(&said.hits).into_iter().map(value).collect(),
+            };
+            if s.made.len() >= ALIKE && !s.made.contains_key(&Rc::as_ptr(said)) {
+                s.made.clear();
+            }
+            let made = s.made.entry(Rc::as_ptr(said)).or_insert_with(|| Made {
+                _group: said.clone(),
+                names: names_in(&said.hits),
+                recipes: Vec::new(),
+            });
+            if made.recipes.len() >= RECIPES {
+                made.recipes.remove(0);
+            }
+            made.recipes.push(recipe);
+            own
+        }
+    };
+    if s.alike.len() >= ALIKE {
+        s.alike.clear();
+    }
+    let of = (said.clone(), up.cloned(), known.clone());
+    s.alike.insert(alike, (of, own.clone()));
+    own
+}
+fn names_said(hits: &[Hit]) -> HashSet<Rc<str>> {
+    let mut all = HashSet::new();
+    for h in hits {
+        h.source.with(|b| {
+            all.extend(b.list.iter().filter_map(|d| match &d.name {
+                Name::Custom(n) => Some(n.clone()),
+                _ => None,
+            }));
+        });
+    }
+    all
+}
+/// All custom names that some rules say or ask for, with some more that only
+/// look like one.
+fn names_in(hits: &[Hit]) -> Option<HashSet<String>> {
+    let mut all: HashSet<String> = names_said(hits).iter().map(|n| n.to_string()).collect();
+    let mut is_plain = true;
+    for h in hits {
+        h.source.with(|b| {
+            for d in &b.list {
+                if !matches!(d.name, Name::Custom(_)) {
+                    continue;
+                }
+                let t = d.val.shown();
+                is_plain &= !t.contains('\\');
+                let is_part =
+                    |c: char| c.is_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii();
+                let parts = t.split(|c| !is_part(c)).filter(|w| w.starts_with("--"));
+                all.extend(parts.map(str::to_string));
+            }
+        });
+    }
+    is_plain.then_some(all)
+}
+/// Tells also whether some of them are lengths by the font in `env`. What they
+/// hang on of what is further out goes into `asked`.
+fn own_customs(
+    hits: &[Hit],
+    known: &Rc<Known>,
+    up: Option<Rc<Customs>>,
+    env: &Env,
+    mut asked: Option<&mut HashSet<Rc<str>>>,
+) -> (Rc<Customs>, bool) {
+    // There may be hundreds of them, so all are looked for at once.
+    let mut open: HashMap<Rc<str>, Vec<Found>> = HashMap::new();
+    for h in hits {
+        h.source.with(|b| {
+            for (at, d) in b.list.iter().enumerate() {
+                if let Name::Custom(n) = &d.name {
+                    let all = open.entry(n.clone()).or_default();
+                    all.push(found_in(h, d, at));
+                }
+            }
+        });
+    }
+    if let (Some(u), true) = (&up, open.is_empty()) {
+        return (u.taken_over(), false);
+    }
+    for all in open.values_mut() {
+        all.sort_by_key(|f| f.weight);
+    }
+    let mut map = Customs::within(up.as_ref(), known);
+    let mut by_font = false;
+    let up = up.unwrap_or_default();
+    // Those that others need come first. What goes round in a circle is
+    // nothing: `low` is the outermost one on the way that one leads back to,
+    // and those that do are held until that one is done.
+    let mut order: Vec<Rc<str>> = open.keys().cloned().collect();
+    order.sort();
+    let is_own: HashSet<Rc<str>> = match asked {
+        Some(_) => order.iter().cloned().collect(),
+        None => HashSet::new(),
+    };
+    for n in order {
+        let mut stack = vec![(n, usize::MAX)];
+        let mut held: Vec<(Rc<str>, usize)> = Vec::new();
+        while let Some((n, before)) = stack.last().cloned() {
+            let here = stack.len() - 1;
+            let mut low = before;
+            let Some(all) = open.get(&n) else {
+                stack.pop();
+                continue;
+            };
+            let reg = known.find(&n);
+            let mut look = |x: &str| match open.get_key_value(x) {
+                Some((x, _)) => {
+                    let on_way = stack.iter().position(|s| s.0 == *x);
+                    let back = held.iter().find(|h| h.0 == *x).map(|h| h.1);
+                    match on_way.or(back) {
+                        Some(at) => {
+                            low = low.min(at);
+                            Look::Circle
+                        }
+                        None => Look::Later(x.clone()),
+                    }
+                }
+                None => {
+                    if let Some(asked) = asked.as_mut().filter(|_| !is_own.contains(x)) {
+                        asked.insert(x.into());
+                    }
+                    map.get(x).map_or(Look::Missing, Look::Is)
+                }
+            };
+            let done = match all.last().map(|f| &f.val) {
+                // Nothing is left once all that counted was reverted.
+                None => Custom::Unset,
+                Some(Val::Text(t)) => read_custom(t, || t.clone()),
+                Some(v) => match fill(v.shown(), &mut look) {
+                    Ok(t) => read_custom(t.trim(), || t.trim().into()),
+                    Err(Stop::Nothing) => Custom::Nothing,
+                    Err(Stop::Needs(x)) => {
+                        stack[here].1 = low;
+                        stack.push((x, usize::MAX));
+                        continue;
+                    }
+                },
+            };
+            if low < here {
+                stack.pop();
+                stack[here - 1].1 = stack[here - 1].1.min(low);
+                held.push((n, low));
+                continue;
+            }
+            if low == here {
+                stack.pop();
+                let from = held.iter().position(|h| h.1 >= here);
+                let all = held.split_off(from.unwrap_or(held.len()));
+                for x in all.into_iter().map(|h| h.0).chain([n]) {
+                    open.remove(&x);
+                    if let Some(asked) = &mut asked {
+                        asked.insert(x.clone());
+                    }
+                    fall_back(&mut map, &up, known, &x);
+                }
+                continue;
+            }
+            let inherits = reg.is_none_or(|r| r.inherits);
+            if let (Some(asked), false) = (&mut asked, matches!(done, Custom::Is(_))) {
+                asked.insert(n.clone());
+            }
+            match done {
+                Custom::Revert(word) => {
+                    if let Some(all) = open.get_mut(&n) {
+                        go_back(all, word);
+                    }
+                    continue;
+                }
+                Custom::Initial => initial_custom(&mut map, known, &n),
+                Custom::Unset if !inherits => initial_custom(&mut map, known, &n),
+                Custom::Unset | Custom::Inherit => match up.get(&n) {
+                    Some(v) => map.set(n.clone(), Some(v)),
+                    None => initial_custom(&mut map, known, &n),
+                },
+                Custom::Nothing => fall_back(&mut map, &up, known, &n),
+                Custom::Is(t) => {
+                    let t = match reg.filter(|r| !r.is_open()) {
+                        Some(r) => r.read(&t).map(|t| {
+                            by_font |= hangs_on_font(&t);
+                            typed(&t, env).into()
+                        }),
+                        None => Some(t),
+                    };
+                    match t {
+                        Some(t) => map.set(n.clone(), Some(t)),
+                        None => fall_back(&mut map, &up, known, &n),
+                    }
+                }
+            }
+            open.remove(&n);
+            stack.pop();
+        }
+    }
+    (map.done(), by_font)
+}
+enum Custom {
+    Is(Rc<str>),
+    Nothing,
+    Initial,
+    Inherit,
+    Unset,
+    Revert(&'static str),
+}
+fn read_custom(t: &str, whole: impl FnOnce() -> Rc<str>) -> Custom {
+    let word = WIDE.iter().find(|w| t.trim().eq_ignore_ascii_case(w));
+    match word.copied() {
+        None => Custom::Is(whole()),
+        Some("initial") => Custom::Initial,
+        Some("inherit") => Custom::Inherit,
+        Some("unset") => Custom::Unset,
+        Some(w) => Custom::Revert(w),
+    }
+}
+/// Takes away what a `revert` of some kind, the last of these, does not want.
+fn go_back(all: &mut Vec<Found>, word: &str) {
+    let Some(f) = all.pop() else { return };
+    let layer = |f: &Found| (f.author, f.inline, f.layer, f.depth);
+    match word {
+        "revert" => all.retain(|x| f.author && !x.author),
+        "revert-layer" => all.retain(|x| layer(x) != layer(&f)),
+        _ => all.retain(|x| match (&x.source, &f.source) {
+            (Source::Rule(a, x), Source::Rule(b, y)) => {
+                let (a, b) = (&a.entries[*x as usize], &b.entries[*y as usize]);
+                !Rc::ptr_eq(&a.rule, &b.rule)
+            }
+            (Source::Frame(a, _), Source::Frame(b, _)) => !Rc::ptr_eq(a, b),
+            (Source::Inline(_), Source::Inline(_)) => false,
+            _ => true,
+        }),
+    }
+}
+/// The value of a property whose own cannot be used.
+fn fall_back(map: &mut Customs, up: &Customs, known: &Known, n: &Rc<str>) {
+    match (known.find(n).filter(|r| r.inherits), up.get(n)) {
+        (Some(_), Some(v)) => map.set(n.clone(), Some(v)),
+        _ => initial_custom(map, known, n),
+    }
+}
+fn initial_custom(map: &mut Customs, known: &Known, n: &Rc<str>) {
+    let start = known.find(n).and_then(|r| r.initial.clone());
+    map.set(n.clone(), start.map(Rc::from));
+}
+/// Whether there is a length in it that the font of an element decides.
+fn hangs_on_font(t: &str) -> bool {
+    let of_font = [
+        "em", "ex", "ch", "cap", "ic", "lh", "rem", "rex", "rch", "rcap", "ric", "rlh",
+    ];
+    super::value::tokens(t).iter().any(|t| match &t.t {
+        kobo_dom::token::Token::Dimension(_, u) => {
+            of_font.iter().any(|f| u.eq_ignore_ascii_case(f))
+        }
+        _ => false,
+    })
+}
+/// Whether a size of a font is a share of that around it.
+fn hangs_on_outer(t: &str) -> bool {
+    let of_font = ["em", "ex", "ch", "cap", "ic", "lh"];
+    super::value::tokens(t).iter().any(|t| match &t.t {
+        kobo_dom::token::Token::Percent(_) => true,
+        kobo_dom::token::Token::Dimension(_, u) => {
+            of_font.iter().any(|f| u.eq_ignore_ascii_case(f))
+        }
+        kobo_dom::token::Token::Ident(w) => matches!(&**w, "larger" | "smaller"),
+        _ => false,
+    })
+}
+/// What a value with a type comes to.
+fn typed(text: &str, env: &Env) -> String {
+    let t = super::grammar::resolve_math(text, env);
+    let around = Around {
+        current: BLACK,
+        dark: false,
+    };
+    compute::colors(&t, &around)
+}
+/// A custom property of an element, by its name.
+pub fn custom(vm: &mut Vm, k: Key, name: &str) -> Option<Rc<str>> {
+    fresh(vm);
+    base(vm, k);
+    customs(vm, k).get(name)
+}
+pub fn custom_names(vm: &mut Vm, k: Key) -> Vec<Rc<str>> {
+    fresh(vm);
+    base(vm, k);
+    customs(vm, k).names()
+}
+
+// ---- What the values come to ----
+
+/// Where an element takes over values from: the element around it as the page
+/// is shown, through shadow trees and slots.
+pub fn above(vm: &mut Vm, k: Key) -> Option<Key> {
+    if k.1 != 0 {
+        return Some((k.0, 0));
+    }
+    let dom = &page(vm).dom;
+    if let Some(s) = dom.assigned_slot(k.0) {
+        return Some((s, 0));
+    }
+    let p = dom.parent(k.0)?;
+    if let Some(s) = dom.shadow(p) {
+        return Some((s.host, 0));
+    }
+    dom.is_element(p).then_some((p, 0))
+}
+/// The elements from the outermost one that is not done to this one.
+fn line(vm: &mut Vm, k: Key, done: impl Fn(&Styles, &Key) -> bool) -> Vec<Key> {
+    let mut out = vec![k];
+    let mut at = k;
+    while let Some(u) = above(vm, at) {
+        if done(styles(vm), &u) {
+            break;
+        }
+        out.push(u);
+        at = u;
+    }
+    out.reverse();
+    out
+}
+fn plain_env(vm: &mut Vm, n: NodeId) -> Env {
+    let doc = page(vm).dom.node(n).doc;
+    let o = super::watch::screen_of(vm, doc);
+    Env {
+        em: 16.0,
+        rem: 16.0,
+        lh: 18.0,
+        rlh: 18.0,
+        width: o.width,
+        height: o.height,
+        letters: Default::default(),
+        root_letters: Default::default(),
+        around: [o.width, o.height],
+    }
+}
+pub fn base(vm: &mut Vm, k: Key) -> Rc<Base> {
+    if let Some(b) = styles(vm).base_of(k) {
+        return b;
+    }
+    for k in line(vm, k, |s, k| s.base_of(*k).is_some()) {
+        let d = done(vm, k);
+        if d.base.get().is_none() {
+            let b = Rc::new(own_base(vm, k));
+            let _ = d.base.set(b);
+        }
+    }
+    match styles(vm).base_of(k) {
+        Some(b) => b,
+        None => Rc::new(own_base(vm, k)),
+    }
+}
+/// How high lines are that nobody has said anything about.
+const USUAL: f64 = 1.15;
+/// The lengths that hang on the font of an element, how many times that font
+/// its lines are high, and what else is known of the font.
+fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option<f64>, OwnFont) {
+    // These are about no side of the box, so nothing asks for its base.
+    let mut given = |name: &str| match raw(vm, k, props::id(name)) {
+        Raw::Given(t, _) => Some(Some(t)),
+        Raw::Initial => Some(None),
+        Raw::Inherit => None,
+    };
+    let mut env = *outer;
+    let family = match given("font-family") {
+        Some(t) => t.unwrap_or_default(),
+        None => up.map_or_else(Rc::default, |b| b.family.clone()),
+    };
+    // Text of a typewriter is smaller unless its size is told in pixels, as
+    // its letters look larger than others.
+    let is_typed = |f: &str| f.trim().eq_ignore_ascii_case("monospace");
+    let typed = is_typed(&family);
+    let mut size = up.map_or(Size::Word(3), |b| b.size);
+    env.em = match given("font-size") {
+        Some(Some(t)) => {
+            size = match compute::size_word(&t) {
+                Some(n) => Size::Word(n),
+                None if size == Size::Fixed || !hangs_on_outer(&t) => Size::Fixed,
+                None => Size::Share,
+            };
+            compute::font_size(&t, outer)
+        }
+        Some(None) => {
+            size = Size::Word(3);
+            16.0
+        }
+        None => outer.em,
+    };
+    let changes = up.map_or(typed, |b| is_typed(&b.family) != typed);
+    env.em = match (size, typed) {
+        (Size::Word(n), true) => compute::TYPED[n],
+        (Size::Word(n), false) if changes => compute::SIZES[n].1,
+        (Size::Share, true) if changes => env.em * 13.0 / 16.0,
+        (Size::Share, false) if changes => env.em * 16.0 / 13.0,
+        _ => env.em,
+    };
+    if up.is_none() {
+        env.rem = env.em;
+    }
+    // Lines are as high as the font asks for unless it is said.
+    let mut length = outer.lh;
+    let lines = match given("line-height") {
+        // A number stays one, as a font without a size has no share of it.
+        Some(Some(t)) => compute::lines(&t, &env).or_else(|| {
+            let given = compute::line_height(&t, &env);
+            length = given.unwrap_or(0.0);
+            given.is_none().then_some(USUAL)
+        }),
+        Some(None) => Some(USUAL),
+        None => up.map_or(Some(USUAL), |b| b.lines),
+    };
+    env.lh = lines.map_or(length, |n| n * env.em);
+    if up.is_none() {
+        env.rlh = env.lh;
+    }
+    let weight = match given("font-weight") {
+        Some(Some(t)) => compute::font_weight(&t, up.map_or(400.0, |b| b.weight)),
+        Some(None) => 400.0,
+        None => up.map_or(400.0, |b| b.weight),
+    };
+    if up.is_none_or(|b| b.family != family || b.weight != weight) {
+        env.letters = letters(vm, &family, weight).unwrap_or_default();
+    }
+    if up.is_none() {
+        env.root_letters = env.letters;
+    }
+    let font = OwnFont {
+        family,
+        weight,
+        size,
+    };
+    (env, lines, font)
+}
+/// What the values of an element start from: those around it.
+fn outer_env(vm: &mut Vm, k: Key) -> (Option<Rc<Base>>, Env) {
+    let around = above(vm, k);
+    let up = around.and_then(|u| styles(vm).base_of(u));
+    let mut outer = match &up {
+        Some(b) => b.env,
+        None => plain_env(vm, k.0),
+    };
+    if let Some(u) = around {
+        outer.around = containers::around(page(vm), u.0, outer.around);
+    }
+    (up, outer)
+}
+fn own_base(vm: &mut Vm, k: Key) -> Base {
+    let (up, outer) = outer_env(vm, k);
+    // These are about no side of the box, so nothing asks for this base.
+    let given = |vm: &mut Vm, name: &str| match raw(vm, k, props::id(name)) {
+        Raw::Given(t, _) => Some(Some(t)),
+        Raw::Initial => Some(None),
+        Raw::Inherit => None,
+    };
+    let (env, lines, font) = own_font(vm, k, up.as_deref(), &outer);
+    let prefers = super::watch::screen(vm).dark;
+    let dark = match given(vm, "color-scheme") {
+        Some(t) => t.is_some_and(|t| {
+            let has = |w: &str| t.split(' ').any(|x| x == w);
+            has("dark") && (prefers || !has("light"))
+        }),
+        None => up.as_ref().is_some_and(|b| b.dark),
+    };
+    let around = Around {
+        current: up.as_ref().map_or(BLACK, |b| b.color),
+        dark,
+    };
+    let color = match given(vm, "color") {
+        Some(Some(t)) => color::parse_with(&t, &env)
+            .and_then(|c| c.resolve(&around))
+            .unwrap_or(around.current),
+        Some(None) => BLACK,
+        None => around.current,
+    };
+    let word = |vm: &mut Vm, name: &str| given(vm, name).map(|t| t.unwrap_or_default());
+    let mut mode = up.as_ref().map_or(Mode::default(), |b| b.mode);
+    if let Some(w) = word(vm, "writing-mode") {
+        mode.vertical = !matches!(&*w, "" | "horizontal-tb");
+        mode.block_from_far = matches!(&*w, "vertical-rl" | "sideways-rl");
+        mode.upward = &*w == "sideways-lr";
+    }
+    if let Some(d) = word(vm, "direction") {
+        mode.right_to_left = &*d == "rtl";
+    }
+    Base {
+        env,
+        color,
+        dark,
+        mode,
+        weight: font.weight,
+        lines,
+        family: font.family,
+        size: font.size,
+    }
+}
+
+/// The computed value of a longhand, as a script reads it.
+pub fn value(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
+    fresh(vm);
+    value_now(vm, k, p)
+}
+fn value_now(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
+    if let Some(v) = styles(vm).done_of(k).and_then(|d| d.value(p)) {
+        return v;
+    }
+    let own = base(vm, k);
+    if props::long(p).name == "font-size" {
+        // It may be another even where nothing is said of it, by the family.
+        let v: Rc<str> = (super::value::number(own.env.em) + "px").into();
+        done(vm, k).keep(p, v.clone());
+        return v;
+    }
+    // Out to the element that says what it is, and back.
+    let mut takers = Vec::new();
+    let mut at = k;
+    let v = loop {
+        if let Some(v) = done(vm, at).value(p) {
+            break v;
+        }
+        let own = match raw(vm, at, p) {
+            Raw::Inherit => match above(vm, at) {
+                Some(u) => {
+                    takers.push(at);
+                    at = u;
+                    continue;
+                }
+                None => None,
+            },
+            Raw::Initial => None,
+            Raw::Given(t, base) => Some((t, base)),
+        };
+        let b = base(vm, at);
+        let (t, from): (Rc<str>, Rc<str>) = match own {
+            Some((t, from)) => (t, from),
+            None => (props::long(p).initial.into(), "".into()),
+        };
+        let v: Rc<str> = compute::value(vm, at, p, &t, &from, &b).into();
+        done(vm, at).keep(p, v.clone());
+        break v;
+    };
+    let mut last = v;
+    while let Some(t) = takers.pop() {
+        last = compute::inherited(vm, t, p, last);
+        done(vm, t).keep(p, last.clone());
+    }
+    last
+}
+/// A value as it was declared, where it takes nothing over any more.
+pub fn given(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
+    let mut at = k;
+    loop {
+        match raw(vm, at, p) {
+            Raw::Given(t, _) => return t,
+            Raw::Inherit => match above(vm, at) {
+                Some(u) => at = u,
+                None => return props::long(p).initial.into(),
+            },
+            Raw::Initial => return props::long(p).initial.into(),
+        }
+    }
+}
+/// The value by name, for native code.
+pub fn named(vm: &mut Vm, k: Key, name: &str) -> Rc<str> {
+    value(vm, k, props::id(name))
+}
+
+/// Whether an element has styles at all: it is in a document that is shown and
+/// not left out of its host's tree.
+pub fn is_styled(vm: &mut Vm, n: NodeId) -> bool {
+    fresh(vm);
+    if let Some((of, yes)) = styles(vm).styled {
+        if of == n {
+            return yes;
+        }
+    }
+    let mut at = n;
+    let yes = loop {
+        if is_left_out(vm, at) {
+            break false;
+        }
+        match above(vm, (at, 0)) {
+            Some(u) => at = u.0,
+            None => break page(vm).dom.node(at).connected,
+        }
+    };
+    let doc = page(vm).dom.node(n).doc;
+    let yes = yes
+        && match crate::frame::frame_of(page(vm), doc) {
+            Some(f) => crate::frame::popup::of(page(vm), f).is_some() || is_shown(vm, f),
+            None => page(vm).main_doc() == doc,
+        };
+    styles(vm).styled = Some((n, yes));
+    yes
+}
+/// What a host has beside its shadow tree shows only through a slot.
+pub fn is_left_out(vm: &mut Vm, n: NodeId) -> bool {
+    let dom = &page(vm).dom;
+    let parent = dom.parent(n);
+    // Of closed details only the first summary is there.
+    if parent.is_some_and(|p| {
+        dom.is_html(p, &local_name!("details")) && !dom.has_attr(p, &local_name!("open"))
+    }) {
+        // Looking from here, not from the first child, as there may be very many
+        // of them, and each of them asks.
+        let is_summary = |c: NodeId| dom.is_html(c, &local_name!("summary"));
+        let before = std::iter::successors(dom.prev(n), |c| dom.prev(*c));
+        return !is_summary(n) || before.into_iter().any(is_summary);
+    }
+    let hosted = parent.is_some_and(|p| dom.element(p).is_some_and(|e| e.shadow.is_some()));
+    hosted && dom.assigned_slot(n).is_none()
+}
+/// Whether an element is in the page as it is shown: none around it has
+/// `display: none` and it is not left out of its host's tree.
+pub fn is_shown(vm: &mut Vm, n: NodeId) -> bool {
+    fresh(vm);
+    let mut path = Vec::new();
+    let mut at = n;
+    let mut yes = loop {
+        if let Some(b) = styles(vm).shown.get(&at) {
+            break *b;
+        }
+        path.push(at);
+        if is_left_out(vm, at) {
+            break false;
+        }
+        match above(vm, (at, 0)) {
+            Some(u) => at = u.0,
+            None => break page(vm).dom.node(at).connected,
+        }
+    };
+    while let Some(x) = path.pop() {
+        if yes && page(vm).dom.is_element(x) {
+            let outer = above(vm, (x, 0));
+            let hidden = "content-visibility";
+            yes = &*value_now(vm, (x, 0), props::id("display")) != "none"
+                && outer.is_none_or(|u| &*value_now(vm, u, props::id(hidden)) != "hidden");
+        }
+        styles(vm).shown.insert(x, yes);
+    }
+    yes
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::css::{has_pointer_cursor, is_shown, value};
+    use crate::live::{LivePage, Options};
+    use crate::net::Offline;
+    use kobo_dom::{local_name, NodeId};
+
+    fn read(html: &str) -> LivePage {
+        let options = Options::default();
+        let mut p = LivePage::new("https://a.example/", options, Box::new(Offline::new()));
+        p.read(html);
+        p.end();
+        p.run(std::time::Duration::from_secs(1));
+        p
+    }
+    fn by_id(p: &mut LivePage, id: &str) -> NodeId {
+        let p = p.page();
+        let mut all = p.dom.descendants(p.doc());
+        let is = |n: &NodeId| {
+            let own = p.dom.attr(*n, &local_name!("id"));
+            own.is_some_and(|t| t.eq_str(id))
+        };
+        all.find(is).expect("the element is there")
+    }
+
+    #[test]
+    fn an_element_in_a_hidden_one_is_not_shown_whatever_it_says_itself() {
+        let mut p = read(
+            "<style>.off{display:none}</style><div class=off><p id=a style='display:block'>x</p>\
+             </div><p id=b>y</p><details><summary id=c>s</summary><i id=d>t</i></details>",
+        );
+        for (id, yes) in [("a", false), ("b", true), ("c", true), ("d", false)] {
+            let n = by_id(&mut p, id);
+            assert_eq!(is_shown(&mut p.vm, n), yes, "{id}");
+        }
+    }
+    #[test]
+    fn elements_that_say_the_same_of_themselves_share_what_was_read_until_one_changes() {
+        let mut p = read("<p id=a style='color:red'>x<p id=b style='color:red'>y<p id=c>z");
+        let [a, b, c] = ["a", "b", "c"].map(|id| by_id(&mut p, id));
+        let of = |p: &mut LivePage, n| crate::css::style::inline_block(&mut p.vm, n);
+        let one = of(&mut p, a).expect("declarations");
+        assert!(std::rc::Rc::ptr_eq(&one, &of(&mut p, b).expect("the same")));
+        p.eval("a.style.color = 'blue'; c.setAttribute('style', 'color:red')")
+            .expect("another colour");
+        let said = [a, b, c].map(|n| value(&mut p.vm, n, "color"));
+        assert_eq!(said, ["rgb(0, 0, 255)", "rgb(255, 0, 0)", "rgb(255, 0, 0)"]);
+        assert!(std::rc::Rc::ptr_eq(&one, &of(&mut p, c).expect("the same")));
+    }
+    #[test]
+    fn a_hand_shows_over_links_and_what_is_in_them() {
+        let mut p = read(
+            "<a href=/x><b id=a>x</b></a><a id=b>y</a>\
+             <i id=c style='cursor:url(h.png), pointer'>z</i>",
+        );
+        for (id, yes) in [("a", true), ("b", false), ("c", true)] {
+            let n = by_id(&mut p, id);
+            assert_eq!(has_pointer_cursor(&mut p.vm, n), yes, "{id}");
+        }
+    }
+    #[test]
+    fn a_page_of_great_depth_has_styles_at_its_end() {
+        let deep = "<div>".repeat(5_000);
+        let html = format!("<style>body{{--a:3px;font-size:20px}}</style>{deep}<i id=a>");
+        let mut p = read(&html);
+        let n = by_id(&mut p, "a");
+        assert_eq!(value(&mut p.vm, n, "--a"), "3px");
+        assert_eq!(value(&mut p.vm, n, "font-size"), "20px");
+        assert!(is_shown(&mut p.vm, n));
+    }
+    #[test]
+    fn a_long_chain_of_properties_and_a_growing_one_both_end() {
+        let mut css = String::from(":root{--a0:x;--b0:0123456789;");
+        for i in 1..3000 {
+            css += &format!("--a{i}:var(--a{});", i - 1);
+        }
+        for i in 1..60 {
+            let b = i - 1;
+            css += &format!("--b{i}:var(--b{b}) var(--b{b});");
+        }
+        let mut p = read(&format!("<style>{css}}}</style><i id=a>"));
+        let n = by_id(&mut p, "a");
+        assert_eq!(value(&mut p.vm, n, "--a2999"), "x");
+        assert_eq!(value(&mut p.vm, n, "--b59"), "");
+    }
+    fn said(html: &str, id: &str, name: &str) -> String {
+        let mut p = read(html);
+        let n = by_id(&mut p, id);
+        value(&mut p.vm, n, name).to_string()
+    }
+    #[test]
+    fn lines_given_by_a_number_outlive_a_font_without_a_size() {
+        let html = "<!DOCTYPE html><style>body{line-height:1.5}</style>
+            <div style='font-size:0'><p id=a style='font-size:22px'>text</p></div>";
+        assert_eq!(said(html, "a", "line-height"), "33px");
+        let html = "<!DOCTYPE html><style>body{line-height:20px}</style>
+            <div style='font-size:0'><p id=a style='font-size:22px'>text</p></div>";
+        assert_eq!(said(html, "a", "line-height"), "20px");
+    }
+    #[test]
+    fn a_property_with_a_type_is_a_length_by_the_font_of_the_element_itself() {
+        let css = "@property --x{syntax:'<length>';inherits:true;initial-value:0px}
+            #a{font-size:32px;--x:calc(1em/16)} p{width:calc(var(--x)*10)}
+            #c{--size:20px;font-size:var(--size);--x:2em}";
+        let html = format!(
+            "<!DOCTYPE html><style>{css}</style>
+             <p id=a>a</p><p id=b>b</p><div id=c><p id=d style='font-size:5px'>d</p></div>"
+        );
+        assert_eq!(said(&html, "a", "width"), "20px");
+        assert_eq!(said(&html, "b", "width"), "0px");
+        // What is within takes over the length, not how it was written.
+        assert_eq!(said(&html, "d", "width"), "400px");
+    }
+    #[test]
+    fn custom_properties_that_are_taken_from_the_same_rules_still_hang_on_what_is_further_out() {
+        // Each rule is met again and again, below one that says something else
+        // of what it asks for, and by elements that add their own.
+        let css = ".s{--w:var(--u);--v:calc(var(--w) + 1px);--k:7px;--n:inherit;--c:var(--d);--d:var(--e,3px)}
+            p{width:var(--w);height:var(--v);margin-left:var(--n,9px);padding-left:var(--c)}";
+        let html = format!(
+            "<!DOCTYPE html><style>{css}</style>
+             <div style='--u:10px;--n:1px'><p class=s id=a>a</p><p class=s id=b style='--u:50px'>b</p></div>
+             <div style='--u:20px;--e:4px'><p class=s id=c>c</p><p class=s id=d style='--k:1px;--z:2px'>d</p></div>
+             <div style='--u:10px;--n:1px;--other:2px'><p class=s id=e>e</p>
+             <p class=s id=f style='--z:var(--w);width:var(--z)'>f</p>
+             <p class=s id=g style='--e:var(--c)'>g</p><p class=s id=h style='--W:1px;--w:5px'>h</p></div>"
+        );
+        for (id, want) in [
+            ("a", ["10px", "11px", "1px", "3px"]),
+            ("b", ["50px", "51px", "1px", "3px"]),
+            ("c", ["20px", "21px", "9px", "4px"]),
+            ("d", ["20px", "21px", "9px", "4px"]),
+            ("e", ["10px", "11px", "1px", "3px"]),
+            ("f", ["10px", "11px", "1px", "3px"]),
+            // A ring of names, none of which has a value then.
+            ("g", ["10px", "11px", "1px", "0px"]),
+            ("h", ["5px", "6px", "1px", "3px"]),
+        ] {
+            let names = ["width", "height", "margin-left", "padding-left"];
+            let got = names.map(|n| said(&html, id, n));
+            assert_eq!(got, want.map(String::from), "{id}");
+        }
+    }
+}

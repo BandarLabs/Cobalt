@@ -1,0 +1,271 @@
+//! Pixels that are painted on, and the ways paint gets there.
+//!
+//! A panel of greys is painted in greys from the start. How much of each
+//! color goes into a grey is the same everywhere, so mixing colors and then
+//! making a grey gives what mixing greys does, at a third of the cost.
+
+use super::area::Area;
+use super::cover::{of, Spans};
+use crate::scene::Color;
+use std::rc::Rc;
+
+/// How bright a color is on the panel. The three weights are out of 256.
+pub fn grey(r: u8, g: u8, b: u8) -> u8 {
+    ((u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29 + 128) >> 8) as u8
+}
+/// The color of a pixel: one number for a grey, three for a color.
+pub fn tone<const N: usize>(rgb: [u8; 3]) -> [u8; N] {
+    if N == 1 {
+        [grey(rgb[0], rgb[1], rgb[2]); N]
+    } else {
+        std::array::from_fn(|i| rgb[i])
+    }
+}
+/// How bright such a color is.
+pub fn light<const N: usize>(c: [u8; N]) -> u8 {
+    if N == 1 {
+        c[0]
+    } else {
+        grey(c[0], c[1], c[2])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ink<const N: usize> {
+    pub color: [u8; N],
+    pub alpha: u8,
+}
+impl<const N: usize> From<Color> for Ink<N> {
+    fn from(c: Color) -> Self {
+        let [r, g, b, alpha] = c.0;
+        Ink {
+            color: tone([r, g, b]),
+            alpha,
+        }
+    }
+}
+
+/// So many bytes may be in all layers that are open at once. A page may put
+/// any number of them inside of each other. These are five as large as the
+/// screen of a reader in greys.
+pub const ROOM: usize = 16 << 20;
+
+/// How much paint goes to each pixel of a row, 255 being all.
+#[derive(Clone, Copy)]
+pub enum Amount<'a> {
+    Even(u8),
+    Each(&'a [u8]),
+}
+#[derive(Clone, Copy)]
+pub enum Paint<'a, const N: usize> {
+    Even(Ink<N>),
+    /// Colors that are multiplied with their alpha already. Without any alpha
+    /// they cover all that is behind.
+    Each(&'a [[u8; N]], Option<&'a [u8]>),
+}
+
+/// Where paint can go.
+#[derive(Clone, Debug)]
+pub struct Clip {
+    pub area: Area,
+    pub shapes: Vec<Rc<Spans>>,
+}
+
+/// `a` where nothing covers it and `b` where all is covered.
+#[inline]
+fn mix(a: u8, b: u8, amount: u8) -> u8 {
+    let t = u16::from(a) * u16::from(255 - amount) + u16::from(b) * u16::from(amount) + 128;
+    ((t + (t >> 8)) >> 8) as u8
+}
+
+/// The pixels of an area. Colors are multiplied with the alpha where there is
+/// one.
+pub struct Surface<const N: usize> {
+    pub area: Area,
+    pub color: Vec<[u8; N]>,
+    pub alpha: Option<Vec<u8>>,
+    /// All that was painted since it was made is within this.
+    pub laid: Area,
+    /// How many pixels were painted since then, over each other or not.
+    pub work: u64,
+    row: Vec<u8>,
+}
+impl<const N: usize> Surface<N> {
+    pub fn filled(area: Area, color: [u8; N]) -> Self {
+        Surface {
+            area,
+            color: vec![color; area.pixels()],
+            alpha: None,
+            laid: Area::default(),
+            work: 0,
+            row: Vec::new(),
+        }
+    }
+    /// One that is seen through where nothing is painted.
+    pub fn clear(area: Area) -> Self {
+        Surface {
+            alpha: Some(vec![0; area.pixels()]),
+            ..Surface::filled(area, [0; N])
+        }
+    }
+    /// How many bytes one of an area takes.
+    pub fn bytes(area: &Area) -> usize {
+        area.pixels().saturating_mul(N + 1)
+    }
+    pub fn at(&self, x: i32, y: i32) -> usize {
+        (y - self.area.top) as usize * self.area.width() + (x - self.area.left) as usize
+    }
+    /// How bright a pixel is, with paper behind it.
+    pub fn light_at(&self, x: i32, y: i32) -> u8 {
+        let at = self.at(x, y);
+        let gap = self.alpha.as_ref().map_or(0, |a| 255 - a[at]);
+        light(self.color[at]).saturating_add(gap)
+    }
+
+    /// Paints `count` pixels of a row from `x` on, as far as the clip lets.
+    pub fn lay(
+        &mut self,
+        clip: &Clip,
+        [x, y]: [i32; 2],
+        count: i32,
+        amount: Amount<'_>,
+        paint: Paint<'_, N>,
+    ) {
+        let area = clip.area.and(&self.area);
+        let from = x.max(area.left);
+        let to = (x + count).min(area.right);
+        if y < area.top || y >= area.bottom || from >= to {
+            return;
+        }
+        if matches!(paint, Paint::Even(ink) if ink.alpha == 0) {
+            return;
+        }
+        let one = Area::new(from, y, to, y + 1);
+        self.laid = match self.laid.is_empty() {
+            true => one,
+            false => self.laid.with(&one),
+        };
+        // Each shape it is cut to is gone through as well.
+        self.work += (to - from + 8) as u64 * (1 + clip.shapes.len() as u64);
+        let part = (from - x) as usize..(to - x) as usize;
+        let start = self.at(from, y);
+        let here = start..start + part.len();
+        let paint = match paint {
+            Paint::Each(c, a) => Paint::Each(&c[part.clone()], a.map(|a| &a[part.clone()])),
+            even => even,
+        };
+        let amount = match amount {
+            Amount::Each(a) => Amount::Each(&a[part.clone()]),
+            even => even,
+        };
+        let color = &mut self.color[here.clone()];
+        let alpha = self.alpha.as_mut().map(|a| &mut a[here]);
+        if clip.shapes.is_empty() {
+            return put(color, alpha, amount, paint);
+        }
+        self.row.clear();
+        match amount {
+            Amount::Even(v) => self.row.resize(part.len(), v),
+            Amount::Each(a) => self.row.extend_from_slice(a),
+        }
+        for s in &clip.shapes {
+            s.cut(y, from, &mut self.row);
+        }
+        put(color, alpha, Amount::Each(&self.row), paint);
+    }
+    /// Paints an area evenly.
+    pub fn fill(&mut self, clip: &Clip, area: Area, ink: Ink<N>) {
+        let area = area.and(&clip.area).and(&self.area);
+        for y in area.top..area.bottom {
+            let count = area.right - area.left;
+            self.lay(
+                clip,
+                [area.left, y],
+                count,
+                Amount::Even(255),
+                Paint::Even(ink),
+            );
+        }
+    }
+    /// Whether there is any use in painting an area.
+    pub fn sees(&self, clip: &Clip, area: Area) -> bool {
+        !area.and(&clip.area).and(&self.area).is_empty()
+    }
+}
+
+fn put<const N: usize>(
+    color: &mut [[u8; N]],
+    alpha: Option<&mut [u8]>,
+    amount: Amount<'_>,
+    paint: Paint<'_, N>,
+) {
+    match paint {
+        Paint::Even(ink) => match amount {
+            Amount::Even(v) => {
+                let v = of(v, ink.alpha);
+                if v == 255 {
+                    match ink.color.iter().all(|c| *c == ink.color[0]) {
+                        true => color.as_flattened_mut().fill(ink.color[0]),
+                        false => color.fill(ink.color),
+                    }
+                    alpha.into_iter().for_each(|a| a.fill(255));
+                } else if v > 0 {
+                    for p in color.iter_mut() {
+                        *p = std::array::from_fn(|i| mix(p[i], ink.color[i], v));
+                    }
+                    for a in alpha.into_iter().flatten() {
+                        *a = mix(*a, 255, v);
+                    }
+                }
+            }
+            Amount::Each(row) => {
+                for (p, &v) in color.iter_mut().zip(row) {
+                    // Most of the pixels around letters get nothing.
+                    if v == 0 {
+                        continue;
+                    }
+                    let v = of(v, ink.alpha);
+                    *p = std::array::from_fn(|i| mix(p[i], ink.color[i], v));
+                }
+                for (a, &v) in alpha.into_iter().flatten().zip(row) {
+                    *a = mix(*a, 255, of(v, ink.alpha));
+                }
+            }
+        },
+        Paint::Each(from, through) => {
+            let much = |i: usize| match amount {
+                Amount::Even(v) => v,
+                Amount::Each(row) => row[i],
+            };
+            let Some(through) = through else {
+                if let Amount::Even(255) = amount {
+                    color.copy_from_slice(from);
+                    alpha.into_iter().for_each(|a| a.fill(255));
+                    return;
+                }
+                for (i, (p, s)) in color.iter_mut().zip(from).enumerate() {
+                    *p = match much(i) {
+                        0 => continue,
+                        255 => *s,
+                        v => std::array::from_fn(|k| mix(p[k], s[k], v)),
+                    };
+                }
+                for (i, a) in alpha.into_iter().flatten().enumerate() {
+                    *a = mix(*a, 255, much(i));
+                }
+                return;
+            };
+            for (i, ((p, s), &t)) in color.iter_mut().zip(from).zip(through).enumerate() {
+                let v = much(i);
+                let left = 255 - of(t, v);
+                if left == 255 {
+                    continue;
+                }
+                *p = std::array::from_fn(|k| of(p[k], left).saturating_add(of(s[k], v)));
+            }
+            for (i, (a, &t)) in alpha.into_iter().flatten().zip(through).enumerate() {
+                *a = mix(*a, 255, of(t, much(i)));
+            }
+        }
+    }
+}

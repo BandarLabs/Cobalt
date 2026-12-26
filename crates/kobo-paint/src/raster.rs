@@ -1,0 +1,1641 @@
+//! From a scene to pixels.
+//!
+//! Everything is painted straight onto one screen, back to front, by rows of
+//! pixels. A layer gets pixels of its own only when it has to: to be seen
+//! through, to go through a filter or a mask, or because it is turned.
+
+mod area;
+mod bands;
+mod blur;
+mod border;
+mod budget;
+mod cover;
+mod glyphs;
+mod gradient;
+mod kept;
+mod outline;
+mod picture;
+mod shadow;
+mod surface;
+
+pub use area::Area;
+pub use bands::Bands;
+pub use picture::Drawings;
+
+use crate::fonts::FontBook;
+use crate::scene::{
+    Brush, Color, DropShadow, Image, Item, Layer, Letters, LineStyle, Rect, Scene, Shape,
+};
+use area::{whole, Space};
+use bands::{around, bounds};
+use blur::blurred;
+use border::{broken, Ends, What};
+use cover::{of, Cover, Spans};
+use glyphs::{Glyphs, Ground, Key, Letter};
+use gradient::Gradient;
+use kept::Kept;
+use outline::Round;
+use picture::Patch;
+use shadow::{Mask, Soft};
+use std::rc::Rc;
+pub(crate) use surface::grey;
+
+/// How many pixels a picture takes that fills this place on a page, at so many
+/// to one of CSS. One that has these is painted as it is.
+pub fn pixels(to: &Rect, density: f32) -> [u32; 2] {
+    let space = Space {
+        scale: [density; 2],
+        moved: [0.0; 2],
+    };
+    let area = space.snap(to);
+    [area.width(), area.height()].map(|n| n.max(1) as u32)
+}
+use surface::{light, Amount, Clip, Ink, Paint, Surface, ROOM};
+
+/// Which part of a page is painted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Window {
+    /// The upper edge in CSS pixels.
+    pub top: f32,
+    /// The size of the result.
+    pub width: u32,
+    pub height: u32,
+    /// Pixels of the panel to one of CSS.
+    pub scale: f32,
+    /// Whether bars that stay in place are painted over it. They are on the
+    /// first screen; on later ones they would take room from the text.
+    pub fixed: bool,
+    /// Whether parts of the page that stick to an edge of the screen are
+    /// painted there. Otherwise they are at their place in the page only.
+    pub stuck: bool,
+    /// Three bytes a pixel in place of one.
+    pub color: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pixels {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+/// Paints scenes and keeps the letters it has painted, which are nearly the
+/// same ones on the next screen.
+#[derive(Default)]
+pub struct Painter {
+    glyphs: Glyphs,
+    kept: Kept,
+    drawings: Option<Box<dyn Drawings>>,
+    /// Whether all is painted that there is, for whoever compares.
+    is_thorough: bool,
+    /// How many times over the last screen was painted.
+    over: f32,
+}
+impl Painter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// One that can paint [`Item::Drawing`] too.
+    pub fn with_drawings(drawings: Box<dyn Drawings>) -> Self {
+        Painter {
+            drawings: Some(drawings),
+            ..Self::default()
+        }
+    }
+    /// Paints what is hidden and what would be too much for a screen too, so
+    /// that somebody can see whether that makes a difference.
+    pub fn set_thorough(&mut self, on: bool) {
+        self.is_thorough = on;
+    }
+    /// How many times over the last screen was painted, and how often it may be
+    /// before see-through things are left out. It is no less than that if boxes
+    /// were left out behind too many others.
+    pub fn times_over(&self) -> [f32; 2] {
+        [self.over, budget::OVER as f32]
+    }
+    /// Paints what of the scene is in the window. `bands` are those of the
+    /// same scene.
+    pub fn paint(
+        &mut self,
+        scene: &Scene,
+        bands: &Bands,
+        fonts: &FontBook,
+        window: Window,
+    ) -> Pixels {
+        self.paint_unless(scene, bands, fonts, window, &|| false)
+            .unwrap_or_default()
+    }
+    /// The same, but `is_over` is asked again and again meanwhile, and once it
+    /// says yes there is no picture. A single thing is not broken off.
+    pub fn paint_unless(
+        &mut self,
+        scene: &Scene,
+        bands: &Bands,
+        fonts: &FontBook,
+        window: Window,
+        is_over: &dyn Fn() -> bool,
+    ) -> Option<Pixels> {
+        blur::begin();
+        let data = if window.color {
+            self.pixels::<3>(scene, bands, fonts, window, is_over)
+                .map(Vec::into_flattened)
+        } else {
+            self.pixels::<1>(scene, bands, fonts, window, is_over)
+                .map(Vec::into_flattened)
+        };
+        self.kept.next();
+        Some(Pixels {
+            width: window.width,
+            height: window.height,
+            data: data?,
+        })
+    }
+    fn pixels<const N: usize>(
+        &mut self,
+        scene: &Scene,
+        bands: &Bands,
+        fonts: &FontBook,
+        window: Window,
+        is_over: &dyn Fn() -> bool,
+    ) -> Option<Vec<[u8; N]>> {
+        let area = Area::new(0, 0, window.width as i32, window.height as i32);
+        // Below what is not covered at all there is white paper.
+        let ground: Ink<N> = scene.ground.into();
+        let paper = ground
+            .color
+            .map(|c| of(c, ground.alpha).saturating_add(255 - ground.alpha));
+        let space = Space {
+            scale: [window.scale; 2],
+            moved: [0.0, -(window.top * window.scale).round()],
+        };
+        let bottom = window.top + window.height as f32 / window.scale;
+        let is_thorough = self.is_thorough;
+        let mut job = Job {
+            painter: self,
+            fonts,
+            sheets: vec![Surface::filled(area, paper)],
+            deep: 0,
+            seen: window.stuck.then_some([window.top, bottom]),
+            room: ROOM,
+            work: 0,
+            most: match is_thorough {
+                true => u64::MAX,
+                false => budget::OVER * area.pixels() as u64 + budget::LEAST,
+            },
+            is_over,
+            asked: 0,
+            is_stopped: false,
+            is_deep: false,
+        };
+        let clip = Clip {
+            area,
+            shapes: Vec::new(),
+        };
+        let seen = bands.between(window.top, bottom);
+        let item = |i: &u32| scene.items.get(*i as usize);
+        let still = Space {
+            moved: [0.0; 2],
+            ..space
+        };
+        let (mut done, mut above) = (0, 0);
+        let between = if window.fixed {
+            &scene.between[..]
+        } else {
+            &[]
+        };
+        for &(before, end) in between {
+            // Within a layer nothing else can be painted, so what belongs
+            // there comes after it.
+            let mut open = 0;
+            let mut to = done;
+            for (n, i) in seen.iter().enumerate().skip(done) {
+                if open == 0 {
+                    to = n;
+                    if *i >= before {
+                        break;
+                    }
+                }
+                match item(i) {
+                    Some(Item::Push(_)) => open += 1,
+                    Some(Item::Pop) => open -= 1,
+                    _ => {}
+                }
+                if open == 0 {
+                    to = n + 1;
+                }
+            }
+            job.items(seen[done..to].iter().filter_map(item), space, clip.clone());
+            let end = (end as usize).clamp(above, scene.fixed.len());
+            job.items(scene.fixed[above..end].iter(), still, clip.clone());
+            (done, above) = (to, end);
+        }
+        job.items(seen[done..].iter().filter_map(item), space, clip.clone());
+        if window.fixed {
+            job.items(scene.fixed[above..].iter(), still, clip);
+        }
+        let (work, is_stopped, is_deep) = (job.done(), job.is_stopped, job.is_deep);
+        let screen = job.sheets.swap_remove(0);
+        self.over = work as f32 / area.pixels().max(1) as f32;
+        if is_deep {
+            self.over = self.over.max(budget::OVER as f32);
+        }
+        (!is_stopped).then_some(screen.color)
+    }
+}
+
+/// Makes rows of amounts soft. There must be room around what is in them.
+pub(crate) fn soft(amounts: &mut Vec<u8>, wide: usize, sigma: f32) {
+    let high = amounts.len() / wide.max(1);
+    let mut m = Mask {
+        area: Area::new(0, 0, wide as i32, high as i32),
+        pixels: std::mem::take(amounts),
+    };
+    blur::soften_any(&mut m, sigma);
+    *amounts = m.pixels;
+}
+/// How far something soft reaches beyond its edge.
+pub(crate) fn soft_reach(sigma: f32) -> i32 {
+    shadow::reach(sigma)
+}
+
+/// Paints what of the scene is in the window.
+pub fn raster(scene: &Scene, fonts: &FontBook, window: Window) -> Pixels {
+    Painter::new().paint(scene, &Bands::of(scene), fonts, window)
+}
+
+/// How far text has to be from what is behind it, and how far a fine line,
+/// to be told apart on a panel of 16 greys.
+const TEXT_APART: i32 = 68;
+const LINE_APART: i32 = 34;
+/// Lines up to this many CSS pixels count as fine.
+const FINE: f32 = 2.0;
+/// What is further than this many pixels from the screen has no part in what
+/// spreads into it.
+const FAR: i32 = 400;
+/// Tiles and masks further inside of each other than this are left out.
+const DEEP: usize = 8;
+
+/// How often a pixel could be painted in the time it takes to make it soft, and
+/// to find it in a layer that is turned.
+const SOFT: u64 = 8;
+const TURNED: u64 = 12;
+/// The same for finding the color of one in a gradient or in a shadow, and for
+/// one that an outline goes through.
+const SHADED: u64 = 4;
+const OUTLINED: u64 = 16;
+
+/// A painting that is under way.
+struct Job<'a, const N: usize> {
+    painter: &'a mut Painter,
+    fonts: &'a FontBook,
+    /// The screen and the layers that are open on it.
+    sheets: Vec<Surface<N>>,
+    /// How many tiles and masks are inside of each other.
+    deep: usize,
+    /// The part of the page on the screen, for what sticks to its edges.
+    seen: Option<[f32; 2]>,
+    /// How many bytes more there may be in layers.
+    room: usize,
+    /// How many pixels have been gone over, beside those painted on the layers
+    /// that are still there, and how many may be.
+    work: u64,
+    most: u64,
+    /// Whether nobody wants the picture any more, at how much work that was
+    /// asked last, and whether it was so.
+    is_over: &'a dyn Fn() -> bool,
+    asked: u64,
+    is_stopped: bool,
+    /// Whether boxes were left out for being behind too many others.
+    is_deep: bool,
+}
+
+/// What is around the things that are painted.
+struct Frame<'a> {
+    space: Space,
+    clip: Clip,
+    /// What to do with the pixels of the layer when it ends.
+    end: Option<End<'a>>,
+}
+struct End<'a> {
+    layer: &'a Layer,
+    /// From its own pixels to those of the screen, if it is turned.
+    turn: Option<[f32; 6]>,
+}
+
+impl<const N: usize> Job<'_, N> {
+    fn sheet(&mut self) -> &mut Surface<N> {
+        self.sheets.last_mut().expect("the screen is always there")
+    }
+    /// Begins to paint on pixels of their own, if there is room for them.
+    fn begin(&mut self, area: Area) -> bool {
+        let Some(left) = self.room.checked_sub(Surface::<N>::bytes(&area)) else {
+            return false;
+        };
+        // It is cleared first and laid where it belongs in the end.
+        self.work += 2 * area.pixels() as u64;
+        self.room = left;
+        self.sheets.push(Surface::clear(area));
+        true
+    }
+    fn finish(&mut self) -> Option<Surface<N>> {
+        // The first one is the screen.
+        let s = (self.sheets.len() > 1).then(|| self.sheets.pop())??;
+        self.room += Surface::<N>::bytes(&s.area);
+        self.work += s.work;
+        Some(s)
+    }
+    /// Whether the screen has been painted over so often that nobody should
+    /// wait for more of it.
+    fn is_enough(&self) -> bool {
+        self.done() > self.most
+    }
+    /// Counts what is done to the pixels of an area beside painting them.
+    fn looked_at(&mut self, area: &Area, each: u64) {
+        self.work += area.pixels() as u64 * each;
+    }
+    fn done(&self) -> u64 {
+        self.work + self.sheets.iter().map(|s| s.work).sum::<u64>()
+    }
+    /// Asks whether to go on, but not for every little thing.
+    fn is_stopped(&mut self) -> bool {
+        // Even what paints nothing takes a moment.
+        self.work += 200;
+        let done = self.done();
+        if !self.is_stopped && done >= self.asked + (1 << 20) {
+            self.asked = done;
+            self.is_stopped = (self.is_over)();
+        }
+        self.is_stopped
+    }
+
+    fn items<'i>(&mut self, items: impl Iterator<Item = &'i Item>, space: Space, clip: Clip) {
+        let items: Vec<&Item> = items.collect();
+        let (seen, is_deep) = match self.painter.is_thorough {
+            true => (Vec::new(), false),
+            false => budget::seen(&items, &space, &clip.area.and(&self.sheet().area)),
+        };
+        self.is_deep |= is_deep;
+        let mut frames: Vec<Frame<'i>> = Vec::new();
+        let (mut space, mut clip) = (space, clip);
+        // How many layers are open that nothing is seen of.
+        let mut hidden = 0;
+        for (n, &item) in items.iter().enumerate() {
+            let Some(near) = seen.get(n).copied().unwrap_or(Some(clip.area)) else {
+                continue;
+            };
+            if self.is_stopped() {
+                return;
+            }
+            match item {
+                Item::Push(_) if hidden > 0 => hidden += 1,
+                Item::Pop if hidden > 0 => hidden -= 1,
+                _ if hidden > 0 => {}
+                Item::Push(layer) => {
+                    let Some(next) = self.open(layer, &items[n + 1..], &space, &clip) else {
+                        hidden = 1;
+                        continue;
+                    };
+                    let now = Frame {
+                        space: std::mem::replace(&mut space, next.space),
+                        clip: std::mem::replace(&mut clip, next.clip),
+                        end: next.end,
+                    };
+                    frames.push(now);
+                }
+                Item::Pop => {
+                    let Some(f) = frames.pop() else { continue };
+                    if let Some(end) = f.end {
+                        self.end(&end, &space, &f.clip);
+                    }
+                    (space, clip) = (f.space, f.clip);
+                }
+                _ => self.item(item, &near, &space, &clip),
+            }
+        }
+        // Layers that nobody closed end here.
+        while let Some(f) = frames.pop() {
+            if let Some(end) = f.end {
+                self.end(&end, &space, &f.clip);
+            }
+            space = f.space;
+        }
+    }
+
+    /// Begins a layer. `None` if nothing of it can be seen.
+    fn open<'l>(
+        &mut self,
+        layer: &'l Layer,
+        within: &[&Item],
+        space: &Space,
+        clip: &Clip,
+    ) -> Option<Frame<'l>> {
+        if layer.opacity.is_some_and(|o| o <= 0.0) {
+            return None;
+        }
+        let own = layer.opacity.is_some_and(|o| o < 1.0)
+            || layer.filter.is_some_and(|f| changes::<N>(&f))
+            || layer.shadow.is_some()
+            || layer.blur > 0.0
+            || layer.mask.is_some()
+            || layer.multiply;
+        // Of layers that others are seen through only the words are left when
+        // the screen has been painted over so often.
+        let is_enough = self.is_enough();
+        if is_enough && !budget::has_more(within.iter().copied(), own) {
+            return None;
+        }
+        let mut turn = None;
+        let mut next = *space;
+        let mut inner = clip.clone();
+        if let Some((s, [top, bottom])) = layer.stick.zip(self.seen) {
+            next.moved[1] += (s.moved(top, bottom) * next.scale[1]).round();
+        }
+        let space = &{ next };
+        if let Some(m) = &layer.matrix {
+            if let Some(s) = space.with(m) {
+                next = s;
+            } else {
+                let (s, t, area) = own_space(m, space, &clip.area)?;
+                (next, turn) = (s, Some(t));
+                inner = Clip {
+                    area,
+                    shapes: Vec::new(),
+                };
+            }
+        }
+        // What spreads is not cut before it has, and what is next to the area
+        // reaches into it.
+        let mut far = 0;
+        if layer.blur > 0.0 {
+            far = shadow::reach(layer.blur * next.even()) + 1;
+        }
+        if let Some(s) = &layer.shadow {
+            let s = Fallen::new(s, &next);
+            let by = s.by[0].saturating_abs().max(s.by[1].saturating_abs());
+            far = far
+                .saturating_add(shadow::reach(s.sigma))
+                .saturating_add(by);
+        }
+        // Not further than this, as nobody would see it.
+        let far = far.min(FAR);
+        if far > 0 {
+            inner = Clip {
+                area: inner.area.grown(far),
+                shapes: Vec::new(),
+            };
+        }
+        if let Some(shape) = &layer.clip {
+            let round = Round::new(shape, &next);
+            inner.area = inner.area.and(&round.area);
+            if !round.is_square_in(&inner.area) {
+                let c = round.cover(inner.area);
+                inner.cut(c.spans());
+            }
+        }
+        if let Some(points) = &layer.corners {
+            let mut c = Cover::new(inner.area);
+            let points: Vec<_> = points.iter().map(|&p| next.point(p)).collect();
+            c.polygon(&points);
+            inner.cut(c.spans());
+        }
+        if inner.area.is_empty() {
+            return None;
+        }
+        let own = own || turn.is_some();
+        if own {
+            // Most layers are small, and the pixels of the rest of the screen
+            // would be cleared and laid for nothing.
+            if let Some(area) = extent(within.iter().copied(), &next, is_enough) {
+                let area = area.grown(far);
+                inner.area = inner.area.and(&area);
+                if inner.area.is_empty() {
+                    return None;
+                }
+            }
+        }
+        // Without room for it a layer is painted as if it were none, unless its
+        // pixels are of no use where they are.
+        let begun = own && self.begin(inner.area);
+        if turn.is_some() && !begun {
+            return None;
+        }
+        Some(Frame {
+            space: next,
+            clip: inner,
+            end: begun.then_some(End { layer, turn }),
+        })
+    }
+    /// Puts a layer that is done onto what is behind it.
+    fn end(&mut self, end: &End<'_>, space: &Space, clip: &Clip) {
+        let Some(mut top) = self.finish() else {
+            return;
+        };
+        // A page may have thousands of layers with nothing in them on this
+        // screen, and each would be gone through pixel by pixel.
+        if top.laid.is_empty() {
+            return;
+        }
+        let layer = end.layer;
+        if let Some(f) = &layer.filter {
+            filter(&mut top, f);
+        }
+        if layer.blur > 0.0 {
+            self.looked_at(&top.area, SOFT);
+            top = blurred(&top, top.area, layer.blur * space.even(), false);
+        }
+        if let Some(s) = &layer.shadow {
+            self.looked_at(&top.area, SOFT);
+            fall(&mut top, &Fallen::new(s, space));
+        }
+        let masked = layer.mask.as_ref().filter(|_| self.begin(top.area));
+        if let Some(mask) = masked {
+            let all = Clip {
+                area: top.area,
+                shapes: Vec::new(),
+            };
+            self.inner(mask, *space, all);
+            let mask = self.finish().and_then(|m| m.alpha).unwrap_or_default();
+            let mut gaps = Vec::new();
+            let alpha = top.alpha.as_mut().unwrap_or(&mut gaps);
+            let mut alpha = alpha.iter_mut();
+            for (c, &m) in top.color.iter_mut().zip(&mask) {
+                let a = alpha.next();
+                if m == 255 {
+                    continue;
+                }
+                *c = c.map(|c| of(c, m));
+                if let Some(a) = a {
+                    *a = of(*a, m);
+                }
+            }
+        }
+        let spreads = layer.blur > 0.0 || layer.shadow.is_some();
+        let mut seen = if spreads { top.area } else { top.laid };
+        if let Some(m) = &end.turn {
+            // Each word of a text that runs down is turned by itself.
+            let within = clip.area.and(&reached(&seen, m));
+            self.looked_at(&within, TURNED);
+            top = turned(&top, m, &within);
+            seen = top.area;
+        }
+        let opacity = layer.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+        let amount = (opacity * 255.0 + 0.5) as u8;
+        let under = self.sheet();
+        let count = seen.width();
+        for y in seen.top..seen.bottom {
+            let at = top.at(seen.left, y);
+            // Much of most layers is empty.
+            let (mut from, mut to) = (0, count);
+            if let Some(a) = &top.alpha {
+                let row = &a[at..at + count];
+                let Some(first) = row.iter().position(|a| *a > 0) else {
+                    continue;
+                };
+                let last = row.iter().rposition(|a| *a > 0);
+                (from, to) = (first, last.map_or(count, |l| l + 1));
+            }
+            let (at, count) = (at + from, to - from);
+            let left = seen.left + from as i32;
+            let alpha = top.alpha.as_ref().map(|a| &a[at..at + count]);
+            let color = &mut top.color[at..at + count];
+            if layer.multiply && y >= under.area.top && y < under.area.bottom {
+                for (i, c) in color.iter_mut().enumerate() {
+                    let x = left + i as i32;
+                    if x < under.area.left || x >= under.area.right {
+                        continue;
+                    }
+                    if alpha.is_some_and(|a| a[i] == 0) {
+                        continue;
+                    }
+                    let n = under.at(x, y);
+                    let back = under.alpha.as_ref().map_or(255, |b| b[n]);
+                    let behind = under.color[n];
+                    // Where there is something behind, the two are multiplied.
+                    // Where there is not, it stays as it is.
+                    *c = std::array::from_fn(|k| {
+                        of(c[k], 255 - back).saturating_add(of(c[k], behind[k]))
+                    });
+                }
+            }
+            under.lay(
+                clip,
+                [left, y],
+                count as i32,
+                Amount::Even(amount),
+                Paint::Each(color, alpha),
+            );
+        }
+    }
+    /// Things within a thing. They are not so deep in any page that this
+    /// would be too much.
+    fn inner(&mut self, items: &[Item], space: Space, clip: Clip) {
+        if self.deep < DEEP {
+            self.deep += 1;
+            self.items(items.iter(), space, clip);
+            self.deep -= 1;
+        }
+    }
+
+    fn item(&mut self, item: &Item, near: &Area, space: &Space, clip: &Clip) {
+        let Some(b) = bounds(item) else { return };
+        // A page can get to numbers that are none by its own sums.
+        if !b.at.iter().chain(&b.size).all(|v| v.is_finite())
+            || !self.sheet().sees(clip, space.around(&b))
+        {
+            return;
+        }
+        if self.is_enough() && budget::is_see_through(item) {
+            return;
+        }
+        match item {
+            Item::Fill { shape, brush } => self.fill(shape, brush, near, space, clip),
+            Item::Border {
+                shape,
+                widths,
+                styles,
+                colors,
+            } => self.border(shape, widths, styles, colors, near, space, clip),
+            Item::Shadow {
+                shape,
+                offset,
+                blur,
+                spread,
+                color,
+                inset,
+            } => {
+                let s = Cast {
+                    offset: *offset,
+                    blur: *blur,
+                    spread: *spread,
+                    color: *color,
+                };
+                if *inset {
+                    self.inner_shadow(shape, &s, space, clip);
+                } else {
+                    self.shadow(shape, &s, space, clip);
+                }
+            }
+            Item::Glass {
+                shape,
+                blur,
+                filter,
+                through,
+            } => self.glass(shape, *blur, filter, *through, space, clip),
+            Item::Text(run) => self.text(&run.letters(), space, clip),
+            Item::Lines(all) => {
+                let sheet = self.sheet();
+                let (top, bottom) = (sheet.area.top as f32, sheet.area.bottom as f32);
+                let far = all.reach() * space.scale[1].abs() + 2.0;
+                let is_near = |at: [f32; 2]| {
+                    let y = space.y(at[1]);
+                    y + far >= top && y - far <= bottom
+                };
+                all.each(is_near, |l| self.text(l, space, clip));
+            }
+            Item::Line {
+                from,
+                length,
+                thickness,
+                style,
+                color,
+            } => self.line(*from, *length, *thickness, *style, *color, space, clip),
+            Item::Strokes(s) => {
+                let sheet = self.sheet();
+                let (top, bottom) = (sheet.area.top as f32, sheet.area.bottom as f32);
+                let far = (s.thickness * 4.0 + 2.0) * space.scale[1].abs() + 2.0;
+                for &(from, length) in &s.lines {
+                    let y = space.y(from[1]);
+                    if y + far >= top && y - far <= bottom {
+                        self.line(from, length, s.thickness, s.style, s.color, space, clip);
+                    }
+                }
+            }
+            Item::Image {
+                image,
+                to,
+                shown,
+                repeats,
+                pixelated,
+            } => self.image(image, to, shown, *repeats, *pixelated, space, clip),
+            Item::Drawing { svg, to, shown } => self.drawing(svg, to, shown, space, clip),
+            Item::Tiles {
+                items,
+                tile,
+                step,
+                shown,
+            } => self.tiles(items, tile, *step, shown, space, clip),
+            Item::Push(_) | Item::Pop => {}
+        }
+    }
+
+    /// Paints evenly what a shape covers.
+    fn cover(&mut self, c: Cover, clip: &Clip, ink: Ink<N>) {
+        self.work += c.length() as u64 * OUTLINED;
+        let sheet = self.sheet();
+        c.each(|y, x, count, amount| {
+            sheet.lay(clip, [x, y], count, Amount::Even(amount), Paint::Even(ink));
+        });
+    }
+
+    fn fill(&mut self, shape: &Shape, brush: &Brush, near: &Area, space: &Space, clip: &Clip) {
+        let round = Round::new(shape, space);
+        let seen = clip.within(near);
+        if let Brush::Solid(color) = brush {
+            let mut ink: Ink<N> = (*color).into();
+            let [w, h] = shape.rect.size;
+            if (w.min(h) <= FINE) && w.max(h) >= 8.0 {
+                ink = self.apart(ink, round.area, LINE_APART);
+            }
+            if round.is_square() {
+                self.sheet().fill(&seen, round.area, ink);
+            } else {
+                self.cover(round.cover(clip.area), &seen, ink);
+            }
+            return;
+        }
+        let Some(g) = Gradient::<N>::new(brush, *space) else {
+            return;
+        };
+        let within = inside_of(&round, clip).within(near);
+        let area = within.area.and(&self.sheet().area);
+        self.looked_at(&area, SHADED);
+        let (mut color, mut alpha) = (Vec::new(), Vec::new());
+        for y in area.top..area.bottom {
+            g.row(area.left, y, &mut color, &mut alpha, area.width());
+            let paint = Paint::Each(&color, g.is_clear().then_some(&alpha[..]));
+            let count = area.width() as i32;
+            self.sheet()
+                .lay(&within, [area.left, y], count, Amount::Even(255), paint);
+        }
+    }
+
+    fn border(
+        &mut self,
+        shape: &Shape,
+        widths: &[f32; 4],
+        styles: &[LineStyle; 4],
+        colors: &[Color; 4],
+        near: &Area,
+        space: &Space,
+        clip: &Clip,
+    ) {
+        let fine = widths.iter().all(|&w| w <= FINE);
+        let seen = clip.within(near);
+        // Each dash takes as long as a whole box.
+        let mut styles = *styles;
+        if self.is_enough() {
+            styles = styles.map(|s| match s {
+                LineStyle::None => s,
+                _ => LineStyle::Solid,
+            });
+        }
+        let styles = &styles;
+        for part in border::parts(shape, space, widths, styles, colors, clip.area) {
+            let mut ink: Ink<N> = part.color.into();
+            match part.what {
+                What::Areas(areas) => {
+                    for a in areas {
+                        if fine {
+                            ink = self.apart(part.color.into(), a, LINE_APART);
+                        }
+                        self.sheet().fill(&seen, a, ink);
+                    }
+                }
+                What::Cover(c) => {
+                    if fine {
+                        ink = self.apart(ink, space.snap(&shape.rect), LINE_APART);
+                    }
+                    self.cover(c, &seen, ink);
+                }
+            }
+        }
+    }
+
+    /// What is there already, as it is seen through a box.
+    fn glass(
+        &mut self,
+        shape: &Shape,
+        sigma: f32,
+        amounts: &[f32; 4],
+        through: bool,
+        space: &Space,
+        clip: &Clip,
+    ) {
+        let round = Round::new(shape, space);
+        // Which of the sheets is behind it.
+        let behind = (self.sheets.len() - 1).saturating_sub(usize::from(through));
+        let area = round.area.and(&clip.area).and(&self.sheet().area);
+        let area = area.and(&self.sheets[behind].area);
+        let Some(left) = self.room.checked_sub(Surface::<N>::bytes(&area)) else {
+            return;
+        };
+        if area.is_empty() {
+            return;
+        }
+        self.room = left;
+        let mut clip = clip.clone();
+        if !round.is_square_in(&area) {
+            clip.cut(round.cover(area).spans());
+        }
+        self.looked_at(&area, SOFT);
+        let mut seen = blurred(&self.sheets[behind], area, sigma * space.even(), true);
+        filter(&mut seen, amounts);
+        let wide = area.width();
+        for (n, y) in (area.top..area.bottom).enumerate() {
+            let row = n * wide..(n + 1) * wide;
+            let alpha = seen.alpha.as_ref().map(|a| &a[row.clone()]);
+            let paint = Paint::Each(&seen.color[row], alpha);
+            let at = [area.left, y];
+            self.sheet()
+                .lay(&clip, at, wide as i32, Amount::Even(255), paint);
+        }
+        self.room += Surface::<N>::bytes(&area);
+    }
+    fn shadow(&mut self, shape: &Shape, s: &Cast, space: &Space, clip: &Clip) {
+        let own = Round::new(shape, space);
+        let k = space.even();
+        let by = s.spread * k;
+        let [dx, dy] = [s.offset[0] * space.scale[0], s.offset[1] * space.scale[1]];
+        let edge = own.inside([-by.round(); 4]);
+        let area = Area::new(
+            whole(edge.sides[3]),
+            whole(edge.sides[0]),
+            whole(edge.sides[1]),
+            whole(edge.sides[2]),
+        )
+        .moved(whole(dx.round()), whole(dy.round()));
+        if area.is_empty() {
+            return;
+        }
+        let round = Round {
+            area,
+            radii: edge.radii,
+        }
+        .fitting();
+        let ink: Ink<N> = s.color.into();
+        // Nothing of it is seen through the box itself.
+        let hole = own.cover(clip.area).spans();
+        let soft = Soft::new(&round, s.blur * k / 2.0, &clip.area);
+        let seen = soft.area.and(&clip.area);
+        self.looked_at(&seen, SHADED);
+        let mut row = vec![0; seen.width()];
+        // Beside the box there may be something, and in its corners.
+        let most = own.radii.iter().map(|r| r[0].ceil() as i32).max();
+        let corner = most.unwrap_or(0);
+        for y in seen.top..seen.bottom {
+            let beside = (own.area.top..own.area.bottom).contains(&y);
+            let (left, right) = (own.area.left + corner, own.area.right - corner);
+            let parts = if beside && left < right {
+                [(seen.left, left), (right, seen.right)]
+            } else {
+                [(seen.left, seen.right), (0, 0)]
+            };
+            for (from, to) in parts {
+                let (from, to) = (from.max(seen.left), to.min(seen.right));
+                if from >= to {
+                    continue;
+                }
+                let row = &mut row[..(to - from) as usize];
+                soft.row(from, y, row);
+                hole.leave(y, from, row);
+                self.sheet().lay(
+                    clip,
+                    [from, y],
+                    to - from,
+                    Amount::Each(row),
+                    Paint::Even(ink),
+                );
+            }
+        }
+    }
+    fn inner_shadow(&mut self, shape: &Shape, s: &Cast, space: &Space, clip: &Clip) {
+        let own = Round::new(shape, space);
+        let k = space.even();
+        let [dx, dy] = [s.offset[0] * space.scale[0], s.offset[1] * space.scale[1]];
+        let edge = own.inside([(s.spread * k).round(); 4]);
+        let round = Round {
+            area: Area::new(
+                whole(edge.sides[3]),
+                whole(edge.sides[0]),
+                whole(edge.sides[1]),
+                whole(edge.sides[2]),
+            )
+            .moved(whole(dx.round()), whole(dy.round())),
+            radii: edge.radii,
+        }
+        .fitting();
+        let ink: Ink<N> = s.color.into();
+        let within = inside_of(&own, clip);
+        let soft =
+            (!round.area.is_empty()).then(|| Soft::new(&round, s.blur * k / 2.0, &within.area));
+        let seen = within.area;
+        self.looked_at(&seen, SHADED);
+        let mut row = vec![0; seen.width()];
+        for y in seen.top..seen.bottom {
+            if let Some(soft) = &soft {
+                soft.row(seen.left, y, &mut row);
+            }
+            row.iter_mut().for_each(|v| *v = 255 - *v);
+            let count = row.len() as i32;
+            self.sheet().lay(
+                &within,
+                [seen.left, y],
+                count,
+                Amount::Each(&row),
+                Paint::Even(ink),
+            );
+            if soft.is_none() {
+                row.fill(0);
+            }
+        }
+    }
+
+    fn text(&mut self, run: &Letters, space: &Space, clip: &Clip) {
+        let ink: Ink<N> = run.color.into();
+        if ink.alpha == 0 || run.glyphs.is_empty() {
+            return;
+        }
+        // Letters that were kept from a screen before are painted in another way
+        // than others, and still a screen has to come out alike each time.
+        let work = self.sheet().work;
+        self.letters(run, ink, space, clip);
+        self.sheet().work = work;
+        let size = (run.size * space.even()).clamp(1.0, 1e4) as u64;
+        self.work += run.glyphs.len() as u64 * size * size / 2;
+    }
+    fn letters(&mut self, run: &Letters, ink: Ink<N>, space: &Space, clip: &Clip) {
+        let size = [run.size * space.scale[0], run.size * space.scale[1]];
+        let base = space.y(run.at[1]).round();
+        let place = |at: [f32; 2]| {
+            (
+                space.x(run.at[0] + at[0]),
+                base + (at[1] * space.scale[1]).round(),
+            )
+        };
+        if run.blur > 0.0 {
+            return self.soft_text(run, ink, size, &place, space, clip);
+        }
+        let first = place(run.glyphs[0].at);
+        let last = place(run.glyphs[run.glyphs.len() - 1].at);
+        let ink = self.apart(
+            ink,
+            Area::new(
+                whole(first.0.min(last.0)),
+                whole(base - size[1] * 0.4),
+                whole(first.0.max(last.0) + size[0] * 0.5),
+                whole(base),
+            ),
+            TEXT_APART,
+        );
+        let Job {
+            painter,
+            sheets,
+            fonts,
+            ..
+        } = self;
+        let sheet = sheets.last_mut().expect("the screen is always there");
+        let area = sheet.area.and(&clip.area);
+        let even = (size[0] - size[1]).abs() < 0.01 && size[1] <= glyphs::LARGE;
+        // Letters that are not kept go straight to where they belong.
+        let draw = |sheet: &mut Surface<N>, x: f32, y: f32, id: u16| {
+            let letter = Letter {
+                face: run.face,
+                id,
+                size,
+                at: [x, y],
+                bold: run.fake_bold,
+                slanted: run.fake_italic,
+            };
+            if let Some((c, _)) = letter.cover(fonts, Some(area)) {
+                c.each(|y, x, count, amount| {
+                    sheet.lay(clip, [x, y], count, Amount::Even(amount), Paint::Even(ink));
+                });
+            }
+        };
+        for g in run.glyphs.iter() {
+            let (x, y) = place(g.at);
+            if x > area.right as f32 + size[0] || x < area.left as f32 - 4.0 * size[0] {
+                continue;
+            }
+            if !even {
+                draw(sheet, x, y, g.id);
+                continue;
+            }
+            let quarters = whole((x * 4.0).round());
+            let key = Key {
+                face: run.face,
+                id: g.id,
+                size: size[1].to_bits(),
+                quarter: quarters.rem_euclid(4) as u8,
+                bold: run.fake_bold,
+                slanted: run.fake_italic,
+                ground: Ground::of(light(ink.color)),
+            };
+            let Some(slot) = painter.glyphs.get(fonts, key) else {
+                draw(sheet, x, y, g.id);
+                continue;
+            };
+            let left = quarters.div_euclid(4) + i32::from(slot.left);
+            let top = whole(y) + i32::from(slot.top);
+            for i in 0..usize::from(slot.height) {
+                sheet.lay(
+                    clip,
+                    [left, top + i as i32],
+                    i32::from(slot.width),
+                    Amount::Each(painter.glyphs.row(&slot, i)),
+                    Paint::Even(ink),
+                );
+            }
+        }
+    }
+    /// The soft shadow of text.
+    fn soft_text(
+        &mut self,
+        run: &Letters,
+        ink: Ink<N>,
+        size: [f32; 2],
+        place: &dyn Fn([f32; 2]) -> (f32, f32),
+        space: &Space,
+        clip: &Clip,
+    ) {
+        let sigma = run.blur * space.even() / 2.0;
+        let far = shadow::reach(sigma);
+        let Some(b) = around(run) else {
+            return;
+        };
+        let area = space.around(&b).and(&clip.area.grown(far));
+        if area.is_empty() || !shadow::has_room(area.pixels()) {
+            return;
+        }
+        self.looked_at(&area, SOFT);
+        let mut mask = Mask {
+            area,
+            pixels: vec![0; area.pixels()],
+        };
+        for g in run.glyphs.iter() {
+            let (x, y) = place(g.at);
+            let letter = Letter {
+                face: run.face,
+                id: g.id,
+                size,
+                at: [x, y],
+                bold: run.fake_bold,
+                slanted: run.fake_italic,
+            };
+            if let Some((c, _)) = letter.cover(self.fonts, Some(area)) {
+                shadow::fill(&mut mask, c);
+            }
+        }
+        blur::soften(&mut mask, sigma);
+        for (y, row) in (area.top..).zip(mask.pixels.chunks_exact(area.width())) {
+            self.sheet().lay(
+                clip,
+                [area.left, y],
+                row.len() as i32,
+                Amount::Each(row),
+                Paint::Even(ink),
+            );
+        }
+    }
+
+    fn line(
+        &mut self,
+        from: [f32; 2],
+        length: f32,
+        thickness: f32,
+        style: LineStyle,
+        color: Color,
+        space: &Space,
+        clip: &Clip,
+    ) {
+        let high = whole((thickness * space.scale[1]).round()).clamp(1, 4096);
+        let area = Area {
+            bottom: 0,
+            ..space.snap(&Rect {
+                at: from,
+                size: [length, 0.0],
+            })
+        };
+        let area = Area::new(area.left, area.top, area.right, area.top + high);
+        let ink = self.apart(color.into(), area.moved(0, high + 1), LINE_APART);
+        match style {
+            LineStyle::None => {}
+            LineStyle::Double => {
+                self.sheet().fill(clip, area, ink);
+                self.sheet().fill(clip, area.moved(0, high + 1), ink);
+            }
+            LineStyle::Dashed | LineStyle::Dotted => {
+                let mut c = Cover::new(area.and(&clip.area));
+                let y = area.top as f32 + high as f32 / 2.0;
+                let way = [[area.left as f32, y], [area.right as f32, y]];
+                let dots = style == LineStyle::Dotted;
+                broken(&mut c, &way, high as f32, dots, Ends::Whole);
+                self.cover(c, clip, ink);
+            }
+            LineStyle::Wavy => self.wave(area, ink, space.even(), clip),
+            _ => self.sheet().fill(clip, area, ink),
+        }
+    }
+    /// A line that goes up and down, as under a word that is spelled wrong.
+    fn wave(&mut self, area: Area, ink: Ink<N>, scale: f32, clip: &Clip) {
+        let thick = area.height() as f32;
+        // Far enough down for its upper bows not to touch the letters.
+        let tall = 0.85 * thick + 0.45 * scale;
+        let long = 4.0 * thick + 1.5 * scale;
+        let middle = area.top as f32 + thick / 2.0 + tall;
+        let turn = std::f32::consts::TAU / long;
+        for x in area.left.max(clip.area.left)..area.right.min(clip.area.right) {
+            let at = (x - area.left) as f32 + 0.5;
+            let y = middle + tall * (at * turn).sin();
+            let steep = tall * turn * (at * turn).cos();
+            // Where it climbs, a column goes through more of it.
+            let half = thick / 2.0 * (1.0 + steep * steep).sqrt();
+            let (from, to) = (y - half, y + half);
+            let (above, below) = (whole(from.floor()), whole(to.ceil()));
+            for row in above.max(clip.area.top)..below.min(clip.area.bottom) {
+                let part = to.min(row as f32 + 1.0) - from.max(row as f32);
+                let amount = (part.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                self.sheet()
+                    .lay(clip, [x, row], 1, Amount::Even(amount), Paint::Even(ink));
+            }
+        }
+    }
+
+    fn image(
+        &mut self,
+        image: &Image,
+        to: &Rect,
+        shown: &Shape,
+        repeats: [bool; 2],
+        pixelated: bool,
+        space: &Space,
+        clip: &Clip,
+    ) {
+        let step = [0, 1].map(|i| if repeats[i] { to.size[i] } else { 0.0 });
+        self.repeated(to, step, shown, space, clip, |job, area, seen| {
+            let kept = &mut job.painter.kept;
+            let Some(key) = kept::Key::new::<N>(image, area, seen, pixelated) else {
+                return Patch::scaled(image, area, seen, pixelated);
+            };
+            if let Some(p) = kept.find(&key, seen) {
+                return Some(p);
+            }
+            let p = Patch::scaled(image, area, seen, pixelated)?;
+            kept.add(key, &p);
+            Some(p)
+        });
+    }
+    fn drawing(&mut self, svg: &Rc<str>, to: &Rect, shown: &Shape, space: &Space, clip: &Clip) {
+        self.repeated(to, [0.0; 2], shown, space, clip, |job, area, seen| {
+            let size = [area.width() as u32, area.height() as u32];
+            let part = seen.moved(-area.left, -area.top);
+            let rgba = job.painter.drawings.as_ref()?.draw(svg, size, part)?;
+            Patch::from_rgba(seen, &rgba)
+        });
+    }
+    fn tiles(
+        &mut self,
+        items: &Rc<[Item]>,
+        tile: &Rect,
+        step: [f32; 2],
+        shown: &Shape,
+        space: &Space,
+        clip: &Clip,
+    ) {
+        self.repeated(tile, step, shown, space, clip, |job, area, seen| {
+            if !job.begin(seen) {
+                return None;
+            }
+            let mut inner = *space;
+            // The tile stands on whole pixels, so that all of them are alike.
+            inner.moved[0] += area.left as f32 - space.x(tile.at[0]);
+            inner.moved[1] += area.top as f32 - space.y(tile.at[1]);
+            let all = Clip {
+                area: seen,
+                shapes: Vec::new(),
+            };
+            job.inner(items, inner, all);
+            let s = job.finish()?;
+            Some(Patch {
+                area: seen,
+                color: s.color,
+                alpha: s.alpha,
+            })
+        });
+    }
+    /// Paints the same pixels again at every step within a shape. `make` is
+    /// told where a tile goes and which part of that is needed.
+    fn repeated(
+        &mut self,
+        tile: &Rect,
+        step: [f32; 2],
+        shown: &Shape,
+        space: &Space,
+        clip: &Clip,
+        mut make: impl FnMut(&mut Self, Area, Area) -> Option<Patch<N>>,
+    ) {
+        let within = inside_of(&Round::new(shown, space), clip);
+        let seen = within.area.and(&self.sheet().area);
+        let is_there = tile.size[0] > 0.0 && tile.size[1] > 0.0;
+        if seen.is_empty() || !is_there {
+            return;
+        }
+        let first = space.snap(tile);
+        let steps = [step[0] * space.scale[0], step[1] * space.scale[1]];
+        // The numbers of the tiles that reach into what is seen.
+        let numbers = |step: f32, from: i32, to: i32, low: i32, high: i32| {
+            // Tiles of less than a pixel are none that anyone can tell apart.
+            if step < 0.5 {
+                return 0..1;
+            }
+            let a = ((low - to) as f32 / step).floor() as i32;
+            let b = ((high - from) as f32 / step).ceil() as i32;
+            a..b + 1
+        };
+        let across = numbers(steps[0], first.left, first.right, seen.left, seen.right);
+        let down = numbers(steps[1], first.top, first.bottom, seen.top, seen.bottom);
+        let small = first.width() <= seen.width() && first.height() <= seen.height();
+        let count = across.len().saturating_mul(down.len());
+        // Tiles that lie on each other would be more than there are pixels, or
+        // paint each of those again and again.
+        let each = first.width().min(seen.width()) * first.height().min(seen.height());
+        let all = seen.pixels();
+        if count > all.saturating_mul(4).max(16)
+            || count.saturating_mul(each) > all.saturating_mul(16)
+        {
+            return;
+        }
+        let many = count > 1;
+        let mut kept: Option<Patch<N>> = None;
+        for j in down {
+            for i in across.clone() {
+                let by = [
+                    whole((steps[0] * i as f32).round()),
+                    whole((steps[1] * j as f32).round()),
+                ];
+                let area = first.moved(by[0], by[1]);
+                let part = area.and(&seen);
+                if part.is_empty() {
+                    continue;
+                }
+                if many && small {
+                    // All of a small tile is made once.
+                    if kept.is_none() {
+                        kept = make(self, first, first);
+                    }
+                    let Some(p) = &kept else { return };
+                    self.sheet().patch(&within, p, by);
+                } else if let Some(p) = make(self, area, part) {
+                    self.sheet().patch(&within, &p, [0; 2]);
+                }
+            }
+        }
+    }
+
+    /// Text and fine lines that would hardly be seen on what is behind them
+    /// get as much darker or lighter as it takes, and no more.
+    fn apart(&mut self, ink: Ink<N>, area: Area, least: i32) -> Ink<N> {
+        let sheet = self.sheet();
+        let area = area.and(&sheet.area);
+        if area.is_empty() || ink.alpha < 32 {
+            return ink;
+        }
+        let (mut low, mut high, mut sum) = (255, 0, 0);
+        for i in 0..12 {
+            let x = area.left + (area.width() as i32 - 1) * (i % 4) / 3;
+            let y = area.top + (area.height() as i32 - 1) * (i / 4) / 2;
+            let v = i32::from(sheet.light_at(x, y));
+            (low, high, sum) = (low.min(v), high.max(v), sum + v);
+        }
+        let behind = sum / 12;
+        // On a picture there is no one color to keep away from.
+        if high - low > 48 {
+            return ink;
+        }
+        let own = i32::from(light(ink.color));
+        let part = i32::from(ink.alpha);
+        // What is seen in the end, as it may be seen through.
+        let seen = (own * part + behind * (255 - part)) / 255;
+        let off = seen - behind;
+        let same = off == 0 && ink.alpha == 255 && (N == 1 || is_grey(ink.color));
+        if off.abs() >= least || same {
+            // What has the very color of the ground is meant not to be seen.
+            return ink;
+        }
+        let darker = if off == 0 { behind >= 128 } else { off < 0 };
+        // The other way if there is no room left in this one.
+        let up = if darker {
+            behind < least
+        } else {
+            behind + least <= 255
+        };
+        let wanted = if up { behind + least } else { behind - least };
+        let own = ((wanted * 255 - behind * (255 - part)) / part).clamp(0, 255);
+        let by = own - i32::from(light(ink.color));
+        Ink {
+            color: ink.color.map(|c| (i32::from(c) + by).clamp(0, 255) as u8),
+            alpha: ink.alpha,
+        }
+    }
+}
+
+struct Cast {
+    offset: [f32; 2],
+    blur: f32,
+    spread: f32,
+    color: Color,
+}
+
+fn is_grey<const N: usize>(c: [u8; N]) -> bool {
+    c.iter().all(|&v| v == c[0])
+}
+
+/// A clip with a box in it.
+fn inside_of(round: &Round, clip: &Clip) -> Clip {
+    let area = clip.area.and(&round.area);
+    let shapes = clip.shapes.clone();
+    if !area.is_empty() && !round.is_square_in(&area) {
+        let mut clip = Clip { area, shapes };
+        clip.cut(round.cover(area).spans());
+        return clip;
+    }
+    Clip { area, shapes }
+}
+
+impl Clip {
+    /// The same, but nothing is painted outside of an area.
+    fn within(&self, near: &Area) -> Clip {
+        Clip {
+            area: self.area.and(near),
+            shapes: self.shapes.clone(),
+        }
+    }
+    /// Cuts it to a shape as well. A page may put any number of them inside of
+    /// each other, and each costs as much as painting does; no one sees what
+    /// is cut away by the last of so many.
+    fn cut(&mut self, by: Spans) {
+        if self.shapes.len() < 32 {
+            self.shapes.push(Rc::new(by));
+        }
+    }
+}
+
+impl<const N: usize> Surface<N> {
+    /// Puts pixels that are done somewhere else, moved by so much.
+    fn patch(&mut self, clip: &Clip, p: &Patch<N>, by: [i32; 2]) {
+        for y in p.area.top..p.area.bottom {
+            let (color, alpha) = p.row(y);
+            self.lay(
+                clip,
+                [p.area.left + by[0], y + by[1]],
+                color.len() as i32,
+                Amount::Even(255),
+                Paint::Each(color, alpha),
+            );
+        }
+    }
+}
+
+/// For a layer that is turned: the space of its own pixels, the way from them
+/// to those behind it, and which of them are needed to fill `area`.
+fn own_space(m: &[f32; 6], space: &Space, area: &Area) -> Option<(Space, [f32; 6], Area)> {
+    let grows = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
+    if !(1e-3..1e4).contains(&grows) {
+        return None;
+    }
+    let scale = [space.scale[0] * grows, space.scale[1] * grows];
+    if !scale.iter().all(|s| s.is_finite()) {
+        return None;
+    }
+    let own = Space {
+        scale,
+        moved: [0.0; 2],
+    };
+    let turn = [
+        m[0] * space.scale[0] / scale[0],
+        m[1] * space.scale[1] / scale[0],
+        m[2] * space.scale[0] / scale[1],
+        m[3] * space.scale[1] / scale[1],
+        m[4] * space.scale[0] + space.moved[0],
+        m[5] * space.scale[1] + space.moved[1],
+    ];
+    let back = opposite(&turn)?;
+    let (mut low, mut high) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for x in [area.left, area.right] {
+        for y in [area.top, area.bottom] {
+            let p = through(&back, [x as f32, y as f32]);
+            for k in 0..2 {
+                low[k] = low[k].min(p[k]);
+                high[k] = high[k].max(p[k]);
+            }
+        }
+    }
+    let needed = Area::new(
+        whole(low[0].floor()) - 1,
+        whole(low[1].floor()) - 1,
+        whole(high[0].ceil()) + 1,
+        whole(high[1].ceil()) + 1,
+    );
+    // A layer that is stretched a lot one way would take more than there is.
+    (needed.pixels() <= 1 << 24).then_some((own, turn, needed))
+}
+fn through(m: &[f32; 6], p: [f32; 2]) -> [f32; 2] {
+    [
+        m[0] * p[0] + m[2] * p[1] + m[4],
+        m[1] * p[0] + m[3] * p[1] + m[5],
+    ]
+}
+fn opposite(m: &[f32; 6]) -> Option<[f32; 6]> {
+    let d = m[0] * m[3] - m[1] * m[2];
+    if d.abs() < 1e-9 {
+        return None;
+    }
+    let (a, b, c, e) = (m[3] / d, -m[1] / d, -m[2] / d, m[0] / d);
+    Some([a, b, c, e, -(a * m[4] + c * m[5]), -(b * m[4] + e * m[5])])
+}
+/// All pixels that something in an area may touch once it is turned.
+fn reached(a: &Area, m: &[f32; 6]) -> Area {
+    let (mut low, mut high) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for x in [a.left, a.right] {
+        for y in [a.top, a.bottom] {
+            let p = through(m, [x as f32, y as f32]);
+            for k in 0..2 {
+                low[k] = low[k].min(p[k]);
+                high[k] = high[k].max(p[k]);
+            }
+        }
+    }
+    let [left, top] = low.map(|v| whole(v.floor()));
+    let [right, bottom] = high.map(|v| whole(v.ceil()));
+    Area::new(left, top, right, bottom).grown(1)
+}
+/// The pixels of a layer after it was turned, as far as they are in `within`.
+fn turned<const N: usize>(from: &Surface<N>, m: &[f32; 6], within: &Area) -> Surface<N> {
+    let mut out = Surface::clear(*within);
+    let Some(back) = opposite(m) else { return out };
+    let alpha = from.alpha.as_deref().unwrap_or_default();
+    let count = within.width();
+    for y in within.top..within.bottom {
+        for x in within.left..within.right {
+            let p = through(&back, [x as f32 + 0.5, y as f32 + 0.5]);
+            let (px, py) = (p[0] - 0.5, p[1] - 0.5);
+            let (left, top) = (px.floor(), py.floor());
+            // A quarter turn meets the pixels as they are.
+            let near = |v: f32| {
+                if v < 0.002 {
+                    0.0
+                } else if v > 0.998 {
+                    1.0
+                } else {
+                    v
+                }
+            };
+            let (fx, fy) = (near(px - left), near(py - top));
+            let mut color = [0.0; N];
+            let mut through = 0.0;
+            for (dx, dy, part) in [
+                (0, 0, (1.0 - fx) * (1.0 - fy)),
+                (1, 0, fx * (1.0 - fy)),
+                (0, 1, (1.0 - fx) * fy),
+                (1, 1, fx * fy),
+            ] {
+                let (sx, sy) = (whole(left) + dx, whole(top) + dy);
+                let a = &from.area;
+                if part == 0.0 || sx < a.left || sx >= a.right || sy < a.top || sy >= a.bottom {
+                    continue;
+                }
+                let at = from.at(sx, sy);
+                through += part * alpha.get(at).map_or(255.0, |&a| f32::from(a));
+                for (c, &v) in color.iter_mut().zip(&from.color[at]) {
+                    *c += part * f32::from(v);
+                }
+            }
+            let at = (y - within.top) as usize * count + (x - within.left) as usize;
+            out.color[at] = color.map(|c| (c + 0.5) as u8);
+            if let Some(a) = &mut out.alpha {
+                a[at] = (through + 0.5) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// A shadow in pixels.
+struct Fallen {
+    by: [i32; 2],
+    sigma: f32,
+    color: Color,
+}
+impl Fallen {
+    fn new(s: &DropShadow, space: &Space) -> Fallen {
+        Fallen {
+            by: std::array::from_fn(|i| whole((s.offset[i] * space.scale[i]).round())),
+            sigma: s.sigma * space.even(),
+            color: s.color,
+        }
+    }
+}
+/// Puts the shadow of what is in a layer behind it.
+fn fall<const N: usize>(top: &mut Surface<N>, s: &Fallen) {
+    let Some(alpha) = &mut top.alpha else { return };
+    let mut soft = shadow::Mask {
+        area: top.area,
+        pixels: alpha.clone(),
+    };
+    blur::soften(&mut soft, s.sigma);
+    let ink: Ink<N> = s.color.into();
+    let area = top.area;
+    let from = area.moved(s.by[0], s.by[1]).and(&area);
+    let wide = area.width();
+    for y in from.top..from.bottom {
+        let row = |y: i32| (y - area.top) as usize * wide;
+        let (to, of_it) = (row(y), row(y - s.by[1]));
+        for x in from.left..from.right {
+            let cast = soft.pixels[of_it + (x - s.by[0] - area.left) as usize];
+            if cast == 0 {
+                continue;
+            }
+            let at = to + (x - area.left) as usize;
+            let more = of(of(cast, ink.alpha), 255 - alpha[at]);
+            alpha[at] += more;
+            for (c, &v) in top.color[at].iter_mut().zip(&ink.color) {
+                *c = c.saturating_add(of(v, more));
+            }
+        }
+    }
+}
+/// More things than this in a layer are not looked at before it is painted.
+const SOME: usize = 200;
+/// The pixels that what is in a layer may touch, up to where it ends. `None`
+/// if that is not easily told.
+/// With `kept` those do not count that are left out when it is enough.
+fn extent<'i>(items: impl Iterator<Item = &'i Item>, space: &Space, kept: bool) -> Option<Area> {
+    let mut all: Option<Area> = None;
+    let mut open = 1;
+    for item in items.take(SOME) {
+        match item {
+            Item::Push(l)
+                if l.matrix.is_some()
+                    || l.stick.is_some()
+                    || l.shadow.is_some()
+                    || l.blur > 0.0 =>
+            {
+                return None;
+            }
+            Item::Push(_) => open += 1,
+            Item::Pop => {
+                open -= 1;
+                if open == 0 {
+                    return Some(all.unwrap_or(Area::new(0, 0, 0, 0)));
+                }
+            }
+            _ if kept && budget::is_see_through(item) => {}
+            _ => {
+                let Some(b) = bounds(item) else { continue };
+                if b.at.iter().chain(&b.size).all(|v| v.is_finite()) {
+                    let one = space.around(&b).grown(1);
+                    all = Some(all.map_or(one, |a| a.with(&one)));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether a filter does anything to such pixels. Greys have no color to take.
+fn changes<const N: usize>(f: &[f32; 4]) -> bool {
+    f[1..] != [1.0, 1.0, 0.0] || N > 1 && f[0] > 0.0
+}
+/// Runs the pixels of a layer through a `filter`.
+fn filter<const N: usize>(s: &mut Surface<N>, [grayscale, bright, contrast, invert]: &[f32; 4]) {
+    if !changes::<N>(&[*grayscale, *bright, *contrast, *invert]) {
+        return;
+    }
+    let table: [u8; 256] = std::array::from_fn(|i| {
+        let v = (i as f32 / 255.0 * bright).clamp(0.0, 1.0);
+        let v = ((v - 0.5) * contrast + 0.5).clamp(0.0, 1.0);
+        let v = v + (1.0 - 2.0 * v) * invert.clamp(0.0, 1.0);
+        (v * 255.0 + 0.5) as u8
+    });
+    let toward = grayscale.clamp(0.0, 1.0);
+    for (i, c) in s.color.iter_mut().enumerate() {
+        let a = s.alpha.as_ref().map_or(255, |a| a[i]);
+        if a == 0 {
+            continue;
+        }
+        if a == 255 && N == 1 {
+            *c = c.map(|v| table[usize::from(v)]);
+            continue;
+        }
+        let alone = c.map(|v| (u32::from(v) * 255 / u32::from(a)).min(255) as u8);
+        let l = f32::from(light(alone));
+        *c = alone.map(|v| {
+            let v = f32::from(v);
+            of(table[(v + (l - v) * toward + 0.5) as usize], a)
+        });
+    }
+}
+
+#[cfg(test)]
+mod extreme;
+#[cfg(test)]
+mod tests;

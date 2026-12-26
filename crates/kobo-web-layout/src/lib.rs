@@ -38,6 +38,13 @@ pub const PICTURE_MIN_SIDE: u32 = 48;
 /// packing loop run without end.
 pub const MAX_PAGES: usize = 2_000;
 
+/// The most buttons in one piece, so that a long bar of them can be cut
+/// between two pages.
+const MAX_BUTTONS_PER_PIECE: usize = 6;
+
+/// The most letters a button of a page has and still gets a line around it.
+const MAX_BUTTON_CHARS: usize = 40;
+
 /// Inline links one piece of prose may carry. The toolkit draws at most this
 /// many in a paragraph, so a paragraph with more is carried as several pieces
 /// rather than having its later links silently lose their targets.
@@ -116,7 +123,10 @@ pub enum Piece {
     Form {
         index: usize,
         label: String,
+        look: Look,
     },
+    /// Buttons of the page that stand next to each other.
+    Buttons(Vec<PageButton>),
     /// Something in the page that is described rather than shown.
     Note(String),
     Rule,
@@ -131,6 +141,21 @@ pub enum Piece {
         width: u32,
         height: u32,
     },
+}
+
+/// A button of the page: the link it is, and its words.
+pub type PageButton = (usize, String);
+
+/// How a form, or a field that stands alone, looks on the page.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum Look {
+    /// A button that opens the form's own screen.
+    #[default]
+    Button,
+    /// A box to write or choose in, with what is in it now.
+    Entry(String),
+    /// A box to tick beside its words.
+    Tick(bool),
 }
 
 /// The handle an image's picture is sent to the runtime under.
@@ -152,6 +177,9 @@ impl Piece {
         } = self
         {
             return vec![*index];
+        }
+        if let Self::Buttons(buttons) = self {
+            return buttons.iter().map(|(link, _)| *link).collect();
         }
         let mut out: Vec<usize> = Vec::new();
         if let Self::Prose(runs) = self {
@@ -456,7 +484,8 @@ fn append_at_reading_scale(
             ),
             Piece::Table { rows, .. } => browser_table(builder, rows, metrics),
             Piece::Note(text) => builder.secondary(text),
-            Piece::Form { index, label } => builder.button(format!("form-{index}"), label),
+            Piece::Form { index, label, look } => control(builder, *index, label, look),
+            Piece::Buttons(buttons) => page_buttons(builder, buttons, metrics),
             Piece::Rule => builder.divider(),
             Piece::Picture {
                 framed,
@@ -484,6 +513,80 @@ fn append_at_reading_scale(
                 }
             }
         };
+    }
+    builder
+}
+
+/// A form or a field of the page, drawn as what it is.
+fn control(builder: ScreenBuilder, index: usize, label: &str, look: &Look) -> ScreenBuilder {
+    let name = format!("form-{index}");
+    match look {
+        Look::Button => builder.outlined_button(name, label),
+        // The box says what it is for until there is something in it, and
+        // from then on its name stands above it.
+        Look::Entry(value) if value.is_empty() => builder.field(name, "", label),
+        Look::Entry(value) => builder.field(name, value, label).field_label(label),
+        Look::Tick(on) => builder.checked_rows([(
+            name,
+            label,
+            "",
+            kobo_ui::RowLead::Icon(kobo_ui::Glyph::Check),
+            if *on {
+                kobo_ui::RowState::Checked
+            } else {
+                kobo_ui::RowState::Unchecked
+            },
+        )]),
+    }
+}
+
+/// Buttons as wide as their words, as many beside each other as fit.
+fn page_buttons(
+    mut builder: ScreenBuilder,
+    buttons: &[PageButton],
+    metrics: &DisplayMetrics,
+) -> ScreenBuilder {
+    let room = metrics.content_width().min(metrics.control_width());
+    let gap = metrics.space(Space::Small);
+    let padding = metrics.tenth_mm(kobo_ui::BUTTON_HORIZONTAL_PADDING_TENTH_MM);
+    let wide = |label: &str| {
+        kobo_ui::measure_text(label, FontSize::Body)
+            .0
+            .saturating_add(padding.saturating_mul(2))
+            .max(metrics.touch_target_default().saturating_mul(3) / 2)
+            .min(room)
+    };
+    let mut at = 0;
+    while at < buttons.len() {
+        let mut used = wide(&buttons[at].1);
+        let mut end = at + 1;
+        while end < buttons.len() && end - at < kobo_ui::MAX_BAND_SLOTS {
+            let with = used
+                .saturating_add(gap)
+                .saturating_add(wide(&buttons[end].1));
+            if with > room {
+                break;
+            }
+            used = with;
+            end += 1;
+        }
+        let row = &buttons[at..end];
+        builder = if row.len() == 1 && used == room {
+            builder.outlined_button(link_action(row[0].0), &row[0].1)
+        } else {
+            builder.band(
+                BandAlign::Middle,
+                row.iter().map(|(link, label)| {
+                    // Rounded up, or the last letter would go to a second line.
+                    let tenths = wide(label).saturating_mul(254) / metrics.pixels_per_inch + 1;
+                    let width = SlotWidth::Fixed(u16::try_from(tenths).unwrap_or(u16::MAX));
+                    (width, move |slot: ScreenBuilder| {
+                        slot.outlined_button(link_action(*link), label)
+                    })
+                }),
+            )
+        };
+        at = end;
     }
     builder
 }
@@ -888,10 +991,8 @@ impl Flattener<'_> {
             Block::Form(form) => {
                 let index = self.forms;
                 self.forms += 1;
-                self.out.push(Piece::Form {
-                    index,
-                    label: form_note(form),
-                });
+                let (label, look) = form_look(form);
+                self.out.push(Piece::Form { index, label, look });
             }
             Block::Rule => self.out.push(Piece::Rule),
         }
@@ -926,12 +1027,52 @@ impl Flattener<'_> {
             });
             return;
         }
-        for mut chunk in split_links(runs) {
-            for run in &mut chunk {
-                run.quote_depth = quote;
+        for (runs, buttons) in self.apart_from_buttons(runs) {
+            for mut chunk in split_links(tidy(runs)) {
+                for run in &mut chunk {
+                    run.quote_depth = quote;
+                }
+                self.out.push(Piece::Prose(chunk));
             }
-            self.out.push(Piece::Prose(chunk));
+            for row in buttons.chunks(MAX_BUTTONS_PER_PIECE) {
+                self.out.push(Piece::Buttons(row.to_vec()));
+            }
         }
+    }
+
+    /// Takes the buttons out of a paragraph: what is written before some of
+    /// them, and those that then stand next to each other.
+    fn apart_from_buttons(&self, runs: Vec<Run>) -> Vec<(Vec<Run>, Vec<PageButton>)> {
+        let mut parts: Vec<(Vec<Run>, Vec<PageButton>)> = vec![Default::default()];
+        for run in runs {
+            let button = run
+                .link
+                .filter(|&at| self.links.get(at).is_some_and(is_drawn_as_button));
+            let Some((words, buttons)) = parts.last_mut() else {
+                break;
+            };
+            match button {
+                Some(link) => match buttons.last_mut() {
+                    Some((last, label)) if *last == link => label.push_str(&run.text),
+                    _ => buttons.push((link, run.text)),
+                },
+                None if buttons.is_empty() => words.push(run),
+                // Space between two buttons is not a line of its own.
+                None if run.text.trim().is_empty() => {}
+                None => parts.push((vec![run], Vec::new())),
+            }
+        }
+        for (words, buttons) in &mut parts {
+            // The dot of a list item does not stand alone above its button.
+            if !buttons.is_empty() && words.iter().all(|run| run.text.trim() == "\u{2022}") {
+                words.clear();
+            }
+            for (_, label) in buttons.iter_mut() {
+                *label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
+            buttons.retain(|(_, label)| !label.is_empty());
+        }
+        parts
     }
 
     fn table(&mut self, table: &Table) {
@@ -990,6 +1131,68 @@ impl Flattener<'_> {
         if table.clipped {
             self.out.push(Piece::Note("Table cut short.".to_owned()));
         }
+    }
+}
+
+/// Whether a button of the page gets a line around it. One that holds a whole
+/// paragraph, as some pages have them, reads better as words.
+fn is_drawn_as_button(link: &kobo_web_document::Link) -> bool {
+    link.button && link.text.chars().count() <= MAX_BUTTON_CHARS
+}
+
+/// What a field is called and how it looks with what is in it now.
+fn field_look(field: &Field) -> (String, Look) {
+    let one_line = |value: &str| drawable(&value.split_whitespace().collect::<Vec<_>>().join(" "));
+    let (label, without, look) = match field {
+        Field::Text {
+            label,
+            value,
+            search,
+            ..
+        } => (
+            label,
+            if *search { "Search" } else { "Text" },
+            Look::Entry(one_line(value)),
+        ),
+        Field::TextArea { label, value, .. } => (label, "Text", Look::Entry(one_line(value))),
+        Field::Checkbox { label, checked, .. } => (label, "Checkbox", Look::Tick(*checked)),
+        Field::Select {
+            options,
+            chosen,
+            radio: true,
+            ..
+        } if options.len() == 1 => (&options[0].label, "Choose", Look::Tick(chosen.is_some())),
+        Field::Select {
+            label,
+            options,
+            chosen,
+            ..
+        } => {
+            let value = chosen
+                .and_then(|at| options.get(at))
+                .map_or("", |option| option.label.as_str());
+            (label, "Choose", Look::Entry(one_line(value)))
+        }
+        Field::Hidden { .. } | Field::Submit { .. } => return Default::default(),
+    };
+    let label = label.trim().trim_end_matches(':');
+    let label = if label.is_empty() { without } else { label };
+    (drawable(label), look)
+}
+
+/// What a form is called on the page and how it looks. One that asks for a
+/// single thing, as a search does, looks like the box it is.
+fn form_look(form: &Form) -> (String, Look) {
+    if form.stands_alone() {
+        return field_look(&form.fields[0]);
+    }
+    let mut asked = form
+        .fields
+        .iter()
+        .filter(|field| !matches!(field, Field::Hidden { .. } | Field::Submit { .. }));
+    match (asked.next(), asked.next()) {
+        (Some(field @ Field::Text { .. }), None) => field_look(field),
+        _ => (form_note(form), Look::Button),
     }
 }
 

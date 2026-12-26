@@ -1,0 +1,347 @@
+//! Windows of their own that a page opens with `window.open`, or with a link
+//! or form that is meant for a window nobody has.
+//!
+//! Such a window is kept as a frame is, under an element that is in no
+//! document, so that all that works for frames works for it. It has nothing
+//! around it: it is its own `top` and `parent`, and it stays when the page
+//! that opened it moves on. The program that shows the page decides whether
+//! there are such windows at all; see [`Options::popups`].
+//!
+//! [`Options::popups`]: crate::live::Options::popups
+
+use super::{ask_to_leave, begin_empty, ensure, frame, frame_at, frames, go, leave_all};
+use super::{may_open, remove, window_of};
+use super::{Frame, NodeId, Rules, MOST_WINDOWS};
+use crate::ask::Navigation;
+use crate::event::{fire, Target, QUIET};
+use crate::focus::integer;
+use crate::page::{page, Page};
+use crate::windows::{seen_from, Origin, MAIN};
+use kobo_dom::Text;
+use kobo_js::{RealmId, Res, Value, Vm};
+
+/// What sets a window apart from a frame.
+pub struct Popup {
+    /// Whose `open` it was; `None` once nobody is to know.
+    opener: Option<Opener>,
+    /// Who an empty page in it acts for, and what addresses in it are
+    /// relative to.
+    pub(super) origin: Origin,
+    pub(super) base: String,
+    pub(super) address: String,
+    pub(super) rules: Rules,
+    pub place: Place,
+    /// It has gone as far as its scripts know, though its page is still there.
+    closing: bool,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Opener {
+    Page,
+    Frame(NodeId),
+}
+/// Where a window is on the screen and what it shows around its page.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Place {
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    pub bars: bool,
+}
+/// No window is made smaller than this, in either direction.
+const SMALLEST: i32 = 100;
+
+/// What the last argument of `open` asks for: names with their values, in
+/// small letters.
+pub struct Features(Vec<(String, String)>);
+impl Features {
+    pub fn read(text: &str) -> Features {
+        let is_break = |c: char| c.is_ascii_whitespace() || matches!(c, '=' | ',');
+        let text = text.to_ascii_lowercase();
+        let mut rest = &*text;
+        let mut all: Vec<(String, String)> = Vec::new();
+        loop {
+            rest = rest.trim_start_matches(is_break);
+            if rest.is_empty() {
+                return Features(all);
+            }
+            let (key, after) = rest.split_at(rest.find(is_break).unwrap_or(rest.len()));
+            // A value follows when only spaces are before the `=`.
+            let gap = after.find(|c: char| !c.is_ascii_whitespace());
+            let mut value = "";
+            rest = after;
+            if let Some(after) = gap.and_then(|i| after[i..].strip_prefix('=')) {
+                let start = after
+                    .find(|c| c == ',' || !is_break(c))
+                    .unwrap_or(after.len());
+                let after = &after[start..];
+                (value, rest) = after.split_at(after.find(is_break).unwrap_or(after.len()));
+            }
+            let key = match key {
+                "screenx" => "left",
+                "screeny" => "top",
+                "innerwidth" => "width",
+                "innerheight" => "height",
+                other => other,
+            };
+            all.retain(|x| x.0 != key);
+            all.push((key.into(), value.into()));
+        }
+    }
+    fn value(&self, name: &str) -> Option<&str> {
+        self.0.iter().find(|x| x.0 == name).map(|x| &*x.1)
+    }
+    pub fn has(&self, name: &str) -> bool {
+        self.is_on(name, false)
+    }
+    fn is_on(&self, name: &str, otherwise: bool) -> bool {
+        match self.value(name) {
+            None => otherwise,
+            Some("" | "yes" | "true") => true,
+            Some(v) => integer(&Text::from(v)).is_some_and(|n| n != 0),
+        }
+    }
+    /// Whether nobody is to know who opened the window.
+    pub fn is_alone(&self) -> bool {
+        self.has("noopener") || self.has("noreferrer")
+    }
+    /// Whether a small window with little around its page is meant.
+    fn is_small(&self) -> bool {
+        let apart = |k: &str| matches!(k, "noopener" | "noreferrer");
+        if self.0.iter().all(|x| apart(&x.0)) {
+            return false;
+        }
+        if self.value("popup").is_some() {
+            return self.has("popup");
+        }
+        !(self.has("location") || self.has("toolbar"))
+            || !self.has("menubar")
+            || !self.is_on("resizable", true)
+            || !self.has("scrollbars")
+            || !self.has("status")
+    }
+    fn place(&self, p: &Page) -> Place {
+        let number = |name| self.value(name).and_then(|v| integer(&Text::from(v)));
+        let side = |name, whole: u32| match number(name) {
+            Some(n) if n != 0 => n.max(SMALLEST),
+            _ => whole as i32,
+        };
+        Place {
+            left: number("left").unwrap_or(0).max(0),
+            top: number("top").unwrap_or(0).max(0),
+            width: side("width", p.options.width),
+            height: side("height", p.options.height),
+            bars: self.is_alone() || !self.is_small(),
+        }
+    }
+}
+
+pub fn of(p: &Page, n: NodeId) -> Option<&Popup> {
+    frame(p, n)?.popup.as_deref()
+}
+/// The same for the window of a realm.
+pub fn at(p: &Page, r: RealmId) -> Option<&Popup> {
+    of(p, frame_at(p, r)?)
+}
+fn change(vm: &mut Vm, r: RealmId, what: impl FnOnce(&mut Popup)) {
+    let Some(n) = frame_at(page(vm), r) else {
+        return;
+    };
+    let popup = frames(vm).of.get_mut(&n).and_then(|f| f.popup.as_mut());
+    if let Some(p) = popup {
+        what(p);
+    }
+}
+/// The window that a frame is in, whichever way down: one of its own, or
+/// `None` for the page itself.
+pub fn top_of(p: &Page, own: Option<NodeId>) -> Option<NodeId> {
+    let mut at = own?;
+    while of(p, at).is_none() {
+        at = super::frame_of(p, p.dom.node(at).doc)?;
+    }
+    Some(at)
+}
+
+/// Opens a window from the one of a realm. It goes to the address in `to`, or
+/// stays empty when there is none. Nothing opens when a sandbox forbids it or
+/// the program wants no other windows.
+pub fn open(
+    vm: &mut Vm,
+    from: RealmId,
+    to: Option<Navigation>,
+    name: &str,
+    features: &Features,
+    alone: bool,
+) -> Option<NodeId> {
+    let p = page(vm);
+    if !p.options.popups || !may_open(p, from) || super::windows(p).len() > MOST_WINDOWS {
+        return None;
+    }
+    let own = frame_at(p, from);
+    let (base, address) = vm.in_realm(from, |vm| {
+        let doc = page(vm).doc();
+        let base = crate::document::base_url(vm, doc);
+        (base, crate::windows::address(vm))
+    });
+    let p = page(vm);
+    let origin = p.origin_of(from)?.clone();
+    let rules = match own.and_then(|n| frame(p, n)) {
+        Some(f) if !f.rules.escapes => f.rules,
+        _ => Rules::FREE,
+    };
+    let place = features.place(p);
+    let origin = if alone { super::new_origin(vm) } else { origin };
+    let popup = Popup {
+        opener: (!alone).then(|| own.map_or(Opener::Page, Opener::Frame)),
+        origin,
+        base,
+        address,
+        rules,
+        place,
+        closing: false,
+    };
+    // An address like this names the page that is there anyway.
+    let (to, blank) = match to {
+        Some(to) if to.url.starts_with("about:blank") => (None, Some(to.url)),
+        to => (to, None),
+    };
+    let main = page(vm).main_doc();
+    let holder = kobo_dom::tree::html_name("iframe");
+    let n = page(vm).dom.make_element(main, holder);
+    begin_empty(vm, n, false, Some(Box::new(popup)));
+    if !name.eq_ignore_ascii_case("_blank") {
+        super::set_name(vm, n, name.into());
+    }
+    if let Some(url) = blank {
+        let doc = frame(page(vm), n)?.doc;
+        if let Some(d) = page(vm).dom.document_mut(doc) {
+            d.url = url;
+        }
+    }
+    if !alone {
+        crate::storage::copy_session(vm, own, n);
+    }
+    crate::ui::consume_activation(page(vm));
+    window_of(vm, n)?;
+    crate::focus::windows::opened(vm, n);
+    if let Some(to) = to {
+        go(vm, n, to, Some(from));
+    }
+    Some(n)
+}
+
+/// `window.opener` of the running window, as it may see it.
+pub fn opener(vm: &mut Vm) -> Value {
+    let own = vm.realm();
+    let r = match at(page(vm), own).and_then(|p| p.opener) {
+        None => return Value::NULL,
+        Some(Opener::Page) => MAIN,
+        Some(Opener::Frame(n)) => match ensure(vm, n) {
+            Some(r) => r,
+            None => return Value::NULL,
+        },
+    };
+    seen_from(vm, r, own)
+}
+/// A script wants the running window to forget who opened it.
+pub fn forget_opener(vm: &mut Vm) {
+    let r = vm.realm();
+    change(vm, r, |p| p.opener = None);
+}
+/// Moves the running window, or changes its size.
+pub fn set_place(vm: &mut Vm, what: impl FnOnce(&mut Place)) {
+    let r = vm.realm();
+    let (mut old, mut new) = (None, None);
+    change(vm, r, |p| {
+        old = Some(p.place);
+        what(&mut p.place);
+        p.place.width = p.place.width.max(SMALLEST);
+        p.place.height = p.place.height.max(SMALLEST);
+        new = Some(p.place);
+    });
+    let size = |p: Option<Place>| p.map(|p| (p.width, p.height));
+    if size(old) != size(new) {
+        // The boxes, and those who listen for a new size, hear of it as when
+        // a frame gets another size.
+        page(vm).states += 1;
+        crate::layout::changed(page(vm));
+        let told = |vm: &mut Vm, _| fire(vm, Target::Obj(vm.global), "resize", QUIET).map(|_| ());
+        crate::task::queue(vm, told, Value::UNDEFINED);
+    }
+}
+/// Whether a window is closed as far as scripts are told.
+pub fn is_closing(p: &Page, r: RealmId) -> bool {
+    at(p, r).is_some_and(|p| p.closing)
+}
+/// Whether a frame is a window that is closed.
+pub(super) fn is_gone(f: &Frame) -> bool {
+    f.popup.as_ref().is_some_and(|p| p.closing)
+}
+/// Closes the running window, if it is one of its own.
+pub fn close_this(vm: &mut Vm) {
+    let p = page(vm);
+    if let Some(n) = frame_at(p, p.realm) {
+        close(vm, n);
+    }
+}
+/// Closes a window in a while.
+pub(super) fn close(vm: &mut Vm, n: NodeId) {
+    let Some(r) = ensure(vm, n) else { return };
+    let mut first = false;
+    change(vm, r, |p| {
+        first = !std::mem::replace(&mut p.closing, true);
+    });
+    if first {
+        vm.in_realm(r, |vm| crate::task::queue(vm, gone, Value::UNDEFINED));
+    }
+}
+fn gone(vm: &mut Vm, _: Value) -> Res<()> {
+    let r = vm.realm();
+    let Some(n) = frame_at(page(vm), r) else {
+        return Ok(());
+    };
+    ask_to_leave(vm, n);
+    leave_all(vm, n);
+    remove(vm, n);
+    crate::focus::windows::closed(vm, n);
+    Ok(())
+}
+impl Popup {
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+    /// What the program must not let go of while the window is there.
+    pub(super) fn nodes(&self) -> Option<NodeId> {
+        match self.opener {
+            Some(Opener::Frame(n)) => Some(n),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Features;
+
+    #[test]
+    fn a_wish_for_a_window_counts_unless_its_value_says_no() {
+        for on in [
+            "noopener",
+            " NOOPENER = yes",
+            ",noopener=,width=3",
+            "noopener=-1",
+        ] {
+            assert!(Features::read(on).has("noopener"), "{on}");
+        }
+        for off in ["", "noopener=0", "noopener=no", "foo=noopener", "no opener"] {
+            assert!(!Features::read(off).has("noopener"), "{off}");
+        }
+    }
+
+    #[test]
+    fn the_last_of_several_wishes_for_the_same_thing_is_taken() {
+        let all = Features::read("screenX=5,innerWidth=300 left=7");
+        assert_eq!(all.value("left"), Some("7"));
+        assert_eq!(all.value("width"), Some("300"));
+    }
+}

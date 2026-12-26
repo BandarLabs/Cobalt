@@ -1,0 +1,569 @@
+//! Running tests: each in a page of its own, many pages one after the other in
+//! a few processes, so that one that hangs or crashes takes nothing with it.
+
+use crate::files::{Files, ORIGIN};
+use crate::sockets::Lines;
+use crate::Settings;
+use kobo_js::{Call, Res, Value, Vm};
+use kobo_page::ask::Ask;
+use kobo_page::page::page as state;
+use kobo_page::{LivePage, Options, Status};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const MARK: &str = "\x1dreport\x1d";
+/// How long to wait for a connection before looking at the page again.
+const MOMENT: Duration = Duration::from_millis(20);
+
+/// Where the server for `WebSocket` listens, which runs once in each process.
+fn port() -> u16 {
+    static PORT: OnceLock<u16> = OnceLock::new();
+    *PORT.get_or_init(|| crate::sockets::serve().unwrap_or(0))
+}
+
+/// How a test went: the harness's own status and message, then every subtest's
+/// status, name and message. Zero is a pass.
+#[derive(Default, Clone)]
+struct Outcome {
+    status: i32,
+    message: String,
+    subtests: Vec<(i32, String, String)>,
+}
+impl Outcome {
+    fn broken(status: i32, message: impl Into<String>) -> Outcome {
+        Outcome {
+            status,
+            message: message.into(),
+            subtests: Vec::new(),
+        }
+    }
+    fn parse(text: &str) -> Outcome {
+        let mut parts = text.split('\x1e');
+        let mut head = parts.next().unwrap_or("").splitn(2, '\x1f');
+        let status = head.next().and_then(|s| s.parse().ok()).unwrap_or(9);
+        Outcome {
+            status,
+            message: head.next().unwrap_or("").into(),
+            subtests: parts
+                .map(|p| {
+                    let mut f = p.splitn(3, '\x1f');
+                    (
+                        f.next().and_then(|s| s.parse().ok()).unwrap_or(9),
+                        f.next().unwrap_or("").into(),
+                        f.next().unwrap_or("").into(),
+                    )
+                })
+                .collect(),
+        }
+    }
+    fn write(&self) -> String {
+        let mut s = format!("{}\x1f{}", self.status, self.message);
+        for (n, name, message) in &self.subtests {
+            s.push_str(&format!("\x1e{n}\x1f{name}\x1f{message}"));
+        }
+        s.replace('\\', "\\\\")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+    }
+    fn read(line: &str) -> Outcome {
+        let mut s = String::with_capacity(line.len());
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => match chars.next() {
+                    Some('n') => s.push('\n'),
+                    Some('r') => s.push('\r'),
+                    Some(c) => s.push(c),
+                    None => {}
+                },
+                c => s.push(c),
+            }
+        }
+        Outcome::parse(&s)
+    }
+    fn passed(&self) -> usize {
+        self.subtests.iter().filter(|s| s.0 == 0).count()
+    }
+    fn total(&self) -> usize {
+        self.subtests.len().max(1)
+    }
+    fn clean(&self) -> bool {
+        self.status == 0 && self.passed() == self.subtests.len()
+    }
+}
+
+fn report(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let v = c.arg(vm, 0);
+    let text = vm.to_text(v)?;
+    state(vm).console.push(format!("{MARK}{text}"));
+    Ok(Value::UNDEFINED)
+}
+
+fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
+    let files = Files::new(s.suite.clone(), s.server.clone());
+    let (file, query) = path.split_at(path.find('?').unwrap_or(path.len()));
+    let Some((body, headers)) = files.get(file, query) else {
+        return (Outcome::broken(9, "no such file"), Vec::new());
+    };
+    let kind = headers
+        .iter()
+        .find(|h| h.0.eq_ignore_ascii_case("content-type"))
+        .map(|h| h.1.clone());
+    let options = Options {
+        width: 800,
+        height: 600,
+        frame: Duration::from_millis(16),
+        slice: s.slice,
+        headers,
+        fonts: Some(std::rc::Rc::new(crate::fonts::Squares { scale: 1.0 })),
+        zone_data: crate::zones::data,
+        frames: kobo_page::live::Frames::All,
+        popups: true,
+        ..Options::default()
+    };
+    let clock = files.clock.clone();
+    let jar = files.jar.clone();
+    let mut p = LivePage::new(&format!("{ORIGIN}{path}"), options, Box::new(files));
+    crate::driver::share_cookies(&mut p.vm, jar.clone());
+    let mut lines = Lines::new(port(), jar);
+    let global = p.vm.global;
+    p.vm.def_fn(global, "__report", 1, report);
+    p.vm.def_fn(global, "__act", 1, crate::driver::act);
+    let tools = p.vm.new_object();
+    p.vm.def_value(
+        global,
+        "TestUtils",
+        tools.into(),
+        kobo_js::shape::attr::HIDDEN,
+    );
+    p.vm.def_fn(tools, "gc", 0, |vm, _| {
+        vm.collect_garbage();
+        let done = vm.new_promise();
+        vm.resolve_promise(done, Value::UNDEFINED);
+        Ok(done.into())
+    });
+    if let Some(kind) = kind {
+        p.set_type(&kind);
+    }
+    p.read_bytes(&body);
+    p.end();
+    let end = Instant::now() + s.limit;
+    let mut outcome = None;
+    let mut console = Vec::new();
+    while outcome.is_none() {
+        clock.now.set(Some(p.now()));
+        let status = p.step(Duration::from_millis(50));
+        for line in std::mem::take(&mut p.page().console) {
+            match line.strip_prefix(MARK) {
+                Some(t) => outcome = Some(Outcome::parse(t)),
+                None => console.push(line),
+            }
+        }
+        if outcome.is_some() {
+            break;
+        }
+        for a in p.asks() {
+            if let Ask::Socket(s) = a {
+                lines.ask(s);
+            }
+        }
+        let mut status = status;
+        if lines.is_busy() {
+            // The other side of a connection has a time of its own.
+            let wait = match status {
+                Status::Busy => Duration::ZERO,
+                Status::Until(t) => t.saturating_duration_since(p.now()).min(MOMENT),
+                _ => MOMENT,
+            };
+            if let Some((id, news)) = lines.news(wait) {
+                p.act(|vm| {
+                    kobo_page::sockets::tell(vm, id, news);
+                    Ok(())
+                });
+            }
+            status = Status::Busy;
+        }
+        match status {
+            Status::Idle => {
+                outcome = Some(Outcome::broken(
+                    8,
+                    format!("nothing left to do; {}", console.join(" | ")),
+                ));
+            }
+            Status::Stopped => outcome = Some(Outcome::broken(7, console.join(" | "))),
+            // Nothing but timers is left, and answers that are to come late, so
+            // there is nothing to wait for.
+            Status::Until(_) | Status::Waiting if !clock.is_open.get() => {
+                let timer = match status {
+                    Status::Until(t) => Some(t),
+                    _ => None,
+                };
+                let next = [timer, clock.next.get()].into_iter().flatten().min();
+                if let Some(t) = next {
+                    p.page().tasks.skip_to(t);
+                }
+            }
+            _ => {}
+        }
+        if outcome.is_none() && Instant::now() > end {
+            outcome = Some(Outcome::broken(
+                1,
+                format!("ran out of time; {}", console.join(" | ")),
+            ));
+        }
+    }
+    (outcome.unwrap_or_default(), console)
+}
+
+pub fn worker(s: &Settings) {
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(path) = line else { break };
+        let (o, _) = run_one(s, &path);
+        println!("{}", o.write());
+        let _ = std::io::stdout().flush();
+    }
+}
+
+struct Worker {
+    child: Child,
+    lines: mpsc::Receiver<String>,
+}
+fn spawn(s: &Settings) -> Worker {
+    let mut c = Command::new(std::env::current_exe().expect("this program"));
+    c.arg("worker").arg("--suite").arg(&s.suite);
+    c.arg("--time-limit").arg(s.limit.as_secs().to_string());
+    if let Some(slice) = s.slice {
+        c.arg("--slice").arg(slice.as_millis().to_string());
+    }
+    if let Some(h) = &s.server {
+        c.arg("--server").arg(h);
+    }
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("a worker process");
+    let out = child.stdout.take().expect("piped");
+    let (tx, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for l in BufReader::new(out).lines() {
+            let Ok(l) = l else { break };
+            if tx.send(l).is_err() {
+                break;
+            }
+        }
+    });
+    Worker { child, lines }
+}
+
+/// Whether a file is a test that says for itself how it went.
+fn is_test(suite: &Path, path: &str, workers: bool) -> bool {
+    let name = path.rsplit('/').next().unwrap_or("");
+    if [
+        "/resources/",
+        "/support/",
+        "/tools/",
+        "/crashtests/",
+        "/reference/",
+    ]
+    .iter()
+    .any(|d| path.contains(d))
+        || name.contains("-manual.")
+        || name.contains("-ref.")
+        || name.contains(".https.")
+        || name.contains(".tentative.")
+    {
+        return false;
+    }
+    if name.ends_with(".any.js") {
+        let text =
+            std::fs::read_to_string(suite.join(path.trim_start_matches('/'))).unwrap_or_default();
+        return !kinds(&text, workers).is_empty();
+    }
+    if workers {
+        return name.ends_with(".worker.js");
+    }
+    if name.ends_with(".window.js") {
+        return true;
+    }
+    if !name.ends_with(".html") && !name.ends_with(".htm") {
+        return false;
+    }
+    std::fs::read(suite.join(path.trim_start_matches('/')))
+        .is_ok_and(|t| t.windows(14).any(|w| w == b"testharness.js"))
+}
+/// How a test that is only a script can be run, by the end of the page's name.
+fn kinds(text: &str, workers: bool) -> Vec<&'static str> {
+    let global = text
+        .lines()
+        .find_map(|l| l.strip_prefix("// META: global="));
+    let global: Vec<&str> = match global {
+        Some(g) => g.split(',').map(str::trim).collect(),
+        None => vec!["window", "dedicatedworker"],
+    };
+    let any = |all: &[&str]| all.iter().any(|x| global.contains(x));
+    if !workers {
+        return if any(&["window"]) {
+            vec!["html"]
+        } else {
+            Vec::new()
+        };
+    }
+    let mut out = Vec::new();
+    for (end, names) in [
+        ("worker.html", &["dedicatedworker", "worker"][..]),
+        (
+            "worker-module.html",
+            &["dedicatedworker-module", "worker-module"],
+        ),
+        ("sharedworker.html", &["sharedworker", "worker"]),
+        (
+            "sharedworker-module.html",
+            &["sharedworker-module", "worker-module"],
+        ),
+    ] {
+        if any(names) {
+            out.push(end);
+        }
+    }
+    out
+}
+fn collect(suite: &Path, path: &str, workers: bool, out: &mut Vec<String>) {
+    let full = suite.join(path.trim_matches('/'));
+    if full.is_dir() {
+        let mut names: Vec<String> = std::fs::read_dir(&full)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        for n in names {
+            let path = format!("/{}/{n}", path.trim_matches('/'));
+            collect(suite, &path, workers, out);
+        }
+    } else if is_test(suite, path, workers) {
+        let text = std::fs::read_to_string(&full).unwrap_or_default();
+        let pages = match path.strip_suffix(".js") {
+            Some(p) if p.ends_with(".any") => {
+                let ends = kinds(&text, workers);
+                ends.iter().map(|e| format!("{p}.{e}")).collect()
+            }
+            Some(p) => vec![format!("{p}.html")],
+            None => vec![path.to_string()],
+        };
+        let variants: Vec<&str> = text
+            .lines()
+            .filter_map(|l| {
+                l.strip_prefix("// META: variant=").or_else(|| {
+                    l.trim()
+                        .strip_prefix("<meta name=\"variant\" content=\"")
+                        .and_then(|l| l.split('"').next())
+                })
+            })
+            // The server here speaks neither in secret nor the newer ways.
+            .filter(|v| !v.contains("wss") && !v.contains("wpt_flags="))
+            .collect();
+        for page in pages {
+            if variants.is_empty() {
+                out.push(page);
+            } else {
+                out.extend(variants.iter().map(|v| format!("{page}{v}")));
+            }
+        }
+    }
+}
+
+pub fn all(s: Settings) {
+    let mut tests = Vec::new();
+    for p in &s.paths {
+        let p = format!("/{}", p.trim_start_matches('/'));
+        if p.contains(".any.") && p.contains(".html")
+            || p.contains(".window.html")
+            || p.contains(".worker.html")
+            || p.contains('?')
+        {
+            tests.push(p);
+        } else {
+            collect(&s.suite, &p, s.workers, &mut tests);
+        }
+    }
+    let started = Instant::now();
+    let next = AtomicUsize::new(0);
+    let results: Mutex<BTreeMap<String, Outcome>> = Mutex::new(BTreeMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..s.jobs.max(1) {
+            scope.spawn(|| {
+                let mut w: Option<Worker> = None;
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = tests.get(i) else { break };
+                    let mut worker = w.take().unwrap_or_else(|| spawn(&s));
+                    let sent =
+                        worker.child.stdin.as_mut().is_some_and(|i| {
+                            writeln!(i, "{path}").and_then(|()| i.flush()).is_ok()
+                        });
+                    let got = if sent {
+                        worker.lines.recv_timeout(s.limit + Duration::from_secs(15))
+                    } else {
+                        Err(mpsc::RecvTimeoutError::Disconnected)
+                    };
+                    let o = match got {
+                        Ok(l) => {
+                            w = Some(worker);
+                            Outcome::read(&l)
+                        }
+                        Err(why) => {
+                            let _ = worker.child.kill();
+                            let how = worker
+                                .child
+                                .wait()
+                                .map(|s| s.to_string())
+                                .unwrap_or_default();
+                            match why {
+                                mpsc::RecvTimeoutError::Timeout => Outcome::broken(6, "hung"),
+                                _ => Outcome::broken(5, format!("crashed: {how}")),
+                            }
+                        }
+                    };
+                    results
+                        .lock()
+                        .expect("no thread panics")
+                        .insert(path.clone(), o);
+                }
+                if let Some(mut w) = w {
+                    drop(w.child.stdin.take());
+                    let _ = w.child.wait();
+                }
+            });
+        }
+    });
+    let results = results.into_inner().expect("no thread panics");
+    if let Some(f) = &s.failures {
+        let mut text = String::new();
+        for (path, o) in &results {
+            if o.clean() {
+                continue;
+            }
+            let clip = |m: &str| m.replace('\n', " ").chars().take(240).collect::<String>();
+            if o.status != 0 {
+                text.push_str(&format!(
+                    "{path}\t[{}]\t{}\n",
+                    status(o.status),
+                    clip(&o.message)
+                ));
+            }
+            for (n, name, message) in o.subtests.iter().filter(|s| s.0 != 0) {
+                text.push_str(&format!(
+                    "{path}\t{} {}\t{}\n",
+                    sub(*n),
+                    clip(name),
+                    clip(message)
+                ));
+            }
+        }
+        std::fs::write(f, text).expect("the list of failures");
+    }
+    let mut dirs: BTreeMap<String, [usize; 4]> = BTreeMap::new();
+    for (path, o) in &results {
+        let dir = path.rsplit_once('/').map_or("", |x| x.0).to_string();
+        let d = dirs.entry(dir).or_default();
+        d[0] += usize::from(o.clean());
+        d[1] += 1;
+        d[2] += o.passed();
+        d[3] += o.total();
+    }
+    let mut sum = [0; 4];
+    for (dir, d) in &dirs {
+        println!(
+            "{:>5}/{:<5} files {:>7}/{:<7} subtests  {dir}",
+            d[0], d[1], d[2], d[3]
+        );
+        for i in 0..4 {
+            sum[i] += d[i];
+        }
+    }
+    println!(
+        "{} of {} files pass in full ({:.1}%), {} of {} subtests ({:.1}%), in {:.0} s",
+        sum[0],
+        sum[1],
+        100.0 * sum[0] as f64 / sum[1].max(1) as f64,
+        sum[2],
+        sum[3],
+        100.0 * sum[2] as f64 / sum[3].max(1) as f64,
+        started.elapsed().as_secs_f64()
+    );
+}
+fn status(n: i32) -> &'static str {
+    match n {
+        0 => "OK",
+        1 => "TIMEOUT",
+        2 => "ERROR",
+        3 => "PRECONDITION",
+        5 => "CRASH",
+        6 => "HANG",
+        7 => "STOPPED",
+        8 => "NO REPORT",
+        _ => "MISSING",
+    }
+}
+fn sub(n: i32) -> &'static str {
+    match n {
+        0 => "PASS",
+        1 => "FAIL",
+        2 => "TIMEOUT",
+        3 => "NOTRUN",
+        _ => "PRECONDITION",
+    }
+}
+
+pub fn show(s: &Settings) {
+    for p in &s.paths {
+        let (o, console) = run_one(s, &format!("/{}", p.trim_start_matches('/')));
+        println!("{p}: {} {}", status(o.status), o.message);
+        for (n, name, message) in &o.subtests {
+            println!(
+                "  {} {name}{}{message}",
+                sub(*n),
+                if message.is_empty() { "" } else { "\n      " }
+            );
+        }
+        for l in console {
+            println!("  console: {l}");
+        }
+    }
+}
+
+pub fn page(s: &Settings) {
+    for f in &s.paths {
+        let html = std::fs::read(f).expect("the page");
+        let files = Files::new(s.suite.clone(), s.server.clone());
+        let mut p = LivePage::new(
+            &format!("{ORIGIN}/{f}"),
+            Options {
+                zone_data: crate::zones::data,
+                width: s.width,
+                height: s.height,
+                scale: 2.0,
+                fonts: Some(std::rc::Rc::new(crate::fonts::Squares { scale: 2.0 })),
+                ..Options::default()
+            },
+            Box::new(files),
+        );
+        p.read(&kobo_page::script::decode(&html, None));
+        p.end();
+        let status = p.run(s.limit);
+        for l in std::mem::take(&mut p.page().console) {
+            eprintln!("console: {l}");
+        }
+        eprintln!("{status:?}, {} bytes of heap", p.vm.heap_bytes());
+        println!("{}", p.html());
+    }
+}
