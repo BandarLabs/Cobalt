@@ -4,10 +4,11 @@
 //! no larger than they are drawn there. Whoever runs the page knows how to
 //! decode them, see [`Decoder`].
 
-use crate::net::{Arrival, Request};
+use crate::net::{Arrival, Rank, Request};
 use crate::page::{page, Page, Part};
 use crate::picture_size::{look, Look};
 use crate::url::Url;
+use kobo_dom::NodeId;
 use kobo_js::Vm;
 use kobo_paint::scene::{Image, Item, Scene, Source};
 use std::any::Any;
@@ -147,6 +148,8 @@ pub struct Pictures {
     /// The bytes of all files, and of what has come of others.
     size: usize,
     coming: HashMap<u64, (Rc<str>, Vec<u8>)>,
+    /// The elements that show one that is still to come, a few of each.
+    owners: HashMap<Rc<str>, Vec<NodeId>>,
     /// Decoded ones with the time they were last seen.
     made: HashMap<Key, (u64, Option<Image>)>,
     clock: u64,
@@ -171,6 +174,7 @@ impl Default for Pictures {
             files: HashMap::new(),
             size: 0,
             coming: HashMap::new(),
+            owners: HashMap::new(),
             made: HashMap::new(),
             clock: 0,
             since: 0,
@@ -437,6 +441,47 @@ impl Gallery for Of<'_> {
         p.held += i.rgba.len();
         Some(i)
     }
+}
+/// The same for what an element shows, so that it can be fetched before the
+/// others if somebody looks at that element.
+pub struct For<'v>(pub &'v mut Vm, pub NodeId);
+impl Gallery for For<'_> {
+    fn art(&mut self, address: &str) -> Option<Art> {
+        /// One that stands in every line of a list is seen with the first.
+        const OWNERS: usize = 4;
+        let art = Of(self.0).art(address);
+        let p = pictures(self.0);
+        if let Some((name, e)) = p.files.get_key_value(address) {
+            if matches!(e.file, File::Coming) {
+                let all = p.owners.entry(name.clone()).or_default();
+                if all.len() < OWNERS && !all.contains(&self.1) {
+                    all.push(self.1);
+                }
+            }
+        }
+        art
+    }
+    fn pixels(&mut self, address: &str, need: [f32; 2]) -> Option<Image> {
+        Of(self.0).pixels(address, need)
+    }
+}
+/// Pictures that films and backgrounds show where somebody looks now are
+/// fetched before all others. Each is moved up once.
+pub fn hurry(vm: &mut Vm) {
+    let mut owners = std::mem::take(&mut pictures(vm).owners);
+    let p = page(vm);
+    owners.retain(|address, all| {
+        let coming = &p.part::<Pictures>().coming;
+        let Some(id) = coming.iter().find(|c| c.1 .0 == *address).map(|c| *c.0) else {
+            return false;
+        };
+        let is_seen = all.iter().any(|n| crate::image::is_near(p, *n, 0.0));
+        if is_seen {
+            p.wire.borrow_mut().hurry(id, Rank::Seen);
+        }
+        !is_seen
+    });
+    pictures(vm).owners = owners;
 }
 impl Pictures {
     /// The bytes of the decoded ones that were last seen at such a time.

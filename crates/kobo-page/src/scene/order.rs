@@ -6,7 +6,7 @@
 //! of calls goes, so what is still to be painted is kept in a list.
 
 use super::boxes::{self, Frame};
-use super::pictures::{Art, Gallery, Of};
+use super::pictures::{Art, For, Gallery, Of};
 use super::read::{self, Size};
 use super::skin::{self, get, Area, Fit, Skin, P};
 use super::Painter;
@@ -467,9 +467,18 @@ impl Painter<'_, '_> {
             }
             let is_control = self.canvas != Some(id) && self.control_back(id, &skin);
             if skin.has_back() && !is_control && !self.fieldset(id, &skin) {
+                let who = match skin.layers.is_empty() {
+                    true => None,
+                    false => self.d.key(self.vm, id),
+                };
                 for f in &frames {
-                    let mut of = Of(self.vm);
-                    boxes::paint(&mut self.sinks[self.on], &skin, f, None, &mut of);
+                    let sink = &mut self.sinks[self.on];
+                    match who {
+                        Some((n, _)) => {
+                            boxes::paint(sink, &skin, f, None, &mut For(self.vm, n));
+                        }
+                        None => boxes::paint(sink, &skin, f, None, &mut Of(self.vm)),
+                    }
                 }
             }
         }
@@ -754,7 +763,7 @@ impl Painter<'_, '_> {
     }
     /// Paints the picture of an element that has this address.
     fn picture_at(&mut self, n: NodeId, room: Shape, address: Option<String>) {
-        let art = address.as_ref().and_then(|a| Of(self.vm).art(a));
+        let art = address.as_ref().and_then(|a| For(self.vm, n).art(a));
         let (Some(address), Some(art)) = (address, art) else {
             // Its words, if it has failed, are a text of its own.
             return;

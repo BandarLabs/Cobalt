@@ -216,10 +216,10 @@ pub fn picture_at(vm: &mut Vm, address: &str) -> Kind {
 }
 /// The picture that a film shows before it runs, once it is there.
 fn poster(vm: &mut Vm, n: NodeId, wait: &mut HashSet<NodeId>) -> Option<Kind> {
-    use crate::scene::pictures::{is_on, Gallery, Of};
+    use crate::scene::pictures::{is_on, For, Gallery};
     let address = crate::image::poster(vm, n).filter(|_| is_on(vm))?;
     wait.insert(n);
-    let (size, ratio) = Of(vm).art(&address)?.natural();
+    let (size, ratio) = For(vm, n).art(&address)?.natural();
     Some(Kind::Replaced(Natural { size, ratio }))
 }
 fn picture(vm: &mut Vm, n: NodeId) -> Kind {

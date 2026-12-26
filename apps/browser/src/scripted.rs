@@ -87,6 +87,11 @@ const AHEAD: u32 = 2;
 /// and servers expect. More would only wait in the runtime, where something
 /// more urgent can no longer overtake them.
 const WITH_ONE_HOST: usize = 6;
+/// For so long the pictures further down wait for one that somebody looks at.
+/// All of them share one radio, and six large ones at once made the one on the
+/// screen the last to be whole. One whose server is slow does not hold them up
+/// for longer.
+const GOES_FIRST: Duration = Duration::from_secs(10);
 
 /// How large one of its files may be at first, which is the most every runtime
 /// can send. Whole programs come as one script today, and one that is larger
@@ -184,6 +189,8 @@ struct Desk {
     open: usize,
     dropped: Vec<u64>,
     came: VecDeque<(u64, Arrival)>,
+    /// The pictures on the screen that are on their way, and since when.
+    seen: Vec<(u64, Instant)>,
 }
 
 impl Desk {
@@ -194,10 +201,17 @@ impl Desk {
     /// without, and its pictures last. What would only wait for its host lets
     /// others go before it.
     fn next(&mut self, has_room: impl Fn(&str) -> bool) -> Option<(u64, Request)> {
+        let waits = !self.seen.is_empty();
         let wanted = self.wanted.iter().enumerate();
-        let wanted = wanted.filter(|(_, (_, request))| has_room(&request.url));
+        let wanted = wanted.filter(|(_, (_, request))| {
+            has_room(&request.url) && !(waits && request.rank == Rank::Picture)
+        });
         let (at, _) = wanted.min_by_key(|(at, (_, request))| (request.rank, *at))?;
-        self.wanted.remove(at)
+        let next = self.wanted.remove(at)?;
+        if next.1.rank == Rank::Seen {
+            self.seen.push((next.0, Instant::now()));
+        }
+        Some(next)
     }
     /// How many things the page waits for.
     fn waits(&self) -> usize {
@@ -227,6 +241,9 @@ impl Net for Counter {
         let mut desk = self.0.borrow_mut();
         if let Some((_, request)) = desk.wanted.iter_mut().find(|w| w.0 == id) {
             request.rank = rank;
+        } else if rank == Rank::Seen {
+            // It is on its way by now, and the others make room for it.
+            desk.seen.push((id, Instant::now()));
         }
     }
     fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
@@ -959,6 +976,11 @@ impl Scripted {
                 context.cancel(task);
             }
         }
+        let (asked, sent_on) = (&self.asked, &self.sent_on);
+        self.desk.borrow_mut().seen.retain(|(id, since)| {
+            since.elapsed() < GOES_FIRST
+                && (asked.values().any(|a| a.id == *id) || sent_on.iter().any(|s| s.0 == *id))
+        });
         let most = context.longest_answer();
         // One place is left for Browse itself.
         while self.asked.len() + 1 < context.tasks_at_once() {
@@ -1575,5 +1597,30 @@ pub(crate) mod tests {
             "<title>T</title>Hi"
         );
         assert_eq!(rest("Hi"), "Hi");
+    }
+
+    #[test]
+    fn pictures_further_down_wait_for_the_ones_on_the_screen_and_scripts_do_not() {
+        use kobo_page::net::{Net, Rank, Request};
+        let of = |name: &str, rank| Request {
+            rank,
+            ..Request::picture(&format!("https://example.com/{name}"))
+        };
+        let desk = std::rc::Rc::new(std::cell::RefCell::new(super::Desk::default()));
+        let mut line = super::Counter(desk.clone());
+        line.start(1, of("below", Rank::Picture));
+        line.start(2, of("also-below", Rank::Picture));
+        line.start(3, of("in-sight", Rank::Picture));
+        line.start(4, of("script", Rank::Later));
+        line.hurry(3, Rank::Seen);
+        let next = || desk.borrow_mut().next(|_| true).map(|next| next.0);
+        assert_eq!([next(), next(), next()], [Some(3), Some(4), None]);
+        // It has come.
+        desk.borrow_mut().seen.clear();
+        assert_eq!(next(), Some(1));
+        // Another page is turned to, and this one is seen while it is on its way.
+        line.hurry(1, Rank::Seen);
+        let next = || desk.borrow_mut().next(|_| true).map(|next| next.0);
+        assert_eq!(next(), None);
     }
 }

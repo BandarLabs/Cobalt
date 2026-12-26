@@ -480,3 +480,31 @@ fn a_picture_that_is_there_does_not_wait_until_all_scripts_have_run() {
         assert!(p.step(Duration::ZERO) == Status::Busy && !p.loading().read);
     }
 }
+
+#[test]
+fn what_a_film_or_a_background_shows_is_fetched_first_where_somebody_looks() {
+    let html = "<!DOCTYPE html><style>video, div { display: block; width: 300px; height: 150px }
+         .low { position: absolute; top: 9000px } #a { background: url(/ground) }
+         #b { background: url(/deep-ground) }</style>
+         <video poster=/film></video><div id=a></div><p>Some words.
+         <div class=low><video poster=/deep-film></video><div id=b></div></div>";
+    let options = Options {
+        width: 536,
+        height: 635,
+        book: Some(Rc::new(kobo_paint::FontBook::new())),
+        early: true,
+        ..Options::default()
+    };
+    let (mut p, line) = open_with(html, options);
+    for _ in 0..200 {
+        if p.first_screen() {
+            break;
+        }
+        p.step(Duration::ZERO);
+    }
+    let _ = p.scene();
+    let rank = |file| line.rank(file);
+    assert_eq!([rank("/film"), rank("/ground")], [Rank::Seen; 2]);
+    let deep = [rank("/deep-film"), rank("/deep-ground")];
+    assert_eq!(deep, [Rank::Picture; 2]);
+}

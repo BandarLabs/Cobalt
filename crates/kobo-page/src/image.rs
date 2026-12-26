@@ -614,6 +614,7 @@ pub fn hurry(vm: &mut Vm) {
     if !crate::first::is_told(page(vm)) {
         return;
     }
+    crate::scene::pictures::hurry(vm);
     let s = images(vm);
     let later = s.coming.iter().filter(|(_, c)| !c.is_seen);
     let later: HashMap<&str, u64> = later.map(|(id, c)| (&*c.url, *id)).collect();
@@ -668,7 +669,7 @@ fn awaits_in_sight(vm: &mut Vm) -> bool {
 }
 /// Within so many screens of what is in sight, with which the next page is
 /// there when it is turned to. One that has no box is nowhere.
-fn is_near(p: &Page, n: NodeId, far: f64) -> bool {
+pub fn is_near(p: &Page, n: NodeId, far: f64) -> bool {
     let Some(b) = crate::layout::element(p, n) else {
         return false;
     };
