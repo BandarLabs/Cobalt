@@ -1044,7 +1044,7 @@ fn every_application_is_started_with_the_readers_offset_the_offers_and_nothing_e
     assert_eq!(
         seen,
         [
-            "KOBO_OFFERS=tasks=12 timers=4 answer=16777216".to_owned(),
+            "KOBO_OFFERS=tasks=12 timers=4 answer=16777216 address=16384".to_owned(),
             format!("KOBO_SOCKET={}", socket.display()),
             format!("{}=330", kobo_policy::clock::READER_OFFSET_VARIABLE),
         ]

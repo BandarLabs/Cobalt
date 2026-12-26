@@ -37,7 +37,7 @@ pub mod sha256;
 pub use lines::{LineStreamAction, LineStreamOwner, LineStreams, MAX_RETAINED_STREAMS};
 pub use refusal::Refusal;
 
-use kobo_protocol::TaskError;
+use kobo_protocol::{TaskError, MAX_TASK_URL_LEN};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
@@ -590,6 +590,11 @@ pub fn resolve_redirect(from: &Address, location: &str) -> Result<String, TaskEr
     if to.scheme() != "https" || !to.username().is_empty() || to.password().is_some() {
         return Err(TaskError::NotFound);
     }
+    // One that no task could have named is not asked for either. It would only
+    // be found out once the whole answer had come.
+    if to.as_str().len() > MAX_TASK_URL_LEN {
+        return Err(TaskError::NotFound);
+    }
     // Whether the host may be reached is not decided here, where there is only
     // its name: a public name can stand for an address in the house. That is
     // checked for each step, on the addresses that the name turns out to have.
@@ -785,7 +790,7 @@ const ADDRESS_FRAME: usize = "\0Cobalt-URL \n".len();
 // receives more than it asked for.
 fn addressed_page(fetched: Fetched, limit: u32) -> Result<Vec<u8>, TaskError> {
     let Fetched { address, mut body } = fetched;
-    if address.len() > 4096 || address.contains(['\n', '\r']) {
+    if address.len() > MAX_TASK_URL_LEN || address.contains(['\n', '\r']) {
         return Err(TaskError::TooLarge);
     }
     let prefix = format!("\0Cobalt-URL {address}\n");
@@ -3498,6 +3503,18 @@ mod tests {
         let from = parse("https://a.test:8443/one/two").expect("an address");
         let next = resolve_redirect(&from, "three");
         assert_eq!(next.as_deref(), Ok("https://a.test:8443/one/three"));
+    }
+
+    #[test]
+    fn a_redirect_may_be_as_long_as_the_address_of_a_task() {
+        let to = |length: usize| {
+            let start = "https://a.test/";
+            let location = format!("/{}", "a".repeat(length - start.len()));
+            resolve_redirect(&address("a.test", "/one"), &location)
+        };
+        let longest = kobo_protocol::MAX_TASK_URL_LEN;
+        assert_eq!(to(longest).unwrap().len(), longest);
+        assert_eq!(to(longest + 1), Err(TaskError::NotFound));
     }
 
     #[test]

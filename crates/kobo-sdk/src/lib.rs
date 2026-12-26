@@ -43,7 +43,7 @@ pub use kobo_protocol::{
     MAX_LIBRARY_DOCUMENT_BYTES, MAX_LIBRARY_OPENABLE_BYTES, MAX_LIBRARY_RANGE_BYTES,
     MAX_LOOKUP_WORD_BYTES, MAX_PICTURE_BYTES, MAX_PICTURE_CHUNK_BYTES, MAX_RADIO_DEVICES,
     MAX_RADIO_NAME, MAX_SHELF_CHUNK, MAX_SHELL_CHUNK, MAX_STORE_KEYS, MAX_STORE_VALUE,
-    MAX_TASK_BYTES, MAX_URL_LEN,
+    MAX_TASK_BYTES, MAX_TASK_URL_LEN, MAX_URL_LEN,
 };
 /// A key pressed on a connected keyboard, as [`KoboApp::on_key`] hears it.
 pub use kobo_protocol::{Key, KeyModifiers, KeyPress, HOLD_VERSION, KEYBOARD_VERSION};
@@ -1855,7 +1855,7 @@ impl Context {
     /// How many may be in flight is [`Self::tasks_at_once`].
     pub fn spawn(&mut self, work: Task) -> Option<TaskId> {
         let is_free = matches!(work, Task::Sleep { .. }) && self.timers.len() < self.offers.timers;
-        if !(is_free || self.in_flight < self.offers.tasks) || !work.is_sendable() {
+        if !(is_free || self.in_flight < self.offers.tasks) || !self.can_send(&work) {
             return None;
         }
         let work = within(self.offers.answer, work);
@@ -1939,6 +1939,26 @@ impl Context {
     #[must_use]
     pub const fn longest_answer(&self) -> u32 {
         self.offers.answer
+    }
+
+    /// The longest address that a task of this application can go to, in
+    /// bytes: [`MAX_URL_LEN`], or more where the runtime that started it takes
+    /// more.
+    #[must_use]
+    pub const fn longest_address(&self) -> usize {
+        self.offers.address
+    }
+
+    /// Whether the runtime takes this task at all, now or once there is a
+    /// place for it.
+    ///
+    /// [`Self::spawn`] says no to one that it does not take just as it does
+    /// when every place is taken. An application that keeps what found no
+    /// place and tries again would try this one for ever, so it asks first.
+    #[must_use]
+    pub fn can_send(&self, work: &Task) -> bool {
+        let fits = |url: &str| url.len() <= self.offers.address;
+        work.is_sendable() && work.url().is_none_or(fits)
     }
 
     /// Hardware operations, expressed as intent rather than device access.
@@ -3546,6 +3566,19 @@ pub trait KoboApp {
 /// reader's only remaining option would be a hard power cycle.
 pub const CALLBACK_DEADLINE: Duration = Duration::from_millis(250);
 
+/// What of the runtime's offers is this application's. A longer address costs
+/// it nothing, and the rest it gets when it asks for it.
+fn offers_for(app: &impl KoboApp, all: Offers) -> Offers {
+    if app.fetches_many_files() {
+        all
+    } else {
+        Offers {
+            address: all.address,
+            ..Offers::default()
+        }
+    }
+}
+
 /// A fetch that asks for no more than the runtime brings, and that says so
 /// when it can take a long answer: one that did not would be sent none.
 fn within(longest: u32, mut work: Task) -> Task {
@@ -3654,11 +3687,7 @@ impl<A: KoboApp> AppRunner<A> {
         // uppercase fallback nothing ever draws with.
         #[cfg(feature = "text")]
         let _ = kobo_text::install(DisplayMetrics::default());
-        let offers = if app.fetches_many_files() {
-            Offers::of_the_runtime()
-        } else {
-            Offers::default()
-        };
+        let offers = offers_for(&app, Offers::of_the_runtime());
         Self {
             timers: BTreeSet::new(),
             offers,
@@ -6286,6 +6315,38 @@ mod task_tests {
             assert_eq!(*max_bytes, MAX_TASK_BYTES_U32);
             assert!(headers.is_empty(), "an older runtime refuses {headers:?}");
         }
+    }
+
+    #[test]
+    fn a_long_address_goes_only_to_a_runtime_that_takes_it() {
+        let at = |length: usize| {
+            let mut work = file(100);
+            if let Task::Fetch { url, .. } = &mut work {
+                *url = format!("{url}?{}", "a".repeat(length - url.len() - 1));
+            }
+            work
+        };
+        for (offers, longest) in [
+            (Offers::HERE, MAX_TASK_URL_LEN),
+            (Offers::default(), MAX_URL_LEN),
+        ] {
+            let mut runner = reader(offers);
+            assert_eq!(runner.context().longest_address(), longest);
+            assert!(!runner.context().can_send(&at(longest + 1)));
+            // The one that is refused takes no place from the others.
+            runner.app_mut().works = vec![at(longest + 1), at(longest)];
+            let commands = runner.action(ActionId(1));
+            assert_eq!(spawned_work(&commands).len(), 1);
+            assert_eq!(runner.tasks_in_flight(), 1);
+            assert!(runner.app().started[0].is_none());
+        }
+        // It is there without asking for anything, and nothing else is.
+        let mut plain = reader(Offers::HERE);
+        plain.app_mut().many = false;
+        let offers = offers_for(plain.app(), Offers::HERE);
+        assert_eq!(offers.address, MAX_TASK_URL_LEN);
+        let plain = Offers::default();
+        assert_eq!((offers.tasks, offers.answer), (plain.tasks, plain.answer));
     }
 
     #[test]

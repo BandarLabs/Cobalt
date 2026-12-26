@@ -538,6 +538,19 @@ pub struct Frame {
 /// frame budget on its own.
 pub const MAX_URL_LEN: usize = 2048;
 
+/// The longest address a task may ask for something at.
+///
+/// It was [`MAX_URL_LEN`], and sites that put the names of all their parts in
+/// one address go past it: one of the most visited has its main script at an
+/// address of 2,809 bytes. Servers take 8 to 16 KB. This is also the longest
+/// that any text in a frame may be, so the frame is written as before.
+///
+/// A runtime from before ends the session at a longer one than
+/// [`MAX_URL_LEN`], so an application sends one only where the runtime has
+/// offered to take it when it started the application.
+pub const MAX_TASK_URL_LEN: usize = 16 * 1024;
+const _: () = assert!(MAX_TASK_URL_LEN <= MAX_STRING_LEN);
+
 /// The most a single task may hand back in one frame.
 ///
 /// Half a megabyte, until it met a minute of narrated speech: at 128 kbps
@@ -933,11 +946,23 @@ pub enum Task {
 }
 
 impl Task {
+    /// The address this task goes to, if it goes to one.
+    #[must_use]
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            Self::Fetch { url, .. } | Self::Post { url, .. } | Self::Update { url, .. } => {
+                Some(url)
+            }
+            Self::PdfPage { .. } | Self::ReadFile { .. } | Self::Sleep { .. } => None,
+        }
+    }
+
     /// Whether this task fits on the wire.
     ///
     /// Asked before a task is handed over rather than discovered by the
     /// encoder, so an application that assembles an over-large request can be
-    /// told about it on screen instead of ending mid-frame.
+    /// told about it on screen instead of ending mid-frame. A runtime may take
+    /// less than the wire does: see [`MAX_TASK_URL_LEN`].
     #[must_use]
     pub fn is_sendable(&self) -> bool {
         match self {
@@ -947,7 +972,7 @@ impl Task {
                 headers,
                 ..
             } => {
-                url.len() <= MAX_URL_LEN
+                url.len() <= MAX_TASK_URL_LEN
                     && headers.len() <= MAX_HEADERS
                     && headers.iter().all(Header::is_well_formed)
                     && credential.as_ref().is_none_or(Credential::is_well_formed)
@@ -968,7 +993,7 @@ impl Task {
                 headers,
                 ..
             } => {
-                url.len() <= MAX_URL_LEN
+                url.len() <= MAX_TASK_URL_LEN
                     && body.len() <= MAX_POST_BODY_LEN
                     && content_type.len() <= MAX_STRING_LEN
                     && headers.len() <= MAX_HEADERS
@@ -6479,7 +6504,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
             let work = match reader.u8()? {
                 0 => {
                     let url = reader.string()?;
-                    if url.len() > MAX_URL_LEN {
+                    if url.len() > MAX_TASK_URL_LEN {
                         return Err(ProtocolError::StringTooLarge);
                     }
                     let offset = reader.u32()?;
@@ -6543,7 +6568,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                         None
                     };
                     let url = reader.string()?;
-                    if url.len() > MAX_URL_LEN {
+                    if url.len() > MAX_TASK_URL_LEN {
                         return Err(ProtocolError::StringTooLarge);
                     }
                     let body = reader.long_string()?;
@@ -10289,6 +10314,8 @@ mod accent_wire_tests;
 mod answer_frame_tests;
 #[cfg(test)]
 mod bottom_pair_tests;
+#[cfg(test)]
+mod long_address_tests;
 #[cfg(test)]
 mod terminal_look_tests;
 

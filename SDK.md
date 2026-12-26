@@ -1177,6 +1177,13 @@ to a `Fetch` may be (16 MB). On a reader whose Cobalt is older they say four and
 A dozen answers can arrive together, so keep only what you need of them: they
 count towards the memory of the application.
 
+An address may be 16 KB long, for every application and without asking. An older
+Cobalt takes 2 KB and would end the session at a longer one, so `spawn` does not
+send it there and returns `None`, as it does when every place is taken. An
+application that tries again later asks `context.can_send(&task)` first, or
+compares with `context.longest_address()`. The addresses of audio streams stay
+at 2 KB (`MAX_URL_LEN`).
+
 ### Work that takes minutes
 
 A bar that sits at thirty percent for ninety seconds is indistinguishable from

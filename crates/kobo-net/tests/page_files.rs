@@ -192,6 +192,17 @@ fn all_at_once(lanes: usize, files: usize) -> Duration {
     began.elapsed()
 }
 
+/// It reaches the server as it is, and comes back in front of the page.
+#[test]
+fn a_page_with_the_longest_address_a_task_may_have_arrives() {
+    let (_turn, seen) = server();
+    let start = "https://localhost";
+    let filler = kobo_protocol::MAX_TASK_URL_LEN - start.len() - "//100".len();
+    let long = format!("/{}/100", "a".repeat(filler));
+    assert_eq!(page(&long, 1 << 20).unwrap(), text(&long));
+    assert_eq!(seen.heads.lock().unwrap().len(), 1);
+}
+
 #[test]
 fn a_page_travels_packed_and_one_too_long_opens_cut_short() {
     let (_turn, seen) = server();

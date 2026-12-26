@@ -7,12 +7,12 @@
 //! application with, and an application that finds nothing there, or a word it
 //! does not know, goes on as it would have before.
 
-use kobo_protocol::{MAX_LARGE_ANSWER, MAX_TASK_BYTES_U32};
+use kobo_protocol::{MAX_LARGE_ANSWER, MAX_TASK_BYTES_U32, MAX_TASK_URL_LEN, MAX_URL_LEN};
 
 /// The variable an application finds the offers in.
 pub const VARIABLE: &str = "KOBO_OFFERS";
 
-/// How much one application may have done for it at the same time.
+/// What one application may ask for, and how much of it at the same time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Offers {
     /// Tasks at once. Every runtime does four.
@@ -21,6 +21,8 @@ pub struct Offers {
     pub timers: usize,
     /// The longest answer to a fetch, in bytes.
     pub answer: u32,
+    /// The longest address a task may go to, in bytes.
+    pub address: usize,
 }
 
 /// What every runtime does, also one that offers nothing.
@@ -30,6 +32,7 @@ impl Default for Offers {
             tasks: 4,
             timers: 0,
             answer: MAX_TASK_BYTES_U32,
+            address: MAX_URL_LEN,
         }
     }
 }
@@ -42,14 +45,15 @@ impl Offers {
         tasks: crate::MAX_TASKS_IN_FLIGHT,
         timers: 4,
         answer: MAX_LARGE_ANSWER,
+        address: MAX_TASK_URL_LEN,
     };
 
     /// The offers as the variable carries them.
     #[must_use]
     pub fn to_words(self) -> String {
         format!(
-            "tasks={} timers={} answer={}",
-            self.tasks, self.timers, self.answer
+            "tasks={} timers={} answer={} address={}",
+            self.tasks, self.timers, self.answer, self.address
         )
     }
 
@@ -71,6 +75,7 @@ impl Offers {
                 "tasks" => offers.tasks = count.clamp(offers.tasks, Self::HERE.tasks),
                 "timers" => offers.timers = count.min(Self::HERE.timers),
                 "answer" => offers.answer = value.clamp(offers.answer, Self::HERE.answer),
+                "address" => offers.address = count.clamp(offers.address, Self::HERE.address),
                 _ => {}
             }
         }
@@ -96,7 +101,7 @@ mod tests {
     #[test]
     fn a_runtime_that_offers_nothing_does_what_every_runtime_does() {
         let plain = Offers::default();
-        assert_eq!((plain.tasks, plain.timers), (4, 0));
+        assert_eq!((plain.tasks, plain.timers, plain.address), (4, 0, 2048));
         for words in [
             "",
             "tasks",
@@ -112,10 +117,11 @@ mod tests {
 
     #[test]
     fn an_offer_is_kept_between_what_every_runtime_does_and_what_is_understood_here() {
-        let offers = Offers::from_words("later=1 tasks=900 timers=900 answer=4000000000");
+        let offers =
+            Offers::from_words("later=1 tasks=900 timers=900 answer=4000000000 address=99999");
         assert_eq!(offers, Offers::HERE);
         assert_eq!(
-            Offers::from_words("tasks=0 answer=1 timers=0"),
+            Offers::from_words("tasks=0 answer=1 timers=0 address=9"),
             Offers::default()
         );
         assert_eq!(Offers::from_words("tasks=6 later=1").tasks, 6);
