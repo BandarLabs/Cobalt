@@ -1039,6 +1039,7 @@ impl LivePage {
         if self.stopped {
             self.silently(|vm| _ = crate::image::look_near(vm));
         }
+        crate::image::seen(&mut self.vm);
         // Scripts may have put other pictures there since the last one.
         crate::image::hurry(&mut self.vm);
         Some(std::rc::Rc::new(scene))
@@ -1096,6 +1097,15 @@ impl LivePage {
     pub fn pictures(&mut self) -> (bool, usize) {
         let news = crate::scene::pictures::has_news(&mut self.vm);
         (news, crate::scene::pictures::waiting(&mut self.vm))
+    }
+    /// Whether the last scene has a hole on the screen in front that a picture
+    /// can fill by now: when `all` is asked for, only once no other picture is
+    /// on its way there.
+    pub fn can_fill_the_screen(&mut self, all: bool) -> bool {
+        match all {
+            true => crate::image::has_filled_the_screen(&mut self.vm),
+            false => crate::image::has_filled(&mut self.vm),
+        }
     }
     /// The bytes of the files and the pixels that are kept of pictures.
     pub fn picture_bytes(&mut self) -> usize {

@@ -436,6 +436,7 @@ impl Scripted {
         let mut status = Status::Busy;
         let mut first = false;
         let mut looked = false;
+        let mut looks = false;
         while start.elapsed() < SLICE {
             self.began.set(Instant::now());
             if !self.live.is_aside() {
@@ -454,6 +455,10 @@ impl Scripted {
                     first = true;
                     break;
                 }
+            }
+            if self.has_filled_a_hole() {
+                looks = true;
+                break;
             }
             match status {
                 Status::Busy => {}
@@ -497,7 +502,8 @@ impl Scripted {
                 || (status != Status::Busy && since > LATER && self.has_changed())
         };
         let goes_on = !due && !first && self.held && self.may_go_on(status);
-        if (due || first || goes_on) && !self.is_laid_out() {
+        let looks = looks && !due && !goes_on;
+        if (due || first || goes_on || looks) && !self.is_laid_out() {
             // Somebody wants something, and this can be done after that.
             self.sleep(context, Status::Busy);
             return News::Nothing;
@@ -517,6 +523,11 @@ impl Scripted {
             // does. A page that takes long to lay out is asked less often.
             self.pause = UNASKED.max(self.laid_out_in * 8);
             self.hand_over()
+        } else if looks {
+            // The page may have more to do. What it says is handed over when
+            // it has come to rest.
+            self.handed_over = Instant::now();
+            News::Look
         } else if self.settling && !self.early && status != Status::Busy && self.can_be_read() {
             self.early = true;
             self.hand_over()
@@ -708,10 +719,29 @@ impl Scripted {
             || self.goes_to.is_some()
     }
 
+    /// Whether the pictures of the screen in front are there while there is
+    /// still a hole where they go. A page can be busy for long, and nothing it
+    /// does changes them. They are shown together, as each time makes the panel
+    /// flash, and after a while without those that are late. While a script is
+    /// half done the page is no sight for anybody.
+    fn has_filled_a_hole(&mut self) -> bool {
+        let since = self.handed_over.elapsed();
+        self.shown != 0
+            && since > SOON.max(self.laid_out_in * 4)
+            && !self.live.is_aside()
+            && self.live.pictures().0
+            && self.live.can_fill_the_screen(since <= UNASKED)
+    }
+
     /// Whether one of its scripts is half done.
     #[cfg(test)]
     pub(crate) fn is_at_it(&mut self) -> bool {
         self.live.is_aside()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_at_rest(&self) -> bool {
+        !self.settling
     }
 
     /// As if the page had been shown a while ago.
