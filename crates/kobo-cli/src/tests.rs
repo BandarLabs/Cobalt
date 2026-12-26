@@ -3377,3 +3377,50 @@ fn piped_keys_keep_the_destination_and_never_mix_sources() {
         super::read_credential(&vec![b'x'; super::SECRET_MAXIMUM_BYTES + 1][..], path).is_err()
     );
 }
+
+#[test]
+fn several_files_go_in_one_send_only_to_an_app_that_takes_them_together() {
+    let parse = |line: &str| {
+        let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        super::SendOptions::parse(&words)
+    };
+    let options = parse("a.cho b.pdf gig.setlist --to musicstand").expect("one push");
+    assert_eq!(options.file.as_deref(), Some("a.cho"));
+    assert_eq!(options.more, ["b.pdf", "gig.setlist"]);
+    for line in [
+        "a.cho b.cho",
+        "a.png b.png --to frame",
+        "a.md b.md --to vault",
+    ] {
+        let error = parse(line).err().expect("one at a time");
+        assert!(error.contains("one file or folder at a time"), "{error}");
+    }
+}
+
+#[test]
+fn songs_and_a_score_for_a_sleeping_reader_wait_as_one_send_with_their_own_command() {
+    let root = std::env::temp_dir().join(format!("kobo-music-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("a scratch folder");
+    let files: Vec<String> = ["a.cho", "gig.setlist", "b.pdf"]
+        .iter()
+        .map(|name| {
+            let path = root.join(name);
+            std::fs::write(&path, b"[G]Words").expect("a file");
+            path.display().to_string()
+        })
+        .collect();
+    super::musicstand::can_go(&files).expect("all three can go");
+    let line: Vec<String> = ["musicstand", "push"]
+        .iter()
+        .map(|word| (*word).to_owned())
+        .chain(files.clone())
+        .collect();
+    let parsed = super::app_sends::parse(&line).expect("a push can wait");
+    let kept = super::app_sends::keep(&root.join("queue"), &parsed, "N428000001").expect("kept");
+    assert_eq!(kept.title, "3 pieces for Music Stand");
+    let missing = [files[0].clone(), "nowhere.cho".to_owned()];
+    let error = super::musicstand::can_go(&missing).expect_err("a wrong name");
+    assert!(error.contains("nowhere.cho does not exist"), "{error}");
+    let _ = std::fs::remove_dir_all(&root);
+}

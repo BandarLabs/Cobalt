@@ -1,0 +1,42 @@
+[package]
+name = "kobo-library-host"
+description = "Offline libraries and manuals prepared on the computer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = ["convert"]
+# Making a pack. Runs on the computer only.
+convert = ["dep:image", "dep:kobo-html", "dep:lzma-rs", "dep:ruzstd"]
+# Reading a pack a slice at a time. Reference turns this on, and turns the
+# other off, so no decoder of foreign files reaches the reader.
+reader = [
+    "dep:kobo-bookview",
+    "dep:kobo-doc",
+    "dep:kobo-inbox",
+    "dep:kobo-read",
+    "dep:kobo-sdk",
+    "dep:kobo-ui",
+]
+
+# The reader held in memory that the application is tested against.
+bench = ["reader"]
+
+[dependencies]
+image = { version = "=0.25.8", default-features = false, features = ["gif", "jpeg", "png", "webp"], optional = true }
+kobo-bookview = { path = "../kobo-bookview", optional = true }
+kobo-doc = { path = "../kobo-doc", optional = true }
+kobo-html = { path = "../kobo-html", optional = true }
+kobo-inbox = { path = "../kobo-inbox", optional = true }
+kobo-read = { path = "../kobo-read", optional = true }
+kobo-sdk = { path = "../kobo-sdk", optional = true }
+kobo-ui = { path = "../kobo-ui", optional = true }
+lzma-rs = { version = "=0.3.0", optional = true }
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+ruzstd = { version = "=0.8.1", default-features = false, features = ["std"], optional = true }
+
+[lints]
+workspace = true

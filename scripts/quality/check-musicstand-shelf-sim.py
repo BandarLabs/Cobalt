@@ -148,7 +148,7 @@ def main():
                 drive("tap-at 536 724", "wait-for Staff width", "tap Staff width", "wait 2000")
                 capture("musicstand-zoom-staff")
                 drive("tap-at 536 724", "tap-id mark", "wait 800")
-                drive("tap-at 536 724", "wait-for-id library", "tap-id library", "wait-for Library", "wait-for marked")
+                drive("tap-at 536 724", "wait-for-id leave", "tap-id leave", "wait-for Library", "wait-for marked")
                 capture("musicstand-library-marked")
                 drive("expect-missing did not import")
                 result["checks"].append(dict(
@@ -173,10 +173,10 @@ def main():
                     status="passed"))
                 # A setlist is built from the library, reordered and trimmed.
                 drive("tap Setlists", "wait-for Setlists", "tap New setlist",
-                      "wait-for Tap a score to add it", "tap " + TITLE, "tap " + SECOND,
+                      "tap-id kb.enter", "wait-for Tap a piece to add it", "tap " + TITLE, "tap " + SECOND,
                       "wait-for On this setlist as number 2")
                 capture("musicstand-picker")
-                drive("tap Done", "wait-for Resumes at page", "expect 2. " + SECOND)
+                drive("tap Done", "wait-for 1. " + TITLE, "expect 2. " + SECOND)
                 capture("musicstand-setlist")
                 drive("tap-id entry-1-menu", "wait-for Move up")
                 capture("musicstand-entry-menu")
@@ -184,7 +184,7 @@ def main():
                 drive("tap-id entry-1-menu", "tap Remove from setlist",
                       "expect-missing 2. " + TITLE)
                 capture("musicstand-setlist-edited")
-                drive("tap Delete", "wait-for Delete this setlist?", "tap Delete",
+                drive("tap Delete", "wait-for Delete this setlist?", "tap-id yes",
                       "wait-for New setlist", "expect-missing Setlist 1")
                 result["checks"].append(dict(
                     name="setlist editing",

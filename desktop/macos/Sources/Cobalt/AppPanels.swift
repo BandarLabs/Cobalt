@@ -58,7 +58,7 @@ private struct ToolHeader: View {
         case .frame:
             return ("Photo albums", "Create an album and choose how photos fit your Kobo’s screen.")
         case .musicstand:
-            return ("Sheet music", "Add a PDF or images of sheet music, or turn a recording into a score.")
+            return ("Sheet music and songs", "Add scores as PDFs or images and songs as chord sheets, or turn a recording into a score.")
         case .stash:
             return ("Web Clipper articles", "Choose the folder where Obsidian Web Clipper saves articles on this Mac.")
         case .vault:
@@ -231,6 +231,28 @@ func chooseFiles(_ types: [UTType], many: Bool = true, folders: Bool = false, pr
     panel.canChooseFiles = !folders
     panel.prompt = prompt
     return panel.runModal() == .OK ? panel.urls : []
+}
+
+/// Files chosen in an open panel that offers only names with these
+/// extensions, or nothing when it was cancelled.
+@MainActor
+func chooseFiles(named extensions: Set<String>) -> [URL] {
+    let only = OnlyNamed(extensions)
+    let panel = NSOpenPanel()
+    panel.delegate = only
+    panel.allowsMultipleSelection = true
+    panel.prompt = "Choose"
+    return withExtendedLifetime(only) { panel.runModal() == .OK ? panel.urls : [] }
+}
+
+private final class OnlyNamed: NSObject, NSOpenSavePanelDelegate {
+    private let extensions: Set<String>
+
+    init(_ extensions: Set<String>) { self.extensions = extensions }
+
+    func panel(_ sender: Any, shouldEnable url: URL) -> Bool {
+        url.hasDirectoryPath || extensions.contains(url.pathExtension.lowercased())
+    }
 }
 
 /// Copies files into a folder, keeping their names and numbering any that
@@ -574,14 +596,17 @@ private struct MusicStandPanel: View {
     @State private var confirmingReplace = false
     private let replaceWarning = "Scores on your Kobo that aren’t in this selection will be deleted."
 
-    private var pages: [URL] { files.filter { $0.pathExtension.lowercased() != "pdf" } }
+    private var chosen: ChosenMusic { ChosenMusic(files) }
 
     var body: some View {
         Sections {
-            Section("Add Scores") {
+            Section("Add Music") {
                 HStack {
-                    Button("Choose Sheet Music…") {
-                        files = chooseFiles([.pdf, .png, .jpeg])
+                    Button("Choose Music…") {
+                        files = chooseFiles(named: ChosenMusic.extensions)
+                        // Replacing is about scores, and its switch is gone
+                        // when none are chosen.
+                        if !chosen.hasScores { replace = false }
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
@@ -589,24 +614,26 @@ private struct MusicStandPanel: View {
                     Spacer(minLength: 0)
                 }
                 if !files.isEmpty {
-                    LabeledContent("Chosen", value: summary)
-                    if !pages.isEmpty {
+                    LabeledContent("Chosen", value: chosen.summary)
+                    if !chosen.pages.isEmpty {
                         TextField("Title", text: $title, prompt: Text("Required for images"))
                     }
-                    Toggle("Replace all scores on your Kobo", isOn: $replace)
+                    if chosen.hasScores {
+                        Toggle("Replace all scores on your Kobo", isOn: $replace)
+                    }
                     HStack {
                         Button("Preview Changes") { preview() }
-                        .disabled(!pages.isEmpty && cleanTitle.isEmpty)
+                        .disabled(!chosen.pages.isEmpty && cleanTitle.isEmpty)
                         Spacer(minLength: 0)
                         Button("Cancel") { reset() }
-                        Button(replace ? "Review and Send…" : "Send Scores") {
+                        Button(replace ? "Review and Send…" : "Send Music") {
                             if store.sendableReaders.count > 1 { askingReader = true }
                             else if replace { confirmingReplace = true }
                             else { send() }
                         }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!pages.isEmpty && cleanTitle.isEmpty)
+                        .disabled(!chosen.pages.isEmpty && cleanTitle.isEmpty)
                     }
                     .disabled(busy)
                     .whichKobo(asking: $askingReader, title: replace ? "Replace scores on which Kobo?" : WhichKobo.sendTitle,
@@ -643,14 +670,6 @@ private struct MusicStandPanel: View {
         .task(id: store.panels.reader) { await store.loadScores() }
     }
 
-    private var summary: String {
-        let pdfs = files.count - pages.count
-        var parts: [String] = []
-        if pdfs > 0 { parts.append(pdfs == 1 ? "1 PDF" : "\(pdfs) PDFs") }
-        if !pages.isEmpty { parts.append(pages.count == 1 ? "1 page picture" : "\(pages.count) page pictures") }
-        return parts.joined(separator: ", ")
-    }
-
     /// The title the page pictures are kept under: a folder name, so
     /// nothing a folder name cannot hold.
     private var cleanTitle: String {
@@ -667,30 +686,30 @@ private struct MusicStandPanel: View {
     }
 
     private func preview() {
-        let pdfs = files.filter { $0.pathExtension.lowercased() == "pdf" }
-        let pictures = pages
+        let whole = chosen.whole
+        let pictures = chosen.pages
         let name = cleanTitle
         session.previewChanges(.musicstand, reader: store.panels.reader, options: replace ? ["--replace"] : []) { folder in
-            var scores = pdfs.map(\.path)
+            var music = whole.map(\.path)
             if !pictures.isEmpty {
                 let score = folder.appendingPathComponent(name, isDirectory: true)
                 try FileManager.default.createDirectory(at: score, withIntermediateDirectories: true)
                 try copy(pictures, into: score)
-                scores.append(score.path)
+                music.append(score.path)
             }
-            return scores
+            return music
         }
     }
 
     private func send(to reader: String? = nil) {
-        let pdfs = files.filter { $0.pathExtension.lowercased() == "pdf" }
-        let pictures = pages
+        let whole = chosen.whole
+        let pictures = chosen.pages
         let name = cleanTitle
         let options = PushOptions(replace: replace)
         reset()
         Task {
             await store.push(.musicstand, server: "musicstand", options: options, to: reader) { folder in
-                try copy(pdfs, into: folder)
+                try copy(whole, into: folder)
                 if !pictures.isEmpty {
                     // Page pictures in one folder are one score, named
                     // after the folder.

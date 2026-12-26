@@ -554,6 +554,12 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
            ["apkg", "colpkg"].contains(URL(fileURLWithPath: String(file)).pathExtension.lowercased()) {
             return .flashcards
         }
+        // A file for one app goes from that app's own tool, where it has
+        // one. Every other app's files go from Send.
+        if words[1] == "send" {
+            guard let to = words.firstIndex(of: "--to"), to + 1 < words.count else { return nil }
+            return PanelApp(rawValue: String(words[to + 1]))
+        }
         if words[1] == "connect" { return words.dropFirst(2).first == "readlater" ? .readlater : nil }
         return tool(for: String(words[1]))
     }

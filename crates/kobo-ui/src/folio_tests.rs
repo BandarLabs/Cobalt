@@ -90,6 +90,74 @@ fn the_way_back_the_shell_draws_can_actually_be_reached_by_a_finger() {
 }
 
 #[test]
+fn a_page_that_reaches_its_edge_has_its_bar_drawn_down_and_not_tapped() {
+    let metrics = &CLARA_BW_METRICS;
+    let page = Screen::new(1, Vec::new())
+        .with_auto_hidden_top_bar(true)
+        .with_taps_to_the_edge(true);
+    let chrome = Chrome::with_back(true);
+    let far = metrics.tenth_mm(100);
+    let (hidden, shown) = (TopBarState::Hidden, TopBarState::Shown);
+    assert_eq!(top_bar_touch(&page, metrics, &chrome, hidden, 10), None);
+    let drawn =
+        |screen, state, from, to| top_bar_drawn_down(screen, metrics, &chrome, state, from, to);
+    assert!(drawn(&page, hidden, 10, 10 + far));
+    assert!(!drawn(&page, hidden, 10, 9 + far), "no further than a tap");
+    assert!(!drawn(&page, hidden, 700, 1_200), "not from the edge");
+    assert!(!drawn(&page, hidden, 10 + far, 10), "upwards");
+    assert!(!drawn(&page, shown, 10, 10 + far), "it is there already");
+    // Once it is there it is put away as any other.
+    let below = metrics.top_bar_height() + 1;
+    assert_eq!(
+        top_bar_touch(&page, metrics, &chrome, shown, below),
+        Some(hidden)
+    );
+    let other = page.clone().with_taps_to_the_edge(false);
+    assert!(!drawn(&other, hidden, 10, 10 + far));
+}
+
+#[test]
+fn a_page_that_reaches_its_edges_answers_in_its_margins_but_not_under_a_called_bar() {
+    let metrics = &CLARA_BW_METRICS;
+    let (width, height) = (1_072, 1_448);
+    let mut page = Screen::new(1, Vec::new())
+        .with_auto_hidden_top_bar(true)
+        .with_reading(true);
+    page.nodes.push(Node::Picture {
+        id: NodeId(1),
+        handle: PictureHandle(1),
+        source: (width, height),
+        max_height_tenths_mm: 10_000,
+        framed: false,
+        bleed: true,
+        links: vec![PictureLink {
+            action: ActionId(9),
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }],
+    });
+    let chrome = Chrome::with_back(true);
+    let corners = [(1, 1), (1_070, 1), (1, 1_446), (1_070, 1_446)];
+    let hits = |screen: &Screen| {
+        let layout = screen.layout_with(metrics, &chrome);
+        corners.map(|(x, y)| layout.hit_test(x, y))
+    };
+    assert_eq!(hits(&page), [None; 4]);
+    let page = page.with_taps_to_the_edge(true);
+    assert_eq!(hits(&page), [Some(ActionId(9)); 4]);
+    let errors = |screen: &Screen| screen.diagnostics(metrics, &chrome).has_errors();
+    assert!(!errors(&page));
+    let called = page.with_top_bar(TopBar::new(NodeId(2), "Clock"));
+    // Under the bar nothing is the page's. Its lower corners still are.
+    let found = hits(&called);
+    assert!(!found[..2].contains(&Some(ActionId(9))));
+    assert_eq!(found[2..], [Some(ActionId(9)); 2]);
+    assert!(!errors(&called));
+}
+
+#[test]
 fn only_a_hidden_bar_extends_its_reach_below_the_visible_controls() {
     let metrics = &CLARA_BW_METRICS;
     let asking = Screen::new(1, Vec::new()).with_auto_hidden_top_bar(true);

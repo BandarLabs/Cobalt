@@ -32,7 +32,11 @@ mod desk;
 mod sky;
 pub use desk::{DeskData, Place, Weather};
 mod moon;
+mod pages;
+mod saved;
 mod scene;
+mod seasons;
+mod times;
 
 pub use scene::{SleepMoment, SleepScene};
 

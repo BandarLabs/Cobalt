@@ -5084,7 +5084,7 @@ mod tests {
             shown(runner.device_result(DeviceResult::Denied(kobo_sdk::DenyReason::Unsupported)));
         let text = words(&missing);
         assert!(text.contains("No dictionary on this reader has this word."));
-        assert!(text.contains("kobo dict install"));
+        assert!(text.contains("kobo dict install webster\u{2011}1913"));
         assert!(missing.validate(&CLARA_BW_METRICS).is_empty());
 
         runner.action(ActionId::BACK);

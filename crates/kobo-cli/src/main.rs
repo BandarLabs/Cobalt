@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use kobo_sim::process::AppProcess;
 
 mod account;
+mod app_inbox;
 mod app_sends;
 mod apps;
 mod authorize;
@@ -30,11 +31,13 @@ mod clip_install;
 mod connect;
 mod console;
 mod deck;
+mod declared;
 mod detect;
 mod developer;
 mod devsession;
 mod dict;
 mod drive;
+mod drop_folder;
 mod exports;
 mod feeds;
 mod fieldbook;
@@ -54,6 +57,7 @@ mod package;
 mod panels;
 mod pdf;
 mod post;
+mod prepare;
 mod publish;
 mod queue;
 mod reader_keys;
@@ -73,6 +77,7 @@ mod stream_demo;
 mod stream_status;
 mod vault;
 mod wallpaper;
+mod webster;
 // Only the `device-write` build dispatches to this, but its tests decide what
 // gets sent to a reader and are worth running on every build. So it compiles
 // either way, and the unused warning is silenced rather than the module gated
@@ -665,7 +670,8 @@ fn run_owner_menu() -> Result<(), String> {
 const SEND_USAGE: &str = concat!(
     "usage: kobo send FILE [--to APP] [--replace] ",
     targets::target_choice!(),
-    "\n       kobo send FILE --later\n",
+    "\n       kobo send FILE... --to APP [--replace] [--later]\n",
+    "       kobo send FILE --later\n",
     "       kobo send --preview FILE --out DIRECTORY [--to APP] [--profile PROFILE]\n",
     "       kobo send FILE.pdf --as-epub [--later]\n",
     "       kobo convert FILE.pdf --out BOOK.epub\n",
@@ -679,6 +685,8 @@ const SEND_USAGE: &str = concat!(
     "  a PDF                               Music Stand, Needles or Books: you\n",
     "                                      are asked\n",
     "  a folder of PDF scores              Music Stand\n",
+    "  ChordPro songs and .setlist files,  Music Stand\n",
+    "    or a folder of them\n",
     "  Markdown notes, or a folder of them Vault\n",
     "  OPML lists                          Feeds\n",
     "  CBZ comics                          Panels\n",
@@ -689,6 +697,8 @@ const SEND_USAGE: &str = concat!(
     "                                      you are asked\n",
     "\n",
     "--to APP chooses the app yourself, for a file more than one app opens.\n",
+    "--to musicstand also takes chord sheets in .txt and .pro files, and\n",
+    "several scores and songs in one send.\n",
     "--to books sends a PDF or a Markdown file to Books as a document. Books\n",
     "opens PDFs a page at a time. Kobo EPUBs use the Kobo's own reader.\n",
     "A file sent to Books under the name of one already there replaces it,\n",
@@ -703,6 +713,9 @@ const SEND_USAGE: &str = concat!(
     "\n",
     "--replace sends to an app that keeps one thing at a time (Panels keeps\n",
     "one comic) without asking first.\n",
+    "--stitches N sets how many stitches wide a picture sent to crossstitch is\n",
+    "charted (120 without it), and --colours N the most thread colours it uses\n",
+    "(24 without it).\n",
     "--preview renders or checks the file on this computer; nothing is sent.\n",
     "--retry repeats the last send that failed.\n",
     "\n",
@@ -726,13 +739,23 @@ const SEND_USAGE: &str = concat!(
 /// reported as already done rather than pushed twice.
 fn send_file(arguments: &[String]) -> Result<(), String> {
     if wants_help(arguments) {
-        return print_command_help(SEND_USAGE);
+        return print_command_help(&format!("{SEND_USAGE}{}", declared::help()));
     }
     let (arguments, target_words) = send_arguments(arguments)?;
     let (target, rest) = targets::TargetArgs::parse(&arguments)?;
     let options = SendOptions::parse(&rest)?;
+    // An app named here that is not one of the ten below says for itself what
+    // it takes, in its manifest, and is sent to by the one way they share.
+    if let Some(app) = options
+        .app
+        .as_deref()
+        .filter(|app| detect::Companion::named(app).is_none())
+    {
+        return send_declared(app, &options, &target, &target_words);
+    }
     let file = options
         .file
+        .clone()
         .ok_or_else(|| console::usage("Choose a file to send. Example: kobo send book.epub"))?;
     let path = Path::new(&file);
     if options.as_epub {
@@ -743,23 +766,8 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
         return Ok(());
     };
 
-    // Preview is local by definition: it renders or checks for the owner's
-    // eyes on this computer, so target flags are a misunderstanding.
     if options.preview {
-        if folder {
-            return Err(console::usage("--preview takes one file, not a folder"));
-        }
-        if target != targets::TargetArgs::default() {
-            return Err(console::usage(
-                "a preview is local; it takes no target flags",
-            ));
-        }
-        return send_preview(
-            chosen,
-            &file,
-            options.out.as_deref(),
-            options.profile.as_deref(),
-        );
+        return preview_one(chosen, &file, &options, &target);
     }
     if options.out.is_some() || options.profile.is_some() {
         return Err(console::usage("--out and --profile belong to --preview"));
@@ -774,8 +782,18 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     if chosen == detect::Companion::Books {
         return send_to_books(&file, &target, options.later, &target_words, None);
     }
+    // Chord sheets go over as they are, and Music Stand knows for itself
+    // what it has taken in, so a receipt here would only get in the way of
+    // sending one again after it was removed on the reader.
+    if chosen == detect::Companion::MusicStand
+        && (!options.more.is_empty() || musicstand::is_song(path))
+    {
+        let mut files = vec![file];
+        files.extend(options.more);
+        return send_music(&files, &target, options.later, &target_words);
+    }
     let Some((reader_label, device_flags, target_label)) =
-        app_destination(chosen, &file, &target.resolve()?, options.later)?
+        app_destination(chosen, &[&file], &target.resolve()?, options.later)?
     else {
         return Ok(());
     };
@@ -827,6 +845,113 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     )?;
     println!("Sent {file} to {} on {reader_label}.", chosen.title());
     Ok(())
+}
+
+/// Previews one file. A preview is local by definition: it renders or checks
+/// for the owner's eyes on this computer, so target flags are a
+/// misunderstanding.
+fn preview_one(
+    chosen: detect::Companion,
+    file: &str,
+    options: &SendOptions,
+    target: &targets::TargetArgs,
+) -> Result<(), String> {
+    if Path::new(file).is_dir() || !options.more.is_empty() {
+        return Err(console::usage(
+            "--preview takes one file, not a folder or several files",
+        ));
+    }
+    if *target != targets::TargetArgs::default() {
+        return Err(console::usage(
+            "a preview is local; it takes no target flags",
+        ));
+    }
+    send_preview(
+        chosen,
+        file,
+        options.out.as_deref(),
+        options.profile.as_deref(),
+    )
+}
+
+/// Sends songs, or songs and scores together, to Music Stand in one push.
+fn send_music(
+    files: &[String],
+    target: &targets::TargetArgs,
+    later: bool,
+    target_words: &str,
+) -> Result<(), String> {
+    // Before a reader is looked for. A send kept for a sleeping reader would
+    // otherwise find out days later that a name was typed wrong.
+    musicstand::can_go(files)?;
+    let chosen = detect::Companion::MusicStand;
+    let named: Vec<&str> = files.iter().map(String::as_str).collect();
+    let Some((reader_label, device_flags, _)) =
+        app_destination(chosen, &named, &target.resolve()?, later)?
+    else {
+        return Ok(());
+    };
+    // One file can be kept for --retry, which repeats a send of one file.
+    let pending_path = receipts::pending_path();
+    let kept = match files {
+        [file] => receipts::Pending {
+            as_epub: false,
+            file: file.clone(),
+            app: Some(chosen.name().to_owned()),
+            target: target_words.to_owned(),
+        }
+        .save(&pending_path)
+        .is_ok(),
+        _ => false,
+    };
+    let mut forwarded = vec!["push".to_owned()];
+    forwarded.extend(files.iter().cloned());
+    forwarded.extend(device_flags);
+    musicstand::command(&forwarded).map_err(|error| {
+        if kept {
+            format!("{error}\nThe selection is kept; retry with: kobo send --retry")
+        } else {
+            error
+        }
+    })?;
+    if kept {
+        receipts::Pending::clear(&pending_path);
+    }
+    let what = match files {
+        [file] => file.clone(),
+        several => format!("{} files", several.len()),
+    };
+    println!("Sent {what} to {} on {reader_label}.", chosen.title());
+    Ok(())
+}
+
+/// Sends to an app that is known by its manifest and not by name here.
+fn send_declared(
+    app: &str,
+    options: &SendOptions,
+    target: &targets::TargetArgs,
+    target_words: &str,
+) -> Result<(), String> {
+    if options.preview || options.out.is_some() || options.profile.is_some() {
+        return Err(console::unsupported(format!(
+            "There is no preview for a file sent to {app}. Leave out --preview, --out and \
+             --profile."
+        )));
+    }
+    declared::send(&declared::Request {
+        app,
+        files: options
+            .file
+            .iter()
+            .chain(&options.more)
+            .map(PathBuf::from)
+            .collect(),
+        choices: options.choices,
+        replace: options.replace,
+        later: options.later,
+        target,
+        target_words,
+    })
 }
 
 /// Where a book goes, and what is known of the reader without waking it.
@@ -1015,6 +1140,13 @@ fn send_companion(file: &str, named: Option<&str>) -> Result<Option<detect::Comp
     } else {
         detect::candidates(path)
     };
+    // A type none of the older companions opens may be one a newer app takes.
+    // The owner is shown the line that sends it there and nothing is sent.
+    if candidates.is_empty() && named.is_none() && !folder {
+        if let Some(suggestion) = declared::suggestion(file) {
+            return Err(suggestion);
+        }
+    }
     let chosen = match detect::choose(&candidates, named) {
         Ok(companion) => companion,
         Err(detect::ChooseError::Ambiguous(offered)) => match pick_companion(file, &offered)? {
@@ -1059,8 +1191,8 @@ fn send_target(resolved: &targets::Target) -> Result<(String, Vec<String>, Strin
     Ok((reader_label, device_flags, target_label))
 }
 
-/// Where a file for an app other than Books goes, or `None` when it was
-/// kept for its reader instead.
+/// Where files for an app other than Books go, or `None` when they were kept
+/// for their reader instead.
 ///
 /// A saved reader is looked for the way a book's is, and when it does not
 /// answer, or `--later` says not to look, the file waits for that reader,
@@ -1069,7 +1201,7 @@ fn send_target(resolved: &targets::Target) -> Result<(String, Vec<String>, Strin
 /// reader the queue could recognise when it comes back.
 fn app_destination(
     chosen: detect::Companion,
-    file: &str,
+    files: &[&str],
     resolved: &targets::Target,
     later: bool,
 ) -> Result<Option<(String, Vec<String>, String)>, String> {
@@ -1106,7 +1238,7 @@ fn app_destination(
     let parsed = app_sends::Parsed {
         kind: kind.app,
         verb: kind.verb,
-        inputs: vec![PathBuf::from(file)],
+        inputs: files.iter().map(PathBuf::from).collect(),
         names: Vec::new(),
         options: Vec::new(),
         reader: None,
@@ -1409,6 +1541,10 @@ struct SendOptions {
     later: bool,
     out: Option<String>,
     profile: Option<String>,
+    /// The files after the first, which only Music Stand and an app that says
+    /// what it takes in its manifest are sent in one go.
+    more: Vec<String>,
+    choices: prepare::Choices,
 }
 
 fn send_converted(
@@ -1465,14 +1601,35 @@ impl SendOptions {
                             .clone(),
                     );
                 }
+                "--stitches" if options.choices.stitches.is_none() => {
+                    options.choices.stitches =
+                        Some(prepare::Choices::number(argument, arguments.next())?);
+                }
+                "--colours" if options.choices.colours.is_none() => {
+                    options.choices.colours =
+                        Some(prepare::Choices::number(argument, arguments.next())?);
+                }
                 _ if options.file.is_none() && !argument.starts_with('-') => {
                     options.file = Some(argument.clone());
                 }
                 other if other.starts_with('-') => {
                     return Err(console::usage(format!("Unknown send option {other:?}.")))
                 }
-                _ => return Err(console::usage("Send one file or folder at a time.")),
+                _ => options.more.push(argument.clone()),
             }
+        }
+        let named = options.app.as_deref().map(detect::Companion::named);
+        let declared = named == Some(None);
+        let several = declared || named == Some(Some(detect::Companion::MusicStand));
+        if !several && !options.more.is_empty() {
+            return Err(console::usage(
+                "Send one file or folder at a time, or several to an app you name with --to.",
+            ));
+        }
+        if !declared && options.choices != prepare::Choices::default() {
+            return Err(console::usage(
+                "--stitches and --colours belong to a picture sent with --to crossstitch",
+            ));
         }
         if options.as_epub
             && (options.preview
@@ -10304,9 +10461,12 @@ Send things to your apps. These go to the reader kobo setup saved; add
 --reader NAME, --device IP or --sim to send somewhere else:
   send FILE [--to APP] [--replace] [--later]  Send a file to the app that opens it;
                          Books wait for a sleeping reader. For Print to Kobo, see send --help.
+  send FILE... --to APP  Send files to an app that takes its own kind, such as
+                         chess games or a walking route. send --help lists them
   convert FILE.pdf --out BOOK.epub  Save a local EPUB on Mac
   frame init | push PHOTOS [--fit crop|pad] | plan | restore | ls | rm ID   Photos for Frame
-  musicstand init | push SCORE.pdf | plan | ls | rm ID | score RECORDING | models  Scores for Music Stand
+  musicstand init | push FILE... | plan | ls | rm ID | score RECORDING | models
+                         Scores and songs for Music Stand
   wallpaper ls | add PICTURE... | choose NAME | border on|off | logo top|bottom | rm NAME
                          The picture the reader shows while it sleeps
   appearance status | light | dark | auto  Choose the reader’s screen appearance
@@ -10342,8 +10502,10 @@ What is waiting for a reader that was asleep or away when it was sent:
   queue [list] | send | remove NUMBER... | remove --all  See it, send it now, or take it back
   queue history [--json]  Recent transfers and failures on this computer
   queue watch | background on|off|status  Send it by itself when the reader is next on Wi-Fi
+  queue folder DIR | off | status  Send what you save in a folder you choose by itself
 
 A dictionary for looking words up while reading:
+  dict install webster-1913  Fetch an English dictionary and install it
   dict install FILE [--name NAME] | list [--json] | remove NAME | check FILE
                          Manage dictionaries on a saved reader or a mounted Kobo
 

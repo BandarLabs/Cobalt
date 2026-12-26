@@ -50,7 +50,7 @@ pub mod diagnostic_font_session;
 pub mod page_font_session;
 
 use fontdue::{Font, FontSettings};
-use kobo_ui::{BreakOpportunity, DisplayMetrics, Face, FontSize, Typesetter};
+use kobo_ui::{BreakOpportunity, DisplayMetrics, Face, FontSize, SerifCut, Typesetter};
 use unicode_linebreak::{linebreaks, BreakOpportunity as UnicodeBreakOpportunity};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -1075,6 +1075,16 @@ impl SystemFonts {
             .as_ref()
     }
 
+    /// The reading face in one of its cuts. Each is a face already held for
+    /// the interface or for emphasis, so none is parsed for this alone.
+    fn serif(&self, cut: SerifCut) -> &Typeface {
+        match cut {
+            SerifCut::Regular => &self.reading,
+            SerifCut::SemiBold => &self.display_heading,
+            SerifCut::Italic => self.italic().unwrap_or(&self.reading),
+        }
+    }
+
     /// Where the grid face comes from, without building it to ask.
     fn mono_source(&self) -> &Path {
         self.mono
@@ -1232,6 +1242,33 @@ impl Typesetter for SystemFonts {
             pixels,
             None,
             self.fallback(chosen, text, face),
+            &mut by_pixel(plot),
+        );
+    }
+
+    fn measure_serif(&self, text: &str, cut: SerifCut, cap: i32) -> Option<i32> {
+        let chosen = self.serif(cut);
+        let fallback = self.fallback(chosen, text, Face::Reading);
+        let across = chosen.advance(text, chosen.pixels_for_cap(cap), fallback);
+        Some(across.round() as i32)
+    }
+
+    fn draw_serif(
+        &self,
+        text: &str,
+        (x, baseline): (i32, i32),
+        cut: SerifCut,
+        cap: i32,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    ) {
+        let chosen = self.serif(cut);
+        chosen.draw_on_baseline(
+            text,
+            x,
+            baseline,
+            chosen.pixels_for_cap(cap),
+            None,
+            self.fallback(chosen, text, Face::Reading),
             &mut by_pixel(plot),
         );
     }
@@ -1452,10 +1489,11 @@ fn kern(font: &Font, previous: char, current: char, pixels: f32) -> f32 {
 /// For a letter meant to be read across a room, larger than any size the
 /// interface sets text at. Drawn from the outlines at that size, so the
 /// curves stay curves, where a small letter blown up came out as blocks. The
-/// box is the same for every character at one size, three quarters as wide as
-/// it is tall with the baseline a sixth up from the foot, so letters drawn one
-/// after another sit in the same place. `None` for a character the face has
-/// no shape for, and for a size of zero.
+/// box is three quarters as wide as it is tall with the baseline a sixth up
+/// from the foot, and the same for every character that fits it, so letters
+/// drawn one after another sit in the same place. A character wider than that,
+/// such as a W, has a box as wide as itself: it used to lose both its edges.
+/// `None` for a character the face has no shape for, and for a size of zero.
 #[must_use]
 pub fn display_letter(character: char, cap_height: u32) -> Option<(u32, u32, Vec<u8>)> {
     static FACE: OnceLock<Option<Font>> = OnceLock::new();
@@ -1471,7 +1509,8 @@ pub fn display_letter(character: char, cap_height: u32) -> Option<(u32, u32, Vec
     let capitals = u16::try_from(font.metrics('H', probe).height.max(1)).ok()?;
     let pixels = f32::from(u16::try_from(cap_height).ok()?) * probe / f32::from(capitals);
     let height = cap_height * 3 / 2;
-    let width = height * 3 / 4;
+    let drawn = u32::try_from(font.metrics(character, pixels).width).ok()?;
+    let width = (height * 3 / 4).max(drawn);
     let (width_px, height_px) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
     let baseline = i64::from(height - height / 6);
     let mut grey = vec![255_u8; width_px * height_px];
@@ -2772,7 +2811,7 @@ mod tests {
 
 #[cfg(test)]
 mod display_letter_tests {
-    use super::display_letter;
+    use super::{display_letter, Font, FontSettings, DISPLAY_FONT};
 
     #[test]
     fn a_display_letter_stands_as_tall_as_asked_in_a_box_every_letter_shares() {
@@ -2794,6 +2833,24 @@ mod display_letter_tests {
         let (_, _, blank) = display_letter(' ', 400).expect("a space");
         assert!(blank.iter().all(|pixel| *pixel == 255));
         assert!(display_letter('A', 0).is_none());
+    }
+
+    /// The face's widest capitals are wider than the box the others share.
+    #[test]
+    fn a_wide_display_letter_keeps_both_its_edges() {
+        let font = Font::from_bytes(DISPLAY_FONT, FontSettings::default()).expect("the face");
+        let capitals = u16::try_from(font.metrics('H', 1000.0).height).expect("a height");
+        let pixels = 400.0 * 1000.0 / f32::from(capitals);
+        for letter in 'A'..='Z' {
+            let (width, _, grey) = display_letter(letter, 400).expect("a capital");
+            let (_, coverage) = font.rasterize(letter, pixels);
+            let drawn: usize = grey.iter().map(|pixel| usize::from(255 - pixel)).sum();
+            let whole: usize = coverage.iter().map(|ink| usize::from(*ink)).sum();
+            assert!(width >= 450, "{letter} is in a narrower box than the rest");
+            assert_eq!(drawn, whole, "part of {letter} has been cut off");
+        }
+        let (width, _, _) = display_letter('W', 400).expect("a capital");
+        assert!(width > 500, "a W {width} pixels wide has been cut");
     }
 }
 

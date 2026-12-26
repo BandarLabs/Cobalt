@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { collectRegistry, currentProtocolVersion, deriveMinimumCobalt, normalizeContribution } from "./app-registry.mjs";
+import { collectRegistry, currentProtocolVersion, deriveMinimumCobalt, normalizeContribution, validatedCompanion } from "./app-registry.mjs";
 import {
   contributionPlan,
   manifestForBinary,
@@ -62,6 +62,52 @@ test("an explicit minimum Cobalt version can only raise the derived floor", () =
       .minimum_cobalt_version,
     CURRENT_MINIMUM
   );
+});
+
+const RECEIVES = {
+  types: ["pgn"], one: "game file", many: "game files", max_kb: 4096, keep: "many"
+};
+
+test("a companion block is checked and never leaves the manifest", () => {
+  const taking = manifest({ companion: { receives: [RECEIVES] } });
+  const app = normalizeContribution(taking, "notes");
+  assert.equal("companion" in app, false);
+  assert.equal("companion" in manifestForBinary(app, Buffer.from("app")), false);
+  assert.deepEqual(validatedCompanion(taking), { receives: [RECEIVES] });
+  assert.equal(validatedCompanion(manifest()), null);
+});
+
+test("an app that takes files is not offered before the command that sends them", () => {
+  const app = normalizeContribution(manifest({ companion: { receives: [RECEIVES] } }), "notes");
+  // Never before that command, and never before the format the app is built in.
+  const format = deriveMinimumCobalt([]);
+  const order = (left, right) => left.localeCompare(right, "en", { numeric: true });
+  assert.equal(app.minimum_cobalt_version, ["0.3.89", format].sort(order)[1]);
+  const later = normalizeContribution(
+    manifest({ minimum_cobalt_version: "0.4.0", companion: { receives: [RECEIVES] } }),
+    "notes"
+  );
+  assert.equal(later.minimum_cobalt_version, "0.4.0");
+});
+
+test("a companion block with a mistake in it says which entry and what to write", () => {
+  const refused = (companion, reason) =>
+    assert.throws(() => normalizeContribution(manifest({ companion }), "notes"), reason);
+  const entry = change => ({ receives: [{ ...RECEIVES, ...change }] });
+  refused({ receives: [] }, /leave the block out/);
+  refused({ receives: [RECEIVES], sends: [] }, /unknown field 'sends'/);
+  refused(entry({ max_mb: 4 }), /unknown field 'max_mb'/);
+  refused({ receives: [{ types: ["pgn"] }] }, /missing 'one'/);
+  refused(entry({ types: [] }), /file extensions/);
+  refused(entry({ types: [".pgn"] }), /without its dot/);
+  refused(entry({ types: ["PGN"] }), /lowercase/);
+  refused({ receives: [RECEIVES, RECEIVES] }, /listed twice/);
+  refused(entry({ one: "" }), /one must be/);
+  refused(entry({ many: "game\nfiles" }), /many must be/);
+  refused(entry({ max_kb: 0 }), /max_kb/);
+  refused(entry({ max_kb: 1.5 }), /max_kb/);
+  refused(entry({ max_kb: 262145 }), /max_kb/);
+  refused(entry({ keep: "all" }), /"many" or "one"/);
 });
 
 test("directory identity and versions fail with actionable errors", () => {

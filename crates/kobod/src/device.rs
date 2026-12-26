@@ -3555,12 +3555,23 @@ struct AwakeQuestion {
 const AWAKE_OK: ActionId = ActionId(9101);
 const AWAKE_CANCEL: ActionId = ActionId(9102);
 
+/// The page a question of the runtime's own is drawn over.
+///
+/// A page may choose its own size of type, and a dialog is set in the size of
+/// the page under it. A clock that fills the panel with one sentence made the
+/// question about it fill the panel too, so the page gives its size up while
+/// the question is there and the owner reads it in the size they chose.
+fn page_behind_a_question(behind: Option<&Screen>) -> Screen {
+    behind
+        .cloned()
+        .unwrap_or_else(|| Screen::new(0, Vec::new()))
+        .with_text_scale(None)
+}
+
 /// The keep-awake question over `behind`, the application's own screen, so
 /// the owner sees what is asking.
 fn awake_question_screen(app_title: &str, behind: Option<&Screen>) -> Screen {
-    let mut screen = behind
-        .cloned()
-        .unwrap_or_else(|| Screen::new(0, Vec::new()));
+    let mut screen = page_behind_a_question(behind);
     screen.overlay = Some(Box::new(kobo_ui::Overlay {
         id: kobo_ui::NodeId(u32::MAX - 8),
         kind: kobo_ui::OverlayKind::Dialog {
@@ -3785,9 +3796,7 @@ const SENDER_REFUSE: ActionId = ActionId(9104);
 /// The question about a device on the network over `behind`, whatever was
 /// in front when the device asked.
 fn sender_question_screen(question: &kobod::callers::Question, behind: Option<&Screen>) -> Screen {
-    let mut screen = behind
-        .cloned()
-        .unwrap_or_else(|| Screen::new(0, Vec::new()));
+    let mut screen = page_behind_a_question(behind);
     screen.overlay = Some(Box::new(kobo_ui::Overlay {
         id: kobo_ui::NodeId(u32::MAX - 16),
         kind: kobo_ui::OverlayKind::Dialog {
@@ -4541,6 +4550,8 @@ fn host_applications(
         // panel last took one, and, once the finger has lifted, when the wash
         // it left is taken off if the application has not drawn by then.
         let mut sweeper = kobod::sweep::Sweeper::default();
+        // Where the finger on the glass came down.
+        let mut finger_landed: Option<(u32, u32)> = None;
         let mut wash_pending: Option<kobo_ui::TextSweep> = None;
         let mut washed_at = Instant::now();
         let mut wash_due: Option<Instant> = None;
@@ -6245,6 +6256,14 @@ fn host_applications(
                         event,
                         u64::try_from(gesture_started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     );
+                    let landed = match event {
+                        TouchEvent::Down { x, y } => {
+                            finger_landed = Some((x, y));
+                            None
+                        }
+                        TouchEvent::Move { .. } => None,
+                        _ => finger_landed.take(),
+                    };
                     let orientation = apps[index].orientation;
                     let protocol = apps[index].protocol;
                     let top_bar = apps[index].top_bar;
@@ -6274,6 +6293,16 @@ fn host_applications(
                             &chrome,
                             landscape_turn,
                         )?
+                    } else if drew_bar_down(
+                        landed,
+                        event,
+                        screen.as_ref(),
+                        &chrome,
+                        orientation,
+                        landscape_turn,
+                        top_bar,
+                    ) {
+                        Tap::TopBar(kobo_ui::TopBarState::Shown)
                     } else {
                         deliver_touch(
                             &mut apps[index].stream,
@@ -11833,6 +11862,35 @@ fn step_field(
             Ok(Tap::Handled)
         }
     }
+}
+
+/// Whether a finger drew a hidden bar down from the edge of a page that keeps
+/// its own taps there. See [`kobo_ui::top_bar_drawn_down`].
+fn drew_bar_down(
+    landed: Option<(u32, u32)>,
+    event: TouchEvent,
+    current: Option<&Screen>,
+    chrome: &Chrome,
+    orientation: kobo_ui::Orientation,
+    landscape_turn: kobo_ui::LandscapeTurn,
+    top_bar: kobo_ui::TopBarState,
+) -> bool {
+    let (Some(from), TouchEvent::Up { x, y }, Some(screen)) = (landed, event, current) else {
+        return false;
+    };
+    let physical = crate::device_metrics();
+    let down = |(x, y): (u32, u32)| {
+        let (x, y) = (i32::try_from(x).ok()?, i32::try_from(y).ok()?);
+        let (width, height) = (physical.width, physical.height);
+        Some(kobo_ui::logical_point_with_turn(orientation, landscape_turn, width, height, x, y).1)
+    };
+    let (Some(from), Some(to)) = (down(from), down((x, y))) else {
+        return false;
+    };
+    let metrics = metrics_for(screen).oriented(orientation);
+    // A notice is over everything, and the finger is on that.
+    chrome.notice.is_none()
+        && kobo_ui::top_bar_drawn_down(screen, &metrics, chrome, top_bar, from, to)
 }
 
 /// Routes one tap. Reports what the runtime has to do about it.

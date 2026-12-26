@@ -27,6 +27,12 @@ resvg = { version = "0.45.1", default-features = false, features = ["text"] }
 kobo-json = { path = "../kobo-json" }
 kobo-zstory = { path = "../kobo-zstory" }
 kobo-comic = { path = "../kobo-comic" }
+# `kobo send FILE --to APP`: the list an app reads its files from, and the
+# three crates that make a file ready on this computer before it is sent.
+kobo-inbox = { path = "../kobo-inbox" }
+kobo-library-host = { path = "../kobo-library-host" }
+kobo-parallel-host = { path = "../kobo-parallel-host" }
+kobo-stitch-host = { path = "../kobo-stitch-host" }
 # `kobo panels push` scales comic pages past the reader's decode limit before
 # sending them, rewriting only those entries. Same pins as kobo-comic and
 # kobo-image, so no new code reaches the build.

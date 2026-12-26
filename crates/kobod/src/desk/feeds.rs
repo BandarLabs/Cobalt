@@ -1,5 +1,6 @@
 //! Fixed HTTPS sources. A feed cannot choose an arbitrary host for the
 //! second request. Every download shares a cancellation flag and byte caps.
+use super::prints;
 use kobo_json::Value;
 use kobo_ui::{DeskData, DeskPlace, DeskWeather, NewsEdition, SleepMoment, SleepScene as Scene};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,6 +8,8 @@ use std::sync::Mutex;
 
 const TEXT: u32 = 768 * 1024;
 const IMAGE: u32 = 4 * 1024 * 1024;
+/// The stories a front page has places for.
+const STORIES: usize = 5;
 type Get<'a> = dyn Fn(&str, u32) -> Option<Vec<u8>> + 'a;
 
 fn json(get: &Get<'_>, url: &str) -> Option<Value> {
@@ -106,7 +109,10 @@ fn art(get: &Get<'_>, day: usize, data: &mut DeskData) -> Option<()> {
         45434, 436_535, 438_817, 436_528, 436_575, 436_534, 436_527, 436_524, 436_525, 436_530,
         436_532, 437_984, 45431, 436_121,
     ];
-    let id = ids[day % ids.len()];
+    // Three prints and then a painting or a colour print, so that a reader
+    // with a colour screen is not grey for a season.
+    let print = (day % 4 != 0).then(|| prints::on(day / 4 * 3 + day % 4 - 1));
+    let id = print.map_or(ids[day / 4 % ids.len()], |print| print.id);
     let item = json(
         get,
         &format!("https://collectionapi.metmuseum.org/public/collection/v1/objects/{id}"),
@@ -114,9 +120,25 @@ fn art(get: &Get<'_>, day: usize, data: &mut DeskData) -> Option<()> {
     if !item.get("isPublicDomain")?.as_bool()? {
         return None;
     }
-    let url = item.get("primaryImageSmall")?.as_str()?;
-    if !url.starts_with("https://images.metmuseum.org/CRDImages/") {
-        return None;
+    let photograph = |name| {
+        item.get(name)?
+            .as_str()
+            .filter(|url| url.starts_with("https://images.metmuseum.org/CRDImages/"))
+    };
+    let small = photograph("primaryImageSmall")?;
+    if let Some(print) = print {
+        data.caption = print.title.into();
+        data.credit = format!("{}     {}, {}", print.artist, print.technique, print.date);
+        // The lines of an engraving are lost in the small picture, so the
+        // full one is read at the size of a panel. The small one stands in
+        // where that cannot be had.
+        data.image = Some(
+            photograph("primaryImage")
+                .and_then(|large| get(large, IMAGE))
+                .and_then(|bytes| prints::hung(&bytes))
+                .or_else(|| prints::hung(&get(small, IMAGE)?))?,
+        );
+        return Some(());
     }
     data.caption = field(&item, "title")?
         .split(['(', ','])
@@ -127,7 +149,7 @@ fn art(get: &Get<'_>, day: usize, data: &mut DeskData) -> Option<()> {
     if id == 45434 {
         data.credit = "Hokusai".into();
     }
-    data.image = Some(photo(get, url)?);
+    data.image = Some(photo(get, small)?);
     Some(())
 }
 
@@ -507,18 +529,27 @@ fn newspaper(edition: &NewsEdition, get: &Get<'_>) -> Option<DeskData> {
         caption: edition.title().to_owned(),
         ..DeskData::default()
     };
-    for n in 0..3 {
+    // One story from each section in turn, until the page is full or no
+    // section has another. A quiet section gives its place to the next.
+    let mut turn = 0;
+    let mut quiet = 0;
+    while data.headlines.len() < STORIES && quiet < columns.len() {
         // min_by_key keeps the first equal item. Never promote a short
         // headline just because it is easier to typeset.
-        let (title, source, _) = columns
-            .get(n % columns.len())?
+        let next = columns[turn % columns.len()]
             .iter()
             .filter(|(title, _, _)| !data.headlines.iter().any(|s| s.eq_ignore_ascii_case(title)))
-            .min_by_key(|(_, _, count)| std::cmp::Reverse(*count))?;
-        data.headlines.push(title.clone());
-        data.sources.push(source.clone());
+            .min_by_key(|(_, _, count)| std::cmp::Reverse(*count));
+        turn += 1;
+        if let Some((title, source, _)) = next {
+            quiet = 0;
+            data.headlines.push(title.clone());
+            data.sources.push(source.clone());
+        } else {
+            quiet += 1;
+        }
     }
-    Some(data)
+    (!data.headlines.is_empty()).then_some(data)
 }
 
 fn update(
@@ -770,9 +801,16 @@ mod tests {
         }).unwrap();
         assert_eq!(
             result.headlines,
-            ["Same", "Long story ".repeat(12).trim(), "Markets"]
+            [
+                "Same",
+                "Long story ".repeat(12).trim(),
+                "Markets",
+                "Space",
+                "Travel"
+            ]
         );
         assert_eq!(result.sources[1], ("science".into(), "Daily".into()));
+        assert_eq!(result.sources.len(), result.headlines.len());
         assert!(newspaper(&edition, &|_, _| Some(
             b"<item><title>Missing source</title></item>".to_vec()
         ))
@@ -780,6 +818,40 @@ mod tests {
         assert!(Request::new(Scene::Newspaper, NOW, false, None).is_none());
         assert!(Request::newspaper(NOW, false, "IN:").is_none());
         assert!(Request::newspaper(NOW, false, "IN:business").is_some());
+    }
+
+    #[test]
+    fn a_quiet_section_gives_its_place_away_and_one_story_is_still_a_paper() {
+        let read = |science: &'static str| {
+            let edition = NewsEdition::parse("GB:science,world").unwrap();
+            newspaper(&edition, &|url, _| {
+                let titles = if url.contains("/SCIENCE?") {
+                    science
+                } else {
+                    "One Two Three"
+                };
+                let items = titles.split_whitespace().map(|title| {
+                    format!(
+                        r#"<item><title>{title}</title><source url="unused">Daily</source></item>"#
+                    )
+                });
+                Some(items.collect::<String>().into_bytes())
+            })
+            .unwrap()
+        };
+        assert_eq!(read("Moss").headlines, ["Moss", "One", "Two", "Three"]);
+        assert_eq!(read("").headlines, ["One", "Two", "Three"]);
+        let edition = NewsEdition::parse("GB:top").unwrap();
+        let one = r#"<item><title>Only</title><source url="unused">Daily</source></item>"#;
+        let paper = newspaper(&edition, &|_, _| Some(one.into())).unwrap();
+        assert_eq!(paper.headlines, ["Only"]);
+        // Every section has to answer. Half an edition is not the one the
+        // owner chose, and the almanac is a whole page.
+        let edition = NewsEdition::parse("GB:top,science").unwrap();
+        assert!(newspaper(&edition, &|url, _| {
+            (!url.contains("/SCIENCE?")).then(|| one.into())
+        })
+        .is_none());
     }
 
     #[test]
@@ -827,11 +899,37 @@ mod tests {
             r#"{"isPublicDomain":false}"#,
             r#"{"isPublicDomain":true,"primaryImageSmall":"https://invalid.example/","title":"x"}"#,
         ] {
-            assert!(update(Scene::Museum, NOW, None, &|url, _| {
-                assert!(url.starts_with("https://collectionapi.metmuseum.org/"));
-                Some(object.as_bytes().to_vec())
-            })
-            .is_none());
+            // Four days in a row, so that a painting and a print both come up.
+            for later in 0..4 {
+                let mut day = NOW;
+                day.unix += later * 86_400;
+                assert!(update(Scene::Museum, day, None, &|url, _| {
+                    assert!(url.starts_with("https://collectionapi.metmuseum.org/"));
+                    Some(object.as_bytes().to_vec())
+                })
+                .is_none());
+            }
+        }
+    }
+    #[test]
+    fn a_print_is_shown_from_its_large_photograph_or_else_from_the_small_one() {
+        const RECORD: &str = r#"{"isPublicDomain":true,"primaryImage":"https://images.metmuseum.org/CRDImages/dp/original/x.jpg","primaryImageSmall":"https://images.metmuseum.org/CRDImages/dp/web-large/x.jpg","title":"x"}"#;
+        for large in [true, false] {
+            let mut data = DeskData::default();
+            art(
+                &|url, _| {
+                    if url.starts_with("https://collectionapi") {
+                        return Some(RECORD.as_bytes().to_vec());
+                    }
+                    assert!(url.starts_with("https://images.metmuseum.org/CRDImages/"));
+                    (large == url.contains("/original/")).then(|| PICTURE.to_vec())
+                },
+                1,
+                &mut data,
+            )
+            .expect("a print");
+            assert!(kobo_image::decode(&data.image.expect("a picture")).is_ok());
+            assert!(!data.caption.is_empty() && data.credit.contains(", "));
         }
     }
     #[test]
@@ -840,6 +938,9 @@ mod tests {
             Scene::Agenda,
             Scene::Family,
             Scene::Reading,
+            Scene::Poem,
+            Scene::FrontPage,
+            Scene::Chess,
             Scene::MoonsPaper,
             Scene::Random,
             Scene::Weather,

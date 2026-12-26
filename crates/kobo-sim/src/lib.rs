@@ -1263,6 +1263,8 @@ struct AppState {
     reader_scenario: Arc<Mutex<Scenario>>,
     lifecycle: Lifecycle,
     last_touch: Option<SimulatedTouch>,
+    /// Where the finger on the glass came down.
+    finger_landed: Option<(u32, u32)>,
     apps: Arc<Mutex<SimulatedApps>>,
     runtime_navigation: bool,
     /// Restarts asked for by `POST /restart` and not yet carried out by
@@ -1409,6 +1411,7 @@ impl AppState {
             reader_scenario: Arc::new(Mutex::new(Scenario::starting())),
             lifecycle: Lifecycle::Foreground,
             last_touch: None,
+            finger_landed: None,
             apps,
             runtime_navigation: false,
             navigation: std::collections::VecDeque::new(),
@@ -1812,6 +1815,14 @@ impl AppState {
         if self.switcher.as_ref().is_some_and(|open| !open.drawn()) {
             self.switcher = None;
         }
+        let landed = match event {
+            kobo_hal::TouchEvent::Down { x, y } => {
+                self.finger_landed = Some((x, y));
+                None
+            }
+            kobo_hal::TouchEvent::Move { .. } => None,
+            _ => self.finger_landed.take(),
+        };
         let (kobo_hal::TouchEvent::Up { x, y } | kobo_hal::TouchEvent::Pinch { x, y, .. }) = event
         else {
             return None;
@@ -1849,6 +1860,25 @@ impl AppState {
             let outcome = open.touch(&layout, x, y);
             self.switcher = Some(open);
             self.settle_switcher(outcome);
+            return None;
+        }
+        let from = landed.and_then(|(x, y)| {
+            let (x, y) = (i32::try_from(x).ok()?, i32::try_from(y).ok()?);
+            Some(kobo_ui::logical_point(self.orientation, physical.width, x, y).1)
+        });
+        if from.is_some_and(|from| {
+            kobo_ui::top_bar_drawn_down(
+                &self.drawn_screen,
+                &physical.oriented(self.orientation),
+                &self.chrome,
+                self.top_bar,
+                from,
+                y,
+            )
+        }) {
+            self.top_bar = kobo_ui::TopBarState::Shown;
+            self.compose_chrome();
+            self.commit_frame();
             return None;
         }
         // Showing and hiding the bar is the shell's, and is answered before
@@ -5599,6 +5629,34 @@ mod tests {
         next.id = 2;
         state.set_screen(next);
         assert_eq!(state.top_bar, kobo_ui::TopBarState::Hidden);
+    }
+
+    #[test]
+    fn a_page_that_reaches_its_edge_takes_the_taps_there_and_a_drag_calls_the_bar() {
+        use kobo_hal::TouchEvent::{Down, Move, Up};
+        let mut state = super::AppState::default();
+        let page = kobo_ui::Screen::new(1, vec![])
+            .with_reading(true)
+            .with_auto_hidden_top_bar(true)
+            .with_taps_to_the_edge(true);
+        state.set_screen(page);
+        let hidden = kobo_ui::TopBarState::Hidden;
+        for finger in [
+            vec![Down { x: 500, y: 20 }, Up { x: 500, y: 20 }],
+            // A tap that slides a little, and a drag that began further down.
+            vec![Down { x: 500, y: 20 }, Up { x: 520, y: 60 }],
+            vec![Down { x: 500, y: 400 }, Up { x: 500, y: 700 }],
+        ] {
+            state.touched(finger.into_iter().map(|event| (event, false)).collect(), 0);
+            assert_eq!(state.top_bar, hidden);
+        }
+        let drag = [
+            Down { x: 500, y: 20 },
+            Move { x: 500, y: 150 },
+            Up { x: 500, y: 300 },
+        ];
+        state.touched(drag.into_iter().map(|event| (event, false)).collect(), 0);
+        assert_eq!(state.top_bar, kobo_ui::TopBarState::Shown);
     }
 
     #[test]
