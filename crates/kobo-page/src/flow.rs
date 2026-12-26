@@ -783,6 +783,31 @@ pub(crate) mod tests {
         assert_eq!(seen, "true,false,true,true,false,true,false,true");
     }
     #[test]
+    fn what_is_moved_as_it_is_into_something_that_does_not_show_has_no_box_there() {
+        let mut p = page_of(
+            "<!DOCTYPE html><div id=h style='display:none'></div><div id=s></div>\
+             <select id=c></select><p id=o><b id=b><i id=i>text</i></b>",
+        );
+        let script = "
+            const root = s.attachShadow({ mode: 'open' });
+            root.innerHTML = '<div style=display:none><slot></slot></div>';
+            const boxes = () => b.getClientRects().length + i.getClientRects().length;
+            const all = [];
+            for (const to of [h, s, c]) {
+                to.moveBefore(b, null);
+                all.push(boxes());
+                o.moveBefore(b, null);
+                all.push(boxes());
+            }
+            // It is there as soon as what is around it shows.
+            h.moveBefore(b, null);
+            boxes();
+            h.style.display = '';
+            all.push(boxes());
+            all.join()";
+        assert_eq!(p.eval(script).unwrap(), "0,2,0,2,0,2,2");
+    }
+    #[test]
     fn an_inline_box_stays_parted_by_a_block_deeper_in_it_when_what_is_beside_that_changes() {
         let mut p = page_of(
             "<!DOCTYPE html><div>a <i id=a><b id=b><div>block</div></b><u id=u></u></i></div>",

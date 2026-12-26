@@ -12,7 +12,9 @@ use crate::conv;
 use crate::error::dom_error;
 use crate::event::EVENT_TARGET;
 use crate::handler::on;
-use crate::idl::{construct, illegal_this, need, new_object, op, promised, rw, Interface, INTERFACE};
+use crate::idl::{
+    construct, illegal_this, need, new_object, op, promised, rw, Interface, INTERFACE,
+};
 use crate::page::{page, wrap};
 use kobo_dom::{LocalName, NodeId, Text};
 use kobo_js::data::HostData;
@@ -98,9 +100,7 @@ fn set_side(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn hidden(vm: &mut Vm, size: [u32; 2]) -> Res<Offscreen> {
     let p = page(vm);
     let doc = p.doc();
-    let n = p
-        .dom
-        .make_element(doc, kobo_dom::tree::html_name("canvas"));
+    let n = p.dom.make_element(doc, kobo_dom::tree::html_name("canvas"));
     for (name, x) in SIDES.into_iter().zip(size) {
         p.dom
             .set_attr(n, LocalName::from(name), Text::from(x.to_string()));

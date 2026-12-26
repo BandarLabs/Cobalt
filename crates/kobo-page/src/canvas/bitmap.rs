@@ -339,8 +339,10 @@ mod tests {
             }
             ";
         p.eval(start).expect("it runs");
-        p.eval(&format!("(async () => {{ {code} }})().catch(e => out.push('failed ' + e))"))
-            .expect("it runs");
+        p.eval(&format!(
+            "(async () => {{ {code} }})().catch(e => out.push('failed ' + e))"
+        ))
+        .expect("it runs");
         p.run(std::time::Duration::from_secs(5));
         p
     }

@@ -888,6 +888,8 @@ impl Work<'_> {
         }
         if let Some(up) = self.around(n) {
             if !self.b.rec(up).is_some_and(|r| r.open) {
+                // It may have been moved there from where it was shown.
+                self.drop_all(n);
                 // A control may be as wide as its widest option.
                 let mut at = Some(up);
                 while let Some(a) = at.filter(|&a| self.closed.insert(a)) {

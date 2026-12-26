@@ -2,7 +2,9 @@
 
 use super::bitmap::{self, Bits};
 use super::path::{flat, Trace};
-use super::{image_data, numbers, offscreen, pixels, this, ImageData, Shades, State, Tiles, PATTERN, STATE};
+use super::{
+    image_data, numbers, offscreen, pixels, this, ImageData, Shades, State, Tiles, PATTERN, STATE,
+};
 use crate::conv;
 use crate::error::dom_error;
 use crate::fonts::{self, Words};
