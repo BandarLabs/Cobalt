@@ -1,0 +1,45 @@
+# Words: John A. Lomax, Cowboy Songs and Other Frontier Ballads, 1910.
+# Four of the seven verses. The chords were set for this application.
+{title: A Home on the Range}
+{artist: From John A. Lomax, Cowboy Songs, 1910}
+{key: G}
+{time: 3/4}
+
+{start_of_verse: Verse 1}
+Oh, [G]give me a home where the [C]buffalo roam,
+Where the [G]deer and the antelope [D7]play,
+Where [G]seldom is heard a dis[C]couraging word
+And the [G]skies are not [D7]cloudy all [G]day.
+{end_of_verse}
+
+{start_of_chorus}
+[G]Home, [D7]home on the [G]range,
+Where the deer and the antelope [D7]play;
+Where [G]seldom is heard a dis[C]couraging word
+And the [G]skies are not [D7]cloudy all [G]day.
+{end_of_chorus}
+
+{start_of_verse: Verse 2}
+Where the [G]air is so pure, the [C]zephyrs so free,
+The [G]breezes so balmy and [D7]light,
+That I [G]would not exchange my [C]home on the range
+For [G]all of the [D7]cities so [G]bright.
+{end_of_verse}
+
+{start_of_verse: Verse 3}
+How [G]often at night when the [C]heavens are bright
+With the [G]light from the glittering [D7]stars,
+Have I [G]stood here amazed and [C]asked as I gazed
+If their [G]glory ex[D7]ceeds that of [G]ours.
+{end_of_verse}
+
+{chorus}
+
+{start_of_verse: Verse 4}
+Oh, [G]give me a land where the [C]bright diamond sand
+Flows [G]leisurely down the [D7]stream;
+Where the [G]graceful white swan goes [C]gliding along
+Like a [G]maid in a [D7]heavenly [G]dream.
+{end_of_verse}
+
+{chorus}

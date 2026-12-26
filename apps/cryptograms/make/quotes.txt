@@ -1,0 +1,416 @@
+# The quotations behind Cryptograms, one to a line, chosen by hand.
+#
+# A line beginning "=" names the book the lines after it come from: its
+# Project Gutenberg number, the author, the work, and the year it first
+# appeared or, for a translation, who translated it. make/check.py refuses a
+# line that is not in the text of that book word for word.
+
+=1342|Jane Austen|Pride and Prejudice|1813
+It is a truth universally acknowledged, that a single man in possession of a good fortune must be in want of a wife.
+I could easily forgive his pride, if he had not mortified mine.
+For what do we live, but to make sport for our neighbours, and laugh at them in our turn?
+A lady's imagination is very rapid; it jumps from admiration to love, from love to matrimony, in a moment.
+Nothing is more deceitful{," said Darcy, "}than the appearance of humility.
+Think only of the past as its remembrance gives you pleasure.
+How much sooner one tires of anything than of a book!
+Happiness in marriage is entirely a matter of chance.
+There are few people whom I really love, and still fewer of whom I think well.
+=161|Jane Austen|Sense and Sensibility|1811
+It is not every one{," said Elinor, "}who has your passion for dead leaves.
+People always live for ever when there is an annuity to be paid them.
+=141|Jane Austen|Mansfield Park|1814
+Selfishness must always be forgiven, you know, because there is no hope of a cure.
+We have all a better guide in ourselves, if we would attend to it, than any other person can be.
+A large income is the best recipe for happiness I ever heard of.
+Nobody minds having what is too good for them.
+=158|Jane Austen|Emma|1815
+One half of the world cannot understand the pleasures of the other.
+Silly things do cease to be silly if they are done by sensible people in an impudent way.
+There is no charm equal to tenderness of heart.
+If I loved you less, I might be able to talk about it more.
+Surprizes are foolish things. The pleasure is not enhanced, and the inconvenience is often considerable.
+=121|Jane Austen|Northanger Abbey|1817
+The person, be it gentleman or lady, who has not pleasure in a good novel, must be intolerably stupid.
+No man is offended by another man's admiration of the woman he loves; it is the woman only who can make it a torment.
+If adventures will not befall a young lady in her own village, she must seek them abroad.
+There is nothing I would not do for those who are really my friends.
+=105|Jane Austen|Persuasion|1817
+One man's ways may be as good as another's, but we all like our own best.
+She had been forced into prudence in her youth, she learned romance as she grew older.
+My idea of good company{, Mr Elliot, }is the company of clever, well-informed people, who have a great deal of conversation.
+How quick come the reasons for approving what we like!
+=98|Charles Dickens|A Tale of Two Cities|1859
+Every human creature is constituted to be that profound secret and mystery to every other.
+Vengeance and retribution require a long time; it is the rule.
+Crush humanity out of shape once more, under similar hammers, and it will twist itself into the same tortured forms.
+=1400|Charles Dickens|Great Expectations|1861
+Take nothing on its looks; take everything on evidence. There's no better rule.
+Heaven knows we need never be ashamed of our tears, for they are rain upon the blinding dust of earth.
+In a word, I was too cowardly to do what I knew to be right, as I had been too cowardly to avoid doing what I knew to be wrong.
+Pause you who read this, and think for a moment of the long chain of iron or gold, of thorns or flowers.
+=766|Charles Dickens|David Copperfield|1850
+Procrastination is the thief of time. Collar him!
+Accidents will occur in the best-regulated families.
+Never{,' said my aunt, '}be mean in anything; never be false; never be cruel.
+I never could have done what I have done, without the habits of punctuality, order, and diligence.
+=46|Charles Dickens|A Christmas Carol|1843
+No space of regret can make amends for one life's opportunity misused!
+There is nothing in the world so irresistibly contagious as laughter and good-humour.
+I will honour Christmas in my heart, and try to keep it all the year.
+=1023|Charles Dickens|Bleak House|1853
+The one great principle of the English law is to make business for itself.
+I only ask to be free. The butterflies are free.
+=580|Charles Dickens|The Pickwick Papers|1837
+Poetry's unnat'ral; no man ever talked poetry 'cept a beadle on boxin'-day.
+Can I unmoved see thee dying On a log Expiring frog!
+There are very few moments in a man's existence when he experiences so much ludicrous distress.
+=730|Charles Dickens|Oliver Twist|1838
+There are books of which the backs and covers are by far the best parts.
+=174|Oscar Wilde|The Picture of Dorian Gray|1891
+There is only one thing in the world worse than being talked about, and that is not being talked about.
+The only way to get rid of a temptation is to yield to it.
+There is no such thing as a moral or an immoral book. Books are well written, or badly written. That is all.
+Experience was of no ethical value. It was merely the name men gave to their mistakes.
+I can believe anything, provided that it is quite incredible.
+The books that the world calls immoral are books that show the world its own shame.
+Nothing can cure the soul but the senses, just as nothing can cure the senses but the soul.
+A man cannot be too careful in the choice of his enemies.
+Children begin by loving their parents; as they grow older they judge them; sometimes they forgive them.
+=844|Oscar Wilde|The Importance of Being Earnest|1895
+Memory, my dear Cecily, is the diary that we all carry about with us.
+I never travel without my diary. One should always have something sensational to read in the train.
+To lose one parent, Mr. Worthing, may be regarded as a misfortune; to lose both looks like carelessness.
+I hope you have not been leading a double life, pretending to be wicked and being really good all the time.
+In matters of grave importance, style, not sincerity is the vital thing.
+All women become like their mothers. That is their tragedy. No man does. That's his.
+Ignorance is like a delicate exotic fruit; touch it and the bloom is gone.
+=790|Oscar Wilde|Lady Windermere's Fan|1892
+I can resist everything except temptation.
+We are all in the gutter, but some of us are looking at the stars.
+Experience is the name every one gives to their mistakes.
+In this world there are only two tragedies. One is not getting what one wants, and the other is getting it.
+Life is far too important a thing ever to talk seriously about it.
+=885|Oscar Wilde|An Ideal Husband|1895
+To love oneself is the beginning of a lifelong romance.
+Fashion is what one wears oneself. What is unfashionable is what other people wear.
+Only dull people are brilliant at breakfast.
+Morality is simply the attitude we adopt towards people whom we personally dislike.
+I always pass on good advice. It is the only thing to do with it. It is never of any use to oneself.
+Questions are never indiscreet. Answers sometimes are.
+=854|Oscar Wilde|A Woman of No Importance|1893
+Every saint has a past, and every sinner has a future.
+One can survive everything nowadays, except death, and live down anything except a good reputation.
+After a good dinner one can forgive anybody, even one's own relations.
+=205|Henry David Thoreau|Walden|1854
+The mass of men lead lives of quiet desperation.
+Beware of all enterprises that require new clothes, and not rather a new wearer of clothes.
+I never found the companion that was so companionable as solitude.
+Rather than love, than money, than fame, give me truth.
+The cost of a thing is the amount of what I will call life which is required to be exchanged for it.
+I had three chairs in my house; one for solitude, two for friendship, three for society.
+Heaven is under our feet as well as over our heads.
+However mean your life is, meet it and live it; do not shun it and call it hard names.
+It is never too late to give up our prejudices.
+=71|Henry David Thoreau|Civil Disobedience|1849
+Any man more right than his neighbors constitutes a majority of one already.
+It is not desirable to cultivate a respect for the law, so much as for the right.
+=2944|Ralph Waldo Emerson|Essays: First Series|1841
+A foolish consistency is the hobgoblin of little minds, adored by little statesmen and philosophers and divines.
+Whoso would be a man, must be a nonconformist.
+Nothing great was ever achieved without enthusiasm.
+Trust thyself: every heart vibrates to that iron string.
+In every work of genius we recognize our own rejected thoughts.
+Though we travel the world over to find the beautiful, we must carry it with us, or we find it not.
+=2945|Ralph Waldo Emerson|Essays: Second Series|1844
+The years teach much which the days never know.
+We live amid surfaces, and the true art of life is to skate well on them.
+=20203|Benjamin Franklin|Autobiography|1791
+It is hard for an empty sack to stand upright.
+=15877|Marcus Aurelius|Meditations|translated by George Long
+Look within. Within is the fountain of good, and it will ever bubble up, if thou wilt ever dig.
+The universe is transformation: life is opinion.
+A man{ then }must stand erect, not be kept erect by others.
+No longer talk at all about the kind of man that a good man ought to be, but be such.
+Whatever this is that I am, it is a little flesh and breath, and the ruling part.
+Men exist for the sake of one another. Teach them then, or bear with them.
+Such as are thy habitual thoughts, such also will be the character of thy mind; for the soul is dyed by the thoughts.
+How much trouble he avoids who does not look to see what his neighbor says or does or thinks.
+=9105|La Rochefoucauld|Maxims|translated by J. W. Willis Bund and J. Hain Friswell
+We have all sufficient strength to support the misfortunes of others.
+Hypocrisy is the homage vice pays to virtue.
+We are never so happy or so unhappy as we suppose.
+Everyone blames his memory, no one blames his judgment.
+If we had no faults we should not take so much pleasure in noting those of others.
+Old men delight in giving good advice as a consolation for the fact that they can no longer set bad examples.
+We promise according to our hopes; we perform according to our fears.
+To establish ourselves in the world we do everything to appear as if we were established.
+There are few people who would not be ashamed of being beloved when they love no longer.
+Quarrels would not last long if the fault was only on one side.
+We may forgive those who bore us, we cannot forgive those whom we bore.
+Who lives without folly is not so wise as he thinks.
+The desire to appear clever often prevents our being so.
+Neither the sun nor death can be looked at without winking.
+We own to small faults to persuade others that we have not great ones.
+=575|Francis Bacon|Essays|1625
+Reading maketh a full man; conference a ready man; and writing an exact man.
+Some books are to be tasted, others to be swallowed, and some few to be chewed and digested.
+Men fear death, as children fear to go in the dark.
+Revenge is a kind of wild justice; which the more man's nature runs to, the more ought law to weed it out.
+A crowd is not company; and faces are but a gallery of pictures; and talk but a tinkling cymbal, where there is no love.
+Houses are built to live in, and not to look on.
+Suspicions amongst thoughts, are like bats amongst birds, they ever fly by twilight.
+He that hath wife and children hath given hostages to fortune.
+There is no excellent beauty, that hath not some strangeness in the proportion.
+Money is like muck, not good except it be spread.
+He that will not apply new remedies, must expect new evils; for time is the greatest innovator.
+God Almighty first planted a garden. And indeed it is the purest of human pleasures.
+=145|George Eliot|Middlemarch|1872
+We do not expect people to be deeply moved by what is not unusual.
+What loneliness is more lonely than distrust?
+Our deeds still travel with us from afar, And what we have been makes us what we are.
+A woman, let her be as good as she may, has got to put up with the life her husband makes for her.
+What do we live for, if it is not to make life less difficult to each other?
+Among all forms of mistake, prophecy is the most gratuitous.
+People are almost always better than their neighbors think they are.
+Mortals are easily tempted to pinch the life out of their neighbor's buzzing glory.
+=6688|George Eliot|The Mill on the Floss|1860
+The happiest women, like the happiest nations, have no history.
+We could never have loved the earth so well if we had had no childhood in it.
+=507|George Eliot|Adam Bede|1859
+Our deeds determine us, as much as we determine our deeds.
+It's but little good you'll do a-watering the last year's crop.
+He was like a cock, who thought the sun had risen to hear him crow.
+=1260|Charlotte Brontë|Jane Eyre|1847
+Conventionality is not morality. Self-righteousness is not religion.
+I am no bird; and no net ensnares me; I am a free human being with an independent will.
+Life appears to me too short to be spent in nursing animosity or registering wrongs.
+I would always rather be happy than dignified.
+There was no possibility of taking a walk that day.
+Feeling without judgment is a washy draught indeed.
+=768|Emily Brontë|Wuthering Heights|1847
+Whatever our souls are made of, his and mine are the same.
+Proud people breed sad sorrows for themselves.
+A person who has not done one-half his day's work by ten o'clock, runs a chance of leaving the other half undone.
+Treachery and violence are spears pointed at both ends; they wound those who resort to them worse than their enemies.
+=1661|Arthur Conan Doyle|The Adventures of Sherlock Holmes|1892
+You see, but you do not observe. The distinction is clear.
+It is a capital mistake to theorise before one has data.
+There is nothing so unnatural as the commonplace.
+It has long been an axiom of mine that the little things are infinitely the most important.
+There is nothing more deceptive than an obvious fact.
+My name is Sherlock Holmes. It is my business to know what other people don't know.
+As a rule{," said Holmes, "}the more bizarre a thing is the less mysterious it proves to be.
+=2097|Arthur Conan Doyle|The Sign of the Four|1890
+My mind{," he said, "}rebels at stagnation. Give me problems, give me work.
+When you have eliminated the impossible whatever remains, however improbable, must be the truth?
+=244|Arthur Conan Doyle|A Study in Scarlet|1887
+There is nothing new under the sun. It has all been done before.
+Where there is no imagination there is no horror.
+=76|Mark Twain|Adventures of Huckleberry Finn|1884
+Human beings can be awful cruel to one another.
+That is just the way with some people. They get down on a thing when they don't know nothing about it.
+Hain't we got all the fools in town on our side? And ain't that a big enough majority in any town?
+We said there warn't no home like a raft, after all.
+=74|Mark Twain|The Adventures of Tom Sawyer|1876
+In order to make a man or a boy covet a thing, it is only necessary to make the thing difficult to attain.
+=102|Mark Twain|Pudd'nhead Wilson|1894
+Training is everything. The peach was once a bitter almond; cauliflower is nothing but cabbage with a college education.
+Few things are harder to put up with than the annoyance of a good example.
+Nothing so needs reforming as other people's habits.
+When angry, count four; when very angry, swear.
+It is easy to find fault, if one has that disposition.
+=2895|Mark Twain|Following the Equator|1897
+Man is the Only Animal that Blushes. Or needs to.
+Truth is the most valuable thing we have. Let us economize it.
+Every one is a moon, and has a dark side which he never shows to anybody.
+Let us be thankful for the fools. But for them the rest of us could not succeed.
+It takes your enemy and your friend, working together, to hurt you to the heart.
+Truth is stranger than fiction, but it is because Fiction is obliged to stick to possibilities; Truth isn't.
+Noise proves nothing. Often a hen who has merely laid an egg cackles as if she had laid an asteroid.
+We can secure other people's approval, if we do right and try hard; but our own is worth a hundred of it.
+Prosperity is the best protector of principle.
+=3176|Mark Twain|The Innocents Abroad|1869
+Travel is fatal to prejudice, bigotry and narrow-mindedness, and many of our people need it sorely on these accounts.
+The gentle reader will never, never know what a consummate ass he can become, until he goes abroad.
+=308|Jerome K. Jerome|Three Men in a Boat|1889
+I like work: it fascinates me. I can sit and look at it for hours.
+Everything has its drawbacks, as the man said when his mother-in-law died.
+Throw the lumber over, man! Let your boat of life be light, packed with only what you need.
+We are but the veriest, sorriest slaves of our stomach.
+=849|Jerome K. Jerome|The Idle Thoughts of an Idle Fellow|1886
+It is impossible to enjoy idling thoroughly unless one has plenty of work to do.
+=11|Lewis Carroll|Alice's Adventures in Wonderland|1865
+Everything's got a moral, if only you can find it.
+Begin at the beginning{," the King said gravely, "}and go on till you come to the end: then stop.
+Take care of the sense, and the sounds will take care of themselves.
+If everybody minded their own business{," the Duchess said in a hoarse growl, "}the world would go round a deal faster than it does.
+It's no use going back to yesterday, because I was a different person then.
+=12|Lewis Carroll|Through the Looking-Glass|1871
+It takes all the running you can do, to keep in the same place.
+It's a poor sort of memory that only works backwards.
+Sometimes I've believed as many as six impossible things before breakfast.
+=2701|Herman Melville|Moby-Dick|1851
+Better sleep with a sober cannibal than a drunken Christian.
+It is not down in any map; true places never are.
+I know not all that may be coming, but be it what it will, I'll go to it laughing.
+There is no folly of the beasts of the earth which is not infinitely outdone by the madness of men.
+A whale-ship was my Yale College and my Harvard.
+There is a wisdom that is woe; but there is a woe that is madness.
+A good laugh is a mighty good thing, and rather too scarce a good thing; the more's the pity.
+=25344|Nathaniel Hawthorne|The Scarlet Letter|1850
+Be true! Be true! Be true! Show freely to the world, if not your worst, yet some trait whereby the worst may be inferred!
+She had not known the weight, until she felt the freedom!
+=84|Mary Shelley|Frankenstein|1818
+Nothing is so painful to the human mind as a great and sudden change.
+Beware, for I am fearless and therefore powerful.
+Nothing contributes so much to tranquillise the mind as a steady purpose.
+I was benevolent and good; misery made me a fiend.
+=345|Bram Stoker|Dracula|1897
+There are darknesses in life, and there are lights; you are one of the lights.
+=386|Robert Louis Stevenson|Virginibus Puerisque|1881
+To travel hopefully is a better thing than to arrive, and the true success is to labour.
+Books are good enough in their own way, but they are a mighty bloodless substitute for life.
+The cruellest lies are often told in silence.
+There is no duty we so much underrate as the duty of being happy.
+=535|Robert Louis Stevenson|Travels with a Donkey in the Cévennes|1879
+For my part, I travel not to go anywhere, but to go. I travel for travel's sake. The great affair is to move.
+=35|H. G. Wells|The Time Machine|1895
+There is no intelligence where there is no change and no need of change.
+Nature never appeals to intelligence until habit and instinct are useless.
+=36|H. G. Wells|The War of the Worlds|1898
+It is still a matter of wonder how the Martians are able to slay men so swiftly and so silently.
+By the toll of a billion deaths man has bought his birthright of the earth.
+=19942|Voltaire|Candide|in an English translation of 1918
+If this is the best of possible worlds, what then are the others?
+=3420|Mary Wollstonecraft|A Vindication of the Rights of Woman|1792
+I do not wish them to have power over men; but over themselves.
+Strengthen the female mind by enlarging it, and there will be an end to blind obedience.
+=23|Frederick Douglass|Narrative of the Life of Frederick Douglass|1845
+You have seen how a man was made a slave; you shall see how a slave was made a man.
+=408|W. E. B. Du Bois|The Souls of Black Folk|1903
+To be a poor man is hard, but to be a poor race in a land of dollars is the very bottom of hardships.
+=2376|Booker T. Washington|Up from Slavery|1901
+There is as much dignity in tilling a field as in writing a poem.
+=34901|John Stuart Mill|On Liberty|1859
+He who knows only his own side of the case, knows little of that.
+That so few now dare to be eccentric, marks the chief danger of the time.
+Whatever crushes individuality is despotism, by whatever name it may be called.
+=1232|Niccolò Machiavelli|The Prince|translated by W. K. Marriott
+It is much safer to be feared than loved, when, of the two, either must be dispensed with.
+The first opinion which one forms of a prince, and of his understanding, is by observing the men he has around him.
+=521|Daniel Defoe|Robinson Crusoe|1719
+Thus, fear of danger is ten thousand times more terrifying than danger itself.
+All our discontents about what we want appeared to me to spring from the want of thankfulness for what we have.
+=599|William Makepeace Thackeray|Vanity Fair|1848
+The world is a looking-glass, and gives back to every man the reflection of his own face.
+Which of us is happy in this world? Which of us has his desire? or, having it, is satisfied?
+=2554|Fyodor Dostoevsky|Crime and Punishment|translated by Constance Garnett
+Pain and suffering are always inevitable for a large intelligence and a deep heart.
+Taking a new step, uttering a new word is what they fear most.
+To go wrong in one's own way is better than to go right in someone else's.
+=1399|Leo Tolstoy|Anna Karenina|translated by Constance Garnett
+Happy families are all alike; every unhappy family is unhappy in its own way.
+If you look for perfection, you will never be satisfied.
+Respect was invented to cover the empty place where love should be.
+=2600|Leo Tolstoy|War and Peace|translated by Louise and Aylmer Maude
+All we can know is that we know nothing. And that's the height of human wisdom.
+=996|Miguel de Cervantes|Don Quixote|translated by John Ormsby
+There is no book so bad but it has something good in it.
+Truth may run fine but will not break, and always rises above falsehood as oil above water.
+=130|G. K. Chesterton|Orthodoxy|1908
+Angels can fly because they can take themselves lightly.
+The madman is not the man who has lost his reason. The madman is the man who has lost everything except his reason.
+Tradition means giving votes to the most obscure of all classes, our ancestors. It is the democracy of the dead.
+=470|G. K. Chesterton|Heretics|1905
+There is no such thing on earth as an uninteresting subject; the only thing that can exist is an uninterested person.
+We make our friends; we make our enemies; but God makes our next-door neighbour.
+A good novel tells us the truth about its hero; but a bad novel tells us the truth about its author.
+=8092|G. K. Chesterton|Tremendous Trifles|1909
+The world will never starve for want of wonders; but only for want of wonder.
+=204|G. K. Chesterton|The Innocence of Father Brown|1911
+The criminal is the creative artist; the detective only the critic.
+Where does a wise man hide a leaf? In the forest.
+=514|Louisa May Alcott|Little Women|1869
+Christmas won't be Christmas without any presents.
+I'm not afraid of storms, for I'm learning how to sail my ship.
+=113|Frances Hodgson Burnett|The Secret Garden|1911
+Where you tend a rose, my lad, A thistle cannot grow.
+=45|L. M. Montgomery|Anne of Green Gables|1908
+Isn't it nice to think that tomorrow is a new day with no mistakes in it yet?
+It's delightful when your imaginations come true, isn't it?
+Kindred spirits are not so scarce as I used to think.
+=236|Rudyard Kipling|The Jungle Book|1894
+It is the hardest thing in the world to frighten a mongoose, because he is eaten up from nose to tail with curiosity.
+The reason the beasts give among themselves is that Man is the weakest and most defenseless of all living things.
+=1228|Charles Darwin|On the Origin of Species|1859
+From so simple a beginning endless forms most beautiful and most wonderful have been, and are being, evolved.
+=652|Samuel Johnson|Rasselas|1759
+Human life is everywhere a state in which much is to be endured and little to be enjoyed.
+Marriage has many pains, but celibacy has no pleasures.
+Example is always more efficacious than precept.
+Nothing{," replied the artist, "}will ever be attempted if all possible objections must be first overcome.
+Do not suffer life to stagnate: it will grow muddy for want of motion.
+The world is not yet exhausted: let me see something to-morrow which I never saw before.
+=215|Jack London|The Call of the Wild|1903
+There is an ecstasy that marks the summit of life, and beyond which life cannot rise.
+=541|Edith Wharton|The Age of Innocence|1920
+The real loneliness is living among all these kind people who only ask one to pretend!
+=284|Edith Wharton|The House of Mirth|1905
+The only way not to think about money is to have a great deal of it.
+=24|Willa Cather|O Pioneers!|1913
+The history of every country begins in the heart of a man or a woman.
+=242|Willa Cather|My Ántonia|1918
+That is happiness; to be dissolved into something complete and great.
+Some memories are realities, and are better than anything that can ever happen to one again.
+=2814|James Joyce|Dubliners|1914
+Better pass boldly into that other world, in the full glory of some passion, than fade and wither dismally with age.
+=3825|George Bernard Shaw|Pygmalion|1913
+The difference between a lady and a flower girl is not how she behaves, but how she's treated.
+=3328|George Bernard Shaw|Man and Superman|1903
+There are two tragedies in life. One is not to get your heart's desire. The other is to get it.
+A lifetime of happiness! No man alive could bear it: it would be hell on earth.
+=3409|Anthony Trollope|Barchester Towers|1857
+There is no happiness in love, except at the end of an English novel.
+=3020|William Hazlitt|Table-Talk|1822
+One of the pleasantest things in the world is going a journey; but I like to go by myself.
+=10343|Charles Lamb|The Essays of Elia|1823
+The human species{, according to the best theory I can form of it, }is composed of two distinct races, the men who borrow, and the men who lend.
+=3742|Thomas Paine|The Rights of Man, part 2|1792
+My country is the world, and my religion is to do good.
+=147|Thomas Paine|Common Sense|1776
+Society in every state is a blessing, but government even in its best state is but a necessary evil.
+A long habit of not thinking a thing wrong, gives it a superficial appearance of being right.
+=5658|Joseph Conrad|Lord Jim|1900
+It is my belief no man ever understands quite his own artful dodges to escape from the grim shadow of self-knowledge.
+=2084|Samuel Butler|The Way of All Flesh|1903
+All animals, except man, know that the principal business of life is to enjoy it.
+=4363|Friedrich Nietzsche|Beyond Good and Evil|translated by Helen Zimmern
+He who fights with monsters should be careful lest he thereby become a monster.
+What is done out of love always takes place beyond good and evil.
+=3330|Confucius|The Analects|translated by James Legge
+Learning without thought is labour lost; thought without learning is perilous.
+To see what is right and not to do it is want of courage.
+He who aims to be a man of complete virtue in his food does not seek to gratify his appetite.
+The superior man is modest in his speech, but exceeds in his actions.
+=216|Lao Tzu|The Tao Teh King|translated by James Legge
+The journey of a thousand li commenced with a single step.
+He who knows other men is discerning; he who knows himself is intelligent.
+There is nothing in the world more soft and weak than water.
+=21|Aesop|Fables|translated by George Fyler Townsend
+There is no believing a liar, even when he speaks the truth.
+=45109|Epictetus|The Enchiridion|translated by Thomas Wentworth Higginson
+Men are disturbed not by things, but by the views which they take of things.
+=1497|Plato|The Republic|translated by Benjamin Jowett
+The beginning is the most important part of any work.
+=160|Kate Chopin|The Awakening|1899
+The bird that would soar above the level plain of tradition and prejudice must have strong wings.
+=41|Washington Irving|The Legend of Sleepy Hollow|1820
+I profess not to know how women's hearts are wooed and won. To me they have always been matters of riddle and admiration.
+=16|J. M. Barrie|Peter Pan|1911
+When the first baby laughed for the first time, its laugh broke into a thousand pieces.
+=55|L. Frank Baum|The Wonderful Wizard of Oz|1900
+There is no living thing that is not afraid when it faces danger.
+Experience is the only thing that brings knowledge, and the longer you are on earth the more experience you are sure to get.
+=26107|George Bernard Shaw|Maxims for Revolutionists|1903
+Liberty means responsibility. That is why most men dread it.
+The golden rule is that there are no golden rules.

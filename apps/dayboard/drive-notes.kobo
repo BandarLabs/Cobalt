@@ -1,0 +1,36 @@
+# sweep: offline --bare --seed-root apps/dayboard/fixtures/board
+# A board in use whose network has gone. It still names the day and shows the
+# notes it has, and says nothing about the network until the settings are open.
+wait 2500
+shot dayboard-notes
+# A tap in the middle of the board changes nothing.
+tap-at 536,900
+wait 1000
+shot dayboard-after-a-tap
+tap-id 4294967295
+wait-for Show the board
+expect calendar.example.org
+clean
+tap-id open-notes
+wait-for Anna is here to help
+expect Line 4 of the sent list has no date
+clean
+shot dayboard-coming
+tap-id 4294967295
+tap-id open-link
+wait-for Remove the link
+clean
+shot dayboard-link-set
+tap-id ask-remove-link
+wait-for Remove the link?
+clean
+shot dayboard-link-remove
+tap-id keep
+tap-id 4294967295
+tap-id open-looks
+tap-id white-always
+tap-id sideways
+tap-id 4294967295
+tap-id show-board
+wait 2000
+shot dayboard-sideways

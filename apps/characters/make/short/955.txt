@@ -1,0 +1,31 @@
+with: rules
+heading: ^(Prologue|Chapter [A-Z][a-z]+([ -][A-Za-z]+)?)$
+part: Prologue = 1
+part: = 28
+
+Scraps; The Patchwork Girl; Patchwork Girl
+" I want it to bring my Patchwork Girl to life.
+
+Dr. Pipt; The Crooked Magician; The Magician
+" He knew it would take them to the house of the Crooked Magician, whom he had never seen but who was their nearest neighbor.
+
+Bungle; The Glass Cat
+" The first lot we tested on our Glass Cat, which not only began to live but has lived ever since.
+
+The Woozy
+" Then I must have three hairs from the tip of a Woozy's tail
+
+The Shaggy Man; Shaggy Man
+" Can't you see?" replied the other, with a smile; "I'm the Shaggy Man.
+
+The Scarecrow
+" I must introduce you to my friend the Scarecrow.
+
+The Tin Woodman; Nick Chopper
+" I know of only one tin person, and that is Nick Chopper, the Tin Woodman
+
+Glinda; Glinda the Good
+" only the great Sorceress, Glinda the Good, is permitted to practice her arts, which never harm anybody.
+
+The Wizard; The Wizard of Oz
+" The Wizard of Oz, who used to be a humbug and knew no magic at all, has been taking lessons of Glinda

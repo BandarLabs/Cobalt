@@ -1,0 +1,54 @@
+sn82014384|Delaware Gazette and Peninsula Advertiser|Wilmington, Delaware
+sn82014385|The Delaware Gazette|Wilmington, Delaware
+sn82014393|Delaware Patriot & American Watchman|Wilmington, Delaware
+sn82014894|American Watchman and Delaware Advertiser|Wilmington, Delaware
+sn82016014|The Topeka State Journal|Topeka, Kansas
+sn82016187|National Tribune|Washington, D.C.
+sn83025530|Delaware Journal|Wilmington, Delaware
+sn83026170|Alexandria Gazette & Daily Advertiser|Alexandria, Virginia
+sn83027091|The Colored American|Washington, D.C.
+sn83032217|Elizabeth Daily Monitor|Elizabeth, New Jersey
+sn83045110|Constitutional Whig|Richmond, Virginia
+sn83045433|The Washington Herald|Washington, D.C.
+sn83045462|Evening Star|Washington, D.C.
+sn84020401|Delaware Weekly Republican|Wilmington, Delaware
+sn84020438|Palisadian|Cliffside Park, New Jersey
+sn84020593|The Delaware Register|Wilmington, Delaware
+sn84024013|Alexandria Daily Gazette, Commercial & Political|Alexandria, Virginia
+sn84024014|Alexandria Gazette, Commercial and Political|Alexandria, Virginia
+sn84024442|The Morning Times|Washington, D.C.
+sn84024513|Alexandria Herald|Alexandria, Virginia
+sn84024679|The Recorder|Richmond, Virginia
+sn84024689|Virginia Advocate|Charlottesville, Virginia
+sn84024710|Virginia Argus|Richmond, Virginia
+sn84024735|Richmond Enquirer|Richmond, Virginia
+sn84024736|The Enquirer|Richmond, Virginia
+sn84026089|The Lambertville Record|Lambertville, New Jersey
+sn84026749|The Washington Times|Washington, D.C.
+sn85025061|Elizabeth-Town Gazette|Elizabeth, New Jersey
+sn85025431|Mower County Transcript|Lansing, Minnesota
+sn85026864|Staunton Spectator|Staunton, Virginia
+sn85033429|Herald and Tribune|Jonesborough, Tennessee
+sn85033673|Public Ledger|Memphis, Tennessee
+sn85035610|The Lambertville Press|Lambertville, New Jersey
+sn85038531|The Chattanooga News|Chattanooga, Tennessee
+sn85042523|The Wilmingtonian, and Delaware Advertiser|Wilmington, Delaware
+sn85054468|The Times|Washington, D.C.
+sn85058393|The Ogden Standard-Examiner|Ogden, Utah
+sn86053573|National Republican|Washington, D.C.
+sn86063592|Las Vegas Daily Optic|Las Vegas, New Mexico
+sn86071753|New Era|Portsmouth, Virginia
+sn86088652|Bryan Morning Eagle|Bryan, Texas
+sn87062224|Milford Chronicle|Milford, Delaware
+sn88053080|The Wilmingtonian, and Delaware Register|Wilmington, Delaware
+sn88053095|The Herald|Smyrna, Delaware
+sn88083938|The Bryan Daily Eagle|Bryan, Texas
+sn89053987|Central Presbyterian|Richmond, Virginia
+sn89064515|Little Falls Herald|Little Falls, Minnesota
+sn90059028|The Northern Pacific Farmer|Wadena, Minnesota
+sn91068084|Fisherman & Farmer|Edenton, North Carolina
+sn91068415|The Review|High Point, North Carolina
+sn91068736|Rockingham Post-Dispatch|Rockingham, North Carolina
+sn93061701|New Mexico State Record|Santa Fe, New Mexico
+sn94056869|El Nuevo Mexicano, in Spanish|Santa Fe, New Mexico
+sn96071000|Twin City Review|Champaign, Illinois

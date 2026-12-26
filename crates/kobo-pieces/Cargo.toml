@@ -1,0 +1,15 @@
+[package]
+name = "kobo-pieces"
+description = "Playing cards and tiles, drawn once for every game that needs them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-image = { path = "../kobo-image" }
+kobo-text = { path = "../kobo-text" }
+
+[lints]
+workspace = true

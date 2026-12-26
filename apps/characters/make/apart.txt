@@ -1,0 +1,301 @@
+# Names the rules gave to somebody who only shares the first word of them.
+# Found by reading the lists through. The name is taken off, and nobody is
+# added in its place. A number and a name to a line.
+1342 Mary King
+2145 Rabbi Joseph
+44 Anna Karenina
+2853 Plautius Lateranus
+2853 Cæsar Caius
+76 Buck Harkness
+74 Jim Hollis
+601 Madona Flora
+1259 Anne de Bueil
+47 Mary Joe
+541 Archer Madeira
+4045 Daniel Wheeler
+7795 Lasse Frederik
+580 Mary Ann
+1399 Masha Tchibisova
+1184 Jacopo Manfredi
+1860 Elizabeth Jonas
+76 Susan Powell
+57638 Ernest V
+7025 Robin Hood
+767 Mary Ann
+500 Farmer John
+82 Aymer Pr
+7795 Peter Dreyer
+12587 Ursus Rursus
+4092 Tom Dog
+7815 Charles Martel
+66749 Anne Mowbray
+32466 Daisy Chain
+55122 Beau Monde
+238 Robin MacRae Smiled
+14571 Gabriella Mary
+7079 Josephine Lollier
+1182 George Martin
+1024 Carthew Chillinghams
+1399 Pava
+1424 Miss Edgeworth
+1424 Mr. Edgeworth
+1424 Maria Edgeworth
+1424 Mrs. Edgeworth
+1424 Walter Scott
+1424 Sir Walter
+3424 Gabbett
+# Writers, generals and ministers the novels only speak of.
+10364 Mr. Carlyle
+10712 Lord Nelson
+12278 Zola
+12278 Hugo
+12316 Lord Macaulay
+1245 Mr. Ruskin
+12587 Cromwell
+13010 Lord Nelson
+1334 Mr. Dickens
+14697 General Washington
+18689 Mr. Cowper
+21514 Doctor Johnson
+21816 Dr. Johnson
+21817+7180 Lord Wellington
+22463 Caesar
+2472 Bonaparte
+2701 Dr. Johnson
+2864 Nelson
+3139 Luther
+30486 Lord Wellington
+351 Ruskin
+38871 Macaulay
+4443 Pope
+4558 Mr. Pitt
+4646 Napoleon
+5148 Pitt
+5260 Dr. Johnson
+53241 Lord Nelson
+5373 Dr. Johnson
+5373 Mr. Burke
+5998 Mr. Ruskin
+60 Mr. Pitt
+60 Mr. Fox
+60 Mr. Burke
+6098 Mr. Pope
+6098 Mr. Dryden
+6872 Mr. Addison
+7412 Mr. Pitt
+7412 Lord Spencer
+7605 Dr. Johnson
+7605 Lord Wellington
+7714 Lord Bacon
+7926 Mr. Pitt
+76513 Dr. Johnson
+76639 Mr. Pope
+9296+9798+9881+10462+10799+11364+11889+12180+12398 Caesar
+9362 Dr. Johnson
+9366 Mr. Locke
+9504 Cromwell
+3601 Miss Maggie
+# Kings and queens a year is told by, and a name only sworn by.
+1079 King William
+1079 Queen Anne
+12587 King James
+1298 Queen Elizabeth
+1837 King Edward
+1860 Queen Bess
+1860 King Arthur
+19942 King Charles Edward
+224 King Charles
+2609 King Louis
+308 Queen Elizabeth
+308 King John
+33 King James
+39162 Queen Anne
+4274 Queen Anne
+4520 Queen Victoria
+4537 King George
+4537 King Solomon
+467 Queen Mary
+467 Queen Elizabeth
+558 Queen Anne
+589 King George
+5998 King George
+6737 María Santísima
+7025 King James
+7025 King George
+711 King Solomon
+71865 Queen Victoria
+73144 King Edward
+8118 Queen Victoria
+82 King John
+840 King Alfred
+# Words, places and other people's names on the wrong person.
+146 Amelia
+141 Rushworth
+141 Mrs. Rushworth
+963 Merman
+4217 Stephen Dedalus Class
+4240 Miss Art-Teacher Brangwen
+768 Master Linton
+967 Uncle Lillyvick
+1081 Accordingly
+12163 Thence
+19942 Instantly
+5998 Novels
+5998 Scott
+2853 Ostrianum
+10554 Cannes
+2708 Evvviva Ors
+1268 Dakkar Grotto
+18857 Mother Earth
+18857 Humphry Davy
+2226 Mother Earth
+2302 Madame Chiffon
+1900 Happars
+4057+4058 Cyrenaics
+75756 Don Giovanni
+113 Shell
+601 Daughter
+601 Segnor
+42401 Beckford
+3261 Robert
+370 Mrs. Mayoress
+2160 Humphry
+384 Buddhist
+384 Cad
+40619 Mr. Tyrold
+267 Alexa
+267 Alexa Glennard
+49372 Thouars
+5093 Windyghoul
+5093 Windyghoul Babbie
+351 Wharton
+421 Maclaren
+40619 Miss Camilla
+2432 Margaretta
+2432 Lady Margaretta
+3045 Thorne
+3465 Chasseur d'Afrique
+6308 Caesar
+15627 Pride
+58323 Benedict
+965 Rosa Barlœnsis
+965 Barlœnsis
+2511 Anne Hyde
+26851 Cherwell
+6872 Uplands
+5174 Baas
+2497 Hillsborough
+34219 Yalding Towers
+73425 Combray
+957 Meantime
+75288 Supposing
+46343 Thereupon
+1095 Hawe
+8771 Nessus
+42200 Ashlydyat
+3797 Stuart
+9362 Miss Paget
+54684 Don Silvestro
+506 Mrs. Vanderpoel
+27923 Aunt Mary
+203 Lor
+203 Mrs. Stowe
+203 Mas'r
+4084 Mr. Gamaliel Pickle
+4084 Gamaliel
+2701 Parsee
+76 s'I
+7469 Tasso
+7469 Judaism
+917 Mr Chester
+4020 Edward
+76 George Jackson
+76 Jack
+12912 Towns
+2770 Joel Pepper
+19191 Mr. Langhope
+5135 Monsieur Rougon
+1032 Mr. Moreen
+16125 Yaverland
+16125 Och
+2774 Caradoc
+14060 Corners
+6900 Turgenev
+1217 Sir Patrick Spens
+1401 Numa
+92 Numa
+90 Tantor
+75201 Tenente
+517 Foremost Phanfasm
+956 Queens
+956 Captains
+956 Rug-ge-do
+959 Tin Woodman
+961 Coo-ce-oh
+131 Job
+131 Peter
+131 John
+2166 Kafir
+2226 Rishti
+2226 Earth
+225 Mr. North Wind
+225 Lady North Wind
+1874 General Waiting Room
+175 M. le Commissaire
+175 M. le Directeur
+500 Parrot
+500 Manager
+500 Circus Owner
+2701 Lord Warden
+2701 Dr. Snodhead
+2701 Captain Sleet
+2770 Joel
+2770 Brother Joel
+910 Judge Scott
+155 Ablewhites
+1473 Miss Killpatricks
+967 Master Crummleses
+968 Mr Co
+44747 Caylus
+2610 Gondelaurier
+964 Sir Page
+996 Alexander
+541 Regina Dallas
+1257 Don Quixote
+98 Thousand
+98 Hide Charles
+2701 Harry
+1086 Professor Marsh
+1086 Captain Marsh
+1086 Brigadier-General Fanny Marsh
+15837 Jerusalem-farers
+12611 Don Juan
+1622 Don Juan
+4240 Don Juan
+4434 Don Juan
+44747 Don Juan
+4599 Don Juan
+6029 Don Juan
+61235 Don Juan
+65636 Don Juan
+1079 Don Quixote
+1862 Don Quixote
+2123 Don Quixote
+2160 Don Quixote
+2860 Don Quixote
+6758 Don Quixote
+7605 Don Quixote
+7623 Don Quixote
+8737 Don Quixote
+9259 Don Quixote
+120 Admiral Benbow
+120 Benbow
+2852 M. R.C.S
+345 King Laugh
+580 P. C
+5658 So-and-so
+1156 Prince Albert Tobacco
+67138 Basques
+141 Cottager
+141 Sister Price
+514 Mrs. Grundy

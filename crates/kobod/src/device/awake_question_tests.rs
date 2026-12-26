@@ -71,6 +71,29 @@ fn ok_lets_the_application_keep_the_reader_awake_and_answers_it_once() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A clock or a cue sheet fills the panel by choosing a large size of type.
+/// The question is Cobalt's, so it is set the same over that page as over any.
+#[test]
+fn the_question_is_the_same_size_over_a_page_of_large_type() {
+    let drawn_over = |scale| {
+        let (mut app, _client, root) = hosted("bookclock");
+        app.screen = Some(kobo_ui::Screen::new(1, Vec::new()).with_text_scale(scale));
+        ask_to_keep_awake(&mut app, 7, 960);
+        let screen = visible(&app).expect("the question is drawn");
+        let _ = std::fs::remove_dir_all(root);
+        let chrome = Chrome::for_screen(&screen, false, None);
+        (
+            screen.text_scale,
+            screen
+                .layout_with(&super::metrics_for(&screen), &chrome)
+                .rect_of_action(AWAKE_OK),
+        )
+    };
+    let usual = drawn_over(None);
+    assert!(usual.1.is_some());
+    assert_eq!(drawn_over(Some(kobo_ui::TextScale::Largest)), usual);
+}
+
 #[test]
 fn cancel_leaves_sleep_as_it_was_and_says_no_to_the_application() {
     let (mut app, mut client, root) = hosted("tailscale");

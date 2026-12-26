@@ -1,0 +1,26 @@
+# Two players on nine lines, up to the count, the game gone through and a
+# rematch.
+wait-for Your records
+tap-id new
+tap-id person
+tap-id lines-9
+tap-id start
+tap-at 536,700
+expect White to play
+tap-id pass
+tap-id pass
+wait-for Tap any group that is dead
+expect Accept count
+shot counting
+tap-at 536,700
+shot marked-dead
+tap-at 536,700
+tap-id done
+expect Black wins by 73.5 points
+shot result
+tap-id review
+expect Start of 3 moves
+tap Back
+tap-id again
+expect Black to play
+clean

@@ -1,0 +1,57 @@
+# sweep: --bare --seed-root apps/rfcs/fixtures/shelf
+# The subjects, one memo's own page, its text, a figure by itself, and what
+# is on the reader. Everything here is on the shelf already, so it runs with
+# no network.
+wait-for RFCs
+wait-for opened last
+expect Where it began
+expect The web
+clean
+shot home
+tap Moving packets
+wait-for Transmission Control Protocol
+expect Dynamic Host Configuration Protocol
+clean
+shot subject
+tap Dynamic Host Configuration Protocol
+wait-for Published
+expect March 1997
+expect Draft standard
+expect Yes
+clean
+shot memo
+tap Read
+wait-for Status of this memo
+clean
+shot reading-first-page
+tap-id reader-controls
+wait-idle
+tap-id reader-contents
+wait-for Introduction
+clean
+shot contents
+page next
+wait-idle
+tap Protocol Summary
+wait-idle
+clean
+shot reading-section
+page next
+wait-idle
+page next
+wait-idle
+clean
+shot reading-figure
+tap-id figure-0
+wait-for RFC 2131, figure
+wait-idle
+clean
+shot figure
+tap Back
+wait-idle
+expect-missing RFC 2131, figure
+restart
+wait-idle
+expect-missing Where it began
+clean
+shot reopened

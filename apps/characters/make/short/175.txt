@@ -1,0 +1,11 @@
+with: rules
+heading: ^(Prologue|Chapter [XVI]+ .*|Epilogue\.)$
+part: Prologue = 1
+part: = 26
+part: Epilogue = 1
+
+The Persian
+" This witness was none other than the man whom all Paris called the "Persian" and who was well-known to every subscriber to the Opera.
+
+The Opera ghost; The ghost
+" The ghost had appeared to them in the shape of a gentleman in dress-clothes, who had suddenly stood before them in the passage

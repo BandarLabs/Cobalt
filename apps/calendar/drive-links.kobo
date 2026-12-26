@@ -1,0 +1,24 @@
+# sweep: offline --bare --seed-root apps/calendar/fixtures/links
+# A text file of links has been sent and there is no network: the link is
+# kept, the line that is no link is told by its number, and nothing on the
+# screen repeats either.
+wait-for Line 3 of calendars
+expect Family
+expect-missing calendar.example
+expect-missing private-0000
+clean
+shot links-offline
+tap Close
+wait-idle
+tap Family
+wait-for Get a new copy
+expect The reader is not on a network.
+expect-missing calendar.example
+clean
+shot one-offline
+tap Remove
+wait-for Its link and its copy leave this reader
+clean
+shot remove
+tap Keep
+wait-for Get a new copy

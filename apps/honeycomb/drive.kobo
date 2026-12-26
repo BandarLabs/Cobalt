@@ -1,0 +1,219 @@
+# Fresh simulator storage opens the first puzzle with nothing found.
+wait-for-id game-more
+expect Seven Letters 1
+expect Tap letters to spell a word, then Enter.
+expect Use the middle letter
+expect Use each letter once
+clean
+shot honeycomb-start
+tap-id tile-5
+tap-id tile-0
+tap-id tile-3
+tap-id tile-1
+tap-id tile-0
+wait-idle
+clean
+shot honeycomb-spelling
+# The other way is one tap away, and coming back finds the word in hand.
+tap-id way-once
+wait-idle
+expect Tap letters to spell a word, then Enter.
+clean
+shot honeycomb-other-way
+tap-id way-middle
+wait-idle
+# A letter and an answer each cost one update, and neither flashes the panel.
+expect-state /simulation#/transition/full false
+tap-id enter
+wait-idle
+expect Found: union
+expect-state /simulation#/transition/full false
+# A word already found stays to be read, and the next letter starts another.
+tap-id tile-5
+tap-id tile-0
+tap-id tile-3
+tap-id tile-1
+tap-id tile-0
+tap-id enter
+expect Already found.
+clean
+shot honeycomb-again
+tap-id tile-5
+expect-missing Already found.
+expect 1 of 20 words
+tap-id tile-0
+tap-id tile-3
+tap-id enter
+expect Words have four letters or more.
+# Too short is not wrong yet, so the next letter goes on with it.
+tap-id tile-4
+tap-id enter
+expect Found: unit
+# A word without the middle letter is told which one it needs.
+tap-id tile-4
+tap-id tile-1
+tap-id tile-0
+tap-id tile-6
+tap-id enter
+expect Every word uses the middle letter, I.
+clean
+shot honeycomb-refused
+# A rarer word is taken, and none is needed.
+tap-id tile-6
+tap-id tile-3
+tap-id tile-6
+tap-id tile-6
+tap-id tile-3
+tap-id tile-0
+tap-id tile-6
+tap-id enter
+expect An extra word: gigging
+# Letters that make no word are said to make none, and Erase goes on from them.
+tap-id tile-2
+expect 1 extra
+tap-id tile-5
+tap-id tile-3
+tap-id tile-4
+tap-id tile-1
+tap-id enter
+expect Not in the word list.
+tap-id erase
+expect-missing Not in the word list.
+tap-id enter
+expect Found: quit
+tap-id tile-2
+tap-id tile-5
+tap-id tile-1
+tap-id tile-4
+tap-id tile-3
+tap-id tile-0
+tap-id tile-6
+tap-id enter
+expect Found: quoting, with all seven letters.
+tap-id tile-4
+tap-id tile-5
+tap-id tile-3
+tap-id tile-4
+tap-id tile-3
+tap-id tile-1
+tap-id tile-0
+tap-id enter
+expect Found: tuition
+tap-id tile-3
+tap-id tile-6
+tap-id tile-0
+tap-id tile-3
+tap-id tile-4
+tap-id tile-3
+tap-id tile-1
+tap-id tile-0
+tap-id enter
+expect Found: ignition
+tap-id tile-6
+tap-id tile-1
+tap-id tile-3
+tap-id tile-0
+tap-id tile-6
+tap-id enter
+expect Found: going
+tap-id shuffle
+wait-idle
+expect Seven Letters 1
+clean
+shot honeycomb-play
+# More holds everything that is not spelling.
+tap-id game-more
+wait-idle
+expect New game
+expect Puzzles
+expect Word list
+expect Show first letters
+expect Show a word
+expect Show all words
+shot honeycomb-more
+tap-id hints
+wait-idle
+clean
+shot honeycomb-first-letters
+tap-id game-more
+expect Hide first letters
+tap-id show-word
+wait-idle
+expect Filled in: into
+# The count is back on the line with the next letter.
+tap-id tile-3
+expect 8 of 20 words · 1 shown · 1 extra
+tap-id erase
+# The ruled lines open the list, which has the extra words as well.
+tap-id list
+wait-idle
+expect Word list
+expect 4 letters
+expect Extra words
+clean
+shot honeycomb-list
+tap Back
+tap-id game-rules
+wait-idle
+expect Every word uses the middle letter
+clean
+shot honeycomb-rules
+tap Back
+# A new game keeps the last one, and the puzzles go back to it.
+tap-id game-more
+tap-id game-new
+wait-idle
+expect Seven Letters 2
+expect 0 of
+expect-missing Tap letters
+tap-id game-more
+tap-id puzzles
+wait-idle
+expect Puzzles
+clean
+shot honeycomb-puzzles
+page next
+wait-idle
+expect 2 of
+page back
+wait-idle
+tap-id puzzle-0
+wait-idle
+expect Seven Letters 1
+expect 8 of 20 words
+# Showing the rest asks first, then ends the puzzle.
+tap-id game-more
+tap-id show-all
+wait-idle
+expect Show all words?
+clean
+shot honeycomb-show-all
+tap Keep playing
+tap-id game-more
+tap-id show-all
+tap-id confirm-show-all
+wait-idle
+expect Next puzzle
+clean
+shot honeycomb-finished
+# Reopening finds the finished puzzle, and Next puzzle leaves it.
+restart
+wait-for Next puzzle
+tap Next puzzle
+wait-idle
+expect Seven Letters 2
+# Clearing is on the word list, and asks first as well.
+tap-id tile-0
+tap-id tile-6
+tap-id tile-3
+tap-id tile-5
+tap-id enter
+expect Found: date
+tap-id list
+tap-id clear
+expect Clear this puzzle?
+clean
+shot honeycomb-clear
+tap-id confirm-clear
+wait-idle
+expect 0 of

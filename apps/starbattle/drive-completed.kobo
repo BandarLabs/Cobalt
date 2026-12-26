@@ -1,0 +1,33 @@
+# The first Easy puzzle from its first star to its last.
+wait-for 6×6 · Easy 1
+tap-id cell-2
+tap-id cell-11
+tap-id cell-15
+tap-id cell-18
+tap-id cell-28
+wait-idle
+expect 5 of 6 stars
+tap-id cell-31
+wait-for Solved
+expect Easy 1
+expect 1 of 32 solved at 6×6
+expect No step was shown.
+expect Next puzzle
+clean
+shot starbattle-completed
+# A stray tap on the finished board changes nothing.
+tap-id cell-0
+wait-idle
+expect Next puzzle
+tap-id next-puzzle
+wait-for 6×6 · Easy 2
+# The solved one is ticked in the list, and opens empty to be solved again.
+tap-id game-more
+tap-id game-new
+wait-for Easiest first
+expect 1 of 32 solved
+clean
+shot starbattle-ticked
+tap-id puzzle-0
+wait-for 6×6 · Easy 1
+expect 0 of 6 stars

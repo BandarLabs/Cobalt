@@ -1,0 +1,654 @@
+== 1.1 Problem
+P On a given finite right line (_AB_) to construct an equilateral triangle.
+S With _A_ as centre, and _AB_ as radius, describe the circle _BCD_ (Post. III.). With _B_ as centre, and _BA_ as radius, describe the circle _ACE_, cutting the former circle in _C_. Join _CA_, _CB_ (Post. I.). Then _ABC_ /is the equilateral triangle required./
+D Because _A_ is the centre of the circle _BCD_, _AC_ is equal to _AB_ (Def. XXXII.). Again, because _B_ is the centre of the circle _ACE_, _BC_ is equal to _BA_. Hence we have proved _AC_ = _AB_, and _BC_ = _AB_. But things which are equal to the same are equal to one another (Axiom I.); therefore _AC_ is equal to _BC_; therefore the three lines _AB_, _BC_, _CA_ are equal to one another. Hence the triangle _ABC_ is equilateral (Def. XXI.); and it is described on the given line _AB_, /which was required to be done./
+
+== 1.2 Problem
+P From a given point (_A_) to draw a right line equal to a given finite right line (_BC_).
+S Join _AB_ (Post. I.); on _AB_ describe the equilateral triangle _ABD_ [I.]. With _B_ as centre, and _BC_ as radius, describe the circle _ECH_ (Post. III.). Produce _DB_ to meet the circle _ECH_ in _E_ (Post. II.). With _D_ as centre, and _DE_ as radius, describe the circle _EFG_ (Post. III.). Produce _DA_ to meet this circle in _F_. Then _AF_ /is equal to/ _BC_.
+D Because _D_ is the centre of the circle _EFG_, _DF_ is equal to _DE_ (Def. XXXII.). And because _DAB_ is an equilateral triangle, _DA_ is equal to _DB_ (Def. XXI.). Hence we have _DF_ = _DE_, and _DA_ = _DB_; and taking the latter from the former, the remainder _AF_ is equal to the remainder _BE_ (Axiom III.). Again, because _B_ is the centre of the circle _ECH_, _BC_ is equal to _BE_; and we have proved that _AF_ is equal to _BE_; and things which are equal to the same thing are equal to one another (Axiom I.). Hence _AF_ is equal to _BC_. /Therefore from the given point _A_ the line _AF_ has been drawn equal to _BC_/.
+
+== 1.3 Problem
+P From the greater (_AB_) of two given right lines to cut off a part equal to (_C_) the less.
+S From _A_, one of the extremities of _AB_, draw the right line _AD_ equal to _C_ [II.]; and with _A_ as centre, and _AD_ as radius, describe the circle _EDF_ (Post. III.) cutting _AB_ in _E_. Then _AE_ shall be equal to _C_.
+D Because _A_ is the centre of the circle _EDF_, _AE_ is equal to _AD_ (Def. XXXII.), and _C_ is equal to _AD_ (const.); and things which are equal to the same are equal to one another (Axiom I.); therefore _AE_ is equal to _C_. /Wherefore from _AB_, the greater of the two given lines, a part, _AE_, has been cut off equal to _C_, the less/.
+
+== 1.4 Theorem
+P If two triangles (_BAC_, _EDF_) have two sides (_BA_, _AC_) of one equal respectively to two sides (_ED_, _DF_) of the other, and have also the angles (_A_, _D_) included by those sides equal, the triangles shall be equal in every respect—that is, their bases or third sides (_BC_, _EF_) shall be equal, and the angles (_B_, _C_) at the base of one shall be respectively equal to the angles (_E_, _F_) at the base of the other; namely, those shall be equal to which the equal sides are opposite.
+D Let us conceive the triangle _BAC_ to be applied to _EDF_, so that the point _A_ shall coincide with _D_, and the line _AB_ with _DE_, and that the point _C_ shall be on the same side of _DE_ as _F_; then because _AB_ is equal to _DE_, the point _B_ shall coincide with _E_. Again, because the angle _BAC_ is equal to the angle _EDF_, the line _AC_ shall coincide with _DF_; and since _AC_ is equal to _DF_ (hyp.), the point _C_ shall coincide with _F_; and we have proved that the point _B_ coincides with _E_. Hence two points of the line _BC_ coincide with two points of the line _EF_; and since two right lines cannot enclose a space, _BC_ must coincide with _EF_. Hence the triangles agree in every respect; /therefore _BC_ is equal to _EF_, the angle _B_ is equal to the angle _E_, the angle _C_ to the angle _F_, and the triangle _BAC_ to the triangle _EDF_./
+
+== 1.5 Theorem
+P The angles (_ABC_, _ACB_) at the base (_BC_) of an isosceles triangle are equal to one another, and if the equal sides (_AB_, _AC_) be produced, the external angles (_DBC_, _ECB_) below the base shall be equal.
+D In _BD_ take any point _F_, and from _AE_, the greater, cut off _AG_ equal to _AF_ [III.]. Join _BG_, _CF_ (Post. I.). Because _AF_ is equal to _AG_ (const.), and _AC_ is equal to _AB_ (hyp.), the two triangles _FAC_, _GAB_ have the sides _FA_, _AC_ in one respectively equal to the sides _GA_, _AB_ in the other; and the included angle _A_ is common to both triangles. Hence [IV.] the base _FC_ is equal to _GB_, the angle _AFC_ is equal to _AGB_, and the angle _ACF_ is equal to the angle _ABG_.
+D Again, because _AF_ is equal to _AG_ (const.), and _AB_ to _AC_ (hyp.), the remainder, _BF_, is equal to _CG_ (Axiom III.); and we have proved that _FC_ is equal to _GB_, and the angle _BFC_ equal to the angle _CGB_. Hence the two triangles _BFC_, _CGB_ have the two sides _BF_, _FC_ in one equal to the two sides _CG_, _GB_ in the other; and the angle _BFC_ contained by the two sides of one equal to the angle _CGB_ contained by the two sides of the other. Therefore [IV.] these triangles have the angle _FBC_ equal to the angle _GCB_, /and these are the angles below the base/. Also the angle _FCB_ is equal to _GBC_; but the whole angle _FCA_ has been proved equal to the whole angle _GBA_. Hence the remaining angle _ACB_ is equal to the remaining angle _ABC_, /and these are the angles at the base/.
+C Every equilateral triangle is equiangular.
+N /A line in any figure which is such that, by folding the plane of the figure round it, one part of the diagram will coincide with the other, is called an/ axis of symmetry /of the figure./
+
+== 1.6 Theorem
+P If two angles (_B_, _C_) of a triangle be equal, the sides (_AC_, _AB_) opposite to them are also equal.
+D If _AB_, _AC_ are not equal, one must be greater than the other. Suppose _AB_ is the greater, and that the part _BD_ is equal to _AC_. Join _CD_ (Post. I.). Then the two triangles _DBC_, _ACB_ have _BD_ equal to _AC_, and _BC_ common to both. Therefore the two sides _DB_, _BC_ in one are equal to the two sides _AC_, _CB_ in the other; and the angle _DBC_ in one is equal to the angle _ACB_ in the other (hyp.). Therefore [IV.] the triangle _DBC_ is equal to the triangle _ACB_—the less to the greater, which is absurd; /hence _AC_, _AB_ are not unequal, that is, they are equal/.
+
+== 1.7 Theorem
+P If two triangles (_ACB_, _ADB_) on the same base (_AB_) and on the same side of it have one pair of conterminous sides (_AC_, _AD_) equal to one another, the other pair of conterminous sides (_BC_, _BD_) must be unequal.
+D 1. Let the vertex of each triangle be without the other. Join _CD_. Then because _AD_ is equal to _AC_ (hyp.), the triangle _ACD_ is isosceles; therefore [V.] the angle _ACD_ is equal to the angle _ADC_; but _ADC_ is greater than _BDC_ (Axiom IX.); therefore _ACD_ is greater than _BDC_: much more is _BCD_ greater than _BDC_. Now if the side _BD_ were equal to _BC_, the angle _BCD_ would be equal to _BDC_ [V.]; but it has been proved to be greater. /Hence _BD_ is not equal to _BC_/.
+D 2. Let the vertex of one triangle _ADB_ fall within the other triangle _ACB_. Produce the sides _AC_, _AD_ to _E_ and _F_. Then because _AC_ is equal to _AD_ (hyp.), the triangle _ACD_ is isosceles, and [V.] the external angles _ECD_, _FDC_ at the other side of the base _CD_ are equal; but _ECD_ is greater than _BCD_ (Axiom IX.). Therefore _FDC_ is greater than _BCD_: much more is _BDC_ greater than _BCD_; but if _BC_ were equal to _BD_, the angle _BDC_ would be equal to _BCD_ [V.]; /therefore _BC_ cannot be equal to _BD_/.
+D 3. If the vertex _D_ of the second triangle fall on the line _BC_, it is evident that _BC_ and _BD_ are unequal.
+
+== 1.8 Theorem
+P If two triangles (_ABC_, _DEF_) have two sides (_AB_, _AC_) of one respectively equal to two sides (_DE_, _DF_) of the other, and have also the base (_BC_) of one equal to the base (_EF_) of the other; then the two triangles shall be equal, and the angles of one shall be respectively equal to the angles of the other—namely, those shall be equal to which the equal sides are opposite.
+D Let the triangle _ABC_ be applied to _DEF_, so that the point _B_ will coincide with _E_, and the line _BC_ with the line _EF_; then because _BC_ is equal to _EF_, the point _C_ shall coincide with _F_. Then if the vertex _A_ fall on the same side of _EF_ as the vertex _D_, the point _A_ must coincide with _D_; for if not, let it take a different position _G_; then we have _EG_ equal to _BA_, and _BA_ is equal to _ED_ (hyp.). Hence (Axiom I.) _EG_ is equal to _ED_: in like manner, _FG_ is equal to _FD_, and this is impossible [VII.]. Hence the point _A_ must coincide with _D_, and the triangle _ABC_ agrees in every respect with the triangle _DEF_; /and therefore the three angles of one are respectively equal to the three angles of the other—namely, _A_ to _D_, _B_ to _E_, and _C_ to _F_, and the two triangles are equal./
+
+== 1.9 Problem
+P To bisect a given rectilineal angle (_BAC_).
+S In _AB_ take any point _D_, and cut off [III.] _AE_ equal to _AD_. Join _DE_ (Post. I.), and upon it, on the side remote from _A_, describe the equilateral triangle _DEF_ [I.]. Join _AF_. /_AF_ bisects the given angle _BAC_./
+D The triangles _DAF_, _EAF_ have the side _AD_ equal to _AE_ (const.) and _AF_ common; therefore the two sides _DA_, _AF_ are respectively equal to _EA_, _AF_, and the base _DF_ is equal to the base _EF_, because they are the sides of an equilateral triangle (Def. XXI.). Therefore [VIII.] the angle _DAF_ is equal to the angle _EAF_; /hence the angle _BAC_ is bisected by the line _AF_/.
+C The line _AF_ is an axis of symmetry of the figure.
+
+== 1.10 Problem
+P To bisect a given finite right line (_AB_).
+S Upon _AB_ describe an equilateral triangle _ACB_ [I.]. Bisect the angle _ACB_ by the line _CD_ [IX.], meeting _AB_ in _D_, /then _AB_ is bisected in _D_/.
+D The two triangles _ACD_, _BCD_, have the side _AC_ equal to _BC_, being the sides of an equilateral triangle, and _CD_ common. Therefore the two sides _AC_, _CD_ in one are equal to the two sides _BC_, _CD_ in the other; and the angle _ACD_ is equal to the angle _BCD_ (const.). Therefore the base _AD_ is equal to the base _DB_ [IV.]. /Hence _AB_ is bisected in _D_/.
+
+== 1.11 Problem
+P From a given point (_C_) in a given right line (_AB_) to draw a right line perpendicular to the given line.
+S In _AC_ take any point _D_, and make _CE_ equal to _CD_ [III.]. Upon _DE_ describe an equilateral triangle _DFE_ [I.]. Join _CF_. /Then _CF_ shall be at right angles to _AB_./
+D The two triangles _DCF_, _ECF_ have _CD_ equal to _CE_ (const.) and _CF_ common; therefore the two sides _CD_, _CF_ in one are respectively equal to the two sides _CE_, _CF_ in the other, and the base _DF_ is equal to the base _EF_, being the sides of an equilateral triangle (Def. XXI.); therefore [VIII.] the angle _DCF_ is equal to the angle _ECF_, and they are adjacent angles. Therefore (Def. XIV.) each of them is a right angle, /and _CF_ is perpendicular to _AB_ at the point _C_/.
+
+== 1.12 Problem
+P To draw a perpendicular to a given indefinite right line (_AB_) from a given point (_C_) without it.
+S Take any point _D_ on the other side of _AB_, and describe (Post. III.) a circle, with _C_ as centre, and _CD_ as radius, meeting _AB_ in the points _F_ and _G_. Bisect _FG_ in _H_ [X.]. Join _CH_ (Post. I.). _CH_ /shall be at right angles to _AB_./
+D Join _CF_, _CG_. Then the two triangles _FHC_, _GHC_ have _FH_ equal to _GH_ (const.), and _HC_ common; and the base _CF_ equal to the base _CG_, being radii of the circle _FDG_ (Def. XXXII.). Therefore the angle _CHF_ is equal to the angle _CHG_ [VIII.], and, being adjacent angles, they are right angles (Def. XIV.). /Therefore _CH_ is perpendicular to _AB_/.
+
+== 1.13 Theorem
+P The adjacent angles (_ABC_, _ABD_) which one right line (_AB_) standing on another (_CD_) makes with it are either both right angles, or their sum is equal to two right angles.
+D If _AB_ is perpendicular to _CD_, as in Fig. 1, the angles _ABC_, _ABD_ are right angles. If not, as in Fig. 2, draw _BE_ perpendicular to _CD_ [XI.]. Now the angle _CBA_ is equal to the sum of the two angles _CBE_, _EBA_ (Def. XII.). Hence, adding the angle _ABD_, the sum of the angles _CBA_, _ABD_ is equal to the sum of the three angles _CBE_, _EBA_, _ABD_. In like manner, the sum of the angles _CBE_, _EBD_ is equal to the sum of the three angles _CBE_, _EBA_, _ABD_. And things which are equal to the same are equal to one another. Therefore the sum of the angles _CBA_, _ABD_ is equal to the sum of the angles _CBE_, _EBD_; but _CBE_, _EBD_ are right angles; /therefore the sum of the angles _CBA_, _ABD_ is two right angles./
+C The sum of two supplemental angles is two right angles.
+C Two right lines cannot have a common segment.
+C The bisector of any angle bisects the corresponding re-entrant angle.
+C The bisectors of two supplemental angles are at right angles to each other.
+C The angle _EBA_ is half the difference of the angles _CBA_, _ABD_.
+
+== 1.14 Theorem
+P If at a point (_B_) in a right line (_BA_) two other right lines (_CB_, _BD_) on opposite sides make the adjacent angles (_CBA_, _ABD_) together equal to two right angles, these two right lines form one continuous line.
+D If _BD_ be not the continuation of _CB_, let _BE_ be its continuation. Now, since _CBE_ is a right line, and _BA_ stands on it, the sum of the angles _CBA_, _ABE_ is two right angles [XIII.]; and the sum of the angles _CBA_, _ABD_ is two right angles (hyp.); therefore the sum of the angles _CBA_, _ABE_ is equal to the sum of the angles _CBA_, _ABD_. Reject the angle _CBA_, which is common, and we have the angle _ABE_ equal to the angle _ABD_—that is, a part equal to the whole—which is absurd. /Hence _BD_ must be in the same right line with _CB_./
+
+== 1.15 Theorem
+P If two right lines (_AB_, _CD_) intersect one another, the opposite angles are equal (_CEA_ = _DEB_, and _BEC_ = _AED_).
+D Because the line _AE_ stands on _CD_, the sum of the angles _CEA_, _AED_ is two right angles [XIII.]; and because the line _CE_ stands on _AB_, the sum of the angles _BEC_, _CEA_ is two right angles; therefore the sum of the angles _CEA_, _AED_ is equal to the sum of the angles _BEC_, _CEA_. Reject the angle _CEA_, which is common, and we have /the angle _AED_ equal to _BEC_/. In like manner, /the angle _CEA_ is equal to _DEB_/.
+
+== 1.16 Theorem
+P If any side (_BC_) of a triangle (_ABC_) be produced, the exterior angle (_ACD_) is greater than either of the interior non-adjacent angles.
+D Bisect _AC_ in _E_ [X.]. Join _BE_ (Post. I.). Produce it, and from the produced part cut off _EF_ equal to _BE_ [III.]. Join _CF_. Now because _EC_ is equal to _EA_ (const.), and _EF_ is equal to _EB_, the triangles _CEF_, _AEB_ have the sides _CE_, _EF_ in one equal to the sides _AE_, _EB_ in the other; and the angle _CEF_ equal to _AEB_ [XV.]. Therefore [IV.] the angle _ECF_ is equal to _EAB_; but the angle _ACD_ is greater than _ECF_; therefore the angle _ACD_ is greater than _EAB_.
+D In like manner it may be shown, if the side _AC_ be produced, that the exterior angle _BCG_ is greater than the angle _ABC_; but _BCG_ is equal to _ACD_ [XV.]. Hence _ACD_ is greater than _ABC_. /Therefore _ACD_ is greater than either of the interior non-adjacent angles _A_ or _B_ of the triangle _ABC_./
+C The sum of the three interior angles of the triangle _BCF_ is equal to the sum of the three interior angles of the triangle _ABC_.
+C The area of _BCF_ is equal to the area of _ABC_.
+C The lines _BA_ and _CF_, if produced, cannot meet at any finite distance. For, if they met at any finite point _X_, the triangle _CAX_ would have an exterior angle _BAC_ equal to the interior angle _ACX_.
+
+== 1.17 Theorem
+P Any two angles (_B_, _C_) of a triangle (_ABC_) are together less than two right angles.
+D Produce _BC_ to _D_; then the exterior angle _ACD_ is greater than _ABC_ [XVI.]: to each add the angle _ACB_, and we have the sum of the angles _ACD_, _ACB_ greater than the sum of the angles _ABC_, _ACB_; but the sum of the angles _ACD_, _ACB_ is two right angles [XIII.]. /Therefore the sum of the angles _ABC_, _ACB_ is less than two right angles./
+D In like manner we may show that the sum of the angles _A_, _B_, or of the angles _A_, _C_, is less than two right angles.
+C Every triangle must have at least two acute angles.
+C If two angles of a triangle be unequal, the lesser must be acute.
+
+== 1.18 Theorem
+P If in any triangle (_ABC_) one side (_AC_) be greater than another (_AB_), the angle opposite to the greater side is greater than the angle opposite to the less.
+D From _AC_ cut off _AD_ equal to _AB_ [III.]. Join _BD_ (Post. I.). Now since _AB_ is equal to _AD_, the triangle _ABD_ is isosceles; therefore [V.] the angle _ADB_ is equal to _ABD_; but the angle _ADB_ is greater than the angle _ACB_ [XVI.]; therefore _ABD_ is greater than _ACB_. /Much more is the angle _ABC_ greater than the angle _ACB_./
+
+== 1.19 Theorem
+P If one angle (_B_) of a triangle (_ABC_) be greater than another angle (_C_), the side (_AC_) which is opposite to the greater angle is greater than the side (_AB_) which is opposite to the less.
+D If _AC_ be not greater than _AB_, it must be either equal to it or less than it. Let us examine each case.
+D 1. If _AC_ were equal to _AB_, the triangle _ACB_ would be isosceles, and then the angle _B_ would be equal to _C_ [V.]; but it is not by hypothesis; therefore _AB_ is not equal to _AC_.
+D 2. If _AC_ were less than _AB_, the angle _B_ would be less than the angle _C_ [XVIII.]; but it is not by hypothesis; therefore _AC_ is not less than _AB_; and since _AC_ is neither equal to _AB_ nor less than it, /it must be greater/.
+
+== 1.20 Theorem
+P The sum of any two sides (_BA_, _AC_) of a triangle (_ABC_) is greater than the third.
+D Produce _BA_ to _D_ (Post. II.), and make _AD_ equal to _AC_ [III.]. Join _CD_. Then because _AD_ is equal to _AC_, the angle _ACD_ is equal to _ADC_ [V.]; therefore the angle _BCD_ is greater than the angle _BDC_; hence the side _BD_ opposite to the greater angle is greater than _BC_ opposite to the less [XIX.]. Again, since _AC_ is equal to _AD_, adding _BA_ to both, we have the sum of the sides _BA_, _AC_ equal to _BD_. /Therefore the sum of _BA_, _AC_ is greater than _BC_./
+
+== 1.21 Theorem
+P If two lines (_BD_, _CD_) be drawn to a point (_D_) within a triangle from the extremities of its base (_BC_), their sum is less than the sum of the remaining sides (_BA_, _CA_), but they contain a greater angle.
+D 1. Produce _BD_ (Post. II.) to meet _AC_ in _E_. Then, in the triangle _BAE_, the sum of the sides _BA_, _AE_ is greater than the side _BE_ [XX.]: to each add _EC_, and we have the sum of _BA_, _AC_ greater than the sum of _BE_, _EC_. Again, the sum of the sides _DE_, _EC_ of the triangle _DEC_ is greater than _DC_: to each add _BD_, and we get the sum of _BE_, _EC_ greater than the sum of _BD_, _DC_; but it has been proved that the sum of _BA_, _AC_ is greater than the sum of _BE_, _EC_. /Therefore much more is the sum of _BA_, _AC_ greater than the sum of _BD_, _DC_./
+D 2. The external angle _BDC_ of the triangle _DEC_ is greater than the internal angle _BEC_ [XVI.], and the angle _BEC_, for a like reason, is greater than _BAC_. /Therefore much more is _BDC_ greater than _BAC_./
+
+== 1.22 Problem
+P To construct a triangle whose three sides shall be respectively equal to three given lines (_A_, _B_, _C_), the sum of every two of which is greater than the third.
+S Take any right line _DE_, terminated at _D_, but unlimited towards _E_, and cut off [III.] _DF_ equal to _A_, _FG_ equal to _B_, and _GH_ equal to _C_. With _F_ as centre, and _FD_ as radius, describe the circle _KDL_ (Post. III.); and with _G_ as centre, and _GH_ as radius, describe the circle _KHL_, intersecting the former circle in _K_. Join _KF_, _KG_. Then _KFG_ /is the triangle required./
+D Since _F_ is the centre of the circle _KDL_, _FK_ is equal to _FD_; but _FD_ is equal to _A_ (const.); therefore (Axiom I.) _FK_ is equal to _A_. In like manner _GK_ is equal to _C_, and _FG_ is equal to _B_ (const.). /Hence the three sides of the triangle _KFG_ are respectively equal to the three lines _A_, _B_, _C_/.
+
+== 1.23 Problem
+P At a given point (_A_) in a given right line (_AB_) to make an angle equal to a given rectilineal angle (_DEF_).
+S In the sides _ED_, _EF_ of the given angle take any arbitrary points _D_ and _F_. Join _DF_, and construct [XXII.] the triangle _BAC_, whose sides, taken in order, shall be equal to those of _DEF_—namely, _AB_ equal to _ED_, _AC_ equal to _EF_, and _CB_ equal to _FD_; then the angle _BAC_ will [VIII.] be equal to _DEF_. /Hence it is the required angle./
+
+== 1.24 Theorem
+P If two triangles (_ABC_, _DEF_) have two sides (_AB_, _AC_) of one respectively equal to two sides (_DE_, _DF_) of the other, but the contained angle (_BAC_) of one greater than the contained angle (_EDF_) of the other, the base of that which has the greater angle is greater than the base of the other.
+D Of the two sides _AB_, _AC_, let _AB_ be the one which is not the greater, and with it make the angle _BAG_ equal to _EDF_ [XXIII.]. Then because _AB_ is not greater than _AC_, _AG_ is less than _AC_. Produce _AG_ to _H_, and make _AH_ equal to _DF_ or _AC_ [III.]. Join _BH_, _CH_. In the triangles _BAH_, _EDF_, we have _AB_ equal to _DE_ (hyp.), _AH_ equal to _DF_ (const.), and the angle _BAH_ equal to the angle _EDF_ (const.); therefore the base [IV.] _BH_ is equal to _EF_. Again, because _AH_ is equal to _AC_ (const.), the triangle _ACH_ is isosceles; therefore the angle _ACH_ is equal to _AHC_ [V.]; but _ACH_ is greater than _BCH_; therefore _AHC_ is greater than _BCH_: much more is the angle _BHC_ greater than _BCH_, and the greater angle is subtended by the greater side [XIX.]. Therefore _BC_ is greater than _BH_; but _BH_ has been proved to be equal to _EF_; /therefore _BC_ is greater than _EF_./
+
+== 1.25 Theorem
+P If two triangles (_ABC_, _DEF_) have two sides (_AB_, _AC_) of one respectively equal to two sides (_DE_, _DF_) of the other, but the base (_BC_) of one greater than the base (_EF_) of the other, the angle (_A_) contained by the sides of that which has the greater base is greater than the angle (_D_) contained by the sides of the other.
+D If the angle _A_ be not greater than _D_, it must be either equal to it or less than it. We shall examine each case.
+D 1. If _A_ were equal to _D_, the triangles _ABC_, _DEF_ would have the two sides _AB_, _AC_ of one respectively equal to the two sides _DE_, _DF_ of the other, and the angle _A_ contained by the two sides of one equal to the angle _D_ contained by the two sides of the other. Hence [IV.] _BC_ would be equal to _EF_; but _BC_ is, by hypothesis, greater than _EF_; hence the angle _A_ is not equal to the angle _D_.
+D 2. If _A_ were less than _D_, then _D_ would be greater than _A_, and the triangles _DEF_, _ABC_ would have the two sides _DE_, _DF_ of one respectively equal to the two sides _AB_, _AC_ of the other, and the angle _D_ contained by the two sides of one greater than the angle _A_ contained by the two sides of the other. Hence [XXIV.] _EF_ would be greater than _BC_; but _EF_ (hyp.) is not greater than _BC_. Therefore _A_ is not less than _D_, and we have proved that it is not equal to it; /therefore it must be greater/.
+
+== 1.26 Theorem
+P If two triangles (_ABC_, _DEF_) have two angles (_B_, _C_) of one equal respectively to two angles (_E_, _F_) of the other, and a side of one equal to a side similarly placed with respect to the equal angles of the other, the triangles are equal in every respect.
+D This Proposition breaks up into two according as the sides given to be equal are the sides adjacent to the equal angles, namely _BC_ and _EF_, or those opposite to equal angles.
+D 1. Let the equal sides be _BC_ and _EF_; then if _DE_ be not equal to _AB_, suppose _GE_ to be equal to it. Join _GF_; then the triangles _ABC_, _GEF_ have the sides _AB_, _BC_ of one respectively equal to the sides _GE_, _EF_ of the other, and the angle _ABC_ equal to the angle _GEF_ (hyp.); therefore [IV.] the angle _ACB_ is equal to the angle _GFE_; but the angle _ACB_ is (hyp.) equal to _DFE_; hence _GFE_ is equal to _DFE_—a part equal to the whole, which is absurd; therefore _AB_ and _DE_ are not unequal, that is, they are equal. Consequently the triangles _ABC_, _DEF_ have the sides _AB_, _BC_ of one respectively equal to the sides _DE_, _EF_ of the other; and the contained angles _ABC_ and _DEF_ equal; /therefore/ [IV.] /_AC_ is equal to _DF_, and the angle _BAC_ is equal to the angle _EDF_./
+D 2. Let the sides given to be equal be _AB_ and _DE_; it is required to prove that _BC_ is equal to _EF_, and _AC_ to _DF_. If _BC_ be not equal to _EF_, suppose _BG_ to be equal to it. Join _AG_. Then the triangles _ABG_, _DEF_ have the two sides _AB_, _BG_ of one respectively equal to the two sides _DE_, _EF_ of the other, and the angle _ABG_ equal to the angle _DEF_; therefore [IV.] the angle _AGB_ is equal to _DFE_; but the angle _ACB_ is equal to _DFE_ (hyp.). Hence (Axiom I.) the angle _AGB_ is equal to _ACB_, that is, the exterior angle of the triangle _ACG_ is equal to the interior and non-adjacent angle, which [XVI.] is impossible. /Hence _BC_ must be equal to _EF_, and the same as in 1, _AC_ is equal to _DF_, and the angle _BAC_ is equal to the angle _EDF_./
+N /If every point on a geometrical figure satisfies an assigned condition, that figure is called the locus of the point satisfying the condition./ Thus, for example, a circle is the locus of a point whose distance from the centre is equal to its radius.
+
+== 1.27 Theorem
+P If a right line (_EF_) intersecting two right lines (_AB_, _CD_) makes the alternate angles (_AEF_, _EFD_) equal to each other, these lines are parallel.
+D If _AB_ and _CD_ are not parallel they must meet, if produced, at some finite distance: if possible let them meet in _G_; then the figure _EGF_ is a triangle, and the angle _AEF_ is an exterior angle, and _EFD_ a non-adjacent interior angle. Hence [XVI.] _AEF_ is greater than _EFD_; but it is also equal to it (hyp.), that is, both equal and greater, which is absurd. /Hence _AB_ and _CD_ are parallel./
+
+== 1.28 Theorem
+P If a right line (_EF_) intersecting two right lines (_AB_, _CD_) makes the exterior angle (_EGB_) equal to its corresponding interior angle (_GHD_), or makes two interior angles (_BGH_, _GHD_) on the same side equal to two right angles, the two right lines are parallel.
+D 1. Since the lines _AB_, _EF_ intersect, the angle _AGH_ is equal to _EGB_ [XV.]; but _EGB_ is equal to _GHD_ (hyp.); therefore _AGH_ is equal to _GHD_, and they are alternate angles. /Hence/ [XXVII.] /_AB_ is parallel to _CD_./
+D 2. Since _AGH_ and _BGH_ are adjacent angles, their sum is equal to two right angles [XIII.]; but the sum of _BGH_ and _GHD_ is two right angles (hyp.); therefore rejecting the angle _BGH_ we have _AGH_ equal to _GHD_, and they are alternate angles; /therefore _AB_ is parallel to _CD_/ [XXVII.].
+
+== 1.29 Theorem
+P If a right line (_EF_) intersect two parallel right lines (_AB_, _CD_), it makes—1. the alternate angles (_AGH_, _GHD_) equal to one another; 2. the exterior angle (_EGB_) equal to the corresponding interior angle (_GHD_); 3. the two interior angles (_BGH_, _GHD_) on the same side equal to two right angles.
+D 1. If the angle _AGH_ be not equal to _GHD_, one must be greater than the other. Let _AGH_ be the greater; to each add _BGH_, and we have the sum of the angles _AGH_, _BGH_ greater than the sum of the angles _BGH_, _GHD_; but the sum of _AGH_, _BGH_ is two right angles; therefore the sum of _BGH_, _GHD_ is less than two right angles, and therefore (Axiom XII.) the lines _AB_, _CD_, if produced, will meet at some finite distance: but since they are parallel (hyp.) they cannot meet at any finite distance. /Hence the angle _AGH_ is not unequal to _GHD_—that is, it is equal to it./
+D 2. Since the angle _EGB_ is equal to _AGH_ [XV.], and _GHD_ is equal to _AGH_ (1), _EGB_ /is equal to/ _GHD_ (Axiom I.).
+D 3. Since _AGH_ is equal to _GHD_ (1), add _HGB_ to each, and we have the sum of the angles _AGH_, _HGB_ equal to the sum of the angles _GHD_, _HGB_; but the sum of the angles _AGH_, _HGB_ [XIII.] is two right angles; /therefore the sum of the angles _BGH_, _GHD_ is two right angles./
+
+== 1.30 Theorem
+P If two right lines (_AB_, _CD_) be parallel to the same right line (_EF_), they are parallel to one another.
+D Draw any secant _GHK_. Then since _AB_ and _EF_ are parallel, the angle _AGH_ is equal to _GHF_ [XXIX.]. In like manner the angle _GHF_ is equal to _HKD_ [XXIX.]. Therefore the angle _AGK_ is equal to the angle _GKD_ (Axiom I.). /Hence / [XXVII.] /_AB_ is parallel to _CD_./
+
+== 1.31 Problem
+P Through a given point (_C_) to draw a right line parallel to a given right line (_AB_).
+S Take any point _D_ in _AB_. Join _CD_ (Post. I.), and make the angle _DCE_ equal to the angle _ADC_ [XXIII.]. /The line _CE_ is parallel to _AB_/ [XXVII.].
+
+== 1.32 Theorem
+P If any side (_AB_) of a triangle (_ABC_) be produced (to _D_), the external angle (_CBD_) is equal to the sum of the two internal non-adjacent angles (_A_, _C_), and the sum of the three internal angles is equal to two right angles.
+D Draw _BE_ parallel to _AC_ [XXXI.]. Now since _BC_ intersects the parallels _BE_, _AC_, the alternate angles _EBC_, _ACB_ are equal [XXIX.]. Again, since _AB_ intersects the parallels _BE_, _AC_, the angle _EBD_ is equal to _BAC_ [XXIX.]; hence the whole angle _CBD_ is equal to the sum of the two angles _ACB_, _BAC_: to each of these add the angle _ABC_ and we have the sum of _CBD_, _ABC_ equal to the sum of the three angles _ACB_, _BAC_, _ABC_: but the sum of _CBD_, _ABC_ is two right angles [XIII.]; /hence the sum of the three angles _ACB_, _BAC_, _ABC_ is two right angles/.
+C If a right-angled triangle be isosceles, each base angle is half a right angle.
+C If two triangles have two angles in one respectively equal to two angles in the other, their remaining angles are equal.
+C Since a quadrilateral can be divided into two triangles, the sum of its angles is equal to four right angles.
+C If a figure of n sides be divided into triangles by drawing diagonals from any one of its angles there will be (n-2) triangles; hence the sum of its angles is equal to 2(n-2) right angles.
+C If all the sides of any convex polygon be produced, the sum of the external angles is equal to four right angles.
+C Each angle of an equilateral triangle is two-thirds of a right angle.
+C If one angle of a triangle be equal to the sum of the other two, it is a right angle.
+C Every right-angled triangle can be divided into two isosceles triangles by a line drawn from the right angle to the hypotenuse.
+
+== 1.33 Theorem
+P The right lines (_AC_, _BD_) which join the adjacent extremities of two equal and parallel right lines (_AB_, _CD_) are equal and parallel.
+D Join _BC_. Now since _AB_ is parallel to _CD_, and _BC_ intersects them, the angle _ABC_ is equal to the alternate angle _DCB_ [XXIX.]. Again, since _AB_ is equal to _CD_, and _BC_ common, the triangles _ABC_, _DCB_ have the sides _AB_, _BC_ in one respectively equal to the sides _DC_, _CB_ in the other, and the angles _ABC_, _DCB_ contained by those sides equal; therefore [IV.] the base _AC_ is equal to the base _BD_, and the angle _ACB_ is equal to the angle _CBD_; but these are alternate angles; hence [XXVII.] _AC_ is parallel to _BD_, and it has been proved equal to it. /Therefore _AC_ is both equal and parallel to _BD_./
+
+== 1.34 Theorem
+P The opposite sides (_AB_, _CD_; _AC_, _BD_) and the opposite angles (_A_, _D_; _B_, _C_) of a parallelogram are equal to one another, and either diagonal bisects the parallelogram.
+D Join _BC_. Since _AB_ is parallel to _CD_, and _BC_ intersects them, the angle _ABC_ is equal to the angle _BCD_ [XXIX.]. Again, since _BC_ intersects the parallels _AC_, _BD_, the angle _ACB_ is equal to the angle _CBD_; hence the triangles _ABC_, _DCB_ have the two angles _ABC_, _ACB_ in one respectively equal to the two angles _BCD_, _CBD_ in the other, and the side _BC_ common. /Therefore/ [XXVI.] /_AB_ is equal to _CD_, and _AC_ to _BD_; the angle _BAC_ to the angle _BDC_, and the triangle _ABC_ to the triangle _BDC_./
+D Again, because the angle _ACB_ is equal to _CBD_, and _DCB_ equal to _ABC_, /the whole angle _ACD_ is equal to the whole angle _ABD_./
+C If one angle of a parallelogram be a right angle, all its angles are right angles.
+C If two adjacent sides of a parallelogram be equal, it is a lozenge.
+C If both pairs of opposite sides of a quadrilateral be equal, it is a parallelogram.
+C If both pairs of opposite angles of a quadrilateral be equal, it is a parallelogram.
+C If the diagonals of a quadrilateral bisect each other, it is a parallelogram.
+C If both diagonals of a quadrilateral bisect the quadrilateral, it is a parallelogram.
+C If the adjacent sides of a parallelogram be equal, its diagonals bisect its angles.
+C If the adjacent sides of a parallelogram be equal, its diagonals intersect at right angles.
+C In a right-angled parallelogram the diagonals are equal.
+C If the diagonals of a parallelogram be perpendicular to each other, it is a lozenge.
+C If a diagonal of a parallelogram bisect the angles whose vertices it joins, the parallelogram is a lozenge.
+
+== 1.35 Theorem
+P Parallelograms on the same base (_BC_) and between the same parallels are equal.
+D 1. Let the sides _AD_, _DF_ of the parallelograms _AC_, _BF_ opposite to the common base _BC_ terminate in the same point _D_, then [XXXIV.] each parallelogram is double of the triangle _BCD_. /Hence they are equal to one another./
+D 2. Let the sides _AD_, _EF_ (Figs. 1 and 2) opposite to _BC_ not terminate in the same point. Then because _ABCD_ is a parallelogram, _AD_ is equal to _BC_ [XXXIV.]; and since _BCEF_ is a parallelogram, _EF_ is equal to _BC_; therefore in Fig. 1 take away _ED_, and in Fig. 2 add _ED_, and we have in each case _AE_ equal to _DF_, and _BA_ is equal to _CD_ [XXXIV.]. Hence the triangles _BAE_, _CDF_ have the two sides _BA_, _AE_ in one respectively equal to the two sides _CD_, _DF_ in the other, and the angle _BAE_ [XXIX.] equal to the angle _CDF_; hence [IV.] the triangle _BAE_ is equal to the triangle _CDF_; and taking each of these triangles in succession from the quadrilateral _BAFC_, /there will remain the parallelogram _BCFE_ equal to the parallelogram _BCDA_./
+
+== 1.36 Theorem
+P Parallelograms (_BD_, _FH_) on equal bases (_BC_, _FG_) and between the same parallels are equal.
+D Join _BE_, _CH_. Now since _FH_ is a parallelogram, _FG_ is equal to _EH_ [XXXIV.]; but _BC_ is equal to _FG_ (hyp.); therefore _BC_ is equal to _EH_ (Axiom I.). Hence _BE_, _CH_, which join their adjacent extremities, are equal and parallel; therefore _BH_ is a parallelogram. Again, since the parallelograms _BD_, _BH_ are on the same base _BC_, and between the same parallels _BC_, _AH_, they are equal [XXXV.]. In like manner, since the parallelograms _HB_, _HF_ are on the same base _EH_, and between the same parallels _EH_, _BG_, they are equal. Hence _BD_ and _FH_ are each equal to _BH_. /Therefore/ (Axiom I.) /_BD_ is equal to _FH_./
+
+== 1.37 Theorem
+P Triangles (_ABC_, _DBC_) on the same base (_BC_) and between the same parallels (_AD_, _BC_) are equal.
+D Produce _AD_ both ways. Draw _BE_ parallel to _AC_, and _CF_ parallel to _BD_ [XXXI.]. Then the figures _AEBC_, _DBCF_ are parallelograms; and since they are on the same base _BC_, and between the same parallels _BC_, _EF_, they are equal [XXXV.]. Again, the triangle _ABC_ is half the parallelogram _AEBC_ [XXXIV.], because the diagonal _AB_ bisects it. In like manner the triangle _DBC_ is half the parallelogram _DBCF_, because the diagonal DC bisects it, and halves of equal things are equal (Axiom VII.). /Therefore the triangle _ABC_ is equal to the triangle _DBC_./
+
+== 1.38 Theorem
+P Two triangles (_ABC_, _DEF_) on equal bases (_BC_, _EF_) and between the same parallels (_AD_, _BF_) are equal.
+D Produce _AD_ both ways. Draw _BG_ parallel to _AC_, and _FH_ parallel to _DE_ [XXXI.]. By this construction, similar to the last, we see that the triangles are the halves of the parallelograms _GBCA_, _DEFH_ [XXXIV.], on equal bases, and between the same parallels. Hence they are the halves of equal parallelograms [XXXVI.]. /Therefore they are equal to one another./
+
+== 1.39 Theorem
+P Equal triangles (_BAC_, _BDC_) on the same base (_BC_) and on the same side of it are between the same parallels.
+D Join _AD_. Then if _AD_ be not parallel to _BC_, let _AE_ be parallel to it, and let it cut _BD_ in _E_. Join _EC_. Now since the triangles _BEC_, _BAC_ are on the same base _BC_, and between the same parallels _BC_, _AE_, they are equal [XXXVII.]; but the triangle _BAC_ is equal to the triangle _BDC_ (hyp.). Therefore (Axiom I.) the triangle _BEC_ is equal to the triangle _BDC_—that is, a part equal to the whole, which is absurd. /Hence _AD_ must be parallel to _BC_./
+
+== 1.40 Theorem
+P Equal triangles (_ABC_, _DEF_) on equal bases (_BC_, _EF_) which form parts of the same right line, and on the same side of the line, are between the same parallels.
+D Join _AD_. If _AD_ be not parallel to _BF_, let _AG_ be parallel to it. Join _GF_. Now since the triangles _GEF_ and _ABC_ are on equal bases _BC_, _EF_, and between the same parallels _BF_, _AG_, they are equal [XXXVIII.]; but the triangle _DEF_ is equal to the triangle _ABC_ (hyp.). Hence _GEF_ is equal to _DEF_ (Axiom I.)—that is, a part equal to the whole, which is absurd. /Therefore _AD_ must be parallel to _BF_./
+N /The altitude of a triangle is the perpendicular from the vertex on the base./
+
+== 1.41 Theorem
+P If a parallelogram (_ABCD_) and a triangle (_EBC_) be on the same base (_BC_) and between the same parallels, the parallelogram is double of the triangle.
+D Join _AC_. The parallelogram _ABCD_ is double of the triangle _ABC_ [XXXIV.]; but the triangle _ABC_ is equal to the triangle _EBC_ [XXXVII.]. /Therefore the parallelogram _ABCD_ is double of the triangle _EBC_./
+C If a triangle and a parallelogram have equal altitudes, and if the base of the triangle be double of the base of the parallelogram, the areas are equal.
+C The sum of the triangles whose bases are two opposite sides of a parallelogram, and which have any point between these sides as a common vertex, is equal to half the parallelogram.
+
+== 1.42 Problem
+P To construct a parallelogram equal to a given triangle (_ABC_), and having an angle equal to a given angle (_D_).
+S Bisect _AB_ in _E_. Join _EC_. Make the angle _BEF_ [XXIII.] equal to _D_. Draw _CG_ parallel to _AB_ [XXXI.], and _BG_ parallel to _EF_. Then _EG_ /is a parallelogram fulfilling the required conditions./
+D Because _AE_ is equal to _EB_ (const.), the triangle _AEC_ is equal to the triangle _EBC_ [XXXVIII.]; therefore the triangle _ABC_ is double of the triangle _EBC_; but the parallelogram _EG_ is also double of the triangle _EBC_ [XLI.], because they are on the same base _EB_, and between the same parallels _EB_ and _CG_. Therefore the parallelogram _EG_ is equal to the triangle _ABC_, and it has (const.) the angle _BEF_ equal to _D_. /Hence _EG_ is a parallelogram fulfilling the required conditions./
+
+== 1.43 Theorem
+P The parallels (_EF_, _GH_) through any point (_K_) in one of the diagonals (_AC_) of a parallelogram divide it into four parallelograms, of which the two (_BK_, _KD_) through which the diagonal does not pass, and which are called the complements of the other two, are equal.
+D Because the diagonal bisects the parallelograms _AC_, _AK_, _KC_, we have [XXXIV.] the triangle _ADC_ equal to the triangle _ABC_, the triangle _AHK_ equal to _AEK_, and the triangle _KFC_ equal to the triangle _KGC_. Hence, subtracting the sums of the two last equalities from the first, we get /the parallelogram _DK_ equal to the parallelogram _KB_./
+C If through a point _K_ within a parallelogram _ABCD_ lines drawn parallel to the sides make the parallelograms _DK_, _KB_ equal, _K_ is a point in the diagonal _AC_.
+C The parallelogram _BH_ is equal to _AF_, and _BF_ to _HC_.
+
+== 1.44 Problem
+P To a given right line (_AB_) to apply a parallelogram which shall be equal to a given triangle (_C_), and have one of its angles equal to a given angle (_D_).
+S Construct the parallelogram _BEFG_ [XLII.] equal to the given triangle _C_, and having the angle _B_ equal to the given angle _D_, and so that its side _BE_ shall be in the same right line with _AB_. Through _A_ draw _AH_ parallel to _BG_ [XXXI.], and produce _FG_ to meet it in _H_. Join _HB_. Then because _HA_ and _FE_ are parallels, and _HF_ intersects them, the sum of the angles _AHF_, _HFE_ is two right angles [XXIX.]; therefore the sum of the angles _BHF_, _HFE_ is less than two right angles; and therefore (Axiom XII.) the lines _HB_, _FE_, if produced, will meet as at _K_. Through _K_ draw _KL_ parallel to _AB_ [XXXI.], and produce _HA_ and _GB_ to meet it in the points _L_ and _M_. /Then _AM_ is a parallelogram fulfilling the required conditions./
+D The parallelogram _AM_ is equal to _GE_ [XLIII.]; but _GE_ is equal to the triangle _C_ (const.); therefore _AM_ is equal to the triangle _C_. Again, the angle _ABM_ is equal to _EBG_ [XV.], and _EBG_ is equal to _D_ (const.); therefore the angle _ABM_ is equal to _D_; and _AM_ is constructed on the given line; /therefore it is the parallelogram required./
+
+== 1.45 Problem
+P To construct a parallelogram equal to a given rectilineal figure (_ABCD_), and having an angle equal to a given rectilineal angle (_X_).
+S Join _BD_. Construct a parallelogram _EG_ [XLII.] equal to the triangle _ABD_, and having the angle _E_ equal to the given angle _X_; and to the right line _GH_ apply the parallelogram _HI_ equal to the triangle _BCD_, and having the angle _GHK_ equal to _X_ [XLIV.], and so on for additional triangles if there be any. /Then _EI_ is a parallelogram fulfilling the required conditions./
+D Because the angles _GHK_, _FEH_ are each equal to _X_ (const.), they are equal to one another: to each add the angle _GHE_, and we have the sum of the angles _GHK_, _GHE_ equal to the sum of the angles _FEH_, _GHE_; but since _HG_ is parallel to _EF_, and _EH_ intersects them, the sum of _FEH_, _GHE_ is two right angles [XXIX.]. Hence the sum of _GHK_, _GHE_ is two right angles; therefore _EH_, _HK_ are in the same right line [XIV.].
+D Again, because _GH_ intersects the parallels _FG_, _EK_, the alternate angles _FGH_, _GHK_ are equal [XXIX.]: to each add the angle _HGI_, and we have the sum of the angles _FGH_, _HGI_ equal to the sum of the angles _GHK_, _HGI_; but since _GI_ is parallel to _HK_, and _GH_ intersects them, the sum of the angles _GHK_, _HGI_ is equal to two right angles [XXIX.]. Hence the sum of the angles _FGH_, _HGI_ is two right angles; therefore _FG_ and _GI_ are in the same right line [XIV.].
+D Again, because _EG_ and _HI_ are parallelograms, _EF_ and _KI_ are each parallel to _GH_; hence [XXX.] _EF_ is parallel to _KI_, and the opposite sides _EK_ and _FI_ are parallel; therefore _EI_ is a parallelogram; and because the parallelogram _EG_ (const.) is equal to the triangle _ABD_, and _HI_ to the triangle _BCD_, the whole parallelogram _EI_ is equal to the rectilineal figure _ABCD_, and it has the angle _E_ equal to the given angle _X_. /Hence _EI_ is a parallelogram fulfilling the required conditions./
+
+== 1.46 Problem
+P On a given right line (_AB_) to describe a square.
+S Erect _AD_ at right angles to _AB_ [XI.], and make it equal to _AB_ [III.]. Through _D_ draw _DC_ parallel to _AB_ [XXXI.], and through _B_ draw _BC_ parallel to _AD_; /then _AC_ is the square required./
+D Because _AC_ is a parallelogram, _AB_ is equal to _CD_ [XXXIV.]; but _AB_ is equal to _AD_ (const.); therefore _AD_ is equal to _CD_, and _AD_ is equal to _BC_ [XXXIV.]. Hence the four sides are equal; therefore _AC_ is a lozenge, and the angle _A_ is a right angle. /Therefore _AC_ is a square/ (Def. XXX.).
+
+== 1.47 Theorem
+P In a right-angled triangle (_ABC_) the square on the hypotenuse (_AB_) is equal to the sum of the squares on the other two sides (_AC_, _BC_).
+D On the sides _AB_, _BC_, _CA_ describe squares [XLVI.]. Draw _CL_ parallel to _AG_. Join _CG_, _BK_. Then because the angle _ACB_ is right (hyp.), and _ACH_ is right, being the angle of a square, the sum of the angles _ACB_, _ACH_ is two right angles; therefore _BC_, _CH_ are in the same right line [XIV.]. In like manner _AC_, _CD_ are in the same right line. Again, because _BAG_ is the angle of a square it is a right angle: in like manner _CAK_ is a right angle. Hence _BAG_ is equal to _CAK_: to each add _BAC_, and we get the angle _CAG_ equal to _KAB_. Again, since _BG_ and _CK_ are squares, _BA_ is equal to _AG_, and _CA_ to _AK_. Hence the two triangles _CAG_, _KAB_ have the sides _CA_, _AG_ in one respectively equal to the sides _KA_, _AB_ in the other, and the contained angles _CAG_, _KAB_ also equal. Therefore [IV.] the triangles are equal; but the parallelogram _AL_ is double of the triangle _CAG_ [XLI.], because they are on the same base _AG_, and between the same parallels _AG_ and _CL_. In like manner the parallelogram _AH_ is double of the triangle _KAB_, because they are on the same base _AK_, and between the same parallels _AK_ and _BH_; and since doubles of equal things are equal (Axiom VI.), the parallelogram _AL_ is equal to _AH_. In like manner it can be proved that the parallelogram _BL_ is equal to _BD_. /Hence the whole square _AF_ is equal to the sum of the two squares _AH_ and _BD_./
+
+== 1.48 Theorem
+P If the square on one side (_AB_) of a triangle be equal to the sum of the squares on the remaining sides (_AC_, _CB_), the angle (_C_) opposite to that side is a right angle.
+D Erect _CD_ at right angles to _CB_ [XI.], and make _CD_ equal to _CA_ [III.]. Join _BD_. Then because _AC_ is equal to _CD_, the square on _AC_ is equal to the square on _CD_: to each add the square on _CB_, and we have the sum of the squares on _AC_, _CB_ equal to the sum of the squares on _CD_, _CB_; but the sum of the squares on _AC_, _CB_ is equal to the square on _AB_ (hyp.), and the sum of the squares on _CD_, _CB_ is equal to the square on _BD_ [XLVII.]. Therefore the square on _AB_ is equal to the square on _BD_. Hence _AB_ is equal to _BD_ [XLVI.]. Again, because _AC_ is equal to _CD_ (const.), and _CB_ common to the two triangles _ACB_, _DCB_, and the base _AB_ equal to the base _DB_, the angle _ACB_ is equal to the angle _DCB_; but the angle _DCB_ is a right angle (const.). /Hence the angle _ACB_ is a right angle./
+
+== 2.1 Theorem
+P If there be two lines (_A_, _BC_), one of which is divided into any number of parts (_BD_, _DE_, _EC_), the rectangle contained by the two lines (_A_, _BC_), is equal to the sum of the rectangles contained by the undivided line (_A_) and the several parts of the divided line.
+D Erect _BF_ at right angles to _BC_ [I. XI.] and make it equal to _A_. Complete the parallelogram _BK_ (Def. V.). Through _D_, _E_ draw _DG_, _EH_ parallel to _BF_. Because the angles at _B_, _D_, _E_ are right angles, each of the quadrilaterals _BG_, _DH_, _EK_ is a rectangle. Again, since _A_ is equal to _BF_ (const.), the rectangle contained by _A_ and _BC_ is the rectangle contained by _BF_ and _BC_ (Def. V.); but _BK_ is the rectangle contained by _BF_ and _BC_. Hence the rectangle contained by _A_ and _BC_ is _BK_. In like manner the rectangle contained by _A_ and _BD_ is _BG_. Again, since _A_ is equal to _BF_ (const.), and _BF_ is equal to _DG_ [I. XXXIV.], _A_ is equal to _DG_. Hence the rectangle contained by _A_ and _DE_ is the figure _DH_ (Def. V.). In like manner the rectangle contained by _A_ and _EC_ is the figure _EK_. But _BK_ is equal to the sum of _BG_, _DH_, _EK_ (Axiom IX.). /Therefore the rectangle contained by _A_ and _BC_ is equal to the sum of the rectangles contained by _A_ and _BD_, _A_ and _DE_, _A_ and _EC_./
+C The rectangle contained by a line and the difference of two others is equal to the difference of the rectangles contained by the line and each of the others.
+C The area of a triangle is equal to half the rectangle contained by its base and perpendicular.
+
+== 2.2 Theorem
+P If a line (_AB_) be divided into any two parts (at _C_), the square on the whole line is equal to the sum of the rectangles contained by the whole and each of the segments (_AC_, _CB_).
+D On _AB_ describe the square _ABDF_ [I. XLVI.], and through _C_ draw _CE_ parallel to _AF_ [I. XXXI.]. Now, since _AB_ is equal to _AF_, the rectangle contained by _AB_ and _AC_ is equal to the rectangle contained by _AF_ and _AC_; but _AE_ is the rectangle contained by _AF_ and _AC_. Hence the rectangle contained by _AB_ and _AC_ is equal to _AE_. In like manner the rectangle contained by _AB_ and _CB_ is equal to the figure _CD_. /Therefore the sum of the two rectangles _AB_._AC_, _AB_._CB_ is equal to the square on _AB_/.
+
+== 2.3 Theorem
+P If a line (_AB_) be divided into two segments (at _C_), the rectangle contained by the whole line and either segment (_CB_) is equal to the square on that segment together with the rectangle contained by the segments.
+D On _BC_ describe the square _BCDE_ [I. XLVI.]. Through _A_ draw _AF_ parallel to _CD_: produce _ED_ to meet _AF_ in _F_. Now since _CB_ is equal to _CD_, the rectangle contained by _AC_, _CB_ is equal to the rectangle contained by _AC_, _CD_; but the rectangle contained by _AC_, _CD_ is the figure _AD_. Hence the rectangle _AC_._CB_ is equal to the figure _AD_, and the square on _CB_ is the figure _CE_. Hence the rectangle _AC_._CB_, together with the square on _CB_, is equal to the figure _AE_.
+D Again, since _CB_ is equal to _BE_, the rectangle _AB_._CB_ is equal to the rectangle _AB_._BE_; but the rectangle _AB_._BE_ is equal to the figure _AE_. Hence the rectangle _AB_._CB_ is equal to the figure _AE_. And since things which are equal to the same are equal to one another, /the rectangle _AC_._CB_, together with the square on _CB_, is equal to the rectangle _AB_._CB_/.
+
+== 2.4 Theorem
+P If a line (_AB_) be divided into any two parts (at _C_), the square on the whole line is equal to the sum of the squares on the parts (_AC_, _CB_), together with twice their rectangle.
+D On _AB_ describe a square _ABDE_. Join _EB_; through _C_ draw _CF_ parallel to _AE_, intersecting _BE_ in _G_; and through _G_ draw _HI_ parallel to _AB_.
+D Now since _AE_ is equal to _AB_, the angle _ABE_ is equal to _AEB_ [I. V.]; but since _BE_ intersects the parallels _AE_, _CF_, the angle _AEB_ is equal to _CGB_ [I. XXIX.]. Hence the angle _CBG_ is equal to _CGB_, and therefore [I. VI.] _CG_ is equal to _CB_; but _CG_ is equal to _BI_ and _CB_ to _GI_. Hence the figure _CBIG_ is a lozenge, and the angle _CBI_ is right. Hence (I. Def. XXX.) it is a square. In like manner the figure _EFGH_ is a square.
+D Again, since _CB_ is equal to _CG_, the rectangle _AC_._CB_ is equal to the rectangle _AC_._CG_; but _AC_._CG_ is the figure _AG_ (Def. IV.). Therefore the rectangle _AC_._CB_ is equal to the figure _AG_. Now the figures _AG_, _GD_ are equal [I. XLIII.], being the complements about the diagonal of the parallelogram _AD_. Hence the parallelograms _AG_, _GD_ are together equal to twice the rectangle _AC_._CB_. Again, the figure _HF_ is the square on _HG_, and _HG_ is equal to _AC_. Therefore _HF_ is equal to the square on _AC_, and _CI_ is the square on _CB_; but the whole figure _AD_, which is the square on _AB_, is the sum of the four figures _HF_, _CI_, _AG_, _GD_. /Therefore the square on _AB_ is equal to the sum of the squares on _AC_, _CB_, and twice the rectangle _AC_._CB_./
+C /The parallelograms about the diagonal of a square are squares./
+C /The square on a line is equal to four times the square on its half./ For let _AB_ = 2_AC_, then _AB_² = 4_AC_².
+C /If a line be divided into any number of parts, the square on the whole is equal to the sum of the squares on all the parts, together with twice the sum of the rectangles contained by the several distinct pairs of parts./
+
+== 2.5 Theorem
+P If a line (_AB_) be divided into two equal parts (at _C_), and also into two unequal parts (at _D_), the rectangle (_AD_._DB_) contained by the unequal parts, together with the square on the part (_CD_) between the points of section, is equal to the square on half the line.
+D On _CB_ describe the square _CBEF_ [I. XLVI.]. Join _BF_. Through _D_ draw _DG_ parallel to _CF_, meeting _BF_ in _H_. Through _H_ draw _KM_ parallel to _AB_, and through _A_ draw _AK_ parallel to _CL_ [I. XXXI.].
+D The parallelogram _CM_ is equal to _DE_ [I. XLIII., Cor. 2]; but _AL_ is equal to _CM_ [I. XXXVI.], because they are on equal bases _AC_, _CB_, and between the same parallels; therefore _AL_ is equal to _DE_: to each add _CH_, and we get the parallelogram _AH_ equal to the gnomon _CMG_; but _AH_ is equal to the rectangle _AD_._DH_, and therefore equal to the rectangle _AD_._DB_, since _DH_ is equal to _DB_ [IV., Cor. 1]; therefore the rectangle _AD_._DB_ is equal to the gnomon _CMG_, and the square on _CD_ is equal to the figure _LG_. /Hence the rectangle _AD_._DB_, together with the square on _CD_, is equal to the whole figure _CBEF_—that is, to the square on _CB_./
+C The rectangle _AD_._DB_ is the rectangle contained by the sum of the lines _AC_, _CD_ and their difference; and we have proved it equal to the difference between the square on _AC_ and the square on _CD_. /Hence the difference of the squares on two lines is equal to the rectangle contained by their sum and their difference./
+C The perimeter of the rectangle _AH_ is equal to 2_AB_, and is therefore independent of the position of the point _D_ on the line _AB_; and the area of the same rectangle is less than the square on half the line by the square on the segment between _D_ and the middle point of the line; therefore, when _D_ is the middle point, the rectangle will have the maximum area. /Hence, of all rectangles having the same perimeter, the square has the greatest area./
+
+== 2.6 Theorem
+P If a line (_AB_) be bisected (at _C_), and divided externally in any point (_D_), the rectangle (_AD_._BD_) contained by the segments made by the external point, together with the square on half the line, is equal to the square on the segment between the middle point and the point of external division.
+D On _CD_ describe the square _CDFE_ [I. XLVI.], and join _DE_; through _B_ draw _BHG_ parallel to _CE_ [I. XXXI.], meeting _DE_ in _H_; through _H_ draw _KLM_ parallel to _AD_; and through _A_ draw _AK_ parallel to _CL_. Then because _AC_ is equal to _CB_, the rectangle _AL_ is equal to _CH_ [I. XXXVI.]; but the complements _CH_, _HF_ are equal [I. XLIII.]; therefore _AL_ is equal to _HF_. To each of these equals add _CM_ and _LG_, and we get _AM_ and _LG_ equal to the square _CDFE_; but _AM_ is equal to the rectangle _AD_._DM_, and therefore equal to the rectangle _AD_._DB_, since _DB_ is equal to _DM_; also _LG_ is equal to the square on _CB_, and _CDFE_ is the square on _CD_. /Hence the rectangle _AD_._DB_, together with the square on _CB_, is equal to the square on _CD_./
+
+== 2.7 Theorem
+P If a right line (_AB_) be divided into any two parts (at _C_), the sum of the squares on the whole line (_AB_) and either segment (_CB_) is equal to twice the rectangle (2_AB_._CB_) contained by the whole line and that segment, together with the square on the other segment.
+D On _AB_ describe the square _ABDE_. Join _BE_. Through _C_ draw _CG_ parallel to _AE_, intersecting _BE_ in _F_. Through _F_ draw _HK_ parallel to _AB_.
+D Now the square _AD_ is equal to the three figures _AK_, _FD_, and _GH_: to each add the square _CK_, and we have the sum of the squares _AD_, _CK_ equal to the sum of the three figures _AK_, _CD_, _GH_; but _CD_ is equal to _AK_; therefore the sum of the squares _AD_, _CK_ is equal to twice the figure _AK_, together with the figure _GH_. Now _AK_ is the rectangle _AB_._BK_; but _BK_ is equal to _BC_; therefore _AK_ is equal to the rectangle _AB_._BC_, and _AD_ is the square on _AB_; _CK_ the square on _CB_; and _GH_ is the square on _HF_, and therefore equal to the square on _AC_. /Hence the sum of the squares on _AB_ and _BC_ is equal to twice the rectangle _AB_._BC_, together with the square on _AC_./
+
+== 2.8 Theorem
+P If a line (_AB_) be divided into two parts (at _C_), the square on the sum of the whole line (_AB_) and either segment (_BC_) is equal to four times the rectangle contained by the whole line (_AB_) and that segment, together with the square on the other segment (_AC_).
+D Produce _AB_ to _D_. Make _BD_ equal to _BC_. On _AD_ describe the square _AEFD_ [I. XLVI.]. Join _DE_. Through _C_, _B_ draw _CH_, _BL_ parallel to _AE_ [I. XXXI.], and through _K_, _I_ draw _MN_, _PO_ parallel to _AD_.
+D Since _CO_ is the square on _CD_, and _CK_ the square on _CB_, and _CB_ is the half of _CD_, _CO_ is equal to four times _CK_ [IV., Cor. 2]. Again, since _CG_, _GI_ are the sides of equal squares, they are equal [I. XLVI.]. Hence the parallelogram _AG_ is equal to _MI_ [I. XXXVI.]. In like manner _IL_ is equal to _JF_; but _MI_ is equal to _IL_ [I. XLIII.]. Therefore the four figures _AG_, _MI_, _IL_, _JF_ are all equal; hence their sum is equal to four times _AG_; and the square _CO_ has been proved to be equal to four times _CK_. Hence the gnomon _AOH_ is equal to four times the rectangle _AK_—that is, equal to four times the rectangle _AB_._BC_, since _BC_ is equal to _BK_.
+D Again, the figure _PH_ is the square on _PI_, and therefore equal to the square on _AC_. Hence the whole figure _AF_, that is, /the square on _AD_, is equal to four times the rectangle _AB_._BC_, together with the square on _AC_./
+
+== 2.9 Theorem
+P If a line (_AB_) be bisected (at _C_) and divided into two unequal parts (at _D_), the sum of the squares on the unequal parts (_AD_, _DB_) is double the sum of the squares on half the line (_AC_), and on the segment (_CD_) between the points of section.
+D Erect _CE_ at right angles to _AB_, and make it equal to _AC_ or _CB_. Join _AE_, _EB_. Draw _DF_ parallel to _CE_, and _FG_ parallel to _CD_. Join _AF_.
+D Because _AC_ is equal to _CE_, and the angle _ACE_ is right, the angle _CEA_ is half a right angle. In like manner the angles _CEB_, _CBE_ are half right angles; therefore the whole angle _AEF_ is right. Again, because _GF_ is parallel to _CB_, and _CE_ intersects them, the angle _EGF_ is equal to _ECB_; but _ECB_ is right (const.); therefore _EGF_ is right; and _GEF_ has been proved to be half a right angle; therefore the angle _GFE_ is half a right angle [I. XXXII.]. Therefore [I. VI.] _GE_ is equal to _GF_. In like manner _FD_ is equal to _DB_.
+D Again, since _AC_ is equal to _CE_, _AC_² is equal to _CE_²; but _AE_² is equal to _AC_² + _CE_² [I. XLVII.]. Therefore _AE_² is equal to 2_AC_². In like manner _EF_² is equal to 2_GF_² or 2_CD_². Therefore _AE_² + _EF_² is equal to 2_AC_² + 2_CD_²; but _AE_² + _EF_² is equal to _AF_² [I. XLVII.]. Therefore _AF_² is equal to 2_AC_² + 2_CD_².
+D Again, since _DF_ is equal to _DB_, _DF_² is equal to _DB_²: to each add _AD_², and we get _AD_² + _DF_² equal to _AD_² + _DB_²; but _AD_² + _DF_² is equal to _AF_²; therefore _AF_² is equal to _AD_² + _DB_²; and we have proved _AF_² equal to 2_AC_² + 2_CD_². /Therefore _AD_² + _DB_² is equal to 2_AC_² + 2_CD_²./
+
+== 2.10 Theorem
+P If a line (_AB_) be bisected (at _C_) and divided externally (at _D_), the sum of the squares on the segments (_AD_, _DB_) made by the external point is equal to twice the square on half the line, and twice the square on the segment between the points of section.
+D Erect _CE_ at right angles to _AB_, and make it equal to _AC_ or _CB_. Join _AE_, _EB_. Draw _DF_ parallel to _CE_, and produce _EB_. Now since _DF_ is parallel to _EC_, the angle _BDF_ is equal to _BCE_ [I. XXIX.], and [I. XV.] the angle _DBF_ is equal to _EBC_; but the sum of the angles _BCE_, _EBC_ is less than two right angles [I. XVII.]; therefore the sum of the angles _BDF_, _DBF_ is less than two right angles, and therefore [Axiom XII.] the lines _EB_, _DF_, if produced, will meet. Let them meet in _F_. Through _F_ draw _FG_ parallel to _AB_, and produce _EC_ to meet it in _G_. Join _AF_.
+D Because _AC_ is equal to _CE_, and the angle _ACE_ is right, the angle _CEA_ is half a right angle. In like manner the angles _CEB_, _CBE_ are half right angles; therefore the whole angle _AEF_ is right. Again, because _GF_ is parallel to _CB_, and _GE_ intersects them, the angle _EGF_ is equal to _ECB_ [I. XXIX.]; but _ECB_ is right (const.); therefore _EGF_ is right, and _GEF_ has been proved to be half a right angle; therefore [I. XXXII.] _GFE_ is half a right angle, and therefore [I. VI.] _GE_ is equal to _GF_. In like manner _FD_ is equal to _DB_.
+D Again, since _AC_ is equal to _CE_, _AC_² is equal to _CE_²; but _AE_² is equal to _AC_² + _CE_² [I. XLVII.]; therefore _AE_² is equal to 2_AC_². In like manner _EF_² is equal to 2_GF_² or 2_CD_²; therefore _AE_² + _EF_² is equal to 2_AC_² + 2_CD_²; but _AE_² + _EF_² is equal to _AF_² [I. XLVII.]. Therefore _AF_² is equal to 2_AC_² + 2_CD_².
+D Again, since _DF_ is equal to _DB_, _DF_² is equal to _DB_²: to each add _AD_², and we get _AD_² + _DF_² equal to _AD_² + _DB_²; but _AD_² + _DF_² is equal to _AF_²; therefore _AF_² is equal to _AD_² + _DB_²; and _AF_² has been proved equal to 2_AC_² + 2_CD_². /Therefore _AD_² + _DB_² is equal to 2_AC_² + 2_CD_²./
+
+== 2.11 Problem
+P To divide a given finite line (_AB_) into two segments (in _H_), so that the rectangle (_AB_._BH_) contained by the whole line and one segment may be equal to the square on the other segment.
+S On _AB_ describe the square _ABDC_ [I. XLVI.]. Bisect _AC_ in _E_. Join _BE_. Produce _EA_ to _F_, and make _EF_ equal to _EB_. On _AF_ describe the square _AFGH_. Then _H_ /is the point required./
+D Produce _GH_ to _K_. Then because _CA_ is bisected in _E_, and divided externally in _F_, the rectangle _CF_._AF_, together with the square on _EA_, is equal to the square on _EF_ [VI.]; but _EF_ is equal to _EB_ (const.); therefore the rectangle _CF_._AF_, together with _EA_², is equal to _EB_²—that is [I. XLVII.] equal to _EA_² + _AB_². Rejecting _EA_², which is common, we get the rectangle _CF_._AF_ equal to _AB_². Again, since _AF_ is equal to _FG_, being the sides of a square, the rectangle _CF_._AF_ is equal to _CF_._FG_—that is, to the figure _CG_; and _AB_² is equal to the figure _AD_; therefore _CG_ is equal to _AD_. Reject the part _AK_, which is common, and we get the figure _FH_ equal to the figure _HD_; but _HD_ is equal to the rectangle _AB_._BH_, because _BD_ is equal to _AB_, and _FH_ is the square on _AH_. /Therefore the rectangle _AB_._BH_ is equal to the square on _AH_./
+N A line divided as in this Proposition is said to be divided in “/extreme and mean ratio/.”
+C The line _CF_ is divided in “extreme and mean ratio” at _A_.
+C If from the greater segment _CA_ of _CF_ we take a segment equal to _AF_, it is evident that _CA_ will be divided into parts respectively equal to _AH_, _HB_. Hence, if a line be divided in extreme and mean ratio, the greater segment will be cut in the same manner by taking on it a part equal to the less; and the less will be similarly divided by taking on it a part equal to the difference, and so on
+
+== 2.12 Theorem
+P In an obtuse-angled triangle (_ABC_), the square on the side (_AB_) subtending the obtuse angle exceeds the sum of the squares on the sides (_BC_, _CA_) containing the obtuse angle, by twice the rectangle contained by either of them (_BC_), and its continuation (_CD_) to meet a perpendicular (_AD_) on it from the opposite angle.
+D Because _BD_ is divided into two parts in _C_, we have _BD_² = _BC_² + _CD_² + 2_BC_._CD_ [IV.], and _AD_² = _AD_². Hence, adding, since [I. XLVII.] _BD_² + _AD_² = _AB_², and _CD_² + _AD_² = _CA_², we get _AB_² = _BC_² + _CA_² + 2_BC_._CD_. /Therefore _AB_² is greater than _BC_² + _CA_² by 2_BC_._CD_./
+C If perpendiculars from _A_ and _B_ to the opposite sides meet them in _H_ and _D_, the rectangle _AC_._CH_ is equal to the rectangle _BC_._CD_.
+
+== 2.13 Theorem
+P In any triangle (_ABC_), the square on any side subtending an acute angle (_C_) is less than the sum of the squares on the sides containing that angle, by twice the rectangle (_BC_._CD_) contained by either of them (_BC_) and the intercept (_CD_) between the acute angle and the foot of the perpendicular on it from the opposite angle.
+D Because _BC_ is divided into two segments in _D_, _BC_² + _CD_² = _BD_² + 2_BC_._CD_ [VII.]; and _AD_² = _AD_². Hence, adding, since _CD_² + _AD_² = _AC_² [I. XLVII.], and _BD_² + _AD_² = _AB_², we get _BC_² + _AC_² = _AB_² + 2_BC_._CD_. /Therefore _AB_² is less than _BC_² + _AC_² by 2_BC_._CD_./
+
+== 2.14 Problem
+P To construct a square equal to a given rectilineal figure (_X_).
+S Construct [I. XLV.] the rectangle _AC_ equal to _X_. Then, if the adjacent sides _AB_, _BC_ be equal, _AC_ is a square, and the problem is solved; if not, produce _AB_ to _E_, and make _BE_ equal to _BC_; bisect _AE_ in _F_; with _F_ as centre and _FE_ as radius, describe the semicircle _AGE_; produce _CB_ to meet it in _G_. /The square described on _BG_ will be equal to _X_./
+D Join _FG_. Then because _AE_ is divided equally in _F_ and unequally in _B_, the rectangle _AB_._BE_, together with _FB_², is equal to _FE_² [V.], that is, to _FG_²; but _FG_² is equal to _FB_² + _BG_² [I. XLVII.]. Therefore the rectangle _AB_._BE_ + _FB_² is equal to _FB_² + _BG_². Reject _FB_², which is common, and we have the rectangle _AB_._BE_ = _BG_²; but since _BE_ is equal to _BC_, the rectangle _AB_._BE_ is equal to the figure _AC_. Therefore _BG_² is equal to the figure _AC_, /and therefore equal to the given rectilineal figure _X_./
+C The square on the perpendicular from any point in a semicircle on the diameter is equal to the rectangle contained by the segments of the diameter.
+
+== 3.1 Problem
+P To find the centre of a given circle (_ADB_).
+S Take any two points _A_, _B_ in the circumference. Join _AB_. Bisect it in _C_. Erect _CD_ at right angles to _AB_. Produce _DC_ to meet the circle again in _E_. Bisect _DE_ in _F_. /Then _F_ is the centre./
+D If possible, let any other point _G_ be the centre. Join _GA_, _GC_, _GB_. Then in the triangles _ACG_, _BCG_ we have _AC_ equal to _CB_ (const.), _CG_ common, and the base _GA_ equal to _GB_, because they are drawn from _G_, which is, by hypothesis, the centre, to the circumference. Hence [I. VIII.] the angle _ACG_ is equal to the adjacent angle _BCG_, and therefore [I. Def. XIV.] each is a right angle; but the angle _ACD_ is right (const.); therefore _ACD_ is equal to _ACG_—a part equal to the whole—which is absurd. Hence no point can be the centre which is not in the line _DE_. /Therefore _F_, the middle point of _DE_, must be the centre./
+C The line which bisects any chord of a circle perpendicularly passes through the centre of the circle.
+C The locus of the centres of the circles which pass through two fixed points is the line bisecting at right angles that connecting the two points.
+C If _A_, _B_, _C_ be three points in the circumference of a circle, the lines bisecting perpendicularly the chords _AB_, _BC_ intersect in the centre.
+
+== 3.2 Theorem
+P If any two points (_A_, _B_) be taken in the circumference of a circle—1. The segment (_AB_) of the indefinite line through these points which lies between them falls within the circle. 2. The remaining parts of the line are without the circle.
+D 1. Let _C_ be the centre. Take any point _D_ in _AB_. Join _CA_, _CD_, _CB_. Now the angle _ADC_ is [I. XVI.] greater than _ABC_; but the angle _ABC_ is equal to _CAB_ [I. V.], because the triangle _CAB_ is isosceles; therefore the angle _ADC_ is greater than _CAD_. Hence _AC_ is greater than _CD_ [I. XIX.]; therefore _CD_ is less than the radius of the circle, consequently the point _D_ must be within the circle (I. Def. XXXIV.). In the same manner /every other point between _A_ and _B_ lies within the circle./
+D 2. Take any point _E_ in _AB_ produced either way. Join _CE_. Then the angle _ABC_ is greater than _AEC_ [I. XVI.]; therefore _CAB_ is greater than _AEC_. Hence _CE_ is greater than _CA_, /and the point _E_ is without the circle./
+C Three collinear points cannot be concyclic.
+C A line cannot meet a circle in more than two points.
+C The circumference of a circle is everywhere concave towards the centre.
+
+== 3.3 Theorem
+P 1. If a line (_AB_) passing through the centre of a circle bisect a chord (_CD_), which does not pass through the centre, it cuts it at right angles. 2. If it cuts it at right angles, it bisects it.
+D 1. Let _O_ be the centre of the circle. Join _OC_, _OD_. Then the triangles _CEO_, _DEO_ have _CE_ equal to _ED_ (hyp.), _EO_ common, and _OC_ equal to _OD_, because they are radii of the circle; hence [I. VIII.] the angle _CEO_ is equal to _DEO_, and they are adjacent angles. Therefore [I. Def. XIV.] each is a right angle. /Hence _AB_ cuts _CD_ at right angles./
+D 2. The same construction being made: because _OC_ is equal to _OD_, the angle _OCD_ is equal to _ODC_ [I. V.], and _CEO_ is equal to _DEO_ (hyp.), because each is right. Therefore the triangles _CEO_, _DEO_ have two angles in one respectively equal to two angles in the other, and the side _EO_ common. Hence [I. XXVI.] the side _CE_ is equal to _ED_. /Therefore _CD_ is bisected in _E_./
+C The line which bisects perpendicularly one of two parallel chords of a circle bisects the other perpendicularly.
+C The locus of the middle points of a system of parallel chords of a circle is the diameter of the circle perpendicular to them all.
+C If a line intersect two concentric circles, its intercepts between the circles are equal.
+C The line joining the centres of two intersecting circles bisects their common chord perpendicularly.
+
+== 3.4 Theorem
+P Two chords of a circle (_AB_, _CD_) which are not both diameters cannot bisect each other, though either may bisect the other.
+D Let _O_ be the centre. Let _AB_, _CD_ intersect in _E_; then since _AB_, _CD_ are not both diameters, join _OE_. If possible let _AE_ be equal to _EB_, and _CE_ equal to _ED_. Now, since _OE_ passing through the centre bisects _AB_, which does not pass through the centre, it is at right angles to it; therefore the angle _AEO_ is right. In like manner the angle _CEO_ is right. Hence _AEO_ is equal to _CEO_—that is, a part equal to the whole—which is absurd. /Therefore _AB_ and _CD_ do not bisect each other./
+C If two chords of a circle bisect each other, they are both diameters.
+
+== 3.5 Theorem
+P If two circles (_ABC_, _ABD_) cut one another in any point (_A_), they are not concentric.
+D If possible let them have a common centre at _O_. Join _OA_, and draw any other line _OD_, cutting the circles in _C_ and _D_ respectively. Then because _O_ is the centre of the circle _ABC_, _OA_ is equal to _OC_. Again, because _O_ is the centre of the circle _ABD_, _OA_ is equal to _OD_. Hence _OC_ is equal to _OD_—a part equal to the whole—which is absurd. /Therefore the circles are not concentric./
+
+== 3.6 Theorem
+P If one circle (_ABC_) touch another circle (_ADE_) internally in any point (_A_), it is not concentric with it.
+D If possible let the circles be concentric, and let _O_ be the centre of each. Join _OA_, and draw any other line _OD_, cutting the circles in the points _B_, _D_ respectively. Then because _O_ is the centre of each circle (hyp.), _OB_ and _OD_ are each equal to _OA_; therefore _OB_ is equal to _OD_, which is impossible. /Hence the circles cannot have the same centre./
+
+== 3.7 Theorem
+P If from any point (_P_) within a circle, which is not the centre, lines (_PA_, _PB_, _PC_, and so on), one of which passes through the centre, be drawn to the circumference, then—1. The greatest is the line (_PA_) which passes through the centre. 2. The production (_PE_) of this in the opposite direction is the least. 3. Of the others, that which is nearest to the line through the centre is greater than every one more remote. 4. Any two lines making equal angles with the diameter on opposite sides are equal. 5. More than two equal right lines cannot be drawn from the given point (_P_) to the circumference.
+D 1. Let _O_ be the centre. Join _OB_. Now since _O_ is the centre, _OA_ is equal to _OB_: to each add _OP_, and we have _AP_ equal to the sum of _OB_, _OP_; but the sum of _OB_, _OP_ is greater than _PB_ [I. XX.]. /Therefore _PA_ is greater than _PB_./
+D 2. Join _OD_. Then [I. XX.] the sum of _OP_, _PD_ is greater than _OD_; but _OD_ is equal to _OE_ [I. Def. XXXII.]. Therefore the sum of _OP_, _PD_ is greater than _OE_. Reject _OP_, which is common, and we have _PD_ /is greater than _PE_./
+D 3. Join _OC_; then the two triangles _POB_, _POC_ have the side _OB_ equal to _OC_ [I. Def. XXXII.], and _OP_ common; but the angle _POB_ is greater than _POC_; therefore [I. XXIV.] the base _PB_ is greater than _PC_. In like manner _PC_ /is greater than _PD_./
+D 4. Make at the centre _O_ the angle _POF_ equal to _POD_. Join _PF_. Then the triangles _POD_, _POF_ have the two sides _OP_, _OD_ in one respectively equal to the sides _OP_, _OF_ in the other, and the angle _POD_ equal to the angle _POF_; hence _PD_ is equal to _PF_ [I. IV.], and the angle _OPD_ equal to the angle _OPF_. /Therefore _PD_ and _PF_ make equal angles with the diameter./
+D 5. A third line cannot be drawn from _P_ equal to either of the equal lines _PD_, _PF_. If possible let _PG_ be equal to _PD_, then _PG_ is equal to _PF_—that is, the line which is nearest to the one through the centre is equal to the one which is more remote, which is impossible. /Hence three equal lines cannot be drawn from _P_ to the circumference./
+C If two equal lines _PD_, _PF_ be drawn from a point _P_ to the circumference of a circle, the diameter through _P_ bisects the angle _DPF_ formed by these lines.
+C If _P_ be the common centre of circles whose radii are _PA_, _PB_, _PC_, and so on, then—1. The circle whose radius is the maximum line (_PA_) lies outside the circle _ADE_, and touches it in _A_ [Def. IV.]. 2. The circle whose radius is the minimum line (_PE_) lies inside the circle _ADE_, and touches it in _E_. 3. A circle having any of the remaining lines (_PD_) as radius cuts _ADE_ in two points (_D_, _F_).
+
+== 3.8 Theorem
+P If from any point (_P_) outside a circle, lines (_PA_, _PB_, _PC_, and so on) be drawn to the concave circumference, then—1. The maximum is that which passes through the centre. 2. Of the others, that which is nearer to the one through the centre is greater than the one more remote. Again, if lines be drawn to the convex circumference—3. The minimum is that whose production passes through the centre. 4. Of the others, that which is nearer to the minimum is less than one more remote. 5. From the given point (_P_) there can be drawn two equal lines to the concave or the convex circumference, both of which make equal angles with the line passing through the centre. 6. More than two equal lines cannot be drawn from the given point (_P_) to either circumference.
+D 1. Let _O_ be the centre. Join _OB_. Now since _O_ is the centre, _OA_ is equal to _OB_: to each add _OP_, and we have _AP_ equal to the sum of _OB_, _OP_; but the sum of _OB_, _OP_ is greater than _BP_ [I. XX.]. /Therefore _AP_ is greater than _BP_./
+D 2. Join _OC_, _OD_. The two triangles _BOP_, _COP_ have the side _OB_ equal to _OC_, and _OP_ common, and the angle _BOP_ greater than _COP_; /therefore the base _BP_ is greater than _CP_/ [I. XXIV.]. /In like manner _CP_ is greater than _DP_/, and so on 3. Join _OF_. Now in the triangle _OFP_ the sum of the sides _OF_, _FP_ is greater than _OP_ [I. XX.]; but _OF_ is equal to _OE_ [I. Def. XXXII.]. Reject them, and _FP_ /will remain greater than _EP_/.
+D 4. Join _OG_, _OH_. The two triangles _GOP_, _FOP_ have two sides _GO_, _OP_ in one respectively equal to two sides _FO_, _OP_ in the other; but the angle _GOP_ is greater than _FOP_; /therefore/ [I. XXIV.] /the base _GP_ is greater than _FP_. In like manner _HP_ is greater than _GP_./
+D 5. Make the angle _POI_ equal to _POF_ [I. XXIII.]. Join _IP_. Now the triangles _IOP_, _FOP_ have two sides _IO_, _OP_ in one respectively equal to two sides _FO_, _OP_ in the other, and the angle _IOP_ equal to _FOP_ (const.); /therefore/ [I. IV.] /_IP_ is equal to _FP_./
+D 6. /A third line cannot be drawn from _P_ equal to either of the lines _IP_, _FP_./ For if possible let _PK_ be equal to _PF_; then _PK_ is equal to _PI_—that is, one which is nearer to the minimum equal to one more remote—/which is impossible/.
+C If _PI_ be produced to meet the circle again in _L_, _PL_ is equal to _PB_.
+C If two equal lines be drawn from _P_ to either the convex or concave circumference, the diameter through _P_ bisects the angle between them, and the parts of them intercepted by the circle are equal.
+C If _P_ be the common centre of circles whose radii are lines drawn from _P_ to the circumference of _HDE_, then—1. The circle whose radius is the minimum line (_PE_) has contact of the /first kind/ with _ADE_ [Def. IV.]. 2. The circle whose radius is the maximum line (_PA_) has contact of the /second kind/. 3. A circle having any of the remaining lines (_PF_) as radius intersects _HDE_ in two points (_F_, _I_).
+
+== 3.9 Theorem
+P A point (_P_) within a circle (_ABC_), from which more than two equal lines (_PA_, _PB_, _PC_, and so on) can be drawn to the circumference, is the centre.
+D If _P_ be not the centre, let _O_ be the centre. Join _OP_, and produce it to meet the circle in _D_ and _E_; then _DE_ is the diameter, and _P_ is a point in it which is not the centre: therefore [VII.] only two equal lines can be drawn from _P_ to the circumference; but three equal lines are drawn (hyp.), which is absurd. /Hence _P_ must be the centre./
+
+== 3.10 Theorem
+P If two circles have more than two points common, they must coincide.
+D Let _X_ be one of the circles; and if possible let another circle _Y_ have three points, _A_, _B_, _C_, in common with _X_, without coinciding with it. Find _P_, the centre of _X_. Join _PA_, _PB_, _PC_. Then since _P_ is the centre of _X_, the three lines _PA_, _PB_, _PC_ are equal to one another.
+D Again, since _Y_ is a circle and _P_ a point, from which three equal lines _PA_, _PB_, _PC_ can be drawn to its circumference, _P_ must be the centre of _Y_. /Hence _X_ and _Y_ are concentric, which/ [V.] /is impossible./
+C Two circles not coinciding cannot have more than two points common. Compare Axiom X., that two right lines not coinciding cannot have more than one point common.
+
+== 3.11 Theorem
+P If one circle (_CPD_) touch another circle (_APB_) internally at any point _P_, the line joining the centres must pass through that point.
+D Let _O_ be the centre of _APB_. Join _OP_. I say the centre of the smaller circle is in the line _OP_. If not, let it be in any other position such as _E_. Join _OE_, _EP_, and produce _OE_ through _E_ to meet the circles in the points _C_, _A_. Now since _E_ is a point in the diameter of the larger circle between the centre and _A_, _EA_ is less than _EP_ [VII.]; but _EP_ is equal to _EC_ (hyp.), being radii of the smaller circle. Hence _EA_ is less than _EC_, which is impossible; consequently the centre of the smaller circle must be in the line _OP_. Let it be _H_; then we see /that the line joining the centres passes through the point _P_./
+
+== 3.12 Theorem
+P If two circles (_PCF_, _PDE_) have external contact at any point _P_, the line joining their centres must pass through that point.
+D Let _A_ be the centre of one of the circles. Join _AP_, and produce it to meet the second circle again in _E_. I say the centre of the second circle is in the line _PE_. If not, let it be elsewhere, as at _B_. Join _AB_, intersecting the circles in _C_ and _D_, and join _BP_. Now since _A_ is the centre of the circle _PCF_, _AP_ is equal to _AC_; and since _B_ is the centre of the circle _PDE_, _BP_ is equal to _BD_. Hence the sum of the lines _AP_, _BP_ is equal to the sum of the lines _AC_, _DB_; but _AB_ is greater than the sum of _AC_ and _DB_; therefore _AB_ is greater than the sum of _AP_, _PB_—that is, one side of a triangle greater than the sum of the other two—which [I. XX.] is impossible. Hence the centre of the second circle must be in the line _PE_. Let it be _G_, and we see that /the line through the centres passes through the point _P_./
+C If two circles touch each other, their point of contact is the union of two points of intersection. Hence a contact counts for two intersections.
+C If two circles touch each other at any point, they cannot have any other common point.
+
+== 3.13 Theorem
+P Two circles cannot have double contact, that is, cannot touch each other in two points.
+D 1. If possible let two circles touch each other at two points _A_ and _B_. Now since the two circles touch each other in _A_, the line joining their centres passes through _A_ [XI.]. In like manner, it passes through _B_. Hence the centres and the points _A_, _B_ are in one right line; therefore _AB_ is a diameter of each circle. Hence, if _AB_ be bisected in _E_, _E_ must be the centre of each circle—that is, the circles are concentric, /which/ [VI.] /is impossible./
+D 2. If two circles touched each other externally in two distinct points, then [XII.] the line joining the centres should pass through each point, /which is impossible./
+
+== 3.14 Theorem
+P In equal circles—1. equal chords (_AB_, _CD_) are equally distant from the centre; 2. chords which are equally distant from the centre are equal.
+D 1. Let _O_ be the centre. Draw the perpendiculars _OE_, _OF_. Join _AO_, _CO_. Then because _AB_ is a chord in a circle, and _OE_ is drawn from the centre cutting it at right angles, it bisects it [III.]; therefore _AE_ is the half of _AB_. In like manner, _CF_ is the half of _CD_; but _AB_ is equal to _CD_ (hyp.). Therefore _AE_ is equal to _CF_ [Axiom VII.]. And because _E_ is a right angle, _AO_² is equal to _AE_² + _EO_². In like manner, _CO_² is equal to _CF_² + _FO_²; but _AO_² is equal to _CO_². Therefore _AE_² + _EO_² is equal to _CF_² + _FO_²; and _AE_² has been proved equal to _CF_². Hence _EO_² is equal to _FO_²; therefore _EO_ is equal to _FO_. /Hence _AB_, _CD_ are/ (Def. VI.) /equally distant from the centre./
+D 2. Let _EO_ be equal to _FO_, it is required to prove _AB_ equal to _CD_. The same construction being made, we have, as before, _AE_² + _EO_² equal to _CF_² + _FO_²; but _EO_² is equal to _FO_² (hyp.). Hence _AE_² is equal to _CF_², and _AE_ is equal to _CF_; but _AB_ is double of _AE_, and _CD_ double of _CF_. /Therefore _AB_ is equal to _CD_./
+
+== 3.15 Theorem
+P The diameter (_AB_) is the greatest chord in a circle; and of the others, the chord (_CD_) which is nearer to the centre is greater than (_EF_) one more remote, and the greater is nearer to the centre than the less.
+D 1. Join _OC_, _OD_, _OE_, and draw the perpendiculars _OG_, _OH_; then because _O_ is the centre, _OA_ is equal to _OC_ [I. Def. XXXII.], and _OB_ is equal to _OD_. Hence _AB_ is equal to the sum of _OC_ and _OD_; but the sum of _OC_, _OD_ is greater than _CD_ [I. XX.]. /Therefore _AB_ is greater than _CD_./
+D 2. Because the chord _CD_ is nearer to the centre than _EF_, _OG_ is less than _OH_; and since the triangles _OGC_, _OHE_ are right-angled, we have _OC_² = _OG_² + _GC_², and _OE_² = _OH_² + _HE_²; therefore _OG_² + _GC_² = _OH_² + _HE_²; but _OG_² is less than _OH_²; therefore _GC_² is greater than _HE_², and _GC_ is greater than _HE_; but _CD_ and _EF_ are the doubles of _GC_ and _HE_. /Hence _CD_ is greater than _EF_./
+D 3. Let _CD_ be greater than _EF_, it is required to prove that _OG_ is less than _OH_. As before, we have _OG_² + _GC_² equal to _OH_² + _HE_²; but _CG_² is greater than _EH_²; therefore _OG_² is less than _OH_². /Hence _OG_ is less than _OH_./
+
+== 3.16 Theorem
+P 1. The perpendicular (_BI_) to the diameter (_AB_) of a circle at its extremity (_B_) touches the circle at that point. 2. Any other line (_BH_) through the same point cuts the circle.
+D 1. Take any point _I_, and join it to the centre _C_. Then because the angle _CBI_ is a right angle, _CI_² is equal to _CB_² + _BI_² [I. XLVII.]; therefore _CI_² is greater than _CB_². Hence _CI_ is greater than _CB_, and the point _I_ [I. Def. XXXIV.] is without the circle. In like manner, every other point in _BI_, except _B_, is without the circle. /Hence, since _BI_ meets the circle at _B_, but does not cut it, it must touch it./
+D 2. To prove that _BH_, which is not perpendicular to _AB_, cuts the circle. Draw _CG_ perpendicular to _HB_. Now _BC_² is equal to _CG_² + _GB_². Therefore _BC_² is greater than _CG_², and _BC_ is greater than _CG_. Hence [I. Def. XXXIV.] the point _G_ must be within the circle, and consequently the line _BG_ produced must meet the circle again, /and must therefore cut it./
+
+== 3.17 Problem
+P From a given point (_P_) without a given circle (_BCD_) to draw a tangent to the circle.
+S Let _O_ (Fig. 1) be the centre of the given circle. Join _OP_, cutting the circumference in _C_. With _O_ as centre, and _OP_ as radius, describe the circle _APE_. Erect _CA_ at right angles to _OP_. Join _OA_, intersecting the circle _BCD_ in _B_. Join _BP_; /it will be the tangent required./
+D Since _O_ is the centre of the two circles, we have _OA_ equal to _OP_, and _OC_ equal to _OB_. Hence the two triangles _AOC_, _POB_ have the sides _OA_, _OC_ in one respectively equal to the sides _OP_, _OB_ in the other, and the contained angle common to both. Hence [I. IV.] the angle _OCA_ is equal to _OBP_; but _OCA_ is a right angle (const.); therefore _OBP_ is a right angle, and [XVI.] /_PB_ touches the circle at _B_./
+C If _AC_ (Fig. 2) be produced to _E_, _OE_ joined, cutting the circle _BCD_ in _D_, and the line _DP_ drawn, /_DP_ will be another tangent from _P_./
+
+== 3.18 Theorem
+P If a line (_CD_) touch a circle, the line (_OC_) from the centre to the point of contact is perpendicular to it.
+D If not, suppose another line _OG_ drawn from the centre to be perpendicular to _CD_. Let _OG_ cut the circle in _F_. Then because the angle _OGC_ is right (hyp.) the angle _OCG_ [I. XVII.] must be acute. Therefore [I. XIX.] _OC_ is greater than _OG_; but _OC_ is equal to _OF_ [I. Def. XXXII.]; therefore _OF_ is greater than _OG_—that is, a part greater than the whole, which is impossible. /Hence _OC_ must be perpendicular to _CD_./
+
+== 3.19 Theorem
+P If a line (_AB_) be a tangent to a circle, the line (_AC_) drawn at right angles to it from the point of contact passes through the centre.
+D If the centre be not in _AC_, let _O_ be the centre. Join _AO_. Then because _AB_ touches the circle, and _OA_ is drawn from the centre to the point of contact, _OA_ is at right angles to _AB_ [XVIII.]; therefore the angle _OAB_ is right, and the angle _CAB_ is right (hyp.); therefore _OAB_ is equal to _CAB_—a part equal to the whole, which is impossible. /Hence the centre must be in the line _AC_./
+C If a number of circles touch the same line at the same point, the locus of their centres is the perpendicular to the line at the point.
+
+== 3.20 Theorem
+P The angle (_AOB_) at the centre (_O_) of a circle is double the angle (_ACB_) at the circumference standing on the same arc.
+D Join _CO_, and produce it to _E_. Then because _OA_ is equal to _OC_, the angle _ACO_ is equal to _OAC_; but the angle _AOE_ is equal to the sum of the two angles _OAC_, _ACO_. Hence the angle _AOE_ is double the angle _ACO_. In like manner the angle _EOB_ is double the angle _OCB_. Hence (by adding in Figs. 1 and 2, and subtracting in Fig. 3), /the angle _AOB_ is double of the angle _ACB_./
+C If _AOB_ be a straight line, _ACB_ will be a right angle—/that is, the angle in a semicircle is a right angle/ (compare XXXI.).
+
+== 3.21 Theorem
+P The angles (_ACB_, _ADB_) in the same segment of a circle are equal.
+D Let _O_ be the centre. Join _OA_, _OB_. Then the angle _AOB_ is double of the angle _ACB_ [XX.], and also double of the angle _ADB_. /Therefore the angle _ACB_ is equal to the angle _ADB_./
+D The following is the proof of the second part—that is, when the arc _AB_ is not greater than a semicircle, without using angles greater than two right angles. Let _O_ be the centre. Join _CO_, and produce it to meet the circle again in _E_. Join _DE_. Now since _O_ is the centre, the segment _ACE_ is greater than a semicircle; hence, by the first case, the angle _ACE_ is equal to _ADE_. In like manner the angle _ECB_ is equal to _EDB_. /Hence the whole angle _ACB_ is equal to the whole angle _ADB_./
+C If two triangles _ACB_, _ADB_ on the same base _AB_, and on the same side of it, have equal vertical angles, the four points _A_, _C_, _D_, _B_ are concyclic.
+C If _A_, _B_ be two fixed points, and if _C_ varies its position in such a way that the angle _ACB_ retains the same value throughout, the locus of _C_ is a circle.
+
+== 3.22 Theorem
+P The sum of the opposite angles of a quadrilateral (_ABCD_) inscribed in a circle is two right angles.
+D Join _AC_, _BD_. The angle _ABD_ is equal to _ACD_, being in the same segment _ABCD_ [XXI.]; and the angle _DBC_ is equal to _DAC_, because they are in the same segment _DABC_. Hence the whole angle _ABC_ is equal to the sum of the two angles _ACD_, _DAC_. To each add the angle _CDA_, and we have the sum of the two angles _ABC_, _CDA_ equal to the sum of the three angles _ACD_, _DAC_, _CDA_ of the triangle _ACD_; but the sum of the three angles of a triangle is equal to two right angles [I. XXXII.]. /Therefore the sum of _ABC_, _CDA_ is two right angles./
+C If a parallelogram be inscribed in a circle it is a rectangle.
+
+== 3.23 Theorem
+P Two similar segments of circles which do not coincide cannot be constructed on the same chord (_AB_), and on the same side of that chord.
+D If possible, let _ACB_, _ADB_ be two similar segments constructed on the same side of _AB_. Take any point _D_ in the inner one. Join _AD_, and produce it to meet the outer one in _C_. Join _BC_, _BD_. Then since the segments are similar, the angle _ADB_ is equal to _ACB_ (Def. X.), which is impossible [I. XVI.]. /Hence two similar segments not coinciding cannot be described on the same chord and on the same side of it./
+
+== 3.24 Theorem
+P Similar segments of circles (_AEB_, _CFD_) on equal chords (_AB_, _CD_) are equal to one another.
+D Since the lines are equal, if _AB_ be applied to _CD_, so that the point _A_ will coincide with _C_, and the line _AB_ with _CD_, the point _B_ shall coincide with _D_; and because the segments are similar, they must coincide [XXIII.]. /Hence they are equal./
+
+== 3.25 Problem
+P An arc (_ABC_) of a circle being given, it is required to describe the whole circle.
+S Take any three points _A_, _B_, _C_ in the arc. Join _AB_, _BC_. Bisect _AB_ in _D_, and _BC_ in _E_. Erect _DF_, _EF_ at right angles to _AB_, _BC_; then _F_, the point of intersection, will be the centre of the circle.
+D Because _DF_ bisects the chord _AB_ and is perpendicular to it, it passes through the centre [I., Cor. 1]. In like manner _EF_ passes through the centre. /Hence the point _F_ must be the centre; and the circle described from _F_ as centre, with _FA_ as radius, will be the circle required./
+
+== 3.26 Theorem
+P In equal circles (_ACB_, _DFE_), equal angles at the centres (_AOB_, _DHE_) or at the circumferences (_ACB_, _DFE_) stand upon equal arcs.
+D 1. Suppose the angles at the centres to be given equal. Now because the circles are equal their radii are equal (Def. I.). Therefore the two triangles _AOB_, _DHE_ have the sides _AO_, _OB_ in one respectively equal to the sides _DH_, _HE_ in the other, and the angle _AOB_ equal to _DHE_ (hyp.). Therefore [I. IV.] the base _AB_ is equal to _DE_. Again, since the angles _ACB_, _DFE_ are [XX.] the halves of the equal angles _AOB_, _DHE_, they are equal [Axiom VII.]. Therefore (Def. X.) the segments _ACB_, _DFE_ are similar, and their chords _AB_, _DE_ have been proved equal; therefore [XXIV.] the segments are equal. And taking these equals from the whole circles, which are equal (hyp.), the remaining segments _AGB_, _DKE_ are equal. /Hence the arcs _AGB_, _DKE_ are equal./
+D 2. The demonstration of this case is included in the foregoing.
+C If the opposite angles of a cyclic quadrilateral be equal, one of its diagonals must be a diameter of the circumscribed circle.
+C Parallel chords in a circle intercept equal arcs.
+C 1. If two chords intersect at any point within a circle, the sum of the opposite arcs which they intercept is equal to the arc which parallel chords intersecting on the circumference intercept. 2. If they intersect without the circle, the difference of the arcs they intercept is equal to the arc which parallel chords intersecting on the circumference intercept.
+C If two chords intersect at right angles, the sum of the opposite arcs which they intercept on the circle is a semicircle.
+
+== 3.27 Theorem
+P In equal circles (_ACB_, _DFE_), angles at the centres (_AOB_, _DHE_), or at the circumferences (_ACB_, _DFE_), which stand on equal arcs (_AB_, _DE_), are equal.
+D 1. If possible let one of them, such as _AOB_, be greater than the other, _DHE_; and suppose a part such as _AOL_ to be equal to _DHE_. Then since the circles are equal, and the angles _AOL_, _DHE_ at the centres are equal (hyp.), the arc _AL_ is equal to _DE_ [XXVI.]; but _AB_ is equal to _DE_ (hyp.). Hence _AL_ is equal to _AB_—that is, a part equal to the whole, which is absurd. /Therefore the angle _AOB_ is equal to _DHE_./
+D 2. /The angles at the circumference, being the halves of the central angles, are therefore equal./
+
+== 3.28 Theorem
+P In equal circles (_ACB_, _DFE_), equal chords (_AB_, _DE_) divide the circumferences into arcs, which are equal each to each—that is, the lesser to the lesser, and the greater to the greater.
+D If the equal chords be diameters, the Proposition is evident. If not, let _O_, _H_ be the centres. Join _AO_, _OB_, _DH_, _HE_; then because the circles are equal their radii are equal (Def. I.). Hence the two triangles _AOB_, _DHE_ have the sides _AO_, _OB_ in one respectively equal to the sides _DH_, _HE_ in the other, and the base _AB_ is equal to _DE_ (hyp.). Therefore [I. VIII.] the angle _AOB_ is equal to _DHE_. /Hence the arc _AGB_ is equal to _DKE_/ [XXVI.]; and since the whole circumference _AGBC_ is equal to the whole circumference _DKEF_, /the remaining arc _ACB_ is equal to the remaining arc _DFE_./
+
+== 3.29 Theorem
+P In equal circles (_ACB_, _DFE_), equal arcs (_AGB_, _DKE_) are subtended by equal chords.
+D Let _O_, _H_ be the centres. Join _AO_, _OB_, _DH_, _HE_; then because the circles are equal, the angles _AOB_, _DHE_ at the centres, which stand on the equal arcs _AGB_, _DKE_, are equal [XXVII.]. Again, because the triangles _AOB_, _DHE_ have the two sides _AO_, _OB_ in one respectively equal to the two sides _DH_, _HE_ in the other, and the angle _AOB_ equal to the angle _DHE_, /the base _AB_ of one is equal to the base _DE_ of the other./
+
+== 3.30 Problem
+P To bisect a given arc _ACB_.
+S Draw the chord _AB_; bisect it in _D_; erect _DC_ at right angles to _AB_, meeting the arc in _C_; then the arc is bisected in _C_.
+D Join _AC_, _BC_. Then the triangles _ADC_, _BDC_ have the side _AD_ equal to _DB_ (const.), and _DC_ common to both, and the angle _ADC_ equal to the angle _BDC_, each being right. Hence the base _AC_ is equal to the base _BC_. Therefore [XXVIII.] the arc _AC_ is equal to the arc _BC_. /Hence the arc _AB_ is bisected in _C_./
+
+== 3.31 Theorem
+P In a circle—1. The angle in a semicircle is a right angle. 2. The angle in a segment greater than a semicircle is an acute angle. 3. The angle in a segment less than a semicircle is an obtuse angle.
+D 1. Let _AB_ be the diameter, _C_ any point in the semicircle. Join _AC_, _CB_. /The angle _ACB_ is a right angle./ For let _O_ be the centre. Join _OC_, and produce _AC_ to _F_. Then because _AO_ is equal to _OC_, the angle _ACO_ is equal to the angle _OAC_. In like manner, the angle _OCB_ is equal to _CBO_. Hence the angle _ACB_ is equal to the sum of the two angles _BAC_, _CBA_; but [I. XXXII.] the angle _FCB_ is equal to the sum of the two interior angles _BAC_, _CBA_ of the triangle _ABC_. Hence the angle _ACB_ is equal to its adjacent angle _FCB_, /and therefore it is a right angle/ [I. Def. XIV.].
+D 2. Let the arc _ACE_ be greater than a semicircle. Join _CE_. Then the angle _ACE_ is evidently less than _ACB_; but _ACB_ is right; /therefore _ACE_ is acute/.
+D 3. Let the arc _ACD_ be less than a semicircle; then evidently, from 1, /the angle _ACD_ is obtuse./
+C If a parallelogram be inscribed in a circle, its diagonals intersect at the centre of the circle.
+C Find the centre of a circle by means of a carpenter's square.
+C From a point outside a circle draw two tangents to the circle.
+
+== 3.32 Theorem
+P If a line (_EF_) be a tangent to a circle, and from the point of contact (_A_) a chord (_AC_) be drawn cutting the circle, the angles made by this line with the tangent are respectively equal to the angles in the alternate segments of the circle.
+D 1. If the chord passes through the centre, the Proposition is evident, for the angles are right angles; but if not, from the point of contact _A_ draw _AB_ at right angles to the tangent. Join _BC_. Then because _EF_ is a tangent to the circle, and _AB_ is drawn from the point of contact perpendicular to _EF_, _AB_ passes through the centre [XIX.]. Therefore the angle _ACB_ is right [XXXI.]. Hence the sum of the two remaining angles _ABC_, _CAB_ is one right angle; but the angle _BAF_ is right (const.); therefore the sum of the angles _ABC_, _BAC_ is equal to _BAF_. Reject _BAC_, which is common, and we get /the angle _ABC_ equal to the angle _FAC_/.
+D 2. Take any point _D_ in the arc _AC_. It is required to prove that the angle _CAE_ is equal to _CDA_. Since the quadrilateral _ABCD_ is cyclic, the sum of the opposite angles _ABC_, _CDA_ is two right angles [XXII.], and therefore equal to the sum of the angles _FAC_, _CAE_; but the angles _ABC_, _FAC_ are equal, by 1. Reject them, and we get the /angle _CDA_ equal to _CAE_./
+
+== 3.33 Problem
+P On a given right line (_AB_) to describe a segment of a circle which shall contain an angle equal to a given rectilineal angle (_X_).
+S If _X_ be a right angle, describe a semicircle on the given line, and the thing required is done; for the angle in a semicircle is a right angle.
+S If not, make with the given line _AB_ the angle _BAE_ equal to _X_. Erect _AC_ at right angles to _AE_, and _BC_ at right angles to _AB_. On _AC_ as diameter describe a circle: /it will be the circle required./
+D The circle on _AC_ as diameter passes through _B_, since the angle _ABC_ is right [XXXI.], and touches _AE_, since the angle _CAE_ is right [XVI.]. Therefore the angle _BAE_ [XXXII.] is equal to the angle in the alternate segment; but the angle _BAE_ is equal to the angle _X_ (const.). /Therefore the angle _X_ is equal to the angle in the segment described on _AB_./
+
+== 3.34 Problem
+P To cut off from a given circle (_ABC_) a segment which shall contain an angle equal to a given angle (_X_).
+S Take any point _A_ in the circumference. Draw the tangent _AD_, and make the angle _DAC_ equal to the given angle _X_. Then _AC_ will cut off the required segment.
+D Take any point _B_ in the alternate segment. Join _BA_, _BC_. Then the angle _DAC_ is equal to _ABC_ [XXXII.]; but _DAC_ is equal to _X_ (const.). /Therefore the angle _ABC_ is equal to _X_./
+
+== 3.35 Theorem
+P If two chords (_AB_, _CD_) of a circle intersect in a point (_E_) within the circle, the rectangles (_AE_._EB_, _CE_._ED_) contained by the segments are equal.
+D 1. If the point of intersection be the centre, each rectangle is equal to the square of the radius. /Hence they are equal./
+D 2. Let one of the chords _AB_ pass through the centre _O_, and cut the other chord _CD_, which does not pass through the centre, at right angles. Join _OC_. Now because _AB_ passes through the centre, and cuts the other chord _CD_, which does not pass through the centre, at right angles, it bisects it [III.]. Again, because _AB_ is divided equally in _O_ and unequally in _E_, the rectangle _AE_._EB_, together with _OE_², is equal to _OB_²—that is, to _OC_² [II. V.]; but _OC_² is equal to _OE_² + _EC_² [I. XLVII.]. Therefore _AE_._EB_ + _OE_² = _OE_² + _EC_². Reject _OE_², which is common, and we have _AE_._EB_ = _EC_²; but _CE_² is equal to the rectangle _CE_._ED_, since _CE_ is equal to _ED_. /Therefore the rectangle _AE_._EB_ is equal to the rectangle _CE_._ED_./
+D 3. Let _AB_ pass through the centre, and cut _CD_, which does not pass through the centre, obliquely. Let _O_ be the centre. Draw _OF_ perpendicular to _CD_ [I. XI.]. Join _OC_, _OD_. Then, since _CD_ is cut at right angles by _OF_, which passes through the centre, it is bisected in _F_ [III.], and divided unequally in _E_. Hence _CE_._ED_ + _FE_² = _FD_² [II. V.], and _OF_² = _OF_². Hence, adding, since _FE_² + _OF_² = _OE_² [I. XLVII.], and _FD_² + _OF_² = _OD_², we get _CE_._ED_ + _OE_² = _OD_² or _OB_². Again, since _AB_ is bisected in _O_ and divided unequally in _E_, _AE_._EB_ + _OE_² = _OB_² [II. V.]. Therefore _CE_._ED_ + _OE_² = _AE_._EB_ + _OE_². Hence _CE_._ED_ = _AE_._EB_.
+D 4. Let neither chord pass through the centre. Through the point _E_, where they intersect, draw the diameter _FG_. Then by 3, the rectangle _FE_._EG_ is equal to the rectangle _AE_._EB_, and also to the rectangle _CE_._ED_. /Hence the rectangle _AE_._EB_ is equal to the rectangle _CE_._ED_./
+C If a chord of a circle be divided in any point within the circle, the rectangle contained by its segments is equal to the difference between the square of the radius and the square of the line drawn from the centre to the point of section.
+C If the rectangle contained by the segments of one of two intersecting lines be equal to the rectangle contained by the segments of the other, the four extremities are concyclic.
+
+== 3.36 Theorem
+P If from any point (_P_) without a circle two lines be drawn to it, one of which (_PT_) is a tangent, and the other (_PA_) a secant, the rectangle (_AP_._BP_) contained by the segments of the secant is equal to the square of the tangent.
+D 1. Let _PA_ pass through the centre _O_. Join _OT_. Then because _AB_ is bisected in _O_ and divided externally in _P_, the rectangle _AP_._BP_ + _OB_² is equal to _OP_² [II. VI.]. But since _PT_ is a tangent, and _OT_ drawn from the centre to the point of contact, the angle _OTP_ is right [XVIII.]. Hence _OT_² + _PT_² is equal to _OP_². Therefore _AP_._BP_ + _OB_² = _OT_² + _PT_²; but _OB_² = _OT_². /Hence the rectangle _AP_._BP_ is equal to _PT_²./
+D 2. If _AB_ does not pass through the centre _O_, let fall the perpendicular _OC_ on _AB_. Join _OT_, _OB_, _OP_. Then because _OC_, a line through the centre, cuts _AB_, which does not pass through the centre, at right angles, it bisects it [III.]. Hence, since _AB_ is bisected in _C_ and divided externally in _P_, the rectangle _AP_._BP_ + _CB_² = _CP_² [II. VI.]; and _OC_² = _OC_². Hence, adding, since _CB_² + _OC_² = _OB_² [I. XLVII.], and _CP_² + _OC_² = _OP_², we get rectangle _AP_._BP_ + _OB_² = _OP_²; but _OT_² + _PT_² = _OP_² [I. XLVII.]. Therefore _AP_._BP_ + _OB_² = _OT_² + _PT_²; and rejecting the equals _OB_² and _OT_², /we have the rectangle _AP_._BP_ equal to _PT_²./
+C If two lines _AB_, _CD_ produced meet in _P_, and if the rectangle _AP_._BP_ = _CP_._DP_, the points _A_, _B_, _C_, _D_ are concyclic [compare XXXV., Cor. 2].
+C Tangents to two circles from any point in their common chord are equal.
+C The common chords of any three intersecting circles are concurrent.
+
+== 3.37 Theorem
+P If the rectangle (_AP_._BP_) contained by the segments of a secant, drawn from any point (_P_) without a circle, be equal to the square of a line (_PT_) drawn from the same point to meet the circle, the line which meets the circle is a tangent.
+D From _P_ draw _PQ_ touching the circle [XVII.]. Let _O_ be the centre. Join _OP_, _OQ_, _OT_. Now the rectangle _AP_._BP_ is equal to the square on _PT_ (hyp.), and equal to the square on _PQ_ [XXXVI.]. Hence _PT_² is equal to _PQ_², and therefore _PT_ is equal to _PQ_. Again, the triangles _OTP_, _OQP_ have the side _OT_ equal to _OQ_, _TP_ equal to _QP_, and the base _OP_ common; hence [I. VIII.] the angle _OTP_ is equal to _OQP_; but _OQP_ is a right angle, since _PQ_ is a tangent [XVIII.]; hence _OTP_ is right, /and therefore/ [XVI.] /_PT_ is a tangent./
+
+== 4.1 Problem
+P In a given circle (_ABC_) to place a chord equal to a given line (_D_) not greater than the diameter.
+S Draw any diameter _AC_ of the circle; then, if _AC_ be equal to _D_, the thing required is done; if not, from _AC_ cut off the part _AE_ equal to _D_ [I. III.]; and with _A_ as centre and _AE_ as radius, describe the circle _EBF_, cutting the circle _ABC_ in the points _B_, _F_. Join _AB_. /Then _AB_ is the chord required./
+D Because _A_ is the centre of the circle _EBF_, _AB_ is equal to _AE_ [I. Def. XXXII.]; but _AE_ is equal to _D_ (const.); /therefore _AB_ is equal to _D_/.
+
+== 4.2 Problem
+P In a given circle (_ABC_) to inscribe a triangle equiangular to a given triangle (_DEF_).
+S Take any point _A_ in the circumference, and at it draw the tangent _GH_; then make the angle _HAC_ equal to _E_, and _GAB_ equal to _F_ [I. XXIII.]. Join _BC_. /Then _ABC_ is a triangle fulfilling the required conditions./
+D The angle _E_ is equal to _HAC_ (const.), and _HAC_ is equal to the angle _ABC_ in the alternate segment [III. XXXII.]. Hence the angle _E_ is equal to _ABC_. In like manner the angle _F_ is equal to _ACB_. Therefore [I. XXXII.] the remaining angle _D_ is equal to _BAC_. /Hence the triangle _ABC_ inscribed in the given circle is equiangular to _DEF_./
+
+== 4.3 Problem
+P About a given circle (_ABC_) to describe a triangle equiangular to a given triangle (_DEF_).
+S Produce any side _DE_ of the given triangle both ways to _G_ and _H_, and from the centre _O_ of the circle draw any radius _OA_; make the angle _AOB_ equal to _GEF_ [I. XXIII.], and the angle _AOC_ equal to _HDF_. At the points _A_, _B_, _C_ draw the tangents _LM_, _MN_, _NL_ to the given circle. /_LMN_ is a triangle fulfilling the required conditions./
+D Because _AM_ touches the circle at _A_, the angle _OAM_ is right. In like manner, the angle _MBO_ is right; but the sum of the four angles of the quadrilateral _OAMB_ is equal to four right angles. Therefore the sum of the two remaining angles _AOB_, _AMB_ is two right angles; and [I. XIII.] the sum of the two angles _GEF_, _FED_ is two right angles. Therefore the sum of _AOB_, _AMB_ is equal to the sum of _GEF_, _FED_; but _AOB_ is equal to _GEF_ (const.). Hence _AMB_ is equal to _FED_. In like manner, _ALC_ is equal to _EDF_; therefore [I. XXXII.] the remaining angle _BNC_ is equal to _DFE_. /Hence the triangle _LMN_ is equiangular to _DEF_./
+
+== 4.4 Problem
+P To inscribe a circle in a given triangle (_ABC_).
+S Bisect any two angles _A_, _B_ of the given triangle by the lines _AO_, _BO_; /then _O_, their point of intersection, is the centre of the required circle./
+D From _O_ let fall the perpendiculars _OD_, _OE_, _OF_ on the sides of the triangle. Now, in the triangles _OAE_, _OAF_ the angle _OAE_ is equal to _OAF_ (const.), and the angle _AEO_ equal to _AFO_, because each is right, and the side _OA_ common. Hence [I. XXVI.] the side _OE_ is equal to _OF_. In like manner _OD_ is equal to _OF_; therefore the three lines _OD_, _OE_, _OF_ are all equal. And the circle described with _O_ as centre and _OD_ as radius will pass through the points _E_, _F_; and since the angles _D_, _E_, _F_ are right, it will [III. XVI.] touch the three sides of the triangle _ABC_; /and therefore the circle _DEF_ is inscribed in the triangle _ABC_./
+
+== 4.5 Problem
+P To describe a circle about a given triangle (_ABC_).
+S Bisect any two sides _BC_, _AC_ in the points _D_, _E_. Erect _DO_, _EO_ at right angles to _BC_, _CA_; /then _O_, the point of intersection of the perpendiculars, is the centre of the required circle./
+D Join _OA_, _OB_, _OC_. The triangles _BDO_, _CDO_ have the side _BD_ equal to _CD_ (const.), and _DO_ common, and the angle _BDO_ equal to the angle _CDO_, because each is right. Hence [I. IV.] _BO_ is equal to _OC_. In like manner _AO_ is equal to _OC_. Therefore the three lines _AO_, _BO_, _CO_ are equal, and the circle described with _O_ as centre, and _OA_ as radius, will pass through the points _A_, _B_, _C_, /and be described about the triangle _ABC_./
+C Since the perpendicular from _O_ on _AB_ bisects it [III. III.], we see that the perpendiculars at the middle points of the sides of a triangle are concurrent.
+N /The circle _ABC_ is called the circumcircle, its radius the circumradius, and its centre the circumcentre of the triangle./
+
+== 4.6 Problem
+P In a given circle (_ABCD_) to inscribe a square.
+S Draw any two diameters _AC_, _BD_ at right angles to each other. Join _AB_, _BC_, _CD_, _DA_. /_ABCD_ is a square./
+D Let _O_ be the centre. Then the four angles at _O_, being right angles, are equal. Hence the arcs on which they stand are equal [III. XXVI.], and hence the four chords are equal [III. XXIX.]. Therefore the figure _ABCD_ is equilateral.
+D Again, because _AC_ is a diameter, the angle _ABC_ is right [III. XXXI.]. In like manner the remaining angles are right. /Hence _ABCD_ is a square./
+
+== 4.7 Problem
+P About a given circle (_ABCD_) to describe a square.
+S Through the centre _O_ draw any two diameters at right angles to each other, and draw at the points _A_, _B_, _C_, _D_ the lines _HE_, _EF_, _FG_, _GH_ touching the circle. /_EFGH_ is a square./
+D Because _AE_ touches the circle at _A_, the angle _EAO_ is right [III. XVIII.], and therefore equal to _BOC_, which is right (const.). Hence _AE_ is parallel to _OB_. In like manner _EB_ is parallel to _AO_; and since _AO_ is equal to _OB_, the figure _AOBE_ is a lozenge, and the angle _AOB_ is right; hence _AOBE_ is a square. In like manner each of the figures _BC_, _CD_, _DA_ is a square. /Hence the whole figure is a square./
+C The circumscribed square is double of the inscribed square.
+
+== 4.8 Problem
+P In a given square (_EFGH_) to inscribe a circle.
+S Bisect two adjacent sides _EH_, _EF_ in the points _A_, _B_, and through _A_, _B_ draw the lines _AC_, _BD_, respectively parallel to _EF_, _EH_; /then _O_, the point of intersection of these parallels, is the centre of the required circle./
+D Because _AOBE_ is a parallelogram, its opposite sides are equal; therefore _AO_ is equal to _EB_; but _EB_ is half the side of the given square; therefore _AO_ is equal to half the side of the given square; and so in like manner is each of the lines _OB_, _OC_, _OD_; therefore the four lines _OA_, _OB_, _OC_, _OD_ are all equal; and since they are perpendicular to the sides of the given square, /the circle described with _O_ as centre, and _OA_ as radius, will be inscribed in the square./
+
+== 4.9 Problem
+P About a given square (_ABCD_) to describe a circle.
+S Draw the diagonals _AC_, _BD_ intersecting in _O_. /_O_ is the centre of the required circle./
+D Since _ABC_ is an isosceles triangle, and the angle _B_ is right, each of the other angles is half a right angle; therefore _BAO_ is half a right angle. In like manner _ABO_ is half a right angle; hence the angle _BAO_ is equal to _ABO_; therefore [I. VI.] _AO_ is equal to _OB_. In like manner _OB_ is equal to _OC_, and _OC_ to _OD_. /Hence the circle described, with _O_ as centre and _OA_ as radius, will pass through the points _B_, _C_, _D_, and be described about the square./
+
+== 4.10 Problem
+P To construct an isosceles triangle having each base angle double the vertical angle.
+S Take any line _AB_. Divide it in _C_, so that the rectangle _AB_._BC_ shall be equal to _AC_² [II. XI.]. With _A_ as centre, and _AB_ as radius, describe the circle _BDE_, and in it place the chord _BD_ equal to _AC_ [I.]. Join _AD_. /_ADB_ is a triangle fulfilling the required conditions./
+D Join _CD_. About the triangle _ACD_ describe the circle _CDE_ [V.]. Then, because the rectangle _AB_._BC_ is equal to _AC_² (const.), and _AC_ is equal to _BD_ (const.), therefore the rectangle _AB_._BC_ is equal to _BD_². Hence [III. XXXVII.] _BD_ touches the circle _ACD_. Hence the angle _BDC_ is equal to the angle _A_ in the alternate segment [III. XXXII.]. To each add _CDA_, and we have the angle _BDA_ equal to the sum of the angles _CDA_ and _A_; but the exterior angle _BCD_ of the triangle _ACD_ is equal to the sum of the angles _CDA_ and _A_. Hence the angle _BDA_ is equal to _BCD_; but since _AB_ is equal to _AD_, the angle _BDA_ is equal to _ABD_; therefore the angle _CBD_ is equal to _BCD_. Hence [I. VI.] _BD_ is equal to _CD_; but _BD_ is equal to _AC_ (const.); therefore _AC_ is equal to _CD_, and therefore [I. V.] the angle _CDA_ is equal to _A_; but _BDA_ has been proved to be equal to the sum of _CDA_ and _A_. Hence _BDA_ is double of _A_. /Hence each of the base angles of the triangle _ABD_ is double of the vertical angle./
+
+== 4.11 Problem
+P To inscribe a regular pentagon in a given circle (_ABCDE_).
+S Construct an isosceles triangle [X.], having each base angle double the vertical angle, and inscribe in the given circle a triangle _ABD_ equiangular to it. Bisect the angles _DAB_, _ABD_ by the lines _AC_, _BE_. Join _EA_, _ED_, _DC_, _CB_; /then the figure _ABCDE_ is a regular pentagon./
+D Because each of the base angles _BAD_, _ABD_ is double of the angle _ADB_, and the lines _AC_, _BE_ bisect them, the five angles _BAC_, _CAD_, _ADB_, _DBE_, _EBA_ are all equal; therefore the arcs on which they stand are equal; and therefore the five chords, _AB_, _BC_, _CD_, _DE_, _EA_ are equal. Hence the figure _ABCDE_ is equilateral.
+D Again, because the arcs _AB_, _DE_ are equal, adding the arc _BCD_ to both, the arc _ABCD_ is equal to the arc _BCDE_, and therefore [III. XXVII.] the angles _AED_, _BAE_, which stand on them, are equal. In the same manner it can be proved that all the angles are equal; therefore the figure _ABCDE_ is equiangular. /Hence it is a regular pentagon./
+
+== 4.12 Problem
+P To describe a regular pentagon about a given circle (_ABCDE_).
+S Let the five points _A_, _B_, _C_, _D_, _E_ on the circle be the vertices of any inscribed regular pentagon; at these points draw tangents _FG_, _GH_, _HI_, _IJ_, _JF_; /the figure _FGHIJ_ is a circumscribed regular pentagon./
+D Let _O_ be the centre of the circle. Join _OE_, _OA_, _OB_. Now, because the angles _A_, _E_ of the quadrilateral _AOEF_ are right angles [III. XVIII.], the sum of the two remaining angles _AOE_, _AFE_ is two right angles. In like manner the sum of the angles _AOB_, _AGB_ is two right angles; therefore the sum of _AOE_, _AFE_ is equal to the sum of _AOB_, _AGB_; but the angles _AOE_, _AOB_ are equal, because they stand on equal arcs _AE_, _AB_ [III. XXVII.]. Hence the angle _AFE_ is equal to _AGB_. In like manner the remaining angles of the figure _FGHIJ_ are equal. /Therefore it is equiangular./
+D Again, join _OF_, _OG_. Now the triangles _EOF_, _AOF_ have the sides _AF_, _FE_ equal [III. XVII.], and _FO_ common, and the base _AO_ equal to the base _EO_. Hence the angle _AFO_ is equal to _EFO_ [I. VIII.]. Therefore the angle _AFO_ is half the angle _AFE_. In like manner _AGO_ is half the angle _AGB_; but _AFE_ has been proved equal to _AGB_; hence _AFO_ is equal to _AGO_, and _FAO_ is equal to _GAO_, each being right, and _AO_ common to the two triangles _FAO_, _GAO_; hence [I. XXVI.] the side _AF_ is equal to _AG_; therefore _GF_ is double _AF_. In like manner _JF_ is double _EF_; but _AF_ is equal to _EF_; hence _GF_ is equal to _JF_. In like manner the remaining sides are equal; therefore the figure _FGHIJ_ is equilateral, and it has been proved equiangular. /Hence it is a regular pentagon./
+
+== 4.13 Problem
+P To inscribe a circle in a regular pentagon (_ABCDE_).
+S Bisect two adjacent angles _A_, _B_ by the lines _AO_, _BO_; /then _O_, the point of intersection of the bisectors, is the centre of the required circle./
+D Join _CO_, and let fall perpendiculars from _O_ on the five sides of the pentagon. Now the triangles _ABO_, _CBO_ have the side _AB_ equal to _BC_ (hyp.), and _BO_ common, and the angle _ABO_ equal to _CBO_ (const.). Hence the angle _BAO_ is equal to _BCO_ [I. IV.]; but _BAO_ is half _BAE_ (const.). Therefore _BCO_ is half _BCD_, and therefore _CO_ bisects the angle _BCD_. In like manner it may be proved that _DO_ bisects the angle _D_, and _EO_ the angle _E_.
+D Again, the triangles _BOF_, _BOG_ have the angle _F_ equal to _G_, each being right; and _OBF_ equal to _OBG_, because _OB_ bisects the angle _ABC_ (const.), and _OB_ common; hence [I. XXVI.] _OF_ is equal to _OG_. In like manner all the perpendiculars from _O_ on the sides of the pentagon are equal; hence the circle whose centre is _O_, and radius _OF_, will touch all the sides of the pentagon, /and will therefore be inscribed in it./
+C In the same manner a circle may be inscribed in any regular polygon.
+
+== 4.14 Problem
+P To describe a circle about a regular pentagon (_ABCDE_).
+S Bisect two adjacent angles _A_, _B_ by the lines _AO_, _BO_. /Then _O_, the point of intersection of the bisectors, is the centre of the required circle./
+D Join _OC_, _OD_, _OE_. Then the triangles _ABO_, _CBO_ have the side _AB_ equal to _BC_ (hyp.), _BO_ common, and the angle _ABO_ equal to _CBO_ (const.). Hence the angle _BAO_ is equal to _BCO_ [I. IV.]; but the angle _BAE_ is equal to _BCD_ (hyp.); and since _BAO_ is half _BAE_ (const.), _BCO_ is half _BCD_. Hence _CO_ bisects the angle _BCD_. In like manner it may be proved that _DO_ bisects _CDE_, and _EO_ the angle _DEA_. Again, because the angle _EAB_ is equal to _ABC_, their halves are equal. Hence _OAB_ is equal to _OBA_; therefore [I. VI.] _OA_ is equal to _OB_. In like manner the lines _OC_, _OD_, _OE_ are equal to one another and to _OA_. Therefore the circle described with _O_ as centre, and _OA_ as radius, will pass through the points _B_, _C_, _D_, _E_, /and be described about the pentagon./
+C In the same manner a circle may be described about any regular polygon.
+
+== 4.15 Problem
+P In a given circle (_ABCDEF_) to inscribe a regular hexagon.
+S Take any point _A_ in the circumference, and join it to _O_, the centre of the given circle; then with _A_ as centre, and _AO_ as radius, describe the circle _OBF_, intersecting the given circle in the points _B_, _F_. Join _OB_, _OF_, and produce _AO_, _BO_, _FO_ to meet the given circle again in the points _D_, _E_, _C_. Join _AB_, _BC_, _CD_, _DE_, _EF_, _FA_; /_ABCDEF_ is the required hexagon./
+D Each of the triangles _AOB_, _AOF_ is equilateral [I. I.]. Hence the angles _AOB_, _AOF_ are each one-third of two right angles; therefore _EOF_ is one-third of two right angles. Again, the angles _BOC_, _COD_, _DOE_ are [I. XV.] respectively equal to the angles _EOF_, _FOA_, _AOB_. Therefore the six angles at the centre are equal, because each is one-third of two right angles. Therefore the six chords are equal [III. XXIX.]. /Hence the hexagon is equilateral./
+D Again, since the arc _AF_ is equal to _ED_, to each add the arc _ABCD_; then the whole arc _FABCD_ is equal to _ABCDE_; therefore the angles _DEF_, _EFA_ which stand on these arcs are equal [III. XXVII.]. In the same manner it may be shown that the other angles of the hexagon are equal. Hence it is equiangular, /and is therefore a regular hexagon inscribed in the circle./
+C The side of a regular hexagon inscribed in a circle is equal to the radius.
+C If three alternate angles of the hexagon be joined, they form an inscribed equilateral triangle.
+
+== 4.16 Problem
+P To inscribe a regular polygon of fifteen sides in a given circle.
+S Inscribe a regular pentagon _ABCDE_ in the circle [XI.], and also an equilateral triangle _AGH_ [II.]. Join _CG_. /_CG_ is a side of the required polygon./
+D Since _ABCDE_ is a regular pentagon, the arc _ABC_ is two-fifths of the circumference; and since _AGH_ is an equilateral triangle, the arc _ABG_ is one-third of the circumference. Hence the arc _GC_, which is the difference between these two arcs, is equal to two-fifths less one-third, or one-fifteenth of the entire circumference; /and therefore, if chords equal to _GC_/ [I.] /be placed round the circle, we shall have a regular polygon of fifteen sides, or quindecagon, inscribed in it./
+

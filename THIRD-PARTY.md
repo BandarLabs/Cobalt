@@ -17,10 +17,11 @@ cargo metadata --format-version 1 --all-features
 | Selected licence | Crates |
 | --- | --- |
 | Apache-2.0 | dependencies that offer Apache-2.0 as an alternative, including `image`, `jpeg-decoder`, `http`, `rustls`, `libc`, `png`, `flate2`, `ttf-parser`, and their transitive dependencies |
-| MIT | `bytes`, `byteorder-lite`, `derive_more`, `dom_query`, `dom_smoothie`, `extended`, `gjson`, `html-escape`, `memchr`, `memoffset`, `new_debug_unreachable`, `nix`, `nom`, `phf`, `phf_shared`, `precomputed-hash`, `pulldown-cmark`, `pulldown-cmark-escape`, `qrcodegen`, `rustbus`, `simd-adler32`, `vt100`, `zip` |
+| MIT | `byteorder`, `bytes`, `byteorder-lite`, `derive_more`, `dom_query`, `dom_smoothie`, `extended`, `gjson`, `html-escape`, `lzma-rs`, `memchr`, `memoffset`, `new_debug_unreachable`, `nix`, `nom`, `phf`, `phf_shared`, `precomputed-hash`, `pulldown-cmark`, `pulldown-cmark-escape`, `qrcodegen`, `rustbus`, `simd-adler32`, `vt100`, `zip` |
 | Apache-2.0 and ISC | `ring` |
 | ISC | `rustls-webpki`, `untrusted` |
-| BSD-3-Clause | `rusty-opus`, `subtle` |
+| BSD-3-Clause | `rusty-opus`, `subtle`, `zstd`, `zstd-safe` and the Zstandard library it builds |
+| BSD-3-Clause and BSD-2-Clause | `zstd-sys` |
 | MPL-2.0 | `symphonia` and its `symphonia-*` crates; `cssparser`, `selectors`, `dtoa-short` |
 | CDLA-Permissive-2.0 | `webpki-roots` |
 | GPL-3.0-or-later | `shakmaty`, `kobo-stockfish` |
@@ -111,6 +112,22 @@ change, and the copy keeps both licences.
 | `grimoire` | Excerpts from the System Reference Document 5.1 and 5.2 by Wizards of the Coast LLC | Creative Commons Attribution 4.0 International; attribution is also included in the app |
 | `pubquiz` | Question packs the owner downloads from Open Trivia DB (the bundled questions are original) | Creative Commons Attribution-ShareAlike 4.0; the app carries `QUESTION-DATA-LICENSE.md` and stores it beside each cached pack |
 | `verses` | Short poems by Emily Dickinson, William Blake and Percy Bysshe Shelley | Public domain; source and publication year are retained with each poem |
+| `honeycomb` | Word lists made from ENABLE, 12dicts 6.0.2 by Alan Beale, and Google Books Ngram counts ranked by gwordlist; a published list of offensive words is used to leave words out | ENABLE and 12dicts are public domain; the Ngram counts are Creative Commons Attribution 3.0; the list of words left out is Creative Commons Attribution 4.0 |
+| `bookclock`, `characters`, `chessbooks`, `crossstitch`, `cryptograms`, `euclid`, `instalments`, `parallel`, `plays`, `recipebox`, `shortstories` | Texts and pictures from Project Gutenberg. Each app's `README.md` lists its ebook numbers, authors and translators, and what was changed | Public domain in the United States |
+| `dailyoffice` | The Book of Common Prayer (1979) and the World English Bible Updated from eBible.org | Public domain, as stated by their publishers; "World English Bible" is a trademark of eBible.org |
+| `go` | Old problems, 19 game records and 6 from a book of 1908, listed in its `THIRD-PARTY.md` | MIT for the copied collections; the books are public domain |
+| `instalments` | Magazine names and years of first printing from At the Circulating Library: A Database of Victorian Fiction, 1837 to 1901, by Troy J. Bassett, shortened | Creative Commons Attribution 4.0 |
+| `japanesereader` | Entries from JMdict and KANJIDIC by the Electronic Dictionary Research and Development Group, shortened and put in another order | Creative Commons Attribution-ShareAlike 4.0, which the adapted files keep |
+| `japanesereader` | Stroke shapes and parts from KanjiVG, copyright 2009 to 2013 Ulrich Apel, with the curves rewritten | Creative Commons Attribution-ShareAlike 3.0, which the adapted files keep |
+| `japanesereader` | Ten stories from Aozora Bunko, listed in its `README.md` | Public domain |
+| `knownwords` | Stories from the French, Spanish, German, Italian and Portuguese Wikisource, with the revisions in its `README.md` | Public domain |
+| `openpapers` | Two whole papers and ten search results, credited in its `README.md` | Creative Commons Attribution 4.0 or CC0, as marked on each |
+| `pictureschedule` | Mulberry Symbols, listed in its `THIRD-PARTY.md` | Creative Commons Attribution-ShareAlike 4.0 |
+| `reference` | 51 articles about knots from the English Wikipedia, shortened | Creative Commons Attribution-ShareAlike 4.0; every article ends with a link to its original |
+| `solitaire`, `mahjong` (`kobo-pieces`) | Court cards by Dmitry Fomin from Wikimedia Commons, and tile faces from riichi-mahjong-tiles by FluffyStuff, both redrawn in greys | CC0 1.0 |
+| `sokoban` | Levels from Microban I to IV by David W. Skinner | May be freely distributed provided they remain properly credited; the app names him |
+| `starchart` | Stars, deep sky objects, constellation figures and places, listed in its `THIRD-PARTY.md` | Creative Commons Attribution-ShareAlike 4.0, BSD 3-Clause and public domain, as listed there |
+| `calendar`, `dayboard` (`kobo-ics`) | Time zone rules from the tz database, release 2026f, shortened (`crates/kobo-ics/src/zones.txt`) | Public domain |
 | Runtime (`kobo-ui`) | Desk wallpaper photographs and artwork, [credits and feed terms](licenses/WALLPAPERS.md#desk-editions) | The Met Open Access (CC0), US National Archives, NASA and mission partner media terms |
 | Runtime (`kobo-ui`) | The Moon's near side, 128 pixels square (`crates/kobo-ui/src/wallpaper/near-side.grey`), drawn on the Moons sleep wallpapers. Projected as seen from Earth from the 1024 by 512 colour map in NASA's CGI Moon Kit (Scientific Visualization Studio, from Lunar Reconnaissance Orbiter Camera data), reduced to grey and its contrast stretched | Public domain, as a work of NASA |
 
@@ -156,6 +173,7 @@ the artifacts that contain them.
 | Font | Licence | File |
 | --- | --- | --- |
 | Atkinson Hyperlegible (Regular and Bold, with a plain zero) | SIL Open Font License 1.1 | `crates/kobo-text/fonts/LICENSE-AtkinsonHyperlegible.txt`; the change in `licenses/SOURCE-AtkinsonHyperlegible.md` |
+| Cobalt Mincho (subsets of Noto Serif JP, in `japanesereader`) | SIL Open Font License 1.1 | `apps/japanesereader/data/CobaltMincho-OFL.txt` |
 | DejaVu Sans Mono | Bitstream Vera and Arev fonts licence | `crates/kobo-text/fonts/LICENSE-DejaVu.txt` |
 | Literata (Regular, SemiBold and Italic, Latin subset) | SIL Open Font License 1.1 | `crates/kobo-text/fonts/LICENSE-Literata.txt`; subset recipe in `licenses/SOURCE-Literata.md` |
 | Noto Sans Bengali, Gujarati, Gurmukhi, Kannada, Malayalam, Tamil and Telugu | SIL Open Font License 1.1 | `crates/kobo-text/fonts/indic/OFL.txt` and `crates/kobo-text/fonts/indic/README.md` |
@@ -257,6 +275,13 @@ The example applications talk to services this project does not own.
 | `pubquiz` | Open Trivia DB | Public question-pack API; returned question content is CC-BY-SA-4.0 |
 | `readlater` | Wallabag API | Owner-supplied or hosted service; Wallabag is MIT licensed |
 | `rss-miniflux` | Miniflux API | Owner-supplied or hosted service; Miniflux is Apache-2.0 licensed |
+| `calendar`, `dayboard` | Calendar feeds | Owner-supplied HTTPS addresses in the iCalendar format |
+| `featured` | Wikipedia and Wikimedia Commons | Public, unauthenticated, with a user agent that names Cobalt; each text and picture keeps its own licence, shown beside it |
+| `morningpaper` | News sites' own feeds | Public feeds; the articles belong to their publishers |
+| `oldnews` | Library of Congress newspaper pictures and text | Public, unauthenticated |
+| `openpapers` | Europe PMC and the PubMed Central open access files | Public, unauthenticated; only papers whose licence allows changes are opened |
+| `readinglog` | Open Library | Public, unauthenticated |
+| `rfcs` | RFC Editor | Public, unauthenticated |
 
 None of them is paid for or rate-limit-exempt. An application that hammers
 them is your responsibility, not theirs.

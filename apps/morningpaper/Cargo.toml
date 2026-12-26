@@ -1,0 +1,23 @@
+[package]
+name = "kobo-morningpaper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-bookview = { path = "../../crates/kobo-bookview" }
+kobo-doc = { path = "../../crates/kobo-doc" }
+kobo-html = { path = "../../crates/kobo-html" }
+kobo-image = { path = "../../crates/kobo-image" }
+kobo-inbox = { path = "../../crates/kobo-inbox" }
+kobo-json = { path = "../../crates/kobo-json" }
+kobo-opml = { path = "../../crates/kobo-opml" }
+kobo-read = { path = "../../crates/kobo-read" }
+kobo-sdk = { path = "../../crates/kobo-sdk" }
+kobo-text = { path = "../../crates/kobo-text" }
+kobo-xml = { path = "../../crates/kobo-xml" }
+
+[lints]
+workspace = true

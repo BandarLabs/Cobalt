@@ -1,0 +1,29 @@
+from: ^Chapter I\.$
+tenths: yes
+
+Peter Halket; Trooper Peter Halket; Halket; Peter
+A young trooper of the Chartered Company, lost and alone by a fire at night.
+> Trooper Peter Halket's fire
+> Chartered Company
+" It was a dark night; a chill breath was coming from the east; not enough to disturb the blaze of Trooper Peter Halket's fire, yet enough to make it quiver.
+
+The stranger
+A man in a strange dress who comes to the fire and talks with Halket until morning.
+> eyeing the stranger's dress carefully
+
+Halket's mother [His mother]
+A washerwoman in an English village.
+> his mother had made for him
+> wash
+
+The Captain {the Captain}
+The officer of Halket's troop.
+> the Captain
+
+The Colonial {the Colonial}
+A big trooper born in the colony.
+> the Colonial
+
+The Englishman {said the Englishman}
+A trooper who has been to see the Captain about Halket.
+> said the Englishman

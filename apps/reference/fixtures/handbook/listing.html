@@ -1,0 +1,31 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light">
+<head>
+<meta charset="UTF-8">
+<title>A long line of code - Route handbook</title>
+<meta name="description" content="A three-page manual that the drive route sends.">
+<script>window.playground_line_numbers = false;</script>
+</head>
+<body>
+<nav id="sidebar"><div class="sidebar-scrollbox"><mdbook-sidebar-scrollbox></mdbook-sidebar-scrollbox></div></nav>
+<div id="page-wrapper" class="page-wrapper">
+<div id="menu-bar" class="menu-bar sticky"><h1 class="menu-title">Route handbook</h1></div>
+<div id="content" class="content">
+<main>
+<h1 id="a-long-line-of-code"><a class="header" href="#a-long-line-of-code">A long line of code</a></h1>
+<p>A line wider than the page goes on below, after an arrow.</p>
+<pre><code class="language-sh"><span class="hljs-comment"># Send the folder this page is in.</span>
+kobo send apps/reference/fixtures/handbook --to reference --sim
+if [ "$STATUS" -eq 0 ]; then echo "the handbook was sent to the simulator and can be opened"; fi
+</code></pre>
+<h2 id="exit-status"><a class="header" href="#exit-status">Exit status</a></h2>
+<div class="table-wrapper"><table><thead><tr><th>Status</th><th>Meaning</th></tr></thead><tbody>
+<tr><td>0</td><td>Sent</td></tr>
+<tr><td>1</td><td>Not sent</td></tr>
+</tbody></table></div>
+</main>
+<nav class="nav-wrapper" aria-label="Page navigation"><a rel="next" href="#">Next</a></nav>
+</div>
+</div>
+</body>
+</html>

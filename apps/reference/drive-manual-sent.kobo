@@ -1,0 +1,26 @@
+# A folder of built documentation goes from the computer to the page.
+wait-for kobo send FOLDER
+companion send apps/reference/fixtures/handbook --to reference --sim
+tap Check for new files
+wait-for Route handbook
+expect Manual, 14 KB
+clean
+shot manual-sent
+tap Route handbook
+wait-for About this handbook
+expect Examples
+clean
+shot manual-sent-contents
+tap Examples
+wait-for 1. A long line of code
+tap 1. A long line of code
+wait-for goes on below
+wait-idle
+clean
+shot manual-sent-code
+# Turning past the end of a page goes to the next in the contents.
+page next
+wait-for Pictures are shrunk
+wait-idle
+clean
+shot manual-sent-picture

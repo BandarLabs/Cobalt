@@ -1,0 +1,8 @@
+with: rules
+heading: ^CHAPTER [IVX]+\.$
+part: = 15
+known: Council Central Anarchist
+
+Sunday; The President; President Sunday
+The President of the Central Anarchist Council.
+> the President of the Central Anarchist Council

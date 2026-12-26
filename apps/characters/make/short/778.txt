@@ -1,0 +1,9 @@
+with: rules
+heading: ^CHAPTER \d+
+part: = 11
+
+The Psammead; The Sand-fairy; The Sammyadd
+" do you mean to tell me seriously you don't know a Psammead when you see one?
+
+The Lamb; The Baby
+" He was the baby, and they called him that because 'Baa' was the first thing he ever said.

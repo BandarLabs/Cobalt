@@ -1,0 +1,39 @@
+# The last 10×10 puzzle, which takes the most work, from its first star to its last.
+wait-for-id game-more
+tap-id auto-dots
+tap-id game-more
+tap-id game-new
+wait-for Easiest first
+tap-id side-10
+wait-idle
+tap-id page-next
+tap-id page-next
+tap-id puzzle-159
+wait-for 10×10 · Hard 12
+tap-id cell-4
+tap-id cell-7
+tap-id cell-10
+tap-id cell-19
+tap-id cell-22
+tap-id cell-26
+tap-id cell-34
+tap-id cell-38
+tap-id cell-41
+tap-id cell-46
+tap-id cell-53
+wait-idle
+clean
+shot mid-159
+tap-id cell-59
+tap-id cell-61
+tap-id cell-67
+tap-id cell-73
+tap-id cell-75
+tap-id cell-80
+tap-id cell-88
+tap-id cell-92
+tap-id cell-95
+wait-for Solved
+expect Hard 12
+clean
+shot end-159

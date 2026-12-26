@@ -1,0 +1,257 @@
+Anna Pavlovna Scherer; Anna Pavlovna; Annette
+A maid of honour and favourite of the Empress, who gives evening receptions in Petersburg.
+> maid of honor and favorite of the Empress
+> tonight between 7 and 10
+
+Prince Vasili Kuragin; Prince Vasili
+A man of high rank and importance at court. Hippolyte, Anatole and Helene are his children.
+> a man of high rank and importance
+> Hippolyte is at least a quiet fool
+> Prince Vasili's daughter, the beautiful Helene
+
+Hippolyte
+Prince Vasili's elder son. His father calls him a quiet fool.
+> Hippolyte is at least a quiet fool
+
+Anatole Kuragin; Anatole
+Prince Vasili's younger son. His father calls him an active fool.
+> I don't speak of Anatole, your youngest
+> Anatole is an active one
+
+Helene {the beautiful Helene}; Lelya
+Prince Vasili's daughter, known for her beauty.
+> Prince Vasili's daughter, the beautiful Helene
+
+Pierre Bezukhov; Pierre; Monsieur Pierre
+A stout young man, the illegitimate son of Count Bezukhov, new to society.
+> This stout young man was an illegitimate son of Count Bezukhov
+
+Count Bezukhov {an illegitimate son of Count Bezukhov}
+A grandee of Catherine's time, dying in Moscow. Pierre is his son.
+> a well-known grandee of Catherine's time who now lay dying in Moscow
+
+Prince Andrew Bolkonski; Prince Andrew; Andrusha
+Lise's husband, an aide-de-camp of Kutuzov's. Handsome, and weary of society.
+> an aide-de-camp of Kutuzov's and will be here tonight
+> He was a very handsome young man, of medium height
+> the little princess' husband
+
+Lise Meinen; Lise; little princess
+Prince Andrew's young wife, who is expecting a child.
+> he married Lise Meinen lately
+> being pregnant did not go to any large gatherings
+> Prince Andrew Bolkonski, the little princess' husband
+
+Prince Nicholas Bolkonski; Prince Bolkonski {the well-known Prince Bolkonski who had to retire}
+Father of Prince Andrew and Princess Mary. A retired general, rich, clever and hard, who lives in the country.
+> the well-known Prince Bolkonski who had to retire from the army
+> Paul had exiled him to his country estate
+
+Princess Mary Bolkonskaya; Princess Mary; Mary Bolkonskaya; Marie {You know they've come, Marie?}; Countess Mary
+Prince Andrew's sister, who lives in the country with her strict father.
+> The poor girl is very unhappy. She has a brother
+> with his daughter, Princess Mary, and her companion
+
+Kutuzov; Michael Ilarionovich Kutuzov
+Commander in chief of the Russian army abroad in 1805.
+> Braunau was the headquarters of the commander in chief, Kutuzov
+
+Anna Mikhaylovna; Princess Drubetskaya
+Boris's mother. Of one of the best families in Russia, poor, and tireless in asking favours for her son.
+> belonging to one of the best families in Russia, but she was poor
+> How about my son Boris, Prince?
+
+Boris Drubetskoy; Boris
+Anna Mikhaylovna's son, tall and fair, an officer.
+> Boris, the officer, Anna Mikhaylovna's son
+> Boris was tall and fair
+
+Dolokhov
+An officer of the Semenov regiment, a gambler and duellist, who lives with Anatole.
+> an officer of the Semenov regiment, a notorious gambler and duelist, who was living with Anatole
+
+Countess Rostova
+Wife of Count Ilya Rostov, and mother of Vera, Nicholas, Natasha and Petya. She keeps a big house in Moscow.
+> the Countess Rostova's big house on the Povarskaya
+> Ilya Rostov who married Nataly Shinshina
+> little Petya, his youngest boy
+> She is my youngest girl
+
+Count Ilya Rostov; Ilya Rostov; Count Rostov
+Head of the Rostov family in Moscow, a generous host.
+> That is, with Ilya Rostov who married Nataly Shinshina
+> the count's eldest son
+> he would call Dmitri Vasilevich
+
+Natasha; Natasha Rostova; Natalie {What do you think of Natalie?}
+The Rostovs' younger daughter, thirteen when the book opens.
+> She is my youngest girl
+> a girl of thirteen, hiding something
+
+Nicholas Rostov; Nicholas {Nicholas, the undergraduate, the count's eldest son}; Nikolenka {"Nikolenka... a letter}; Rostov {turned to young Rostov}
+The Rostovs' eldest son, who leaves the university to join the hussars.
+> Nicholas, the undergraduate, the count's eldest son
+> Cadet Rostov
+
+Sonya
+Count Rostov's niece, brought up with his children. Slender and dark, and fond of Nicholas.
+> Sonya, the count's fifteen-year-old niece
+> Sonya was a slender little brunette
+> had stabbed the heart of Sonya
+
+Vera {the handsome elder daughter, Countess Vera}
+The Rostovs' elder daughter, good-looking and hard to like.
+> the handsome elder daughter, Countess Vera
+
+Petya {little Petya, his youngest boy}
+The Rostovs' youngest child.
+> little Petya, his youngest boy
+
+Berg
+An officer who pays attention to Vera.
+> We don't interfere with you and Berg
+> Go and flirt with Berg as much as you please
+
+Julie Karagina; Julie
+A young lady of Moscow.
+> Julie Karagina turned to young Rostov
++ A young lady of Moscow, and a friend Princess Mary writes to.
+> Princess Mary wrote to her friend Julie Karagina
+
+Marya Dmitrievna Akhrosimova; Marya Dmitrievna
+A Moscow lady known for common sense and plain speaking, called the terrible dragon.
+> known in society as le terrible dragon
+> common sense and frank plainness of speech
+
+Shinshin
+An old bachelor, the countess's cousin, known in Moscow for his sharp tongue.
+> This was an old bachelor, Shinshin, a cousin of the countess'
+
+Catiche
+The eldest of the three princesses, Count Bezukhov's nieces, who live in his house.
+> have a talk about business, Catiche
+
+Mademoiselle Bourienne
+Princess Mary's French companion.
+> her companion, Mademoiselle Bourienne
+
+Tikhon
+Old Prince Bolkonski's servant, who keeps the order of his day.
+> Old Tikhon, wearing a wig
+
+Michael Ivanovich {the prince has been scolding Michael Ivanovich}
+The architect on old Prince Bolkonski's estate, who dines at his table.
+> the architect
+> the prince has been scolding Michael Ivanovich
+
+Nesvitski
+A stout, good-humoured staff officer, a comrade of Prince Andrew's.
+> Beside him was his comrade Nesvitski, a tall staff officer, extremely stout
+
+Zherkov
+A hussar cornet, once one of Dolokhov's wild set.
+> belonged to the wild set led by Dolokhov
+
+Timokhin
+A red-nosed infantry captain in Dolokhov's regiment.
+> the red-nosed captain who had been reprimanded
+
+Denisov; Vaska Denisov
+A cavalry captain, Nicholas Rostov's squadron commander, who shares his quarters.
+> had lived with the squadron commander
+
+Telyanin
+A small officer in Denisov's squadron, disliked by the others.
+> a small officer of the same squadron
+> I don't like that fellow
+
+Lavrushka
+Denisov's orderly, known to the whole regiment as a rogue.
+> Denisov's orderly, whom all the regiment knew for a rogue
+
+Bilibin
+A Russian diplomat known for his wit, a friend of Prince Andrew's.
+> a Russian acquaintance of his in the diplomatic service
+
+Bagration; Prince Bagration
+A Russian general, commander of the rear guard.
+> orderly officer to Prince Bagration
+> the commander of the rear guard
+
+Tushin
+A small artillery captain with kindly eyes, met without his boots.
+> as an artillery officer you would set a good example, yet here you are without your boots
+> large, intelligent, kindly eyes
+
+Alpatych; Yakov Alpatych
+Overseer of the Bolkonskis' estate.
+> would have hit Alpatych, the overseer
+
+Count Rostopchin; Rostopchin
+A leading man in Moscow society.
+> The men who set the tone in conversation
+
+Praskovya Savishna
+Princess Mary's old nurse.
+> her old nurse, Praskovya Savishna
+
+Iogel
+A dancing master in Moscow, who gives balls for the young.
+> Iogel (the dancing master) gave for his pupils
+
+Joseph Alexeevich Bazdeev; Bazdeev; Joseph Alexeevich
+An old man met on the road, one of the best-known Freemasons.
+> had been one of the best-known Freemasons
+
+Willarski; Count Willarski
+A Freemason in Petersburg.
+> Hand this to Count Willarski
+> as our Order can bestow
+
+Speranski
+A reformer at the height of his fame in 1809.
+> the youthful Speranski was at the zenith of his fame
+
+Mitenka
+Steward of the Rostovs' affairs.
+> Mitenka's management of affairs
+
+Dessalles
+The tutor Prince Andrew brought from abroad for his son.
+> whom he had brought from abroad to be his son's tutor
+
+Metivier
+A fashionable French doctor in Moscow.
+> a French doctor—Metivier
+
+Balaga
+A troyka driver who works for Dolokhov and Anatole.
+> Balaga was a famous troyka driver who had known Dolokhov and Anatole
+
+Balashev; General Balashev
+An adjutant general close to the Emperor Alexander.
+> one of those in closest attendance on the Emperor
+
+Ilyin
+A young officer in Nicholas Rostov's regiment, under his protection.
+> a young officer named Ilyin, his protege
+
+Dron
+Village elder at Bogucharovo, Prince Andrew's estate.
+> Dron the village elder
+
+Ramballe
+A French captain in Moscow.
+> captain of the 13th Light Regiment
+
+Platon Karataev; Platon; Karataev
+A soldier of peasant birth, met as a prisoner in Moscow.
+> My name is Platon, and the surname is Karataev
+
+Napoleon; Bonaparte; Buonaparte
+Ruler of the French, and the talk of every drawing room.
+> decided that Buonaparte has burnt his boats
+
+Emperor Alexander; Alexander I
+Emperor of Russia.
+> the Emperor Alexander's loftiness of soul

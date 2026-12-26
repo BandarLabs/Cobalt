@@ -1,0 +1,101 @@
+heading: ^(Letter 1|Chapter ([2-9]|1\d|2\d))$
+part: = 24
+known: Frankenstein Pole
+
+Robert Walton; Captain Walton; R. Walton
+The master of a ship bound for the North Pole, who writes home to his sister.
+> I shall satiate my ardent curiosity with the sight of a part of the world never before visited
+> Your affectionate brother, Robert Walton
+" I shall satiate my ardent curiosity with the sight of a part of the world never before visited, and may tread a land never before imprinted by the foot of man.
+
+Mrs. Saville
+Walton's sister in England, to whom he writes.
+> To Mrs. Saville, England
+> My dear Sister
+
+Victor Frankenstein [Victor]; Frankenstein; M. Frankenstein; The stranger
+Taken on board half frozen from a sledge on the ice. He tells Walton the story of his life.
+> His limbs were nearly frozen
+> On perceiving me, the stranger addressed me in English
+" On perceiving me, the stranger addressed me in English, although with a foreign accent.
+" I have a pretty present for my Victor—tomorrow he shall have it.
+
+The creature; The monster; The fiend; The dæmon; The wretch
+A being of gigantic stature, seen driving a sledge over the ice.
+> a being which had the shape of a man, but apparently of gigantic stature
++ The being Frankenstein makes and brings to life.
+> I beheld the wretch—the miserable monster whom I had created
+" a being which had the shape of a man, but apparently of gigantic stature, sat in the sledge and guided the dogs.
+" I saw the dull yellow eye of the creature open; it breathed hard, and a convulsive motion agitated its limbs.
+
+Alphonse Frankenstein [My father]
+Victor's father, for many years a magistrate of Geneva.
+> filled several public situations with honour and reputation
+> Geneva
+" My father loved Beaufort with the truest friendship
+
+Caroline Beaufort [Caroline Beaufort]; Caroline; My mother
+Victor's mother, the daughter of a merchant who had lost his money.
+> But Caroline Beaufort possessed a mind of an uncommon mould
+> a merchant who, from a flourishing state, fell, through numerous mischances, into poverty
+" Caroline Beaufort possessed a mind of an uncommon mould, and her courage rose to support her in her adversity.
+
+Elizabeth Lavenza; Elizabeth
+An orphan brought up with Victor.
+> Elizabeth Lavenza became the inmate of my parents' house
+> orphan
+" Elizabeth Lavenza became the inmate of my parents' house—my more than sister—the beautiful and adored companion of all my occupations and my pleasures.
+
+Henry Clerval; Clerval; Henry
+Victor's friend from school, the son of a merchant of Geneva.
+> Henry Clerval was the son of a merchant of Geneva
+> I was indifferent, therefore, to my school-fellows in general
+" Henry Clerval was the son of a merchant of Geneva.
+
+M. Krempe; Professor Krempe
+Professor of natural philosophy at Ingolstadt.
+> first to M. Krempe, professor of natural philosophy
+" He was an uncouth man, but deeply imbued in the secrets of his science.
+
+M. Waldman
+Professor of chemistry at Ingolstadt.
+> M. Waldman, a fellow professor, would lecture upon chemistry
+
+Justine Moritz; Justine
+She was taken into the Frankensteins' house at twelve years old, and is a servant there.
+> Do you remember on what occasion Justine Moritz entered our family?
+> when Justine was twelve years of age
+> learned the duties of a servant
+
+Ernest
+Victor's brother.
+> How pleased you would be to remark the improvement of our Ernest!
+" How pleased you would be to remark the improvement of our Ernest!
+
+William
+Victor's youngest brother, a child.
+> little darling William
+" I must say also a few words to you, my dear cousin, of little darling William.
+
+Felix
+The young man of the cottage beside which the creature hides.
+> and the youth Felix, brother, or son
+
+Agatha
+Felix's sister.
+> The girl was called sister or Agatha
+
+De Lacey; The old man
+Agatha and Felix's father, of a good family in France.
+> He was descended from a good family in France
+> The name of the old man was De Lacey
+" The name of the old man was De Lacey.
+
+Safie
+She comes to the cottage on horseback, and is taught its language there.
+> Good night sweet Safie
+> a lady on horseback
+
+Mr. Kirwin
+An Irish magistrate.
+> Mr. Kirwin is a magistrate

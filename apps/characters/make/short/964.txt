@@ -1,0 +1,51 @@
+with: rules
+tenths: yes
+from: ^How Robin Hood Came to Be an Outlaw$
+
+Little John; John Little; John
+" Little John shall thou be called henceforth, and Little John shall it be.
+
+Will Stutely; Stutely
+" Then Will Stutely, who loved a good jest, spoke up.
+
+Will Scarlet; Scarlet; Will Gamwell
+" Will Scarlet, the name fitteth thee well.
+
+The Sheriff of Nottingham; The Sheriff
+" Now the Sheriff of Nottingham swore that he himself would bring this knave Robin Hood to justice
+
+Friar Tuck; The Curtal Friar
+" others still again call me simple Friar Tuck.
+
+Allan a Dale; Allan
+" For many a day he sang ballads to the band, until the famous Allan a Dale joined them, before whose sweet voice all others seemed as harsh as a raven's
+
+Arthur a Bland
+" thou canst never make Arthur a Bland cry 'A mercy.'
+
+Midge; The Miller's son
+" Alas, sir, I am Midge, the Miller's son,
+
+Guy of Gisbourne
+" Well he knew of this Guy of Gisbourne, and of all the bloody and murderous deeds that he had done in Herefordshire
+
+The Bishop of Hereford; The Bishop
+" The first was the Bishop of Hereford, and a fine figure he cut, I wot.
+
+King Henry
+" Behind these came stout King Henry upon a dapple-gray stallion, with his Queen beside him upon a milk-white palfrey.
+
+Queen Eleanor
+" In London King Henry and his fair Queen Eleanor held their court
+
+King Richard
+" King Henry had died and King Richard had come to the crown that fitted him so well
+
+Sir Richard of the Lea; Sir Richard o' the Lea
+" Then Robin brought forward Sir Richard of the Lea.
+
+Wat o' the Crabstaff; The Tinker
+" loudest of all laughed the Tinker, and he sang more sweetly than any of the rest.
+
+The Prior of Emmet
+" Beside the Bishop rode the Prior of Emmet upon a mincing palfrey.

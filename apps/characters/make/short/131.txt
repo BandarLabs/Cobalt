@@ -1,0 +1,44 @@
+with: rules
+tenths: yes
+from: ^In the Similitude of a Dream$
+
+Christian
+" I will be no companion of such misled, fantastical fellows.
+
+Faithful
+" I asked him his name, and he told me it was Faithful.
+
+Apollyon
+" he espied a foul fiend coming over the field to meet him; his name is Apollyon.
+
+Giant Despair
+" Now, Giant Despair had a wife, and her name was Diffidence.
+
+Diffidence
+" the old Giant wondered, that he could neither by his blows nor his counsel bring them to an end.
+
+Talkative
+" His name is Talkative; he dwelleth in our town.
+
+Ignorance
+" Here, therefore, they met with a very brisk lad, that came out of that country; and his name was Ignorance.
+
+Good-will
+" At last there came a grave person to the gate, named Good-will, who asked who was there?
+
+Little-faith
+" The name of the man was Little-faith, but a good man, and he dwelt in the town of Sincere.
+
+Atheist
+" His name was Atheist, and he asked them whither they were going.
+
+Vain-confidence
+" espied a man walking as they did, (and his name was Vain-confidence)
+
+Mistrust
+" Yes, said Mistrust, for just before us lie a couple of lions in the way
+
+Lord Hate-good
+
+Formalist
+" The name of the one was Formalist, and the name of the other Hypocrisy.

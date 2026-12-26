@@ -1,0 +1,241 @@
+Dorothea Brooke; Dorothea; Miss Brooke; Dodo
+An orphan of nearly twenty who lives with her uncle at Tipton Grange. Clever, earnest and full of plans.
+> Miss Brooke had that kind of beauty
+> in his niece Dorothea
+> Tipton Grange
+
+Celia
+Dorothea's younger sister, with more common sense.
+> her sister Celia had more common-sense
+
+Mr. Brooke
+Dorothea and Celia's uncle and guardian, a bachelor of rambling opinions.
+> too rambling habit of mind
+> in his niece Dorothea
+
+Sir James Chettam; Sir James
+A baronet and neighbour, who often comes to dine.
+> Sir James Chettam was going to dine at the Grange
+> baronet
+
+Edward Casaubon; Mr. Casaubon; Casaubon
+A clergyman of great learning, long at work on a book.
+> the Reverend Edward Casaubon, noted in the county as a man of profound learning
+
+Mrs. Cadwallader
+The Rector's wife, sharp-tongued and careful of money.
+> Mrs. Cadwallader the Rector's wife
+
+Mr. Cadwallader
+The Rector, an easy-going man who loves fishing.
+> the study, where all the fishing tackle hung
+
+Tantripp
+The Miss Brookes' maid.
+> When Tantripp was brushing my hair
+
+Lady Chettam
+Sir James's mother.
+> Lady Chettam had not yet returned
+> his mother
+
+Will Ladislaw; Ladislaw
+Mr. Casaubon's young second cousin, who has not settled to any profession.
+> let me introduce to you my cousin, Mr. Ladislaw
+> a second cousin: the grandson, in fact
+
+Mr. Tucker
+The curate at Lowick.
+> Mr. Tucker was the middle-aged curate
+
+Tertius Lydgate; Lydgate; Mr. Lydgate; Tertius
+A young surgeon, new to Middlemarch, of good family and with ideas of reform.
+> Tell me about this new young surgeon, Mr. Lydgate
+> He is a gentleman
+
+Mr. Standish
+An old lawyer to the landed families.
+> Mr. Standish, the old lawyer
+
+Mr. Vincy
+The mayor of Middlemarch, a manufacturer.
+> Mr. Vincy, the mayor, a florid man
+> manufactur
+
+Mrs. Vincy; Lucy {It will worret you to death, Lucy}
+The mayor's wife, cheerful and indulgent to her children.
+> Mrs. Vincy
+> admiringly at her daughter
+
+Rosamond Vincy; Rosamond
+The Vincys' daughter, the beauty of Middlemarch.
+> Rosamond Vincy, who had excellent taste in costume
+
+Fred Vincy; Fred
+The Vincys' eldest son, back from college with no degree and no plans.
+> Knock at Mr. Fred's door again
+> degree
+
+Mr. Bulstrode; Nicholas Bulstrode; Bulstrode
+A banker, strictly religious.
+> Mr. Bulstrode, the banker
+
+Mrs. Bulstrode; Harriet {And when you married Harriet}
+The banker's wife and Mr. Vincy's sister.
+> Mrs. Bulstrode is Mr. Vincy's own sister
+
+Mr. Chichely
+A middle-aged bachelor, fond of coursing.
+> Mr. Chichely, a middle-aged bachelor and coursing celebrity
+
+Mr. Featherstone; Peter Featherstone
+A rich old widower at Stone Court. His second wife was Mrs. Vincy's sister.
+> Mrs. Vincy's sister had been second wife to rich old Mr. Featherstone
+> Stone Court
+
+Mary Garth
+A plain, sensible young woman who keeps house for old Mr. Featherstone.
+> Mary Garth can bear being at Stone Court
+
+Mr. Wrench
+The Vincys' doctor.
+> Mr. Wrench, medical attendant to the Vincy family
+
+Mrs. Waule
+Mr. Featherstone's sister.
+> That is Mrs. Waule's gig
+> his sister
+
+Solomon Featherstone; Solomon
+Mr. Featherstone's brother.
+> My brother Solomon tells me
+
+Camden Farebrother; Mr. Farebrother
+The Vicar of a town parish, pleasant and poor.
+> The building stands in Mr. Farebrother's parish
+> The Rev. Camden Farebrother
+
+Mr. Tyke
+A clergyman Mr. Bulstrode wants for hospital chaplain.
+> the appointment of a chaplain—of Mr. Tyke
+
+Dr. Sprague
+One of the two physicians in Middlemarch.
+> Dr. Sprague and Dr. Minchin, the two physicians
+
+Dr. Minchin
+One of the two physicians in Middlemarch.
+> Dr. Sprague and Dr. Minchin, the two physicians
+
+Laure; Madame Laure
+A French actress in Lydgate's past.
+> The legal investigation ended in Madame Laure's release
+> actress
+
+Mrs. Plymdale
+A Middlemarch lady with a son to settle.
+> Mrs. Plymdale thought that Rosamond had been educated to a ridiculous pitch
+
+Mrs. Farebrother
+The Vicar's mother.
+> Mrs. Farebrother, the Vicar's white-haired mother
+
+Miss Noble
+Mrs. Farebrother's sister, a tiny old lady.
+> Miss Noble, her sister, a tiny old lady of meeker aspect
+
+Miss Winifred Farebrother; Miss Winifred
+The Vicar's elder sister.
+> Miss Winifred Farebrother, the Vicar's elder sister
+
+Mr. Hawley
+A lawyer, known for his bad language.
+> Mr. Hawley, whose bad language was notorious
+
+Mr. Toller
+A long-established medical man.
+> The long-established practitioners, Mr. Wrench and Mr. Toller
+
+Mr. Hackbutt
+A rich tanner, given to speeches.
+> Mr. Hackbutt, a rich tanner of fluent speech
+
+Mr. Powderell
+A retired ironmonger.
+> old Mr. Powderell, a retired iron-monger
+
+Naumann; Adolf Naumann
+A German painter in Rome, Will Ladislaw's friend.
+> Confound you, Naumann!
+> German
+
+Caleb Garth
+Mary's father, who manages land and buildings, honest and careless of money.
+> at once the poorest and the kindest—namely, Caleb Garth
+
+Mrs. Garth; Susan {Oh, I didn't tell you, Susan}
+Mary's mother, once a teacher.
+> Mrs. Garth had been a teacher before
+
+Mr. Bambridge; Bambridge
+A horse-dealer.
+> Mr. Bambridge, a horse-dealer of the neighborhood
+
+Mr. Horrock
+A horse doctor who gives little away.
+> In Mr. Horrock there was certainly an apparent unfathomableness
+> vet
+
+Ben {seemed to distract Ben}
+The Garths' younger boy.
+> Ben, an energetic young male with a heavy brow
+
+Letty
+The Garths' younger girl.
+> said Letty, with an air of superiority
+
+Christy
+The Garths' eldest son, studying in Scotland.
+> Christy, the boy next to her, was getting cheap learning and cheap fare in Scotland
+
+Ned Plymdale; Mr. Ned Plymdale
+Mrs. Plymdale's son, thought one of the good matches in the town.
+> one of the good matches in Middlemarch
+
+Borthrop Trumbull; Mr. Trumbull
+An auctioneer, related to Mr. Featherstone.
+> Mr. Borthrop Trumbull, a distinguished bachelor and auctioneer
+
+Jonah Featherstone; Brother Jonah; Jonah {Brother Jonah}
+A poor brother of Mr. Featherstone's.
+> Brother Jonah
+
+Joshua Rigg
+A stranger who comes to a funeral at Lowick.
+> was Joshua Rigg
+> stranger
+
+Sir Godwin Lydgate; Sir Godwin
+Lydgate's uncle, a baronet.
+> the visit to Sir Godwin Lydgate's
+> uncle
+
+Mr. Dagley; Dagley
+A tenant of Mr. Brooke's.
+> Mr. Dagley himself made a figure in the landscape
+
+John Raffles; Raffles
+A florid, noisy man who comes to see Joshua Rigg.
+> His name was John Raffles
+
+Mr. Mawmsey
+A grocer.
+> Mr. Mawmsey, an important grocer in the Top Market
+
+Mrs. Dollop
+Landlady of the Tankard in Slaughter Lane.
+> Mrs. Dollop, the landlady of the Tankard in Slaughter Lane
+
+Captain Lydgate
+Sir Godwin's third son, Lydgate's cousin.
+> Captain Lydgate, the baronet's third son

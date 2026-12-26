@@ -1,0 +1,202 @@
+# The puzzles that use each letter once, from the first tap to the end of one.
+wait-for-id game-more
+tap-id way-once
+wait-idle
+expect Seven Letters 1
+expect Tap letters to spell a word, then Enter.
+clean
+shot once-start
+# Letters move from the rack into the stick.
+tap-id tile-2
+tap-id tile-3
+tap-id tile-0
+tap-id tile-5
+wait-idle
+clean
+shot once-spelling
+# A letter and an answer each cost one update, and neither flashes the panel.
+expect-state /simulation#/transition/full false
+tap-id enter
+wait-idle
+expect Found: rail
+expect-state /simulation#/transition/full false
+# A word already found stays to be read, and the next letter starts another.
+tap-id tile-2
+tap-id tile-3
+tap-id tile-0
+tap-id tile-5
+tap-id enter
+expect Already found.
+clean
+shot once-again
+tap-id tile-5
+tap-id tile-0
+tap-id tile-3
+expect-missing Already found.
+expect 1 of 17 words
+tap-id enter
+expect Words have four letters or more.
+# Too short is not wrong yet, so the next letter goes on with it.
+tap-id tile-2
+tap-id enter
+expect Found: liar
+# A rarer word is taken, and none is needed.
+tap-id tile-5
+tap-id tile-3
+tap-id tile-0
+tap-id tile-2
+tap-id enter
+expect An extra word: lair
+# Letters that make no word are said to make none, and a letter tapped in the
+# stick is taken out of them.
+tap-id tile-2
+expect 1 extra
+tap-id tile-5
+tap-id tile-3
+tap-id tile-0
+tap-id tile-4
+tap-id enter
+expect Not in the word list.
+clean
+shot once-refused
+tap-id word-1
+expect-missing Not in the word list.
+tap-id enter
+expect Found: rain
+tap-id tile-3
+tap-id tile-0
+tap-id tile-2
+tap-id tile-5
+tap-id tile-1
+tap-id tile-4
+tap-id tile-6
+tap-id enter
+expect Found: airline, with all seven letters.
+tap-id tile-3
+tap-id tile-5
+tap-id tile-0
+tap-id tile-6
+tap-id tile-4
+tap-id enter
+expect Found: alien
+tap-id tile-5
+tap-id tile-6
+tap-id tile-3
+tap-id tile-2
+tap-id tile-4
+tap-id enter
+expect Found: learn
+tap-id tile-4
+tap-id tile-6
+tap-id tile-3
+tap-id tile-2
+tap-id enter
+expect Found: near
+clean
+shot once-play
+# More holds everything that is not spelling.
+tap-id game-more
+wait-idle
+expect New game
+expect Puzzles
+expect Word list
+expect Show first letters
+expect Show a word
+expect Show all words
+shot once-more
+tap-id hints
+wait-idle
+clean
+shot once-first-letters
+tap-id game-more
+expect Hide first letters
+tap-id show-word
+wait-idle
+expect Filled in: earn
+clean
+shot once-shown
+# The squares open the list, which has the extra words as well.
+tap-id list
+wait-idle
+expect Word list
+expect 4 letters
+expect Extra words
+clean
+shot once-list
+tap Back
+tap-id game-rules
+wait-idle
+expect Make words of four letters or more
+clean
+shot once-rules
+tap Back
+# A shuffle comes last on this puzzle, since the taps above name the letters by
+# their places.
+tap-id shuffle
+wait-idle
+expect Seven Letters 1
+# A new game keeps the last one, and the puzzles go back to it.
+tap-id game-more
+tap-id game-new
+wait-idle
+expect Seven Letters 2
+expect 0 of
+expect-missing Tap letters
+clean
+shot once-second
+tap-id game-more
+tap-id puzzles
+wait-idle
+expect Puzzles
+clean
+shot once-puzzles
+page next
+wait-idle
+expect 2 of
+page back
+wait-idle
+tap-id puzzle-0
+wait-idle
+expect Seven Letters 1
+expect 8 of 17 words
+# Showing the rest asks first, then ends the puzzle.
+tap-id game-more
+tap-id show-all
+wait-idle
+expect Show all words?
+clean
+shot once-show-all
+tap Keep playing
+tap-id game-more
+tap-id show-all
+tap-id confirm-show-all
+wait-idle
+expect Next puzzle
+clean
+shot once-finished
+# Reopening finds this way and its finished puzzle, and Next puzzle leaves it.
+restart
+wait-for Next puzzle
+tap Next puzzle
+wait-idle
+expect Seven Letters 2
+# Clearing is on the word list, and asks first as well.
+tap-id tile-1
+tap-id tile-0
+tap-id tile-4
+tap-id tile-5
+tap-id enter
+expect Found: nice
+tap-id list
+tap-id clear
+expect Clear this puzzle?
+clean
+shot once-clear
+tap-id confirm-clear
+wait-idle
+expect 0 of
+# The puzzles that use the middle letter have not moved.
+tap-id way-middle
+wait-idle
+expect Seven Letters 1
+expect Tap letters to spell a word, then Enter.

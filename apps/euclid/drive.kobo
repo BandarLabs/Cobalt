@@ -1,0 +1,55 @@
+# sweep: offline
+# The list, a proposition with its citations, and the pages they lead to.
+wait-for Book I
+expect Definitions
+clean
+shot euclid-contents
+
+# The statement stands under the whole figure.
+tap-id open-1.1
+wait-for Problem.
+expect Book I. Proposition 1
+clean
+shot euclid-statement
+page next
+wait-for Construction.
+clean
+shot euclid-construction
+
+# A postulate is shown over the page and leaves it as it was.
+tap-id cite-p1
+wait-for Postulate I
+clean
+shot euclid-postulate
+tap Back
+wait-for Construction.
+
+# The menu, and what the proposition leads to.
+tap More
+wait-for Related propositions
+clean
+shot euclid-menu
+tap Related propositions
+wait-for This proposition cites no earlier one.
+tap Cited by
+wait-for Book I
+clean
+shot euclid-cited-by
+tap Back
+wait-for Construction.
+
+# Another book, a figure full of circles.
+tap Back
+wait-for Definitions
+tap Book III
+wait-idle
+clean
+shot euclid-book-three
+tap Definitions
+wait-for Postulates
+clean
+shot euclid-groups
+tap Postulates
+wait-for A circle may be described
+clean
+shot euclid-postulates

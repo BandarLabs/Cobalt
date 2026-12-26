@@ -1,0 +1,28 @@
+{
+  "id": "knownwords",
+  "display_name": "Known Words",
+  "short_label": "Known Words",
+  "summary": "Read in another language and mark the words you know.",
+  "page_description": "Read a story in French, Spanish, German, Italian or Portuguese, or a book of your own. Words you have not met have dots under them. Tap one to learn it, with its meaning if the reader has a dictionary, and mark the rest of the page known. Save your lists as a file for your computer.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "letter-check",
+  "capabilities": [],
+  "companion": {
+    "receives": [
+      {
+        "types": [
+          "epub",
+          "txt",
+          "md",
+          "html",
+          "htm"
+        ],
+        "one": "text",
+        "many": "texts",
+        "max_kb": 8192,
+        "keep": "many"
+      }
+    ]
+  }
+}

@@ -71,6 +71,8 @@ the device. Network images are fetched separately at runtime.
 The Metropolitan Museum of Art designates these eight images as public
 domain under its [Open Access policy](https://www.metmuseum.org/about-the-met/policies-and-documents/open-access)
 (CC0). The live print checks the public-domain field again before fetching.
+Its list of prints, `crates/kobod/src/desk/prints.txt`, holds the museum's
+number, title, artist, date and technique of each, from the same collection.
 NASA material is credited under the [NASA media guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/)
 and [JPL image use policy](https://www.jpl.nasa.gov/jpl-image-use-policy/).
 Individual items may carry other credits. No agency endorsement is implied.
@@ -100,10 +102,6 @@ Commons page, `https://commons.wikimedia.org/wiki/File:` followed by its name,
 holds the full terms.
 
 NASA News reads [NASA’s news feed](https://www.nasa.gov/feed/).
-The Cobalt Times masthead is a fixed wordmark typeset in
-[Chomsky by Fredrick R. Brennan](https://github.com/ctrlcctrlv/chomsky/tree/30d941bc825bdb488e36622e86ed913271fe1837)
-([SIL Open Font License 1.1](https://github.com/ctrlcctrlv/chomsky/blob/30d941bc825bdb488e36622e86ed913271fe1837/LICENSE.txt)).
-Only the rendered lettering is bundled.
 
 The Cobalt Times is an opt-in personal reader for [Google News RSS](https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en).
 The feed’s copyright notice restricts use to personal, non-commercial

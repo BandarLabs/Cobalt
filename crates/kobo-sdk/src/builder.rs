@@ -3560,6 +3560,7 @@ impl ScreenBuilder {
             // Off unless the finished screen asks for it, so nothing loses a
             // bar by being built through the builder.
             auto_hide_top_bar: false,
+            taps_to_the_edge: false,
             nodes: self.nodes,
             nav_bar: self.nav_bar,
             bottom_action: self.bottom_action,

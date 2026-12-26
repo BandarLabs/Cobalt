@@ -1,0 +1,28 @@
+# Solving Easy 1 in the fewest moves by taps alone, then going on.
+wait-for-id game-more
+expect Moves 0 · Fewest 5
+tap-id cell-20
+tap-id cell-19
+tap-id cell-26
+tap-id cell-25
+tap-id cell-32
+tap-id cell-31
+tap-id cell-4
+tap-id cell-34
+tap-id cell-12
+tap-id cell-17
+expect Out in 5 moves
+expect That is the fewest there is.
+expect 1 of 75 Easy solved
+expect Next puzzle
+shot out
+tap-id puzzles
+expect 1 of 75 solved
+shot ticked
+tap Back
+tap-id next
+expect Easy 2
+restart
+wait-for-id game-more
+expect Easy 2
+shot next

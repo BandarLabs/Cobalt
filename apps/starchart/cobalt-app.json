@@ -1,0 +1,10 @@
+{
+  "id": "starchart",
+  "display_name": "Star Chart",
+  "short_label": "Star Chart",
+  "summary": "See the stars, planets and Moon over any town at any date and hour.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "globe",
+  "capabilities": []
+}

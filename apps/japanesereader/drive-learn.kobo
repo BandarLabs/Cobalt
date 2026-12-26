@@ -1,0 +1,55 @@
+# A day's work, one tap from the first screen: a new kanji, a question and its
+# answer, and the same question again after the app is closed.
+wait-for Japanese stories
+tap-id tab-learn
+wait-for To review today
+expect New kanji a day
+clean
+shot japanesereader-learn
+tap-id study
+wait-for Words
+clean
+shot japanesereader-new
+tap-id met
+wait-idle
+tap-id met
+wait-idle
+tap-id met
+wait-idle
+tap-id met
+wait-idle
+clean
+shot japanesereader-new-made-of-parts
+tap-id met
+wait-for What does it mean
+clean
+shot japanesereader-question
+tap-id show
+wait-for Knew it
+clean
+shot japanesereader-answer
+tap-id knew
+wait-for 4 to go
+restart
+wait-for 4 to go
+tap Back
+wait-for Go on
+clean
+shot japanesereader-broken-off
+# The other way round: the meaning is given and the kanji written.
+tap-id ask-meaning
+wait-idle
+tap-id new-3
+wait-idle
+tap-id study
+wait-for Words
+tap-id met
+wait-idle
+tap-id met
+wait-for Write the kanji
+clean
+shot japanesereader-meaning-question
+tap-id show
+wait-for Forgot
+tap-id forgot
+wait-for 2 to go

@@ -103,8 +103,8 @@ const KINDS: &[Kind] = &[
         app: "musicstand",
         verb: "push",
         title: "Music Stand",
-        one: "score",
-        many: "scores",
+        one: "piece",
+        many: "pieces",
         valued: &[],
         flags: &["--replace"],
         notes: false,
@@ -201,6 +201,41 @@ pub(crate) fn kind(app: &str, verb: &str) -> Option<&'static Kind> {
     KINDS
         .iter()
         .find(|kind| kind.app == app && kind.verb == verb)
+}
+
+/// The kinds of send that go through an app's manifest, one for each app
+/// that has files to receive, made once and kept.
+///
+/// They are apart from [`KINDS`] because nothing on a command line starts
+/// with them: `kobo chessbooks send` is not a command, and `kobo send` has
+/// already looked for the reader by the time it keeps anything.
+fn declared_kinds() -> &'static [Kind] {
+    static DECLARED: std::sync::OnceLock<Vec<Kind>> = std::sync::OnceLock::new();
+    DECLARED.get_or_init(|| {
+        super::declared::queue_words()
+            .map(|(app, title, one, many)| Kind {
+                app,
+                verb: super::declared::VERB,
+                title,
+                one,
+                many,
+                valued: &[],
+                flags: &["--replace"],
+                notes: false,
+                named: false,
+                beside: None,
+            })
+            .collect()
+    })
+}
+
+/// The kind something in the queue was kept as.
+fn kept_kind(app: &str, verb: &str) -> Option<&'static Kind> {
+    kind(app, verb).or_else(|| {
+        declared_kinds()
+            .iter()
+            .find(|kind| kind.app == app && kind.verb == verb)
+    })
 }
 
 /// A command line that could wait, taken apart.
@@ -372,7 +407,7 @@ pub(crate) fn keep(
     parsed: &Parsed,
     serial: &str,
 ) -> Result<delivery::Waiting, String> {
-    let kind = kind(parsed.kind, parsed.verb).ok_or("not a send that can wait")?;
+    let kind = kept_kind(parsed.kind, parsed.verb).ok_or("not a send that can wait")?;
     let folder = match parsed.inputs.as_slice() {
         [one] if kind.notes && one.is_dir() => Some(
             fs::canonicalize(one)
@@ -550,7 +585,7 @@ pub(crate) fn parcel(queue: &Path, entry: &delivery::Waiting) -> Result<Parcel, 
         .app
         .as_ref()
         .ok_or("This was kept without saying which app it is for.")?;
-    let kind = kind(&send.app, &send.verb)
+    let kind = kept_kind(&send.app, &send.verb)
         .ok_or_else(|| format!("This kobo cannot send to {}.", send.app))?;
     let mut options = send.options.iter();
     while let Some(option) = options.next() {
@@ -568,7 +603,13 @@ pub(crate) fn parcel(queue: &Path, entry: &delivery::Waiting) -> Result<Parcel, 
             ));
         }
     }
-    let mut line = vec![kind.app.to_owned(), kind.verb.to_owned()];
+    // An app sent to through its manifest is named after --to. The others
+    // have a command of their own.
+    let mut line = if kind.verb == super::declared::VERB {
+        vec![kind.verb.to_owned(), "--to".to_owned(), kind.app.to_owned()]
+    } else {
+        vec![kind.app.to_owned(), kind.verb.to_owned()]
+    };
     if kind.named {
         if send.names.is_empty() || send.names.iter().any(|name| plain(name).is_none()) {
             return Err(format!(
@@ -967,6 +1008,45 @@ mod tests {
         assert_eq!(report.delivered, vec!["2 photos for Frame".to_owned()]);
         assert!(waiting(&queue).is_empty());
         assert!(!kept.file(&queue).exists(), "the kept copies stayed behind");
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn a_file_for_an_app_known_by_its_manifest_waits_and_goes_by_kobo_send() {
+        let here = scratch("declared");
+        let queue = here.join("queue");
+        let games = here.join("hastings.pgn");
+        fs::write(&games, b"1. e4 e5").expect("games");
+        let parsed = Parsed {
+            kind: "chessbooks",
+            verb: crate::declared::VERB,
+            inputs: vec![games],
+            names: Vec::new(),
+            options: Vec::new(),
+            reader: None,
+        };
+        let kept = keep(&queue, &parsed, "N111").expect("kept");
+        assert!(
+            kept.title.starts_with("hastings.pgn for "),
+            "{}",
+            kept.title
+        );
+        let line = parcel(&queue, &kept).expect("a parcel").line;
+        assert_eq!(line[..3], words(&["send", "--to", "chessbooks"])[..]);
+        assert!(line[3].ends_with("hastings.pgn"), "{line:?}");
+        assert_eq!(line.len(), 4);
+        // Nothing typed is ever read as one of these, so no command appears
+        // that the help does not list.
+        assert_eq!(
+            parse(&words(&[
+                "chessbooks",
+                "send",
+                &line[3],
+                "--reader",
+                "Clara"
+            ])),
+            None
+        );
         let _ = fs::remove_dir_all(&here);
     }
 

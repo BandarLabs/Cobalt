@@ -5,32 +5,32 @@
     clippy::many_single_char_names,
     reason = "x, y, w, h and r are short panel coordinates and dimensions."
 )]
+use super::saved::SavedPage;
 use super::scene::{day_number, day_of, ground, put, text, text_width, weekday, MONTHS, WEEKDAYS};
 use super::{SleepMoment, SleepScene};
 use crate::{Face, Surface};
 
-type Rgb = [u8; 3];
+pub(super) type Rgb = [u8; 3];
 pub(super) const PAPER: Rgb = [255; 3];
 pub(super) const INK: Rgb = [17, 34, 51];
 pub(super) const RUST: Rgb = [170, 51, 17];
 pub(super) const TEAL: Rgb = [0, 102, 102];
 const GOLD: Rgb = [255, 187, 85];
-const TIMES: &[u8] = include_bytes!("plates/cobalt-times.png");
-const TETONS: &[u8] = include_bytes!("plates/tetons.jpg");
-const CLOUDS: &[u8] = include_bytes!("plates/ast-01-042.jpg");
-const BLUE: &[u8] = include_bytes!("plates/as07-07-1825.jpg");
-const ORION: &[u8] = include_bytes!("plates/orion.jpg");
-const WING: &[u8] = include_bytes!("plates/wing.jpg");
-const EARTH: &[u8] = include_bytes!("plates/earth.jpg");
+pub(super) const TETONS: &[u8] = include_bytes!("plates/tetons.jpg");
+pub(super) const CLOUDS: &[u8] = include_bytes!("plates/ast-01-042.jpg");
+pub(super) const BLUE: &[u8] = include_bytes!("plates/as07-07-1825.jpg");
+pub(super) const ORION: &[u8] = include_bytes!("plates/orion.jpg");
+pub(super) const WING: &[u8] = include_bytes!("plates/wing.jpg");
+pub(super) const EARTH: &[u8] = include_bytes!("plates/earth.jpg");
 const APOLLO: &[u8] = include_bytes!("plates/apollo.jpg");
-const WAVE: &[u8] = include_bytes!("plates/wave.jpg");
-const CYPRESS: &[u8] = include_bytes!("plates/cypress.jpg");
-const DANCE: &[u8] = include_bytes!("plates/dance.jpg");
+pub(super) const WAVE: &[u8] = include_bytes!("plates/wave.jpg");
+pub(super) const CYPRESS: &[u8] = include_bytes!("plates/cypress.jpg");
+pub(super) const DANCE: &[u8] = include_bytes!("plates/dance.jpg");
 const SUNFLOWER: &[u8] = include_bytes!("plates/sunflower.jpg");
-const IRIS: &[u8] = include_bytes!("plates/436528.jpg");
+pub(super) const IRIS: &[u8] = include_bytes!("plates/436528.jpg");
 const ROSE: &[u8] = include_bytes!("plates/436534.jpg");
-const TOLEDO: &[u8] = include_bytes!("plates/436575.jpg");
-const ORCHARD: &[u8] = include_bytes!("plates/436527.jpg");
+pub(super) const TOLEDO: &[u8] = include_bytes!("plates/436575.jpg");
+pub(super) const ORCHARD: &[u8] = include_bytes!("plates/436527.jpg");
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
@@ -90,6 +90,9 @@ pub struct DeskData {
     /// `credit` because the licence asks for the author's name. Empty when
     /// the source does not say, and then the scene credits only the source.
     pub licence: String,
+    /// The day's page from an application's own content, for the scenes that
+    /// show one. Read with [`Self::take_page`].
+    pub page: Option<SavedPage>,
     pub sample: bool,
 }
 
@@ -100,10 +103,15 @@ impl DeskData {
             S::Weather => self.weather.is_some() && self.place.is_some(),
             S::Daylight | S::Sky => self.place.is_some(),
             S::News => self.headlines.len() >= 3,
-            S::Newspaper => self.headlines.len() >= 3 && self.sources.len() >= 3,
+            // The page has a shape for every number of stories, so one is
+            // enough. A story whose publisher is not named is not printed.
+            S::Newspaper => {
+                !self.headlines.is_empty() && self.sources.len() >= self.headlines.len()
+            }
             S::History => self.history.is_some(),
             S::Reading => self.book.is_some(),
             S::Family => self.image.is_some(),
+            S::Poem | S::FrontPage | S::Chess => self.has_page(scene),
             // The photo editions have a complete, credited local set.
             _ => true,
         }
@@ -142,20 +150,26 @@ impl DeskData {
                     "Mapping the ice beneath the surface of Mars",
                     "A lunar rover takes its first steps",
                 ]
+                .map(String::from)
+                .to_vec()
             } else {
                 [
                     "A new eye on the southern sky",
                     "The long return of the river otter",
                     "Inside the library that travels by boat",
+                    "How a village kept its night train",
+                    "The clockmaker who repairs the hours of a whole town",
                 ]
-            }
-            .map(String::from)
-            .to_vec(),
+                .map(String::from)
+                .to_vec()
+            },
             sources: if scene == SleepScene::Newspaper {
                 [
                     ("Science", "Observatory"),
                     ("World", "River Journal"),
                     ("Top", "The Gazette"),
+                    ("Business", "The Ledger"),
+                    ("Science", "Observatory"),
                 ]
                 .map(|(section, source)| (section.into(), source.into()))
                 .to_vec()
@@ -185,6 +199,7 @@ impl DeskData {
                 String::new()
             },
             licence: String::new(),
+            page: super::saved::sample(scene),
         }
     }
 }
@@ -218,20 +233,31 @@ fn history_credit(artist: &str, licence: &str, fits: impl Fn(&str) -> bool) -> S
 }
 
 #[derive(Clone, Copy)]
-enum Align {
+pub(super) enum Align {
     Left,
     Center,
     Right,
 }
 
 pub(super) struct Page<'a> {
-    surface: &'a mut Surface,
+    pub(super) surface: &'a mut Surface,
     scale: f32,
-    x0: i32,
-    y0: i32,
+    pub(super) x0: i32,
+    pub(super) y0: i32,
+}
+impl<'a> Page<'a> {
+    /// The panel itself, measured in its own pixels.
+    pub(super) fn over(surface: &'a mut Surface) -> Self {
+        Self {
+            surface,
+            scale: 1.,
+            x0: 0,
+            y0: 0,
+        }
+    }
 }
 impl Page<'_> {
-    fn px(&self, v: i32) -> i32 {
+    pub(super) fn px(&self, v: i32) -> i32 {
         (v as f32 * self.scale).round() as i32
     }
     pub(super) fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgb) {
@@ -279,7 +305,7 @@ impl Page<'_> {
     ) {
         self.typeset(words, span, base, (size, face, c), Align::Center);
     }
-    fn typeset(
+    pub(super) fn typeset(
         &mut self,
         words: &str,
         span: (i32, i32),
@@ -386,116 +412,6 @@ impl Page<'_> {
         }
     }
 
-    fn masthead(&mut self, edition: &str, dateline: &str) {
-        // Fit the entire wordmark, including the flourishes on both ends.
-        if !self.picture(
-            TIMES,
-            (68, 38, 864, 110),
-            kobo_image::sleep::Border::White(0),
-        ) {
-            self.center("The Cobalt Times", 137, 92, INK);
-        }
-        self.rect(48, 175, 904, 6, INK);
-        self.rect(48, 187, 904, 2, INK);
-        self.typeset(
-            &format!("{} EDITION", edition.to_uppercase()),
-            (49, 342),
-            237,
-            (25, Face::Text, TEAL),
-            Align::Left,
-        );
-        self.typeset(
-            dateline,
-            (402, 549),
-            237,
-            (28, Face::Reading, INK),
-            Align::Right,
-        );
-        self.rect(48, 262, 904, 2, INK);
-        self.rect(48, 1251, 904, 2, INK);
-        self.rect(48, 1259, 904, 5, INK);
-    }
-
-    // A complete local page, even on the first sleep with no Wi-Fi. Keep
-    // the masthead, date and rules in place when live headlines arrive.
-    fn almanac(&mut self, day: i64, dateline: &str) {
-        self.masthead("Almanac", dateline);
-        let date = day_of(day);
-        let plates = [
-            (CYPRESS, "Wheat Field with Cypresses", "Vincent van Gogh"),
-            (WAVE, "Under the Wave off Kanagawa", "Katsushika Hokusai"),
-            (TOLEDO, "View of Toledo", "El Greco"),
-            (ORCHARD, "The Flowering Orchard", "Vincent van Gogh"),
-        ];
-        let (art, title, artist) = plates[day.unsigned_abs() as usize % plates.len()];
-        self.image(art, (48, 302, 904, 355));
-        self.pair(title, artist, 703, INK);
-        self.rect(48, 738, 904, 3, INK);
-        let start = day_number(date.year, date.month, 1);
-        let first = weekday(start) as i32;
-        for (n, name) in WEEKDAYS.iter().enumerate() {
-            self.type_at(
-                &name[..3].to_uppercase(),
-                (59 + n as i32 * 126, 126),
-                797,
-                22,
-                Face::Text,
-                TEAL,
-            );
-        }
-        for n in 0..31 {
-            if day_of(start + i64::from(n)).month != date.month {
-                break;
-            }
-            let slot = first + n;
-            let x = 59 + (slot % 7) * 126;
-            let y = 865 + (slot / 7) * 68;
-            let today = n + 1 == i32::from(date.date);
-            if today {
-                self.dot(x + 63, y - 13, 32, RUST);
-            }
-            self.type_at(
-                &(n + 1).to_string(),
-                (x, 126),
-                y,
-                36,
-                Face::Reading,
-                if today { PAPER } else { INK },
-            );
-        }
-        self.label("Art from The Met", 1315, 19, INK);
-    }
-
-    fn newspaper(&mut self, data: &DeskData, dateline: &str) {
-        let edition = if data.sample { "Sample" } else { &data.caption };
-        self.masthead(edition, dateline);
-        // The first selected section leads. The remaining two follow
-        // left to right, with the publisher directly under each story.
-        for (i, (section, source)) in data.sources.iter().take(3).enumerate() {
-            let (x, width, top, height, size) = match i {
-                0 => (58, 884, 328, 300, 54),
-                1 => (50, 415, 803, 336, 36),
-                _ => (535, 415, 803, 336, 36),
-            };
-            let span = (x, width);
-            self.type_at(&section.to_uppercase(), span, top, 23, Face::Text, RUST);
-            self.headline(&data.headlines[i], (x, top + 24, width, height), size);
-            self.type_at(source, span, top + height + 68, 22, Face::Text, TEAL);
-        }
-        self.rect(48, 739, 904, 3, INK);
-        self.rect(499, 772, 2, 452, INK);
-        self.label(
-            if data.sample {
-                "Sample headlines"
-            } else {
-                "Via Google News"
-            },
-            1315,
-            19,
-            INK,
-        );
-    }
-
     fn paragraph(&mut self, s: &str, base: i32, size: i32, lines: usize, c: Rgb) {
         let mut rows = vec![String::new()];
         for word in s.split_whitespace() {
@@ -520,7 +436,7 @@ impl Page<'_> {
             self.center(row, base + i as i32 * size * 17 / 10, size, c);
         }
     }
-    fn image(&mut self, bytes: &[u8], bounds: (i32, i32, i32, i32)) -> bool {
+    pub(super) fn image(&mut self, bytes: &[u8], bounds: (i32, i32, i32, i32)) -> bool {
         self.picture(bytes, bounds, kobo_image::sleep::Border::None)
     }
     fn print(&mut self, bytes: &[u8], height: i32) -> bool {
@@ -592,6 +508,12 @@ pub(super) fn draw(
     let dark = matches!(scene, S::Sky | S::Earth | S::Archive | S::Astronomy);
     ground(surface, colour, if dark { INK } else { PAPER });
     if surface.width < 100 || surface.height < 135 {
+        return;
+    }
+    // A newspaper is set to the panel it is on, whichever way that is held,
+    // and has a place of its own for the note.
+    if scene == S::Newspaper {
+        super::times::draw(surface, at, note, data, data.ready(scene));
         return;
     }
     let scale = (surface.width as f32 / 1000.).min(surface.height as f32 / 1350.);
@@ -1032,14 +954,6 @@ pub(super) fn draw(
                 }
             }
         }
-        S::Newspaper => {
-            let dated = format!("{dateline} {}", d.year);
-            if data.ready(scene) {
-                p.newspaper(data, &dated);
-            } else {
-                p.almanac(day, &dated);
-            }
-        }
         S::News => {
             let photos = [WING, ORION, BLUE];
             let edition = if data.sample { "Sample" } else { weekday };
@@ -1092,7 +1006,26 @@ pub(super) fn draw(
                 p.label(&credit, 1312, 19, TEAL);
             }
         }
+        S::Poem | S::FrontPage | S::Chess => {
+            let set = match &data.page {
+                Some(SavedPage::Poem(poem)) => super::pages::poem(&mut p, poem),
+                Some(SavedPage::FrontPage(lead, others)) => {
+                    super::pages::front(&mut p, lead, others, &format!("{dateline} {}", d.year));
+                    true
+                }
+                Some(SavedPage::Chess(chess)) => {
+                    super::pages::chess(&mut p, chess);
+                    true
+                }
+                None => false,
+            };
+            if !set {
+                S::MoonsPaper.draw(p.surface, colour, at, note);
+                return;
+            }
+        }
         S::MoonsNight | S::MoonsPaper => scene.draw(p.surface, colour, at, None),
+        S::Newspaper => unreachable!("the newspaper is a page of its own"),
         S::Schedule | S::Random => unreachable!("a rotation resolves to a scene"),
     }
     if let Some(note) = note {
@@ -1157,6 +1090,19 @@ mod tests {
     }
 
     #[test]
+    fn a_paper_with_one_attributed_story_is_a_paper() {
+        let scene = SleepScene::Newspaper;
+        let mut data = DeskData::preview(scene);
+        assert_eq!(data.headlines.len(), data.sources.len());
+        assert_eq!(data.headlines.len(), super::super::times::STORIES);
+        data.headlines.truncate(1);
+        assert!(data.ready(scene));
+        data.sources.clear();
+        assert!(!data.ready(scene));
+        assert!(!DeskData::default().ready(scene));
+    }
+
+    #[test]
     fn a_book_whose_pages_are_not_counted_yet_sleeps_without_a_page_line() {
         let at = SleepMoment {
             unix: 1_798_741_800,
@@ -1191,6 +1137,9 @@ mod tests {
             SleepScene::Family,
             SleepScene::Daylight,
             SleepScene::Sky,
+            SleepScene::Poem,
+            SleepScene::FrontPage,
+            SleepScene::Chess,
         ] {
             let mut panel = Surface::new(400, 540);
             scene.draw(&mut panel, false, at, None);

@@ -1,0 +1,18 @@
+[package]
+name = "kobo-reference"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-library-host = { path = "../../crates/kobo-library-host", default-features = false, features = ["reader"] }
+kobo-sdk = { path = "../../crates/kobo-sdk" }
+
+[dev-dependencies]
+kobo-library-host = { path = "../../crates/kobo-library-host", default-features = false, features = ["bench", "reader"] }
+kobo-profile = { path = "../../crates/kobo-profile" }
+
+[lints]
+workspace = true

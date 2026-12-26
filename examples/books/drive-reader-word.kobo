@@ -28,7 +28,7 @@ wait-for Add a dictionary
 tap Add a dictionary
 wait-for No dictionary on this reader has this word.
 expect move
-expect kobo dict install FILE
+expect kobo dict install webster-1913
 shot books-word
 tap Highlight
 wait-for Marker 1

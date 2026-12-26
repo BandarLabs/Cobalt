@@ -124,6 +124,7 @@ impl SetAside {
         metrics: &DisplayMetrics,
         error: &str,
         wording: &Wording<'_>,
+        other: (&str, &str),
     ) -> Screen {
         match self.stage {
             Stage::Asking => head()
@@ -148,29 +149,42 @@ impl SetAside {
                 } else {
                     (format!("{error} {}", wording.kept), error.to_owned())
                 };
-                let build = |glyph, summary: &str| {
+                let build = |glyph, summary: &str, other: Option<(&str, &str)>| {
                     let screen = head()
                         .splash(glyph, wording.title, summary)
                         .primary_button("retry-load", "Try again");
-                    if self.bytes.is_some() {
+                    let screen = if self.bytes.is_some() {
                         screen.button(START_OVER, "Start over")
                     } else {
                         screen
+                    };
+                    // The other kind has a record of its own, and there is no
+                    // reason for this one to keep it out of reach.
+                    match other {
+                        Some((name, label)) => screen.button(name, label),
+                        None => screen,
                     }
                     .build()
                 };
                 // On a small panel at the largest sizes the mark gives way
-                // first and then the longer sentence, so the reason and both
-                // ways out are always on the panel together.
-                let fitting = [(Some(Glyph::Close), &full), (None, &full), (None, &short)]
-                    .into_iter()
-                    .map(|(glyph, summary)| build(glyph, summary))
-                    .find(|screen| {
-                        !screen
-                            .diagnostics(metrics, &kobo_sdk::Chrome::measuring(true))
-                            .has_errors()
-                    });
-                fitting.unwrap_or_else(|| build(None, &short))
+                // first, then the longer sentence and then the other kind, so
+                // the reason and both ways out are always on the panel
+                // together.
+                let mark = Some(Glyph::Close);
+                let fitting = [
+                    (mark, &full, Some(other)),
+                    (None, &full, Some(other)),
+                    (None, &short, Some(other)),
+                    (None, &full, None),
+                ]
+                .into_iter()
+                .map(|(glyph, summary, other)| build(glyph, summary, other))
+                .find(|screen| {
+                    !screen
+                        .diagnostics(metrics, &kobo_sdk::Chrome::measuring(true))
+                        .has_errors()
+                });
+                fitting.unwrap_or_else(|| build(None, &short, None))
             }
         }
     }

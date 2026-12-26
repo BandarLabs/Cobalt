@@ -19,7 +19,8 @@
 //! and an address that turns out to be somebody else's machine is not logged
 //! into again for an hour. The network is swept only when it is one the
 //! reader has been seen on before. With nothing waiting it touches no
-//! network at all.
+//! network at all, unless the owner chose a folder for it to send from, and
+//! a page saved there has pictures to fetch.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -42,6 +43,7 @@ usage: kobo queue [list] [--json]
        kobo queue remove NUMBER... | --all
        kobo queue watch [--once]
        kobo queue background on | off | status
+       kobo queue folder DIR | off | status [--json]
 
 What is waiting for your Kobo: the books, documents and files for apps that
 kobo send and the apps' own push commands kept, and the articles kobo clip
@@ -68,8 +70,20 @@ reader and no other.
               Sidekick is set up. on starts it, off stops it, takes it out
               again and keeps it out, status says which. On Windows, keep kobo
               sidekick keep running instead: it watches the queue too.
+  folder      Choose a folder whose new files go to your Kobo by themselves.
+              Save a web page into it from any browser and it goes as an
+              article, as kobo clip makes one; an EPUB goes to Books. Only
+              files saved after you choose it are sent, once they have stopped
+              growing. Nothing in it is moved or deleted, and folders inside
+              it and other kinds of file are left alone. Web archives are
+              read on a Mac. DIR is made if it is not there. off stops it,
+              status says which folder it is. On a Mac, a folder of its own
+              such as \"Send to Kobo\" in your home folder needs no permission;
+              macOS asks once before kobo reads Desktop, Documents or
+              Downloads. It is off until you choose one.
 
-While nothing is waiting, watch uses no network. While something is, it
+While nothing is waiting, watch uses no network, except to fetch the pictures
+of a page saved in the folder you chose. While something is waiting, it
 knocks on the reader's last known addresses, and looks across the local
 network only where the reader has been seen before. The Cobalt window does
 the same for as long as it is open.";
@@ -116,6 +130,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         Some(("remove", rest)) => remove(rest),
         Some(("watch", rest)) => watch(rest),
         Some(("background", rest)) => background(rest),
+        Some(("folder", rest)) => super::drop_folder::command(rest),
         Some((other, _)) => Err(console::usage(format!(
             "Unknown queue command {other:?}.\n\n{USAGE}"
         ))),
@@ -923,6 +938,13 @@ fn watch_in(
             facts.pid = Some(me);
             facts.looked = Some(super::steps::now());
             facts.save(seen);
+            // The owner's chosen folder first, so a page saved a moment ago
+            // is waiting by the time the reader is looked for.
+            if let Some(state) = seen.parent() {
+                for line in super::drop_folder::look(state, queue) {
+                    say(&line);
+                }
+            }
             for line in look(queue, &mut memory, &mut facts) {
                 say(&line);
             }
@@ -1876,6 +1898,7 @@ mod tests {
             &["remove"],
             &["watch", "--forever"],
             &["background", "sometimes"],
+            &["folder", "--every", "hour"],
             &["list", "--yaml"],
             &["send", "everything"],
         ] {
@@ -1890,7 +1913,7 @@ mod tests {
 
     #[test]
     fn every_verb_in_the_usage_is_one_the_command_takes_and_is_explained() {
-        for verb in ["list", "send", "remove", "watch", "background"] {
+        for verb in ["list", "send", "remove", "watch", "background", "folder"] {
             assert!(USAGE.contains(&format!("kobo queue {verb}")) || verb == "list");
             assert!(
                 USAGE.contains(&format!("\n  {verb} ")),

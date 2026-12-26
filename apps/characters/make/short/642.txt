@@ -1,0 +1,35 @@
+heading: ^CHAPTER [IVX]+\.$
+part: = 9
+
+George Stransom; Stransom
+A man of fifty-five who keeps the memory of his dead.
+> by the time George Stransom was fifty-five such memories had greatly multiplied
+
+Mary Antrim
+The woman Stransom was to marry, long dead.
+> He had kept each year in his own fashion the date of Mary Antrim's death
+" He had kept each year in his own fashion the date of Mary Antrim's death.
+
+Paul Creston; Creston
+A friend whom Stransom meets with a second wife.
+> It was from him, from Paul Creston, the voice had proceeded
+> Creston
+
+Kate Creston
+Paul Creston's first wife, dead a few months before.
+> Kate Creston
+
+Acton Hague; Sir Acton Hague
+Once Stransom's nearest friend, until a quarrel.
+> the man who ten years earlier had been the nearest of his friends
+
+The lady in black [The lady {the lady whom two years before}]
+She comes to the same altar as often as Stransom does, and writes for the magazines.
+> the lady whom two years before, on his anniversary, he had seen so intensely bowed
+> Always black-robed
+@ 4-9
+" She was younger than he, but she looked as if her Dead were at least as numerous as his candles.
+
+Her aunt
+An old woman with whom she lives.
+> with an old aunt

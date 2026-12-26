@@ -4,10 +4,12 @@
 //! Nothing but the tests uses it. It is the plain statement of what a lookup
 //! answers: its order, its limits, its idea of the same word. The store the
 //! reader runs keeps none of the text, and the way to know that it still
-//! gives the same answers is to compare them.
+//! gives the same answers is to compare them. Which headwords a form of a
+//! word is tried under is a rule about English and not about the store, so
+//! both take it from the one place.
 
 use super::{
-    bounded_label, valid_language, Entry, MAX_DEFINITION_BYTES, MAX_DICTIONARIES,
+    bounded_label, lookup_keys, valid_language, Entry, MAX_DEFINITION_BYTES, MAX_DICTIONARIES,
     MAX_DICTIONARY_BYTES, MAX_ENTRIES_PER_LOOKUP, MAX_HEADWORD_BYTES, MAX_TOTAL_BYTES,
 };
 use std::collections::BTreeMap;
@@ -207,32 +209,4 @@ pub fn normalize(value: &str) -> String {
         .nfkc()
         .flat_map(char::to_lowercase)
         .collect()
-}
-
-fn lookup_keys(word: &str) -> Vec<String> {
-    let exact = normalize(word);
-    let mut keys = vec![exact.clone()];
-    let mut add = |candidate: String| {
-        if !candidate.is_empty() && !keys.contains(&candidate) {
-            keys.push(candidate);
-        }
-    };
-    if let Some(stem) = exact.strip_suffix("'s") {
-        add(stem.to_owned());
-    }
-    if let Some(stem) = exact.strip_suffix("ies") {
-        add(format!("{stem}y"));
-    }
-    for suffix in ["ing", "ed", "es", "s"] {
-        if let Some(stem) = exact
-            .strip_suffix(suffix)
-            .filter(|stem| stem.chars().count() >= 3)
-        {
-            add(stem.to_owned());
-            if matches!(suffix, "ing" | "ed") {
-                add(format!("{stem}e"));
-            }
-        }
-    }
-    keys
 }

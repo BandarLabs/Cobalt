@@ -19,7 +19,7 @@ use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
 
 use super::books::size_words;
-use super::{console, stardict};
+use super::{console, stardict, webster};
 use kobo_dict::{
     Dictionary, MAX_DEFINITION_BYTES, MAX_DICTIONARIES, MAX_DICTIONARY_BYTES, MAX_HEADWORD_BYTES,
     MAX_TOTAL_BYTES,
@@ -43,7 +43,11 @@ pub const USAGE: &str = concat!(
     "       kobo dict check FILE [--name NAME] [--language CODE]\n",
     "\n",
     "Installs an offline dictionary, so a word can be looked up while reading\n",
-    "without Wi-Fi. FILE is one of:\n",
+    "without Wi-Fi. If you have none, webster-1913 in place of FILE fetches\n",
+    "Webster's dictionary of 1913, in English, from Project Gutenberg:\n",
+    "  kobo dict install webster-1913\n",
+    "\n",
+    "FILE is otherwise one of:\n",
     "  a Cobalt dictionary   a .tsv of headword, tab, definition\n",
     "  a StarDict dictionary the .ifo, with its .idx and .dict or .dict.dz\n",
     "                        beside it, or a .zip holding them\n",
@@ -245,16 +249,16 @@ struct Prepared {
 /// Reads `file` as whichever kind of dictionary it is.
 fn prepare(file: &str, request: &Request) -> Result<Prepared, String> {
     let path = Path::new(file);
-    if !path.is_file() {
-        return Err(format!("{file} is not a file on this computer."));
-    }
-    if let Some(said) = stardict::misnamed(path) {
-        return Err(console::unsupported(said));
-    }
-    let mut prepared = if stardict::is_named(path) {
-        from_stardict(path)?
+    let mut prepared = if fetched(file, Path::new("")) {
+        from_webster()?
     } else {
-        from_tsv(path)?
+        if file == webster::WORD {
+            console::Console::progress(&format!(
+                "Reading the file called {file} in this folder. To fetch Webster's dictionary \
+                 instead, run the command in another folder."
+            ));
+        }
+        from_file(file, path)?
     };
     if let Some(name) = &request.name {
         prepared.name = label(name, &prepared.name);
@@ -263,6 +267,53 @@ fn prepare(file: &str, request: &Request) -> Result<Prepared, String> {
         prepared.language.clone_from(language);
     }
     Ok(prepared)
+}
+
+/// Whether `file` asks for the dictionary that is fetched.
+///
+/// A file of that name in the folder is the owner's own and wins, as a file
+/// does everywhere else on a command line.
+fn fetched(file: &str, folder: &Path) -> bool {
+    file == webster::WORD && !folder.join(file).exists()
+}
+
+fn from_file(file: &str, path: &Path) -> Result<Prepared, String> {
+    if !path.is_file() {
+        return Err(format!("{file} is not a file on this computer."));
+    }
+    if let Some(said) = stardict::misnamed(path) {
+        return Err(console::unsupported(said));
+    }
+    if stardict::is_named(path) {
+        from_stardict(path)
+    } else {
+        from_tsv(path)
+    }
+}
+
+fn from_webster() -> Result<Prepared, String> {
+    let text = webster::fetch()?;
+    console::Console::progress("Converting it for the reader.");
+    let converted = webster::convert(&text)?;
+    let others = converted.entries.len().saturating_sub(converted.printed);
+    let mut notes = vec![format!(
+        "{others} of the entries are second spellings and forms of a word, such as geese, that \
+         lead to the word itself."
+    )];
+    if converted.shortened > 0 {
+        notes.push(format!(
+            "{} definitions were longer than the 4 KB the reader keeps and end early, after a \
+             whole sense.",
+            converted.shortened
+        ));
+    }
+    Ok(Prepared {
+        name: webster::NAME.to_owned(),
+        language: "en".to_owned(),
+        priority: 0,
+        entries: converted.entries,
+        notes,
+    })
 }
 
 fn from_stardict(path: &Path) -> Result<Prepared, String> {
@@ -816,6 +867,11 @@ fn capitalised(label: &str) -> String {
 }
 
 fn install(file: &str, request: &Request, place: &Place) -> Result<(), String> {
+    if fetched(file, Path::new("")) {
+        // A reader that is asleep is found out about before the minutes a
+        // download can take, and not after them.
+        held(place)?;
+    }
     let prepared = prepare(file, request)?;
     let parts = split(&prepared)?;
     let checked = read_back(&prepared, &parts)?;
@@ -1125,8 +1181,10 @@ fn list(place: &Place, json: bool) -> Result<(), String> {
     let held = held(place)?;
     if held.is_empty() {
         println!(
-            "No dictionaries are installed on {}. Install one with kobo dict install FILE.",
-            place.label()
+            "No dictionaries are installed on {}. Install one with kobo dict install FILE, or \
+             an English one with kobo dict install {}.",
+            place.label(),
+            webster::WORD
         );
         return Ok(());
     }
@@ -1546,6 +1604,26 @@ mod tests {
             (renamed.name.as_str(), renamed.language.as_str()),
             ("Sea words", "en-GB")
         );
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_word_that_fetches_a_dictionary_gives_way_to_a_file_of_that_name() {
+        let folder = scratch("webster");
+        assert!(fetched("webster-1913", &folder));
+        assert!(
+            !fetched("./webster-1913", &folder),
+            "a path is always a file"
+        );
+        assert!(!fetched("webster-1913.tsv", &folder));
+        let own = folder.join("webster-1913");
+        fs::write(&own, "# name=Mine\nink\tA coloured fluid.\n").expect("a file");
+        assert!(!fetched("webster-1913", &folder));
+        let read = from_file("webster-1913", &own).expect("read");
+        assert_eq!(read.name, "Mine");
+        // It is listed under a name that the same word removes.
+        assert_eq!(slug(webster::NAME), webster::WORD);
+        assert!(USAGE.contains("kobo dict install webster-1913\n"));
         let _ = fs::remove_dir_all(&folder);
     }
 

@@ -1,0 +1,75 @@
+# The stories, one to a line, with a tab between fields:
+#   key, Gutenberg number, title, author, translator, language, first words,
+#   last words, words, thousands of bytes to fetch.
+# Made by make/find.py from make/wanted.txt and the files themselves.
+open-window	269	The Open Window	Saki		en-GB	“My aunt will be down presently, Mr.	at short notice was her speciality.	1209	393
+after-twenty-years	2776	After Twenty Years	O. Henry		en-GB	The policeman on the beat moved up	man to do the job. JIMMY._	1263	262
+the-student	1944	The Student	Anton Chekhov	Constance Garnett	en-GB	AT first the weather was fine and	marvellous, and full of lofty meaning.	1491	262
+vanka	13417	Vanka	Anton Chekhov	Constance Garnett	en-GB	VANKA ZHUKOV, a boy of nine, who	stove was Eel, wagging his tail.	1618	262
+selfish-giant	902	The Selfish Giant	Oscar Wilde		en-GB	EVERY afternoon, as they were coming from	tree, all covered with white blossoms.	1652	113
+sredni-vashtar	3688	Sredni Vashtar	Saki		en-GB	Conradin was ten years old, and the	made himself another piece of toast.	1786	262
+eveline	2814	Eveline	James Joyce		en-GB	She sat at the window watching the	of love or farewell or recognition.	1827	262
+boarded-window	13334	The Boarded Window	Ambrose Bierce		en-US	In 1830, only a few miles away	a fragment of the animal's ear.	1828	463
+lottery-ticket	1883	The Lottery Ticket	Anton Chekhov	Constance Garnett	en-GB	IVAN DMITRITCH, a middle-class man who lived	hang myself on the first aspen-tree!”	1865	455
+silk-stockings	160	A Pair of Silk Stockings	Kate Chopin		en-US	Little Mrs. Sommers one day found herself	on and on with her forever.	1895	393
+miss-brill	1429	Miss Brill	Katherine Mansfield		en-GB	Although it was so brilliantly fine—the blue	she thought she heard something crying.	1961	262
+story-teller	269	The Story-Teller	Saki		en-GB	It was a hot afternoon, and the	with demands for an improper story!”	1961	393
+gift-of-the-magi	2776	The Gift of the Magi	O. Henry		en-GB	One dollar and eighty-seven cents. That was	are wisest. They are the magi.	2075	262
+misery	1732	Misery	Anton Chekhov	Constance Garnett	en-US	“To whom shall I tell my grief?”	and tells her all about it.	2089	383
+interlopers	1477	The Interlopers	Saki		en-GB	In a forest of mixed growth somewhere	“_Wolves_.”	2133	262
+tell-tale-heart	2148	The Tell-Tale Heart	Edgar Allan Poe		en-US	True!—nervous—very, very dreadfully nervous I had been	the beating of his hideous heart!”	2146	638
+desirees-baby	160	Désirée’s Baby	Kate Chopin		en-US	As the day was pleasant, Madame Valmondé	cursed with the brand of slavery.”	2151	393
+the-fly	66871	The Fly	Katherine Mansfield		en-GB	“Y’are very snug in here,” piped old	of him he could not remember.	2176	262
+two-friends	3077	Two Friends	Guy de Maupassant	Albert M. C. McMaster and others	en-US	Besieged Paris was in the throes of	Then he resumed his pipe.	2191	262
+cop-and-the-anthem	2776	The Cop and the Anthem	O. Henry		en-GB	On his bench in Madison Square Soapy	the Police Court the next morning.	2273	262
+nightingale-and-rose	902	The Nightingale and the Rose	Oscar Wilde		en-GB	“SHE said that she would dance with	dusty book, and began to read.	2326	113
+araby	2814	Araby	James Joyce		en-GB	North Richmond Street, being blind, was a	eyes burned with anguish and anger.	2328	262
+cask-of-amontillado	2148	The Cask of Amontillado	Edgar Allan Poe		en-US	The thousand injuries of Fortunato I had	has disturbed them. _In pace requiescat!_	2331	638
+hands	416	Hands	Sherwood Anderson		en-US	Upon the half decayed veranda of a	decade after decade of his rosary.	2353	262
+last-leaf	3707	The Last Leaf	O. Henry		en-US	In a little district west of Washington	night that the last leaf fell.”	2360	351
+red-death	2148	The Masque of the Red Death	Edgar Allan Poe		en-US	The “Red Death” had long devastated the	Death held illimitable dominion over all.	2414	638
+sister-josepha	688	Sister Josepha	Alice Dunbar-Nelson		en-GB	Sister Josepha told her beads mechanically, her	and vanished behind the heavy door.	2458	172
+kew-gardens	29220	Kew Gardens	Virginia Woolf		en-GB	From the oval-shaped flower-bed there rose perhaps	flashed their colours into the air.	2608	125
+lady-or-tiger	396	The Lady, or the Tiger?	Frank R. Stockton		en-US	In the very olden time there lived	opened door,--the lady, or the tiger?	2701	35
+law-of-life	10736	The Law of Life	Jack London		en-US	Old Koskoosh listened greedily. Though his sight	it not the law of life?	2803	262
+retrieved-reformation	1646	A Retrieved Reformation	O. Henry		en-GB	A guard came to the prison shoe-shop,	turned and strolled down the street.	2816	262
+the-bet	1732	The Bet	Anton Chekhov	Constance Garnett	en-US	IT WAS a dark autumn night. The	it up in the fireproof safe.	2831	383
+diamond-necklace	3080	The Diamond Necklace	Guy de Maupassant	Albert M. C. McMaster and others	en-US	The girl was one of those pretty	at most only five hundred francs!”	2847	239
+charringtons-wedding	40321	John Charrington’s Wedding	E. Nesbit		en-GB	No one ever thought that May Forster	Thus was accomplished John Charrington's wedding.	2849	150
+cabuliwallah	2518	The Cabuliwallah	Rabindranath Tagore		en-GB	My five years' old daughter Mini cannot	met again with his only child.	3009	288
+heidegger	508	Dr. Heidegger’s Experiment	Nathaniel Hawthorne		en-US	That very singular man, old Dr. Heidegger,	night, from the Fountain of Youth.	3685	518
+owl-creek-bridge	13334	An Occurrence at Owl Creek Bridge	Ambrose Bierce		en-US	A man stood upon a railroad bridge	timbers of the Owl Creek bridge.	3752	463
+monkeys-paw	12122	The Monkey’s Paw	W. W. Jacobs		en-GB	Without, the night was cold and wet,	on a quiet and deserted road.	3944	43
+gooseberries	1883	Gooseberries	Anton Chekhov	Constance Garnett	en-GB	THE whole sky had been overcast with	pattering on the window-panes all night.	4324	455
+bride-comes	45524	The Bride Comes to Yellow Sky	Stephen Crane		en-GB	The great Pullman was whirling onward with	funnel-shaped tracks in the heavy sand.	4352	262
+the-star	11870	The Star	H. G. Wells		en-GB	It was on the first day of	distance of a few million miles.	4446	935
+mezzotint	8486	The Mezzotint	M. R. James		en-GB	Some time ago I believe I had	never been known to change again.	4575	262
+the-egg	7048	The Egg	Sherwood Anderson		en-US	My father was, I am sure, intended	far as my family is concerned.	4604	262
+wife-of-his-youth	11057	The Wife of His Youth	Charles W. Chesnutt		en-US	Mr. Ryder was going to give a	you the wife of my youth."	4656	262
+bliss	44385	Bliss	Katherine Mansfield		en-GB	Although Bertha Young was thirty she still	full of flower and as still.	4768	262
+town-poor	15294	The Town Poor	Sarah Orne Jewett		en-US	Mrs. William Trimble and Miss Rebecca Wright	an' I a-startin' for the selec'_men_."	4890	786
+the-darling	13416	The Darling	Anton Chekhov	Constance Garnett	en-GB	OLENKA, the daughter of the retired collegiate	it you! Get away! Shut up!"	4930	262
+the-shot	55219	The Shot	Alexander Pushkin	T. Keane	en-GB	We were stationed in the little town	killed in the battle of Skoulana.	5030	750
+signal-man	1289	The Signal-Man	Charles Dickens		en-GB	“HALLOA! Below there!”	to the gesticulation he had imitated.	5094	141
+young-goodman-brown	512	Young Goodman Brown	Nathaniel Hawthorne		en-US	Young Goodman Brown came forth at sunset	for his dying hour was gloom.	5241	262
+garden-party	1429	The Garden-Party	Katherine Mansfield		en-GB	And after all the weather was ideal.	“_Isn’t_ it, darling?” said Laurie.	5326	262
+rikki-tikki-tavi	236	Rikki-Tikki-Tavi	Rudyard Kipling		en-US	At the hole where he went in	show its head inside the walls.	5787	262
+how-much-land	6157	How Much Land Does a Man Need?	Leo Tolstoy	Louise and Aylmer Maude	en-US	An elder sister came to visit her	his heels was all he needed.	6133	121
+yellow-wallpaper	1952	The Yellow Wallpaper	Charlotte Perkins Gilman		en-US	It is very seldom that mere ordinary	to creep over him every time!	6140	53
+il-conde	2305	Il Conde	Joseph Conrad		en-GB	"Vedi Napoli e poi mori."	of glass--Vedi Napoli e poi mori!	6312	502
+birthmark	512	The Birthmark	Nathaniel Hawthorne		en-US	In the latter part of the last	the perfect future in the present.	6455	262
+lady-with-the-dog	13415	The Lady with the Dog	Anton Chekhov	Constance Garnett	en-GB	IT was said that a new person	of it was only just beginning.	6628	262
+markheim	344	Markheim	Robert Louis Stevenson		en-GB	“Yes,” said the dealer, “our windfalls are	he: “I have killed your master.”	6727	262
+door-in-the-wall	11870	The Door in the Wall	H. G. Wells		en-GB	One confidential evening, not three months ago,	But did he see like that?	6748	935
+purloined-letter	2148	The Purloined Letter	Edgar Allan Poe		en-US	At Paris, just after dark one gusty	to be found in Crébillon’s ‘Atrée.’”	7032	638
+house-of-usher	2148	The Fall of the House of Usher	Edgar Allan Poe		en-US	Son cœur est un luth suspendu; Sitôt	fragments of the “_House of Usher_.”	7179	638
+rip-van-winkle	2048	Rip Van Winkle	Washington Irving		en-US	By Woden, God of Saxons, From whence	by the name of the Kaaterskill.	7244	262
+the-other-two	4519	The Other Two	Edith Wharton		en-US	WAYTHORN, on the drawing-room hearth, waited for	the third cup with a laugh.	7395	262
+chrysanthemums	22480	Odour of Chrysanthemums	D. H. Lawrence		en-GB	The small locomotive engine, Number 4, came	she winced with fear and shame.	7575	474
+blue-carbuncle	1661	The Adventure of the Blue Carbuncle	Arthur Conan Doyle		en-GB	I had called upon my friend Sherlock	bird will be the chief feature.”	7821	524
+oh-whistle	8486	“Oh, Whistle, and I’ll Come to You, My Lad”	M. R. James		en-GB	“I suppose you will be getting away	him more than one sleepless night.	7980	262
+three-strangers	3056	The Three Strangers	Thomas Hardy		en-GB	Among the few features of agricultural England	in the country about Higher Crowstairs.	8343	262
+pauls-case	346	Paul’s Case	Willa Cather		en-US	It was Paul's afternoon to appear before	into the immense design of things.	8580	502
+bernice	4368	Bernice Bobs Her Hair	F. Scott Fitzgerald		en-US	After dark on Saturday night one could	a half-run down the moonlit street.	8783	262
+red-headed-league	1661	The Red-Headed League	Arthur Conan Doyle		en-GB	I had called upon my friend, Mr.	Gustave Flaubert wrote to George Sand.”	9112	524
+open-boat	45524	The Open Boat	Stephen Crane		en-GB	A Tale intended to be after the	that they could then be interpreters.	9345	262

@@ -1,0 +1,13 @@
+{
+  "id": "chessclock",
+  "display_name": "Chess Clock",
+  "short_label": "Chess Clock",
+  "summary": "A clock for two at one board: chess and Go times, increments, delays, byo-yomi, and clocks of your own.",
+  "page_description": "Lay the reader between two players and each presses their own half. The side to move has a black band, over large figures or a dial with hands and a flag. It keeps time by increment, delay, Bronstein, hourglass, byo-yomi or Canadian overtime, with odds and a second stage. A wrong press can be undone and a time corrected. After the game it shows how long each move took. The clock stops if the reader sleeps.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "clock",
+  "capabilities": [
+    "keep-awake"
+  ]
+}

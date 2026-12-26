@@ -1,0 +1,42 @@
+# sweep: --bare needs https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=PMCID%3APMC539064&format=json
+# A subject, a search by words with both orders, a paper found by its number,
+# reading it, keeping it with its figure, and forgetting a search. The service
+# can take twenty seconds to answer.
+wait-for Open Papers
+tap Search
+wait-for Words from a title
+type nematode hermaphrodite
+tap Search
+wait-idle 60000
+wait-for closest match first
+clean
+shot results
+tap-id order
+wait-idle 60000
+wait-for newest first
+clean
+shot results-newest
+tap-id forget-search
+wait-for Brain and nerves
+expect-missing nematode hermaphrodite
+tap Search
+wait-for Words from a title
+type PMC539064
+tap Search
+wait-idle 60000
+wait-for PLoS biology
+expect CC BY
+clean
+shot found-paper
+tap Read
+wait-idle 60000
+wait-for The nematode
+clean
+shot found-reading
+tap Back
+wait-for Licence
+tap-id keep
+wait-idle 60000
+wait-for Yes
+clean
+shot found-kept

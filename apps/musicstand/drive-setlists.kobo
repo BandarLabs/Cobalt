@@ -1,16 +1,20 @@
 # A setlist is built from the library, ordered, played through and deleted.
 companion musicstand push scripts/fixtures/musicstand/Minuet scripts/fixtures/musicstand/Gavotte --sim
-tap Check for scores
-wait-for Library
+tap Check for music
+wait-for Minuet
 tap Setlists
 wait-for New setlist
 expect-missing Setlist 1
-# New setlist goes straight to the library to choose from, and each choice
-# says where on the list it went.
+# A new setlist has a name ready to keep or change. Then comes the library to
+# choose from, and each choice says where on the list it went.
 tap New setlist
+wait-for-id kb.enter
+clean
+shot name
+tap-id kb.enter
 wait-for Add from library
 expect Setlist 1
-expect Tap a score to add it
+expect Tap a piece to add it
 tap Gavotte
 wait-for On this setlist as number 1
 tap Minuet
@@ -20,7 +24,7 @@ shot picker
 tap Done
 wait-for 1. Gavotte
 expect 2. Minuet
-expect Resumes at page 1
+expect 2 pages
 clean
 shot setlist
 # The row menu offers only the moves that make sense at each end.
@@ -53,7 +57,7 @@ tap Remove from setlist
 wait-for 1. Gavotte
 expect-missing 2. Minuet
 tap Add from library
-wait-for Tap a score to add it
+wait-for Tap a piece to add it
 expect On this setlist as number 1
 tap Minuet
 wait-for On this setlist as number 2
@@ -61,10 +65,6 @@ tap Done
 wait-for 2. Minuet
 # The setlist survives Music Stand being closed.
 restart
-wait-for Library
-tap Setlists
-wait-for 2 scores
-tap Setlist 1
 wait-for 2. Minuet
 # Playing the setlist turns from the end of one score to the next.
 tap 1. Gavotte
@@ -77,18 +77,13 @@ wait-idle
 tap-at 536,724
 wait-for Minuet
 expect 1 of 2 · top half
-tap-at 942,846
-wait-idle
-tap-id 4294967295
-wait-for Setlists
-# Delete asks first; Keep leaves the setlist alone.
-tap Setlists
-wait-for Setlist 1
-tap Setlist 1
+# Leaving goes back to the setlist.
+tap-id leave
 wait-for 1. Gavotte
+# Delete asks first; Keep leaves the setlist alone.
 tap Delete
 wait-for Delete this setlist?
-expect its scores stay in your library
+expect Its music stays in your library
 clean
 shot delete-confirm
 tap Keep
@@ -97,17 +92,18 @@ expect-missing Delete this setlist?
 expect 1. Gavotte
 tap Delete
 wait-for Delete this setlist?
-tap-id confirm-delete
-wait-for New setlist
+tap-id yes
+wait-for No setlists yet
 expect-missing Setlist 1
-tap-id 4294967295
-wait-for Library
-expect Minuet
+tap-id library
+wait-for Minuet
 expect Gavotte
 # At the end of the last score of a setlist the stand says so.
 tap Setlists
 wait-for New setlist
 tap New setlist
+wait-for-id kb.enter
+tap-id kb.enter
 wait-for Add from library
 tap Gavotte
 wait-for On this setlist as number 1

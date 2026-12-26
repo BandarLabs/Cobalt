@@ -1,0 +1,261 @@
+# The stories, chosen by hand. A line that starts with @ names an author, the
+# numbers at Project Gutenberg of the collections to look in, and the kinds a
+# story is when nothing else is said. The lines under it are titles, with the
+# kinds of their own after a colon:
+#   G ghosts  D detection  C comedy  L love  S the sea  W war  X strange
+#   F fairy tales and legends  N far places  P everyday lives  A reading aloud
+#   T a twist at the end  H Christmas and winter
+@ Anton Chekhov | 1732 1883 1944 13409 13412 13413 13414 13415 13416 13417 13418 13419 13505 | P
+A Nervous Breakdown / Champagne:LT / After the Theatre:L / A Lady’s Story:L / In Exile:N / Sorrow / On Official Duty / A Transgression:C / The Beauties:L / The Shoemaker and the Devil:XH / Difficult People / The Grasshopper:L / About Love:L / The Witch:LX / Dreams:N / The Pipe / Agafya:L / At Christmas Time:H / Gusev:S / The Huntsman:L / A Malefactor:C / The Petchenyeg / A Dead Body / A Happy Ending:CL / The Looking-Glass:XL / Old Age / The Beggar:T / A Story Without a Title:F / Frost:H / A Slander:C / A Defenceless Creature:C / An Enigmatic Nature:C / A Troublesome Visitor:T / Enemies / In the Dark:C / A Mystery:C / Drunk / The Album:C / The Orator:C / Hush!:C / The Kiss:LW / Anna on the Neck / The Teacher of Literature:L / A Trifle from Life / Love:L / The Doctor / The Cossack / A Daughter of Albion:C / A Work of Art:CTA / A Joke:LHA / Fat and Thin:C / The Death of a Government Clerk:C / A Doctor’s Visit / Ionitch:L / The Black Monk:X / Volodya / The Husband / Anyuta:L / The Trousseau / Talent:C / An Artist’s Story:L / Sleepy:T / Children:A / The Runaway / Grisha / Oysters / Home / Boys:CA / Shrove Tuesday / Whitebrow:A / Kashtanka:A / A Chameleon:C / Fish:C / The Swedish Match:DC / The Chorus Girl / Verotchka:L / On the Road:H / Rothschild’s Fiddle / A Gentleman Friend / The Bishop / Easter Eve
+@ Guy de Maupassant | 3077 3078 3079 3080 3081 3082 3083 3084 3085 3086 3087 3088 3089 | P
+The Horla:GX / Boule de Suif:W / The Prisoners:W / Two Little Soldiers:LW / Father Milon:W / Mademoiselle Fifi:W / A Duel:W / Mother Sauvage:W / The Blind Man / A Family Affair:C / Miss Harriet:L / The Donkey / A Parricide:D / A Sale:C / A Wedding Gift:L / The Relic:CL / The Wreck:SL / Farewell!:L / The Wolf:X / The Inn:XH / Tombstones:T / Mademoiselle Pearl:LH / Clair de Lune:L / Forgiveness / The Father:L / My Uncle Sosthenes:C / The Hand:XD / A Tress of Hair:X / On the River:X / The Log:C / The False Gems:T / Fascination:L / A Vendetta:N / The Terror:X / A New Year’s Gift:L / The Maison Tellier:C / The Apparition:G / The Kiss:L / My Uncle Jules:ST / A Vagabond / Toine:C / Old Mongilet:C / Moonlight:L / The First Snowfall / The Devil:C / Walter Schnaffs’ Adventure:WC / At Sea:S / The Minuet:L / That Pig of a Morin:C / Pierrot / A Normandy Joke:C / The Umbrella:C / Belhomme’s Beast:C / Diary of a Madman:X / Suicides / Simon’s Papa:LA / A Country Excursion:L / Regret:L / Coco / The Corsican Bandit:N / The Little Cask:C / Boitelle:L / A Mother of Monsters:X / The Drunkard:D / Love of Long Ago:L
+@ O. Henry | 1444 1583 1595 1646 1725 1805 2141 2295 2776 2851 3707 3815 | TC
+The Ransom of Red Chief:CA / The Third Ingredient:TL / Schools and Schools:TL / The Hiding of Black Bill:TN / The Head-Hunter:TN / Calloway’s Code:C / Girl:CT / The Marry Month of May:CL / The Whirligig of Life:CL / The Roads We Take:T / A Newspaper Story:C / Tommy’s Burglar:C / A Chaparral Christmas Gift:HNT / The Enchanted Profile:CT / Art and the Bronco:CN / A Double-Dyed Deceiver:NT / The Passing of Black Eagle:CN / Friends in San Rosario:NT / Whistling Dick’s Christmas Stocking:HA / Hearts and Crosses:LN / The Ransom of Mack:CN / Telemachus, Friend:CL / The Handbook of Hymen:CLN / The Pimienta Pancakes:CLN / The Caballero’s Way:NLT / The Princess and the Puma:LN / Christmas by Injunction:HN / A Chaparral Prince:NAH / Jeff Peters as a Personal Magnet:C / The Exact Science of Matrimony:C / Conscience in Art:CT / The Ethics of Pig:CA / Babes in the Jungle:C / A Municipal Report:TP / The Thing’s the Play:L / Compliments of the Season:HC / Proof of the Pudding:CT / The Skylight Room:LP / A Service of Love:LT / The Coming-Out of Maggie:P / Memoirs of a Yellow Dog:CA / The Love-Philtre of Ikey Schoenstein:CL / Mammon and the Archer:LT / Springtime à la Carte:L / The Green Door:L / An Unfinished Story:P / The Romance of a Busy Broker:CL / Lost on Dress Parade:LT / The Furnished Room:GT / Witches’ Loaves:T / Makes the Whole World Kin:C / The Duplicity of Hargraves:T / Let Me Feel Your Pulse:C / October and June:T / The Pendulum:P / Two Thanksgiving Day Gentlemen:CT / The Trimmed Lamp:P / Hearts and Hands:T / A Fog in Santone
+@ Edgar Allan Poe | 2147 2148 2150 | X
+The Gold-Bug:DNA / The Murders in the Rue Morgue:D / The Balloon-Hoax:C / Ms. Found in a Bottle:XS / The Oval Portrait:X / A Descent into the Maelstrom:SN / The Facts in the Case of M. Valdemar:X / The Black Cat:XG / The Imp of the Perverse:X / The Pit and the Pendulum:XA / The Premature Burial:X / Berenice:X / Eleonora:L / Metzengerstein:G / The System of Doctor Tarr and Professor Fether:C / The Angel of the Odd:C / The Oblong Box:SX / Shadow—A Parable:X / Silence—A Fable:X
+@ Arthur Conan Doyle | 1661 834 108 2350 69700 | D
+A Scandal in Bohemia:DL / The Red-Headed League:DC / A Case of Identity / The Boscombe Valley Mystery / The Five Orange Pips / The Man with the Twisted Lip / The Adventure of the Blue Carbuncle:DHA / The Adventure of the Speckled Band:DXA / The Adventure of the Engineer’s Thumb / The Adventure of the Noble Bachelor / The Adventure of the Beryl Coronet / The Adventure of the Copper Beeches / Silver Blaze / The Yellow Face / The Stockbroker’s Clerk / The “Gloria Scott”:DS / The Musgrave Ritual / The Reigate Squires / The Crooked Man / The Resident Patient / The Greek Interpreter / The Naval Treaty / The Final Problem / The Adventure of the Empty House / The Adventure of the Norwood Builder / The Adventure of the Dancing Men / The Adventure of the Solitary Cyclist / The Adventure of the Priory School / The Adventure of Black Peter / The Adventure of Charles Augustus Milverton / The Adventure of the Six Napoleons / The Adventure of the Three Students / The Adventure of the Golden Pince-Nez / The Adventure of the Missing Three-Quarter / The Adventure of the Abbey Grange / The Adventure of the Second Stain / The Adventure of the Bruce-Partington Plans / The Adventure of the Devil’s Foot:DX / The Adventure of the Red Circle / The Disappearance of Lady Frances Carfax / The Adventure of the Dying Detective / His Last Bow:DW / The Adventure of the Sussex Vampire / The Problem of Thor Bridge / The Adventure of the Lion’s Mane / The Adventure of the Veiled Lodger / The Adventure of the Illustrious Client
+@ Arthur Conan Doyle | 294 423 537 10446 54109 | X
+The Ring of Thoth / The Horror of the Heights:XN / The Leather Funnel / The New Catacomb:XT / The Case of Lady Sannox:T / The Terror of Blue John Gap / The Brazilian Cat / The Lost Special:D / The Beetle-Hunter:D / The Man with the Watches:D / The Japanned Box:D / The Brown Hand:G / Playing with Fire:G / The Lord of Chateau Noir:W / The Striped Chest:S / A Straggler of ’15:W / The Los Amigos Fiasco:C
+@ G. K. Chesterton | 204 223 1696 | D
+The Blue Cross / The Secret Garden / The Queer Feet / The Flying Stars:DHA / The Invisible Man / The Honour of Israel Gow / The Wrong Shape / The Sins of Prince Saradine / The Hammer of God / The Eye of Apollo / The Sign of the Broken Sword:DW / The Three Tools of Death / The Absence of Mr Glass:DC / The Paradise of Thieves / The Duel of Dr Hirsch / The Man in the Passage / The Head of Caesar / The Perishing of the Pendragons:DS / The Strange Crime of John Boulnois
+@ Saki | 269 1477 3688 1870 | C
+The She-Wolf / Laura:CX / The Boar-Pig / The Hen / The Lull / The Schartz-Metterklume Method:CA / Dusk:T / The Byzantine Omelette / The Quince Tree / The Stake / The Lumber Room:CA / The Philanthropist and the Happy Cat / The Toys of Peace / Tea:CL / The Wolves of Cernogratz:G / Bertie’s Christmas Eve:H / Quail Seed / The Threat / The Hedgehog:CG / Fate / The Seven Cream Jugs / The Mouse / Tobermory:CXA / Mrs. Packletide’s Tiger / The Background / The Way to the Dairy / The Music on the Hill:X / The Hounds of Fate:T / Gabriel-Ernest:X / The Reticence of Lady Anne:T / The Easter Egg:T / Filboid Studge, the Story of a Mouse That Helped
+@ M. R. James | 8486 9629 20387 66881 | G
+Canon Alberic’s Scrap-Book / Lost Hearts / The Mezzotint / The Ash-Tree / Number 13 / Count Magnus / “Oh, Whistle, and I’ll Come to You, My Lad” / The Treasure of Abbot Thomas / A School Story / The Rose Garden / The Tractate Middoth / Casting the Runes / The Stalls of Barchester Cathedral / Martin’s Close / The Diary of Mr. Poynter / An Episode of Cathedral History / The Story of a Disappearance and an Appearance:GH / The Haunted Dolls’ House / The Uncommon Prayer-Book / A View from a Hill / A Warning to the Curious
+@ Rudyard Kipling | 236 1937 1858 2806 5777 6120 2569 2781 9790 2381 13085 71002 78240 556 | N
+Mowgli’s Brothers:NA / Kaa’s Hunting:NA / “Tiger! Tiger!”:NA / The White Seal:SA / Rikki-Tikki-Tavi:NA / Toomai of the Elephants:NA / How Fear Came:NA / The Miracle of Purun Bhagat:N / Red Dog:NA / The King’s Ankus:NA / Thrown Away:W / The House of Suddhoo:NC / Beyond the Pale:NL / The Gate of a Hundred Sorrows:N / The Rout of the White Hussars:WC / The Phantom ’Rickshaw:GL / My Own True Ghost Story:GC / The Strange Ride of Morrowbie Jukes:NX / The Man Who Would Be King:N / The Finest Story in the World:X / The Man Who Was:W / Without Benefit of Clergy:LN / At the End of the Passage:XN / The Mark of the Beast:XN / The Return of Imray:GN / Moti Guj--Mutineer:NA / The Maltese Cat:NA / The Brushwood Boy:LX / The Ship That Found Herself:SA / How the Whale Got His Throat:FAS / How the Camel Got His Hump:FA / How the Rhinoceros Got His Skin:FA / How the Leopard Got His Spots:FA / The Elephant’s Child:FA / The Beginning of the Armadillos:FA / The Cat That Walked by Himself:FA / The Butterfly That Stamped:FA / “Wireless”:X / “They”:G / Mrs. Bathurst:SX / The House Surgeon:G / Friendly Brook:P / Mary Postgate:W / “Swept and Garnished”:WG / The Wish House:LX / The Gardener:WT / A Madonna of the Trenches:WG / The Lost Legion:GW / A Matter of Fact:SX / The Eye of Allah:N
+@ Katherine Mansfield | 1429 44385 66871 1472 | P
+The Garden-Party / The Daughters of the Late Colonel:PC / Mr. and Mrs. Dove:L / The Young Girl / Life of Ma Parker / Marriage à la Mode:L / The Voyage:SP / Her First Ball:LA / The Singing Lesson:L / The Stranger:L / An Ideal Family / The Lady’s Maid / Bliss:L / The Wind Blows / Psychology:L / Pictures / The Man without a Temperament / Feuille d’Album:L / A Dill Pickle:L / The Little Governess / Sun and Moon / The Doll’s House / A Cup of Tea:T / The Fly:W / The Canary / Six Years After:SW / Honeymoon:L / Taking the Veil:CL / Frau Brechenmacher Attends a Wedding / The Child-Who-Was-Tired
+@ P. G. Wodehouse | 6768 7028 7471 8164 59254 70222 72227 79636 | C
+The Man Upstairs:CL / Deep Waters:CLS / Ruth in Exile:CL / Three from Dunsterville:CL / The Clicking of Cuthbert:CL / Ordeal by Golf / The Long Hole / The Heel of Achilles / The Coming of Gowf / Extricating Young Gussie / Romance of an Ugly Policeman:CL / The Mixer:CA / Jeeves and the Unbidden Guest / Jeeves and the Hard-Boiled Egg / The Aunt and the Sluggard / Helping Freddie / The Great Sermon Handicap / The Purity of the Turf / The Metropolitan Touch:CH / The Truth About George:CL / Mulliner’s Buck-U-Uppo / The Bishop’s Move / Came the Dawn:CL / Honeysuckle Cottage:CG / The Heart of a Goof:CL / The Reverent Wooing of Archibald:CL / Something Squishy
+@ H. P. Lovecraft | 50133 68236 68283 68547 68553 70478 70486 72966 73177 73182 73230 73233 79401 79405 79842 31469 | X
+The Colour Out of Space / The Call of Cthulhu:XS / He / The Festival:XH / The Silver Key / The Lurking Fear / Cool Air / The Quest of Iranon:F / The Thing on the Door-Step / The Haunter of the Dark / Pickman’s Model / The Picture in the House / The Temple:XS / The Shunned House:XG
+@ Nathaniel Hawthorne | 508 512 513 | X
+The Gray Champion:F / The Gentle Boy:P / Mr. Higginbotham’s Catastrophe:CT / Wakefield:P / David Swan:P / The Hollow of the Three Hills / Howe’s Masquerade:G / The Ambitious Guest:TH / Rappaccini’s Daughter:XL / The Celestial Railroad:F / Feathertop:FA / Roger Malvin’s Burial:W / The Artist of the Beautiful:L / The Snow-Image:FHA / The Great Stone Face:FA / Ethan Brand / My Kinsman, Major Molineux / The Wives of the Dead:L
+@ Jack London | 710 1029 1208 2416 2429 2545 10736 1089 2377 | N
+Love of Life / The Story of Keesh:NA / The Unexpected:ND / Brown Wolf:NA / The Sun-Dog Trail / The Mexican:P / War:W / Under the Deck Awnings:S / The House of Mapuhi:SN / The Heathen:SN / Koolau the Leper / Aloha Oe:L / Lost Face:NT / To Build a Fire:NHA / That Spot:CNA / The Chinago:T / A Piece of Steak:P / The Apostate:P / A Nose for the King:CT / The Law of Life / The League of the Old Men / The White Silence:NH / The Leopard Man’s Story:T / All Gold Canyon / The Seed of McCoy:S
+@ Ambrose Bierce | 13334 4366 | W
+A Horseman in the Sky:WT / Chickamauga / A Son of the Gods / One of the Missing:WX / Killed at Resaca:WL / The Affair at Coulter’s Notch:WT / The Coup de Grâce / Parker Adderson, Philosopher / The Man and the Snake:XT / A Watcher by the Dead:X / The Eyes of the Panther:X / The Death of Halpin Frayser:X / The Moonlit Road:G / Moxon’s Master:X / A Tough Tussle:WX / The Middle Toe of the Right Foot:G / The Damned Thing:X / An Inhabitant of Carcosa:X / Beyond the Wall:GL / Haïta the Shepherd:F
+@ Edith Wharton | 295 306 4514 4519 4533 7516 74742 | P
+Kerfol:G / Mrs. Manstey’s View / Afterward:G / The Fulness of Life:L / Xingu:C / The Verdict:T / The Eyes:G / The Debt / The Descent of Man:C / The Other Two:C / The Lady’s Maid’s Bell:G / The Mission of Jane:C / The Dilettante:LT / The Letter:W / The Duchess at Prayer:XL / The Rembrandt / Miss Mary Pask:G / Bewitched:G / The Young Gentlemen:X
+@ Henry James | 2327 2715 21932 | P
+Brooksmith / The Real Thing / The Story of It / Flickerbridge / Greville Fane / The Way It Came:G
+@ Rabindranath Tagore | 33525 34757 2518 | P
+The Hungry Stones:G / The Victory:L / Once There Was a King:F / The Home-Coming / My Lord, the Baby / The Kingdom of Cards:FA / Vision:L / The Babus of Nayanjore:C / Living or Dead?:X / The Renunciation:L / The Skeleton:GL / The Auspicious Vision:L / The Supreme Night:L / The Trust Property:X / The Riddle Solved / Subha / The Postmaster / The River Stairs:L / The Castaway / The Cabuliwallah:A / My Fair Neighbour:CL
+@ W. W. Jacobs | 5758 6465 10573 11191 12133 11471 10793 | CS
+A Change of Treatment / A Love Passage:CLS / The Captain’s Exploit / Contraband of War / A Black Affair / The Skipper of the “Osprey”:CLS / In Borrowed Plumes / The Boatswain’s Watch / In Limehouse Reach / The Cook of the “Gannet” / Mated:LS / A Harbour of Refuge / The Changeling:C / Mixed Relations / The Dreamer:S / The Old Man of the Sea:C / The Guardian Angel:C / Captains All / The Boatswain’s Mate:CL / The White Cat:C / The Lady of the Barge:CLS / Bill’s Paper Chase / The Well:XT / In the Library:DT / Three at Table:X / Captain Rogers:DS / Over the Side:GS
+@ Lord Dunsany | 7477 8129 10806 13821 | F
+The Bride of the Man-Horse / The Distressing Tale of Thangobrind the Jeweller / The Probable Adventure of the Three Literary Men / The Loot of Bombasharna:FS / Miss Cubbidge and the Dragon of Romance / The Hoard of the Gibbelins:FT / How Nuth Would Have Practised His Art:FX / Chu-Bu and Sheemish:FC / The Wonderful Window / Poltarnees, Beholder of Ocean:FS / Blagdaross / Where the Tides Ebb and Flow:X / Idle Days on the Yann / The Hashish Man:X / Poor Old Bill:SX / Carcassonne / The Sword of Welleran:FA / The Fall of Babbulkund / The Kith of the Elf-Folk:FA / The Ghosts:G / The Three Sailors’ Gambit:SX / The Exiles Club / Thirteen at Table:GC / A Tale of London / The Three Infernal Jokes:XT
+@ Algernon Blackwood | 14471 72928 77472 45964 | G
+The Empty House / A Haunted Island / Keeping His Promise / The Wood of the Dead / Skeleton Lake:DN / Accessory Before the Fact:X / The Deferred Appointment / The Strange Disappearance of a Baronet:X / The Lease:X / The Goblin’s Collection:F / Ancient Lights:F / The Transfer:X / The Heath Fire:X / The Attic / The Glamour of the Snow:XH / The Occupant of the Room / The Other Wing:GA / A Victim of Higher Space:X / Cain’s Atonement:W
+@ Joseph Sheridan Le Fanu | 12647 37172 37173 37174 40510 11699 11700 11750 | G
+Green Tea / Mr. Justice Harbottle / The Drunkard’s Dream / The Ghost and the Bone-Setter:GC
+@ Stephen Leacock | 4682 6340 | C
+Gertrude the Governess / Guido the Gimlet of Ghent / Soaked in Seaweed:CS / Caroline’s Christmas:CH / Hoodoo McFiggin’s Christmas:CHA / My Financial Career:CA / Number Fifty-Six / The Awful Fate of Melpomenus Jones:CA / The Sorrows of a Super Soul
+@ Alexander Pushkin | 55024 55219 | L
+The Queen of Spades:XG / The Snowstorm:LT / The Undertaker:G / The Postmaster / The Lady Rustic:LC / Kirdjali:N
+@ Nikolai Gogol | 36238 | X
+The Mantle:PG / The Nose:C / Memoirs of a Madman / A May Night:F / The Viy:G
+@ Nikolai Leskov | 61172 | FC
+The Steel Flea
+@ Leo Tolstoy | 243 | F
+@ Selma Lagerlöf | 41414 14273 44818 | F
+The Silver Mine:P / The Wedding March:L / The Musician:X / The Legend of the Christmas Rose:FHA / The Legend of the Bird’s Nest / The Outlaws:N / A Christmas Guest:HP / Among the Climbing Roses:P / The Emperor’s Vision:FH / The Wise Men’s Well:FHA / Robin Redbreast:FA / Our Lord and Saint Peter / Downie:LC / Uncle Reuben:P
+@ Ryūnosuke Akutagawa | 78105 | X
+Tobacco and the Devil:CF / The Nose:CF / The Handkerchief:PT / Rashōmon / Lice:C / The Spider’s Thread:FA / The Wine Worm:F / The Badger:F / The Ball:L / The Pipe:C / Mōri Sensei:P
+@ Mary E. Wilkins Freeman | 1617 | G
+The Wind in the Rose-Bush / The Shadows on the Wall / Luella Miller / The Vacant Lot / The Lost Ghost
+@ Sarah Orne Jewett | 74980 31857 | P
+A White Heron:PA / The Dulham Ladies:C / Going to Shrewsbury / Miss Tempy’s Watchers / Martha’s Lady:L / A Winter Courtship:LC / The Hiltons’ Holiday / By the Morning Boat
+@ Kate Chopin | 46650 63025 160 | P
+Beyond the Bayou / Madame Célestin’s Divorce:LC / La Belle Zoraïde:L / A Lady of Bayou St. John:L / Regret / Azélie:L / Odalie Misses Mass / A Respectable Woman:L / The Kiss:LC / The Locket:LWT / Ma’ame Pélagie / Athénaïse:L
+@ Willa Cather | 346 13555 | P
+The Enchanted Bluff:N / The Sculptor’s Funeral / “A Death in the Desert”:L / A Wagner Matinee / A Gold Slipper:C / On the Divide:LN
+@ Alice Dunbar-Nelson | 688 | P
+The Goodness of Saint Rocque:L / M’sieu Fortier’s Violin / Mr. Baptiste / A Carnival Jangle:T / Little Miss Sophie:LT / Titee:H
+@ E. Nesbit | 40321 27903 | G
+The Ebony Frame:GL / Uncle Abraham’s Romance:GL / From the Dead:GL / Man-Size in Marble / The Cat-Hood of Maurice:FA / The Princess and the Hedge-Pig:FA / Justnowland:FA / The Magician’s Heart:FA
+@ Vernon Lee | 34252 9956 | G
+Dionea
+@ Elizabeth Gaskell | 24879 2532 28636 | P
+The Old Nurse’s Story:GH / The Half-Brothers:H / Curious, If True:F / Christmas Storms and Sunshine:HC
+@ Susan Glaspell | 7368 | P
+“One of Those Impossible Americans”:L / For Love of the Hills / Freckles M’Grath:C / The Anarchist: His Dog:A / “Out There”
+@ Edna Ferber | 352 489 | P
+The Frog and the Puddle / The Man Who Came Back / One of the Old Girls:L / Sun Dried:LC / Where the Car Turns at 18th / A Bush League Hero:LC / The Gay Old Dog / The Woman Who Tried to Be Good
+@ Sui Sin Far | 62940 | P
+Mrs. Spring Fragrance:LC / “Its Wavering Image”:L / In the Land of the Free / The Smuggling of Tie Co:LN / Tian Shan’s Kindred Spirit:LN / The Gift of Little Me:A / A Chinese Boy-Girl
+@ Zitkala-Sa | 10376 | P
+The Soft-Hearted Sioux / The Trial Path:L / A Warrior’s Daughter:LN
+@ May Sinclair | 59165 | G
+Where Their Fire Is Not Quenched / The Token / The Nature of the Evidence:GC / If the Dead Knew / The Victim
+@ Prosper Mérimée | 35004 67643 | N
+Mateo Falcone / The Venus of Ille:X / Tamango:S / The Vision of Charles XI:G / How We Stormed the Fort:W / The Game of Backgammon:S / The Blue Chamber:C
+@ Théophile Gautier | 39397 22661 | X
+The Mummy’s Foot:XC / Omphale: A Rococo Story:LX / Clarimonde:XL
+@ François Coppée | 20380 | P
+The Captain’s Vices / Two Clowns / The Substitute:T / At Table / The Sabots of Little Wolff:FHA / The Foster Sister
+@ Honoré de Balzac | 1555 1220 1215 1189 1710 | W
+A Passion in the Desert:N
+@ Maxim Gorky | 56870 14480 55861 | P
+In the Steppe / Twenty-Six of Us and One Other / One Autumn Night / The Green Kitten / Her Lover:L / Waiting for the Ferry / The Affair of the Clasps
+@ Leonid Andreyev | 49598 5779 | P
+The Little Angel:H / Snapper:A / The Lie:LX / Petka at the Bungalow / Silence / Laughter:L / The Friend / In the Basement / Bargamot and Garaska:HC
+@ Ivan Turgenev | 8597 8696 7120 8871 | P
+Hor and Kalinitch / Yermolaï and the Miller’s Wife / The District Doctor:L / Byezhin Prairie:NA / Kassyan of Fair Springs / Biryuk / The Dog:X / Lgov
+@ Vladimir Korolenko | 60256 | P
+“Necessity”:F / On the Volga
+@ Alexander Kuprin | 57036 58406 | P
+A Slav Soul / Easter Day:H / The Idiot / Mechanical Justice:C / The Elephant:A / Dogs’ Happiness:A / A Clump of Lilacs:L / Anathema / The Last Word:C
+@ Ivan Bunin | 78224 44998 | P
+The Gentleman from San Francisco:S / The Dreams of Chang:SL / Light Breathing:L / The Grammar of Love:L / Sacrifice:F / A Compatriot / An Evening in Spring:D
+@ Fyodor Sologub | 48452 | X
+The White Dog / Light and Shadows / Hide and Seek / The Hoop:P / The Search:P / The White Mother:LH
+@ Henryk Sienkiewicz | 35736 | F
+A Legend of the Sea:S / The Cranes:P / The Judgment of Peter and Paul on Olympus
+@ Gottfried Keller | 34504 | F
+The Virgin and the Devil / The Virgin as Knight:FL / The Virgin and the Nun / Dorothea’s Flower-Basket:FL / A Legend of the Dance / Eugenia
+@ Paul Heyse | 33583 | L
+L’Arrabiata:LS
+@ Ludwig Tieck | 38838 | F
+The Elves:FA / White Egbert:FX / The Runenberg:FX / The Mysterious Cup:FL / The Reconciliation:G
+@ E. T. A. Hoffmann | 31377 | X
+The Cremona Violin
+@ Arthur Schnitzler | 23061 | L
+The Dead Are Silent
+@ Hans Christian Andersen | 1597 | FA
+The Emperor’s New Clothes:FAC / The Swineherd / The Fir Tree:FAH / The Happy Family / The Story of a Mother / The Shadow:FX / The Little Match Girl:FAH / The Red Shoes / The Old House / The Dream of Little Tuk
+@ J. P. Jacobsen | 6765 | P
+Mrs. Fonss:L / The Plague in Bergamo:X
+@ Alexander Kielland | 8663 | P
+Pharaoh / The Parsonage:L / The Peat Moor:F / At the Fair / Two Friends / A Good Conscience / Withered Leaves:L
+@ Jonas Lie | 13508 | FS
+The Cormorants of Andvær / Isaac and the Parson of Brönö:C / The Wind-Gnome / The Huldrefish / Finn Blood:FSL / “It’s Me”
+@ Per Hallström | 64808 | P
+The Falcon:N / Out of the Dark
+@ Hjalmar Söderberg | 64808 | P
+The Chimney-Sweeper’s Wife:L / Bloom / The Fur Coat:TH / The Blue Anchor:L / The Kiss:L / The Dream of Eternity:X / The Drizzle / The Clown / A Masterless Dog:F
+@ Verner von Heidenstam | 64808 | W
+When the Bells Ring / The Fortified House / Captured / The Queen of the Marauders
+@ Giovanni Verga | 37979 | P
+La Lupa:L / How Peppa Loved Gramigna:LN / Bereaved / The Story of the St. Joseph’s Ass:A
+@ Gustavo Adolfo Bécquer | 50044 | G
+Master Pérez the Organist:GH / Believe in God / The Promise:GL / The Kiss:XL / The Spirits’ Mountain:GL / The Cave of the Moor’s Daughter:L / The Gnome:F / The Miserere / The Set of Emeralds:C / All Souls’ Night:L
+@ Machado de Assis | 21040 | P
+The Attendant’s Confession:T / The Fortune-Teller:LT / Life:F
+@ Medeiros e Albuquerque | 21040 | D
+The Vengeance of Felix:T
+@ Coelho Netto | 21040 | P
+The Pigeons:X
+@ Carmen Dolores | 21040 | P
+Aunt Zeze’s Tears:L
+@ Lafcadio Hearn | 1210 8128 | FG
+The Story of Mimi-Nashi-Hōïchi:GAF / The Story of O-Tei:GL / Diplomacy:GT / Of a Mirror and a Bell:F / Jikininki:GX / Rokuro-Kubi:XA / A Dead Secret:G / Yuki-Onna:FHA / The Story of Aoyagi:FL / The Dream of Akinosuké:F / Furisodé:G / A Passional Karma:GL
+@ Isaac Loeb Peretz | 37242 | P
+If Not Higher:FA / Domestic Happiness:L / In the Post-Chaise / The Messenger / What Is the Soul? / Kabbalists / The Seventh Candle of Blessing / The Outcast / Bontzye Shweig:F
+@ Sholem Aleichem | 27001 | P
+Elijah the Prophet:FA / Getzel:C / A Lost “L’Ag Beomer” / Three Little Heads / Greens for “Shevuous” / A Pity for the Living / Isshur the Beadle / Esther / The Dead Citron:C / The Tabernacle:C
+@ Bram Stoker | 10150 | X
+Dracula’s Guest / The Judge’s House:G / The Squaw / The Secret of the Growing Gold:G / The Gipsy Prophecy:T / The Burial of the Rats / A Dream of Red Hands / The Coming of Abel Behenna:LS
+@ F. Marion Crawford | 22246 40386 | G
+The Upper Berth:GS / The Doll’s Ghost / The Dead Smile / The Screaming Skull / For the Blood Is the Life / Man Overboard:GS
+@ E. F. Benson | 72421 60339 56579 | G
+The Room in the Tower / The Dust-Cloud / The Bus-Conductor / The Man Who Went Too Far:X / Between the Lights:GH / Outside the Door / The Terror by Night / The Other Bed / The Thing in the Hall / The Horror-Horn:XH / Machaon / Negotium Perambulans / The Gardener / Mr. Tilly’s Séance:GC / Mrs. Amworth:X / In the Tube / Roderick’s Story:L / “Puss-Cat”:A
+@ William Hope Hodgson | 10832 | GD
+The Gateway of the Monster / The House Among the Laurels / The Whistling Room / The Horse of the Invisible / The Searcher of the End House / The Thing Invisible
+@ Arthur Machen | 25016 | X
+The Inmost Light
+@ Robert Louis Stevenson | 329 344 839 | N
+The Bottle Imp:FXS / The Isle of Voices:FS / Thrawn Janet:G / The Sire de Malétroit’s Door:LN / A Lodging for the Night:DH / Providence and the Guitar:C
+@ Bret Harte | 1312 | N
+The Luck of Roaring Camp / The Outcasts of Poker Flat:NH / Miggles / Tennessee’s Partner / The Idyl of Red Gulch:L / Brown of Calaveras / High-Water Mark / A Lonely Ride:C / The Right Eye of the Commander:X / A Yellow Dog:CA / Barker’s Luck
+@ Mark Twain | 142 3183 3181 3189 | C
+A Dog’s Tale:A / The Californian’s Tale:T / A Ghost Story:CG / The Facts Concerning the Recent Carnival of Crime in Connecticut:CX / The Stolen White Elephant:CD / Was It Heaven? Or Hell?:P / The Five Boons of Life:F / The Capitoline Venus
+@ Stephen Crane | 45524 31189 39644 | N
+A Man and Some Others / The Wise Men:C / Horses / Death and the Child:W / An Experiment in Misery:P / The Pace of Youth:L / A Detail:P / The Blue Hotel:NH / His New Mittens:PA / The Angel-Child:CA / Lynx-Hunting:CA / The Lover and the Telltale:LC / The Knife:C
+@ Hamlin Garland | 2809 | P
+The Return of a Private:W / Under the Lion’s Paw / A Day’s Pleasure / Mrs. Ripley’s Trip:C / Among the Corn-Rows:L
+@ Edward Everett Hale | 15868 | S
+My Double, and How He Undid Me:C
+@ Frank R. Stockton | 25549 | C
+“His Wife’s Deceased Sister” / Old Pipes and the Dryad:FA / The Transferred Ghost:CG / A Piece of Red Calico / A Tale of Negative Gravity
+@ H. C. Bunner | 47405 | C
+The Tenor:CT / Zenobia’s Infidelity / The Two Churches of ’Quawket / The Nice People / A Sisterly Scheme:CL
+@ Charles W. Chesnutt | 11057 11666 | P
+The Goophered Grapevine:X / Po’ Sandy:XL / The Sheriff’s Children / The Passing of Grandison:T / The Bouquet / Cicely’s Dream:L
+@ Paul Laurence Dunbar | 74993 15886 | P
+The Ingrate:T / The Finish of Patsy Barnes:A / The Trustfulness of Polly / An Old-Time Christmas:H / Jimsella:L / One Man’s Fortunes
+@ Ring Lardner | 35162 | C
+Carmen / Three Without, Doubled
+@ Sherwood Anderson | 416 7048 60097 | P
+Paper Pills:L / Mother / The Philosopher / Adventure:L / The Strength of God / The Teacher / Loneliness / An Awakening:L / “Queer” / The Untold Lie / Sophistication:L / Departure / I Want to Know Why / The Other Woman:L / I’m a Fool:LC
+@ Ernest Hemingway | 69683 | P
+In Another Country:W / Hills Like White Elephants:L / The Killers:D / Fifty Grand / Ten Indians / A Canary for One:LT / An Alpine Idyll / Now I Lay Me:W
+@ F. Scott Fitzgerald | 4368 6695 68229 | P
+The Ice Palace:LH / Head and Shoulders:LC / The Cut-Glass Bowl:X / Dalyrimple Goes Wrong:D / The Four Fists / The Curious Case of Benjamin Button:X / The Camel’s Back:CL / The Lees of Happiness:L / Winter Dreams:L / The Baby Party:C / Absolution / “The Sensible Thing”:L / The Jelly-Bean:L
+@ Arthur Morrison | 11252 40569 | D
+The Lenton Croft Robberies / The Loss of Sammy Crockett / The Case of Mr. Foggatt / The Stanway Cameo Mystery / The Affair of the Tortoise / That Brute Simmons:C / On the Stairs:P / Behind the Shade:P
+@ George Gissing | 11603 | P
+A Capitalist / Christopherson / The Scrupulous Father:L / A Daughter of the Lodge / Fate and the Apothecary
+@ John Galsworthy | 2684 | W
+The Juryman
+@ Arnold Bennett | 12995 13293 | C
+Catching the Train / The Tight Hand / Why the Clock Stopped / The Dog / The Phantom:CH / Hot Potatoes
+@ A. E. Coppard | 60792 61016 | P
+Dusky Ruth:L / Weep Not My Wanton / Piffingcap:XC / The King of the World:F / Adam and Eve and Pinch Me:XG / Arabesque:X / Felix Tincler / The Cherry Tree:A / Alas, Poor Bollington!:CL / The Handsome Lady:L / The Ballet Girl:C
+@ W. Somerset Maugham | 26854 | N
+Red:LNT
+@ D. H. Lawrence | 8914 22480 | P
+Tickets, Please:L / The Blind Man:W / Monkey Nuts:L / You Touched Me:L / Samson and Delilah:L / The Horse Dealer’s Daughter:L / Fanny and Annie:L / The Prussian Officer:W / The Shades of Spring:L / Second Best:L / The Shadow in the Rose Garden:L / The White Stocking:L / A Sick Collier / The Christening
+@ James Joyce | 2814 | P
+The Dead:PH / The Sisters / An Encounter / After the Race / Two Gallants / The Boarding House:L / A Little Cloud / Counterparts / Clay / A Painful Case:L / Ivy Day in the Committee Room / A Mother / Grace
+@ E. M. Forster | 34089 72890 58581 | X
+The Story of a Panic / The Other Side of the Hedge:F / The Celestial Omnibus:FA / The Curate’s Friend:F / The Road from Colonus:P / The Story of the Siren:S / The Machine Stops / Mr. Andrews:F
+@ Aldous Huxley | 64814 | P
+Hubert and Minnie:LC / Fard / The Portrait:CT
+@ Arthur Quiller-Couch | 13799 14206 18577 | G
+The Seventh Man:GSH / The Room of Mirrors:X / A Pair of Hands / The Lady of the Red Admirals:F / The Haunted Dragoon / Pipes in Arcady:C / Which?:L
+@ Israel Zangwill | 28982 35076 | P
+The Tug of Love:C / The Red Mark / The Sabbath-Breaker / “Incurable” / Elijah’s Goblet
+@ Barry Pain | 35148 | X
+The Unfinished Game:G / The Four-Fingered Hand:G / The Tower / An Idyll of the Sea:SC / The Magic Rings:L / The Gardener:P
+@ R. Austin Freeman | 13882 59478 | D
+The Stranger’s Latchkey / The Anthropologist at Large / The Blue Sequin / The Moabite Cipher / The Aluminium Dagger / A Message from the Deep Sea
+@ E. W. Hornung | 706 | D
+The Ides of March / A Costume Piece / Gentlemen and Players / Le Premier Pas / Wilful Murder / Nine Points of the Law / The Return Match / The Gift of the Emperor:DS
+@ Ernest Bramah | 34732 | D
+The Coin of Dionysius / The Tragedy at Brookbend Cottage / The Game Played in the Dark
+@ Melville Davisson Post | 51956 | D
+The Corpus Delicti / The Men of the Jimmy
+@ Maurice Leblanc | 28093 | D
+The Wedding-Ring / The Red Silk Scarf / A Tragedy in the Forest of Morgues / Lupin’s Marriage:DC / The Invisible Prisoner / Edith Swan-Neck / The Sign of the Shadow
+@ Agatha Christie | 61262 78084 | D
+The Adventure of the “Western Star” / The Tragedy at Marsdon Manor / The Adventure of the Cheap Flat / The Mystery of Hunter’s Lodge / The Million Dollar Bond Robbery / The Adventure of the Egyptian Tomb / The Kidnapped Prime Minister / The Disappearance of Mr. Davenheim / The Adventure of the Italian Nobleman / The Case of the Missing Will / The Coming of Mr. Quin:DH / The Shadow on the Glass:DG / The Sign in the Sky / The Voice in the Dark:DG / The Face of Helen:DL / The Dead Harlequin / The Bird with the Broken Wing / The Man from the Sea:DS
+@ Joseph Conrad | 495 17732 2305 1053 | S
+Amy Foster:LN / The Warrior’s Soul:W / The Tale:SW / The Brute / An Anarchist:N / The Informer:T / The Inn of the Two Witches:X
+@ H. G. Wells | 11870 456 1743 12750 42989 | X
+The Cone / The Stolen Bacillus:XC / The Flowering of the Strange Orchid / The Aepyornis Island:NS / The Remarkable Case of Davidson’s Eyes / The Lord of the Dynamos / The Treasure in the Forest:N / The Story of the Late Mr. Elvesham / Under the Knife / The Sea Raiders:XS / The Plattner Story / The Red Room:G / The Purple Pileus:C / The Crystal Egg / The Man Who Could Work Miracles:XCA / A Vision of Judgment:F / The Country of the Blind:XN / The Diamond Maker / A Moonlight Fable:F / The Magic Shop:XA / The Valley of Spiders / The Truth About Pyecraft:XC / Mr. Skelmersdale in Fairyland:FL / The New Accelerator / The Stolen Body / In the Abyss:XS / The Apple / The Jilting of Jane:CL / Miss Winchelsea’s Heart:LC / The Moth
+@ Thomas Hardy | 3047 3056 3058 | P
+The Son’s Veto / On the Western Circuit:L / To Please His Wife:S / A Tradition of Eighteen Hundred and Four:W / The Withered Arm:X / An Imaginative Woman:L / The Grave by the Handpost:H / Enter a Dragoon:L / Interlopers at the Knap:L
+@ Charles Dickens | 1289 924 807 1394 | G
+The Trial for Murder:GD / To Be Read at Dusk / Hunted Down:D
+@ Wilkie Collins | 1626 | D
+The Traveler’s Story of a Terribly Strange Bed:DXA / The Lawyer’s Story of a Stolen Letter
+@ Washington Irving | 2048 13514 | F
+The Legend of Sleepy Hollow:GFA / The Spectre Bridegroom:GCL / The Adventure of the German Student:G / The Adventure of My Uncle:G / The Wife:L
+@ Herman Melville | 15859 11231 | P
+Bartleby, the Scrivener / The Bell-Tower:X
+@ Oscar Wilde | 902 773 873 | F
+The Happy Prince:FA / The Devoted Friend:FAC / The Remarkable Rocket:FAC / The Canterville Ghost:GCA / The Sphinx Without a Secret:LT / The Model Millionaire:CT / Lord Arthur Savile’s Crime:CD / The Young King:FA / The Birthday of the Infanta:F / The Star-Child:FA
+@ Władysław Reymont | 8378 | P
+Death
+@ Stefan Żeromski | 8378 35457 | P
+Two Prayers:W / The Stronger Sex:L
+@ Pedro Antonio de Alarcón | 9987 15610 | G
+The Tall Woman
+@ Emilia Pardo Bazán | 15610 | L
+@ Edmondo De Amicis | 5728 | W
+A Great Day / College Friends
+@ Virginia Woolf | 29220 | P
+A Haunted House:G / An Unwritten Novel / The Mark on the Wall / The String Quartet

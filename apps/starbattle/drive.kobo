@@ -1,0 +1,145 @@
+# Fresh simulator storage opens the first Easy puzzle on the smallest board.
+wait-for-id game-more
+expect 6×6 · Easy 1
+expect 1 in each row, column and region
+expect 0 of 6 stars
+clean
+shot starbattle-new
+# Undo says so when there is nothing to undo.
+tap-id game-undo
+wait-idle
+expect Nothing to undo yet.
+tap-id auto-dots
+wait-idle
+expect Dots will follow the next star.
+# A star goes in, and automatic dots mark everything it rules out.
+tap-id cell-2
+wait-idle
+expect 1 of 6 stars
+shot starbattle-dots
+# The line under the board says when the stars break a rule.
+tap-id cell-8
+wait-idle
+expect Two stars touch
+clean
+shot starbattle-touching
+tap-id game-undo
+wait-idle
+expect 1 of 6 stars
+# Dots are put in by hand with the other mark, and one that is there already
+# is answered.
+tap-id tool-dot
+tap-id cell-0
+wait-idle
+expect A star rules this square out.
+tap-id cell-35
+wait-idle
+tap-id tool-star
+# A step is shown over the board with its reason, then put in.
+tap-id step
+wait-for Show a step
+clean
+shot starbattle-step
+tap-id step-apply
+wait-for-id game-more
+# A wrong mark stops Show a step, and Show mistakes strikes it through.
+tap-id cell-24
+wait-idle
+tap-id step
+wait-idle
+expect A mark is wrong. See More.
+tap-id game-more
+wait-idle
+expect New game
+expect Restart puzzle
+expect Show mistakes
+expect Leave regions white
+expect-missing Retry saving
+shot starbattle-more
+tap-id checking
+wait-idle
+shot starbattle-mistakes
+tap-id game-undo
+wait-idle
+tap-id game-more
+expect Hide mistakes
+tap-id checking
+# Rules are one tap away in the top bar.
+tap-id game-rules
+wait-for Stars never touch
+clean
+shot starbattle-rules
+tap Back
+wait-for-id game-more
+# Restart clears the board and can be undone.
+tap-id game-more
+tap-id restart
+wait-idle
+expect Cleared. Undo brings it back.
+tap-id game-undo
+wait-idle
+expect-missing Cleared
+expect of 6 stars
+# The greys of the regions can be taken away and brought back.
+tap-id game-more
+tap-id shading
+wait-idle
+clean
+shot starbattle-white
+tap-id game-more
+expect Shade regions
+tap-id shading
+# A refused save is named under the board and Retry saving joins More.
+scenario storage-full
+tap-id tool-dot
+tap-id cell-34
+wait-idle
+expect Not saved. Retry saving in More.
+tap-id game-more
+expect Retry saving
+clean
+shot starbattle-save-refused
+scenario normal
+tap-id retry-save
+wait-idle
+expect-missing Not saved
+# New game opens the list, and every size has its own.
+tap-id game-more
+tap-id game-new
+wait-for Easiest first
+expect 0 of 32 solved
+clean
+shot starbattle-puzzles
+tap-id side-10
+wait-idle
+expect 0 of 32 solved
+clean
+shot starbattle-puzzles-10
+tap-id page-next
+tap-id page-next
+tap-id puzzle-159
+wait-for 10×10 · Hard 12
+expect 0 of 20 stars
+expect 2 in each row, column and region
+clean
+shot starbattle-hard
+tap-id step
+wait-for Show a step
+clean
+shot starbattle-hard-step
+tap Back
+wait-for-id game-more
+# Reopening comes back to the same puzzle, and the first one is as it was left.
+restart
+wait-for 10×10 · Hard 12
+tap-id game-more
+tap-id game-new
+wait-for Easiest first
+tap-id side-6
+wait-idle
+shot starbattle-puzzles-started
+tap-id puzzle-0
+wait-for 6×6 · Easy 1
+expect-missing 0 of 6 stars
+clean
+shot starbattle-resumed

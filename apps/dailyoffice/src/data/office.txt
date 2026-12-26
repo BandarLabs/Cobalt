@@ -1,0 +1,385 @@
+@sentence.advent
+Watch, for you do not know when the master of the house will come, in the evening, or at midnight, or at cockcrow, or in the morning, lest he come suddenly and find you asleep.	Mark 13:35, 36
+In the wilderness prepare the way of the Lord, make straight in the desert a highway for our God.	Isaiah 40:3
+The glory of the Lord shall be revealed, and all flesh shall see it together.	Isaiah 40:5
+
+@sentence.christmas
+Behold, I bring you good news of a great joy which will come to all the people; for to you is born this day in the city of David, a Savior, who is Christ the Lord.	Luke 2:10, 11
+Behold, the dwelling of God is with mankind. He will dwell with them, and they shall be his people, and God himself will be with them, and be their God.	Revelation 21:3
+
+@sentence.epiphany
+Nations shall come to your light, and kings to the brightness of your rising.	Isaiah 60:3
+I will give you as a light to the nations, that my salvation may reach to the end of the earth.	Isaiah 49:6b
+From the rising of the sun to its setting my Name shall be great among the nations, and in every place incense shall be offered to my Name, and a pure offering; for my Name shall be great among the nations, says the Lord of hosts.	Malachi 1:11
+
+@sentence.lent
+If we say we have no sin, we deceive ourselves, and the truth is not in us, but if we confess our sins, God, who is faithful and just, will forgive our sins and cleanse us from all unrighteousness.	1 John 1:8, 9
+Rend your hearts and not your garments. Return to the Lord your God, for he is gracious and merciful, slow to anger and abounding in steadfast love, and repents of evil.	Joel 2:13
+I will arise and go to my father, and I will say to him, “Father, I have sinned against heaven and before you; I am no longer worthy to be called your son.”	Luke 15:18, 19
+To the Lord our God belong mercy and forgiveness, because we have rebelled against him and have not obeyed the voice of the Lord our God by following his laws which he set before us.	Daniel 9:9, 10
+Jesus said, “If anyone would come after me, let him deny himself and take up his cross and follow me.”	Mark 8:34
+
+@sentence.holyweek
+All we like sheep have gone astray; we have turned every one to his own way; and the Lord has laid on him the iniquity of us all.	Isaiah 53:6
+Is it nothing to you, all you who pass by? Look and see if there is any sorrow like my sorrow which was brought upon me, whom the Lord has afflicted.	Lamentations 1:12
+
+@sentence.easter
+Alleluia! Christ is risen.|The Lord is risen indeed. Alleluia!	
+On this day the Lord has acted; we will rejoice and be glad in it.	Psalm 118:24
+Thanks be to God, who gives us the victory through our Lord Jesus Christ.	1 Corinthians 15:57
+If then you have been raised with Christ, seek the things that are above, where Christ is, seated at the right hand of God.	Colossians 3:1
+
+@sentence.ascension
+Christ has entered, not into a sanctuary made with hands, a copy of the true one, but into heaven itself, now to appear in the presence of God on our behalf.	Hebrews 9:24
+
+@sentence.pentecost
+You shall receive power when the Holy Spirit has come upon you; and you shall be my witnesses in Jerusalem, and in all Judea, and Samaria, and to the ends of the earth.	Acts 1:8
+
+@sentence.trinity
+Holy, holy, holy is the Lord God Almighty, who was, and is, and is to come!	Revelation 4:8
+
+@sentence.saints
+We give thanks to the Father, who has made us worthy to share in the inheritance of the saints in light.	Colossians 1:12
+You are no longer strangers and sojourners, but fellow citizens with the saints and members of the household of God.	Ephesians 2:19
+Their sound has gone out into all lands, and their message to the ends of the world.	Psalm 19:4
+
+@sentence.thanksgiving
+Give thanks to the Lord, and call upon his Name; make known his deeds among the peoples.	Psalm 105:1
+
+@sentence.any
+Grace to you and peace from God our Father and the Lord Jesus Christ.	Philippians 1:2
+I was glad when they said to me, “Let us go to the house of the Lord.”	Psalm 122:1
+Let the words of my mouth and the meditation of my heart be acceptable in your sight, O Lord, my strength and my redeemer.	Psalm 19:14
+Send out your light and your truth, that they may lead me, and bring me to your holy hill and to your dwelling.	Psalm 43:3
+The Lord is in his holy temple; let all the earth keep silence before him.	Habakkuk 2:20
+The hour is coming, and now is, when the true worshipers will worship the Father in spirit and truth, for such the Father seeks to worship him.	John 4:23
+Thus says the high and lofty One who inhabits eternity, whose name is Holy, “I dwell in the high and holy place and also with the one who has a contrite and humble spirit, to revive the spirit of the humble and to revive the heart of the contrite.”	Isaiah 57:15
+
+@sentence.evening
+Let my prayer be set forth in your sight as incense, the lifting up of my hands as the evening sacrifice.	Psalm 141:2
+Grace to you and peace from God our Father and from the Lord Jesus Christ.	Philippians 1:2
+Worship the Lord in the beauty of holiness; let the whole earth tremble before him.	Psalm 96:9
+Yours is the day, O God, yours also the night; you established the moon and the sun. You fixed all the boundaries of the earth; you made both summer and winter.	Psalm 74:15, 16
+I will bless the Lord who gives me counsel; my heart teaches me, night after night. I have set the Lord always before me; because he is at my right hand, I shall not fall.	Psalm 16:7, 8
+Seek him who made the Pleiades and Orion, and turns deep darkness into the morning, and darkens the day into night; who calls for the waters of the sea and pours them out upon the surface of the earth: The Lord is his name.	Amos 5:8
+If I say, “Surely the darkness will cover me, and the light around me turn to night,” darkness is not dark to you, O Lord; the night is as bright as the day; darkness and light to you are both alike.	Psalm 139:10, 11
+Jesus said, “I am the light of the world; whoever follows me will not walk in darkness, but will have the light of life.”	John 8:12
+
+@confession.bidding.morning
+Dearly beloved, we have come together in the presence of Almighty God our heavenly Father, to set forth his praise, to hear his holy Word, and to ask, for ourselves and on behalf of others, those things that are necessary for our life and our salvation. And so that we may prepare ourselves in heart and mind to worship him, let us kneel in silence, and with penitent and obedient hearts confess our sins, that we may obtain forgiveness by his infinite goodness and mercy.
+
+@confession.bidding.evening
+Dear friends in Christ, here in the presence of Almighty God, let us kneel in silence, and with penitent and obedient hearts confess our sins, so that we may obtain forgiveness by his infinite goodness and mercy.
+
+@confession
+Most merciful God,
+we confess that we have sinned against you
+in thought, word, and deed,
+by what we have done,
+and by what we have left undone.
+We have not loved you with our whole heart;
+we have not loved our neighbors as ourselves.
+We are truly sorry and we humbly repent.
+For the sake of your Son Jesus Christ,
+have mercy on us and forgive us;
+that we may delight in your will,
+and walk in your ways,
+to the glory of your Name. Amen.
+
+@absolution.priest
+Almighty God have mercy on you, forgive you all your sins through our Lord Jesus Christ, strengthen you in all goodness, and by the power of the Holy Spirit keep you in eternal life. Amen.
+
+@absolution.lay
+Almighty God have mercy on us, forgive us all our sins through our Lord Jesus Christ, strengthen us in all goodness, and by the power of the Holy Spirit keep us in eternal life. Amen.
+
+@gloria
+Glory to the Father, and to the Son, and to the Holy Spirit: *
+	as it was in the beginning, is now, and will be for ever. Amen.
+
+@antiphon.advent
+Our King and Savior now draws near: Come let us adore him.
+
+@antiphon.christmas
+Alleluia. To us a child is born: Come let us adore him. Alleluia.
+
+@antiphon.epiphany
+The Lord has shown forth his glory: Come let us adore him.
+
+@antiphon.lent
+The Lord is full of compassion and mercy: Come let us adore him.
+
+@antiphon.easter
+Alleluia. The Lord is risen indeed: Come let us adore him. Alleluia.
+
+@antiphon.ascension
+Alleluia. Christ the Lord has ascended into heaven: Come let us adore him. Alleluia.
+
+@antiphon.pentecost
+Alleluia. The Spirit of the Lord renews the face of the earth: Come let us adore him. Alleluia.
+
+@antiphon.trinity
+Father, Son, and Holy Spirit, one God: Come let us adore him.
+
+@antiphon.any
+The earth is the Lord’s for he made it: Come let us adore him.
+Worship the Lord in the beauty of holiness: Come let us adore him.
+The mercy of the Lord is everlasting: Come let us adore him.
+
+@antiphon.incarnation
+[Alleluia.] The Word was made flesh and dwelt among us: Come let us adore him. [Alleluia.]
+
+@antiphon.saints
+[Alleluia.] The Lord is glorious in his saints: Come let us adore him. [Alleluia.]
+
+@venite
+#Venite
+#Psalm 95:1-7
+Come, let us sing to the Lord; *
+	let us shout for joy to the Rock of our salvation.
+Let us come before his presence with thanksgiving *
+	and raise a loud shout to him with psalms.
+
+For the Lord is a great God, *
+	and a great King above all gods.
+In his hand are the caverns of the earth, *
+	and the heights of the hills are his also.
+The sea is his, for he made it, *
+	and his hands have molded the dry land.
+
+Come, let us bow down, and bend the knee, *
+	and kneel before the Lord our Maker.
+For he is our God,
+and we are the people of his pasture and the sheep of his hand. *
+	Oh, that today you would hearken to his voice!
+
+@pascha
+#Christ our Passover
+#Pascha nostrum
+#1 Corinthians 5:7-8; Romans 6:9-11; 1 Corinthians 15:20-22
+Alleluia.
+Christ our Passover has been sacrificed for us; *
+	therefore let us keep the feast,
+Not with the old leaven, the leaven of malice and evil, *
+	but with the unleavened bread of sincerity and truth. Alleluia.
+
+Christ being raised from the dead will never die again; *
+	death no longer has dominion over him.
+The death that he died, he died to sin, once for all; *
+	but the life he lives, he lives to God.
+So also consider yourselves dead to sin, *
+	and alive to God in Jesus Christ our Lord. Alleluia.
+
+Christ has been raised from the dead, *
+	the first fruits of those who have fallen asleep.
+For since by a man came death, *
+	by a man has come also the resurrection of the dead.
+For as in Adam all die, *
+	so also in Christ shall all be made alive. Alleluia.
+
+@phos
+#O Gracious Light
+#Phos hilaron
+O gracious Light,
+pure brightness of the everliving Father in heaven,
+O Jesus Christ, holy and blessed!
+
+Now as we come to the setting of the sun,
+and our eyes behold the vesper light,
+we sing your praises, O God: Father, Son, and Holy Spirit.
+
+You are worthy at all times to be praised by happy voices,
+O Son of God, O Giver of life,
+and to be glorified through all the worlds.
+
+@creed
+I believe in God, the Father almighty,
+	creator of heaven and earth.
+I believe in Jesus Christ, his only Son, our Lord.
+	He was conceived by the power of the Holy Spirit
+		and born of the Virgin Mary.
+	He suffered under Pontius Pilate,
+		was crucified, died, and was buried.
+	He descended to the dead.
+	On the third day he rose again.
+	He ascended into heaven,
+		and is seated at the right hand of the Father.
+	He will come again to judge the living and the dead.
+I believe in the Holy Spirit,
+	the holy catholic Church,
+	the communion of saints,
+	the forgiveness of sins,
+	the resurrection of the body,
+	and the life everlasting. Amen.
+
+@lordsprayer.traditional
+Our Father, who art in heaven,
+	hallowed be thy Name,
+	thy kingdom come,
+	thy will be done,
+		on earth as it is in heaven.
+Give us this day our daily bread.
+And forgive us our trespasses,
+	as we forgive those
+		who trespass against us.
+And lead us not into temptation,
+	but deliver us from evil.
+For thine is the kingdom,
+	and the power, and the glory,
+	for ever and ever. Amen.
+
+@lordsprayer.contemporary
+Our Father in heaven,
+	hallowed be your Name,
+	your kingdom come,
+	your will be done,
+		on earth as in heaven.
+Give us today our daily bread.
+Forgive us our sins
+	as we forgive those
+		who sin against us.
+Save us from the time of trial,
+	and deliver us from evil.
+For the kingdom, the power,
+	and the glory are yours,
+	now and for ever. Amen.
+
+@suffrages.a
+V.	Show us your mercy, O Lord;
+R.	And grant us your salvation.
+V.	Clothe your ministers with righteousness;
+R.	Let your people sing with joy.
+V.	Give peace, O Lord, in all the world;
+R.	For only in you can we live in safety.
+V.	Lord, keep this nation under your care;
+R.	And guide us in the way of justice and truth.
+V.	Let your way be known upon earth;
+R.	Your saving health among all nations.
+V.	Let not the needy, O Lord, be forgotten;
+R.	Nor the hope of the poor be taken away.
+V.	Create in us clean hearts, O God;
+R.	And sustain us with your Holy Spirit.
+
+@suffrages.b.morning
+V.	Save your people, Lord, and bless your inheritance;
+R.	Govern and uphold them, now and always.
+V.	Day by day we bless you;
+R.	We praise your Name for ever.
+V.	Lord, keep us from all sin today;
+R.	Have mercy on us, Lord, have mercy.
+V.	Lord, show us your love and mercy;
+R.	For we put our trust in you.
+V.	In you, Lord, is our hope;
+R.	And we shall never hope in vain.
+
+@suffrages.b.evening
+That this evening may be holy, good, and peaceful,
+	We entreat you, O Lord.
+
+That your holy angels may lead us in paths of peace and goodwill,
+	We entreat you, O Lord.
+
+That we may be pardoned and forgiven for our sins and offenses,
+	We entreat you, O Lord.
+
+That there may be peace to your Church and to the whole world,
+	We entreat you, O Lord.
+
+That we may depart this life in your faith and fear, and not be condemned before the great judgment seat of Christ,
+	We entreat you, O Lord.
+
+That we may be bound together by your Holy Spirit in the communion of all your saints, entrusting one another and all our life to Christ,
+	We entreat you, O Lord.
+
+@collect.morning.sunday
+#A Collect for Sundays
+O God, you make us glad with the weekly remembrance of the glorious resurrection of your Son our Lord: Give us this day such blessing through our worship of you, that the week to come may be spent in your favor; through Jesus Christ our Lord. Amen.
+
+@collect.morning.friday
+#A Collect for Fridays
+Almighty God, whose most dear Son went not up to joy but first he suffered pain, and entered not into glory before he was crucified: Mercifully grant that we, walking in the way of the cross, may find it none other than the way of life and peace; through Jesus Christ your Son our Lord. Amen.
+
+@collect.morning.saturday
+#A Collect for Saturdays
+Almighty God, who after the creation of the world rested from all your works and sanctified a day of rest for all your creatures: Grant that we, putting away all earthly anxieties, may be duly prepared for the service of your sanctuary, and that our rest here upon earth may be a preparation for the eternal rest promised to your people in heaven; through Jesus Christ our Lord. Amen.
+
+@collect.morning.monday
+#A Collect for the Renewal of Life
+O God, the King eternal, whose light divides the day from the night and turns the shadow of death into the morning: Drive far from us all wrong desires, incline our hearts to keep your law, and guide our feet into the way of peace; that, having done your will with cheerfulness during the day, we may, when night comes, rejoice to give you thanks; through Jesus Christ our Lord. Amen.
+
+@collect.morning.tuesday
+#A Collect for Peace
+O God, the author of peace and lover of concord, to know you is eternal life and to serve you is perfect freedom: Defend us, your humble servants, in all assaults of our enemies; that we, surely trusting in your defense, may not fear the power of any adversaries; through the might of Jesus Christ our Lord. Amen.
+
+@collect.morning.wednesday
+#A Collect for Grace
+Lord God, almighty and everlasting Father, you have brought us in safety to this new day: Preserve us with your mighty power, that we may not fall into sin, nor be overcome by adversity; and in all we do, direct us to the fulfilling of your purpose; through Jesus Christ our Lord. Amen.
+
+@collect.morning.thursday
+#A Collect for Guidance
+Heavenly Father, in you we live and move and have our being: We humbly pray you so to guide and govern us by your Holy Spirit, that in all the cares and occupations of our life we may not forget you, but may remember that we are ever walking in your sight; through Jesus Christ our Lord. Amen.
+
+@collect.evening.sunday
+#A Collect for Sundays
+Lord God, whose Son our Savior Jesus Christ triumphed over the powers of death and prepared for us our place in the new Jerusalem: Grant that we, who have this day given thanks for his resurrection, may praise you in that City of which he is the light, and where he lives and reigns for ever and ever. Amen.
+
+@collect.evening.friday
+#A Collect for Fridays
+Lord Jesus Christ, by your death you took away the sting of death: Grant to us your servants so to follow in faith where you have led the way, that we may at length fall asleep peacefully in you and wake up in your likeness; for your tender mercies’ sake. Amen.
+
+@collect.evening.saturday
+#A Collect for Saturdays
+O God, the source of eternal light: Shed forth your unending day upon us who watch for you, that our lips may praise you, our lives may bless you, and our worship on the morrow give you glory; through Jesus Christ our Lord. Amen.
+
+@collect.evening.monday
+#A Collect for Peace
+Most holy God, the source of all good desires, all right judgments, and all just works: Give to us, your servants, that peace which the world cannot give, so that our minds may be fixed on the doing of your will, and that we, being delivered from the fear of all enemies, may live in peace and quietness; through the mercies of Christ Jesus our Savior. Amen.
+
+@collect.evening.tuesday
+#A Collect for Aid against Perils
+Be our light in the darkness, O Lord, and in your great mercy defend us from all perils and dangers of this night; for the love of your only Son, our Savior Jesus Christ. Amen.
+
+@collect.evening.wednesday
+#A Collect for Protection
+O God, the life of all who live, the light of the faithful, the strength of those who labor, and the repose of the dead: We thank you for the blessings of the day that is past, and humbly ask for your protection through the coming night. Bring us in safety to the morning hours; through him who died and rose again for us, your Son our Savior Jesus Christ. Amen.
+
+@collect.evening.thursday
+#A Collect for the Presence of Christ
+Lord Jesus, stay with us, for evening is at hand and the day is past; be our companion in the way, kindle our hearts, and awaken hope, that we may know you as you are revealed in Scripture and the breaking of bread. Grant this for the sake of your love. Amen.
+
+@mission.morning
+Almighty and everlasting God, by whose Spirit the whole body of your faithful people is governed and sanctified: Receive our supplications and prayers which we offer before you for all members of your holy Church, that in their vocation and ministry they may truly and devoutly serve you; through our Lord and Savior Jesus Christ. Amen.
+O God, you have made of one blood all the peoples of the earth, and sent your blessed Son to preach peace to those who are far off and to those who are near: Grant that people everywhere may seek after you and find you; bring the nations into your fold; pour out your Spirit upon all flesh, and hasten the coming of your kingdom; through Jesus Christ our Lord. Amen.
+Lord Jesus Christ, you stretched out your arms of love on the hard wood of the cross that everyone might come within the reach of your saving embrace: So clothe us in your Spirit that we, reaching forth our hands in love, may bring those who do not know you to the knowledge and love of you; for the honor of your Name. Amen.
+
+@mission.evening
+O God and Father of all, whom the whole heavens adore: Let the whole earth also worship you, all nations obey you, all tongues confess and bless you, and men and women everywhere love you and serve you in peace; through Jesus Christ our Lord. Amen.
+Keep watch, dear Lord, with those who work, or watch, or weep this night, and give your angels charge over those who sleep. Tend the sick, Lord Christ; give rest to the weary, bless the dying, soothe the suffering, pity the afflicted, shield the joyous; and all for your love’s sake. Amen.
+O God, you manifest in your servants the signs of your presence: Send forth upon us the Spirit of love, that in companionship with one another your abounding grace may increase among us; through Jesus Christ our Lord. Amen.
+
+@thanksgiving
+Almighty God, Father of all mercies,
+we your unworthy servants give you humble thanks
+for all your goodness and loving-kindness
+to us and to all whom you have made.
+We bless you for our creation, preservation,
+and all the blessings of this life;
+but above all for your immeasurable love
+in the redemption of the world by our Lord Jesus Christ;
+for the means of grace, and for the hope of glory.
+And, we pray, give us such an awareness of your mercies,
+that with truly thankful hearts we may show forth your praise,
+not only with our lips, but in our lives,
+by giving up our selves to your service,
+and by walking before you
+in holiness and righteousness all our days;
+through Jesus Christ our Lord,
+to whom, with you and the Holy Spirit,
+be honor and glory throughout all ages. Amen.
+
+@chrysostom
+Almighty God, you have given us grace at this time with one accord to make our common supplication to you; and you have promised through your well-beloved Son that when two or three are gathered together in his Name you will be in the midst of them: Fulfill now, O Lord, our desires and petitions as may be best for us; granting us in this world knowledge of your truth, and in the age to come life everlasting. Amen.
+
+@conclusion
+The grace of our Lord Jesus Christ, and the love of God, and the fellowship of the Holy Spirit, be with us all evermore. Amen.	2 Corinthians 13:14
+May the God of hope fill us with all joy and peace in believing through the power of the Holy Spirit. Amen.	Romans 15:13
+Glory to God whose power, working in us, can do infinitely more than we can ask or imagine: Glory to him from generation to generation in the Church, and in Christ Jesus for ever and ever. Amen.	Ephesians 3:20, 21

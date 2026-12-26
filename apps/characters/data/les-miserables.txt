@@ -1,0 +1,282 @@
+title: Les Misérables
+author: Victor Hugo
+edition: the translation by Isabel F. Hapgood
+part: Volume 1, book 1 = 14
+part: Volume 1, book 2 = 13
+part: Volume 1, book 3 = 9
+part: Volume 1, book 4 = 3
+part: Volume 1, book 5 = 13
+part: Volume 1, book 6 = 2
+part: Volume 1, book 7 = 11
+part: Volume 1, book 8 = 5
+part: Volume 2, book 1 = 19
+part: Volume 2, book 2 = 3
+part: Volume 2, book 3 = 11
+part: Volume 2, book 4 = 5
+part: Volume 2, book 5 = 10
+part: Volume 2, book 6 = 11
+part: Volume 2, book 7 = 8
+part: Volume 2, book 8 = 9
+part: Volume 3, book 1 = 13
+part: Volume 3, book 2 = 8
+part: Volume 3, book 3 = 8
+part: Volume 3, book 4 = 6
+part: Volume 3, book 5 = 6
+part: Volume 3, book 6 = 9
+part: Volume 3, book 7 = 4
+part: Volume 3, book 8 = 22
+part: Volume 4, book 1 = 6
+part: Volume 4, book 2 = 4
+part: Volume 4, book 3 = 8
+part: Volume 4, book 4 = 2
+part: Volume 4, book 5 = 6
+part: Volume 4, book 6 = 3
+part: Volume 4, book 7 = 4
+part: Volume 4, book 8 = 7
+part: Volume 4, book 9 = 3
+part: Volume 4, book 10 = 5
+part: Volume 4, book 11 = 6
+part: Volume 4, book 12 = 8
+part: Volume 4, book 13 = 3
+part: Volume 4, book 14 = 7
+part: Volume 4, book 15 = 4
+part: Volume 5, book 1 = 24
+part: Volume 5, book 2 = 6
+part: Volume 5, book 3 = 12
+part: Volume 5, book 4 = 1
+part: Volume 5, book 5 = 8
+part: Volume 5, book 6 = 4
+part: Volume 5, book 7 = 2
+part: Volume 5, book 8 = 4
+part: Volume 5, book 9 = 6
+
+1 M. Myriel
+1 = Charles-François-Bienvenu Myriel
+2 = Monseigneur Bienvenu
+1 : The Bishop of D——, about seventy-five, who gives nearly all he has to the poor.
+
+1 Mademoiselle Baptistine
+1 : The Bishop's sister, who lives with him.
+
+1 Madame Magloire
+1 : The Bishop's servant.
+
+7 Cravatte
+7 : A bandit in the mountains.
+
+10 G——
+10 : An old man who was a member of the Convention, and lives alone.
+
+15 Jacquin Labarre
+15 = Labarre
+15 : Landlord of the best inn in D——.
+
+15 Jean Valjean
+17 : A man released from the galleys after nineteen years.
+
+24 Brevet
+24 : A convict Jean Valjean knew in the galleys.
+
+27 Little Gervais
+27 : A boy of about ten with a hurdy-gurdy.
+
+29 Fantine
+29 : A young woman in Paris, fair-haired, in love with Tholomyès.
+
+29 Félix Tholomyès
+29 = Tholomyès
+29 : A student of thirty from Toulouse, Fantine's lover.
+
+29 Favourite
+29 : A friend of Fantine's, loved by Blachevelle.
+
+29 Dahlia
+29 : A friend of Fantine's, loved by Listolier.
+
+29 Zéphine
+29 : A friend of Fantine's, loved by Fameuil.
+
+29 Listolier
+29 : A student, Tholomyès's friend.
+
+29 Fameuil
+29 : A student, Tholomyès's friend.
+
+29 Blachevelle
+29 : A student, Tholomyès's friend.
+
+37 Thénardier
+37 : Keeper of a cook-shop at Montfermeil.
+
+37 Madame Thénardier
+38 : Thénardier's wife, large and hard, fond only of her own girls.
+
+37 Cosette
+37 = Euphrasie
+37 : Fantine's little daughter.
+
+38 Éponine
+38 : The Thénardiers' elder daughter.
+
+38 Azelma
+38 : The Thénardiers' younger daughter.
+
+40 Father Madeleine
+42 = M. Madeleine
+40 = Madeleine
+40 : A stranger who made his fortune, and the town's, at M. sur M.
+
+44 Javert
+44 : An inspector of police at M. sur M., without mercy for himself or others.
+
+45 Father Fauchelevent
+45 = Fauchelevent
+45 : An old man with a cart, and a grudge against M. Madeleine.
+
+47 Madame Victurnien
+47 : A gossip at M. sur M.
+
+48 Marguerite
+48 : A pious, poor neighbour of Fantine's.
+
+51 M. Bamatabois
+51 = Bamatabois
+51 : An idle gentleman of the town.
+
+54 Champmathieu
+54 : A poor old man arrested for the theft of some apples.
+
+54 Cochepaille
+54 : A convict sentenced for life.
+
+54 Chenildieu
+54 : A convict sentenced for life.
+
+55 Sister Simplice
+55 : A nurse at the infirmary, who has never told a lie.
+
+55 Sister Perpétue
+55 : A nurse at the infirmary, plain and brisk.
+
+56 Master Scaufflaire
+56 = Scaufflaire
+56 : A Fleming who lets out horses.
+
+169 Georges Pontmercy
+89 = Pontmercy
+89 : A French officer at Waterloo.
+
+91 Boulatruelle
+91 : A road-mender at Montfermeil with odd ways in the forest.
+
+125 Mother Innocente
+125 : Prioress of the convent in the Rue Petit-Picpus.
+
+138 Mother Crucifixion
+138 : A nun of the convent.
+
+138 Father Mestienne
+138 = Mestienne
+138 : A grave-digger.
+
+142 Gribier
+142 : A grave-digger with a family to feed.
+
+159 Gavroche
+242 = Little Gavroche
+159 : A boy of the Paris streets.
+
+159 Marius
+170 = Marius Pontmercy
+173 = Baron Marius Pontmercy
+159 : A very poor young man who lodges in the Gorbeau house.
+
+159 Jondrette
+159 : The father of a wretched family in the Gorbeau house.
+
+160 M. Gillenormand
+160 : A lively old gentleman past ninety, a royalist.
+
+164 Basque
+164 : M. Gillenormand's manservant.
+
+164 Nicolette
+164 : The name M. Gillenormand gives every maid.
+
+164 Magnon
+164 : Once a servant of M. Gillenormand's.
+
+167 Mademoiselle Gillenormand
+167 : M. Gillenormand's elder daughter, pious and prim.
+
+167 Théodule
+167 : An officer of lancers, Mademoiselle Gillenormand's grand-nephew.
+
+184 M. Mabeuf
+169 = Mabeuf
+172 : An old churchwarden who loves books and plants.
+
+176 Enjolras
+176 : A handsome, severe young man, leader of the Friends of the A B C.
+
+176 Combeferre
+176 : One of the Friends of the A B C, its gentle philosopher.
+
+176 Jean Prouvaire
+176 : One of the Friends of the A B C, a poet.
+
+176 Feuilly
+176 : One of the Friends of the A B C, a fan-maker who taught himself to read.
+
+176 Courfeyrac
+176 : One of the Friends of the A B C, warm and light-hearted.
+
+176 Bahorel
+176 : One of the Friends of the A B C, fond of a quarrel.
+
+176 Bossuet
+176 = Lesgle
+176 = Laigle
+176 : One of the Friends of the A B C, cheerful and never in luck.
+
+176 Joly
+176 : One of the Friends of the A B C, a medical student who thinks himself ill.
+
+176 Grantaire
+176 : The sceptic among the Friends of the A B C, who admires Enjolras.
+
+185 Mother Plutarque
+185 : M. Mabeuf's old housekeeper.
+
+188 Monsieur Leblanc
+188 = M. Leblanc
+188 = Leblanc
+188 : The nickname of a white-haired man seen in the Luxembourg gardens with a young girl.
+
+188 Mademoiselle Lanoire
+188 : The nickname of the girl who walks with M. Leblanc.
+
+192 Ma'am Bougon
+192 = Madame Burgon
+192 : The portress at the Gorbeau house.
+
+199 Montparnasse
+199 : A young and elegant criminal of the Paris underworld.
+
+199 Claquesous
+199 : A criminal who hides his face.
+
+199 Babet
+199 : A thin and cunning criminal.
+
+199 Gueulemer
+199 : A criminal of great strength.
+
+200 Brujon
+200 : A criminal who works with the gang called Patron-Minette.
+
+233 Toussaint
+233 : An elderly servant who stammers.
+
+284 Le Cabuc
+284 : A drunken stranger at the barricade.

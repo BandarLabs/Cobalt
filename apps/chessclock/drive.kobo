@@ -1,0 +1,77 @@
+# From an empty reader to the end of a game.
+wait-for 10 minutes each, 5 seconds more before every move.
+shot home
+tap-id plate-2
+expect 3 minutes each, 2 seconds more before every move.
+tap-id group-go
+expect 10 minutes each, then 3 periods of 30 seconds.
+shot home-go
+tap-id group-own
+expect 1 hour each, and the clock waits 5 seconds at every move.
+shot home-own
+tap-id group-chess
+tap-id set
+expect Blitz 3+2
+shot ready
+# Either half starts White.
+tap-id side-second
+wait 2200
+shot running-white
+tap-id side-first
+wait 1200
+shot running-black
+tap-id side-second
+wait 600
+tap-id side-first
+wait 1300
+# A tap on the side that is waiting does nothing.
+tap-id side-first
+tap-id button
+expect Stopped at
+shot stopped
+tap-id button
+tap-id side-second
+wait 700
+tap-id side-first
+wait 500
+# The halves reach the edges of the reader: a tap at the edge the bar has when
+# the clock stands is a press.
+tap-at 1068,1100
+wait 700
+tap-at 1068,300
+wait 700
+expect-missing Blitz 3+2
+# A finger drawn in from that edge calls the bar, and the clock runs on.
+input touch 3 47 0;3 57 9;3 53 300;3 54 12;0 0 0
+input touch 3 53 300;3 54 300;0 0 0
+input touch 3 57 -1;0 0 0
+expect Blitz 3+2
+shot running-with-bar
+tap-id more
+expect Undo the last press
+shot menu
+tap-id correct
+tap-id by-10
+tap-id take-black
+shot correct
+tap Back
+tap-id undo
+expect Stopped at
+tap-id more
+tap-id end
+shot result-short
+tap-id won-white
+expect White won
+tap-id done
+expect 3 minutes each
+tap-id games
+expect White beat Black
+shot games
+tap-id game-0
+expect Winner
+tap-id remove
+expect The game is removed.
+tap-id put-back
+expect White beat Black
+restart
+wait-for 3 minutes each

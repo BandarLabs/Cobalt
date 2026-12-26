@@ -5,6 +5,15 @@ word anywhere. Dictionaries are loaded by the runtime, not by the reading app.
 
 ## Installing a dictionary
 
+Cobalt ships no dictionary. If you have none, one command fetches an English
+one and installs it on the reader `kobo setup` saved:
+
+```text
+kobo dict install webster-1913
+```
+
+[The dictionary it fetches](#the-dictionary-it-fetches) says what that is.
+
 `kobo dict install FILE` puts a dictionary on the reader `kobo setup` saved,
 over Wi-Fi. FILE is either kind:
 
@@ -22,6 +31,7 @@ senses of one headword. One the reader could not load, alone or beside what
 is already installed, is refused with the numbers.
 
 ```text
+kobo dict install webster-1913   fetch an English dictionary and install it
 kobo dict check FILE             convert and read back; nothing is sent
 kobo dict install FILE           install on the saved reader
 kobo dict list                   what is installed, and how much room is left
@@ -42,7 +52,43 @@ it starts, so leave Cobalt and start it again to use a new one.
 
 Freely licensed StarDict dictionaries are published by several open
 dictionary projects and are packaged by most Linux distributions. Cobalt
-downloads none of them and does not ship one.
+downloads none of them.
+
+## The dictionary it fetches
+
+`webster-1913` is Webster's Unabridged Dictionary in the edition of 1913,
+typed out by volunteers and published as [Project Gutenberg eBook
+29765](https://www.gutenberg.org/ebooks/29765). Project Gutenberg gives it as
+being in the public domain in the United States. Elsewhere, check the law
+where you live before you fetch it.
+
+The computer downloads the text over HTTPS from Project Gutenberg's mirror,
+`gutenberg.pglaf.org`, when you ask for it and at no other time. The request
+names Cobalt and nothing about you, your computer or your reader. The text is
+about 13 MB on the way and is not kept on the computer afterwards. The mirror
+can be slow. If the connection is lost, the download starts again, twice at
+most, and then says so.
+
+It is installed as `Webster 1913`, for books in English, in five files of
+32 MB in all. Everything else works on it as on any other: `check`, `list`,
+`--name`, `--sim`, `--volume`, and `kobo dict remove webster-1913`.
+Installing it again replaces it.
+
+- A definition gives the part of speech, the senses, the quotations with who
+  wrote them, notes, synonyms and phrases, and then the word's forms and where
+  it comes from.
+- A second spelling, the British "honour" included, and a form that the book
+  lists such as "geese" lead to the entry of the word itself. So does an entry
+  that only says "See" and another word.
+- About 150 definitions are longer than the reader keeps. They end after a
+  whole sense, and an ellipsis marks the place.
+- The transcription leaves out words in Greek letters, which are marked with
+  an ellipsis, and has some misspellings of its own, which are left as they
+  are. It has no word coined since 1913, and some of its definitions of
+  peoples and places are of their time.
+
+A file called `webster-1913` in the folder you run the command in is
+installed instead, and the command says so.
 
 ## Where dictionaries live
 
@@ -82,9 +128,12 @@ at most eight entries.
 A malformed line or file is skipped without disabling other dictionaries.
 
 Lookup performs Unicode compatibility normalization, case folding, surrounding
-punctuation removal, and small inflection hooks. It tries the exact normalized
-word before an inferred stem. An empty result is shown explicitly.
+punctuation removal, and small inflection hooks for English endings, so
+"carried", "stopping", "notes" and "heron's" are found under "carry", "stop",
+"note" and "heron". It tries the exact normalized word before an inferred
+stem. An empty result is shown explicitly.
 
 The format intentionally contains no HTML or executable content. Dictionary
-licensing remains the owner's responsibility; Cobalt ships the service rather
-than redistributing a third-party dictionary corpus.
+licensing remains the owner's responsibility; Cobalt ships the service, and
+fetches one dictionary on request, rather than redistributing a third-party
+dictionary corpus.

@@ -1,0 +1,11 @@
+{
+  "id": "wordsearch",
+  "display_name": "Word Search",
+  "short_label": "Word Search",
+  "summary": "Find the listed words in a grid of letters. 96 puzzles on real subjects, offline.",
+  "page_description": "96 word searches on real subjects, from Scottish rivers to old trades. Tap the first letter of a word and then its last, and it is ringed. The letters that no word uses spell a sentence about the subject. Every puzzle keeps its own place.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "letter-check",
+  "capabilities": []
+}

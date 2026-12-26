@@ -1,0 +1,12 @@
+{
+  "id": "bookclock",
+  "display_name": "Book Clock",
+  "short_label": "Book Clock",
+  "summary": "Tell the time with lines from novels that name the minute.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "quote",
+  "capabilities": [
+    "keep-awake"
+  ]
+}

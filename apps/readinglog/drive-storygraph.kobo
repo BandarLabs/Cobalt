@@ -1,0 +1,18 @@
+# sweep: --bare
+# A StoryGraph export, put off once and then added.
+wait-for The log is empty
+companion send apps/readinglog/fixtures/storygraph-sample.csv --to readinglog --sim
+lifecycle background
+lifecycle foreground
+wait-for From StoryGraph
+tap Not now
+wait-for The log is empty
+tap-id menu
+tap Bring in a list
+wait-for From StoryGraph
+tap-id paper-only
+wait-for Add 10 books
+tap Add 10 books
+wait-for 10 books added.
+tap-id tab-finished
+wait-for The Moonstone

@@ -1,0 +1,16 @@
+with: rules
+heading: ^Chapter \d+\.
+part: = 33
+
+Cornelius van Baerle; Mynheer van Baerle; Dr. Cornelius; Van Baerle; Cornelius {his son Cornelius, who cared very little for the guilders}
+Cornelius de Witt's godson, who lives at Dort.
+- Cornelius de Witt
+> Cornelius van Baerle, my godson, whom you know, and who lives at Dort
+" "I have intrusted them to the care of Cornelius van Baerle, my godson, whom you know, and who lives at Dort."
+
+Cornelius de Witt; Mynheer Cornelius
+The brother of the Grand Pensionary of Holland, in prison on a charge of attempted murder.
+@ 1-4
+- Cornelius van Baerle
+> on the charge of attempted murder preferred against him by the surgeon Tyckelaer, Cornelius de Witt, the brother of the Grand Pensionary of Holland was confined
+" Cornelius de Witt, the brother of the Grand Pensionary of Holland was confined.

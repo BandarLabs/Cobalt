@@ -1,0 +1,58 @@
+# sweep: offline --bare --seed-root apps/oldnews/fixtures/saved
+# A reader away from its network. Today's page cannot come, and the last page
+# read opens from the reader: whole, in part and as text.
+wait-for Open the last page read
+clean
+shot oldnews-no-network
+tap-id earlier
+wait 3000
+clean
+shot oldnews-page
+# A tap enlarges the picture already here. The sharp one needs the network.
+tap-at 536,900
+wait-for No sharp picture
+clean
+shot oldnews-no-sharp-picture
+tap-id close
+wait 1000
+clean
+shot oldnews-part
+tap-id size
+wait-for No sharp picture
+tap-id close
+wait 1000
+clean
+shot oldnews-part-larger
+tap-id words
+wait-for A computer read these words
+clean
+shot oldnews-text
+tap-id 4294967295
+wait-for No sharp picture
+tap-id close
+tap-id whole
+wait 1500
+# The pages of the issue, and the papers of another day.
+tap-id pages
+wait-for Pages
+clean
+shot oldnews-pages
+tap-id 4294967295
+wait 1000
+tap-id papers
+wait-for Printed on
+clean
+shot oldnews-papers
+tap-id another-day
+wait-for 28,708 issues of 54 papers
+clean
+shot oldnews-months
+tap-id month-7
+wait-for July
+clean
+shot oldnews-days
+tap-id day-30
+wait-for Printed on 30 July
+expect The Ogden Standard-Examiner
+clean
+shot oldnews-another-day

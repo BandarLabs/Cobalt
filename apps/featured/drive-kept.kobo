@@ -1,0 +1,52 @@
+# sweep: offline --bare --seed-root apps/featured/fixtures/kept
+# A day without Wi-Fi. Today's article cannot be fetched, the app says so, and
+# the one from 24 December is there to read to its end.
+wait-for Read Skerry Point Light
+wait-for Try again
+clean
+shot featured-offline
+tap-id read-kept
+wait-for Lighthouse on an invented coast
+wait-idle 30000
+expect Read, 1 minute
+clean
+shot featured-kept-title
+tap-id read
+wait-idle 30000
+clean
+shot featured-kept-reading
+page next
+page next
+page next
+page next
+page next
+page next
+wait-for The end of
+expect CC BY-SA 4.0
+clean
+shot featured-end
+# Turning on from the end goes nowhere.
+page next
+expect The end of
+tap-id kept
+wait-for Thursday 24 December 2026
+expect Choose a day
+clean
+shot featured-kept-list
+tap-id day
+wait-for December
+tap-id month-less
+wait-for November
+clean
+shot featured-kept-day
+tap-id 4294967295
+tap-id kept-0
+wait-for Lighthouse on an invented coast
+# Half read, it opens where it was left.
+tap-id read
+wait-idle 30000
+restart
+wait-idle 30000
+expect-missing Choose a day
+clean
+shot featured-reopened

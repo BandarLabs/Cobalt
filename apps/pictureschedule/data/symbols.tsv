@@ -1,0 +1,185 @@
+wake_up	Wake up	Morning and bedtime	0	13128
+get_up_2	Get up	Morning and bedtime	13128	11286
+toilet	Toilet	Morning and bedtime	24414	10886
+change_nappy	Change nappy	Morning and bedtime	35300	17244
+wash_hands	Wash hands	Morning and bedtime	52544	13460
+wash_face	Wash face	Morning and bedtime	66004	17845
+brush_teeth	Brush teeth	Morning and bedtime	83849	16102
+bathe	Bath	Morning and bedtime	99951	13871
+shower_1	Shower	Morning and bedtime	113822	20062
+shampoo_hair	Wash hair	Morning and bedtime	133884	15757
+dry_hair	Dry hair	Morning and bedtime	149641	20344
+brush_hair	Brush hair	Morning and bedtime	169985	17200
+get_dressed	Get dressed	Morning and bedtime	187185	17507
+undress	Get undressed	Morning and bedtime	204692	17414
+pyjamas	Pyjamas	Morning and bedtime	222106	8186
+make_the_bed	Make the bed	Morning and bedtime	230292	12320
+bed_time	Bedtime	Morning and bedtime	242612	11040
+sleep_male	Sleep	Morning and bedtime	253652	14564
+put_on_coat	Coat on	Getting ready	268216	16855
+trainers	Trainers	Getting ready	285071	16118
+shoe_mans	Shoes	Getting ready	301189	11082
+wellington_boots	Boots	Getting ready	312271	8952
+socks	Socks	Getting ready	321223	6985
+jumper	Jumper	Getting ready	328208	12826
+bobble_hat	Hat	Getting ready	341034	10956
+gloves	Gloves	Getting ready	351990	12786
+school_bag	Bag	Getting ready	364776	10776
+sunscreen	Sun cream	Getting ready	375552	7572
+glasses	Glasses	Getting ready	383124	10401
+headphones	Headphones	Getting ready	393525	9207
+swimming_trunks	Swimming trunks	Getting ready	402732	11741
+swimming_costume	Swimming costume	Getting ready	414473	6898
+breakfast_1	Breakfast	Food and drink	421371	20390
+lunch_1	Lunch	Food and drink	441761	17622
+dinner	Dinner	Food and drink	459383	19532
+break_time_1	Snack	Food and drink	478915	19652
+drink	Drink	Food and drink	498567	8443
+water	Water	Food and drink	507010	8225
+milk	Milk	Food and drink	515235	7896
+cereal	Cereal	Food and drink	523131	19127
+toast	Toast	Food and drink	542258	19854
+sandwich	Sandwich	Food and drink	562112	17382
+soup	Soup	Food and drink	579494	14261
+pasta	Pasta	Food and drink	593755	15808
+pizza	Pizza	Food and drink	609563	25456
+fruit	Fruit	Food and drink	635019	12275
+apple	Apple	Food and drink	647294	8919
+banana	Banana	Food and drink	656213	10770
+yogurt	Yogurt	Food and drink	666983	8861
+biscuits	Biscuits	Food and drink	675844	15086
+ice_cream	Ice cream	Food and drink	690930	11556
+packed_lunch	Packed lunch	Food and drink	702486	16777
+picnic	Picnic	Food and drink	719263	8978
+cook	Cooking	Food and drink	728241	13260
+bake	Baking	Food and drink	741501	12164
+set_the_table	Set the table	Food and drink	753665	12274
+school	School	School	765939	3393
+class_room	Classroom	School	769332	5172
+assembly	Assembly	School	774504	11344
+circle_time	Circle time	School	785848	16971
+break_time_2	Playtime	School	802819	15983
+read	Reading	School	818802	11186
+write	Writing	School	829988	9498
+maths_class	Maths	School	839486	10812
+science_class	Science	School	850298	9186
+art_class	Art	School	859484	14147
+music_class	Music	School	873631	5089
+drama_class	Drama	School	878720	10423
+pe_class	PE	School	889143	14296
+it_class	Computers	School	903439	6137
+group_work	Group work	School	909576	12843
+sensory_room	Sensory room	School	922419	9189
+sit_on_floor	Sit on the floor	School	931608	13080
+teacher_1a	Teacher	School	944688	13262
+study	Homework	School	957950	12368
+play	Play	Play	970318	18453
+toys	Toys	Play	988771	22641
+toy_car	Toy cars	Play	1011412	18489
+bricks	Bricks	Play	1029901	6401
+teddy_bear	Teddy bear	Play	1036302	14460
+jigsaw_puzzle	Jigsaw	Play	1050762	13875
+playdough	Playdough	Play	1064637	12712
+sand_pit	Sand	Play	1077349	7959
+draw	Drawing	Play	1085308	12848
+paint_1	Painting	Play	1098156	13210
+colouring_book	Colouring	Play	1111366	17463
+cut_and_paste	Cut and stick	Play	1128829	12389
+read_book	Story	Play	1141218	12677
+sing	Singing	Play	1153895	9961
+dance	Dancing	Play	1163856	12443
+bubbles_blow	Bubbles	Play	1176299	13499
+roll_dice	Dice game	Play	1189798	12096
+childrens_tv	Television	Play	1201894	16871
+touch_screen	Tablet	Play	1218765	8164
+computer_game	Computer game	Play	1226929	10259
+go_outside	Go outside	Outdoors and sport	1237188	18609
+play_area	Playground	Outdoors and sport	1255797	13386
+swing	Swing	Outdoors and sport	1269183	12336
+slide	Slide	Outdoors and sport	1281519	12007
+see_saw	See-saw	Outdoors and sport	1293526	10601
+trampoline	Trampoline	Outdoors and sport	1304127	10869
+kick_ball	Ball	Outdoors and sport	1314996	9487
+football	Football	Outdoors and sport	1324483	12639
+walk	Walk	Outdoors and sport	1337122	8976
+run	Run	Outdoors and sport	1346098	13163
+cycle	Cycling	Outdoors and sport	1359261	19828
+swim	Swimming	Outdoors and sport	1379089	14491
+climbing_wall	Climbing	Outdoors and sport	1393580	13495
+ride_horse	Horse riding	Outdoors and sport	1407075	15681
+bowling	Bowling	Outdoors and sport	1422756	14043
+back_garden	Garden	Outdoors and sport	1436799	11897
+car	Car	Going out	1448696	7258
+bus_single_decker	Bus	Going out	1455954	8611
+mini_bus	Minibus	Going out	1464565	12418
+taxi	Taxi	Going out	1476983	12795
+train	Train	Going out	1489778	10489
+aeroplane	Aeroplane	Going out	1500267	10593
+wheelchair	Wheelchair	Going out	1510860	11798
+seat_belt	Seat belt	Going out	1522658	16189
+house	Home	Going out	1538847	3042
+shop_2	Shop	Going out	1541889	4518
+cafe	Cafe	Going out	1546407	18007
+beach	Beach	Going out	1564414	18398
+church	Church	Going out	1582812	5035
+visit	Visit	Going out	1587847	9941
+theme_park	Theme park	Going out	1597788	18024
+wait	Wait	Going out	1615812	9301
+queue	Queue	Going out	1625113	16928
+suitcase_1	Suitcase	Going out	1642041	5216
+tidy_up	Tidy up	Jobs at home	1647257	12884
+wash_up	Wash up	Jobs at home	1660141	19234
+wash_clothes	Laundry	Jobs at home	1679375	15432
+hoover	Vacuuming	Jobs at home	1694807	11382
+put_in_bin	Rubbish out	Jobs at home	1706189	15819
+water_plants	Water plants	Jobs at home	1722008	16124
+feed_cat	Feed the cat	Jobs at home	1738132	14772
+feed_dog	Feed the dog	Jobs at home	1752904	12916
+walk_dog	Walk the dog	Jobs at home	1765820	15178
+telephone_mobile	Phone call	Jobs at home	1780998	11165
+turn_off_light_switch	Light off	Jobs at home	1792163	8950
+doctor_1b	Doctor	Health	1801113	14174
+nurse_1a	Nurse	Health	1815287	13275
+dentist_1b	Dentist	Health	1828562	13805
+surgery_health_centre	Health centre	Health	1842367	4526
+speech_language_therapist_1a	Speech therapy	Health	1846893	15672
+physio_therapist_1a	Physiotherapy	Health	1862565	16394
+occupational_therapist_1a	Occupational therapy	Health	1878959	15626
+medicine	Medicine	Health	1894585	7929
+inhaler	Inhaler	Health	1902514	14250
+eye_drops	Eye drops	Health	1916764	11761
+cream_ointment	Cream	Health	1928525	6397
+syringe	Injection	Health	1934922	3800
+thermometer	Temperature	Health	1938722	6381
+hearing_aid_1	Hearing aid	Health	1945103	15540
+haircut	Haircut	Health	1960643	19094
+clip_nails	Cut nails	Health	1979737	14094
+mum_parent	Mum	People	1993831	15187
+dad_parent	Dad	People	2009018	15275
+brother	Brother	People	2024293	20331
+sister	Sister	People	2044624	20254
+grandmother	Grandmother	People	2064878	20193
+grandfather	Grandfather	People	2085071	20177
+baby	Baby	People	2105248	11960
+family	Family	People	2117208	23062
+care_assistant_1a	Carer	People	2140270	21612
+talk_1	Talk	People	2161882	11017
+hug	Hug	People	2172899	12710
+relax	Relax	Rest and special days	2185609	14071
+sit_in_beanbag	Beanbag	Rest and special days	2199680	13228
+rest	Close eyes	Rest and special days	2212908	14550
+quiet	Quiet	Rest and special days	2227458	10808
+help	Help	Rest and special days	2238266	11155
+celebrate_birthday	Birthday	Rest and special days	2249421	20927
+party_celebration	Party	Rest and special days	2270348	21136
+present	Present	Rest and special days	2291484	16106
+christmas	Christmas	Rest and special days	2307590	15224
+halloween	Halloween	Rest and special days	2322814	20948
+fireworks	Fireworks	Rest and special days	2343762	27184
+take_picture	Photograph	Rest and special days	2370946	15882
+weekend	Weekend	Rest and special days	2386828	12360
+rain	Rain	Rest and special days	2399188	10106
+snow	Snow	Rest and special days	2409294	10807
+sun	Sunny	Rest and special days	2420101	9371
+what	Not sure yet	Rest and special days	2429472	4137
+finish	Finished	Own	2433609	4235

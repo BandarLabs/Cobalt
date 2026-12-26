@@ -22,6 +22,14 @@ members = [
     "crates/kobo-vault-host",
     "crates/kobo-hal",
     "crates/kobo-html",
+    "crates/kobo-inbox",
+    "crates/kobo-stitch-host",
+    "crates/kobo-parallel-host",
+    "crates/kobo-library-host",
+    "crates/kobo-gloss",
+    "crates/kobo-ics",
+    "crates/kobo-classics",
+    "crates/kobo-pieces",
     "crates/kobo-image",
     "crates/kobo-json",
     "crates/kobo-net",
@@ -107,6 +115,41 @@ members = [
     "apps/vault",
     "apps/verses",
     "apps/zotero-reader",
+    "apps/instalments",
+    "apps/morningpaper",
+    "apps/reference",
+    "apps/parallel",
+    "apps/euclid",
+    "apps/dailyoffice",
+    "apps/readinglog",
+    "apps/chessbooks",
+    "apps/chessclock",
+    "apps/go",
+    "apps/recipebox",
+    "apps/calendar",
+    "apps/dayboard",
+    "apps/bookclock",
+    "apps/solitaire",
+    "apps/mahjong",
+    "apps/wordsearch",
+    "apps/cryptograms",
+    "apps/slidingblocks",
+    "apps/shortstories",
+    "apps/featured",
+    "apps/plays",
+    "apps/characters",
+    "apps/crossstitch",
+    "apps/diary",
+    "apps/honeycomb",
+    "apps/sokoban",
+    "apps/starbattle",
+    "apps/rfcs",
+    "apps/openpapers",
+    "apps/oldnews",
+    "apps/starchart",
+    "apps/pictureschedule",
+    "apps/japanesereader",
+    "apps/knownwords",
     "tools/icon-import",
 ]
 resolver = "2"
@@ -136,6 +179,11 @@ opt-level = 1
 opt-level = 1
 
 [profile.dev.package.fontdue]
+opt-level = 1
+
+# The same holds for apps whose screens are pictures: one app's check decoded
+# and shrank a newspaper page for every panel and took over a minute.
+[profile.dev.package.kobo-image]
 opt-level = 1
 
 [profile.release]

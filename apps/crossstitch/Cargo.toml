@@ -1,0 +1,16 @@
+[package]
+name = "kobo-crossstitch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-inbox = { path = "../../crates/kobo-inbox" }
+kobo-sdk = { path = "../../crates/kobo-sdk" }
+kobo-text = { path = "../../crates/kobo-text" }
+kobo-xml = { path = "../../crates/kobo-xml" }
+
+[lints]
+workspace = true

@@ -1,0 +1,221 @@
+title: The Count of Monte Cristo
+author: Alexandre Dumas
+edition: the English edition at Project Gutenberg
+part: = 117
+
+1 Edmond Dantès
+1 = Dantès
+1 = Edmond
+1 : The young mate of the Pharaon, who hopes to be her captain and to marry Mercédès.
+
+1 M. Morrel
+1 = Morrel
+1 : Shipowner at Marseilles, owner of the Pharaon.
+
+1 Danglars
+1 = M. Danglars
+27 = Baron Danglars
+1 : Supercargo of the Pharaon, disliked by the crew and jealous of Dantès.
+27 : Once supercargo of the Pharaon, now a millionaire banker and a baron.
+
+1 Captain Leclere
+1 : Captain of the Pharaon, who died on the voyage.
+
+1 Mercédès
+1 : The young woman Dantès is to marry.
+
+2 Caderousse
+2 : A tailor, the Dantès' neighbour.
+
+25 Louis Dantès
+2 = Old Dantès
+2 : Edmond's father, old and poor.
+
+3 Fernand
+27 = Comte de Morcerf
+40 = Count of Morcerf
+66 = Fernand Mondego
+3 : A Catalan fisherman, Mercédès' cousin, in love with her.
+27 : Once a Catalan fisherman, now a general and the Comte de Morcerf.
+
+5 M. de Villefort
+5 = Villefort
+7 = Gérard de Villefort
+5 : Deputy procureur at Marseilles, young and ambitious.
+
+6 M. de Saint-Méran
+6 = Marquis de Saint-Méran
+6 : A royalist nobleman, Renée's father.
+
+6 Marquise de Saint-Méran
+6 = Madame de Saint-Méran
+6 : Renée's mother, stern and royalist.
+
+6 Renée
+6 : The young woman engaged to M. de Villefort.
+
+6 Noirtier
+7 = M. Noirtier
+6 = Count Noirtier
+6 : Villefort's father, a Bonapartist.
+
+11 General Quesnel
+11 : A general whose death is being looked into.
+
+14 Abbé Faria
+14 = Faria
+14 = mad abbé
+14 : A learned Italian priest, a prisoner in the Château d'If.
+
+21 Jacopo
+21 : A sailor on the smugglers' ship, kind to Dantès.
+
+25 Lord Wilmore
+25 : The name on an English passport that Dantès carries.
+
+26 La Carconte
+26 = Madeleine Radelle
+26 : Caderousse's wife, always ill.
+
+31 Viscount Albert de Morcerf
+31 = Albert de Morcerf
+27 = Albert
+27 : Mercédès' son.
+31 : A young man of Paris society, at Rome for the Carnival with Franz.
+
+28 M. de Boville
+28 = Boville
+28 : Inspector of prisons at Marseilles.
+
+29 Julie
+30 = Julie Morrel
+50 = Madame Herbault
+29 : M. Morrel's daughter.
+
+29 Emmanuel
+29 = M. Emmanuel
+29 : A young clerk in M. Morrel's house, in love with Julie.
+
+29 Cocles
+29 : M. Morrel's faithful old cashier.
+
+29 Madame Morrel
+29 : M. Morrel's wife.
+
+29 Penelon
+29 : An old seaman of the Pharaon.
+
+29 Sinbad the Sailor
+29 = Sinbad
+29 : The name signed to a letter that comes to Julie.
+
+30 Maximilian Morrel
+30 = Maximilian
+30 : M. Morrel's son, an officer.
+
+31 Baron Franz d'Épinay
+31 = Franz d'Épinay
+31 = Franz
+31 : A young nobleman of Paris, Albert's friend, who knows Italy well.
+
+31 Gaetano
+31 : A boat captain who takes Franz to an island.
+
+31 Signor Pastrini
+31 = Pastrini
+31 : Landlord of the Hôtel de Londres at Rome.
+
+33 Luigi Vampa
+33 = Vampa
+33 : A famous bandit near Rome.
+
+33 Teresa
+33 : The girl Luigi Vampa grew up with.
+
+33 Cucumetto
+33 : A bandit chief.
+
+33 Count of Monte Cristo
+33 : A rich stranger met at Rome, whom nobody can place.
+
+34 Countess G——
+34 : A Venetian lady at Rome.
+
+34 Peppino
+34 = Rocca Priori
+34 : A shepherd condemned with Andrea Rondolo.
+
+35 Bertuccio
+35 = Monsieur Bertuccio
+35 : The Count's steward, a Corsican.
+
+39 Lucien Debray
+39 = Debray
+39 : A minister's secretary, Albert's friend.
+
+39 Beauchamp
+39 : A journalist, Albert's friend.
+
+39 Château-Renaud
+39 : A young nobleman, Albert's friend.
+
+39 Madame Danglars
+46 = Baroness Danglars
+39 : A banker's wife with a box at the Opera.
+
+40 Eugénie Danglars
+40 = Eugénie
+51 = Mademoiselle Danglars
+40 : M. Danglars' daughter, whom Albert is expected to marry.
+
+43 Abbé Busoni
+43 = Busoni
+43 : A priest who heard Bertuccio's confession.
+
+44 Benedetto
+44 : A boy brought up in Corsica by Assunta.
+
+44 Assunta
+44 : Bertuccio's sister-in-law.
+
+45 Ali
+45 : The Count's Nubian servant, who cannot speak.
+
+45 Haydée
+45 : A young Greek woman in the Count's household.
+
+46 Baptistin
+46 = Monsieur Baptistin
+46 : The Count's valet.
+
+47 Madame de Villefort
+47 = Héloïse de Villefort
+47 = Héloïse
+47 : M. de Villefort's wife, mother of Edward.
+
+47 Edward
+47 : Madame de Villefort's spoiled little boy.
+
+47 Valentine
+59 = Valentine de Villefort
+48 : M. de Villefort's daughter by his first wife.
+
+53 Louise d'Armilly
+53 = Mademoiselle Louise d'Armilly
+53 : Mademoiselle Danglars' music teacher and friend.
+
+54 Major Cavalcanti
+54 = Major Bartolomeo Cavalcanti
+54 : An Italian major who comes to see the Count.
+
+55 Andrea Cavalcanti
+55 = Andrea
+55 : A young man presented as Major Cavalcanti's son.
+
+58 Barrois
+58 : M. Noirtier's old servant.
+
+104 Dr. d'Avrigny
+72 = M. d'Avrigny
+72 = d'Avrigny
+72 : The Villeforts' doctor.

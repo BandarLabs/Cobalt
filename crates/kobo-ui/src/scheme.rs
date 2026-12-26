@@ -65,6 +65,86 @@ pub(crate) fn keep(rect: Rect) {
     });
 }
 
+/// Says that a sheet with corners of `radius` was drawn at `rect`, over
+/// whatever the page had there, and turns with the rest of the screen.
+///
+/// A menu opened over a board or a photograph covers part of something kept
+/// as drawn. Without this its half over the board stayed ink on paper and its
+/// other half was reversed, with an entry on the seam cut in two. Outside the
+/// rounded corners the board still shows, so those pixels stay kept.
+pub(crate) fn cover(rect: Rect, radius: i32) {
+    KEPT.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        let Some(kept) = kept.as_mut() else {
+            return;
+        };
+        if !kept.iter().any(|held| held.intersection(rect).is_some()) {
+            return;
+        }
+        let radius = radius.clamp(0, (rect.height / 2).min(rect.width / 2));
+        let mut strips = vec![Rect {
+            y: rect.y + radius,
+            height: rect.height - 2 * radius,
+            ..rect
+        }];
+        for row in 0..radius {
+            // How far in from the straight side the corner's arc is here.
+            let rise = radius - row;
+            let reach = (0..=radius)
+                .rev()
+                .find(|across| across * across + rise * rise <= radius * radius)
+                .unwrap_or(0);
+            let inset = radius - reach;
+            for y in [rect.y + row, rect.y + rect.height - 1 - row] {
+                strips.push(Rect {
+                    x: rect.x + inset,
+                    y,
+                    width: rect.width - 2 * inset,
+                    height: 1,
+                });
+            }
+        }
+        for strip in strips {
+            *kept = kept.iter().flat_map(|held| without(*held, strip)).collect();
+        }
+    });
+}
+
+/// What is left of `whole` once `hole` is cut out of it.
+fn without(whole: Rect, hole: Rect) -> Vec<Rect> {
+    let Some(hole) = whole.intersection(hole) else {
+        return vec![whole];
+    };
+    let (right, foot) = (whole.x + whole.width, whole.y + whole.height);
+    let (hole_right, hole_foot) = (hole.x + hole.width, hole.y + hole.height);
+    [
+        Rect {
+            height: hole.y - whole.y,
+            ..whole
+        },
+        Rect {
+            y: hole_foot,
+            height: foot - hole_foot,
+            ..whole
+        },
+        Rect {
+            width: hole.x - whole.x,
+            y: hole.y,
+            height: hole.height,
+            ..whole
+        },
+        Rect {
+            x: hole_right,
+            y: hole.y,
+            width: right - hole_right,
+            height: hole.height,
+        },
+    ]
+    .into_iter()
+    .filter(|part| part.width > 0 && part.height > 0)
+    .collect()
+}
+
 /// The grey under a highlight on a screen that is about to be reversed.
 ///
 /// Reversed, the surface grey a highlight takes on paper lies a few steps off
@@ -336,6 +416,54 @@ mod tests {
                 assert_eq!(surface.pixels[index], expected, "at {x},{y}");
             }
         }
+    }
+
+    #[test]
+    fn a_menu_over_a_board_turns_whole_and_the_board_round_it_stays() {
+        let mut surface = Surface::new(40, 40);
+        let board = Rect {
+            x: 0,
+            y: 10,
+            width: 40,
+            height: 30,
+        };
+        let menu = Rect {
+            x: 10,
+            y: 4,
+            width: 20,
+            height: 24,
+        };
+        let area = whole(&surface);
+        painted(Scheme::Dark, &mut surface, area, |_| {
+            keep(board);
+            cover(menu, 4);
+        });
+        let at = |x: usize, y: usize| surface.pixels[y * 40 + x];
+        for y in 0..40 {
+            assert_eq!(at(20, y), if y < 28 { tone::INK } else { tone::PAPER });
+            assert_eq!(at(3, y), if y < 10 { tone::INK } else { tone::PAPER });
+        }
+        assert_eq!(at(10, 27), tone::PAPER, "outside the menu's round corner");
+        assert_eq!(at(14, 27), tone::INK, "inside it");
+    }
+
+    #[test]
+    fn a_picture_inside_a_menu_is_kept_even_though_the_menu_covers_the_page() {
+        let mut surface = Surface::new(20, 20);
+        let area = whole(&surface);
+        let cover_art = Rect {
+            x: 8,
+            y: 8,
+            width: 4,
+            height: 4,
+        };
+        painted(Scheme::Dark, &mut surface, area, |_| {
+            keep(area);
+            cover(area, 0);
+            keep(cover_art);
+        });
+        assert_eq!(surface.pixels[9 * 20 + 9], tone::PAPER);
+        assert_eq!(surface.pixels[2 * 20 + 2], tone::INK);
     }
 
     #[test]

@@ -1,0 +1,15 @@
+# A save that fails is said over the table, and trying again clears it.
+wait-for Start deal 1
+tap-id start
+wait-for-id stock
+scenario storage-full
+tap-id stock
+wait-for This game is not saved.
+shot solitaire-not-saved
+scenario normal
+tap-id retry-save
+wait-idle
+expect-missing This game is not saved.
+expect 21 cards in the stock
+restart
+wait-for 21 cards in the stock

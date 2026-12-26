@@ -1,0 +1,31 @@
+# sweep: offline --bare --seed-root apps/calendar/fixtures/timetables
+# Two spreadsheets were sent while the app was closed. The second has two weeks
+# that take turns, and asks which of them this one is.
+wait-for This week is taken as week A
+clean
+shot which-week
+tap-id dismiss
+wait-idle
+tap-id this-b
+wait-idle
+tap Back
+wait-for Roster, week
+clean
+shot one-week
+tap-id other
+wait-for Roster, week
+clean
+shot other-week
+tap Calendars
+wait-for Maya
+expect two weeks, on show
+restart
+wait-for two weeks, on show
+clean
+shot list-two-timetables
+tap Maya
+wait-for Show this one
+tap Show this one
+wait-for Next
+clean
+shot maya

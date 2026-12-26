@@ -1,0 +1,10 @@
+{
+  "id": "euclid",
+  "display_name": "Euclid",
+  "short_label": "Euclid",
+  "summary": "Work through the propositions of Euclid with the figure always in view.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "note",
+  "capabilities": []
+}

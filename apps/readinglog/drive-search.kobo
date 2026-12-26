@@ -1,0 +1,14 @@
+# sweep: --bare --seed-root apps/readinglog/fixtures/search
+# Results from Open Library, from a recorded answer, as they are found again
+# when the app is opened on them.
+wait-for On Open Library
+expect Susanna Clarke
+expect Write it in by hand
+clean
+shot readinglog-results
+tap-id found-0
+wait-for Where does it go?
+expect 272 pages
+tap Want to read it
+wait-for To read
+expect Piranesi

@@ -1,0 +1,21 @@
+with: rules
+heading: ^Chapter [A-Z][a-z]+([ -][A-Za-z]+)?$
+part: = 24
+
+The Scarecrow
+" an attendant announced the arrival at the palace of the Scarecrow.
+
+Cap'n Bill
+" Cap'n Bill, because of his wooden leg, had to hold on to rocks and roots now and then to save himself from tumbling.
+
+The Ork
+" if ever an Ork was glad to be out of the water and on dry land again, you can be mighty sure that I'm that especial, individual Ork!
+
+The Bumpy Man
+" But the Bumpy Man's eyes were kind and twinkling in expression
+
+King Krewl; Krewl; The King
+" King Krewl would find out, sooner or later, that we are in his country
+
+Blinkie
+" Blinkie was the leader of all the other witches and therefore the most hated and feared.

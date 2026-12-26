@@ -1,0 +1,30 @@
+# A game against the computer on nine lines, asking to confirm each stone, a
+# move shown and a guess at the score.
+wait-for Your records
+tap-id new
+tap-id start
+expect Black to play
+tap-at 536,700
+shot thinking
+# The computer stops at four seconds.
+wait 5000
+wait-for Black to play
+shot answered
+tap-id game-undo
+expect Black to play
+tap-id game-more
+tap-id confirm
+tap-at 536,700
+expect Play here
+shot confirm
+tap Back
+tap-id game-more
+tap-id advice
+wait 8500
+expect Try
+shot advice
+tap-id game-more
+tap-id guess
+wait 5000
+shot guess
+clean

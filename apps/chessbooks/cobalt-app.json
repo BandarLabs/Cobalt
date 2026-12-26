@@ -1,0 +1,33 @@
+{
+  "id": "chessbooks",
+  "display_name": "Chess Books",
+  "short_label": "Chess Books",
+  "summary": "Play through annotated games and PGN files on a full-size board.",
+  "page_description": "Read two public domain chess books with every move on a board as wide as the page and the notes under it. Send PGN files of your own, play the lines in the notes, and guess the moves of either side.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "board-pieces",
+  "capabilities": [],
+  "companion": {
+    "receives": [
+      {
+        "types": ["pgn"],
+        "one": "game file",
+        "many": "game files",
+        "max_kb": 4096,
+        "keep": "many"
+      }
+    ]
+  },
+  "setup": {
+    "steps": [
+      {
+        "text": "Open Chess Books and choose one of the two books. Tap the right side of the board to make the next move."
+      },
+      {
+        "text": "Send your own PGN files from your computer.",
+        "command": "kobo send ~/Documents/games.pgn --to chessbooks"
+      }
+    ]
+  }
+}

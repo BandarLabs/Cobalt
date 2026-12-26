@@ -1,0 +1,78 @@
+# Fresh storage opens the page a game is started from.
+wait-for Start deal 1
+shot 01-start
+tap-id game-spider
+shot 02-start-spider
+tap-id klondike-three
+tap-id start
+wait-for-id stock
+expect Klondike 1
+expect 24 cards in the stock
+shot 03-klondike
+# A hint lifts the cards it means and marks the place they can go.
+tap-id stock
+expect 21 cards in the stock
+tap-id hint
+shot 04-hint
+tap-id game-undo
+expect 24 cards in the stock
+tap-id game-undo
+expect Nothing to undo yet.
+# The menu, the rules and asking before a restart.
+tap-id game-more
+expect Restart deal
+expect Always move at once
+shot 05-more
+tap-id restart
+expect Restart deal 1?
+shot 06-restart
+tap-id play
+tap-id game-rules
+expect Build each suit up
+shot 07-rules
+tap-id rules-next
+tap Back
+# FreeCell, by its number.
+tap-id game-more
+tap-id game-new
+tap-id game-freecell
+tap-id number
+expect Type a number
+tap-id key-6
+tap-id key-1
+tap-id key-7
+expect Start deal 617
+shot 08-number
+tap-id start-typed
+expect FreeCell 617
+shot 09-freecell
+# With one place to go, a tap is the whole move.
+tap-id card-0-6
+expect 3 free cells
+expect 1 move
+shot 10-freecell-moved
+clean
+restart
+wait-for FreeCell 617
+expect 1 move
+# Spider in four suits.
+tap-id game-more
+tap-id game-new
+tap-id spider-four
+tap-id start
+expect Spider 1
+expect 5 rows left to deal
+shot 11-spider
+tap-id deal-row
+expect 4 rows left to deal
+shot 12-spider-dealt
+tap-id hint
+shot 13-spider-hint
+# Each game keeps its own place.
+tap-id game-more
+tap-id game-new
+tap-id game-klondike
+expect Continue
+shot 14-continue
+tap-id continue
+expect Klondike 1

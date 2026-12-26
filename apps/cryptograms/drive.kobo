@@ -1,0 +1,122 @@
+# The list, in three parts, with nothing solved on a fresh reader.
+wait-for Cryptograms
+expect 0 of 309 solved
+clean
+shot cryptograms-list
+tap-id list-next
+wait-idle
+expect 2 of 18
+tap-id part-2
+wait-idle
+expect 13 of 18
+clean
+shot cryptograms-list-harder
+tap-id part-0
+wait-idle
+expect 1 of 18
+# Rules opens from the list and goes back to it.
+tap Rules
+expect changed for another
+clean
+shot cryptograms-rules
+tap-id 4294967295
+expect 0 of 309 solved
+# The first one. The line over the code counts the chosen code letter.
+tap-id quote-0
+expect Cryptogram 1
+expect Q appears 8 times.
+clean
+shot cryptograms-new
+tap-id game-undo
+expect Nothing to undo yet.
+# A wrong letter goes in without a word said, until mistakes are asked for.
+tap-id key-e
+expect O appears 6 times.
+expect-missing wrong
+# One letter costs one update, and it does not flash the panel.
+wait-idle
+expect-state /simulation#/transition/full false
+tap-id game-more
+clean
+shot cryptograms-menu
+tap Show mistakes
+expect 1 letter is wrong
+clean
+shot cryptograms-mistake
+# The same letter again is taken from where it was, and Undo gives it back.
+tap-id key-e
+expect Taken from Q
+tap-id game-undo
+tap-id place-0
+expect Q appears 8 times, taken for E.
+tap-id clear
+expect Q appears 8 times.
+tap-id key-i
+tap-id key-n
+tap-id key-a
+tap-id key-w
+tap-id key-o
+clean
+shot cryptograms-started
+# The counts, with the letters put in so far.
+tap-id counts
+expect Commonest letters in all 309 quotations
+clean
+shot cryptograms-counts
+tap-id code-k
+expect Cryptogram 1
+expect K appears 9 times.
+tap-id key-t
+# The place and the letters are there after the app is closed.
+restart
+wait-for Cryptogram 1
+expect-missing 0 of 309 solved
+# One letter is asked for, which puts in the right one for the chosen place.
+tap-id place-5
+tap-id game-more
+tap Show a letter
+expect W stands for R.
+tap-id place-6
+tap-id key-d
+tap-id place-10
+tap-id key-s
+tap-id place-14
+tap-id key-c
+tap-id place-20
+tap-id key-l
+tap-id place-21
+tap-id key-y
+tap-id place-27
+tap-id key-h
+tap-id place-31
+tap-id key-k
+tap-id place-33
+tap-id key-e
+tap-id place-37
+tap-id key-b
+tap-id place-41
+tap-id key-g
+expect-missing Solved.
+tap-id place-68
+tap-id key-v
+# Solved: the quotation as it was printed, and where it comes from.
+expect Solved. 1 letter shown, mistakes shown once.
+clean
+shot cryptograms-solved
+tap Next cryptogram
+expect Cryptogram 2
+expect-missing Solved.
+tap-id 4294967295
+expect 1 of 309 solved
+clean
+shot cryptograms-list-solved
+# A solved one can be read again from the list, and cleared to be done again.
+tap-id quote-0
+expect Solved. 1 letter shown
+tap-id game-more
+tap Clear all letters
+expect Clear all letters?
+clean
+shot cryptograms-clear
+tap Keep them
+expect Solved. 1 letter shown

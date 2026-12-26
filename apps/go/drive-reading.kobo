@@ -1,0 +1,38 @@
+# The old games: one of them opened, gone through and played on by hand.
+wait-for Your records
+tap-id masters
+shot masters
+tap-id master-0
+expect Start of 241 moves
+tap-id game-more
+tap-id go-to
+expect Last is 241
+shot go-to
+tap-id stop-120
+expect Move 120 of 241
+shot record
+restart
+wait-for Move 120 of 241
+tap-at 536,700
+expect Play here
+shot trying
+tap-id play-here
+expect Your moves, Black next
+shot tried
+tap-id to-game
+expect Move 120 of 241
+# Who led, once the whole game has been looked at.
+tap-id graph
+wait 9000
+wait-for Tap the graph to see a move
+shot graph
+tap-at 900,480
+expect-missing Move 120 of 241
+tap-id open-move
+shot opened
+tap Back
+tap-id page-on
+# A game with the notes of the book it is from.
+tap-id master-9
+shot noted
+clean

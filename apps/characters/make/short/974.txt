@@ -1,0 +1,15 @@
+with: rules
+heading: ^CHAPTER [XVI]+$
+part: = 13
+
+The Professor
+" The Professor had genius, but lacked the great social virtue of resignation.
+
+Stevie
+" Her daughter’s future was obviously assured, and even as to her son Stevie she need have no anxiety.
+
+Michaelis; Mr Michaelis
+" And Michaelis, the ticket-of-leave apostle—you don’t mean to say you don’t know where he is?
+
+Chief Inspector Heat; The Chief Inspector; Inspector Heat
+" The other day I came suddenly upon Chief Inspector Heat at the corner of Tottenham Court Road.

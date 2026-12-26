@@ -1,0 +1,13 @@
+{
+  "id": "shortstories",
+  "display_name": "Short Stories",
+  "short_label": "Short Stories",
+  "summary": "1,371 classic short stories by 127 writers, found by the minutes you have, by kind or by author, with a new one on the front page every day.",
+  "page_description": "A different story stands on the front page every day, with its own first lines. Find others by the minutes you have, by twelve kinds from ghosts to comedy, or by author, from Chekhov and Mansfield to Tagore and Akutagawa. Each is fetched once from Project Gutenberg and then read without a network. All are in the public domain in the United States.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "book",
+  "capabilities": [
+    "network", "frontlight-control"
+  ]
+}

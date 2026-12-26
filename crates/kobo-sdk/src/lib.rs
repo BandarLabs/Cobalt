@@ -106,6 +106,7 @@ pub mod keyboard;
 mod page_memo;
 pub mod provider;
 pub mod samples;
+pub mod sleep_page;
 pub mod snapshot;
 pub mod terminal;
 pub mod validation;
@@ -1725,6 +1726,11 @@ impl Context {
     /// renderer will shrink an oversized one, but sending pixels that are
     /// immediately averaged away costs the wire, the runtime's cache and the
     /// battery for nothing.
+    ///
+    /// A page the application set itself, type and rules on white, goes under
+    /// a [`PictureHandle::typeset`] handle, so that it turns with the text on a
+    /// dark screen. A photograph or a board goes under an ordinary one and
+    /// stays as it was drawn.
     ///
     /// Returns `None` when the picture is empty, mis-sized, or larger than the
     /// bounded per-picture budget. Large pictures are chunked transparently by

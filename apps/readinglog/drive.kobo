@@ -1,0 +1,123 @@
+# An empty log says how to fill it, with the command written out.
+wait-for The log is empty
+expect kobo send FILE --to readinglog
+expect Bring the list you kept
+clean
+shot readinglog-empty
+# A book written in by hand needs nothing from the network.
+tap-id add
+wait-for Title or author
+type Lark Rise
+tap Search
+wait-for Write it in by hand
+tap Write it in by hand
+wait-for Who wrote it
+expect Lark Rise
+tap-id hand-author
+type Flora Thompson
+tap Save
+wait-for Flora Thompson
+clean
+shot readinglog-by-hand
+tap Next
+wait-for Where does it go?
+clean
+shot readinglog-shelve
+tap Reading it now
+wait-for Started
+expect Nothing written
+tap-id note
+type From the library
+tap Save
+wait-for From the library
+clean
+shot readinglog-book
+# It is still there, and open, after the app has been closed.
+restart
+wait-for From the library
+tap-id 4294967295
+wait-for Lark Rise
+clean
+shot readinglog-reading
+# A Goodreads export is counted before anything is added.
+companion send apps/readinglog/fixtures/goodreads-sample.csv --to readinglog --sim
+lifecycle background
+lifecycle foreground
+wait-for From Goodreads
+expect Paper books only
+expect 1 ebook or audiobook in the file
+expect With a review
+clean
+shot readinglog-import
+tap Add 17 books
+wait-for 17 books added.
+expect Middlemarch
+tap-id tab-to-read
+wait-for The Count of Monte Cristo
+expect Treasure Island
+clean
+shot readinglog-to-read
+tap-id tab-finished
+wait-for Cranford
+clean
+shot readinglog-finished
+tap-id menu
+wait-for Sort by title
+clean
+shot readinglog-menu
+tap Sort by title
+wait-for Dracula
+tap Dracula
+wait-for You gave it 4 of 5
+tap-id review
+wait-for The first four chapters are the best of it.
+clean
+shot readinglog-review
+tap-id 4294967295
+wait-for You gave it 4 of 5
+tap-id rate-more
+wait-for You gave it 4.5 of 5
+tap-id finished
+wait-for Yesterday
+clean
+shot readinglog-date
+tap Save
+wait-for You gave it 4.5 of 5
+clean
+shot readinglog-finished-book
+tap-id 4294967295
+tap-id tab-years
+wait-for 12 books
+expect 1 finished book with no date, listed in no year.
+clean
+shot readinglog-years
+tap 12 books
+wait-for 2025
+wait-idle
+clean
+shot readinglog-year
+# A goal is there only once the owner sets one.
+expect-missing Goal
+tap-id menu
+tap Set a goal
+wait-for How many books you mean to finish
+type 20
+tap Save
+wait-for Goal 20 books
+tap-id 4294967295
+tap-id tab-reading
+wait-for Lark Rise
+tap-id menu
+tap Save a copy
+wait-for What is the copy for?
+clean
+shot readinglog-which-copy
+tap Another reading tracker
+wait-for Ready for your computer.
+expect Reading log CSV
+tap-id 4294967295
+wait-for What is the copy for?
+tap Reading it
+wait-for Ready for your computer.
+clean
+shot readinglog-copy

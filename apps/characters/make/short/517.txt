@@ -1,0 +1,42 @@
+with: rules
+heading: ^\d+\. +\S
+part: = 30
+
+The Nome King; Roquat
+" The Nome King was in an angry mood, and at such times he was very disagreeable.
+
+Aunt Em
+" Dorothy Gale lived on a farm in Kansas, with her Aunt Em and her Uncle Henry.
+
+Uncle Henry; Henry
+" Uncle Henry grew poorer every year, and the crops raised on the farm only bought food for the family.
+
+The Wizard; The Wizard of Oz
+" The exception I speak of was the wonderful Wizard of Oz, a sleight-of-hand performer from Omaha
+
+The Shaggy Man
+" The first was a quaint Shaggy Man, whom Ozma had made the Governor of the Royal Storehouses
+
+Billina; The Yellow Hen
+" the second a Yellow Hen named Billina, who had a fine house in the gardens back of the palace
+
+The Scarecrow
+" With the Scarecrow's help she had rescued Nick Chopper, a Tin Woodman, who had rusted in a lonely forest
+
+The Tin Woodman; Nick Chopper
+" the tin man was now the Emperor of the Country of the Winkies and much beloved because of his kind heart.
+
+The Sawhorse
+" the wagon was drawn by the famous wooden Sawhorse which had once been brought to life by Ozma
+
+The Cowardly Lion
+" the Cowardly Lion and the Hungry Tiger, two great beasts from the forest, who served Princess Ozma
+
+The Hungry Tiger
+" Two immense animals squatted, one on each side of the throne--the Cowardly Lion and the Hungry Tiger.
+
+The First and Foremost
+" find out what the First and Foremost will do to you!
+
+The Grand Gallipoot
+" two guards seized him and carried him before the Grand Gallipoot of the Growleywogs

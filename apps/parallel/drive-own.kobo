@@ -1,0 +1,27 @@
+# sweep: --bare
+# A file sent from the computer, and taking it off again.
+wait-for Two Languages
+tap Add a book
+wait-for kobo send FILE --to parallel
+clean
+shot parallel-add
+companion send apps/parallel/fixtures/at-the-station.tsv --to parallel --sim
+lifecycle background
+lifecycle foreground
+tap Back
+wait-for Added
+clean
+shot parallel-added
+tap At the station
+wait-for The next one leaves tomorrow.
+expect Le prochain part demain.
+clean
+shot parallel-own
+tap-id menu
+tap-id remove
+wait-for Remove
+clean
+shot parallel-remove
+tap-id remove-now
+wait-for Two Languages
+expect-missing At the station

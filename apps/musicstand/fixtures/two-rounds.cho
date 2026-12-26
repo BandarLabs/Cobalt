@@ -1,0 +1,15 @@
+# Two traditional songs in one file, for the route that sends files.
+{title: Row, Row, Row Your Boat}
+{artist: Traditional}
+{key: C}
+{time: 6/8}
+[C]Row, row, row your boat,
+Gently down the stream.
+Merrily, merrily, merrily, merrily,
+[G7]Life is but a [C]dream.
+{new_song}
+{title: London Bridge}
+{artist: Traditional}
+{key: G}
+[G]London Bridge is falling down,
+[D7]Falling down, [G]falling down.

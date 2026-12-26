@@ -536,9 +536,9 @@ The reader does not have to be awake. When it does not answer, the book is
 kept on this computer and the command says `Waiting for your Kobo`; it goes
 the next time the reader is on Wi-Fi, as described under
 [What is waiting for the reader](#what-is-waiting-for-the-reader).
-`kobo send novel.epub --later` keeps it without trying now. Only Books takes
-a file this way: the other apps talk to the reader as they send, so a photo
-for Frame or a comic for Panels needs the reader awake.
+`kobo send novel.epub --later` keeps it without trying now. Files for other
+apps wait the same way when they are sent to a saved reader. Flashcards decks
+do not: they are imported first, so the reader has to be awake.
 
 A book never replaces another. A different file with the same name is saved
 beside it as `novel (2).epub`, and a book the reader already has in its
@@ -546,6 +546,55 @@ beside it as `novel (2).epub`, and a book the reader already has in its
 is asked for room first: a send leaves 64 MB free for the Kobo's own library
 and says how much there is when a book does not fit. A name with characters
 the card refuses, such as `?` or `:`, is saved without them.
+
+### Files for one app
+
+Many apps take a kind of file of their own: chess games for one, a
+calendar for another. Name the app with `--to`, and send as many files as you like:
+
+```sh
+kobo send hastings.pgn vienna.pgn --to chessbooks
+kobo send game.pgn --to chessbooks --later
+```
+
+`kobo send --help` lists these apps with the types each takes and how large a
+file may be. A file of another type, a file that is too large and an app that
+is not installed on the reader are each refused with the reason, before
+anything is written. Without `--to`, nothing is sent to these apps. When no
+other app opens the file, the command prints the line that would send it, or
+one line for each app that takes the type.
+
+The app reads the files the next time it is opened. Until then they wait on
+its shelf: a second send is added to the first, a file already waiting there is
+not copied again, and a newer file with the same name takes the place of the
+older one. Up to 64 files can wait in one app. An app that keeps one file at a
+time asks before it is sent another; `--replace` answers yes in a script.
+
+Some files are made ready on this computer first, by the same command. A
+large one takes a few minutes, and only the result is copied.
+
+| You have | Command |
+| --- | --- |
+| A ZIM archive of articles | `kobo send wiki.zim --to reference` |
+| A folder of HTML pages, such as a built manual | `kobo send book/html --to reference` |
+| The same book in two languages, as two EPUBs | `kobo send candide-fr.epub candide-en.epub --to parallel` |
+| A picture to stitch | `kobo send rose.png --to crossstitch --stitches 80 --colours 12` |
+
+A chart is 120 stitches wide and uses up to 24 thread colours unless you say
+otherwise.
+
+An app takes part by saying so in its `cobalt-app.json`:
+
+```json
+"companion": {"receives": [{"types": ["pgn"], "one": "game file", "many": "game files", "max_kb": 4096, "keep": "many"}]}
+```
+
+`types` are lowercase extensions without the dot, `max_kb` is the largest file
+in kilobytes, up to 262144, and `keep` is `many`, or `one` for an app that
+keeps a single file of that kind. The files arrive on the app's shelf with the
+list `kobo-inbox` reads. The block stays on this side: it is left out of the
+signed package and of the published catalog. An app with one needs Cobalt
+0.3.89, the first whose `kobo` reads it.
 
 ## Printing pages from another app
 
@@ -671,6 +720,7 @@ kobo queue remove --all       # empty the queue
 kobo queue background on      # send by itself from now on
 kobo queue background status
 kobo queue watch              # the same, in this terminal, until Ctrl-C
+kobo queue folder DIR         # send what you save in this folder from now on
 ```
 
 What waits gets to the reader in any of these ways:
@@ -710,6 +760,41 @@ time for one that has the time.
 On a Mac the first delivery by the background watcher may ask whether `kobo`
 may find devices on your local network. It has to, to reach the reader.
 
+### A folder that sends what you save in it
+
+```sh
+kobo queue folder "$HOME/Send to Kobo"   # choose the folder; made if missing
+kobo queue folder                        # which folder it is, and whether it works
+kobo queue folder off                    # stop
+```
+
+Save a page into that folder with your browser's own Save command, and it goes
+to your Kobo as an article, the way `kobo clip` makes one. An EPUB saved there
+goes to Books. It is off until you choose a folder.
+
+- Pages are taken as HTML from any browser, and as web archives on a Mac. The
+  article is made from the saved file, so a page you signed in to read keeps
+  its text. Its pictures are fetched from the web, and one that needs a login
+  is left out.
+- A page that does not say which address it came from goes to Books as an HTML
+  document, because there is nothing to file the article under.
+- Only files saved after you choose the folder are sent. Each goes once, when
+  it has stopped growing, which takes up to a minute. A file you change is sent
+  again.
+- Nothing in the folder is moved, changed or deleted. Folders inside it and
+  other kinds of file are left alone.
+- What goes wrong with a file is in `kobo queue history`.
+
+The watcher described above does the looking, so the folder is read while
+background sending is on, while the Cobalt window is open, or while
+`kobo queue watch` runs. `kobo queue folder` says which applies.
+
+`kobo` reads the folder you chose and nothing else: no browser history, tabs or
+cookies, and it never asks for Full Disk Access. macOS asks once before any
+program reads Desktop, Documents or Downloads, so a folder of its own in your
+home folder is the simplest choice. A whole disk, your home folder itself and
+the folder `kobo` keeps its own files in are refused.
+
 ## Companion commands by app
 
 Apps that need files, accounts or a paired computer have a `kobo` command.
@@ -739,6 +824,9 @@ unless you name another target.
 
 Commands every app can use:
 
+- `kobo send FILE... --to APP` sends files to an app that says in its manifest
+  which types it takes. `kobo send --help` lists them. See
+  [Files for one app](#files-for-one-app).
 - `kobo connect APP` connects an account app (Readeck, Library, Digest, Read
   Later, Kitchen Card, Home Panel, Stacks, Post). It asks for the server and
   token, checks them against the server, installs the token on the reader and

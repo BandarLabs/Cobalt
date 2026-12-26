@@ -17,8 +17,16 @@ const APP_FIELDS = new Set([
   "minimum_cobalt_version",
   "glyph",
   "capabilities",
-  "setup"
+  "setup",
+  "companion"
 ]);
+// The first Cobalt whose kobo command reads a companion block. An app that
+// takes files from a computer is not offered before the command that sends
+// them exists, because its own screen tells the owner to run it.
+const COMPANION_SINCE = "0.3.89";
+// The most an app's folder on the reader may hold, in kilobytes.
+const MAX_RECEIVED_KB = 256 * 1024;
+const MAX_RECEIVED_TYPES = 32;
 
 function object(value, label) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -95,6 +103,65 @@ export function deriveMinimumCobalt(
   return minimum;
 }
 
+function exactFields(value, allowed, label) {
+  for (const field of Object.keys(value)) {
+    if (!allowed.includes(field)) throw new Error(`${label} has an unknown field '${field}'`);
+  }
+  for (const field of allowed) {
+    if (value[field] === undefined) throw new Error(`${label} is missing '${field}'`);
+  }
+}
+
+/// Checks what an app says it takes from `kobo send FILE --to APP`.
+///
+/// The block is for the kobo command, which is built with every manifest in
+/// it. It is checked here and left out of what this file returns, so it never
+/// reaches a signed package or a published catalog: a reader in use refuses a
+/// catalog with a field it does not know.
+export function validatedCompanion(app) {
+  if (app.companion === undefined) return null;
+  const label = `${app.id} companion`;
+  exactFields(object(app.companion, label), ["receives"], label);
+  const { receives } = app.companion;
+  if (!Array.isArray(receives) || receives.length < 1 || receives.length > 8) {
+    throw new Error(`${label} receives must list 1 to 8 kinds of file; leave the block out if there are none`);
+  }
+  const claimed = new Set();
+  for (const [index, entry] of receives.entries()) {
+    const at = `${label} receives[${index}]`;
+    exactFields(object(entry, at), ["types", "one", "many", "max_kb", "keep"], at);
+    if (
+      !Array.isArray(entry.types) ||
+      entry.types.length < 1 ||
+      entry.types.length > MAX_RECEIVED_TYPES
+    ) {
+      throw new Error(`${at} types must list 1 to ${MAX_RECEIVED_TYPES} file extensions`);
+    }
+    for (const type of entry.types) {
+      if (typeof type !== "string" || !/^[a-z0-9]{1,16}$/.test(type)) {
+        throw new Error(
+          `${at} type '${type}' must be a file extension of 1 to 16 lowercase letters and digits, without its dot`
+        );
+      }
+      if (claimed.has(type)) throw new Error(`${at} type '${type}' is listed twice`);
+      claimed.add(type);
+    }
+    for (const field of ["one", "many"]) {
+      const words = entry[field];
+      if (typeof words !== "string" || !/^[A-Za-z0-9][A-Za-z0-9 ,'()-]{0,47}$/.test(words)) {
+        throw new Error(`${at} ${field} must be 1 to 48 plain characters, such as "game file"`);
+      }
+    }
+    if (!Number.isInteger(entry.max_kb) || entry.max_kb < 1 || entry.max_kb > MAX_RECEIVED_KB) {
+      throw new Error(`${at} max_kb must be a whole number from 1 to ${MAX_RECEIVED_KB}`);
+    }
+    if (entry.keep !== "many" && entry.keep !== "one") {
+      throw new Error(`${at} keep must be "many" or "one"`);
+    }
+  }
+  return app.companion;
+}
+
 export function normalizeContribution(value, directoryName) {
   const app = object(value, `app manifest ${directoryName}`);
   for (const field of Object.keys(app)) {
@@ -136,7 +203,11 @@ export function normalizeContribution(value, directoryName) {
     throw new Error(`${app.id} release_notes must be 12 to 240 meaningful characters`);
   }
   validatedSetup(app);
-  const derivedMinimum = deriveMinimumCobalt(app.capabilities);
+  const companion = validatedCompanion(app);
+  const capabilityMinimum = deriveMinimumCobalt(app.capabilities);
+  const derivedMinimum = companion
+    ? laterVersion(capabilityMinimum, COMPANION_SINCE)
+    : capabilityMinimum;
   const minimum_cobalt_version =
     app.minimum_cobalt_version === undefined
       ? derivedMinimum
@@ -156,6 +227,7 @@ export function normalizeContribution(value, directoryName) {
     glyph: app.glyph,
     capabilities: app.capabilities,
     ...(app.setup === undefined ? {} : { setup: app.setup })
+    // The companion block is left out on purpose; see validatedCompanion.
   };
 }
 

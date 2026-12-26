@@ -1,0 +1,453 @@
+# A premature precaution
+@squares c6
+@section Lecture 1. The first moves
+    1. P-K4 P-K4 2. Kt-KB3 P-Q3 3. B-B4 P-KR3
+So far, with the exception of the last move, Black has played quite well. He has opened lines for his two Bishops and the Queen, and now should bring out his QKt to B3. Instead of that, afraid of some premature attack, he quite unnecessarily makes a move that does not give additional force to any of his pieces.
+    4. Kt-QB3 B-Kt5
+A mistake. The Knights should be first developed, then the Bishops.
+    5. KtxP BxQ 6. BxPch K-K2 7. Kt-Q5 mate
+
+# Another tune to the same song
+    1. P-K4 P-K4 2. Kt-KB3 Kt-KB3 3. KtxP Kt-QB3
+Black evidently believes in the principle of quick development, and even neglects to take White's KP, in order to gain time.
+    4. KtxKt QPxKt 5. P-Q3 B-QB4 6. B-Kt5
+A mistake; he ought to guard against the threatened Kt-Kt5 with B-K2. Now he is overtaken by a catastrophe.
+    6. ........ KtxP 7. BxQ BxPch 8. K-K2 B-Kt5 mate
+
+# The Bishop's gambit
+    1. P-K4 P-K4 2. P-KB4 PxP
+White, in order to aid his development, sacrifices a Pawn. Whether with good reason or not, we shall not argue for the present.
+    3. B-B4 Q-R5 ch 4. K-B1 P-Q4
+An excellent move. Black also sacrifices a Pawn, to invest it, so to say, in facilities for bringing out his pieces.
+    5. BxP P-KKt4 6. Kt-KB3 Q-R4 7. P-KR4
+A good move, which gives our Rook something to do. The attack on Black's Pawn, however, is only an apparent one for the moment, because both the Kt and KRP are pinned.
+    7. ........ P-KR3
+He ought to develop a piece, for instance B-Kt2. This omission will cost him the game.
+    8. BxPch QxB
+Not KxB, on account of 9. Kt-K5 ch.
+    9. Kt-K5 Q-Kt2 10. Q-R5 ch K-K2 11. Kt-Kt6 ch K-Q1 12. KtxR QxKt 13. PxP
+And now we have two Pawns and an excellently placed Rook for two pieces, while Black's pieces are all still at home, and his King in an unsafe position. Between fairly even players the issue of the game is therefore decided in favor of White.
+
+# Castling into an attack
+@squares e7
+Let me go over the moves which frequently occur in games of a close character.
+    1. P-K4 P-K3 2. P-Q4 P-Q4 3. Kt-QB3 Kt-KB3 4. B-KKt5 B-K2
+He ought to first exchange the Pawns, and then bring his Bishop to K2. In such manner he would obtain an almost unassailable position.
+    5. BxKt BxB 6. Kt-KB3 Castles
+There is no necessity for him to castle so early. His first aim should be to bring his Q side into action. For instance: 6...PxP; 7. KtxP, Kt-Q2; 8. B-Q3, P-QKt3; 9. Castles, B-Kt2, would be, although not the very best, a sufficiently safe plan for bringing his pieces out.
+    7. B-Q3 P-QKt3 8. P-K5 B-K2 9. P-KR4
+White consistently takes aim against Black's K side. Black's Q side pieces have so little bearing upon the actual scene of battle that his game is already greatly compromised.
+    9. ........ B-Kt2
+The only comparatively safe move would have been B-QR3.
+    10. BxPch KxB 11. Kt-Kt5 ch K-Kt3
+If instead 11...K-Kt1; 12. Q-R5, BxKt; 13. PxB, P-B3; 14. P-Kt6, and mate cannot be avoided.
+    12. Kt-K2 BxKt 13. PxB P-B4
+If 13...QxP; 14. Kt-B4 ch, K-B4; 15. Q-Q3 ch, K-Kt5; 16. Q-R3 ch, KxKt; 17. Q-B3 mate.
+
+# A trap in the close defence
+@section Lecture 3. The Ruy Lopez
+In my match with Mr. Steinitz, that master chose, for a long while, a somewhat close defence to the Ruy Lopez, beginning with 3...P-Q3. The game usually ran as follows:
+    1. P-K4 P-K4 2. Kt-KB3 Kt-QB3 3. B-Kt5 P-Q3 4. P-Q4 B-Q2 5. Kt-B3 KKt-K2 6. B-QB4 PxP 7. KtxP
+Now it seems that Black, in order to keep White's Queen at bay, has a good way of developing his KB by means of P-KKt3 and B-Kt2, where the Bishop certainly would have an excellent diagonal. This little plan, however, was never executed by Mr. Steinitz, the reason appearing in what follows. If
+    7. ........ P-KKt3 8. B-KKt5
+In order to take possession of the diagonal which Black attempts to occupy.
+    8. ........ B-Kt2 9. Kt-Q5
+Attack and counter-attack.
+    9. ........ BxKt
+Anything else would be clearly disadvantageous. Black, of course, is now under the expectation that White will continue with 10. KtxKt, when BxP would allow Black to get out of danger. But White has a more efficient move at his disposal.
+    10. QxB !
+This is very awkward for Black. If now 10...KtxQ; 11. Kt-B6 ch, K-B1; 12. B-R6 mate. So nothing remains but to castle.
+    10. ........ Castles 11. Kt-B6 ch K-R1 12. Kt-Kt4 ch KtxQ 13. B-B6 ch K-Kt1 14. Kt-R6 mate
+
+# The evergreen partie | Anderssen | Dufresne | Berlin, 1852 | 1-0
+@section Lecture 4. The Evans gambit
+One of the finest games on record was played at a time when the analysis of the Evans gambit was not yet far advanced. It has been named "the evergreen partie." The leader of the White forces was Professor Anderssen.
+    1. P-K4 P-K4 2. Kt-KB3 Kt-QB3 3. B-B4 B-B4 4. P-QKt4 BxP 5. P-B3 B-R4 6. P-Q4 PxP 7. Castles P-Q6 8. Q-Kt3 Q-B3 9. P-K5 Q-Kt3 10. B-R3 KKt-K2 11. R-K1 P-QKt4 12. BxP R-QKt1 13. Q-R4 B-Kt3 14. QKt-Q2 B-Kt2 15. Kt-K4 Q-B4 16. BxQP Q-R4 17. Kt-B6 ch PxKt 18. PxP R-Kt1 19. QR-Q1
+One of the most subtle and profound moves on record.
+    19. ........ QxKt 20. RxKt ch KtxR 21. QxPch
+Grand!
+    21. ........ KxQ 22. B-B5 dbl ch K-B3 23. B-Q7 mate
+If at move 20 Black continues with 20...K-Q1; 21. RxPch, K-B1; 22. R-Q8 ch, KtxR; 23. Q-Q7 ch and mates in two more moves.
+
+# The immortal partie | Anderssen | Kieseritzky | London, 1851 | 1-0
+@section Lecture 5. The King's Bishop's gambit
+When the analytical and theoretical knowledge of Chess was not so far advanced as at the present time, famous players frequently chose the lively forms of development which are the outcome of gambits. One of these games, though unsound in the highest degree, has been of such exceptionally brilliant character that it was honored by the players of the time with a special name. We know it as "The Immortal Partie."
+    1. P-K4 P-K4 2. P-KB4 PxP 3. B-B4 Q-R5 ch 4. K-B1 P-QKt4 5. BxP Kt-KB3 6. Kt-KB3 Q-R3 7. P-Q3 Kt-R4 8. Kt-R4 P-QB3 9. Kt-B5 Q-Kt4 10. P-KKt4 Kt-B3 11. R-KKt1 PxB 12. P-KR4 Q-Kt3 13. P-R5 Q-Kt4 14. Q-B3 Kt-Kt1 15. BxP Q-B3 16. Kt-B3 B-B4 17. Kt-Q5
+I have not dwelt on the constant violation of principle by Black. The consequence of his imaginative schemes is that none of his pieces are developed; and here White could have smashed Black up by advancing first P-Q4.
+    17. ........ QxP 18. B-Q6
+A fine coup.
+    18. ........ QxR ch 19. K-K2 BxR 20. P-K5
+Obstructing the line from Black's QR8 to KKt2. A glorious finish.
+    20. ........ Kt-QR3 21. KtxPch K-Q1 22. Q-B6 ch KtxQ 23. B-K7 mate
+
+# Morphy opens every line | Amateur | Morphy | | 0-1
+@section Lectures 7 and 8. The attack
+    1. P-K4 P-K4 2. P-KB4 PxP 3. B-B4 P-Q4 4. PxP B-Q3 5. Kt-QB3 Kt-KB3 6. P-Q4 Castles 7. KKt-K2 P-B6
+The White King stands in an unobstructed file, so Morphy sacrifices his Pawn to prevent the King from castling with safety. It will be remarked that after the sacrifice the defensive power of the White KR and KB Pawn becomes very weak, both of these Pawns being isolated.
+    8. PxP Kt-R4 9. P-KR4
+It would have been better to defend by a developing move, such as 9. B-K3, when the following play might ensue: 9...R-K1; 10. Q-Q2, Q-K2; 11. Kt-K4, B-KB4.
+    9. ........ R-K1 10. Kt-K4
+Occupying one of White's strong points, only to be attacked by the KBP or QB, therefore an excellent obstruction.
+    10. ........ B-Kt6 ch 11. K-Q2 B-Q3 12. K-B3
+Here he unnecessarily exposes himself to new dangers. P-QB3 would have provided a safe retreat to the King.
+    12. ........ P-QKt4
+Quickly opening up all the lines on the side which the White King has chosen as refuge.
+    13. BxP P-QB3
+Now he threatens Q-R4 ch, so he indirectly forces White to remove the well posted Kt from K4.
+    14. KtxB QxKt 15. B-R4 B-R3 16. R-K1 Kt-Q2 17. P-Kt3 Kt-Kt3 18. BxP QR-B1
+Every one of Black's pieces has now long open files, in consequence of the energetic attacking manoeuvres of the last six moves.
+    19. K-Q2
+Black threatened to win a piece by Kt or Q takes Pawn. K-Kt2 would have lost immediately on account of BxKt; 20. RxB, RxR; 21. QxR, Kt-R5 ch, either winning the Queen or checkmating the King in the next move.
+    19. ........ RxB 20. PxR BxKt 21. RxB QxPch 22. K-K1 Q-Kt8 ch 23. K-Q2 R-Q1 ch 24. K-B3 Q-B4 ch 25. K-Kt2 Kt-R5 ch
+White resigns, for if 26. PxKt, Q-Kt5 mate; if 26. K-Kt1, Kt-B6 ch, winning first the Queen and then the Rook.
+
+# The Queen on the sixth | Paulsen | Morphy | New York Tournament | 0-1
+@squares f3
+His famous game against Paulsen in the New York Tournament runs as follows:
+    1. P-K4 P-K4 2. Kt-KB3 Kt-QB3 3. Kt-B3 Kt-B3 4. B-Kt5 B-B4 5. Castles Castles 6. KtxP R-K1 7. KtxKt
+This capture only develops Black. It would have been quite as good to retire with the Kt to B3 and to follow this up, if 7...KtxP by 8. P-Q4.
+    7. ........ QPxKt 8. B-B4 P-QKt4 9. B-K2
+The Black Pawns by thus advancing do not of course gain in defensive strength, but Black is so far ahead in development that White will never be able to take advantage of that weakness.
+    9. ........ KtxP 10. KtxKt RxKt 11. B-B3
+If here 11. P-QB3, which looks at first sight stronger, then Black will assail the castled King, which for the present is the only support of the KR and KKt Pawn. The game might proceed 11...Q-R5; 12. P-KKt3, Q-R6; 13. B-B3, R-R5; 14. PxR, B-Q3; or 12. P-Q4, B-Q3; 13. P-KKt3, Q-R6; 14. P-KB4, B-Q2; 15. B-B3, R-K2; when Black will double his Rooks on the K file and obtain a sound position with many attacking possibilities.
+    11. ........ R-K3 12. P-B3
+A somewhat elaborate process for so simple an object. First, P-Q3 was the proper play.
+    12. ........ Q-Q6
+This is one of the rare cases, in which a heavy piece like the Queen can with success be used for the purpose of obstruction. The Queen cannot be attacked in her present situation by any hostile man but exerts a considerable amount of pressure, preventing, for instance, such moves as Q-B2 or B-K2.
+    13. P-QKt4 B-Kt3 14. P-QR4 PxP 15. QxP B-Q2 16. R-R2
+This move may serve as a preparation for Q-B2. White evidently is beginning to feel the restraint which he suffers through the blockade of his QP by the adverse Queen. His plan, however, is frustrated by Black, whose attack has already become ripe for a decisive blow. If 16. Q-R6 instead, Black's best reply seems to be 16...Q-B4; 17. P-Q4, QR-K1; 18. B-K3, P-QB4; 19. KtPxP, BxP; 20. Q-R5, R-KKt3, with a winning advantage, for if 21. K-R1, QxB, 22. PxQ, B-B3, leaves White helpless; therefore White's best would be 20. Q-K2, B-Kt3; 21. B-Kt4, RxB; 22. BxQ, RxQ; 23. BxB with an even ending.
+    16. ........ QR-K1
+The strongest move for development and simultaneously for attack. Black threatens now QxR ch.
+    17. Q-R6 QxB
+An effective, surprising, and beautiful coup.
+    18. PxQ R-Kt3 ch 19. K-R1 B-R6
+Black threatens B-Kt7 ch, followed by BxP mate. R-KKt1 is no safeguard, as after the exchange of the Rooks the QR will checkmate him. Nor would 20. Q-Q3 mend matters, as Black will answer with P-KB4, and if then 21. Q-B4 ch, by K-B1.
+    20. R-Q1 B-Kt7 ch 21. K-Kt1 BxP dis ch 22. K-B1 B-Kt7 ch
+He might have decided the issue by R-Kt7, with the double threat RxPch, etc., and RxRP.
+    23. K-Kt1 B-R6 dis ch 24. K-R1 BxP 25. Q-B1
+His only resource.
+    25. ........ BxQ 26. RxB R-K7
+Again binding the hostile QP to his post.
+    27. R-R1 R-R3 28. P-Q4
+At last!
+    28. ........ B-K6
+White resigns, for if 29. BxB, R(R3)xPch; 30. K-Kt1, R-Kt7 mate.
+
+# A chain of Pawns | Anderssen | Steinitz | | 0-1
+    1. P-K4 P-K4 2. Kt-KB3 Kt-QB3 3. B-Kt5 Kt-B3 4. P-Q3 P-Q3 5. BxKt ch
+This exchange is decidedly uncalled for. Black's QR gains thereby an open file, as well as the QB. White has no compensation whatever; for to speak in the early stage of a game of the weakness of a double Pawn or an isolated Pawn for end game purposes is nothing but a chimera.
+    5. ........ PxB 6. P-KR3 P-Kt3
+Black has already the advantage, and can therefore afford to lose a move for development, which will later on support his plan of attack.
+    7. Kt-B3 B-KKt2 8. Castles Castles 9. B-Kt5 P-KR3 10. B-K3 P-B4
+An excellent coup. Black's plan, as will be seen, is to make the fighting on the K side with his Pawns; he therefore keeps the White QP back, to preserve the obstructions in the centre.
+    11. R-Kt1
+It would have been much more to the interest of White to forestall the imminent attack, for instance, by 11. Q-Q2, K-R2; 12. P-KKt4, Kt-Kt1; 13. Kt-R2, P-B4; 14. P-B3.
+    11. ........ Kt-K1 12. P-QKt4 PxP 13. RxP P-QB4 14. R-R4 B-Q2 15. R-R3 P-B4
+The White K Pawn, which intercepts the B file from QB3, blocks the KP and holds back the QP, dare not be removed. It is, therefore, an excellent object of attack.
+    16. Q-Kt1 K-R1 17. Q-Kt7 P-QR4 18. R-Kt1 P-R5 19. Q-Q5 Q-B1
+White's game suffers of want of design. There is no possible object in all this manoeuvring of the heavy pieces. His policy should have been one of defence, which he might conduct with Kt-R2, P-KB3 and so on, and perhaps successfully.
+    20. R-Kt6 R-R2
+In order to have his Queen free for the following threat.
+    21. K-R2 P-B5 22. B-Q2 P-Kt4 23. Q-B4 Q-Q1 24. R-Kt1 Kt-B3 25. K-Kt1 Kt-R2
+The RP shall advance and then the KtP, to be followed by Kt-Kt4, where the Kt will have in conjunction with his advanced Pawns, a commanding sway. Mark how carefully all this is prepared. No strong point is left to the White party in the rear of the Black Pawns, nor in front of them, during the whole of the tedious process.
+    26. K-B1 P-R4 27. Kt-Kt1 P-Kt5 28. PxP PxP 29. P-B3 Q-R5 30. Kt-Q1 Kt-Kt4 31. B-K1 Q-R7
+Here we have the beau ideal of the concluding stages of a King side attack supported by a chain of Pawns. If PxP, all the lines are opened by P-B6 with tremendous effect. White cannot much improve his position, as his pieces have no space to execute any movements. So Black has any amount of time to prepare the finishing stroke.
+    32. P-Q4 PxBP 33. KtPxP Kt-R6 34. B-B2 KtxKt 35. PxBP
+Of course, if 35. BxKt, B-R6 ch, wins.
+    35. ........ Q-R6 ch 36. K-K1
+Or 36. KxKt, B-KB3, the White King being quite helpless.
+    36. ........ KtxPch 37. RxKt QxR
+Black won easily a few moves later. Do not overlook how the apparently unimportant sixth move on the part of White was the real reason of all the trouble that he had to undergo.
+
+# The open file | Steinitz | Zuckertort | | 0-1
+    1. P-K4 P-K4 2. Kt-KB3 Kt-QB3 3. P-Q4 PxP 4. KtxP Kt-B3
+According to our rules this should be the strongest reply. It certainly is a move that answers all purposes.
+    5. Kt-QB3 B-Kt5 6. KtxKt KtPxKt 7. B-Q3 P-Q4 8. PxP PxP 9. Castles Castles 10. B-KKt5 P-B3 11. Kt-K2 B-Q3 12. Kt-Kt3
+The Kt occupies a square which White would do better to reserve for the Bishop. 12. Kt-Q4 seems therefore preferable.
+    12. ........ P-KR3 13. B-Q2 Kt-Kt5
+Excellent! Black now threatens Q-R5. If White replies by 14. P-KR3, then KtxP; 15. KxKt, Q-R5; 16. Q-B3, P-KB4 winning.
+    14. B-K2 Q-R5 15. BxKt BxB 16. Q-B1 B-K7
+What he purposes with this is not very clear. He ought to strike hard while White is yet behind in the development of his Rooks, thus: 16...P-KB4; 17. B-B4, B-B4; 18. R-K1, P-KKt4; 19. B-K3, BxB; 20. PxB, P-B5, with an excellent attack; or even 16...B-Q2 will give him a lasting attack, difficult to meet.
+    17. R-K1 B-R3 18. B-B3 P-KB4 19. R-K6 QR-Q1 20. Q-Q2
+Now he threatens Q-Q4, or the doubling of the Rooks on the open file; but mark how finely Black frustrates all this.
+    20. ........ P-Q5 21. B-R5
+Of course he cannot take the Pawn without losing a piece.
+    21. ........ R-Q2 22. RxB RxR 23. B-Kt4 Q-B3 24. R-Q1 R-Q4 25. BxR QxB 26. Kt-R5 Q-K1 27. Kt-B4 R-K4
+Black is first to take the open file, a great advantage, which White should not have yielded at move 26.
+    28. P-KR4 P-B4 29. P-R5
+This manoeuvre with the RP, which shall make the position of the Kt unassailable, is misplaced. The RP exposes itself only to the attack of the Bishop.
+    29. ........ R-K5 30. P-QB3
+This unnecessary advance is the principal reason of the speedy conclusion that follows. Black's play from now to the end is admirably consistent and strong.
+    30. ........ Q-Kt1 31. P-KKt3 Q-K4 32. Kt-Kt6 Q-Q3 33. Kt-B4 P-Q6 34. P-Kt3
+If 34. KtxP, BxKt; 35. QxB, R-K8 ch, wins the Rook or Queen.
+    34. ........ P-B5 35. R-Kt1 K-R2 36. K-R2 Q-QKt3
+First rate; he now threatens R-K7.
+    37. K-Kt1 B-Kt2 38. R-Kt2 Q-B3 39. P-B3 Q-B4 ch 40. Q-B2 R-K8 ch 41. K-R2
+Or 41. K-Kt2, R-K6.
+    41. ........ QxQ 42. RxQ BxP
+Decisive. The QP must now win.
+    43. P-KKt4 B-K7
+Black won a few moves later.
+
+# Every piece at work | Dr. Noa | Dr. Tarrasch | | 0-1
+    1. P-K4 P-K4 2. Kt-KB3 Kt-QB3 3. B-Kt5 Kt-B3 4. Castles KtxP 5. R-K1 Kt-Q3 6. B-R4 B-K2 7. KtxP KtxKt 8. RxKt Castles
+Now Black's development is excellent, and the Pawn position unassailable.
+    9. P-Q4 Kt-B5 10. R-K1 P-Q4 11. P-QB3
+White has no time for such a move. 11. B-Kt3, Kt-R4; 12. Kt-B3, KtxB; 13. RPxB, B-Q3; 14. Q-B3, P-QB3; 15. B-B4, is a sounder line of play.
+    11. ........ B-KB4
+Immediately bearing down on the weak points of White, Q3, QB2.
+    12. Kt-Q2 KtxKt 13. BxKt B-Q3 14. Q-R5 B-Kt3 15. Q-R3
+This manoeuvre has not much point. B-QB2 is more to the purpose.
+    15. ........ P-QB3
+From here to the end Black's play is simply classical. Mark how finely Black will combine the advantage resulting from the weak position of the White Queen, the slight weakness contained in the loose and ineffective positions of the White Bishops, his own strongly posted QB, and the lack of protection of the White QKtP for a highly logical and successful attack.
+    16. R-K2 Q-Kt3 17. B-Kt3 P-QR4
+Capital! Developing the QR, dislodging the obstruction, and keeping the QKtP in its unsafe position.
+    18. B-K3 P-R5 19. B-Q1 KR-K1 20. R-B1 P-KB4
+Grand! He forces White to advance either the KKtP or KBP. In the latter case Black's K5 becomes a very strong point, in the former the Q is obstructed, and the P position weakened.
+    21. P-KB4 R-K2 22. QR-B2 QR-K1 23. B-B1 Q-Kt4
+Preventing Q-Q3, and again bearing down on the central weak points of the White game.
+    24. Q-B3 Q-B5 25. P-QR3 R-K5 26. P-KKt3 P-B4
+To get his reserve force, the KB, into play.
+    27. RxR BPxR 28. Q-K3 Q-Q6 29. QxQ PxQ 30. R-B2 P-Kt4 31. B-Q2 B-K2 32. P-B5 B-B2 33. R-B1 PxP 34. PxP B-B3 35. B-QB3 R-K5 36. B-B3 BxPch 37. K-Kt2
+A mistake. 37. BxB, RxB; 38. R-Q1 is by far the preferable policy.
+    37. ........ BxB
+Energetic and decisive, but not very difficult to foresee.
+    38. BxR PxB 39. PxB B-Kt6
+White resigns, for after 40. K-B2, P-Q7; 41. K-K2, B-B5 ch he will lose his Rook.
+
+# A Pawn to the good | Lasker | Blackburne | Match, 1892 | 1-0
+@squares c5
+One of my Match Games of 1892.
+    1. P-Q4 P-Q4 2. Kt-KB3 Kt-KB3 3. P-B4 P-K3 4. Kt-B3 QKt-Q2 5. B-B4 P-B3
+On account of the last move which is more or less forced (not to allow QKt-Kt5) the development chosen by Black is not advisable.
+    6. P-K3 Kt-R4 7. B-Kt5 B-K2 8. BxB QxB 9. B-Q3 P-KKt3 10. Castles Castles 11. Q-K2 P-KB4
+Attacks on the K side in this opening have usually little hope of success. An inspection of the position will show that the K side does not present weaknesses that could be assailed. The fight is, therefore, in the centre and on the Q side.
+    12. KR-Q1 QKt-B3 13. QR-B1 B-Q2 14. Kt-K5 B-K1 15. Q-B2
+Black has, with his 11th move, stopped the advance of the White KP. The White Q is therefore now available for the Q's wing.
+    15. ........ R-Q1 16. P-QR3 Kt-Q2 17. Kt-B3 Kt-Kt2 18. R-K1
+White intends a Q side attack; and, therefore, makes first preparations to take advantage of any forward movement that Black might undertake on the K side, beginning with P-B5.
+    18. ........ Kt-B3 19. P-QKt4 Kt-K5 20. Kt-K5 KtxKt 21. QxKt Kt-R4 22. P-QR4 Kt-B3 23. P-Kt5 Kt-Q2 24. Kt-B3 PxBP
+White threatened now P-B5, followed by P-R5 and P-R6, to establish a dangerous passed Pawn at B5.
+    25. QxP Kt-Kt3 26. Q-Kt3 PxP 27. PxP B-B2 28. Kt-K5 R-B1 29. R-R1
+The object of White's attack was to keep the QRP back, which is now indefensible.
+    29. ........ R-R1 30. R-K2 KR-B1 31. KR-R2 Q-B2 32. P-Kt3 Q-B6 33. QxQ RxQ 34. RxP RxR 35. RxR R-B2
+The attack has now succeeded. White has the advantage of a Pawn plus on the K side. What remains is to convert this into positional superiority, not an easy process, as still there are hardly any assailable points in the Black camp.
+    36. K-B1 B-K1 37. K-K2 K-B1 38. K-Q2 K-K2 39. R-R3 K-Q3 40. P-B3 R-B1 41. P-K4 R-B2 42. R-R1 R-B1 43. P-R4 R-B2 44. R-QKt1 R-B1 45. K-K3 K-K2 46. P-R5
+The decisive manoeuvre. If the P is taken, the two isolated RPs will be a splendid object of attack, well worth the sacrifice.
+    46. ........ K-B3 47. RPxP RPxP 48. R-KR1 K-Kt2
+Here, after some manoeuvres to complete the third hour (we played eighteen moves an hour) the game went on at move 55, the position being unchanged.
+
+# A Pawn to the good: the finish | Lasker | Blackburne | Match, 1892 | 1-0
+@carry 55
+@squares c7
+    55. P-Kt4 PxKtP 56. PxP R-QR1 57. P-Kt5
+Threatening Kt-Kt4-B6. And so on.
+    57. ........ R-R6 58. K-Q2 R-R7 ch 59. K-K3 R-R6 60. K-B4 Kt-Q2 61. B-B4 Kt-B1 62. R-QB1
+The finishing stroke. The Rook will now enter via B7 into the Black camp.
+    62. ........ R-R4 63. B-Q3 BxP 64. R-B5
+White won easily.
+
+# A long siege | Blackburne | Burn | | 0-1
+@section Lecture 9. The defence
+@squares f8 e6 g6
+    1. P-K4 P-K3 2. P-Q4 P-Q4 3. Kt-QB3 Kt-KB3 4. P-K5 KKt-Q2 5. P-B4 P-QB4 6. PxP BxP 7. Q-Kt4 Castles 8. B-Q3 P-B4 9. Q-R3 Kt-QB3 10. Kt-B3 R-K1
+Black is evidently preparing his K side for a long siege. His last move answers that purpose excellently. The Rook vacates the square KB1 for the Kt, which is there quite secure, and gives his support to the weakest point, the KRP, besides to K3 and to Kt3, and is always ready to obstruct the KKt file.
+    11. P-KKt4 P-KKt3 12. P-QR3
+One of those harmless looking moves, to prevent something that really is no threat at all. Those superfluous defensive moves spoil many a game. Why not at once Q-Kt3, and then a vigorous advance of the KRP?
+    12. ........ P-QR3 13. B-Q2 P-QKt4 14. PxP KtPxP 15. Castles QR Kt-B1 16. R-Kt1 ch
+A bold and promising sacrifice, which yields a violent attack very difficult to meet.
+    16. ........ BxR 17. RxBch Kt-Kt3 18. Kt-K2 R-R2
+Again an excellent defensive manoeuvre. The Rook protects several of the weakest points, and can be used as a means of obstructing the open KKt file.
+    19. Kt-Kt3 KR-K2 20. Kt-R5 K-R1 21. Kt-B6 R-KKt2 22. Q-R6 Kt-B1 23. Kt-Kt5
+Black is practically out of danger, but must yet play very carefully. White intends now to continue with 24. QxRch, RxQ; 25. Kt-B7 ch, RxKt; 26. R-Kt8 mate.
+    23. ........ R-Kt3 24. Q-R5 QR-KKt2 25. R-Kt3 Q-K2
+Another protection to the KRP. White's attack slackens down because his two Bishops cannot find an opening to add their weight to it.
+    26. B-K2 RxKt
+Vigorous and decisive.
+    27. PxR QxBP 28. R-QB3 B-Q2 29. Kt-B3 K-Kt1
+White threatened RxKt, followed by B-QB3.
+    30. Q-R3 Kt-Kt3 31. Q-R6 Q-K2 32. RxKt BxR
+A last attempt to neutralize Black's material superiority by attack.
+    33. B-B3 R-B2 34. Kt-Kt5 KtxP 35. KtxR KtxBch 36. K-Q2 KtxB
+Black won after a few more moves.
+
+# The Knight takes the King's Pawn
+    1. P-K4 P-K4 2. Kt-KB3 Kt-QB3 3. P-Q4 PxP 4. KtxP Kt-KB3 5. KtxKt KtPxKt 6. B-Q3 P-Q4 7. P-K5
+Black has followed up to this point the rules of development. He has given to White no object of attack, none of his pieces being in a weak position. White's attacking manoeuvre is therefore premature.
+    7. ........ Kt-Kt5 8. Castles B-QB4 9. P-KR3
+Now follows a clever stroke, which shows how unsound all White's play has been.
+    9. ........ KtxKP 10. R-K1 Q-B3 11. Q-K2 Castles 12. QxKt QxPch 13. K-R1 BxRP 14. PxB Q-B6 ch 15. K-R2 B-Q3
+And Black wins.
+
+# A better reply
+    1. P-K4 P-K4 2. Kt-KB3 Kt-QB3 3. P-QB3
+The Ponziani opening. I cannot recommend it to you on account of the questionable early advance of the QB Pawn which it involves.
+    3. ........ P-Q4
+An excellent answer. By his third move White has weakened the square Q3; so Black tries to open the Q file, to get possession of that very important point.
+    4. Q-R4 PxP 5. KtxP Q-Q4 6. B-Kt5 KKt-K2 7. P-KB4
+This is the move given by Staunton. It is intended to keep up the attack, which by the exchange of the minor pieces would be utterly lost. White threatens now B-B4, and Staunton lets Black, therefore, reply by PxP e.p. A fine Liverpool player, looking at the position with the instinct of a true chess player, thought that there must be, against such precipitate attack as White has undertaken, a better reply. And this is how he defeated one of his opponents in a match game.
+    7. ........ B-Q2 8. KtxB KxKt 9. Castles Kt-B4
+Black has by far the better development, and now threatens B-B4 ch.
+    10. P-QKt4 P-QR4 11. K-R1 PxP 12. BxKt ch PxB 13. QxR B-B4 14. QxR Kt-Kt6 ch 15. PxKt Q-R4 mate
+
+# An attack beaten off | Lasker | Steinitz | |
+@fen 5N2/1k1r2pp/1ppp1p2/4nP2/1P2P3/2PqB1Q1/1P4PP/4K2R w K - 0 1
+The annexed position occurred in my match with Mr. Steinitz; White to move. I played somewhat hastily.
+    1. R-B1
+Being under the impression that KtxR would lead to a draw by perpetual check. This is, however (as, I believe, first pointed out by Tschigorin) not the case, e.g., 1. KtxR, Q-Kt8 ch; 2. K-Q2, QxPch; 3. K-Q1, Q-Kt6 ch; 4. K-K2, Q-B5 ch; 5. K-K1! QxPch; 6. B-Q2, Q-R8 ch; 7. K-K2, and White should easily win.
+    1. ........ Q-B7 2. B-Q2 R-K2 3. Kt-K6 QxPch
+Here White must be extremely careful in selecting his reply. If he plays the plausible 4. K-Q1, Q-Kt8 ch; 5. B-B1, Kt-Q6; 6. QxQP, KtxPch; 7. K-K2, Q-K5 ch; 8. B-K3, QxBch, equalizing the material forces, and with good chances for a draw.
+    4. Q-K3 QxKtP
+Now follows a very important manoeuvre, the key to White's defence.
+    5. P-Kt3
+If 5. Q-K2 instead, Black will answer by Q-Q4, and have all the Q side at his own disposal.
+    5. ........ R-K1
+To take the RP would not be sufficient to keep the balance of forces; White would reply with K-Q1 or P-Kt5, and very soon be able to assume the attack.
+    6. Q-K2 Q-R6
+The first symptom of the gradual exhaustion of Black's attack. The Q would be better posted somewhere on the Q side; but Q-Q4 is not playable, as P-B4 would now force the exchange of Queens.
+    7. K-Q1 R-QR1 8. R-B2 R-R7
+Black's pieces are well placed, but they do not threaten anything.
+    9. P-Kt5 P-B4 10. KtxKtP P-Q4 11. K-B1
+White threatens to drive the Rook away, in order to bring matters speedily to a climax.
+    11. ........ Q-Q6
+11...P-B5 would be answered by 12. PxP. And 11...Kt-Q6 ch by 12. K-Kt1; and the resulting exchanges leave White always in the possession of his advantage.
+    12. QxQ KtxQ ch 13. K-Kt1 R-Kt7 ch 14. K-R1 RxP 15. R-B3
+And White won the ending.
+
+# Losing a move on purpose
+@section Lectures 10 to 12. The end game
+@fen 8/2k5/p1P5/P1K5/8/8/8/8 w - - 0 1
+White has two chances of winning, the one based on his passed Pawn, the other on the weakness of the Black RP. The Black K occupies at present a position of advantage in regard to both. This is changed by the following manoeuvre:
+    1. K-Q5 K-B1 2. K-B4 K-Q1 3. K-Q4 K-B1 4. K-Q5 K-B2 5. K-B5
+Now the move is changed, and White wins easily; or 4...K-Q1; 5. K-Q6, K-B1; 6. P-B7, K-Kt2; 7. K-Q7, and mates in a few more moves.
+
+# An ending by Mr. Locock: Black to move
+@fen 6k1/3p4/3p4/3P4/4P1p1/6P1/8/1K6 b - - 0 1
+@squares e3 d3 g6
+White has two dangerous attacks; the one against the weak Black KKtP, the White K threatening it from KB4; the object of the other is to advance his P-K5, supported by the K at Q4. Therefore, when the White King will be at K3, the Black K must be able to occupy in that moment KKt4; and when the White King will stand on Q4, the Black King must prevent the threatened advance by marching to KB3. If then the White King is at Q3, ready to go in one move to either of these squares, the hostile King must stand on Kt3. Thus, the different squares on each side correspond to each other. This mode of reasoning followed up, we shall come to the conclusion that White with the move draws, Black with the move loses. For example, if Black moves first:
+    1. ........ K-R1 2. K-Kt2 K-Kt1 3. K-Kt3 K-R2 4. K-B2 K-R3 5. K-Q2 K-R4 6. K-B3 K-Kt4 7. K-B4 K-Kt3 8. K-Q3 K-Kt4 9. K-K3
+And wins; or 8...K-B3; 9. K-Q4, K-Kt3; 10. P-K5, PxPch; 11. KxP, K-B2; 12. K-B5 winning.
+
+# An ending by Mr. Locock: White to move
+@fen 6k1/3p4/3p4/3P4/4P1p1/6P1/8/1K6 w - - 0 1
+Now let White have the move.
+    1. K-B2 K-R2 2. K-Q2 K-R3 3. K-K2 K-R4 4. K-Q2 K-R3 5. K-B2 K-R2 6. K-B3 K-Kt2 7. K-B4 K-B2 8. K-Q4 K-B3 9. K-Q3 K-Kt3 10. K-K3 K-Kt4
+
+# Mr. McLaren's position: White to move
+@fen 8/8/8/4p1p1/8/5P2/8/3k2K1 w - - 0 1
+@squares e2 g2 e3 g3
+One of the gentlemen present, Mr. McLaren, asked for the explanation of the following position. It depends also on the principle of exhaustion. Black's points of advantage, from where he attacks the White Pawn, are three: K7, K6, KB5. The most forward, and therefore best of these, is K7. Whenever the Black King is there, the White King must be ready to occupy KKt2; and whenever the Black King marches to K6, the White King must take the point KKt3. The game will run therefore:
+    1. K-R1 K-Q7 2. K-R2 K-Q6 3. K-R3 K-Q5 4. K-Kt4 K-K6 5. K-Kt3 K-K7 6. K-Kt2 K-Q8 7. K-R1
+And draws. An attempt to force one of the passed Pawns will fail: 1...P-Kt5; 2. K-Kt2, and draws.
+
+# Mr. McLaren's position: Black to move
+@fen 8/8/8/4p1p1/8/5P2/8/3k2K1 b - - 0 1
+Black with the move will win.
+    1. ........ K-K8 2. K-Kt2 K-K7 3. K-Kt3 K-B8 4. K-R3 K-B7 5. K-Kt4 K-Kt7
+Winning.
+
+# The Pawn becomes a Knight
+@fen 1k1r4/pP2q3/8/Q7/8/6bP/6P1/2R4K w - - 0 1
+@squares b7
+White wins by a clever stroke, in which all the powers of the Pawn at Kt7 are made use of.
+    1. R-B8 ch RxR 2. QxPch KxQ 3. PxR(Kt) ch
+The Pawn becomes a Kt, wins the Q and the game. The above is more of a mid game combination than an end game type; but even backed by very little force, a passed Pawn can be very dangerous.
+
+# Knight against Bishop
+@fen 7k/5K2/4P3/8/7b/8/8/6N1 w - - 0 1
+    1. Kt-B3 B-Q1 2. Kt-K5 K-R2 3. Kt-Kt4 K-R1 4. Kt-B6
+And wins, as Black has to move; if 3...B-R5; 4. Kt-B6 ch would obstruct the Bishop file and therefore win.
+
+# Bishop against Bishop
+@fen 2K1k3/1P6/8/8/8/8/7b/B7 w - - 0 1
+    1. B-Q4 B-Kt6 2. B-R7 B-B5 3. B-Kt8 B-K6 4. B-B7 B-R2 5. B-Kt6
+And wins in a few more moves. In both of the latter cases the King of the winning party is exceedingly well placed.
+
+# Two Pawns on the seventh
+@fen 2K5/2P2R2/k7/8/8/8/2r2p2/8 w - - 0 1
+The difference in the position of the Kings decides the struggle.
+    1. K-Kt8 R-Kt7 ch 2. K-R8 R-B7 3. R-B6 ch K-R4
+If 3...K-Kt4, 4. K-Kt8 would speedily win.
+    4. K-Kt8 R-Kt7 ch 5. K-R7 R-B7 6. R-B5 ch K-R5 7. K-Kt7 R-Kt7 ch 8. K-R6 R-B7 9. R-B4 ch K-R6 10. K-Kt6 R-Kt7 ch 11. K-R5 R-B7 12. R-B3 ch K-R7 13. RxP
+And wins by Queen against Rook.
+
+# The Pawn becomes a Rook
+@fen 8/5P2/8/P7/8/7k/7r/6K1 b - - 0 1
+@squares a7
+    1. ........ R-Kt7 ch 2. K-B1 R-Kt5 3. P-B8(R)
+If P Queens instead, R-B5 ch, sacrificing itself, would force the stalemate.
+    3. ........ R-QR5 4. R-QR8 K-Kt5
+An excellent move. White threatened P-R6 and P-R7, and then a check with his Rook. If now 5. P-R6, K-B6, threatening mate, will force the draw, for instance 6. K-K1, K-K6; 7. K-Q1, K-Q6; 8. K-B1, K-B6; 9. K-Kt1, R-Kt5 ch and so on.
+    5. K-K2 K-B4 6. P-R6 K-B3
+Not 6...K-K3, as 7. P-R7, K-Q2; 8. R-KR8 would gain the Rook.
+    7. K-Q3
+The decisive manoeuvre. The King comes now to the support of the Pawn, in order to liberate the Rook, while Black can do nothing to change the position to his advantage. The square QR7 is left free for the King, to allow him a place of safety against the checks of the Black Rook.
+    7. ........ K-Kt2 8. K-B3 K-R2 9. K-Kt3 R-R4 10. K-Kt4 R-R8 11. K-Kt5 R-Kt8 ch 12. K-B6 R-B8 ch 13. K-Kt7 R-Kt8 ch 14. K-R7
+Without this place of refuge the game would never be won. Now it is a very simple matter.
+    14. ........ K-Kt2 15. R-Kt8 R-QR8 16. R-Kt6 K-B2 17. K-Kt7
+Winning easily.
+
+# The better placed King
+@fen 4k3/2p5/4PP2/8/3p4/5K2/8/8 w - - 0 1
+@squares e4
+Here White wins by his superior K position and because his Pawns are further advanced than those of Black.
+    1. K-B4
+It is necessary to time the winning manoeuvre correctly. Therefore we must not at once march to K4.
+    1. ........ K-B1 2. K-K4 P-B4 3. K-Q3 K-K1 4. P-K7
+The right moment for the advance. Now all Black's movements are forced.
+    4. ........ K-Q2 5. K-B4 K-K1 6. KxP P-Q6 7. K-Q6 P-Q7 8. K-K6 P-Q8(Q) 9. P-B7 mate
+
+# The Bishop in his own King's way
+@fen 5b2/8/5k2/3K4/P5P1/8/8/8 w - - 0 1
+    1. P-QR5 B-R3
+The White QRP has only to pass one more Black square, and that within two moves; therefore the Bishop must hurry to stop it.
+    2. P-Kt5 ch BxP
+Now the Bishop is obstructed by his own King.
+    3. K-K4 B-R5 4. K-B3
+And the Pawn will Queen.
+
+# The King as assailant | Harrwitz | Morphy | | 0-1
+@fen 4r1k1/pbp4p/1p1p1np1/1P1P1p2/2P2P2/P3P1P1/6K1/1B2RN2 b - - 0 1
+@squares f5
+The annexed position occurred in one of Morphy's match games. The game went on:
+    1. ........ P-QR3 2. P-R4 PxP 3. RPxP R-R1
+The first advantage, an unopposed open file for the Rook, is now established.
+    4. Kt-Q2 R-R6 5. P-K4 PxP 6. KtxP KtxKt 7. BxKt R-QB6 8. B-B3
+Threatening now, of course, R-K8 ch and R-QKt8.
+    8. ........ K-B2 9. R-K4 B-B1 10. B-K2 B-B4 11. R-Q4 P-R4
+Through this last move the important point at KB4 becomes strong.
+    12. K-B2 K-B3 13. R-Q2 B-B7 14. K-K1 B-K5 15. K-B2 K-B4
+The White King is kept back by the Black Rook; the Black King, however, can advance unchecked.
+    16. R-R2 P-R5
+Forcing the way for his King, which will soon become a dangerous assailant.
+    17. PxP KxP 18. R-R7 R-KR6 19. RxP R-R7 ch 20. K-K1 K-K6
+Crushing every resistance.
+
+# The King enters the fight | Lasker | Steinitz | | 1-0
+@fen 4k3/1p2b2p/r2pp1p1/1p6/r2BP3/1KPR1P2/1P4PP/7R w - - 0 1
+In one of my match games with Mr. Steinitz the above position occurred, White to move.
+    1. KR-Q1 P-K4
+If 1...K-Q2 at once, P-KB4 will give White a good game.
+    2. B-K3 K-Q2 3. B-B5 R-R8 4. KR-Q2 K-K3 5. B-R3 P-KKt4 6. R-Q5 R-Kt3 7. K-Kt4
+Now the King actively enters into the fight.
+    7. ........ P-Kt5
+The initiation of a subtle counter-attack which nearly succeeded in turning the tables.
+    8. K-R5
+It might have been wiser first to accept the offered Pawn, thus: 8. PxP, R-K8; 9. K-R5, B-Q1; 10. RxP, R-R3 ch; 11. K-Kt4, RxPch; 12. K-Kt3, remaining a Pawn ahead.
+    8. ........ R-R3 ch 9. KxP P-R4
+Or 9...R-R8; 10. PxP, R-K8; 11. P-R3, RxP; 12. P-B4.
+    10. R-Q1 RxR 11. RxR PxP 12. PxP R-R1 13. K-Kt6 R-KKt1 14. KxP R-Kt7 15. P-R4 R-R7 16. K-B6
+This manoeuvre makes the Black game untenable.
+    16. ........ BxP 17. RxPch K-B2 18. K-Q5 B-B3
+If 18...R-Q7 ch; 19. KxP, B-Kt6 ch; 20. P-B4, RxR; 21. BxR, P-R5; 22. B-B5, P-R6; 23. B-Kt1 and the four passed Pawns win easily against the Bishop.
+    19. R-Q7 ch K-Kt3 20. K-K6
+To check the advance of the Black King. If now 20...K-Kt4; 21. R-KB7, B-Q1; 22. R-B8, B-Kt3; 23. B-K7 ch, K-Kt3; 24. R-Kt8 ch, K-R2; 25. K-B7 followed by B-B6 would draw the Black King into a mating net.
+    20. ........ P-R5 21. R-Q1 P-R6 22. R-Kt1 ch R-Kt7 23. RxRch PxR 24. B-B5
+And wins after a few more moves with his passed Pawns.
+
+# The King walks in | Morphy | Amateur | | 1-0
+@fen 3b3r/3P1kp1/3p2p1/1B1P1p2/5P2/6P1/7P/4R1K1 w - - 0 1
+Another of Morphy's energetic end game attacks.
+    1. R-K8 R-B1 2. K-B2 P-Kt4 3. K-K3 P-Kt5 4. K-Q3 P-Kt4 5. B-B6 PxP 6. PxP R-Kt1 7. K-B4
+The Black forces being all engaged by the combined action of the White Rook, passed Pawn and Bishop, the co-operation of the King is all that is necessary to decide the day.
+    7. ........ R-B1 8. K-Kt5 R-Kt1 9. K-R6 R-B1 10. K-Kt7 R-Kt1 11. K-B8 B-Kt3 12. RxR KxR 13. P-Q8(Q) BxQ 14. KxB Resigns
