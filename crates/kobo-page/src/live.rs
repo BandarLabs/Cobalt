@@ -932,9 +932,40 @@ impl LivePage {
         self.on_node(node, false, crate::fill::send)
     }
     /// Does something to a page whose scripts are off. It is told as ever, as
+    /// What the control with this number is, and what it says. `None` when it
+    /// takes nothing but taps.
+    pub fn control(&mut self, node: u32) -> Option<crate::control::Control> {
+        let n = kobo_dom::NodeId::from_raw(node)?;
+        let p = page(&mut self.vm);
+        if p.dom.is_free(node) || !p.dom.node(n).connected {
+            return None;
+        }
+        crate::windows::in_realm_of(&mut self.vm, n, |vm| crate::control::describe(vm, n))
+    }
+    /// The field that has the focus, for a page that puts it there itself when
+    /// something else is tapped.
+    pub fn typed_in(&mut self) -> Option<u32> {
+        crate::control::typed_in(&mut self.vm).map(kobo_dom::NodeId::raw)
+    }
+    /// What the page has to say about what a control holds, empty when that
+    /// will do.
+    pub fn complaint(&mut self, node: u32) -> String {
+        let Some(n) = kobo_dom::NodeId::from_raw(node) else {
+            return String::new();
+        };
+        if self.page().dom.is_free(node) {
+            return String::new();
+        }
+        crate::windows::in_realm_of(&mut self.vm, n, |vm| {
+            crate::validity::message(vm, n).to_str()
+        })
+    }
     /// that is what changes the page in the end, but there is nobody to listen.
     fn unheard(
         &mut self,
+        if self.stopped {
+            return self.unheard(node, |vm, n| crate::fill::send(vm, n).map(|()| true));
+        }
         node: u32,
         what: impl FnOnce(&mut Vm, kobo_dom::NodeId) -> Res<bool>,
     ) -> bool {

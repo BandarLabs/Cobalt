@@ -22,6 +22,9 @@ pub mod clipboard;
 pub mod cloning;
 pub mod commands;
 pub mod console;
+pub mod control;
+#[cfg(test)]
+mod control_tests;
 pub mod conv;
 pub mod cookies;
 pub mod css;
