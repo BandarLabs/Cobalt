@@ -90,10 +90,12 @@ pub fn write(vm: &mut Vm, n: NodeId, out: &mut String) {
         // Letters stand about so far below the middle of their line.
         let base = y + high / 2.0 + size * 0.35;
         y += high;
-        let anchor = match before {
-            b if b == 0.0 => "start",
-            b if b == 1.0 => "end",
-            _ => "middle",
+        let anchor = if before == 0.0 {
+            "start"
+        } else if before == 1.0 {
+            "end"
+        } else {
+            "middle"
         };
         let at = x + w * before;
         out.push_str(&format!(

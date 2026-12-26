@@ -140,7 +140,7 @@ fn words_of(run: &str, out: &mut Vec<usize>, from: usize) {
 pub fn ends(text: &str) -> (usize, Vec<usize>) {
     let script = |c: char| match u32::from(c) {
         c @ 0..=0xeff => c >> 7,
-        c => c >> 8 & 0x17,
+        c => (c >> 8) & 0x17,
     };
     let (mut end, mut from) = (0, 0);
     let mut out = Vec::new();
@@ -194,7 +194,7 @@ mod tests {
     fn a_text_without_an_end_is_looked_at_in_parts() {
         let long = "ภาษาไทย".repeat(2000);
         let (far, all) = ends(&long);
-        assert!(far >= LONGEST && far < LONGEST + 100);
+        assert!((LONGEST..LONGEST + 100).contains(&far));
         assert_eq!(all.last(), Some(&far));
         assert_eq!(ends("abc").0, 0);
     }

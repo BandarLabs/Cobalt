@@ -111,7 +111,7 @@ pub fn embedded(address: &str) -> Option<Embedded> {
     let url = Url::parse(address, None)?;
     let origin = crate::url::origin(address);
     let path = address.split(['?', '#']).next()?;
-    let after = |start: &str| Some(path.split_once(start)?.1.split('/').next()?);
+    let after = |start: &str| path.split_once(start)?.1.split('/').next();
     match origin.strip_prefix("https://")? {
         "www.youtube.com"
         | "youtube.com"

@@ -445,7 +445,9 @@ impl Flow {
                 let is_block = matches!(items.get(i), Some(Item::Block(_)));
                 // What is in a line may have been broken off itself.
                 let is_whole = is_plain && !is_block && !self.cut;
-                if lines % WORTH == 0 && is_whole && run.floats.is_empty() {
+                #[allow(clippy::modulo_one, reason = "it is one only in tests")]
+                let is_time = lines % WORTH == 0;
+                if is_time && is_whole && run.floats.is_empty() {
                     if self.may_end_here(WORTH as u32) {
                         self.halfway = Some(Box::new(Halfway {
                             from,
