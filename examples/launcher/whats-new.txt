@@ -8,8 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.88
-Power button: a press puts the reader to sleep even if the screen is touched.
+0.3.89
+Power button: a press puts the reader to sleep even with a finger on the screen.
 Speed: Cobalt opens sooner, and pages, covers and comics appear faster.
 Updates: a failed automatic update is tried again after a minute, not six hours.
 Waking: the sleep picture no longer shows through after the reader wakes.
