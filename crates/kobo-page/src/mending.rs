@@ -32,7 +32,16 @@ const YOUTUBE: Site = Site {
             width: 100% !important; height: 100% !important }
     ",
 };
-const ALL: &[Site] = &[YOUTUBE];
+
+/// Around each place for an advertisement stands a grey box, with a word over
+/// it and as high as a third of the screen. It is seen when something comes.
+const NEW_YORK_TIMES: Site = Site {
+    starts: &["https://www.nytimes.com/"],
+    sheet: "
+        :has(> [data-testid=StandardAd]):not(:has(iframe)) { display: none !important }
+    ",
+};
+const ALL: &[Site] = &[YOUTUBE, NEW_YORK_TIMES];
 
 /// What there is for the page with this address, by its number in the list.
 pub fn of(address: &str) -> Option<(usize, &'static Site)> {
@@ -61,5 +70,28 @@ mod tests {
         let code = "['div-gpt-ad-1', 'div-gpt-ad-2', 'other']
             .map(i => document.getElementById(i).offsetHeight).join()";
         assert_eq!(p.eval(code).unwrap(), "0,50,330");
+    }
+
+    #[test]
+    fn a_box_around_an_advertisement_is_seen_once_there_is_one() {
+        let options = Options {
+            fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let mut p = LivePage::new(
+            "https://www.nytimes.com/",
+            options,
+            Box::new(Offline::new()),
+        );
+        p.read(
+            "<div id=box style='min-height: 280px'><div data-testid=StandardAd><p>Advertisement</p>
+             <div id=dfp-ad-top></div></div></div><p id=news>News",
+        );
+        p.end();
+        let high = "document.getElementById('box').offsetHeight";
+        assert_eq!(p.eval(high).unwrap(), "0");
+        p.eval("document.getElementById('dfp-ad-top').append(document.createElement('iframe'))")
+            .unwrap();
+        assert_eq!(p.eval(high).unwrap(), "280");
     }
 }

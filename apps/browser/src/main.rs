@@ -9,6 +9,7 @@ use kobo_browser_core::address::{self, DEFAULT_SEARCH};
 use kobo_browser_core::fetch::{self, Failure, Kind};
 use kobo_browser_core::library::{Library, Place};
 use kobo_browser_core::{Go, History};
+use kobo_page::net::Request;
 use kobo_sdk::keyboard::Typing;
 use kobo_sdk::{
     action_id, ActionId, Context, DisplayMetrics, Glyph, Header, Heartbeat, KoboApp, ScreenBuilder,
@@ -32,12 +33,15 @@ mod bundled_pair_adapter;
 mod css_stage;
 mod decoder;
 mod downloads;
+mod filling;
+mod filling_in;
 mod forms;
 mod glass;
 #[cfg(test)]
 mod hn_tests;
 mod image_supply;
 mod inline_field;
+mod jar;
 mod left_out;
 mod live;
 mod local_art;
@@ -49,6 +53,7 @@ mod page_view;
 mod pictures;
 mod reader_mode;
 mod renderer;
+mod rules;
 #[cfg(test)]
 mod s0_native;
 mod saved;
@@ -64,6 +69,8 @@ use saved::{Heard, Saved};
 
 /// Where the choice about advertising and tracking is kept.
 const BLOCKS_ADS: &str = "browser-block-ads";
+/// How a form without files is sent.
+const FORM: &str = "application/x-www-form-urlencoded";
 
 /// Where the sample pages live. `.invalid` can never be a real host, so a
 /// sample address can never be confused with a page on the web.
@@ -221,12 +228,34 @@ enum View {
     PostFailed(Failure),
 }
 
+/// Who leads to a page, which decides on the cookies that go along. Where Browse
+/// does not say, it is somebody it does not know, who gets the fewest.
+#[derive(Clone)]
+enum LedBy {
+    /// Its owner, who has typed or picked the address.
+    Owner,
+    /// A page of this site.
+    Site(String),
+    /// The same, with what may be told of the page itself.
+    Page(String, String),
+}
+
+/// Why a page was not asked for.
+enum Held {
+    /// There is no place for it now, or the cookies have not come yet.
+    ForNow,
+    /// Cobalt would not take it, as when its address is too long.
+    ForGood,
+}
+
 /// A page that is asked for next.
 enum Next {
     /// With where history was before a step whose page this is.
-    Get(Url, Option<usize>),
+    Get(Url, Option<usize>, Option<LedBy>),
     /// With what a form sends.
-    Post(Url, String),
+    Post(Url, String, String, Option<LedBy>),
+    /// One that its server has sent on.
+    On(Box<Pending>),
 }
 
 /// A fetch in flight, and what to do with history when it lands.
@@ -240,6 +269,12 @@ struct Pending {
     /// was before; `None` for a link or an address, recorded only once the
     /// page arrives.
     stepped_from: Option<usize>,
+    /// How it is sent with cookies, if it is.
+    errand: Option<jar::Errand>,
+    /// Its server wants no copy to stay behind.
+    leaves_no_copy: bool,
+    /// What its server has said that holds for the page.
+    rules: rules::Rules,
 }
 
 /// One index for Back. Native resources share the automatic page budget.
@@ -370,6 +405,16 @@ struct Browser {
     blocks_ads: std::rc::Rc<std::cell::Cell<bool>>,
     /// What the switch said when the page in front was asked for.
     page_blocks_ads: bool,
+    /// Whether the owner is being asked if the cookies may go.
+    asks_to_clear: bool,
+    /// What the page says of something that will not do.
+    page_says: Option<String>,
+    /// What the server has said about the page that is about to be shown.
+    rules: rules::Rules,
+    /// The address and title of a window that the page has opened over itself,
+    /// and where the page was before.
+    window: Option<(String, String)>,
+    under_window: f32,
     /// The page whose scripts are not to run, as its reader has asked.
     without_scripts: Option<Url>,
     opening_home: bool,
@@ -380,6 +425,12 @@ struct Browser {
     /// The address field. Its inline keyboard leaves the page visible.
     address: InlineField,
     form_entry: InlineField,
+    /// The control of the painted page that is being filled in.
+    filling: Option<filling::Filling>,
+    /// Ends the time that the last letter of a password can be seen.
+    peek: Option<TaskId>,
+    /// What a page has put aside to be pasted.
+    copied: String,
     editing: Option<(usize, usize)>,
     pending: Option<Pending>,
     /// What is asked for as soon as there is a place for a task: the requests
@@ -387,6 +438,8 @@ struct Browser {
     next: Option<Next>,
     /// Where history was before a Back or Forward whose page is being loaded.
     stepped_from: Option<usize>,
+    /// Who leads to the next page, for as long as it is being asked for.
+    led: Option<LedBy>,
     /// The last page that failed, for Retry.
     retry: Option<Url>,
     /// A zero-second nap that brings control back to paginate some more of
@@ -444,7 +497,12 @@ impl Default for Browser {
             to_paint: false,
             plain: cfg!(test),
             opened_at: None,
+            #[cfg(not(test))]
             kept: scripted::Kept::default(),
+            // Most tests answer as a Cobalt that cannot send cookies, and those
+            // about them say so.
+            #[cfg(test)]
+            kept: scripted::Kept::of_an_older_cobalt(),
             changed_page: None,
             changed_form: None,
             optional_font: None,
@@ -455,6 +513,11 @@ impl Default for Browser {
             home_page: None,
             blocks_ads: std::rc::Rc::new(std::cell::Cell::new(true)),
             page_blocks_ads: true,
+            asks_to_clear: false,
+            page_says: None,
+            rules: rules::Rules::new(),
+            window: None,
+            under_window: 0.0,
             without_scripts: None,
             opening_home: !samples_enabled(),
             zoom: 100,
@@ -463,10 +526,14 @@ impl Default for Browser {
             view: View::Page,
             address: InlineField::new(kobo_ui::FieldKind::Text),
             form_entry: InlineField::new(kobo_ui::FieldKind::Text),
+            filling: None,
+            peek: None,
+            copied: String::new(),
             editing: None,
             pending: None,
             next: None,
             stepped_from: None,
+            led: None,
             retry: None,
             pager: None,
             clock: Heartbeat::every(2),
@@ -543,6 +610,25 @@ impl Browser {
         go
     }
 
+    /// Does something that may ask for a page, and says who leads there.
+    fn led(&mut self, by: LedBy, act: impl FnOnce(&mut Self)) {
+        self.led = Some(by);
+        act(self);
+        self.led = None;
+    }
+    /// The page in front, as the one that leads somewhere.
+    fn page_leads(&self) -> LedBy {
+        let page = self.loaded.as_ref();
+        LedBy::Site(page.map_or_else(|| "null".into(), |page| page.url.origin()))
+    }
+    fn open_by_hand(&mut self, context: &mut Context, url: &Url) {
+        self.led(LedBy::Owner, |browser| browser.open(context, url));
+    }
+    fn open_from_page(&mut self, context: &mut Context, url: &Url) {
+        let page = self.page_leads();
+        self.led(page, |browser| browser.open(context, url));
+    }
+
     fn open(&mut self, context: &mut Context, url: &Url) {
         let url = &url.upgraded();
         if self.downloads.busy() {
@@ -610,7 +696,12 @@ impl Browser {
                 self.history.return_to(position);
             }
         }
-        if let Some(Next::Get(_, Some(position))) = self.next.take() {
+        let waiting = match self.next.take() {
+            Some(Next::Get(_, position, _)) => position,
+            Some(Next::On(pending)) => pending.stepped_from,
+            _ => None,
+        };
+        if let Some(position) = waiting {
             self.history.return_to(position);
         }
         if let Some(pending) = self.pending.take() {
@@ -654,6 +745,16 @@ impl Browser {
         let Some(mut pending) = self.pending.take_if(|pending| pending.task == task) else {
             // An answer to a request that was cancelled or replaced.
             return;
+        };
+        let outcome = match pending.errand.take() {
+            Some(errand) => match self.page_errand(context, pending, errand, &outcome) {
+                Some((request, outcome)) => {
+                    pending = request;
+                    outcome
+                }
+                None => return,
+            },
+            None => outcome,
         };
         self.clock.stop(context);
         match outcome {
@@ -722,6 +823,163 @@ impl Browser {
         self.show(context);
     }
 
+    /// Takes one step with a page that is asked for with cookies. `None` when
+    /// it is still on its way, and otherwise what has become of it, as Cobalt
+    /// says it of a page that it gets by itself.
+    fn page_errand(
+        &mut self,
+        context: &mut Context,
+        mut pending: Pending,
+        errand: jar::Errand,
+        outcome: &TaskOutcome,
+    ) -> Option<(Pending, TaskOutcome)> {
+        if matches!(outcome, TaskOutcome::Cancelled) {
+            return Some((pending, TaskOutcome::Cancelled));
+        }
+        let led = errand.answered(&mut self.kept.cookies(), outcome);
+        // Whoever has just signed in may put the reader away at once.
+        self.keep_cookies(context);
+        match led {
+            jar::Led::On(errand) => {
+                pending.errand = Some(*errand);
+                self.send_on(context, pending);
+                None
+            }
+            // Nothing has gone out yet, and it is sent as it always was.
+            jar::Led::Older(request) => {
+                if pending.post {
+                    let mut all = request.headers.into_iter();
+                    let kind = all.find(|h| h.0 == "Content-Type").map(|h| h.1);
+                    let body = String::from_utf8(request.body).unwrap_or_default();
+                    let kind = kind.unwrap_or_else(|| FORM.into());
+                    self.post(context, pending.url, kind, body);
+                } else {
+                    self.fetch(context, &pending.url, pending.stepped_from);
+                    if let Some(next) = &mut self.pending {
+                        next.refreshes = pending.refreshes;
+                    }
+                }
+                None
+            }
+            jar::Led::Failed(why) => Some((pending, TaskOutcome::Failed(why))),
+            jar::Led::Done(answer) => {
+                pending.report_address = false;
+                // What a server shows instead of the page is nothing to keep.
+                pending.leaves_no_copy = !answer.may_be_kept() || answer.is_refusal();
+                pending.rules = rules::among(&answer.headers);
+                if let Ok(url) = Url::parse(&answer.url) {
+                    if !pending.url.same_document(&url) {
+                        pending.url = url;
+                    }
+                }
+                Some((pending, answer.outcome()))
+            }
+        }
+    }
+
+    /// Asks for the next address of a page that is on its way.
+    fn send_on(&mut self, context: &mut Context, mut pending: Pending) {
+        let errand = pending.errand.as_ref();
+        let task = errand.and_then(|e| e.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES));
+        let Some(task) = task else {
+            self.clock.stop(context);
+            if pending.post {
+                self.view = View::PostFailed(Failure::Unreachable);
+            } else {
+                let from = pending.stepped_from;
+                self.failed(context, &pending.url, Failure::Unreachable, from);
+            }
+            self.show(context);
+            return;
+        };
+        match context.spawn(task) {
+            Some(task) => {
+                pending.task = task;
+                self.pending = Some(pending);
+            }
+            None => self.next = Some(Next::On(Box::new(pending))),
+        }
+    }
+
+    /// Asks for a page, or sends a form that leads to one.
+    fn ask_for(
+        &self,
+        context: &mut Context,
+        url: &Url,
+        form: Option<(&str, &str)>,
+    ) -> Result<(TaskId, Option<jar::Errand>), Held> {
+        if jar::are_on() && !self.kept.cookies().is_open() {
+            return Err(Held::ForNow);
+        }
+        if let Some(errand) = self.with_cookies(url, form) {
+            let task = errand.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES);
+            if let Some(task) = task {
+                let task = context.spawn(task).ok_or(Held::ForNow)?;
+                return Ok((task, Some(errand)));
+            }
+        }
+        let is_kept = archive::Page::for_url(url).is_some();
+        if !is_kept && url.to_string().len() > kobo_sdk::MAX_URL_LEN {
+            return Err(Held::ForGood);
+        }
+        let task = match form {
+            // The older way was only ever used for the usual kind.
+            Some((kind, _)) if kind != FORM => return Err(Held::ForGood),
+            Some((_, body)) => {
+                let post = Task::Post {
+                    url: url.to_string(),
+                    body: body.into(),
+                    content_type: FORM.into(),
+                    credential: None,
+                    headers: vec![Header::new("Accept", fetch::ACCEPT)],
+                    max_bytes: fetch::MAX_PAGE_BYTES,
+                };
+                if !post.is_sendable() {
+                    return Err(Held::ForGood);
+                }
+                context.spawn(post)
+            }
+            None => Self::direct(context, url, !is_kept),
+        };
+        Ok((task.ok_or(Held::ForNow)?, None))
+    }
+
+    /// The request for a page with the cookies of its site. `None` when that is
+    /// not done, and it goes out as it always has. An address at home is one of
+    /// those, as whoever types it means that machine.
+    fn with_cookies(&self, url: &Url, form: Option<(&str, &str)>) -> Option<jar::Errand> {
+        let cookies = self.kept.cookies();
+        if !cookies.are_sent() || archive::Page::for_url(url).is_some() {
+            return None;
+        }
+        let url = url.to_string();
+        let mut request = Request::by_hand(&url);
+        match &self.led {
+            Some(LedBy::Owner) => {}
+            Some(LedBy::Site(origin) | LedBy::Page(origin, _)) => {
+                request.from.clone_from(origin);
+            }
+            None => request.from = "null".into(),
+        }
+        request.method = if form.is_some() { "POST" } else { "GET" }.into();
+        request.body = form.map_or("", |f| f.1).into();
+        request.headers = vec![("Accept".into(), fetch::ACCEPT.into())];
+        if let Some(LedBy::Page(_, page)) = &self.led {
+            request.headers.push(("Referer".into(), page.clone()));
+        }
+        if let Some((kind, _)) = form {
+            request.headers.push(("Content-Type".into(), kind.into()));
+            // Servers know a form that somebody else has made up by it. Nothing
+            // at all would pass for a client that says no such thing.
+            let from = match request.from.as_str() {
+                "" => "null",
+                from => from,
+            };
+            request.headers.push(("Origin".into(), from.to_owned()));
+        }
+        jar::Errand::new(&cookies, request)
+    }
+
     /// Asks the runtime for a page. One at a time: a new request replaces
     /// the one in flight.
     fn direct(context: &mut Context, url: &Url, report_address: bool) -> Option<TaskId> {
@@ -752,6 +1010,8 @@ impl Browser {
         kept: Option<&str>,
     ) {
         self.end_scripts(context);
+        let said = std::mem::take(&mut self.rules);
+        let said = kept.map_or(said, |_| rules::of_kept(bytes));
         // As text, a kept copy is shown as it was, and at once.
         if kept.is_some() && self.plain {
             return;
@@ -769,6 +1029,7 @@ impl Browser {
             self.pictures.colour(),
             self.kept.clone(),
             std::rc::Rc::clone(&self.blocks_ads),
+            said,
             runs,
         );
         self.page_blocks_ads = self.blocks_ads.get();
@@ -849,6 +1110,8 @@ impl Browser {
     }
 
     fn end_scripts(&mut self, context: &mut Context) {
+        self.filling = None;
+        self.window = None;
         self.changed_page = None;
         self.to_paint = false;
         self.glass = None;
@@ -928,22 +1191,29 @@ impl Browser {
         use scripted::News;
         self.follow_address();
         match news {
-            News::Nothing => {}
+            News::Nothing => self.see_to_wishes(context),
             News::Page(html) => {
                 self.paint_page(context);
                 self.scripts_changed(context, html);
+                self.see_to_wishes(context);
             }
             News::Look => {
                 self.paint_page(context);
                 if self.on_glass() {
                     self.show(context);
                 }
+                self.see_to_wishes(context);
             }
-            News::Go(url) => self.open(context, &url),
-            News::Post(url, kind, body) if kind == "application/x-www-form-urlencoded" => {
-                self.submit_target(context, forms::Target::Post(url, body));
+            News::Go(url) => {
+                let site = self.who_leaves();
+                self.led(site, |browser| browser.open(context, &url));
             }
-            News::Post(..) => {
+            News::Post(url, kind, body) if kind == FORM || self.kept.cookies().are_sent() => {
+                let site = self.who_leaves();
+                let to = forms::Target::Written(url, kind, body);
+                self.led(site, |browser| browser.submit_target(context, to));
+            }
+            News::Post(..) | News::Files => {
                 self.view = View::FormUnavailable(
                     "This form sends files or another kind of data that Browse cannot send.".into(),
                 );
@@ -951,7 +1221,8 @@ impl Browser {
             }
             News::Reload => {
                 if let Some(url) = self.loaded.as_ref().map(|page| page.url.clone()) {
-                    self.fetch(context, &url, Some(self.history.position()));
+                    let (page, at) = (self.page_leads(), self.history.position());
+                    self.led(page, |browser| browser.fetch(context, &url, Some(at)));
                     self.show(context);
                 }
             }
@@ -962,8 +1233,22 @@ impl Browser {
                     1 => self.history.forward(),
                     _ => Go::Stay,
                 };
-                self.carry_out(context, go);
+                let page = self.page_leads();
+                self.led(page, |browser| browser.carry_out(context, go));
             }
+        }
+    }
+
+    /// Who leads away from the page. The engine knows which of its frames it
+    /// was, and only the site of that one may answer for it.
+    fn who_leaves(&mut self) -> LedBy {
+        let Some(page) = &mut self.scripted else {
+            return LedBy::Site("null".into());
+        };
+        let site = page.leaves().to_owned();
+        match page.referrer() {
+            Some(from) => LedBy::Page(site, from),
+            None => LedBy::Site(site),
         }
     }
 
@@ -995,11 +1280,41 @@ impl Browser {
             return;
         }
         self.to_paint = true;
+        self.see_to_window();
         // Last, as a script may scroll to what it has only just put there.
         let goes_to = self.scripted.as_mut().and_then(scripted::Scripted::goes_to);
         if let (Some(glass), Some(top)) = (&mut self.glass, goes_to) {
             glass.go_to(top);
         }
+    }
+
+    /// A window that the page has opened lies over it, and is shown from its
+    /// top. When it has gone, the page is where it was.
+    fn see_to_window(&mut self) {
+        let now = self.scripted.as_mut().and_then(scripted::Scripted::window);
+        if let Some(glass) = &mut self.glass {
+            match (&self.window, &now) {
+                (None, Some(_)) => {
+                    self.under_window = glass.top();
+                    glass.go_to(0.0);
+                }
+                (Some(_), None) => glass.go_to(self.under_window),
+                _ => {}
+            }
+        }
+        self.window = now;
+    }
+    /// Closes that window, as its reader wants to. False when there is none.
+    fn close_window(&mut self, context: &mut Context) -> bool {
+        if self.window.is_none() || !self.on_glass() || self.pending.is_some() {
+            return false;
+        }
+        if let Some(page) = &mut self.scripted {
+            page.close_window(context);
+        }
+        self.paint_page(context);
+        self.show(context);
+        true
     }
 
     /// The page cannot be painted, and its text is shown with its pictures.
@@ -1017,6 +1332,7 @@ impl Browser {
             && self.loaded.as_ref().is_some_and(|page| page.full.is_none())
             && matches!(self.view, View::Page)
             && !self.form_entry.is_open()
+            && self.filling.is_none()
     }
 
     /// Turns the painted page, or passes a tap on it to the page itself.
@@ -1053,49 +1369,10 @@ impl Browser {
         let Some(target) = glass.target(action) else {
             return false;
         };
-        let (node, kind) = (target.node, target.kind);
+        let node = target.node;
         self.menu_open = false;
-        if matches!(
-            kind,
-            kobo_paint::scene::TargetKind::Entry | kobo_paint::scene::TargetKind::Choice
-        ) && self.fill_in_on_glass(node)
-        {
-            return true;
-        }
-        let news = self
-            .scripted
-            .as_mut()
-            .and_then(|page| page.tap(context, node));
-        if let Some(news) = news {
-            self.page_news(context, news);
-        }
+        self.tap_on_glass(context, node);
         true
-    }
-
-    /// Opens the keyboard or the choices for a control of the painted page.
-    fn fill_in_on_glass(&mut self, node: u32) -> bool {
-        let Some(loaded) = &self.loaded else {
-            return false;
-        };
-        let blocks = &loaded.document.blocks;
-        let Some((index, at)) = forms::find_control(blocks, node) else {
-            return false;
-        };
-        let field = forms::forms(blocks)
-            .get(index)
-            .and_then(|form| form.fields.get(at));
-        match field {
-            Some(Field::Text { value, .. } | Field::TextArea { value, .. }) => {
-                self.editing = Some((index, at));
-                self.form_entry.open_with(value.clone());
-                true
-            }
-            Some(Field::Select { radio: false, .. }) => {
-                self.view = View::Options(index, at, 0);
-                true
-            }
-            _ => false,
-        }
     }
 
     /// Whether Return in this form sends it: it has one field, by itself or
@@ -1126,6 +1403,7 @@ impl Browser {
         let reading = matches!(self.view, View::Page)
             && !self.address.is_open()
             && !self.form_entry.is_open()
+            && self.filling.is_none()
             && !self.menu_open
             && !self.zoom_panel;
         if !waiting && !reading {
@@ -1181,13 +1459,29 @@ impl Browser {
         true
     }
 
+    /// Writes down what sites have left since this was last done. Whatever
+    /// comes too soon after that waits for the next event, or until Browse is
+    /// left.
+    fn keep_cookies(&mut self, context: &mut Context) {
+        if jar::are_on() {
+            let _ = self.kept.cookies().keep(context);
+        }
+    }
+
     /// Asks for the page that had to wait for a place.
     fn ask_for_next(&mut self, context: &mut Context) {
         match self.next.take() {
-            Some(Next::Get(url, stepped_from)) => self.fetch(context, &url, stepped_from),
-            Some(Next::Post(url, body)) => {
-                self.submit_target(context, forms::Target::Post(url, body));
+            Some(Next::Get(url, stepped_from, led)) => {
+                self.led = led;
+                self.fetch(context, &url, stepped_from);
+                self.led = None;
             }
+            Some(Next::Post(url, kind, body, led)) => {
+                self.led = led;
+                self.post(context, url, kind, body);
+                self.led = None;
+            }
+            Some(Next::On(pending)) => self.send_on(context, *pending),
             None => {}
         }
     }
@@ -1210,42 +1504,51 @@ impl Browser {
         self.sheet_owner = None;
     }
 
+    /// Sends a form of the page in front.
+    fn send_form(&mut self, context: &mut Context, target: forms::Target) {
+        let page = self.page_leads();
+        self.led(page, |browser| browser.submit_target(context, target));
+    }
+
     fn submit_target(&mut self, context: &mut Context, target: forms::Target) {
         match target {
-            forms::Target::Get(url) => self.open(context, &url),
+            forms::Target::Get(url) => self.open_from_page(context, &url),
             forms::Target::Review(index, submit) => {
                 self.view = View::PostConfirm(index, submit);
                 self.show(context);
             }
-            forms::Target::Post(url, body) => {
-                self.begin_navigation(context);
-                let task = context.spawn(Task::Post {
-                    url: url.to_string(),
-                    body: body.clone(),
-                    content_type: "application/x-www-form-urlencoded".into(),
-                    credential: None,
-                    headers: vec![Header::new("Accept", fetch::ACCEPT)],
-                    max_bytes: fetch::MAX_PAGE_BYTES,
-                });
-                if let Some(task) = task {
-                    self.pending = Some(Pending {
-                        report_address: false,
-                        post: true,
-                        refreshes: 0,
-                        task,
-                        url: url.clone(),
-                        stepped_from: None,
-                    });
-                    self.view = View::Loading(url);
-                    self.clock.stop(context);
-                    self.clock.start(context);
-                } else {
-                    self.view = View::Loading(url.clone());
-                    self.next = Some(Next::Post(url, body));
-                }
-                self.show(context);
-            }
+            forms::Target::Post(url, body) => self.post(context, url, FORM.into(), body),
+            forms::Target::Written(url, kind, body) => self.post(context, url, kind, body),
         }
+    }
+
+    /// Sends a form that is written in this way, and shows what comes back.
+    fn post(&mut self, context: &mut Context, url: Url, kind: String, body: String) {
+        self.begin_navigation(context);
+        match self.ask_for(context, &url, Some((&kind, &body))) {
+            Ok((task, errand)) => {
+                self.pending = Some(Pending {
+                    report_address: false,
+                    post: true,
+                    refreshes: 0,
+                    task,
+                    url: url.clone(),
+                    stepped_from: None,
+                    errand,
+                    leaves_no_copy: false,
+                    rules: rules::Rules::new(),
+                });
+                self.view = View::Loading(url);
+                self.clock.stop(context);
+                self.clock.start(context);
+            }
+            Err(Held::ForNow) => {
+                self.view = View::Loading(url.clone());
+                self.next = Some(Next::Post(url, kind, body, self.led.clone()));
+            }
+            Err(Held::ForGood) => self.view = View::PostFailed(Failure::Unreachable),
+        }
+        self.show(context);
     }
 
     fn fetch(&mut self, context: &mut Context, url: &Url, stepped_from: Option<usize>) {
@@ -1253,9 +1556,16 @@ impl Browser {
         // Pairing is permission to offer JavaScript, never to share navigation.
         let report_address = archive::Page::for_url(url).is_none();
         self.view = View::Loading(url.clone());
-        let Some(task) = Self::direct(context, url, report_address) else {
-            self.next = Some(Next::Get(url.clone(), stepped_from));
-            return;
+        let (task, errand) = match self.ask_for(context, url, None) {
+            Ok(asked) => asked,
+            Err(Held::ForNow) => {
+                self.next = Some(Next::Get(url.clone(), stepped_from, self.led.clone()));
+                return;
+            }
+            Err(Held::ForGood) => {
+                self.failed(context, url, Failure::Unreachable, stepped_from);
+                return;
+            }
         };
         self.pending = Some(Pending {
             report_address,
@@ -1264,6 +1574,9 @@ impl Browser {
             task,
             url: url.clone(),
             stepped_from,
+            errand,
+            leaves_no_copy: false,
+            rules: rules::Rules::new(),
         });
         // A new request is a new wait.
         self.clock.stop(context);
@@ -1326,7 +1639,10 @@ impl Browser {
         let Some(next) = kobo_web_document::immediate_refresh(body, &pending.url) else {
             return false;
         };
-        self.fetch(context, &next, pending.stepped_from);
+        let site = LedBy::Site(pending.url.origin());
+        self.led(site, |browser| {
+            browser.fetch(context, &next, pending.stepped_from);
+        });
         if let Some(request) = &mut self.pending {
             request.refreshes = pending.refreshes + 1;
         }
@@ -1340,15 +1656,25 @@ impl Browser {
             .plain
             .then(|| wikipedia::article(&pending.url, body))
             .flatten();
-        let body = adapted.as_deref().or(article.as_deref()).unwrap_or(body);
+        let remade = adapted.as_deref().or(article.as_deref());
+        // What Browse has written itself is in no other encoding than its own.
+        let rules = match remade {
+            Some(_) => rules::without_encoding(&pending.rules),
+            None => pending.rules.clone(),
+        };
+        let body = remade.unwrap_or(body);
+        self.rules.clone_from(&rules);
         if self.display(
             context,
             pending.url.clone(),
             pending.stepped_from,
             body,
             None,
-        ) {
-            self.saved.keep(context, &cache_key(&pending.url), body);
+        ) && !pending.leaves_no_copy
+        {
+            if let Some(copy) = rules::behind(body, &rules) {
+                self.saved.keep(context, &cache_key(&pending.url), &copy);
+            }
         }
     }
 
@@ -1432,7 +1758,7 @@ impl Browser {
                 }
                 if std::mem::take(&mut self.opening_home) {
                     if let Some(url) = self.home_page.clone() {
-                        self.open(context, &url);
+                        self.open_by_hand(context, &url);
                     }
                 }
                 return;
@@ -2887,7 +3213,7 @@ impl Browser {
                 forms::get_url(form, selected.or_else(|| forms::default_submit(form)))
             });
         if let Some(to) = to {
-            self.open(context, &to);
+            self.open_from_page(context, &to);
         } else {
             self.view =
                 View::FormUnavailable("This form cannot be sent. Nothing was sent.".to_owned());
@@ -3139,6 +3465,9 @@ impl Browser {
                 task,
                 url: url.clone(),
                 stepped_from: matches!(self.view, View::Page).then(|| self.history.position()),
+                errand: None,
+                leaves_no_copy: false,
+                rules: rules::Rules::new(),
             });
             self.view = View::Loading(url);
             self.clock.start(context);
@@ -3267,7 +3596,7 @@ impl Browser {
             return false;
         }
         if let Some(target) = submit.and_then(|n| panel.target(loaded, Some(n))) {
-            self.submit_target(context, target);
+            self.send_form(context, target);
         } else if let Some(Field::Text { value, .. } | Field::TextArea { value, .. }) =
             f.fields.get(field)
         {
@@ -3322,6 +3651,9 @@ impl Browser {
         }
         if let Some(live) = &self.live {
             live.show(context, self.loading_step());
+            return;
+        }
+        if self.show_filling(context) {
             return;
         }
         if self.on_glass() {
@@ -3571,7 +3903,7 @@ impl Browser {
                         {
                             panel.invalidate();
                             if let Some(target) = panel.target(loaded, None) {
-                                self.submit_target(context, target);
+                                self.send_form(context, target);
                                 return;
                             }
                         }
@@ -3684,7 +4016,7 @@ impl Browser {
             self.zoom_panel = false;
             self.menu_open = false;
             if let Some(url) = self.home_page.clone() {
-                self.open(context, &url);
+                self.open_by_hand(context, &url);
             } else {
                 self.view = View::Start;
                 self.show(context);
@@ -3710,7 +4042,7 @@ impl Browser {
         } else if action == action_id("reload") {
             if let View::Failed(url, _) | View::Unsupported(url, _) = &self.view {
                 let url = url.clone();
-                self.fetch(context, &url, None);
+                self.led(LedBy::Owner, |browser| browser.fetch(context, &url, None));
                 self.show(context);
                 return true;
             }
@@ -3726,7 +4058,7 @@ impl Browser {
                     loaded.painted = None;
                 }
                 self.show(context);
-                self.load(context, &url);
+                self.led(LedBy::Owner, |browser| browser.load(context, &url));
             }
             return true;
         } else if slider.is_some()
@@ -3857,7 +4189,7 @@ impl Browser {
         match self.address.press(action) {
             Some(Typing::Submitted(typed)) => {
                 if let Some(to) = address::resolve(&typed, DEFAULT_SEARCH) {
-                    self.open(context, to.url());
+                    self.open_by_hand(context, to.url());
                 } else {
                     self.show(context);
                 }
@@ -3934,7 +4266,7 @@ impl Browser {
     }
 
     fn settings_screen(&self) -> ScreenBuilder {
-        ScreenBuilder::new("browser-settings")
+        let screen = ScreenBuilder::new("browser-settings")
             .top_bar("Settings")
             .top_bar_action("return", "Done")
             .toggle(
@@ -3942,7 +4274,29 @@ impl Browser {
                 "Block ads and trackers",
                 "If a site doesn't work, try turning this off.",
                 self.blocks_ads.get(),
-            )
+            );
+        // Without them there is nothing to be signed out of.
+        if !self.kept.cookies().are_sent() {
+            return screen;
+        }
+        screen.divider().rows([(
+            "clear-cookies",
+            "Clear cookies…",
+            "Signs you out of websites. History and bookmarks stay.",
+            Glyph::Trash,
+        )])
+    }
+
+    /// Answers the question whether to clear the cookies.
+    fn clear_cookies(&mut self, context: &mut Context) {
+        self.kept.clear(context);
+        self.previous_index = None;
+        // The page in front may still show what only its owner should see, and
+        // its scripts know what they have read.
+        if self.loaded.is_some() {
+            self.view = View::Page;
+            self.browser_toolbar_action(context, action_id("reload"));
+        }
     }
 
     /// Whether this was for the settings.
@@ -3961,6 +4315,8 @@ impl Browser {
             self.blocks_ads.set(on);
             let word: &[u8] = if on { b"on" } else { b"off" };
             context.store().save(BLOCKS_ADS, word.to_vec());
+        } else if action == action_id("clear-cookies") && self.kept.cookies().are_sent() {
+            self.asks_to_clear = true;
         } else if action == action_id("back") || action == action_id("return") {
             if self.loaded.is_none() {
                 self.view = View::Start;
@@ -3991,7 +4347,7 @@ impl Browser {
                     forms::post_target(f, selected)
                 });
                 if let Some(target) = target {
-                    self.submit_target(context, target);
+                    self.send_form(context, target);
                 } else {
                     self.view =
                         View::FormUnavailable("Only HTTPS URL-encoded forms can be sent.".into());
@@ -4087,7 +4443,7 @@ impl Browser {
                 .and_then(|index| places.get(index))
                 .map(|place| place.url.clone())
             {
-                self.open(context, &url);
+                self.open_by_hand(context, &url);
                 return true;
             }
         } else {
@@ -4166,6 +4522,24 @@ impl Browser {
             return screen.dialog("Clear history?", "keep-history", |panel| panel
                 .text("Remove visited pages and their offline copies. Bookmarks and downloads stay on this reader.")
                 .buttons([("keep-history","Cancel"),("confirm-clear-history","Clear history")]));
+        }
+        if self.asks_to_clear {
+            return screen.dialog("Clear cookies?", "keep-cookies", |panel| {
+                panel
+                    .text(
+                        "You will be signed out of the websites you signed in to. \
+                         History and bookmarks stay on this reader.",
+                    )
+                    .buttons([
+                        ("keep-cookies", "Cancel"),
+                        ("confirm-clear-cookies", "Clear cookies"),
+                    ])
+            });
+        }
+        if let Some(why) = &self.page_says {
+            return screen.dialog("Not sent yet", "page-says", |panel| {
+                panel.text(why.clone()).button("page-says", "Got it")
+            });
         }
         if !self.companion.help {
             return screen;
@@ -4355,10 +4729,19 @@ impl Browser {
             self.view,
             View::Page | View::Loading(_) | View::Failed(..) | View::Unsupported(..)
         ) {
+            let window = self.window.as_ref().filter(|_| self.on_glass());
+            let closes = match window {
+                Some(_) => ("close-window", "Close window"),
+                None => ("browser-close", "Close browser"),
+            };
             let builder = builder
                 .top_bar(self.loaded.as_ref().map_or_else(
                     || "Browse".to_owned(),
                     |loaded| {
+                        if let Some((address, title)) = window {
+                            let title = Some(title).filter(|t| !t.is_empty());
+                            return title.unwrap_or(address).clone();
+                        }
                         loaded.painted.as_ref().map_or_else(
                             || loaded.title.clone(),
                             |painted| {
@@ -4372,7 +4755,7 @@ impl Browser {
                         )
                     },
                 ))
-                .top_bar_glyph("browser-close", "Close browser", Glyph::Close);
+                .top_bar_glyph(closes.0, closes.1, Glyph::Close);
             let builder = if matches!(self.view, View::Loading(_)) {
                 builder.loading_browser_bar()
             } else if matches!(self.view, View::Failed(..) | View::Unsupported(..)) {
@@ -4491,6 +4874,8 @@ impl Browser {
             &self.view
         {
             url.to_string()
+        } else if let (true, Some((address, _))) = (self.on_glass(), &self.window) {
+            address.clone()
         } else {
             self.loaded
                 .as_ref()
@@ -4727,6 +5112,10 @@ impl KoboApp for Browser {
         context.store().load("browser-home");
         context.store().load(BLOCKS_ADS);
         context.store().load(kobo_browser_core::chromium::KEY);
+        if jar::are_on() {
+            // The home page waits for them.
+            jar::Cookies::open(context);
+        }
         context.device().read_identity();
         self.view = View::Start;
         let mut font = kobo_sdk::ShelfDownload::new("cjk.ttf").at_most(2 * 1024 * 1024);
@@ -4776,6 +5165,7 @@ impl KoboApp for Browser {
         reason = "keep related view transitions together"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        self.keep_cookies(context);
         self.opening_home = false;
         self.render_after_pairing = None;
         if self.panel_action(context, action) {
@@ -4815,12 +5205,26 @@ impl KoboApp for Browser {
             self.show(context);
             return;
         }
+        if self.page_says.take().is_some() {
+            self.show(context);
+            return;
+        }
+        if std::mem::take(&mut self.asks_to_clear) {
+            if action == action_id("confirm-clear-cookies") {
+                self.clear_cookies(context);
+            }
+            self.show(context);
+            return;
+        }
         if self.companion.help {
             self.companion.help = false;
             if action == action_id("retry-js") {
                 self.request_render(context);
             }
             self.show(context);
+            return;
+        }
+        if self.filling_action(context, action) {
             return;
         }
         if let Some(live) = &mut self.live {
@@ -4927,6 +5331,10 @@ impl KoboApp for Browser {
             self.zoom_panel = false;
         }
         if self.settings_action(context, action) {
+            return;
+        }
+        let closes = action == action_id("back") || action == action_id("close-window");
+        if closes && !self.menu_open && !self.zoom_panel && self.close_window(context) {
             return;
         }
         if self.glass_action(context, action) {
@@ -5079,7 +5487,7 @@ impl KoboApp for Browser {
             self.stop(context);
         } else if action == action_id("retry") {
             if let Some(url) = self.retry.take() {
-                self.fetch(context, &url, None);
+                self.led(LedBy::Owner, |browser| browser.fetch(context, &url, None));
             }
         } else if action == action_id("back")
             && matches!(
@@ -5114,7 +5522,7 @@ impl KoboApp for Browser {
         } else if action == action_id("back") {
             self.stepped_from = Some(self.history.position());
             let go = self.history.back();
-            self.carry_out(context, go);
+            self.led(LedBy::Owner, |browser| browser.carry_out(context, go));
             return;
         } else if action == action_id("forward") && self.page_travels(context, 1) {
             return;
@@ -5126,7 +5534,7 @@ impl KoboApp for Browser {
             self.menu_open = false;
             self.stepped_from = Some(self.history.position());
             let go = self.history.forward();
-            self.carry_out(context, go);
+            self.led(LedBy::Owner, |browser| browser.carry_out(context, go));
             return;
         } else if action == action_id("navigate") {
             self.menu_open = false;
@@ -5174,7 +5582,7 @@ impl KoboApp for Browser {
                 .map(|link| link.target.clone())
             {
                 match self.tap_link(context, target) {
-                    Some(target) => self.open(context, &target),
+                    Some(target) => self.open_from_page(context, &target),
                     None => self.show(context),
                 }
                 return;
@@ -5183,7 +5591,9 @@ impl KoboApp for Browser {
         self.show(context);
     }
 
+    #[expect(clippy::too_many_lines, reason = "one question for each that asked")]
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        self.keep_cookies(context);
         // Whatever has ended made room for one more.
         self.ask_for_next(context);
         if self.pictures.waiting_for_slot()
@@ -5192,7 +5602,10 @@ impl KoboApp for Browser {
         {
             self.fetch_pictures(context);
         }
-        if self.pdf_result(context, task, &outcome) || self.page_task(context, task, &outcome) {
+        if self.pdf_result(context, task, &outcome)
+            || self.page_task(context, task, &outcome)
+            || self.letter_goes(context, task)
+        {
             return;
         }
         if self.display_task(context, task, &outcome) {
@@ -5324,6 +5737,15 @@ impl KoboApp for Browser {
     }
 
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == jar::KEY {
+            match result {
+                StoreResult::Loaded { value, .. } => self.kept.cookies().opened(value.as_deref()),
+                _ => self.kept.cookies().not_opened(),
+            }
+            self.keep_cookies(context);
+            self.ask_for_next(context);
+            return;
+        }
         if key == kobo_browser_core::chromium::KEY && matches!(result, StoreResult::Denied(_)) {
             self.pairing_loaded(context, None);
             return;
@@ -5332,6 +5754,12 @@ impl KoboApp for Browser {
     }
 
     fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == jar::KEY {
+            if matches!(result, StoreResult::Denied(_)) {
+                self.kept.cookies().not_kept();
+            }
+            return;
+        }
         self.stored(context, Some(key), &result);
     }
 
@@ -5365,6 +5793,13 @@ impl KoboApp for Browser {
     }
 
     fn on_background(&mut self, context: &mut Context) {
+        if let Some(filling) = &mut self.filling {
+            filling.cover();
+            self.show(context);
+        }
+        if jar::are_on() {
+            self.kept.cookies().leave(context);
+        }
         self.render_after_pairing = None;
         self.web_entry = None;
         if self.live.is_some() {
@@ -5383,6 +5818,9 @@ impl KoboApp for Browser {
     }
 
     fn on_exit(&mut self, context: &mut Context) {
+        if jar::are_on() {
+            self.kept.cookies().leave(context);
+        }
         self.end_live(context);
         self.css.clear();
     }
@@ -5405,6 +5843,9 @@ impl KoboApp for Browser {
                     kobo_read::action::BACK
                 }),
             );
+            return;
+        }
+        if self.filling_turns(context, forward) {
             return;
         }
         self.validate_css(context);
@@ -5670,6 +6111,8 @@ fn plain_page(body: &[u8]) -> String {
 }
 
 #[cfg(test)]
+mod cookie_tests;
+#[cfg(test)]
 mod corpus_tests;
 #[cfg(test)]
 mod css_stage_tests;
@@ -5685,6 +6128,8 @@ mod image_tests;
 mod scripted_tests;
 #[cfg(test)]
 mod sheet_supply_tests;
+#[cfg(test)]
+mod sign_in_tests;
 
 // A single search box on a link index is still editable through More → Forms.
 // Keep pages with other controls in Reader so they can be filled in directly.

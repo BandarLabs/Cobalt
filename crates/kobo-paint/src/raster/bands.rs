@@ -104,7 +104,7 @@ pub fn around(run: &Letters) -> Option<Rect> {
         s = both(s, [g.at[0], g.at[1], g.at[0], g.at[1]]);
     }
     // Letters of odd faces reach far beyond their line.
-    let s = grown(s, run.size * 2.0 + run.blur * 1.6 + 2.0);
+    let s = grown(s, run.size * 2.0 + run.blur * 1.6 + run.stroke * 2.0 + 2.0);
     let [x, y] = run.at;
     Some(Rect {
         at: [s[0] + x, s[1] + y],

@@ -60,7 +60,7 @@ pub fn now(p: &Page) -> Option<NodeId> {
 }
 /// The element of a window that the focus is in, which is nowhere while
 /// another window has it.
-fn in_realm(p: &Page, r: RealmId) -> Option<NodeId> {
+pub(crate) fn in_realm(p: &Page, r: RealmId) -> Option<NodeId> {
     let who = crate::frame::frame_at(p, r);
     let on = (who.is_some() || r == MAIN) && windows::is_on(p, who);
     active(p, r).filter(|_| on)
@@ -398,7 +398,7 @@ pub fn focus(vm: &mut Vm, n: NodeId, visible: bool) -> Res<bool> {
 /// Whether the style sheets leave an element where a person can use it. A box
 /// that a label switches in secret is often hidden, and what is pressed there
 /// must not take the focus from the page.
-fn is_styled_to_show(vm: &mut Vm, n: NodeId) -> bool {
+pub(crate) fn is_styled_to_show(vm: &mut Vm, n: NodeId) -> bool {
     // The parts of a picture are never shown themselves.
     page(vm).dom.is_html(n, &local_name!("area"))
         || crate::css::is_shown(vm, n) && crate::css::value(vm, n, "visibility") == "visible"

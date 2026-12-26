@@ -65,7 +65,7 @@ pub(crate) struct Out {
     last: Option<f32>,
     /// It went around floats or has some that reach out of it, so the same
     /// may not hold elsewhere.
-    mixed: bool,
+    pub mixed: bool,
     /// How far up what is in it asks for floats, at most 0. Margins can take
     /// it above the box itself.
     high: f32,
@@ -867,9 +867,13 @@ impl Flow {
             from = run.floats.below(look.clear).map_or(from, |c| c.max(from));
         }
         let (w, h) = (got.size[l] + m.along(), got.size[b] + m.across());
-        let (x, y) = run
-            .floats
-            .put(look.float, from, [w, h], run.left, run.left + run.line);
+        let form = look
+            .around
+            .as_ref()
+            .filter(|_| !mode.vertical && !mode.reversed && !run.mode.reversed)
+            .map(|a| a.form([w, h], [e.margin, e.border, e.padding]));
+        let sides = [run.left, run.left + run.line];
+        let (x, y) = run.floats.put(look.float, from, [w, h], sides, form);
         let moved = self.moved(id, whole);
         let p = &mut self.node_mut(id).place;
         p.at = [run.start_of(x, w) + m.start, y - run.top + m.before];

@@ -114,6 +114,14 @@ pub fn element(p: &Page, n: NodeId) -> Option<ElementBox> {
         None => p.part_ref::<crate::boxes::Boxes>()?.element(p, n),
     }
 }
+/// What an element cuts off and the element it is laid out in: for those who
+/// go outwards from box to box and need nothing else of each.
+pub fn around(p: &Page, n: NodeId) -> Option<(Option<Clip>, Option<NodeId>)> {
+    match p.part_ref::<Boxes>().and_then(|b| b.engine.as_ref()) {
+        Some(e) => e.element(n).map(|b| (b.clip, b.container)),
+        None => p.part_ref::<crate::boxes::Boxes>()?.around(p, n),
+    }
+}
 /// The page's own boxes, unless a program has brought its own.
 pub fn own(p: &mut Page) -> Option<&mut crate::boxes::Boxes> {
     let other = p.part_ref::<Boxes>().is_some_and(|b| b.engine.is_some());

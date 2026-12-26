@@ -239,7 +239,6 @@ impl Boxes {
     }
     pub fn element(&self, p: &Page, n: NodeId) -> Option<ElementBox> {
         let (d, id) = self.find(p, n)?;
-        let doc = p.dom.node(n).doc;
         let look = d.flow.look(id);
         let place = d.flow.place(id);
         let mut out = ElementBox {
@@ -251,7 +250,7 @@ impl Boxes {
         if d.flow.is_in_lines(id) {
             return Some(out);
         }
-        let ([x, y, w, h], _) = Boxes::inner(d, id);
+        let ([_, _, w, h], _) = Boxes::inner(d, id);
         let pad = place.padding.map(f64::from);
         let step = |v: f64| (v * 64.0).round() / 64.0;
         out.content = Rect::new(
@@ -260,14 +259,39 @@ impl Boxes {
             step((w - pad[1] - pad[3]).max(0.0)),
             step((h - pad[0] - pad[2]).max(0.0)),
         );
-        let way = self.way(p, d, doc, id, false);
-        if crate::frame::shown_in(p, n).is_some() {
-            let c = &out.content;
-            out.clip = Some(Clip {
-                rect: way.rect([x + c.x, y + c.y, c.width, c.height]),
+        out.clip = self.clip(p, n);
+        Some(out)
+    }
+    /// What an element cuts off, and the element whose box it is laid out in.
+    pub fn around(&self, p: &Page, n: NodeId) -> Option<(Option<Clip>, Option<NodeId>)> {
+        let (d, id) = self.find(p, n)?;
+        Some((self.clip(p, n), Boxes::holder(d, id)))
+    }
+    /// The part of a box that shows what is in it, if it cuts anything off. To
+    /// know where it is seen means to go all the way out, so nobody does that
+    /// for the many boxes that cut nothing off.
+    fn clip(&self, p: &Page, n: NodeId) -> Option<Clip> {
+        let (d, id) = self.find(p, n)?;
+        if d.flow.is_in_lines(id) {
+            return None;
+        }
+        let look = d.flow.look(id);
+        let is_frame = crate::frame::shown_in(p, n).is_some();
+        if !is_frame && look.overflow == [Overflow::Visible; 2] {
+            return None;
+        }
+        let ([x, y, w, h], _) = Boxes::inner(d, id);
+        let way = self.way(p, d, p.dom.node(n).doc, id, false);
+        if is_frame {
+            let step = |v: f64| (v * 64.0).round() / 64.0;
+            let [t, r, b, l] = d.flow.place(id).padding.map(f64::from);
+            let (left, top) = (step(l), step(t));
+            let (width, height) = (step((w - r - l).max(0.0)), step((h - t - b).max(0.0)));
+            Some(Clip {
+                rect: way.rect([x + left, y + top, width, height]),
                 scrolls: false,
-            });
-        } else if look.overflow != [Overflow::Visible; 2] {
+            })
+        } else {
             let mut r = [x, y, w, h];
             // An axis that is not cut off goes on as far as one likes.
             for i in 0..2 {
@@ -275,12 +299,11 @@ impl Boxes {
                     (r[i], r[i + 2]) = (-1e7, 2e7);
                 }
             }
-            out.clip = Some(Clip {
+            Some(Clip {
                 rect: way.rect(r),
                 scrolls: look.overflow.iter().any(|o| o.scrolls()),
-            });
+            })
         }
-        Some(out)
     }
 
     /// Width and height as `offsetWidth` and `offsetHeight` tell them.

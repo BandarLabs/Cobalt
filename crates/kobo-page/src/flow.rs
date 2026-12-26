@@ -59,13 +59,13 @@ pub fn lay_out(vm: &mut Vm) -> Option<[f32; 2]> {
         return None;
     }
     let p = page(vm);
-    let doc = p.main_doc();
+    let doc = crate::frame::popup::front_doc(p);
     p.part::<Boxes>().whole(doc)
 }
 /// Shows the boxes, while styles can still be asked for.
 pub fn read<R>(vm: &mut Vm, see: impl FnOnce(&mut Vm, &Tree) -> R) -> Option<R> {
     lay_out(vm)?;
-    let main = page(vm).main_doc();
+    let main = crate::frame::popup::front_doc(page(vm));
     let tree = Tree {
         boxes: std::mem::take(page(vm).part::<Boxes>()),
         main,
@@ -107,6 +107,10 @@ impl<'a> Shown<'a> {
     /// The window the document is laid out for.
     pub fn view(self) -> [f32; 2] {
         self.d.flow.view()
+    }
+    /// The lines between the columns of a text, from its contents on.
+    pub fn between_columns(self, id: Id) -> &'a [[f32; 3]] {
+        self.d.flow.between_columns(id)
     }
     /// What a sticky box holds on to.
     pub fn hold(self, id: Id) -> Option<crate::boxes::stick::Hold> {
@@ -228,7 +232,17 @@ impl<'a> Shown<'a> {
         if look.display != kobo_flow::style::Display::ListItem || dress.list.inside {
             return None;
         }
-        let text = boxes::lists::mark(vm, n, &dress.list.kind)?;
+        let own = self.d.signs.get(&n);
+        let (text, kind) = match own.map(|s| &s.says) {
+            Some(boxes::lists::Says::Nothing) => return None,
+            Some(boxes::lists::Says::Text(t)) => (t.clone(), "".into()),
+            _ => {
+                let kind = dress.list.kind.clone();
+                // One without a sign is only an item because of its picture.
+                let text = boxes::lists::mark(vm, n, &kind);
+                (text.unwrap_or_default(), kind)
+            }
+        };
         let place = self.d.flow.place(id);
         let [x, y] = self.d.flow.origin(id);
         let base = self
@@ -239,10 +253,10 @@ impl<'a> Shown<'a> {
             false => x,
         };
         Some(Mark {
-            kind: dress.list.kind.clone(),
+            kind,
             text,
             at: [x, base],
-            look: dress.text.clone(),
+            look: own.map_or(&dress.text, |s| &s.dress.text).clone(),
         })
     }
     /// The line that the first text in a box stands on.

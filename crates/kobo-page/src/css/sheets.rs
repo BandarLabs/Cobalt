@@ -42,6 +42,8 @@ struct Load {
     url: String,
     head: Head,
     body: Vec<u8>,
+    /// The page does not want it from there.
+    refused: bool,
 }
 
 #[derive(Default)]
@@ -495,18 +497,21 @@ fn start(vm: &mut Vm, g: &Rc<Group>, whose: Whose, mut request: Request) {
         url: request.url.clone(),
         head: Head::default(),
         body: Vec::new(),
+        refused: false,
     };
     let there = match load.whose {
         Whose::Ahead { .. } => None,
         _ => sheets(vm).ahead.remove(&load.url),
     };
-    if let Some(file) = there {
-        (load.head, load.body) = file;
+    load.refused = !crate::csp::may_use_here(vm, crate::csp::What::Sheet, &load.url, false);
+    if there.is_some() || load.refused {
+        (load.head, load.body) = there.unwrap_or_default();
         sheets(vm).ready.push(load);
         let read_it = |vm: &mut Vm, _| {
             // Those whose element wants another one by now are here as well.
             let load = sheets(vm).ready.remove(0);
-            finish(vm, load, false)
+            let refused = load.refused;
+            finish(vm, load, refused)
         };
         crate::task::queue(vm, read_it, Value::UNDEFINED);
         return;

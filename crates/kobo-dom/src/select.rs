@@ -313,6 +313,32 @@ impl SelectorList {
     pub fn uses(&self, what: &dyn Fn(&Part) -> bool) -> bool {
         self.all.iter().any(|s| s.uses(what))
     }
+    /// Whether the elements that `:has()` finds with this go by their own
+    /// names and those of the elements around them alone. More elements in the
+    /// tree take none of these away then, and only one that is new can be found
+    /// where there was none.
+    pub fn goes_by_names(&self) -> bool {
+        fn own(parts: &[Part]) -> bool {
+            parts.iter().all(|p| match p {
+                Part::Any(_)
+                | Part::Type { .. }
+                | Part::Id(_)
+                | Part::Class(_)
+                | Part::ClassPrefix(_)
+                | Part::Attr(_) => true,
+                Part::Is(l) | Part::Where(l) | Part::Not(l) => l.all.iter().all(|s| own(&s.parts)),
+                _ => false,
+            })
+        }
+        let each = |s: &Selector| {
+            let mut all = s.parts.iter();
+            all.all(|p| match p {
+                Part::Comb(Comb::Descendant | Comb::Child) | Part::Anchor => true,
+                p => own(std::slice::from_ref(p)),
+            })
+        };
+        self.all.iter().all(each)
+    }
     /// Part of it made no sense and was let pass.
     pub fn forgave(&self) -> bool {
         self.all.iter().any(|s| {
@@ -1694,7 +1720,7 @@ pub struct Matcher<'a> {
 /// What is known of the classes of the last few elements.
 #[derive(Default)]
 struct Words {
-    marks: Cell<[Option<(NodeId, u128)>; 4]>,
+    marks: Cell<[Option<(NodeId, Option<u128>)>; 4]>,
     /// All classes of one that has a great many, in small letters if their
     /// size does not count.
     long: RefCell<Option<(NodeId, HashSet<Text>)>>,
@@ -1751,7 +1777,8 @@ impl<'a> Matcher<'a> {
     }
     /// Whether a word may be in the class of an element. Pages with hundreds of
     /// rules for each element ask the same long list again and again, and most
-    /// words are not in it.
+    /// words are not in it. A search through the tree asks each element once,
+    /// so marks are made only for one that is asked again.
     fn may_have(&self, n: NodeId, class: &Text, word: &Text) -> bool {
         let (Text::Latin1(all), Text::Latin1(w), false) = (class, word, self.quirks) else {
             return true;
@@ -1762,13 +1789,18 @@ impl<'a> Matcher<'a> {
         let mut known = self.words.marks.get();
         let at = &mut known[n.raw() as usize % 4];
         let marks = match at {
-            Some((of, marks)) if *of == n => *marks,
-            _ => {
+            Some((of, Some(marks))) if *of == n => *marks,
+            Some((of, None)) if *of == n => {
                 let words = all.split(|&b| is_space(b.into()));
                 let marks = words.filter(|w| !w.is_empty()).fold(0, |m, w| m | mark(w));
-                *at = Some((n, marks));
+                *at = Some((n, Some(marks)));
                 self.words.marks.set(known);
                 marks
+            }
+            _ => {
+                *at = Some((n, None));
+                self.words.marks.set(known);
+                return true;
             }
         };
         marks & mark(w) != 0
@@ -1864,12 +1896,24 @@ impl<'a> Matcher<'a> {
         let mut outer: Option<(NodeId, usize)> = None;
         let mut sibling: Option<(NodeId, usize)> = None;
         loop {
-            let end = parts[at..]
-                .iter()
-                .position(|p| matches!(p, Part::Comb(_)))
-                .map_or(parts.len(), |i| at + i);
+            let mut end = at;
+            let fits = if self.host == Some(n) || !self.dom.is_element(n) {
+                let len = parts[at..].iter().position(|p| matches!(p, Part::Comb(_)));
+                end = len.map_or(parts.len(), |i| at + i);
+                self.compound(&parts[at..end], n)
+            } else {
+                // Most end at the first part, so where the compound ends is
+                // found on the way and not beforehand.
+                loop {
+                    match parts.get(end) {
+                        None | Some(Part::Comb(_)) => break true,
+                        Some(p) if !self.part(p, n) => break false,
+                        Some(_) => end += 1,
+                    }
+                }
+            };
             let mut next = None;
-            if self.compound(&parts[at..end], n) {
+            if fits {
                 let Some(Part::Comb(c)) = parts.get(end) else {
                     return true;
                 };
@@ -2273,6 +2317,21 @@ impl<'a> Matcher<'a> {
         self.has.borrow_mut().insert(key, found);
         found
     }
+    /// Whether one of these elements is what `:has()` with this list looks for
+    /// in `n`.
+    pub fn has_among(
+        &self,
+        list: &SelectorList,
+        n: NodeId,
+        mut among: impl Iterator<Item = NodeId>,
+    ) -> bool {
+        let inner = self.with_anchor(n);
+        let fits = |x| {
+            let mut all = list.all.iter().filter(|s| !s.is_invalid());
+            all.any(|s| inner.run(&s.parts, x))
+        };
+        among.any(|x| self.dom.is_element(x) && fits(x))
+    }
     fn has_one(&self, s: &Selector, n: NodeId) -> bool {
         if s.is_invalid() {
             return false;
@@ -2414,7 +2473,8 @@ fn in_range(range: &str, lang: &str) -> bool {
     true
 }
 
-fn has_word(text: &Text, word: &Text, any_case: bool) -> bool {
+/// Whether a word is one of those in a text, such as a class.
+pub fn has_word(text: &Text, word: &Text, any_case: bool) -> bool {
     let (len, n) = (text.len(), word.len());
     if n == 0 || len < n {
         return false;

@@ -824,6 +824,17 @@ fn make(
                 let wide = compute::pixels(&wide).map(|x| x as f32);
                 s.columns = (count.is_some() || wide.is_some()).then_some((count, wide));
             }
+            "shape-outside" | "shape-margin" => {
+                let t = c.text("shape-outside");
+                let margin = c.px("shape-margin");
+                s.around = crate::scene::skin::around_of(&t, margin).map(Rc::new);
+            }
+            "break-inside" => s.unbroken = c.text(name).starts_with("avoid"),
+            "orphans" | "widows" => {
+                let n = c.text(name).parse().unwrap_or(2.0f32) as u16;
+                s.kept[usize::from(name == "widows")] = n.max(1);
+            }
+            "column-fill" => s.fills = &*c.text(name) == "auto",
             "column-span" => s.column_span_all = &*c.text(name) == "all",
             "row-gap" => s.gap[0] = c.len(name),
             "column-gap" => s.gap[1] = c.len(name),

@@ -30,6 +30,10 @@ pub fn kind_name(kind: &str) -> Name {
     });
     key.rotate_left(34) | 1
 }
+/// The name of an attribute, whatever its value.
+pub fn attr_name(name: &str) -> Name {
+    kind_name(name).rotate_left(13)
+}
 /// All that an element can be found by, [`ANY`] left out.
 pub fn names_of(dom: &Dom, n: NodeId, out: &mut Vec<Name>) {
     out.clear();

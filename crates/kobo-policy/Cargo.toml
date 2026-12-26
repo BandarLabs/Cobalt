@@ -16,6 +16,8 @@ kobo-doc = { path = "../kobo-doc" }
 kobo-net = { version = "0.3.2", path = "../kobo-net" }
 kobo-state = { path = "../kobo-state" }
 kobo-protocol = { version = "0.3.2", path = "../kobo-protocol" }
+# The same `ring` kobo-net brings, for sealing what is kept off the card.
+ring = "0.17"
 rusqlite = { version = "0.37.0", features = ["bundled"] }
 
 [lints]

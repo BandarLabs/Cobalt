@@ -16,7 +16,7 @@ use crate::page::page;
 use kobo_dom::{LocalName, NodeId};
 use kobo_flow::style::{Display, Position};
 use kobo_flow::{Id, Kind, PAGE};
-use kobo_paint::scene::{Brush, Item, Layer, Rect, Shape, Stick};
+use kobo_paint::scene::{Brush, Item, Layer, LineStyle, Rect, Shape, Stick};
 use std::rc::Rc;
 
 #[derive(Debug)]
@@ -76,7 +76,10 @@ impl Painter<'_, '_> {
         };
         let placed = position != Position::Static;
         let z = skin.z.filter(|_| placed || is_item);
-        let apart = skin.effects.is_some() || skin.isolated || !skin.mask.is_empty();
+        let apart = skin.effects.is_some()
+            || skin.isolated
+            || !skin.mask.is_empty()
+            || skin.stencil.is_some();
         let stays = matches!(position, Position::Fixed | Position::Sticky);
         Rank {
             lifted: placed || z.is_some() || apart,
@@ -289,7 +292,7 @@ impl Painter<'_, '_> {
     /// What is painted as one because of how it is changed as a whole.
     fn layer(&mut self, id: Id, skin: &Skin) -> Option<Layer> {
         let e = skin.effects.as_ref();
-        if e.is_none() && skin.mask.is_empty() {
+        if e.is_none() && skin.mask.is_empty() && skin.stencil.is_none() {
             return None;
         }
         let f = self.frames(id).first().copied().unwrap_or_default();
@@ -302,7 +305,7 @@ impl Painter<'_, '_> {
                 l.matrix = e.transform.as_ref().and_then(|t| t.matrix(r.at, r.size));
             }
             l.filter = e.filter;
-            l.multiply = e.multiply;
+            l.blend = e.blend;
             // What is cut away casts none, and it is cut away itself.
             l.blur = e.blur;
             l.shadow = e.shadow.filter(|_| e.cut.is_none());
@@ -312,7 +315,12 @@ impl Painter<'_, '_> {
         }
         if !skin.mask.is_empty() {
             let mut sink = boxes::Sink::default();
-            for m in skin.mask.iter().rev() {
+            let mut all: Vec<_> = skin.mask.iter().rev().collect();
+            // The first without the second is the second one taken from it.
+            if all.len() == 2 && all[1].less {
+                all.swap(0, 1);
+            }
+            for m in all {
                 let shown = f.shape(skin, m.clip);
                 boxes::layer(&mut sink, m, f.area(m.origin), shown, &mut Of(self.vm));
             }
@@ -325,6 +333,17 @@ impl Painter<'_, '_> {
                 }
             }
             l.mask = Some(sink.items.into());
+        } else if let Some(s) = &skin.stencil {
+            let n = self.d.key(self.vm, id).map_or(self.doc, |k| k.0);
+            if let Some(svg) = super::drawing::stencil(self.vm, n, s, r.size) {
+                let svg = self.keep_text(svg);
+                let seen = Item::Drawing {
+                    svg,
+                    to: r,
+                    shown: boxes::plain(r),
+                };
+                l.mask = Some([seen].into());
+            }
         }
         (l != Layer::default()).then_some(l)
     }
@@ -427,6 +446,7 @@ impl Painter<'_, '_> {
             Display::Table | Display::InlineTable => vec![self.grid_frame(id)],
             _ => self.frames(id),
         };
+        let skin_is_seen = skin.visible;
         if skin.visible {
             let mut skin = skin;
             let shared = self.is_collapsed(id);
@@ -453,7 +473,39 @@ impl Painter<'_, '_> {
                 }
             }
         }
+        if skin_is_seen && !self.d.between_columns(id).is_empty() {
+            self.between_columns(id);
+        }
         self.target(id, &frames);
+    }
+    /// The lines between the columns of a text.
+    fn between_columns(&mut self, id: Id) {
+        let Some(k) = self.d.key(self.vm, id) else {
+            return;
+        };
+        let style = skin::line_style(&get(self.vm, k, P::ColumnRuleStyle));
+        let width = read::px(&get(self.vm, k, P::ColumnRuleWidth));
+        if style == LineStyle::None || width <= 0.0 {
+            return;
+        }
+        let color = read::color(&get(self.vm, k, P::ColumnRuleColor));
+        let color = color.unwrap_or(self.skin(id).color);
+        let corner = self.frame(id).area(Area::Content).at;
+        for &[x, y, long] in self.d.between_columns(id) {
+            let r = Rect {
+                at: [corner[0] + x - width / 2.0, corner[1] + y],
+                size: [width, long],
+            };
+            // It is the left edge of a box that is no wider.
+            let mut styles = [LineStyle::None; 4];
+            styles[3] = style;
+            self.push(Item::Border {
+                shape: boxes::plain(r),
+                widths: [0.0, 0.0, 0.0, width],
+                styles,
+                colors: [color; 4],
+            });
+        }
     }
     /// Whether a cell shows nothing because there is nothing in it.
     fn hides_empty(&mut self, id: Id) -> bool {

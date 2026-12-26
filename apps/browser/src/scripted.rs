@@ -14,15 +14,16 @@
 
 use crate::decoder::Files;
 use crate::glass::{self, Glass};
+use crate::jar::{is_at_home, Cookies, Errand, Led};
 use crate::left_out;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, RefMut};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use kobo_js::date::Zone;
 use kobo_page::ask::Ask;
-use kobo_page::cookies::Jar;
+use kobo_page::control::Control;
 use kobo_page::fill::Entry;
 use kobo_page::live::{LivePage, Options, Status};
 use kobo_page::net::{Arrival, Head, Net, Rank, Request};
@@ -92,14 +93,15 @@ const FILE: u32 = 4 * 1024 * 1024;
 const KEPT: usize = 4 * 1024 * 1024;
 
 /// What sites have asked Browse to remember, from one page to the next until
-/// Browse is closed. None of it is written to the reader's storage, and none
-/// of it is sent to anyone: a site only finds it again from its own scripts.
+/// Browse is closed. None but the cookies is written to the reader's storage or
+/// sent to anyone, see [`crate::jar::are_on`]: a site only finds it again from
+/// its own scripts.
 #[derive(Clone, Default)]
 pub(crate) struct Kept(Rc<RefCell<Memory>>);
 
 #[derive(Default)]
 struct Memory {
-    jar: Jar,
+    cookies: Cookies,
     /// By origin, with whether it is for the session.
     entries: BTreeMap<(String, bool), Vec<(Text, Text)>>,
     bytes: usize,
@@ -111,12 +113,31 @@ impl std::fmt::Debug for Kept {
     }
 }
 
+impl Kept {
+    #[cfg(test)]
+    pub(crate) fn of_an_older_cobalt() -> Self {
+        let kept = Self::default();
+        *kept.cookies() = Cookies::of_an_older_cobalt();
+        kept
+    }
+    pub(crate) fn cookies(&self) -> RefMut<'_, Cookies> {
+        RefMut::map(self.0.borrow_mut(), |memory| &mut memory.cookies)
+    }
+    /// Forgets everything that a site could know its owner by.
+    pub(crate) fn clear(&self, context: &mut Context) {
+        let memory = &mut *self.0.borrow_mut();
+        memory.cookies.clear(context);
+        memory.entries.clear();
+        memory.bytes = 0;
+    }
+}
+
 impl Shell for Kept {
     fn cookies(&mut self, url: &str) -> String {
-        self.0.borrow_mut().jar.get(url, true)
+        Kept::cookies(self).of_page(url)
     }
     fn set_cookie(&mut self, url: &str, line: &str) {
-        self.0.borrow_mut().jar.set(url, line, true);
+        Kept::cookies(self).set_by_page(url, line);
     }
     fn stored(&mut self, session: bool, origin: &str) -> Vec<(Text, Text)> {
         let memory = self.0.borrow();
@@ -201,8 +222,19 @@ impl Net for Counter {
     }
 }
 
+/// What the page has asked for and Cobalt is getting.
+struct Asked {
+    /// The page's name for it.
+    id: u64,
+    url: String,
+    /// It is for a style sheet.
+    sheet: bool,
+    /// How it is sent with cookies, if it is.
+    errand: Option<Errand>,
+}
+
 /// What a slice of time led to.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) enum News {
     /// Nothing to show.
     Nothing,
@@ -214,9 +246,27 @@ pub(crate) enum News {
     Go(Url),
     /// The same, sending a form of this type with it.
     Post(Url, String, String),
+    /// The same with a form that is no text, as files are not.
+    Files,
     Reload,
     /// Steps through the history, back when less than zero.
     Travel(i32),
+}
+// A form may have a password in it, and whoever writes down what went wrong
+// need not have it.
+impl std::fmt::Debug for News {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Nothing => f.write_str("Nothing"),
+            Self::Page(page) => write!(f, "Page({} bytes)", page.len()),
+            Self::Look => f.write_str("Look"),
+            Self::Go(url) => write!(f, "Go({url})"),
+            Self::Post(url, _, body) => write!(f, "Post({url}, {} bytes)", body.len()),
+            Self::Files => f.write_str("Files"),
+            Self::Reload => f.write_str("Reload"),
+            Self::Travel(steps) => write!(f, "Travel({steps})"),
+        }
+    }
 }
 
 #[expect(
@@ -229,8 +279,16 @@ pub(crate) struct Scripted {
     /// The document as it came, until there is time to read it.
     unread: Option<Vec<u8>>,
     desk: Rc<RefCell<Desk>>,
-    /// By task: the request, where it went, and whether for a style sheet.
-    asked: BTreeMap<TaskId, (u64, String, bool)>,
+    asked: BTreeMap<TaskId, Asked>,
+    /// Requests that their servers have sent on to another address.
+    sent_on: VecDeque<(u64, bool, Errand)>,
+    kept: Kept,
+    /// The site that wants it to be left for another page: its own, or that of
+    /// a frame in it.
+    leaves: String,
+    /// What the next page may hear of this one.
+    referrer: Option<String>,
+    wishes: Wishes,
     /// Sheets that have come and have yet to be kept for reading offline.
     sheets: Vec<(String, Vec<u8>)>,
     /// This is a kept copy, whose sheets may have to come off the shelf too.
@@ -290,7 +348,19 @@ pub(crate) fn wanted(bytes: &[u8]) -> bool {
     bytes.windows(7).any(|w| w.eq_ignore_ascii_case(b"<script"))
 }
 
+/// What a page wants of Browse that is not another page.
+#[derive(Default)]
+pub(crate) struct Wishes {
+    /// The control whose list or calendar it wants to have shown.
+    pub(crate) wants: Option<u32>,
+    /// The field that holds something that will not do.
+    pub(crate) wrong: Option<u32>,
+    /// A text that is to be pasted elsewhere.
+    pub(crate) copied: Option<String>,
+}
+
 impl Scripted {
+    #[expect(clippy::too_many_arguments, reason = "all that a page is made of")]
     pub(crate) fn new(
         url: &Url,
         bytes: &[u8],
@@ -299,9 +369,11 @@ impl Scripted {
         color: bool,
         kept: Kept,
         blocks: Rc<Cell<bool>>,
+        said: crate::rules::Rules,
         scripting: bool,
     ) -> Self {
         let size = glass::size(metrics, zoom);
+        let encoding = crate::rules::encoding(&said);
         let desk = Rc::new(RefCell::new(Desk::default()));
         let began = Rc::new(Cell::new(Instant::now()));
         let since = Rc::clone(&began);
@@ -333,6 +405,9 @@ impl Scripted {
             })),
             // One for each page, as pages bring faces along.
             book: Some(Rc::new(FontBook::new())),
+            headers: said,
+            popups: true,
+            shows_windows: true,
             ..Options::default()
         };
         let mut live = LivePage::new(
@@ -340,8 +415,11 @@ impl Scripted {
             options,
             Box::new(Counter(Rc::clone(&desk))),
         );
-        set_shell(&mut live.vm, Box::new(kept));
+        set_shell(&mut live.vm, Box::new(kept.clone()));
         live.set_decoder(Box::new(Files));
+        if let Some(named) = encoding {
+            live.set_type(&named);
+        }
         let now = Instant::now();
         Self {
             url: url.clone(),
@@ -349,6 +427,11 @@ impl Scripted {
             unread: Some(bytes.to_vec()),
             desk,
             asked: BTreeMap::new(),
+            sent_on: VecDeque::new(),
+            kept,
+            leaves: String::new(),
+            referrer: None,
+            wishes: Wishes::default(),
             sheets: Vec::new(),
             from_shelf: false,
             blocks,
@@ -565,11 +648,16 @@ impl Scripted {
                         continue;
                     };
                     let url = url.upgraded();
-                    if to.method != "POST" {
-                        leaves = Some(News::Go(url));
-                    } else if let Ok(body) = String::from_utf8(to.body) {
+                    self.leaves = to.request().from;
+                    self.referrer = self.live.referrer(&to);
+                    if to.method == "POST" {
                         let kind = to.content_type.unwrap_or_default();
-                        leaves = Some(News::Post(url, kind, body));
+                        leaves = Some(match String::from_utf8(to.body) {
+                            Ok(body) => News::Post(url, kind, body),
+                            Err(_) => News::Files,
+                        });
+                    } else {
+                        leaves = Some(News::Go(url));
                     }
                 }
                 Ask::Reload => leaves = Some(News::Reload),
@@ -581,12 +669,38 @@ impl Scripted {
                 }
                 Ask::Show(_) => place = true,
                 Ask::Scroll(_, y) => self.goes_to = Some(y),
+                Ask::Picker(node) => self.wishes.wants = Some(node.raw()),
+                Ask::Correct(node) => self.wishes.wrong = Some(node.raw()),
+                Ask::Copy(text) => self.wishes.copied = Some(text),
                 _ => {}
             }
         }
         // To a place in this page, which Browse has to turn to.
         let turns = place && self.url.fragment().is_some();
         leaves.or_else(|| turns.then(|| News::Go(self.url.clone())))
+    }
+
+    /// The site behind the last [`News::Go`] or [`News::Post`].
+    pub(crate) fn leaves(&self) -> &str {
+        &self.leaves
+    }
+
+    /// What the page that it leads to may hear of this one.
+    pub(crate) fn referrer(&mut self) -> Option<String> {
+        self.referrer.take()
+    }
+
+    /// The address and title of the window that the page has opened over
+    /// itself.
+    pub(crate) fn window(&mut self) -> Option<(String, String)> {
+        self.live.window()
+    }
+    /// Closes that window. The page hears of it as it goes on.
+    pub(crate) fn close_window(&mut self, context: &mut Context) {
+        self.began.set(Instant::now());
+        self.live.close_window();
+        self.stir();
+        self.sleep(context, Status::Busy);
     }
 
     /// Goes back or forward within the page, where its scripts have made steps
@@ -806,43 +920,95 @@ impl Scripted {
     fn send(&mut self, context: &mut Context) {
         let dropped = std::mem::take(&mut self.desk.borrow_mut().dropped);
         for id in dropped {
-            if let Some(task) = self
-                .asked
-                .iter()
-                .find_map(|(task, a)| (a.0 == id).then_some(*task))
-            {
+            if let Some(at) = self.sent_on.iter().position(|s| s.0 == id) {
+                self.sent_on.remove(at);
+                self.desk.borrow_mut().open -= 1;
+            }
+            let mut asked = self.asked.iter();
+            if let Some(task) = asked.find_map(|(task, a)| (a.id == id).then_some(*task)) {
                 self.asked.remove(&task);
                 self.desk.borrow_mut().open -= 1;
                 context.cancel(task);
             }
         }
         while self.asked.len() < AT_ONCE {
-            let Some((id, request)) = self.desk.borrow_mut().next() else {
-                return;
+            let (id, sheet, way) = if let Some((id, sheet, errand)) = self.sent_on.pop_front() {
+                self.desk.borrow_mut().open -= 1;
+                (id, sheet, Way::With(Box::new(errand)))
+            } else {
+                let Some((id, request)) = self.desk.borrow_mut().next() else {
+                    return;
+                };
+                let sheet = is_for_a_sheet(&request);
+                let cookies = self.kept.cookies();
+                let way = if cookies.are_sent() {
+                    let Some(errand) = Errand::new(&cookies, request) else {
+                        drop(cookies);
+                        self.refuse(id);
+                        continue;
+                    };
+                    Way::With(Box::new(errand))
+                } else {
+                    Way::Without(request)
+                };
+                (id, sheet, way)
             };
-            let allowed = Url::parse(&request.url).is_ok_and(|to| {
+            // Before each step to another address, as a request may be sent on
+            // to an advertiser.
+            let url = way.url();
+            let allowed = Url::parse(&url).is_ok_and(|to| {
                 let is_left_out = self.blocks.get()
                     && (left_out::is_left_out(&self.url, &to)
-                        || (request.report && !left_out::is_same_owner(&self.url, &to)));
-                !is_nearby(to.host()) && !is_left_out
+                        || (way.is_report() && !left_out::is_same_owner(&self.url, &to)));
+                !is_at_home(&url) && !is_left_out
             });
-            let Some(task) = task(&request).filter(|t| allowed && t.is_sendable()) else {
-                self.desk
-                    .borrow_mut()
-                    .came
-                    .push_back((id, Arrival::Failed("not something Browse can send".into())));
+            if !allowed {
+                self.refuse(id);
+                continue;
+            }
+            let task = match &way {
+                Way::With(errand) => errand.task(&mut self.kept.cookies(), FILE),
+                Way::Without(request) => task(request).filter(Task::is_sendable),
+            };
+            let Some(task) = task else {
+                self.refuse(id);
                 continue;
             };
             let Some(task) = context.spawn(task) else {
                 // Every place is taken. The next answer makes room.
-                self.desk.borrow_mut().wanted.push_front((id, request));
+                match way {
+                    Way::With(errand) => {
+                        self.sent_on.push_front((id, sheet, *errand));
+                        self.desk.borrow_mut().open += 1;
+                    }
+                    Way::Without(request) => {
+                        self.desk.borrow_mut().wanted.push_front((id, request));
+                    }
+                }
                 self.crowded = true;
                 return;
             };
-            let sheet = is_for_a_sheet(&request);
-            self.asked.insert(task, (id, request.url, sheet));
+            let errand = match way {
+                Way::With(errand) => Some(*errand),
+                Way::Without(_) => None,
+            };
+            let asked = Asked {
+                id,
+                url,
+                sheet,
+                errand,
+            };
+            self.asked.insert(task, asked);
             self.desk.borrow_mut().open += 1;
         }
+    }
+
+    /// Tells the page that what it wants cannot be had. That is also so for a
+    /// request whose body is not text, as when a script sends a picture: the
+    /// page then says what it says when a request fails.
+    fn refuse(&self, id: u64) {
+        let failed = Arrival::Failed("not something Browse can send".into());
+        self.desk.borrow_mut().came.push_back((id, failed));
     }
 
     /// Takes an answer that is this page's. `None` when it is not.
@@ -861,7 +1027,15 @@ impl Scripted {
                 self.work(context)
             });
         }
-        let (id, url, sheet) = self.asked.remove(&task)?;
+        let Asked {
+            id,
+            url,
+            sheet,
+            errand,
+        } = self.asked.remove(&task)?;
+        if let Some(errand) = errand {
+            return Some(self.on_errand(context, id, sheet, errand, outcome));
+        }
         let refused =
             matches!(outcome, TaskOutcome::Failed(e) if !matches!(e, TaskError::NotFound));
         if sheet && self.from_shelf && refused {
@@ -883,6 +1057,51 @@ impl Scripted {
         Some(self.work(context))
     }
 
+    /// The same for a request that went out with cookies, whose answer says all
+    /// that the server said.
+    fn on_errand(
+        &mut self,
+        context: &mut Context,
+        id: u64,
+        sheet: bool,
+        errand: Errand,
+        outcome: &TaskOutcome,
+    ) -> News {
+        let url = errand.asked_for().to_owned();
+        let led = errand.answered(&mut self.kept.cookies(), outcome);
+        let all = match led {
+            Led::On(errand) => {
+                // For the page it is still the same request.
+                self.sent_on.push_back((id, sheet, *errand));
+                return self.work(context);
+            }
+            Led::Older(request) => {
+                let mut desk = self.desk.borrow_mut();
+                desk.open -= 1;
+                desk.wanted.push_front((id, request));
+                drop(desk);
+                return self.work(context);
+            }
+            Led::Failed(_) if sheet && self.from_shelf => {
+                // It stays open until the shelf has answered.
+                self.missed.push((id, url));
+                return News::Nothing;
+            }
+            Led::Failed(_) => vec![Arrival::Failed("the request failed".into())],
+            Led::Done(answer) => {
+                if sheet && (200..300).contains(&answer.status) && answer.may_be_kept() {
+                    self.sheets.push((url, answer.body.clone()));
+                }
+                answer.arrivals()
+            }
+        };
+        let mut desk = self.desk.borrow_mut();
+        desk.open -= 1;
+        desk.came.extend(all.into_iter().map(|a| (id, a)));
+        drop(desk);
+        self.work(context)
+    }
+
     /// Tells the page what its controls say by now, as if it had been typed
     /// there.
     pub(crate) fn fill(&mut self, context: &mut Context, entries: &[(u32, Entry)]) {
@@ -892,6 +1111,44 @@ impl Scripted {
             self.live.fill(*node, entry);
         }
         self.sleep(context, Status::Busy);
+    }
+
+    /// An element by its `id`, in the window that is in front.
+    #[cfg(test)]
+    pub(crate) fn by_id(&mut self, id: &str) -> Option<u32> {
+        let p = self.live.page();
+        let doc = kobo_page::frame::popup::front_doc(p);
+        Some(p.dom.by_id(doc, &id.into())?.raw())
+    }
+    /// The first element of a kind.
+    #[cfg(test)]
+    pub(crate) fn first_of(&mut self, name: &str) -> Option<u32> {
+        let p = self.live.page();
+        let doc = kobo_page::frame::popup::front_doc(p);
+        let mut all = p.dom.descendants(doc);
+        let found = all.find(|&n| p.dom.element(n).is_some_and(|e| *e.name.local == *name));
+        Some(found?.raw())
+    }
+    /// The page as Browse reads and keeps it.
+    #[cfg(test)]
+    pub(crate) fn written(&mut self) -> String {
+        self.live.snapshot()
+    }
+    /// What the page wants of Browse since this was last asked.
+    pub(crate) fn wishes(&mut self) -> Wishes {
+        std::mem::take(&mut self.wishes)
+    }
+    /// What a control of the page is, and what it says.
+    pub(crate) fn control(&mut self, node: u32) -> Option<Control> {
+        self.live.control(node)
+    }
+    /// The field that the page itself has put the focus in.
+    pub(crate) fn typed_in(&mut self) -> Option<u32> {
+        self.live.typed_in()
+    }
+    /// What the page says of a field that will not do.
+    pub(crate) fn complaint(&mut self, node: u32) -> String {
+        self.live.complaint(node)
     }
 
     /// Sends a form by this button or field. `None` when there is no script
@@ -1002,6 +1259,7 @@ impl Scripted {
             context.cancel(task);
         }
         self.asked.clear();
+        self.sent_on.clear();
     }
 }
 
@@ -1036,30 +1294,26 @@ fn banner(note: &str) -> String {
     )
 }
 
-/// Whether this is a machine on the reader's own network. Those often trust
-/// whoever can reach them, which a page from elsewhere now could.
-fn is_nearby(host: &str) -> bool {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
-        let [a, b, ..] = ip.octets();
-        return ip.is_private()
-            || ip.is_loopback()
-            || ip.is_link_local()
-            || ip.is_unspecified()
-            || (a == 100 && (64..128).contains(&b));
+/// A request on its way out.
+enum Way {
+    /// With the cookies of its site, and all that the server says coming back.
+    With(Box<Errand>),
+    Without(Request),
+}
+impl Way {
+    fn url(&self) -> String {
+        match self {
+            Way::With(errand) => errand.url(),
+            Way::Without(request) => request.url.clone(),
+        }
     }
-    host.contains(':')
-        || !host.contains('.')
-        || [
-            ".local",
-            ".lan",
-            ".home",
-            ".internal",
-            ".localhost",
-            ".home.arpa",
-        ]
-        .iter()
-        .any(|end| host.to_ascii_lowercase().ends_with(end))
+    /// It only tells somebody something, see [`Request::report`].
+    fn is_report(&self) -> bool {
+        match self {
+            Way::With(errand) => errand.is_report(),
+            Way::Without(request) => request.report,
+        }
+    }
 }
 
 /// Whether the page means to read it as a style sheet.
@@ -1117,7 +1371,9 @@ fn task(request: &Request) -> Option<Task> {
 ///
 /// The page may read whatever comes back, wherever it is from. The rule that
 /// keeps one site from reading another protects what a site shows to somebody
-/// it knows, and Browse never says who is asking: it sends no cookies.
+/// it knows, and what is asked for in this way never says who is asking: it
+/// has no cookies. What has them comes back as an [`Errand`], with what the
+/// server itself allows.
 fn arrivals(origin: &str, asked: &str, sheet: bool, outcome: &TaskOutcome) -> Vec<Arrival> {
     let head = |status, reason: &str, url: String, kind: &str| {
         Arrival::Head(Head {
@@ -1167,7 +1423,7 @@ fn arrivals(origin: &str, asked: &str, sheet: bool, outcome: &TaskOutcome) -> Ve
 }
 
 /// What a file most likely is, from its name and then from how it begins.
-fn kind_of(url: &str, bytes: &[u8]) -> &'static str {
+pub(crate) fn kind_of(url: &str, bytes: &[u8]) -> &'static str {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let name = path.rsplit('/').next().unwrap_or(path);
     let ending = name

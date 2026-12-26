@@ -400,6 +400,8 @@ impl FontBook {
                     fake_bold: c.is_some_and(|c| c.fake_bold),
                     fake_italic: c.is_some_and(|c| c.fake_italic),
                     blur: 0.0,
+                    stroke: 0.0,
+                    edged: false,
                 }
             })
             .collect()

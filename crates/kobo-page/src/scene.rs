@@ -13,6 +13,8 @@ mod extreme;
 pub mod order;
 pub mod pictures;
 pub mod read;
+#[cfg(test)]
+mod seen_tests;
 pub mod skin;
 pub mod tables;
 pub mod targets;
@@ -111,7 +113,9 @@ impl<'a, 'v> Painter<'a, 'v> {
         size: [f32; 2],
         depth: u32,
     ) -> Self {
-        let doc = page(vm).main_doc();
+        let doc = crate::frame::popup::front_doc(page(vm));
+        let mut sinks: [Sink; 2] = Default::default();
+        sinks[0].view = Some(d.view()).filter(|_| depth == 0);
         Painter {
             vm,
             tree,
@@ -122,7 +126,7 @@ impl<'a, 'v> Painter<'a, 'v> {
             places: HashMap::new(),
             clips: Vec::new(),
             inside: HashMap::new(),
-            sinks: Default::default(),
+            sinks,
             on: 0,
             between: Vec::new(),
             open: Vec::new(),
@@ -494,6 +498,31 @@ mod tests {
         &s.targets[nth]
     }
 
+    #[test]
+    fn a_control_inside_its_label_is_pressed_itself() {
+        for control in [
+            "<input>",
+            "<input type=range>",
+            "<select><option>One</select>",
+            "<textarea></textarea>",
+        ] {
+            let mut p = page_of(&format!(
+                "<!DOCTYPE html><style>label{{display:block}}input{{width:100%}}</style>
+                <form><label>Name {control}</label></form>"
+            ));
+            let s = p.scene().expect("a page");
+            let page = p.page();
+            let doc = page.doc();
+            let is_control = |&n: &kobo_dom::NodeId| crate::forms::is_labelable(&page.dom, n);
+            let own = page.dom.descendants(doc).find(is_control);
+            let own = own.expect("a control").raw();
+            let all: Vec<_> = s.targets.iter().map(|t| (t.node, t.kind, t.rect)).collect();
+            assert!(
+                all.iter().any(|t| t.0 == own),
+                "{control}: {own} of {all:?}"
+            );
+        }
+    }
     #[test]
     fn who_waits_for_a_long_page_can_have_something_else_first() {
         let html = "<!DOCTYPE html><p>".to_string() + &"some <b>words</b> ".repeat(2000);

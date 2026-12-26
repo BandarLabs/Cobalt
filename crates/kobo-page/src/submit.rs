@@ -520,6 +520,10 @@ fn send(
         url.query = Some(query);
     }
     go.url = url.href();
+    let form_doc = page(vm).dom.node(form).doc;
+    if !crate::csp::may_use(vm, form_doc, crate::csp::What::Form, &go.url, false) {
+        return Ok(());
+    }
     // Scripts that send a form on while the page loads mean another page.
     let itself = go.target.is_empty() || go.target.eq_ignore_ascii_case("_self");
     go.replace = itself && !page(vm).settled;

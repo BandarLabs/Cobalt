@@ -480,8 +480,8 @@ fn sight(p: &Page, o: &Options, n: NodeId) -> Sight {
     // From the document of the target to the one the walk has come to.
     let (mut x, mut y) = (0.0, 0.0);
     while at.is_none() || at != element {
-        if let Some(b) = at.and_then(|c| layout::element(p, c)) {
-            if let Some(clip) = b.clip {
+        if let Some((clip, container)) = at.and_then(|c| layout::around(p, c)) {
+            if let Some(clip) = clip {
                 let shows = match clip.scrolls {
                     // Many pages scroll in a box as good as the window.
                     true if clip.rect.height > view / 2.0 => {
@@ -492,7 +492,7 @@ fn sight(p: &Page, o: &Options, n: NodeId) -> Sight {
                 };
                 seen = seen.and_then(|r| r.shared(&shows));
             }
-            at = b.container;
+            at = container;
             continue;
         }
         if at.is_none() && element.is_some() {

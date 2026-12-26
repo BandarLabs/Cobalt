@@ -195,8 +195,9 @@ pub fn base_url(vm: &mut Vm, doc: NodeId) -> String {
     let own = dom.document(doc).map(|d| d.url.clone());
     let own = own.filter(|u| !u.starts_with("about:"));
     let own = own.unwrap_or_else(|| fallback.clone());
-    base.and_then(|b| crate::url::resolve(&own, &b))
-        .filter(usable)
+    let base = base.and_then(|b| crate::url::resolve(&own, &b));
+    base.filter(usable)
+        .filter(|b| crate::csp::may_use(vm, doc, crate::csp::What::Base, b, false))
         .unwrap_or(fallback)
 }
 
@@ -317,6 +318,15 @@ fn title_element(vm: &mut Vm, doc: NodeId) -> Option<NodeId> {
     }
     dom.descendants(doc)
         .find(|&n| dom.is_html(n, &local_name!("title")))
+}
+/// The title of a document for the program that shows it. Empty without one.
+pub(crate) fn title_of(p: &crate::page::Page, doc: NodeId) -> String {
+    let dom = &p.dom;
+    let mut all = dom.descendants(doc);
+    let found = all.find(|&n| dom.is_html(n, &local_name!("title")));
+    let text = found.map(|n| dom.child_text(n).to_str().to_string());
+    let text = text.unwrap_or_default();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 fn title(vm: &mut Vm, c: &Call) -> Res<Value> {
     let doc = this_document(vm, c)?;

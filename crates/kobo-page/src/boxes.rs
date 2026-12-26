@@ -11,6 +11,7 @@ pub mod grid;
 mod initials;
 pub mod lists;
 pub mod look;
+pub mod numerals;
 pub mod query;
 pub mod scroll;
 pub mod sizes;
@@ -43,6 +44,8 @@ pub struct Doc {
     owners: Vec<Option<(NodeId, u8)>>,
     /// The elements whose first letter has a look of its own.
     initials: HashMap<NodeId, initials::Initial>,
+    /// The items of lists whose marks have styles of their own.
+    pub signs: HashMap<NodeId, lists::Sign>,
     /// The styles of the boxes made before and after what is in an element.
     made: HashMap<Id, Rc<Dress>>,
 }
@@ -313,6 +316,7 @@ impl Doc {
             wardrobe: Wardrobe::default(),
             owners: Vec::new(),
             initials: HashMap::new(),
+            signs: HashMap::new(),
             made: HashMap::default(),
         }
     }
@@ -737,7 +741,7 @@ type Now = (u64, u64, (u64, u32, u32));
 /// The number that styles know `::before` by, or `::after`.
 fn beside(vm: &mut Vm, i: usize) -> u16 {
     let which = kobo_dom::select::PseudoElement {
-        name: ["before", "after"][i].into(),
+        name: ["before", "after", "marker"][i].into(),
         arg: None,
     };
     cascade::pseudo(vm, &Rc::new(which))
@@ -1345,9 +1349,25 @@ impl Work<'_> {
             self.b.rec_mut(n).make(i, id);
         }
         let list = &outer.list;
-        let marks = outer.look.display == kobo_flow::style::Display::ListItem && list.inside;
-        let text = marks.then(|| lists::mark(self.vm, n, &list.kind)).flatten();
+        let is_item = outer.look.display == Display::ListItem;
+        let sign = (is_item && which & 8 != 0).then(|| self.sign(n, outer));
+        let marks = is_item && list.inside;
+        let text = match sign.as_ref().map(|s| &s.says) {
+            _ if !marks => None,
+            Some(lists::Says::Text(t)) => Some(t.clone()),
+            Some(lists::Says::Nothing) => None,
+            _ => lists::mark(self.vm, n, &list.kind),
+        };
+        let look = sign.as_ref().map_or(&outer.text, |s| &s.dress.text).clone();
         let had = self.b.rec(n).and_then(|r| r.made()[2]);
+        let Some(d) = self.doc_of(n) else { return };
+        match sign {
+            Some(s) => _ = d.signs.insert(n, s),
+            None => _ = d.signs.remove(&n),
+        }
+        if which & 8 == 0 && !self.b.counted.is_empty() {
+            self.b.counted.remove(&(n, 2));
+        }
         let Some(d) = self.doc_of(n) else { return };
         let id = match (text, had) {
             (None, None) => None,
@@ -1357,12 +1377,48 @@ impl Work<'_> {
             }
             (Some(t), Some(id)) => {
                 d.flow.set_kind(id, Kind::Text(t.into()));
-                d.flow.set_look(id, outer.text.clone());
+                d.flow.set_look(id, look);
                 Some(id)
             }
-            (Some(t), None) => Some(d.add(Kind::Text(t.into()), outer.text.clone(), (n, 3))),
+            (Some(t), None) => Some(d.add(Kind::Text(t.into()), look, (n, 3))),
         };
         self.b.rec_mut(n).make(2, id);
+    }
+    /// The mark of an item that has styles of its own.
+    fn sign(&mut self, n: NodeId, outer: &Rc<Dress>) -> lists::Sign {
+        let which = beside(self.vm, 2);
+        let rules = cascade::moving(self.vm, (n, which));
+        let doc = page(self.vm).dom.node(n).doc;
+        let mut dress = outer.clone();
+        if let Some(mut d) = self.b.docs.remove(&doc) {
+            dress = look::dress(
+                self.vm,
+                &mut d.wardrobe,
+                &mut d.flow,
+                (n, which),
+                Trade::Pseudo,
+                &rules,
+                Some(outer),
+                None,
+            );
+            self.b.docs.insert(doc, d);
+        }
+        self.b.counted.remove(&(n, 2));
+        let says = match &*dress.content {
+            "" | "normal" => lists::Says::Usual,
+            "none" => lists::Says::Nothing,
+            t if counters::is_counted(t) => {
+                // It is written once all that is before it is there.
+                self.b.counted.insert((n, 2), dress.clone());
+                lists::Says::Text(String::new())
+            }
+            t => {
+                let dom = &page(self.vm).dom;
+                let text = content(dom, n, within(dom, t));
+                text.map_or(lists::Says::Usual, |t| lists::Says::Text(bounded(dom, t)))
+            }
+        };
+        lists::Sign { dress, says }
     }
     fn dress_made(
         &mut self,

@@ -270,7 +270,8 @@ fn connect(vm: &mut Vm, v: Value) -> Res<()> {
     let is_bad = url
         .port
         .is_some_and(|p| crate::fetch::load::BAD_PORTS.contains(&p));
-    if !shell(vm).sockets() || is_open_to_all || is_bad {
+    let is_ours = crate::csp::may_use_here(vm, crate::csp::What::Connect, &url.href(), false);
+    if !shell(vm).sockets() || is_open_to_all || is_bad || !is_ours {
         return lose(vm, o);
     }
     let r = vm.realm();

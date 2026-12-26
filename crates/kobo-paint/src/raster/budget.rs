@@ -10,7 +10,7 @@ use super::area::{Area, Space};
 use super::bands::bounds;
 use super::border::thick;
 use super::outline::Round;
-use super::{shadow, FINE, SOME};
+use super::{shadow, Blend, FINE, SOME};
 use crate::scene::{Brush, Item, Layer, LineStyle, Shape};
 
 /// So often the pixels of a screen may be painted over, all in all, before
@@ -234,7 +234,7 @@ fn kind(layer: &Layer, space: &Space) -> Kind {
     let is_own = layer.opacity.is_some_and(|o| o < 1.0)
         || layer.filter.is_some()
         || layer.mask.is_some()
-        || layer.multiply;
+        || layer.blend != Blend::Normal;
     if spreads || is_own {
         return Kind::Own { spreads };
     }

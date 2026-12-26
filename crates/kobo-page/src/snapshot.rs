@@ -475,6 +475,7 @@ fn element(vm: &mut Vm, n: NodeId, work: &mut Vec<Work>, out: &mut String) {
     }
     let is_link = html && matches!(local, "a" | "area");
     let is_control = html && matches!(local, "input" | "select" | "textarea" | "button");
+    let is_secret = is_control && crate::control::is_secret(page(vm), n);
     let button = html && local == "button";
     let form = is_control.then(|| form_around(vm, n)).flatten();
     let p = page(vm);
@@ -512,7 +513,7 @@ fn element(vm: &mut Vm, n: NodeId, work: &mut Vec<Work>, out: &mut String) {
                 own_name = Some(a.value.to_str());
                 true
             }
-            "value" => local == "input" && shown.value.is_some(),
+            "value" => is_secret || (local == "input" && shown.value.is_some()),
             "checked" => shown.checked.is_some(),
             "selected" => shown.selected.is_some(),
             "disabled" => is_control,
@@ -529,7 +530,11 @@ fn element(vm: &mut Vm, n: NodeId, work: &mut Vec<Work>, out: &mut String) {
     if let Some(label) = label {
         attribute(out, "aria-label", &Text::from(label.as_str()));
     }
-    if let Some(value) = shown.value.as_ref().filter(|_| local == "input") {
+    if let Some(value) = shown
+        .value
+        .as_ref()
+        .filter(|_| local == "input" && !is_secret)
+    {
         attribute(out, "value", value);
     }
     for (on, name) in [

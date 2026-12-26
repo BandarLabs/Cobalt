@@ -727,6 +727,61 @@ fn columns_are_about_as_high_as_each_other() {
 }
 
 #[test]
+fn a_paragraph_goes_on_in_the_next_column() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::Auto, Len::ZERO],
+        ..block()
+    });
+    let wrap = p.add(p.root, block());
+    let first = p.add(wrap, sized(10.0, 20.0));
+    let text = p.add(wrap, block());
+    let t = p.put(text, Kind::Text("aaaa bbbb cccc dddd eeee".into()), along());
+    for _ in 0..2 {
+        assert_eq!(p.at(first), [0.0, 0.0, 10.0, 20.0]);
+        // Two lines go below the box, and the others beside both.
+        let lines = p.lines(t);
+        let at: Vec<[f32; 2]> = lines.iter().map(|l| [l[0], l[1]]).collect();
+        assert_eq!(
+            at,
+            [
+                [0.0, 20.0],
+                [0.0, 30.0],
+                [50.0, 0.0],
+                [50.0, 10.0],
+                [50.0, 20.0]
+            ]
+        );
+        assert_eq!(p.at(p.root)[3], 40.0);
+        let between = p.flow.between_columns(p.root).to_vec();
+        assert_eq!(between, [[50.0, 0.0, 40.0]]);
+        // Another layout begins with what was there before it was divided.
+        p.flow.set_view([100.0, 300.0]);
+    }
+}
+
+#[test]
+fn lines_go_along_the_edge_of_a_shape_at_the_side() {
+    let mut p = Page::new(block());
+    let mut s = sized(40.0, 40.0);
+    s.float = Float::Left;
+    // A triangle whose long side goes from the upper right to the lower left.
+    s.around = Some(Rc::new(Around {
+        shape: AroundShape::Polygon(vec![
+            [[0.0, 0.0], [0.0, 0.0]],
+            [[0.0, 1.0], [0.0, 0.0]],
+            [[0.0, 0.0], [0.0, 1.0]],
+        ]),
+        within: 0,
+        margin: 0.0,
+    }));
+    p.add(p.root, s.clone());
+    let t = p.text(p.root, "aaaaa bbbbb ccccc");
+    let at: Vec<f32> = p.lines(t).iter().map(|l| l[0]).collect();
+    assert_eq!(at, [40.0, 30.0, 20.0]);
+}
+
+#[test]
 fn how_far_the_contents_reach_leaves_out_what_is_cut_off() {
     let mut p = Page::new(block());
     let mut s = sized(20.0, 20.0);

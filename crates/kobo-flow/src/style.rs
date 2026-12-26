@@ -597,6 +597,16 @@ pub struct Style {
     /// Columns of text: how many, and how wide.
     pub columns: Option<(Option<u16>, Option<f32>)>,
     pub column_span_all: bool,
+    /// What lines go around in place of the box of a float.
+    pub around: Option<Rc<Around>>,
+    /// It is not divided between columns.
+    pub unbroken: bool,
+    /// So many lines of a paragraph are at least at the end of a column, and at
+    /// the start of the next. 0 is for what is said around it, which is 2 if
+    /// nothing is.
+    pub kept: [u16; 2],
+    /// Columns of a height that is told are filled one after the other.
+    pub fills: bool,
     /// Between rows, and between columns.
     pub gap: [Len; 2],
     pub tracks: Option<Rc<Tracks>>,
@@ -612,6 +622,73 @@ pub struct Style {
     pub framed: bool,
     /// It is such a title.
     pub title: bool,
+}
+/// `shape-outside`. Lengths are so many pixels and a share of the whole.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Around {
+    pub shape: AroundShape,
+    /// The box it is in: that with the margin, the border, the padding or
+    /// nothing around it, from 0 to 3.
+    pub within: usize,
+    pub margin: f32,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum AroundShape {
+    Box,
+    /// So far from the top, the right, the bottom and the left.
+    Inset([[f32; 2]; 4]),
+    /// The radii, `None` for as far as the nearest side, and the middle.
+    Ellipse([Option<[f32; 2]>; 2], [[f32; 2]; 2], bool),
+    Polygon(Vec<[[f32; 2]; 2]>),
+}
+impl Around {
+    /// Where its corners are for a box that is that large with its margin.
+    pub(crate) fn form(&self, whole: [f32; 2], edges: [[f32; 4]; 3]) -> crate::floats::Form {
+        let mut inner = [0.0; 4];
+        for e in &edges[..self.within.min(3)] {
+            for (i, x) in inner.iter_mut().enumerate() {
+                *x += e[i];
+            }
+        }
+        let [x, y] = [inner[3], inner[0]];
+        let w = (whole[0] - inner[1] - inner[3]).max(0.0);
+        let h = (whole[1] - inner[0] - inner[2]).max(0.0);
+        let of = |l: &[f32; 2], whole: f32| l[0] + l[1] * whole;
+        let square = |[t, r, b, l]: [f32; 4]| {
+            let (r, b) = ((w - r).max(l), (h - b).max(t));
+            vec![[l, t], [r, t], [r, b], [l, b]]
+        };
+        let mut corners = match &self.shape {
+            AroundShape::Box => square([0.0; 4]),
+            AroundShape::Inset(s) => {
+                square([of(&s[0], h), of(&s[1], w), of(&s[2], h), of(&s[3], w)])
+            }
+            AroundShape::Polygon(p) => p.iter().map(|p| [of(&p[0], w), of(&p[1], h)]).collect(),
+            AroundShape::Ellipse(radii, at, is_circle) => {
+                let c = [of(&at[0], w), of(&at[1], h)];
+                let near = [c[0].min(w - c[0]).abs(), c[1].min(h - c[1]).abs()];
+                let both = w.hypot(h) / std::f32::consts::SQRT_2;
+                let r: [f32; 2] = match is_circle {
+                    true => [radii[0].map_or(near[0].min(near[1]), |r| of(&r, both)); 2],
+                    false => [0, 1].map(|i| radii[i].map_or(near[i], |r| of(&r, [w, h][i]))),
+                };
+                // So many corners look round to lines of text.
+                const CORNERS: usize = 32;
+                let one = |i: usize| {
+                    let (s, k) = (i as f32 * std::f32::consts::TAU / CORNERS as f32).sin_cos();
+                    [c[0] + r[0] * k, c[1] + r[1] * s]
+                };
+                (0..CORNERS).map(one).collect()
+            }
+        };
+        for c in &mut corners {
+            *c = [c[0] + x, c[1] + y];
+        }
+        crate::floats::Form {
+            corners,
+            margin: self.margin,
+        }
+    }
 }
 /// Where lines end, among the places where they may.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -685,6 +762,10 @@ impl Default for Style {
             caption_below: false,
             columns: None,
             column_span_all: false,
+            unbroken: false,
+            kept: [0; 2],
+            fills: false,
+            around: None,
             gap: [Len::Auto; 2],
             tracks: None,
             ignores_contents: [false; 2],

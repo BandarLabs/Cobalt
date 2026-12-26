@@ -8,8 +8,9 @@ use super::decl;
 use super::media::{self, Named};
 use super::registry::Registered;
 use super::rules::{Rule, Rules, Sheet, What};
-use super::speaks::{class_name, id_name, kind_name, Name, Speaks};
+use super::speaks::{attr_name, class_name, id_name, kind_name, names_of, Name, Speaks};
 use kobo_dom::select::{Comb, Part as Piece, PseudoElement, Selector, SelectorList};
+use kobo_dom::{Dom, NodeId};
 use kobo_js::shape::QuickMap;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -58,6 +59,14 @@ impl Entry {
 pub struct Candidate {
     pub entry: u32,
     needs: [u32; 3],
+    /// The marks of what the element itself must have, see [`marks_of`].
+    own: u64,
+}
+impl Candidate {
+    /// Whether an element with these marks may have all it must have.
+    pub fn may_be(&self, marks: u64) -> bool {
+        self.own & !marks == 0
+    }
 }
 const NOTHING: u32 = u32::MAX;
 /// Names, folded into few bits: one that is not in it is surely not there.
@@ -80,6 +89,39 @@ impl Bloom {
     pub fn may_fit(&self, c: &Candidate) -> bool {
         c.needs.iter().all(|&p| p == NOTHING || self.has(p))
     }
+}
+/// One bit for a name. Two names may share one, so a bit that is missing says
+/// more than one that is there.
+fn mark(n: Name) -> u64 {
+    1 << (n.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58)
+}
+/// The names of an element, of its classes, its id and all its attributes as
+/// marks. Most rules in the same drawer ask for one more of these that is not
+/// there, and this tells so without a look at the selector.
+pub fn marks_of(dom: &Dom, n: NodeId, names: &mut Vec<Name>) -> u64 {
+    names_of(dom, n, names);
+    let own = names.iter().fold(0, |all, n| all | mark(*n));
+    let attrs = dom.element(n).into_iter().flat_map(|e| &e.attrs);
+    attrs.fold(own, |all, a| all | mark(attr_name(&a.name.local)))
+}
+/// What a compound asks of the element itself, as marks.
+fn asked(compound: &[Piece]) -> u64 {
+    compound.iter().fold(0, |all, p| {
+        all | match p {
+            Piece::Id(t) => mark(id_name(t.loose_key())),
+            Piece::Class(t) => mark(class_name(t.loose_key())),
+            Piece::Type { lower, .. } => mark(kind_name(lower)),
+            Piece::Attr(a) => mark(attr_name(a.lower())),
+            // What every one of them asks for.
+            Piece::Is(l) | Piece::Where(l) => {
+                let each = l.all.iter().filter(|s| !s.is_invalid());
+                each.map(|s| asked(s.subject()))
+                    .reduce(|a, b| a & b)
+                    .unwrap_or(0)
+            }
+            _ => 0,
+        }
+    })
 }
 /// Names that a selector asks for on ancestors, up to three.
 fn needs(s: &Selector) -> [u32; 3] {
@@ -129,6 +171,8 @@ pub struct Index {
     pub features: Vec<Rc<Rule>>,
     /// `@position-try` rules by their names.
     pub tries: HashMap<String, Rc<Rule>>,
+    /// The `@counter-style` rules.
+    pub counts: HashMap<String, Rc<Rule>>,
     /// `@keyframes` by name.
     pub frames: HashMap<String, Rc<Rule>>,
     /// Some of the rules are in `@container`.
@@ -156,6 +200,7 @@ impl Default for Index {
             faces: Vec::new(),
             features: Vec::new(),
             tries: HashMap::new(),
+            counts: HashMap::new(),
             frames: HashMap::new(),
             asks: false,
             speaks: Speaks::default(),
@@ -302,6 +347,9 @@ impl Builder<'_> {
                     What::PositionTry { name, .. } => {
                         self.index.tries.insert(name.clone(), r.clone());
                     }
+                    What::CounterStyle { name, .. } => {
+                        self.index.counts.insert(name.borrow().clone(), r.clone());
+                    }
                     What::Keyframes { name, .. } => {
                         self.index.frames.insert(name.borrow().clone(), r.clone());
                     }
@@ -392,6 +440,7 @@ impl Builder<'_> {
             let c = Candidate {
                 entry,
                 needs: needs(s),
+                own: asked(subject),
             };
             let mut pick: Option<&mut Vec<Candidate>> = None;
             if s.parts.iter().any(|p| matches!(p, Piece::Slotted(_))) {

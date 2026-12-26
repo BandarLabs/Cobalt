@@ -589,14 +589,14 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
         "ln" => numeric(cur, &[Number, Length], None, false),
         "angle" => numeric(cur, &[Angle], None, false),
         // A bare zero has always been let through as an angle here.
-        "angle0" => match cur.peek()? {
+        "angle0" | "ap" => match cur.peek()? {
             Token::Number(n) if n.value == 0.0 => {
                 cur.at += 1;
                 Some("0deg".into())
             }
+            _ if k == "ap" => numeric(cur, &[Angle, Percent], None, false),
             _ => numeric(cur, &[Angle], None, false),
         },
-        "ap" => numeric(cur, &[Angle, Percent], None, false),
         "time" => numeric(cur, &[Time], None, false),
         "time+" => numeric(cur, &[Time], zero, false),
         "resolution" => numeric(cur, &[Resolution], zero, false),
@@ -1184,6 +1184,11 @@ mod tests {
             Some("linear-gradient(to right, red, 10%, rgb(0, 0, 255) 50% 60%)")
         );
         assert_eq!(text("<image>", "linear-gradient(red blue)"), None);
+        // Around a circle the bare zero that most write is one as well.
+        assert_eq!(
+            text("<image>", "conic-gradient(red 0 50%, blue 0)").as_deref(),
+            Some("conic-gradient(red 0deg 50%, blue 0deg)")
+        );
     }
 
     #[test]

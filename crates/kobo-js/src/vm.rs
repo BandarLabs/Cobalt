@@ -534,6 +534,9 @@ pub struct Vm {
     /// more than it asks for itself.
     pub(crate) late_exports: bool,
     pub on_import: Option<fn(&mut Vm, Import) -> Res<()>>,
+    /// Asked before `eval`, `Function` and the like make a script of a text.
+    /// Without one they always may.
+    pub on_text: Option<fn(&mut Vm) -> bool>,
     /// Given a module's `import.meta` when it is first asked for, with what
     /// the module's imports are resolved against.
     pub on_meta: Option<fn(&mut Vm, Obj, &str) -> Res<()>>,
@@ -669,6 +672,7 @@ impl Vm {
             loader: None,
             late_exports: false,
             on_import: None,
+            on_text: None,
             on_meta: None,
             thrown: None,
             registry: std::collections::HashMap::new(),

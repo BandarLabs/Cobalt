@@ -2,7 +2,8 @@
 //! column, which is then cut between blocks and lines.
 
 use crate::block::Run;
-use crate::{text, Flow, Fragment, Id};
+use crate::style::{Display, Overflow};
+use crate::{text, Done, Flow, Fragment, Id, Kind};
 
 impl Flow {
     pub(crate) fn columns(&mut self, run: &mut Run, id: Id, kids: &[Id]) {
@@ -10,6 +11,9 @@ impl Flow {
         let Some((count, width)) = look.columns else {
             return;
         };
+        if let Some(r) = &mut self.node_mut(id).rare {
+            r.between = Vec::new();
+        }
         let gap = self
             .len(look.gap[1], Some(run.line))
             .unwrap_or(look.font.size)
@@ -54,42 +58,14 @@ impl Flow {
         let bottom = run.next_y();
         run.line = whole;
         let block = run.mode.block();
-        // A piece of text goes as far as its line does.
-        let around = |flow: &Flow, id: Id| {
-            let look = &flow.node(id).look;
-            let m = text::metrics(&*flow.fonts, look);
-            let line = text::line_height(&*flow.fonts, look);
-            let more = ((line - m.ascent - m.descent) / 2.0).max(0.0);
-            move |f: &Fragment| match f.size[block] > 0.0 {
-                true => (f.at[1] - more, f.at[1] + f.size[block] + more),
-                false => (f.at[1], f.at[1]),
-            }
-        };
-        // The pieces that stay whole, as where each begins and ends.
-        let mut pieces: Vec<(f32, f32)> = Vec::new();
-        for &id in &run.placed[before..] {
-            let p = &self.node(id).place;
-            if self.is_in_lines(id) {
-                pieces.extend(p.fragments.iter().map(around(self, id)));
-            } else if !self.node(id).look.is_out() {
-                pieces.push((p.at[1], p.at[1] + p.size[block]));
-            }
-        }
-        pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // Pieces side by side go together.
-        let mut rows: Vec<(f32, f32)> = Vec::new();
-        for p in pieces {
-            match rows.last_mut() {
-                Some(r) if p.0 < r.1 - 0.5 => r.1 = r.1.max(p.1),
-                _ => rows.push(p),
-            }
-        }
+        let fills = self.node(run.owner).look.fills;
+        let (parts, rows) = self.parts(run, before);
         let split = |height: f32| {
             let mut starts = vec![top];
             for r in &rows {
                 let from = *starts.last().unwrap_or(&top);
-                if r.1 - from > height + 0.01 && r.0 > from {
-                    starts.push(r.0);
+                if r[1] - from > height + 0.01 && r[0] > from {
+                    starts.push(r[0]);
                 }
             }
             starts
@@ -101,7 +77,7 @@ impl Flow {
         };
         // The lowest height at which all go into so many columns: it is one at
         // which some piece ends.
-        let tallest = rows.iter().map(|r| r.1 - r.0).fold(0.0, f32::max);
+        let tallest = rows.iter().map(|r| r[1] - r[0]).fold(0.0, f32::max);
         let (mut low, mut high) = (height.max(tallest), total);
         for _ in 0..24 {
             if high - low < 0.5 {
@@ -116,35 +92,212 @@ impl Flow {
         if split(low).len() <= n {
             high = low;
         }
+        if let Some(h) = run.base.filter(|h| *h > 0.0 && fills) {
+            high = h;
+        }
         let starts = split(high);
         let shift = |y: f32| {
-            let c = starts.iter().rposition(|s| *s <= y + 0.01).unwrap_or(0);
-            (c as f32 * (each + gap), top - starts[c])
+            let c = starts.partition_point(|s| *s <= y + 0.01).max(1) - 1;
+            [c as f32 * (each + gap), top - starts[c]]
         };
         let mut end = top;
-        for &id in &run.placed[before..] {
-            let line = self.is_in_lines(id).then(|| around(self, id));
+        // How far each part has gone, for those that are measured from it.
+        let mut gone: Vec<[f32; 2]> = Vec::with_capacity(parts.len());
+        for part in &parts {
+            let id = part.id;
+            let up = part.up.map_or([0.0; 2], |i| gone[i]);
+            let line = self.is_in_lines(id).then(|| self.around(id, block));
             let is_out = self.node(id).look.is_out();
+            let by = |y: f32| {
+                let [a, b] = shift(part.from + y);
+                [a - up[0], b - up[1]]
+            };
             let p = &mut self.node_mut(id).place;
+            let mut own = up;
             if let Some(line) = line {
                 for f in &mut p.fragments {
-                    let (x, y) = shift(f.at[1]);
+                    // Its middle, as its edges are rounded.
+                    let [a, b] = line(f);
+                    let [x, y] = by((a + b) / 2.0);
                     f.at = [f.at[0] + x, f.at[1] + y];
                     f.base += y;
-                    end = end.max(line(f).1);
+                    end = end.max(part.from + up[1] + line(f)[1]);
                 }
             } else if is_out {
                 // It is put where it goes later on.
-                let (x, y) = shift(p.still[1]);
+                let [x, y] = by(p.still[1]);
                 p.still = [p.still[0] + x, p.still[1] + y];
             } else {
-                let (x, y) = shift(p.at[1]);
+                let at = part.from + p.at[1];
+                own = shift(at);
+                let [x, y] = by(p.at[1]);
                 p.at = [p.at[0] + x, p.at[1] + y];
-                end = end.max(p.at[1] + p.size[block]);
+                let mut high = p.size[block];
+                // Its first piece is the one that has its background.
+                let next = starts.get(starts.partition_point(|s| *s <= at + 0.01));
+                if let Some(next) = next.filter(|s| part.divided && **s < at + high - 0.01) {
+                    high = next - at;
+                    p.size[block] = high;
+                    // What is in it was moved, so another time it is to be laid
+                    // out anew and not taken as it is.
+                    if let Some(Done::InFlow(_, out)) = self.node_mut(id).done.as_deref_mut() {
+                        out.mixed = true;
+                    }
+                }
+                end = end.max(at + own[1] + high);
             }
+            gone.push(own);
         }
-        run.y = top + high.min((end - top).max(0.0));
+        let high = high.min((end - top).max(0.0));
+        let between = (1..starts.len()).map(|c| [c as f32 * (each + gap) - gap / 2.0, top, high]);
+        let between: Vec<_> = between.collect();
+        if !between.is_empty() {
+            self.node_mut(run.owner).rare().between.extend(between);
+        }
+        run.y = top + high;
         run.strut = Default::default();
         run.mixed = true;
     }
+    /// How far up and down a piece of text goes: as far as its line does.
+    fn around(&self, id: Id, block: usize) -> impl Fn(&Fragment) -> [f32; 2] {
+        let look = &self.node(id).look;
+        let m = text::metrics(&*self.fonts, look);
+        let line = text::line_height(&*self.fonts, look);
+        // Lines may be closer together than the letters of the font are high.
+        let more = ((line - m.ascent - m.descent) / 2.0).max(-0.4 * (m.ascent + m.descent));
+        move |f: &Fragment| match f.size[block] > 0.0 {
+            true => [f.at[1] - more, f.at[1] + f.size[block] + more],
+            false => [f.at[1], f.at[1]],
+        }
+    }
+    /// All that is to be moved, each after what it is measured from, and the
+    /// pieces that stay whole, as where each begins and ends.
+    fn parts(&mut self, run: &Run, before: usize) -> (Vec<Part>, Vec<[f32; 2]>) {
+        let block = run.mode.block();
+        let part = |id: Id, up: Option<usize>, from: f32| Part {
+            id,
+            up,
+            from,
+            divided: false,
+            lined: false,
+        };
+        let all = run.placed[before..].iter();
+        let mut parts: Vec<Part> = all.map(|&id| part(id, None, 0.0)).collect();
+        let mut rows: Vec<[f32; 2]> = Vec::new();
+        let mut next = 0;
+        while next < parts.len() {
+            let Part { id, from, .. } = parts[next];
+            next += 1;
+            let p = &self.node(id).place;
+            if self.is_in_lines(id) {
+                // Those that fill a block have been taken with it.
+                if parts[next - 1].up.is_none_or(|u| !parts[u].lined) {
+                    rows.extend(p.fragments.iter().map(self.around(id, block)));
+                }
+                continue;
+            }
+            if self.node(id).look.is_out() {
+                continue;
+            }
+            let at = from + p.at[1];
+            let whole = [at, at + p.size[block]];
+            let kids = match self.is_divided(id, run) {
+                true => self.held_by(id),
+                false => Vec::new(),
+            };
+            if kids.is_empty() {
+                let up = parts[next - 1].up;
+                let is_taken = up.is_some_and(|u| parts[u].lined);
+                if !is_taken {
+                    rows.push(whole);
+                }
+                continue;
+            }
+            let in_lines = |k: &Id| self.is_in_lines(*k) || self.is_inline(*k);
+            let is_lined = kids.iter().all(in_lines);
+            if is_lined {
+                let mut lines: Vec<[f32; 2]> = Vec::new();
+                for &k in &kids {
+                    let p = &self.node(k).place;
+                    match self.is_in_lines(k) {
+                        true => lines.extend(p.fragments.iter().map(self.around(k, block))),
+                        false => lines.push([p.at[1], p.at[1] + p.size[block]]),
+                    }
+                }
+                let mut lines = together(lines);
+                // The first few and the last few stay together.
+                let around = self.node(run.owner).look.kept;
+                let own = self.node(id).look.kept;
+                let [first, last] = [0, 1].map(|i| match (own[i], around[i]) {
+                    (0, 0) => 2,
+                    (0, n) | (n, _) => usize::from(n),
+                });
+                match lines.len() {
+                    n if n < first + last => lines = vec![[0.0, whole[1] - at]],
+                    n => {
+                        lines[n - last][1] = lines[n - 1][1];
+                        lines.truncate(n - last + 1);
+                        lines[first - 1][0] = lines[0][0];
+                        lines.drain(..first - 1);
+                    }
+                }
+                rows.extend(lines.iter().map(|l| [at + l[0], at + l[1]]));
+            }
+            parts[next - 1].divided = true;
+            parts[next - 1].lined = is_lined;
+            parts.extend(kids.into_iter().map(|k| part(k, Some(next - 1), at)));
+        }
+        (parts, together(rows))
+    }
+    /// Whether what is in a block may go to more than one column.
+    fn is_divided(&self, id: Id, run: &Run) -> bool {
+        let n = self.node(id);
+        let look = &n.look;
+        matches!(n.kind, Kind::Box | Kind::Anonymous)
+            && matches!(look.display, Display::Block | Display::ListItem)
+            && matches!(n.done(), Some(Done::InFlow(..)))
+            && look.overflow == [Overflow::Visible; 2]
+            && look.mode == run.mode
+            && !(look.mode.vertical || look.mode.reversed)
+            && !look.unbroken
+            && !look.floats()
+            && !n.kids.iter().any(|&k| self.node(k).look.floats())
+    }
+    /// What is measured from the corner of a block.
+    fn held_by(&mut self, id: Id) -> Vec<Id> {
+        let mut out = Vec::new();
+        let mut work: Vec<Id> = self.flow_boxes(id).iter().rev().copied().collect();
+        while let Some(k) = work.pop() {
+            if self.node(k).place.holder == id || self.node(k).look.is_out() {
+                out.push(k);
+            }
+            if self.is_in_lines(k) {
+                work.extend(self.node(k).kids.iter().rev());
+            }
+        }
+        out
+    }
+}
+/// Something that goes to a column.
+struct Part {
+    id: Id,
+    /// The part that it is measured from, and how far down that is.
+    up: Option<usize>,
+    from: f32,
+    /// What is in it goes by itself.
+    divided: bool,
+    /// All that is in it stands on lines.
+    lined: bool,
+}
+/// Pieces side by side go together.
+fn together(mut pieces: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    pieces.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut rows: Vec<[f32; 2]> = Vec::new();
+    for p in pieces {
+        match rows.last_mut() {
+            Some(r) if p[0] < r[1] - 0.5 => r[1] = r[1].max(p[1]),
+            _ => rows.push(p),
+        }
+    }
+    rows
 }

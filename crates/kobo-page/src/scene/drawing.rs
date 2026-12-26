@@ -5,8 +5,11 @@
 //! are used. The one who draws knows nothing of all that, so it is worked in
 //! here.
 
+mod ended;
+mod foreign;
+
 use super::pictures::{Art, Gallery, Of};
-use super::skin::{get, id as number_of, Moves, P};
+use super::skin::{get, id as number_of, Moves, Stencil, P};
 use crate::css::{cascade, hints, props};
 use crate::page::page;
 use kobo_dom::tree::Data;
@@ -59,12 +62,53 @@ const MOST: usize = 4 << 20;
 
 /// An `svg` element as a file, drawn that large.
 pub fn write(vm: &mut Vm, root: NodeId, size: [f32; 2]) -> String {
-    let mut out = String::new();
+    whole(vm, vec![Work::Node(root, true)], size, "", Vec::new())
+}
+/// A drawing that covers what is seen of a box of that size through elements
+/// of the page. `None` if there are none of these names: then all is seen.
+pub fn stencil(vm: &mut Vm, from: NodeId, s: &Stencil, size: [f32; 2]) -> Option<String> {
+    let dom = &page(vm).dom;
+    let tree = dom.root(from);
+    let mut named = Vec::new();
+    let mut looks = String::new();
+    for (name, tag, by) in [
+        (&s.mask, "mask", "mask"),
+        (&s.clip, "clipPath", "clip-path"),
+    ] {
+        let Some(name) = name else { continue };
+        let n = dom.by_id(tree, &(&**name).into());
+        if n.and_then(|n| dom.local(n)).is_some_and(|l| &**l == tag) {
+            named.push((from, format!("#{name}")));
+            attribute(by, &format!("url(#{name})"), &mut looks);
+        }
+    }
+    if named.is_empty() {
+        return None;
+    }
+    let [w, h] = size;
+    let cover = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+         xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{w}\" height=\"{h}\">\
+         <rect width=\"{w}\" height=\"{h}\" fill=\"#fff\"{looks}/>{END}"
+    );
+    Some(whole(vm, Vec::new(), size, &cover, named)).filter(|t| !t.is_empty())
+}
+/// Writes elements, and after them whatever they name, after what is there.
+fn whole(
+    vm: &mut Vm,
+    mut work: Vec<Work>,
+    size: [f32; 2],
+    before: &str,
     // Everything that is named and not in here, each once.
-    let mut named: Vec<(NodeId, String)> = Vec::new();
+    mut named: Vec<(NodeId, String)>,
+) -> String {
+    let moving = match work.first() {
+        Some(Work::Node(root, _)) => ended::named(&page(vm).dom, *root),
+        _ => ended::Named::new(),
+    };
+    let mut out = String::from(before);
     let mut files: Vec<String> = Vec::new();
     let mut here: HashSet<NodeId> = HashSet::new();
-    let mut work = vec![Work::Node(root, true)];
     let mut next = 0;
     let mut more = String::new();
     loop {
@@ -76,10 +120,11 @@ pub fn write(vm: &mut Vm, root: NodeId, size: [f32; 2]) -> String {
                     node(
                         vm,
                         n,
-                        (top && n == root).then_some(size),
+                        top.then_some(size),
                         &mut out,
                         &mut work,
                         &mut named,
+                        &moving,
                     );
                 }
             }
@@ -115,7 +160,7 @@ pub fn write(vm: &mut Vm, root: NodeId, size: [f32; 2]) -> String {
     }
     let mut inner = String::new();
     for f in files {
-        let doc = page(vm).main_doc();
+        let doc = crate::frame::popup::front_doc(page(vm));
         let base = crate::document::base_url(vm, doc);
         let Some(url) = crate::url::Url::parse(&f, crate::url::Url::parse(&base, None).as_ref())
         else {
@@ -170,6 +215,7 @@ fn node(
     out: &mut String,
     work: &mut Vec<Work>,
     named: &mut Vec<(NodeId, String)>,
+    moving: &ended::Named,
 ) {
     let p = page(vm);
     let e = match &p.dom.node(n).data {
@@ -186,23 +232,34 @@ fn node(
     let tag = e.name.local.to_string();
     if matches!(
         &*tag,
-        "script" | "style" | "foreignObject" | "title" | "desc" | "metadata" | "animate" | "set"
+        "script" | "style" | "title" | "desc" | "metadata" | "animate" | "set"
     ) || tag.starts_with("animate")
     {
         return;
     }
+    let is_foreign = tag == "foreignObject";
     let attrs: Vec<(String, String)> = e
         .attrs
         .iter()
         .map(|a| (a.name.local.to_string(), a.value.to_str().to_string()))
         .collect();
+    if is_foreign && foreign::has_other(vm, n) {
+        return;
+    }
+    // Things that move are shown as they are when they have stopped.
+    let ended = ended::of(vm, n, moving);
+    let is_ended = |name: &str| ended.iter().any(|e| e.0 == name);
     let k = (n, 0);
     let set = cascade::names(vm, k);
-    if size.is_none() && set.has(number_of(P::Display)) && &*get(vm, k, P::Display) == "none" {
+    if size.is_none()
+        && set.has(number_of(P::Display))
+        && !is_ended("display")
+        && &*get(vm, k, P::Display) == "none"
+    {
         return;
     }
     out.push('<');
-    out.push_str(&tag);
+    out.push_str(if is_foreign { "g" } else { &tag });
     if let Some([w, h]) = size {
         out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
         out.push_str(" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
@@ -220,6 +277,8 @@ fn node(
             || name.starts_with("data-")
             || name.contains(':')
             || is_styled(name)
+            || is_ended(name)
+            || is_foreign
             || (size.is_some() && matches!(&**name, "width" | "height" | "x" | "y"));
         if left
             || !name
@@ -263,7 +322,7 @@ fn node(
     }
     for &(i, name) in drawn() {
         let top = size.is_some() && PASSED.contains(&name);
-        if !(top || set.has(i)) {
+        if !(top || set.has(i)) || is_ended(name) {
             continue;
         }
         let mut v = cascade::value(vm, k, i).to_string();
@@ -282,7 +341,7 @@ fn node(
             name,
             "opacity" | "filter" | "mask" | "clip-path" | "transform-origin"
         );
-        if size.is_some() && of_boxes && !v.contains("url(") {
+        if size.is_some() && of_boxes && (name == "clip-path" || !v.contains("url(")) {
             continue;
         }
         if let Some(a) = v.find("url(\"").filter(|_| v.contains('#')) {
@@ -295,14 +354,42 @@ fn node(
             };
             wanted(n, &v, named);
         }
+        // Whoever draws knows only the older ways of writing a color.
+        if ["color(", "lab(", "lch(", "oklab(", "oklch("]
+            .iter()
+            .any(|f| v.starts_with(f))
+        {
+            if let Some(c) = super::read::color(&v) {
+                let [r, g, b, a] = c.0;
+                v = format!("rgba({r}, {g}, {b}, {})", f32::from(a) / 255.0);
+            }
+        }
         if name == "stroke-dasharray" || name == "stroke-width" || name == "stroke-dashoffset" {
             v = v.replace("px", "");
         }
         attribute(name, &v, out);
     }
+    // What the attribute is called stands for many properties by now.
+    if size.is_none() && set.has(number_of(P::MaskImage)) {
+        let v = get(vm, k, P::MaskImage);
+        let id = v.split_once("url(\"").and_then(|r| r.1.split_once('"'));
+        if let Some((_, id)) = id.and_then(|r| r.0.split_once('#')) {
+            let v = format!("url(#{id})");
+            wanted(n, &v, named);
+            attribute("mask", &v, out);
+        }
+    }
+    for (name, value) in ended.iter().filter(|e| e.0 != "transform") {
+        if value.contains("url(") {
+            wanted(n, value, named);
+        }
+        attribute(name, value, out);
+    }
     let moves = [P::Transform, P::Rotate, P::Scale, P::Translate].map(number_of);
     if size.is_some() {
         // The same goes for where it is moved to.
+    } else if let Some((_, t)) = ended.iter().find(|e| e.0 == "transform") {
+        attribute("transform", t, out);
     } else if cascade::is_authored(vm, k, &moves) {
         if let Some(m) = super::skin::skin(vm, k)
             .effects
@@ -318,6 +405,11 @@ fn node(
         attribute("transform", t, out);
     }
     out.push('>');
+    if is_foreign {
+        foreign::write(vm, n, out);
+        out.push_str("</g>");
+        return;
+    }
     let end = match size {
         Some(_) => format!("</{tag}>\n"),
         None => format!("</{tag}>"),

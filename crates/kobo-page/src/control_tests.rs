@@ -1,0 +1,161 @@
+//! Tests of what a program learns of a control, and of what it enters there.
+
+use crate::control::{Control, Keys, Kind};
+use crate::fill::Entry;
+use crate::frame_tests::shown_with;
+use crate::{LivePage, Options};
+
+fn page_of(body: &str) -> LivePage {
+    shown_with(Options::default(), body, "").0
+}
+fn node(p: &mut LivePage, id: &str) -> u32 {
+    let page = p.page();
+    let doc = page.doc();
+    page.dom.by_id(doc, &id.into()).expect("it is there").raw()
+}
+fn control(p: &mut LivePage, id: &str) -> Control {
+    let n = node(p, id);
+    p.control(n).expect("a control")
+}
+fn say(p: &mut LivePage, script: &str) -> String {
+    p.eval(script).unwrap_or_else(|e| format!("{e:?}"))
+}
+
+const SIGN_IN: &str = "<form onsubmit='sent = 1; return false'>
+    <label for=who>Email address</label><input id=who type=email name=who required>
+    <input name=trap tabindex=-1><input name=gone style='display:none'>
+    <label>Password <input id=secret type=password name=secret maxlength=64></label>
+    <input id=code inputmode=numeric placeholder='6 digits' enterkeyhint=Send>
+    <button id=go>Sign in</button></form><script>var sent = 0</script>";
+
+#[test]
+fn a_field_says_its_name_its_keys_and_which_one_comes_next() {
+    let mut p = page_of(SIGN_IN);
+    let who = control(&mut p, "who");
+    assert_eq!(who.kind, Kind::Line(Keys::Email));
+    assert_eq!(who.label, "Email address");
+    let secret = control(&mut p, "secret");
+    assert_eq!(who.next, Some(secret.node));
+    assert_eq!(secret.kind, Kind::Secret(Keys::Text));
+    assert_eq!(secret.label, "Password");
+    assert_eq!(secret.longest, Some(64));
+    let code = control(&mut p, "code");
+    assert_eq!(code.kind, Kind::Line(Keys::Number));
+    assert_eq!((&*code.label, &*code.hint), ("6 digits", "6 digits"));
+    assert_eq!((code.next, code.enter.as_deref()), (None, Some("send")));
+    let go = node(&mut p, "go");
+    assert!(p.control(go).is_none());
+}
+
+#[test]
+fn a_password_is_entered_and_never_written_down() {
+    let mut p = page_of(SIGN_IN);
+    let n = node(&mut p, "secret");
+    let entry = Entry::Text("hunter two".into());
+    assert!(!format!("{entry:?}").contains("hunter"));
+    assert!(p.fill(n, &entry));
+    assert_eq!(say(&mut p, "secret.value"), "hunter two");
+    let c = control(&mut p, "secret");
+    assert_eq!(c.value, "hunter two");
+    assert!(!format!("{c:?}").contains("hunter"));
+    assert!(!p.snapshot().contains("hunter"));
+    assert!(!p.html().contains("hunter"));
+}
+
+#[test]
+fn a_field_that_will_not_do_says_why_when_its_form_is_sent() {
+    let mut p = page_of(SIGN_IN);
+    let n = node(&mut p, "secret");
+    assert!(p.send(n));
+    assert_eq!(say(&mut p, "sent"), "0");
+    let who = node(&mut p, "who");
+    assert!(!p.complaint(who).is_empty());
+    p.fill(who, &Entry::Text("reader@example.org".into()));
+    assert_eq!(p.complaint(who), "");
+    assert!(p.send(n));
+    assert_eq!(say(&mut p, "sent"), "1");
+}
+
+#[test]
+fn a_part_of_the_page_that_is_written_in_takes_more_and_other_text() {
+    let mut p = page_of(
+        "<div id=e contenteditable><p>One <b>bold</b> word</p><p>Two</p></div>
+         <script>var told = 0; e.addEventListener('input', () => told++)</script>",
+    );
+    let c = control(&mut p, "e");
+    assert_eq!((c.kind, &*c.value), (Kind::Editor, "One bold word\nTwo"));
+    p.fill(c.node, &Entry::Text("One bold word\nTwo and\nthree".into()));
+    assert_eq!(control(&mut p, "e").value, "One bold word\nTwo and\nthree");
+    assert_eq!(say(&mut p, "e.querySelector('b').textContent"), "bold");
+    assert!(say(&mut p, "told") != "0");
+    p.fill(c.node, &Entry::Text("Else".into()));
+    assert_eq!(say(&mut p, "e.textContent"), "Else");
+    p.fill(c.node, &Entry::Text(String::new()));
+    assert_eq!(say(&mut p, "e.textContent"), "");
+}
+
+#[test]
+fn a_list_of_options_says_which_are_chosen_and_takes_another() {
+    let mut p = page_of(
+        "<select id=one><option>Red<option selected>Green</select>
+         <select id=many multiple><optgroup label=Warm><option>Red<option selected>Orange
+         </optgroup><option disabled>Blue</select>",
+    );
+    let one = control(&mut p, "one");
+    assert_eq!(one.kind, Kind::Choice { several: false });
+    assert!(one.options[1].chosen && !one.options[0].chosen);
+    p.fill(one.options[0].node, &Entry::Checked(true));
+    assert_eq!(say(&mut p, "one.value"), "Red");
+    let many = control(&mut p, "many");
+    assert_eq!(many.options[0].group.as_deref(), Some("Warm"));
+    assert!(many.options[2].disabled && many.options[2].group.is_none());
+    p.fill(many.options[0].node, &Entry::Checked(true));
+    p.fill(many.options[1].node, &Entry::Checked(true));
+    assert_eq!(say(&mut p, "many.selectedOptions.length"), "2");
+    p.fill(many.options[1].node, &Entry::Checked(false));
+    assert_eq!(say(&mut p, "many.selectedOptions.length"), "1");
+}
+
+#[test]
+fn a_date_and_a_slider_say_between_what_they_lie() {
+    let mut p = page_of(
+        "<input id=d type=date min=2026-01-01 value=2026-12-26>
+         <input id=r type=range min=0 max=10 step=2 value=4>
+         <input id=c type=color value=#336699><input id=f type=file>
+         <input id=fixed readonly value=x><input id=off disabled>",
+    );
+    let d = control(&mut p, "d");
+    assert_eq!((d.kind, &*d.value), (Kind::Date, "2026-12-26"));
+    assert_eq!(d.min, Some(1_767_225_600_000.0));
+    let r = control(&mut p, "r");
+    assert_eq!((r.min, r.max, r.step), (Some(0.0), Some(10.0), Some(2.0)));
+    assert_eq!(control(&mut p, "c").value, "#336699");
+    assert_eq!(control(&mut p, "f").kind, Kind::File);
+    assert!(control(&mut p, "fixed").read_only);
+    let off = node(&mut p, "off");
+    assert!(p.control(off).is_none());
+}
+
+#[test]
+fn a_box_that_hands_the_focus_on_leads_to_its_field() {
+    let mut p = page_of(
+        "<div id=box>Code</div><input id=in><script>box.onclick = () => document.getElementById('in').focus()</script>",
+    );
+    assert_eq!(p.typed_in(), None);
+    let b = node(&mut p, "box");
+    p.tap(b);
+    let n = node(&mut p, "in");
+    assert_eq!(p.typed_in(), Some(n));
+}
+
+#[test]
+fn a_password_is_in_no_copy_of_the_page_even_when_the_page_shows_it() {
+    let mut p =
+        page_of("<input id=a type=password><input id=b autocomplete=new-password value=sesame>");
+    let a = node(&mut p, "a");
+    p.fill(a, &Entry::Text("sesame".into()));
+    assert!(!p.snapshot().contains("sesame"));
+    _ = p.eval("a.type = 'text'");
+    assert!(!p.snapshot().contains("sesame"));
+    assert_eq!(p.eval("a.value").as_deref(), Ok("sesame"));
+}

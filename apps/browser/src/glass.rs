@@ -10,7 +10,9 @@ use kobo_paint::raster::{Bands, Painter};
 use kobo_paint::scene::Target;
 use kobo_paint::{FontBook, Scene, Window};
 use kobo_sdk::keyboard::Keyboard;
-use kobo_sdk::{action_id, ActionId, Context, DisplayMetrics, PictureLink, ScreenBuilder};
+use kobo_sdk::{
+    action_id, ActionId, Context, DisplayMetrics, PictureLink, ScreenBuilder, TilePicture,
+};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -50,6 +52,10 @@ pub(crate) struct Glass {
     /// Where each screen begins, in CSS pixels.
     tops: Vec<f32>,
     screen: usize,
+    /// Where the glass begins instead while a field further down is typed in.
+    lifted: Option<f32>,
+    /// What is on the glass: where it begins and how high it is.
+    sent: Cell<Option<(u32, u32)>>,
     pub(crate) patience: Duration,
     /// A screen was not finished in that time.
     gave_up: Cell<bool>,
@@ -111,6 +117,8 @@ impl Glass {
             scale,
             tops,
             screen: 0,
+            lifted: None,
+            sent: Cell::new(None),
             patience: PATIENCE,
             gave_up: Cell::new(false),
         })
@@ -122,6 +130,7 @@ impl Glass {
         self.tops = cuts(&scene, self.room.1 as f32 / self.scale);
         self.bands = Bands::of(&scene);
         self.scene = scene;
+        self.sent.set(None);
         self.go_to(top);
     }
 
@@ -144,7 +153,7 @@ impl Glass {
     }
     /// The upper edge of what is on the glass, in CSS pixels.
     pub(crate) fn top(&self) -> f32 {
-        self.tops[self.screen]
+        self.lifted.unwrap_or(self.tops[self.screen])
     }
     #[cfg(test)]
     pub(crate) fn scene(&self) -> &Scene {
@@ -155,6 +164,9 @@ impl Glass {
     }
     pub(crate) fn bottom(&self) -> f32 {
         let full = self.top() + self.room.1 as f32 / self.scale;
+        if self.lifted.is_some() {
+            return full.min(self.scene.size[1]);
+        }
         self.tops
             .get(self.screen + 1)
             .map_or(full, |next| next.min(full))
@@ -182,6 +194,30 @@ impl Glass {
         }
         self.screen = to;
         true
+    }
+
+    /// Turns to the screen that an element begins on.
+    pub(crate) fn turn_to(&mut self, node: u32) {
+        self.lifted = None;
+        let found = self.scene.targets.iter().find(|t| t.node == node);
+        if let Some(y) = found.filter(|t| !t.fixed).map(|t| t.rect.at[1]) {
+            self.go_to(y);
+        }
+    }
+    /// Brings an element into the upper part of the page, which is all that a
+    /// keyboard leaves of it. `None` goes back to where the screen begins.
+    pub(crate) fn lift(&mut self, node: Option<u32>, height: u32) {
+        let node = node.and_then(|n| self.scene.targets.iter().find(|t| t.node == n));
+        let Some(target) = node.filter(|t| !t.fixed) else {
+            self.lifted = None;
+            return;
+        };
+        let from = self.tops[self.screen];
+        let (y, tall) = (target.rect.at[1], target.rect.size[1]);
+        let seen = height as f32 / self.scale;
+        // Its name mostly stands above it.
+        let over = (seen / 3.0).min(60.0);
+        self.lifted = (y - over < from || y + tall > from + seen).then(|| (y - over).max(0.0));
     }
 
     /// The element a tap on this action was meant for.
@@ -235,10 +271,11 @@ impl Glass {
                 height: bottom - y,
             });
         }
-        // The smallest first: a button within a card that can be tapped as a
-        // whole is what was meant when it is hit.
-        links.sort_by_key(|link| link.width * link.height);
-        links.truncate(kobo_ui::MAX_PICTURE_LINKS);
+        // The smallest last, as a finger hits the last of those that lie on
+        // each other: a button within a card that can be tapped as a whole is
+        // what was meant then, and so is a field within its label.
+        links.sort_by_key(|link| std::cmp::Reverse(link.width * link.height));
+        links.drain(..links.len().saturating_sub(kobo_ui::MAX_PICTURE_LINKS));
         pad_link_targets(
             &mut links,
             self.room.0,
@@ -246,6 +283,22 @@ impl Glass {
             self.metrics.pixels_per_inch,
         );
         links
+    }
+
+    /// The element that answers a finger on the middle of this one.
+    #[cfg(test)]
+    pub(crate) fn finger_on(&self, node: u32) -> Option<u32> {
+        let links = self.links(self.room.1);
+        let own = links.iter().find(|l| l.action == target_action(node))?;
+        let (x, y) = (own.x + own.width / 2, own.y + own.height / 2);
+        let holds = |l: &&PictureLink| {
+            (l.x..l.x + l.width).contains(&x) && (l.y..l.y + l.height).contains(&y)
+        };
+        let hit = links.iter().rfind(holds)?.action;
+        let targets = self.scene.targets.iter();
+        { targets }
+            .find(|t| target_action(t.node) == hit)
+            .map(|t| t.node)
     }
 
     /// How much of the page is seen above a keyboard.
@@ -284,6 +337,31 @@ impl Glass {
         .picture_links(self.links(height))
     }
 
+    /// How much of the page is seen between what stands above it and below.
+    pub(crate) fn height_between(
+        &self,
+        above: ScreenBuilder,
+        below: impl FnOnce(ScreenBuilder) -> ScreenBuilder,
+    ) -> u32 {
+        let (width, height) = self.room;
+        let picture = TilePicture::new(HANDLE, width, height);
+        let preview = below(above.unframed_picture(picture, 500)).build();
+        kobo_web_layout::picture_box(&preview, &self.metrics, HANDLE)
+            .map_or(1, |(_, room)| room.min(height).max(1))
+    }
+    /// The page at that height, with all on it that can be tapped.
+    pub(crate) fn between(&self, builder: ScreenBuilder, height: u32) -> ScreenBuilder {
+        builder
+            .unframed_picture(TilePicture::new(HANDLE, self.room.0, height), 500)
+            .picture_links(self.links(height))
+    }
+    /// The same as [`Glass::publish`], but only when it is not there already:
+    /// each letter that is typed would paint the whole page again.
+    pub(crate) fn publish_once(&self, context: &mut Context, color: bool, height: u32) -> bool {
+        self.sent.get() == Some((self.top().to_bits(), height))
+            || self.publish_at(context, color, height)
+    }
+
     /// Whether the page takes longer to paint than anybody would wait.
     pub(crate) fn gave_up(&self) -> bool {
         self.gave_up.get()
@@ -297,7 +375,11 @@ impl Glass {
         color: bool,
         keyboard: Option<&Keyboard>,
     ) -> bool {
-        let (width, height) = (self.room.0, self.seen(keyboard));
+        self.publish_at(context, color, self.seen(keyboard))
+    }
+    fn publish_at(&self, context: &mut Context, color: bool, height: u32) -> bool {
+        let width = self.room.0;
+        self.sent.set(None);
         let Some(pixels) = self.pixels(height, color) else {
             self.gave_up.set(true);
             return false;
@@ -307,6 +389,9 @@ impl Glass {
         } else {
             context.put_picture(HANDLE, width, height, pixels)
         };
+        if sent.is_some() {
+            self.sent.set(Some((self.top().to_bits(), height)));
+        }
         sent.is_some()
     }
 
@@ -325,7 +410,7 @@ impl Glass {
                     width: self.room.0,
                     height: used,
                     scale: self.scale,
-                    fixed: self.screen == 0,
+                    fixed: self.screen == 0 && self.lifted.is_none(),
                     // Bars that stick cost a part of every screen too.
                     stuck: self.screen == 0,
                     color,

@@ -224,7 +224,8 @@ fn picture(vm: &mut Vm, n: NodeId) -> Kind {
     };
     match crate::image::natural_size(p, n) {
         Some((size, shaped)) => {
-            let [w, h] = size.map(|x| x as f32);
+            let zoom = crate::css::cascade::base(vm, (n, 0)).zoom;
+            let [w, h] = size.map(|x| (f64::from(x) * zoom) as f32);
             Kind::Replaced(Natural {
                 size: [Some(w), Some(h)],
                 ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h).or(by_words),

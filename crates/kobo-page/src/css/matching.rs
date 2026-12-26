@@ -17,7 +17,7 @@ use super::speaks::{self, kind_name, names_of, Felt, Name};
 use super::style::inline_block;
 use crate::boxes::Over;
 use crate::page::{page, Page};
-use crate::ui::WithTouched;
+use crate::ui::{Touched, WithTouched};
 use kobo_dom::select::{Matcher, Memory, Part as Piece, FIXED};
 use kobo_dom::tree::Touch;
 use kobo_dom::{local_name, Dom, LocalName, NodeId, Text};
@@ -349,6 +349,10 @@ pub struct Question {
     states: bool,
     /// What it hangs on may be anywhere in the tree.
     out: bool,
+    /// See [`SelectorList::goes_by_names`].
+    ///
+    /// [`SelectorList::goes_by_names`]: kobo_dom::select::SelectorList::goes_by_names
+    by_names: bool,
     runs: Vec<Rc<Index>>,
 }
 
@@ -512,10 +516,15 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
     // Which animations it has, and which keyframe is seen, hangs on values it
     // has without them. Some of these may come from further out.
     let far = |h: &Hit| h.source.with(motion::goes_by_others);
-    if groups.iter().any(|g| moves(g) && g.1.hits.iter().any(far)) {
-        styles(vm).asking.insert(n);
-    }
+    let by_others = groups.iter().any(|g| moves(g) && g.1.hits.iter().any(far));
     for_now(vm, n, &groups);
+    if by_others {
+        let marks = cascade::customs(vm, (n, 0)).marks();
+        let of = styles(vm).asking.entry(n).or_insert(Some(marks));
+        if of.is_some() {
+            *of = Some(marks);
+        }
+    }
     let mut count = 0;
     let mut add = |which: u16, source: Source| {
         let hit = Hit {
@@ -697,9 +706,11 @@ fn collect(
     match depth {
         0 => {
             let above = s.above(&p.dom, n);
+            let marks = s.marks(&p.dom, n);
             let mut all = |list: Option<&Vec<Candidate>>| {
                 let list = list.into_iter().flatten();
-                list.filter(|c| above.may_fit(c)).for_each(&mut look);
+                list.filter(|c| c.may_be(marks) && above.may_fit(c))
+                    .for_each(&mut look);
             };
             if let Some(id) = p.dom.attr(n, &local_name!("id")) {
                 if !ix.ids.is_empty() {
@@ -721,7 +732,7 @@ fn collect(
         _ => ix.parts.iter().for_each(look),
     }
     if !(open.is_empty() && out.late.is_empty()) {
-        styles(vm).asking.insert(n);
+        styles(vm).asking.insert(n, None);
     }
     for (at, e) in open.into_iter().rev() {
         let rules = ix.entries[e as usize].containers.as_deref();
@@ -794,6 +805,18 @@ impl Styles {
             false => &mut self.loose,
         }
     }
+    /// See [`index::marks_of`]. An element is asked for by one run of rules
+    /// after the other.
+    fn marks(&self, dom: &Dom, n: NodeId) -> u64 {
+        match self.marked.get() {
+            Some((of, marks)) if of == n => marks,
+            _ => {
+                let marks = index::marks_of(dom, n, &mut Vec::new());
+                self.marked.set(Some((n, marks)));
+                marks
+            }
+        }
+    }
     /// The names on all elements around one, in its own tree.
     fn above(&self, dom: &Dom, n: NodeId) -> Bloom {
         let mut all = self.blooms.borrow_mut();
@@ -854,10 +877,14 @@ pub fn fresh(vm: &mut Vm) {
     (t.on, t.lost) = (true, false);
     let s = styles(vm);
     s.shown.clear();
-    s.touched = None;
+    // Whoever was asked for since the last change was answered by this.
+    if s.touched.take().is_some_and(|t| s.answered != Some(t)) {
+        s.answered = None;
+    }
     s.styled = None;
     s.loose.clear();
     s.blooms.get_mut().clear();
+    s.marked.set(None);
     if !known {
         s.forget();
         if old.2 != sheets || (old.3, old.4) != (w, h) {
@@ -959,7 +986,7 @@ pub fn became(vm: &mut Vm, n: NodeId) {
         return;
     }
     for x in c.undone.iter().filter(|&&x| x != n) {
-        if s.asking.remove(x) {
+        if s.asking.remove(x).is_some() {
             s.kept.remove(x);
             s.asks.0.get_mut().remove(x);
         }
@@ -990,6 +1017,10 @@ struct Catch<'a> {
     late: Vec<NodeId>,
     /// Elements whose `:has()` is asked again already.
     climbed: HashSet<NodeId>,
+    /// It is asked again for another reason than that something came or left.
+    renamed: bool,
+    /// Something left the tree.
+    left: bool,
     over: Option<Over>,
     asked: u32,
     /// The script that waits for this was ended.
@@ -1044,6 +1075,8 @@ impl<'a> Catch<'a> {
             late: Vec::new(),
             undone_before: HashSet::new(),
             climbed: HashSet::new(),
+            renamed: false,
+            left: false,
             over: None,
             asked: 0,
             cut: false,
@@ -1075,6 +1108,8 @@ impl<'a> Catch<'a> {
     }
     fn take_up(&mut self, o: Owed) {
         o.suspects.into_iter().for_each(|n| self.suspect(n));
+        // What had come and left by then is not known any more.
+        self.renamed = true;
         self.undone_before = o.undone;
         self.all_undone = o.all_undone;
         self.ask = o.ask;
@@ -1208,24 +1243,24 @@ impl<'a> Catch<'a> {
             Source::Inline(_) | Source::Frame(..) => false,
         };
         let mut found = Found::default();
-        let mut had = false;
-        for (which, g) in old.iter() {
-            for h in &g.hits {
-                if is_gone(h) {
-                    had = true;
-                } else {
-                    found.all.push((*which, h.clone()));
-                }
-            }
-        }
-        let before = found.all.len();
         for ix in &turn.come {
             collect(self.vm, ix, n, host, 0, true, &mut found);
         }
-        if had || found.all.len() > before || !found.late.is_empty() {
-            let new = settled(self.vm, n, found);
-            self.put(n, &old, new, turn.anew);
+        let mut hits = old.iter().flat_map(|g| &g.1.hits);
+        let had = !turn.gone.is_empty() && hits.any(is_gone);
+        // Of a sheet that came most elements have nothing.
+        if !had && found.all.is_empty() && found.late.is_empty() {
+            return;
         }
+        let mut all: Vec<(u16, Hit)> = Vec::new();
+        for (which, g) in old.iter() {
+            let stay = g.hits.iter().filter(|h| !is_gone(h));
+            all.extend(stay.map(|h| (*which, h.clone())));
+        }
+        all.append(&mut found.all);
+        found.all = all;
+        let new = settled(self.vm, n, found);
+        self.put(n, &old, new, turn.anew);
     }
     /// Gives an element the rules found for it now. With `anew` they may count
     /// in another order.
@@ -1322,6 +1357,7 @@ impl<'a> Catch<'a> {
                     wanted.state = true;
                 }
                 Touch::Left(n, parent, [_, next]) => {
+                    self.left = true;
                     if n != parent && !self.page().dom.node(n).connected {
                         self.drop(n);
                     }
@@ -1396,6 +1432,7 @@ impl<'a> Catch<'a> {
             self.questions_of(b, |_| true);
         }
         self.undo(n);
+        self.renamed = true;
         self.climb(runs, n);
     }
     /// Other children are in an element now, or another text.
@@ -1541,6 +1578,7 @@ impl<'a> Catch<'a> {
             counts |= f.counts;
         }
         if has {
+            self.renamed = true;
             self.climb(runs, n);
         }
         if counts && self.patience > 0 {
@@ -1614,6 +1652,7 @@ impl<'a> Catch<'a> {
                         _ => false,
                     },
                     out: false,
+                    by_names: matches!(part, Piece::Has(l) if l.goes_by_names()),
                     runs: Vec::new(),
                 });
                 one.out |= felt.out;
@@ -1640,13 +1679,27 @@ impl<'a> Catch<'a> {
             return;
         }
         let known = self.questions();
+        // Sheets ask nearly every element whether it is pointed at or has the
+        // focus. While nobody does anything else on the page, a change to the
+        // tree turns none of these answers.
+        let mut still = false;
+        if w.state {
+            let now = cascade::touched(self.vm);
+            let s = styles(self.vm);
+            still = s.answered.as_ref() == Some(&now);
+            s.answered = Some(now);
+        }
+        let is_still = |p: &Piece| match p {
+            Piece::State(s, _) => still && Touched::tells_of(*s),
+            _ => false,
+        };
         for (n, list) in styles(self.vm).asks.0.get_mut() {
             for c in list {
                 let Some(q) = known.get(&(*c >> 1 & !1)) else {
                     continue;
                 };
                 let again = match q.about {
-                    About::State => w.state,
+                    About::State => w.state && !is_still(&q.part),
                     About::Language => w.language,
                     About::Way => w.way,
                     About::Level => w.level,
@@ -1675,6 +1728,7 @@ impl<'a> Catch<'a> {
             let Some(s) = p.part_ref::<Styles>() else {
                 return;
             };
+            let few = !self.renamed && self.dropped.len() < s.kept.len() / 2;
             let mut m: Option<(NodeId, Matcher)> = None;
             for (i, &(n, q)) in ask.iter().enumerate().take(left) {
                 if i > 0 && i % EVERY as usize == 0 && over.as_ref().is_some_and(|o| o()) {
@@ -1694,7 +1748,19 @@ impl<'a> Catch<'a> {
                     true => p.dom.shadow(p.dom.root(n)).map(|s| s.host),
                     false => None,
                 };
-                let now = m.ask(&what.part, n, q & 1 == 1);
+                // Scripts put things in all the time, and a page that asks its
+                // root for something is not to be gone through each time.
+                let new = match (&what.part, s.asks.known(n, q)) {
+                    (Piece::Has(l), Some(old)) if few && q & 1 == 0 && what.by_names => {
+                        Some((l, old))
+                    }
+                    _ => None,
+                };
+                let now = match new {
+                    Some((_, true)) if !self.left => true,
+                    Some((l, false)) => m.has_among(l, n, self.dropped.iter().copied()),
+                    _ => m.ask(&what.part, n, q & 1 == 1),
+                };
                 if s.asks.known(n, q) == Some(!now) {
                     if let Some(list) = s.asks.0.borrow_mut().get_mut(&n) {
                         let mut same = list.iter_mut().filter(|c| **c >> 1 == q);
@@ -1774,7 +1840,7 @@ impl<'a> Catch<'a> {
             let s = styles(self.vm);
             s.kept.values_mut().for_each(|k| k.done.clear());
         }
-        let mut all: Vec<NodeId> = styles(self.vm).asking.iter().copied().collect();
+        let mut all: Vec<NodeId> = styles(self.vm).asking.keys().copied().collect();
         all.retain(|n| self.all_undone || self.undone.contains(n));
         let mut some: Vec<(usize, NodeId)> = Vec::new();
         let mut depths: HashMap<NodeId, usize> = HashMap::new();
@@ -1797,7 +1863,14 @@ impl<'a> Catch<'a> {
         let mut some = some.into_iter().map(|s| s.1);
         while !self.cut {
             let Some(n) = some.next() else { return };
-            self.renew(n);
+            // Any change to an outer element comes by here, and few of them
+            // turn a custom property.
+            let asked = styles(self.vm).asking.get(&n).copied().flatten();
+            let is_kept = styles(self.vm).kept.contains_key(&n);
+            let same = asked.filter(|_| is_kept);
+            if same.is_none_or(|m| cascade::customs(self.vm, (n, 0)).marks() != m) {
+                self.renew(n);
+            }
             self.is_over();
         }
         // What the others turn is all in them, and they come after what they
@@ -1859,6 +1932,7 @@ mod tests {
         :nth-last-child(1 of :empty){margin-bottom:5px} :nth-child(1 of :has(.d)){margin-bottom:6px}
         bdi:nth-child(odd of :dir(rtl)){margin-bottom:7px} div:has(slot,.d)+div{text-indent:8px}
         .a+bdi{margin-left:5px} input+.k{line-height:31px}
+        div:has(.k > :not(.a) .c){letter-spacing:3px} i:has([title]){letter-spacing:6px}
         @container (width < 100px){p{letter-spacing:1px}}
         @container style(--v: 11px){i{letter-spacing:2px}}
         @media (min-width:1px){.c{margin-bottom:1px}}

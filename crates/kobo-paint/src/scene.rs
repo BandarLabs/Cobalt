@@ -1,6 +1,7 @@
 //! What is to be painted. Lengths are CSS pixels, measured from the top left
 //! corner of the page.
 
+use crate::raster::Blend;
 use std::rc::Rc;
 
 /// Red, green, blue and how much of it covers what is behind.
@@ -167,6 +168,12 @@ pub struct Run {
     pub fake_italic: bool,
     /// Drawn soft, as the shadow of other text: as wide as in `text-shadow`.
     pub blur: f32,
+    /// Only a line along the edges of the letters is drawn, that wide. 0 for
+    /// the letters themselves.
+    pub stroke: f32,
+    /// Another run draws such a line around these, so they do not have to stand
+    /// out from what is behind them.
+    pub edged: bool,
 }
 
 impl Run {
@@ -180,6 +187,8 @@ impl Run {
             fake_bold: self.fake_bold,
             fake_italic: self.fake_italic,
             blur: self.blur,
+            stroke: self.stroke,
+            edged: self.edged,
         }
     }
 }
@@ -194,6 +203,8 @@ pub struct Letters<'a> {
     pub fake_bold: bool,
     pub fake_italic: bool,
     pub blur: f32,
+    pub stroke: f32,
+    pub edged: bool,
 }
 
 /// Text on lines one after another. A page may have hundreds of thousands of
@@ -251,7 +262,8 @@ impl Lines {
                 && a.size == r.size
                 && a.color == r.color
                 && [a.fake_bold, a.fake_italic] == [r.fake_bold, r.fake_italic]
-                && a.blur == r.blur
+                && [a.blur, a.stroke] == [r.blur, r.stroke]
+                && a.edged == r.edged
         };
         let look = self.looks.iter().rposition(is_same).unwrap_or_else(|| {
             self.looks.push(Run {
@@ -266,7 +278,7 @@ impl Lines {
     /// How far from their lines letters may reach. Those of odd faces go far
     /// beyond them.
     pub fn reach(&self) -> f32 {
-        let one = |l: &Run| l.size.abs() * 2.0 + l.blur.abs() * 1.6 + 2.0;
+        let one = |l: &Run| l.size.abs() * 2.0 + l.blur.abs() * 1.6 + l.stroke.abs() * 2.0 + 2.0;
         self.looks.iter().map(one).fold(0.0, f32::max)
     }
     /// Whether these are soft shadows of words and no words.
@@ -473,8 +485,8 @@ pub struct Layer {
     /// Seen only as far as these cover what is behind them, whatever their
     /// color.
     pub mask: Option<Rc<[Item]>>,
-    /// Darkens what is behind it, as `multiply` does.
-    pub multiply: bool,
+    /// How it is mixed with what is behind it.
+    pub blend: Blend,
     /// Moves along when the page is scrolled past it.
     pub stick: Option<Stick>,
 }

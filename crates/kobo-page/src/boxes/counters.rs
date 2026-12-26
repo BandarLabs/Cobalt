@@ -5,13 +5,14 @@
 //! Pages without counters never come here.
 
 use super::look::Dress;
+use super::numerals::Numerals;
 use super::{flat_kids, lists, Shows, Work};
 use crate::css::cascade::{self, Key};
 use crate::css::props;
 use crate::css::value::{tokens, Cur};
 use crate::page::page;
 use kobo_dom::token::Token;
-use kobo_dom::{ns, Dom, NodeId};
+use kobo_dom::{ns, NodeId};
 use kobo_js::Vm;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -140,6 +141,9 @@ impl Work<'_> {
                         continue;
                     }
                     self.step(&mut c, (n, 0), depth);
+                    if let Some(dress) = all.get(&(n, 2)) {
+                        self.say_sign(&mut c, n, dress);
+                    }
                     self.say(&mut c, (n, 0, named[0]), depth + 1, &all);
                     work.push(Step::End(depth + 1));
                     work.push(Step::After(n, depth + 1));
@@ -210,10 +214,26 @@ impl Work<'_> {
             true => quotes(self.vm, k),
             false => Vec::new(),
         };
-        let dom = &page(self.vm).dom;
-        let text = written(dom, n, super::within(dom, &dress.content), c, &quotes);
-        let text = super::bounded(dom, text);
+        let content = super::within(&page(self.vm).dom, &dress.content);
+        let text = written(self.vm, n, content, c, &quotes);
+        let text = super::bounded(&page(self.vm).dom, text);
         self.own_text(n, id, &text, dress);
+    }
+}
+impl Work<'_> {
+    /// The same for the mark of an item of a list.
+    fn say_sign(&mut self, c: &mut Counters, n: NodeId, dress: &Dress) {
+        let text = written(self.vm, n, &dress.content, c, &[]);
+        let text = super::bounded(&page(self.vm).dom, text);
+        let id = self.b.rec(n).and_then(|r| r.made()[2]);
+        let Some(d) = self.doc_of(n) else { return };
+        if let Some(id) = id {
+            d.flow
+                .set_kind(id, kobo_flow::Kind::Text(text.as_str().into()));
+        }
+        if let Some(s) = d.signs.get_mut(&n) {
+            s.says = lists::Says::Text(text);
+        }
     }
 }
 /// The pairs of marks, the outermost first.
@@ -240,7 +260,7 @@ fn quotes(vm: &mut Vm, k: Key) -> Vec<[String; 2]> {
     let pair = |p: &[String]| Some([p.first()?.clone(), p.get(1)?.clone()]);
     all.chunks(2).filter_map(pair).collect()
 }
-fn written(dom: &Dom, n: NodeId, t: &str, c: &mut Counters, quotes: &[[String; 2]]) -> String {
+fn written(vm: &mut Vm, n: NodeId, t: &str, c: &mut Counters, quotes: &[[String; 2]]) -> String {
     let toks = tokens(t);
     let mut cur = Cur::new(&toks);
     let mut out = String::new();
@@ -252,8 +272,8 @@ fn written(dom: &Dom, n: NodeId, t: &str, c: &mut Counters, quotes: &[[String; 2
         if let Some(name) = cur.function() {
             let Some(inner) = cur.enter() else { break };
             match &*name {
-                "attr" => out += &super::attribute(dom, n, &inner),
-                "counter" | "counters" => out += &counter(&inner, name == "counters", c),
+                "attr" => out += &super::attribute(&page(vm).dom, n, &inner),
+                "counter" | "counters" => out += &counter(vm, n, &inner, name == "counters", c),
                 _ => {}
             }
             continue;
@@ -279,7 +299,7 @@ fn written(dom: &Dom, n: NodeId, t: &str, c: &mut Counters, quotes: &[[String; 2
     }
     out
 }
-fn counter(args: &Cur, all: bool, c: &Counters) -> String {
+fn counter(vm: &mut Vm, n: NodeId, args: &Cur, all: bool, c: &Counters) -> String {
     let parts = crate::scene::read::parts(args.toks);
     let word = |i: usize| match parts.get(i)?.peek() {
         Some(Token::Ident(w)) => Some(w.to_string()),
@@ -293,13 +313,20 @@ fn counter(args: &Cur, all: bool, c: &Counters) -> String {
         _ => String::new(),
     };
     let style = word(if all { 2 } else { 1 }).unwrap_or_else(|| "decimal".into());
+    let doc = page(vm).dom.node(n).doc;
+    // Only names that a page gave itself are told apart by their size.
+    let own = match &*style {
+        "decimal" => None,
+        s => Numerals::named(vm, doc, s),
+    };
     let style = style.to_ascii_lowercase();
-    let one = |v: i32| match &*style {
-        "none" => String::new(),
-        "disc" => "\u{2022}".into(),
-        "circle" => "\u{25e6}".into(),
-        "square" => "\u{25aa}".into(),
-        s => lists::written(v, s),
+    let mut one = |v: i32| match (&*style, &own) {
+        (_, Some(own)) => own.write(vm, doc, v),
+        ("none", _) => String::new(),
+        ("disc", _) => "\u{2022}".into(),
+        ("circle", _) => "\u{25e6}".into(),
+        ("square", _) => "\u{25aa}".into(),
+        (s, _) => lists::written(v, s),
     };
     let values = c.values(&name);
     match values.last() {
