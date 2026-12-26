@@ -1,6 +1,6 @@
 //! Problems from two old books, to be worked out without an answer.
 //!
-//! The books are from 1347 and 1822 and the positions in them are nobody's
+//! The books are from 1347 and 1812 and the positions in them are nobody's
 //! any more. The copies they were typed from give no answers, and few of them
 //! are small enough to prove one by search, so the app does not pretend to
 //! know: both sides are played on the board, as they would be over a book, and

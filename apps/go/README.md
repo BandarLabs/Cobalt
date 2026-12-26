@@ -111,7 +111,7 @@ be done on the board and says what happened. The words were written for this app
 | Black to live | 49 | made for this app | proved by a search |
 | Black to kill | 50 | made for this app | proved by a search |
 | Xuanxuan Qijing | 347 | the book of 1347 | none |
-| Gokyo Shumyo | 520 | the book of 1822 | none |
+| Gokyo Shumyo | 520 | the book of 1812 | none |
 
 **Capture** and **Escape** were found by `tools/tactics.mjs`, which looks through
 the old games for stones that one move and no other catches or saves. What it
@@ -139,11 +139,12 @@ The two old books come **without answers**, because the files they are from have
 none and the search settles very few of them. The app says so. Both sides are
 played by hand, and **I solved it** marks one as done.
 
-The books themselves are long out of copyright. Their positions are from
-<https://github.com/akitaonrails/frank_go>, which is under the MIT licence, calls
-the collections public domain in its `SOURCES.md`, and credits the copying of
-them out of the books to Vít Brunner. No separate licence for that copying was
-found.
+The books themselves are long out of copyright. Vít Brunner copied the
+positions out of them and has given them away at
+<https://tsumego.tasuki.org/> since 2004. They were taken from the copies in
+<https://github.com/akitaonrails/frank_go>, whose `SOURCES.md` says where they
+are from. No licence for the copying was found, there or at its own source, so
+these 867 have none to name. Nothing but the positions was taken.
 
 ## Game records
 

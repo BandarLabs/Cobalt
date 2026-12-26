@@ -503,8 +503,8 @@ fn sources(context: &Context, page: &mut usize) -> Screen {
         ),
         section("Letters"),
         text(
-            "Cut from Noto Serif JP, copyright 2012 Google Inc., under the SIL Open Font License \
-             1.1.",
+            "Cut from Noto Serif JP, copyright 2012 Google Inc. and 2017 to 2024 Adobe, under the \
+             SIL Open Font License 1.1.",
         ),
     ];
     show::flowed(&base, &blocks, page, &context.metrics()).build()

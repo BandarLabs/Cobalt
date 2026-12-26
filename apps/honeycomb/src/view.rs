@@ -691,7 +691,9 @@ The three dots open the rest. Puzzles goes to any of the {puzzles}. Each keeps w
 
 {first}
 
-Show a word fills in the shortest one missing. Show all words fills in the rest and ends the puzzle. These words are in italics."
+Show a word fills in the shortest one missing. Show all words fills in the rest and ends the puzzle. These words are in italics.
+
+The words are from the ENABLE list and from 12dicts, by Alan Beale. The word forms in 12dicts draw on AGID, copyright 2000 Kevin Atkinson, WordNet 1.6, copyright 1997 Princeton University, and the UK Advanced Cryptics Dictionary, copyright 1993 to 1999 J Ross Beresford. How often a word is met was judged from Google Books Ngram counts, under CC BY 3.0. Rude words were found with a list by Shutterstock, under CC BY 4.0. The notices in full are in apps/honeycomb/licenses at github.com/BandarLabs/Cobalt."
     )
 }
 

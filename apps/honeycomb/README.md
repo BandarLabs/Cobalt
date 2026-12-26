@@ -90,7 +90,8 @@ python3 tools/make_puzzles.py --downloads /tmp/words --words  # lists the words
 | Source | Used for | Licence |
 | --- | --- | --- |
 | ENABLE word list | What counts as a word | Public domain |
-| 12dicts 6.0.2, compiled by Alan Beale: the lists 3of6game, 3esl, 2+2+3frq and 2+2+3lem | Which words are everyday ones | Public domain |
+| 12dicts 6.0.2, compiled by Alan Beale: the lists 3of6game and 3esl | Which words are everyday ones | Public domain |
+| 12dicts 6.0.2: the lists 2+2+3frq and 2+2+3lem | Which words are everyday ones, and which forms belong to one word | Free to use with the notices in [licenses/AGID.txt](licenses/AGID.txt), because they draw on AGID, WordNet and the UK Advanced Cryptics Dictionary |
 | Google Books Ngram corpus (version 3, 2020), ranked by the [gwordlist](https://github.com/hackerb9/gwordlist) project | How often a word is printed in books | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
 | [List of Dirty, Naughty, Obscene, and Otherwise Bad Words](https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words) | Words to leave out, when the file is made | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 

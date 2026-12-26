@@ -4,7 +4,7 @@
 //
 // A line is a problem: its id, who plays first, the part of a 19-line board
 // to show as left, top, columns and rows, and the black and the white stones.
-// The books are from 1347 and 1822. The files have no answers in them, so
+// The books are from 1347 and 1812. The files have no answers in them, so
 // neither has this one.
 
 import { readFileSync } from 'node:fs';

@@ -4,7 +4,8 @@ Four files are fetched, each held to the SHA-256 below, so a list that has
 changed since stops the build instead of quietly changing the puzzles:
 
 - ENABLE, the word list that says what counts as a word (public domain).
-- 12dicts by Alan Beale (public domain). Three of its lists are used: 3of6game,
+- 12dicts by Alan Beale (public domain, but for the 2+2+3 lists, which come
+  with the notices in ../licenses/AGID.txt). Three of its lists are used: 3of6game,
   words found in at least three of six learner's dictionaries; 3esl, the words
   a learner of English is expected to know; and 2+2+3frq, which sorts the words
   into bands by how often they are met, each with its own forms under it.

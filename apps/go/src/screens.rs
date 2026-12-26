@@ -60,6 +60,23 @@ const RULES: &[&str] = &[
      ways nearly always agree on who won.",
     "With a handicap, Black\u{2019}s extra stones are set out first and White plays first. White \
      then adds half a point and, when counting by area, one more for each of those stones.",
+    "The problems without answers are from the books Xuanxuan Qijing, of 1347, and Gokyo Shumyo, \
+     of 1812. V\u{ed}t Brunner copied them out and has given them away at tsumego.tasuki.org since \
+     2004.",
+    "Nineteen of the old games are from masame, copyright 2026 Sylvain Rey, under the MIT Licence:",
+    "Permission is hereby granted, free of charge, to any person obtaining a copy of this software \
+     and associated documentation files (the \u{201c}Software\u{201d}), to deal in the Software without \
+     restriction, including without limitation the rights to use, copy, modify, merge, publish, \
+     distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the \
+     Software is furnished to do so, subject to the following conditions:",
+    "The above copyright notice and this permission notice shall be included in all copies or \
+     substantial portions of the Software.",
+    "The Software is provided \u{201c}as is\u{201d}, without warranty of any kind, express or implied, \
+     including but not limited to the warranties of merchantability, fitness for a particular \
+     purpose and noninfringement. In no event shall the authors or copyright holders be liable for \
+     any claim, damages or other liability, whether in an action of contract, tort or otherwise, \
+     arising from, out of or in connection with the Software or the use or other dealings in the \
+     Software.",
 ];
 
 pub fn page_number(leaf: usize) -> u16 {

@@ -139,6 +139,26 @@ have Chinese shapes.
 What is read and what is learned are kept in two records, `reading` and
 `kanji`, so that neither can spoil the other.
 
+## Keeping the dictionary up to date
+
+The licence of JMdict and KANJIDIC asks whoever uses them to have a procedure
+for regular updating. Once a month:
+
+1. Fetch the current files, which are made again every day:
+
+   ```sh
+   curl -O http://ftp.edrdg.org/pub/Nihongo/JMdict_e.gz
+   curl -O http://ftp.edrdg.org/pub/Nihongo/kanjidic2.xml.gz
+   gunzip JMdict_e.gz kanjidic2.xml.gz
+   ```
+
+2. Run `make/make.py`, `make/kanji.py` and `make/letters.py`, in that order. The
+   head of each says what it needs. They stop with a message if a word has lost
+   its entry.
+3. Run `cargo test -p kobo-japanesereader`, look at what changed in `data/`, and
+   publish a new version of the app. Sources, in the app, shows the date of the
+   files it carries.
+
 ## Limits
 
 * Some names and sounds have no entry and cannot be tapped.

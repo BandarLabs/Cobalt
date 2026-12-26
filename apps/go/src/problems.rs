@@ -92,7 +92,7 @@ impl Set {
     pub const fn about(self) -> &'static str {
         match self {
             Self::Xuanxuan => "1347. No answers",
-            Self::Gokyo => "1822. No answers",
+            Self::Gokyo => "1812. No answers",
             _ => "",
         }
     }
