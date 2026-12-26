@@ -160,9 +160,26 @@ pub fn feed_url(tag: &FollowedTag) -> Option<String> {
     Some(format!("{}/tags/{id}/feed.atom", ao3_base()))
 }
 
+/// The characters AO3 spells differently in a tag's address, with the code it
+/// uses for each. A pairing is found under `*s*`, never under `%2F`.
+const TAG_CODES: [(&str, &str); 5] = [
+    ("/", "*s*"),
+    ("&", "*a*"),
+    (".", "*d*"),
+    ("?", "*q*"),
+    ("#", "*h*"),
+];
+
 /// The tag's own page of works, which is where its feed's number is found.
+///
+/// The address is spelled here and not when the tag is followed, so a tag
+/// saved before AO3's codes were known opens as well.
 pub fn tag_page_url(tag: &FollowedTag) -> String {
-    format!("{}/tags/{}/works", ao3_base(), tag.slug)
+    let mut name = decode_percent(&tag.slug);
+    for (character, code) in TAG_CODES {
+        name = name.replace(character, code);
+    }
+    format!("{}/tags/{}/works", ao3_base(), encode_path(&name))
 }
 
 /// The number in a tag page's "Subscribe to the feed" link.
@@ -500,7 +517,11 @@ pub fn parse_tag(input: &str) -> Option<FollowedTag> {
             && !slug.is_empty()
             && slug.bytes().all(|byte| byte.is_ascii_digit()))
         .then(|| slug.to_owned());
-        (decode_percent(slug), slug.to_owned(), feed)
+        let mut name = decode_percent(slug);
+        for (character, code) in TAG_CODES {
+            name = name.replace(code, character);
+        }
+        (name, slug.to_owned(), feed)
     } else {
         (input.to_owned(), encode_path(input), None)
     };
@@ -515,7 +536,7 @@ fn encode_path(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'*' => {
                 out.push(char::from(byte));
             }
             _ => {
@@ -1066,6 +1087,41 @@ mod tests {
         // A feed's own address is followed as it is.
         let pasted = parse_tag("https://archiveofourown.org/tags/101375/feed.atom").unwrap();
         assert_eq!(pasted.feed.as_deref(), Some("101375"));
+    }
+
+    #[test]
+    fn a_tag_is_asked_for_in_the_spelling_ao3_uses_for_its_address() {
+        for (name, path) in [
+            (
+                "Elizabeth Bennet/Fitzwilliam Darcy",
+                "Elizabeth%20Bennet*s*Fitzwilliam%20Darcy",
+            ),
+            (
+                "Winnie-the-Pooh - A. A. Milne",
+                "Winnie-the-Pooh%20-%20A*d*%20A*d*%20Milne",
+            ),
+            ("Crowley & Aziraphale", "Crowley%20*a*%20Aziraphale"),
+            ("Who? #1", "Who*q*%20*h*1"),
+            ("\u{41b}\u{443}\u{43d}\u{430}", "%D0%9B%D1%83%D0%BD%D0%B0"),
+        ] {
+            let page = format!("{}/tags/{path}/works", ao3_base());
+            let typed = parse_tag(name).unwrap();
+            assert_eq!(typed.name, name);
+            assert_eq!(tag_page_url(&typed), page);
+            // Its own address leads to the same page, under the same name.
+            let pasted = parse_tag(&page).unwrap();
+            assert_eq!(pasted.name, name);
+            assert_eq!(tag_page_url(&pasted), page);
+        }
+        // A tag followed before the codes were known was saved like this.
+        let saved = FollowedTag {
+            name: "Elizabeth Bennet/Fitzwilliam Darcy".into(),
+            slug: "Elizabeth%20Bennet%2FFitzwilliam%20Darcy".into(),
+            feed: None,
+        };
+        assert!(
+            tag_page_url(&saved).ends_with("/tags/Elizabeth%20Bennet*s*Fitzwilliam%20Darcy/works")
+        );
     }
 
     #[test]
