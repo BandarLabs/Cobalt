@@ -516,7 +516,6 @@ impl Errand {
 }
 
 impl Answer {
-    /// The answer as the engine takes it.
     /// The same for whoever wants a page and nothing else: its bytes, or why
     /// there are none, as Cobalt says it of a request it follows by itself.
     pub(crate) fn outcome(self) -> TaskOutcome {
@@ -530,6 +529,9 @@ impl Answer {
             let seconds: u32 = seconds.unwrap_or(60);
             return TaskOutcome::Failed(TaskError::RateLimited(seconds.clamp(1, 3600)));
         }
+        if self.is_refusal() {
+            return TaskOutcome::Completed(self.body);
+        }
         TaskOutcome::Failed(match self.status {
             200..=299 => return TaskOutcome::Completed(self.body),
             401 | 403 => TaskError::Unauthorized,
@@ -542,6 +544,14 @@ impl Answer {
         let mut all = self.headers.iter().rev();
         all.find(|h| h.0.eq_ignore_ascii_case(name))
             .map(|h| h.1.as_str())
+    }
+    /// Whether this is a page that says why there is not the one that was asked
+    /// for, such as one for signing in, or a form with what is wrong in it.
+    pub(crate) fn is_refusal(&self) -> bool {
+        let kind = self.field("content-type").unwrap_or_default();
+        matches!(self.status, 400..=428 | 430..=499)
+            && kind.trim().to_ascii_lowercase().starts_with("text/html")
+            && !self.body.trim_ascii().is_empty()
     }
     /// Whether the server wants no copy to stay behind.
     pub(crate) fn may_be_kept(&self) -> bool {

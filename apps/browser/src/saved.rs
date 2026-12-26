@@ -64,7 +64,7 @@ impl Default for Saved {
 }
 
 /// The reader's clock at the offset the runtime was started with, or none.
-fn reader_clock() -> Box<dyn Clock> {
+pub(crate) fn reader_clock() -> Box<dyn Clock> {
     let minutes = std::env::var("KOBO_UTC_OFFSET_MINUTES")
         .ok()
         .and_then(|value| value.parse::<i16>().ok())

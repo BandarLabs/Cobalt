@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use kobo_js::date::Zone;
 use kobo_page::ask::Ask;
+use kobo_page::control::Control;
 use kobo_page::fill::Entry;
 use kobo_page::live::{LivePage, Options, Status};
 use kobo_page::net::{Arrival, Head, Net, Rank, Request};
@@ -245,6 +246,8 @@ pub(crate) enum News {
     Go(Url),
     /// The same, sending a form of this type with it.
     Post(Url, String, String),
+    /// The same with a form that is no text, as files are not.
+    Files,
     Reload,
     /// Steps through the history, back when less than zero.
     Travel(i32),
@@ -267,6 +270,9 @@ pub(crate) struct Scripted {
     /// The site that wants it to be left for another page: its own, or that of
     /// a frame in it.
     leaves: String,
+    /// What the next page may hear of this one.
+    referrer: Option<String>,
+    wishes: Wishes,
     /// Sheets that have come and have yet to be kept for reading offline.
     sheets: Vec<(String, Vec<u8>)>,
     /// This is a kept copy, whose sheets may have to come off the shelf too.
@@ -326,7 +332,19 @@ pub(crate) fn wanted(bytes: &[u8]) -> bool {
     bytes.windows(7).any(|w| w.eq_ignore_ascii_case(b"<script"))
 }
 
+/// What a page wants of Browse that is not another page.
+#[derive(Default)]
+pub(crate) struct Wishes {
+    /// The control whose list or calendar it wants to have shown.
+    pub(crate) wants: Option<u32>,
+    /// The field that holds something that will not do.
+    pub(crate) wrong: Option<u32>,
+    /// A text that is to be pasted elsewhere.
+    pub(crate) copied: Option<String>,
+}
+
 impl Scripted {
+    #[expect(clippy::too_many_arguments, reason = "all that a page is made of")]
     pub(crate) fn new(
         url: &Url,
         bytes: &[u8],
@@ -335,6 +353,7 @@ impl Scripted {
         color: bool,
         kept: Kept,
         blocks: Rc<Cell<bool>>,
+        said: crate::rules::Rules,
     ) -> Self {
         let size = glass::size(metrics, zoom);
         let desk = Rc::new(RefCell::new(Desk::default()));
@@ -367,6 +386,9 @@ impl Scripted {
             })),
             // One for each page, as pages bring faces along.
             book: Some(Rc::new(FontBook::new())),
+            headers: said,
+            popups: true,
+            shows_windows: true,
             ..Options::default()
         };
         let mut live = LivePage::new(
@@ -386,6 +408,8 @@ impl Scripted {
             sent_on: VecDeque::new(),
             kept,
             leaves: String::new(),
+            referrer: None,
+            wishes: Wishes::default(),
             sheets: Vec::new(),
             from_shelf: false,
             blocks,
@@ -592,11 +616,15 @@ impl Scripted {
                     };
                     let url = url.upgraded();
                     self.leaves = to.request().from;
-                    if to.method != "POST" {
-                        leaves = Some(News::Go(url));
-                    } else if let Ok(body) = String::from_utf8(to.body) {
+                    self.referrer = self.live.referrer(&to);
+                    if to.method == "POST" {
                         let kind = to.content_type.unwrap_or_default();
-                        leaves = Some(News::Post(url, kind, body));
+                        leaves = Some(match String::from_utf8(to.body) {
+                            Ok(body) => News::Post(url, kind, body),
+                            Err(_) => News::Files,
+                        });
+                    } else {
+                        leaves = Some(News::Go(url));
                     }
                 }
                 Ask::Reload => leaves = Some(News::Reload),
@@ -608,6 +636,9 @@ impl Scripted {
                 }
                 Ask::Show(_) => place = true,
                 Ask::Scroll(_, y) => self.goes_to = Some(y),
+                Ask::Picker(node) => self.wishes.wants = Some(node.raw()),
+                Ask::Correct(node) => self.wishes.wrong = Some(node.raw()),
+                Ask::Copy(text) => self.wishes.copied = Some(text),
                 _ => {}
             }
         }
@@ -619,6 +650,24 @@ impl Scripted {
     /// The site behind the last [`News::Go`] or [`News::Post`].
     pub(crate) fn leaves(&self) -> &str {
         &self.leaves
+    }
+
+    /// What the page that it leads to may hear of this one.
+    pub(crate) fn referrer(&mut self) -> Option<String> {
+        self.referrer.take()
+    }
+
+    /// The address and title of the window that the page has opened over
+    /// itself.
+    pub(crate) fn window(&mut self) -> Option<(String, String)> {
+        self.live.window()
+    }
+    /// Closes that window. The page hears of it as it goes on.
+    pub(crate) fn close_window(&mut self, context: &mut Context) {
+        self.began.set(Instant::now());
+        self.live.close_window();
+        self.stir();
+        self.sleep(context, Status::Busy);
     }
 
     /// Goes back or forward within the page, where its scripts have made steps
@@ -1010,6 +1059,44 @@ impl Scripted {
             self.live.fill(*node, entry);
         }
         self.sleep(context, Status::Busy);
+    }
+
+    /// An element by its `id`, in the window that is in front.
+    #[cfg(test)]
+    pub(crate) fn by_id(&mut self, id: &str) -> Option<u32> {
+        let p = self.live.page();
+        let doc = kobo_page::frame::popup::front_doc(p);
+        Some(p.dom.by_id(doc, &id.into())?.raw())
+    }
+    /// The first element of a kind.
+    #[cfg(test)]
+    pub(crate) fn first_of(&mut self, name: &str) -> Option<u32> {
+        let p = self.live.page();
+        let doc = kobo_page::frame::popup::front_doc(p);
+        let mut all = p.dom.descendants(doc);
+        let found = all.find(|&n| p.dom.element(n).is_some_and(|e| *e.name.local == *name));
+        Some(found?.raw())
+    }
+    /// The page as Browse reads and keeps it.
+    #[cfg(test)]
+    pub(crate) fn written(&mut self) -> String {
+        self.live.snapshot()
+    }
+    /// What the page wants of Browse since this was last asked.
+    pub(crate) fn wishes(&mut self) -> Wishes {
+        std::mem::take(&mut self.wishes)
+    }
+    /// What a control of the page is, and what it says.
+    pub(crate) fn control(&mut self, node: u32) -> Option<Control> {
+        self.live.control(node)
+    }
+    /// The field that the page itself has put the focus in.
+    pub(crate) fn typed_in(&mut self) -> Option<u32> {
+        self.live.typed_in()
+    }
+    /// What the page says of a field that will not do.
+    pub(crate) fn complaint(&mut self, node: u32) -> String {
+        self.live.complaint(node)
     }
 
     /// Sends a form by this button or field. `None` when there is no script

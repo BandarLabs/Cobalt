@@ -19,7 +19,7 @@ fn with_cookies<R>(on: bool, act: impl FnOnce() -> R) -> R {
     })
 }
 /// A reader in front of the sites of a bank and others, on whose card this is.
-fn reader(store: tests::Store) -> Reader {
+pub(super) fn reader(store: tests::Store) -> Reader {
     let mut reader = Reader::new(&[]);
     reader.store = Some(store);
     reader.sites = Some(jar::tests::Log::default());
@@ -259,7 +259,9 @@ fn a_form_of_somebody_without_a_name_says_so() {
                 led: Some(LedBy::Site(site.into())),
                 ..Browser::default()
             };
-            let errand = browser.with_cookies(&url, Some("a=9")).expect("an errand");
+            let errand = browser
+                .with_cookies(&url, Some((FORM, "a=9")))
+                .expect("an errand");
             let task = errand.task(&mut browser.kept.cookies(), 9);
             let Some(Task::Post { body, .. }) = task else {
                 panic!("no task");

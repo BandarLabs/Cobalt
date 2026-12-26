@@ -1,0 +1,289 @@
+//! Brings a control of the painted page and Browse's own ways to fill it in
+//! together: see [`crate::filling`] for how those look and what they do.
+
+use crate::filling::{Did, Filling, Then};
+use crate::scripted::{News, Scripted, Wishes};
+use crate::{saved, Browser, View};
+use kobo_page::control::Kind;
+use kobo_page::fill::Entry;
+use kobo_sdk::{action_id, ActionId, Context, ScreenBuilder, Task, TaskId};
+
+/// Milliseconds since 1970 on the reader's own clock, as a page counts days.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "it is exact for longer than there will be readers"
+)]
+fn today() -> Option<f64> {
+    let now = saved::reader_clock().now().ok()?;
+    let zone = f64::from(now.utc_offset_minutes) * 60_000.0;
+    (now.unix_millis > 0).then_some(now.unix_millis as f64 + zone)
+}
+
+impl Browser {
+    /// Somebody tapped an element of the painted page. The page hears of it
+    /// first, as it may have something of its own to show there.
+    pub(super) fn tap_on_glass(&mut self, context: &mut Context, node: u32) {
+        let Some(page) = &mut self.scripted else {
+            return;
+        };
+        let control = page.control(node).filter(|c| !c.read_only);
+        let typed = |k: Kind| {
+            matches!(
+                k,
+                Kind::Line(_) | Kind::Secret(_) | Kind::Lines | Kind::Editor
+            )
+        };
+        if control.as_ref().is_some_and(|c| !typed(c.kind)) {
+            // A page that is told of this tap would open a list that is not
+            // there to be seen.
+            self.fill_in(context, node, String::new());
+            return;
+        }
+        let own = control.as_ref().map(|c| c.node);
+        let before = page.typed_in();
+        let news = page.tap(context, node);
+        // Pages put the focus in a field when the box around it is tapped.
+        let to = own.or_else(|| page.typed_in().filter(|n| Some(*n) != before));
+        let stays = matches!(
+            news,
+            None | Some(News::Nothing | News::Look | News::Page(_))
+        );
+        if let Some(to) = to.filter(|_| stays) {
+            self.open_control(context, to, String::new());
+        }
+        if let Some(news) = news {
+            self.page_news(context, news);
+        }
+        if self.filling.is_some() {
+            self.show(context);
+        }
+    }
+
+    /// Opens a control, with what the page has to say about it.
+    fn fill_in(&mut self, context: &mut Context, node: u32, complaint: String) {
+        self.open_control(context, node, complaint);
+        self.show(context);
+    }
+    fn open_control(&mut self, context: &mut Context, node: u32, complaint: String) {
+        let page = self.scripted.as_mut();
+        let control = page.and_then(|p| p.control(node));
+        self.filling = control.filter(|c| !c.read_only).map(|control| {
+            Filling::new(control, today(), &context.metrics()).with_complaint(complaint)
+        });
+    }
+
+    /// Does what the page wants of Browse besides showing another page.
+    pub(super) fn see_to_wishes(&mut self, context: &mut Context) {
+        let Some(page) = &mut self.scripted else {
+            return;
+        };
+        let Wishes {
+            wants,
+            wrong,
+            copied,
+        } = page.wishes();
+        if let Some(text) = copied {
+            self.copied = text;
+        }
+        // The page puts the focus in a field that will not do, so its keyboard
+        // may be open by now.
+        if let (Some(filling), Some(page)) = (&mut self.filling, &mut self.scripted) {
+            if wrong == Some(filling.control.node) {
+                filling.complain(page.complaint(filling.control.node));
+                self.show(context);
+                return;
+            }
+        }
+        let busy = self.filling.is_some() || !self.on_glass() || self.address.is_open();
+        if busy {
+            return;
+        }
+        if let Some(node) = wrong {
+            let why = self
+                .scripted
+                .as_mut()
+                .map(|p| p.complaint(node))
+                .unwrap_or_default();
+            if let Some(glass) = &mut self.glass {
+                glass.turn_to(node);
+            }
+            self.open_control(context, node, why.clone());
+            if self.filling.is_none() && !why.is_empty() {
+                self.page_says = Some(why);
+            }
+            self.show(context);
+        } else if let Some(node) = wants {
+            self.fill_in(context, node, String::new());
+        }
+    }
+
+    /// An action while a control is being filled in. True when that was all.
+    pub(super) fn filling_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        let Some(filling) = &mut self.filling else {
+            return false;
+        };
+        match filling.press(action, &self.copied) {
+            Did::Changed if filling.has_filled_its_box() => self.next_box(context),
+            Did::Changed => {
+                self.let_the_letter_go(context);
+                self.show(context);
+            }
+            Did::Over(entries, then) => self.filled_in(context, entries, then),
+            Did::Nothing => {
+                let own = filling.control.node;
+                let typing = filling.keyboard().is_some();
+                let glass = self.glass.as_ref().filter(|_| typing);
+                let to = glass.and_then(|g| g.target(action)).map(|t| t.node);
+                if let Some(to) = to.filter(|&to| to != own) {
+                    self.leave_the_field(context);
+                    self.tap_on_glass(context, to);
+                    if self.filling.is_none() {
+                        self.show(context);
+                    }
+                }
+            }
+        }
+        true
+    }
+    /// Hands over the one letter of a box and follows the page to the next.
+    fn next_box(&mut self, context: &mut Context) {
+        let own = self.filling.as_ref().map(|f| f.control.node);
+        self.leave_the_field(context);
+        let to = self.scripted.as_mut().and_then(Scripted::typed_in);
+        if let Some(to) = to.filter(|_| to != own) {
+            self.open_control(context, to, String::new());
+        }
+        self.show(context);
+    }
+    /// What has been typed goes to the page, and the keyboard goes away.
+    fn leave_the_field(&mut self, context: &mut Context) {
+        let Some(filling) = self.filling.take() else {
+            return;
+        };
+        let node = filling.control.node;
+        let entries = filling.leave();
+        if let Some(page) = &mut self.scripted {
+            page.fill(context, &entries);
+        }
+        wiped(entries);
+        if let Some(glass) = &mut self.glass {
+            glass.turn_to(node);
+        }
+    }
+    fn filled_in(&mut self, context: &mut Context, entries: Vec<(u32, Entry)>, then: Then) {
+        let Some(filling) = self.filling.take() else {
+            return;
+        };
+        let node = filling.control.node;
+        drop(filling);
+        if let Some(glass) = &mut self.glass {
+            glass.turn_to(node);
+        }
+        let mut news = None;
+        if let Some(page) = &mut self.scripted {
+            if !entries.is_empty() {
+                page.fill(context, &entries);
+            }
+            if then == Then::Send {
+                news = page.send_form(context, node);
+            }
+        }
+        wiped(entries);
+        if let Then::Next(next) = then {
+            self.open_control(context, next, String::new());
+        }
+        if let Some(news) = news {
+            self.page_news(context, news);
+        }
+        if self.filling.is_none() {
+            self.show_changed_page(context);
+        }
+        self.show(context);
+    }
+
+    /// Shows the control in front, if there is one.
+    pub(super) fn show_filling(&mut self, context: &mut Context) -> bool {
+        if self.filling.is_none() {
+            return false;
+        }
+        if !matches!(self.view, View::Page) || self.address.is_open() {
+            return false;
+        }
+        let metrics = context.metrics();
+        let wide = self.scripted.as_mut().map_or(1.0, Scripted::wide);
+        let is_for = |g: &crate::glass::Glass| g.is_for(&metrics, self.zoom, wide);
+        if !self.glass.as_ref().is_some_and(is_for) {
+            // The reader was turned, and the page has to be laid out again.
+            self.leave_the_field(context);
+            return false;
+        }
+        let color = self.pictures.colour();
+        let (Some(filling), Some(glass), Some(page)) =
+            (&self.filling, &mut self.glass, &mut self.scripted)
+        else {
+            return false;
+        };
+        if filling.keyboard().is_none() {
+            let screen = filling.picker().owns_back(true);
+            context.set_screen(screen.build());
+            return true;
+        }
+        let can_paste = !self.copied.is_empty();
+        let above = || filling.above(ScreenBuilder::new("browser-painted-page").reading(true));
+        let below = |builder| filling.below(builder, can_paste).owns_back(true);
+        let height = glass.height_between(above(), below);
+        glass.lift(Some(filling.control.node), height);
+        page.develop(glass);
+        let builder = if glass.publish_once(context, color, height) {
+            glass.between(above(), height)
+        } else {
+            above()
+        };
+        context.set_screen(below(builder).build());
+        true
+    }
+
+    /// The last letter of a password is seen for a moment, so that whoever
+    /// types on glass knows that they have hit the right key.
+    fn let_the_letter_go(&mut self, context: &mut Context) {
+        let Some(filling) = &mut self.filling else {
+            return;
+        };
+        if filling.shows_a_letter() && self.peek.is_none() {
+            self.peek = context.spawn(Task::Sleep { seconds: 1 });
+            if self.peek.is_none() {
+                filling.hide_the_letter();
+            }
+        }
+    }
+    /// True when the task that has ended was the one that hides that letter.
+    pub(super) fn letter_goes(&mut self, context: &mut Context, task: TaskId) -> bool {
+        if self.peek != Some(task) {
+            return false;
+        }
+        self.peek = None;
+        if let Some(filling) = self.filling.as_mut().filter(|f| f.shows_a_letter()) {
+            filling.hide_the_letter();
+            self.show(context);
+        }
+        true
+    }
+
+    /// The buttons at the side of a reader turn the pages of a long list.
+    pub(super) fn filling_turns(&mut self, context: &mut Context, forward: bool) -> bool {
+        let name = if forward {
+            "fill-next"
+        } else {
+            "fill-previous"
+        };
+        self.filling_action(context, action_id(name))
+    }
+}
+/// Lets go of what was entered, which may have been a password.
+fn wiped(entries: Vec<(u32, Entry)>) {
+    for (_, entry) in entries {
+        if let Entry::Text(mut text) = entry {
+            kobo_page::control::wipe(&mut text);
+        }
+    }
+}

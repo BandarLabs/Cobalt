@@ -167,9 +167,9 @@ fn a_field_on_a_painted_page_opens_the_keyboard_with_what_it_says() {
     let mut reader = painted(&[(HOME, "<form><input name=q value=moon></form>")]);
     tap(&mut reader, TargetKind::Entry);
     let app = reader.runner.app();
-    assert!(app.form_entry.is_open());
-    assert_eq!(app.form_entry.text(), "moon");
-    reader.act("kb.cancel");
+    let filling = app.filling.as_ref().expect("a keyboard");
+    assert_eq!(filling.seen(), "moon");
+    reader.act("fill-close");
     glass(&reader);
 }
 
