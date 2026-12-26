@@ -315,7 +315,7 @@ fn set_login(on: bool) -> Result<(), String> {
 const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 fn registry() -> Command {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    Command::new(PathBuf::from(root).join("System32").join("reg.exe"))
+    crate::console::background_command(PathBuf::from(root).join("System32").join("reg.exe"))
 }
 
 fn login_enabled() -> bool {

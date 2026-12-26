@@ -17,7 +17,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::setup;
 
@@ -32,7 +32,7 @@ pub struct Room {
 
 /// Everything a command printed, or nothing if it could not be run.
 fn said(program: &str, arguments: &[&str]) -> Option<String> {
-    let output = Command::new(program)
+    let output = crate::console::background_command(program)
         .args(arguments)
         .stdin(Stdio::null())
         .stderr(Stdio::null())

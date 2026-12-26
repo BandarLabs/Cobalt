@@ -1742,7 +1742,7 @@ fn clip_command(shared: &Arc<Shared>, request: &mut Request<'_>, verb: &str) -> 
     else {
         return bad("That browser was not found on this computer.");
     };
-    let output = std::process::Command::new(&machine.program)
+    let output = crate::console::background_command(&machine.program)
         .args(["clip", verb, "--browser", browser.id()])
         .stdin(std::process::Stdio::null())
         .output();
@@ -2335,7 +2335,7 @@ fn remove_dictionary(shared: &Arc<Shared>, request: &mut Request<'_>) -> Respons
     else {
         return no_such_dictionary();
     };
-    let output = std::process::Command::new(&shared.machine.program)
+    let output = crate::console::background_command(&shared.machine.program)
         .args(["dict", "remove", &shelf.name, "--volume"])
         .arg(&reader.volume)
         .stdin(std::process::Stdio::null())
@@ -2544,7 +2544,7 @@ fn wifi_reader(machine: &Machine, named: Option<&str>, question: bool) -> Result
 /// Runs `kobo session` for a saved reader and waits for it, answering what
 /// it printed or the refusal that says why it could not.
 fn session_command(machine: &Machine, name: &str, flags: &[&str]) -> Result<String, Response> {
-    let output = std::process::Command::new(&machine.program)
+    let output = crate::console::background_command(&machine.program)
         .args(["session", "--reader", name])
         .args(flags)
         .stdin(std::process::Stdio::null())
