@@ -155,9 +155,8 @@ pub fn of_header(value: Option<&str>) -> Option<Mime> {
             continue;
         }
         let own = m.param("charset").map(str::to_string);
-        if found.as_ref().is_none_or(|f| f.essence() != m.essence()) {
-            charset = own;
-        } else if own.is_some() {
+        let is_new = found.as_ref().is_none_or(|f| f.essence() != m.essence());
+        if is_new || own.is_some() {
             charset = own;
         } else if let Some(c) = &charset {
             m.set_param("charset", c);

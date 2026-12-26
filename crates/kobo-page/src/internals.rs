@@ -403,7 +403,7 @@ pub fn form_value(vm: &mut Vm, n: NodeId) -> (FormValue, FormValue) {
 pub fn is_valid(p: &Page, n: NodeId) -> bool {
     p.part_ref::<Internals>()
         .and_then(|i| i.of.get(&n))
-        .map_or(true, |i| i.flags == 0)
+        .is_none_or(|i| i.flags == 0)
 }
 fn form(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = control(vm, c)?;

@@ -632,6 +632,12 @@ pub fn drawn(vm: &mut Vm, address: &str, need: [u32; 2]) -> Option<Image> {
     let _ = p.lessen(PIXELS);
     image
 }
+/// The pixels of a file that a script has. It has no address, and nothing of it
+/// is kept here.
+pub fn of_file(vm: &mut Vm, file: &[u8], need: [u32; 2]) -> Option<Image> {
+    let decoder = pictures(vm).decoder.as_mut()?;
+    decoder.decode("", Some(file), need, false)
+}
 /// Something is seen otherwise now that is no change of the tree.
 pub fn renewed(vm: &mut Vm) {
     pictures(vm).news = true;

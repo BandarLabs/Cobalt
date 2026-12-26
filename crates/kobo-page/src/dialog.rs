@@ -386,7 +386,7 @@ fn focus_dialog(vm: &mut Vm, n: NodeId, modal: bool) -> Res<()> {
     let to = if p.dom.has_attr(n, &local_name!("autofocus")) {
         Some(n)
     } else {
-        focus::delegate(p, n, false)
+        focus::delegate(p, n)
     };
     // When nobody in there wants it, the dialog as a whole has it.
     let to = to.unwrap_or(n);

@@ -503,7 +503,10 @@ fn elements_are_found_by_their_name_as_long_as_they_are_in_a_document() {
 #[test]
 fn a_tag_with_very_many_attributes_is_read_in_seconds() {
     let count = 200_000;
-    let many: String = (0..count).map(|i| format!(" a{i}={i}")).collect();
+    let mut many = String::new();
+    for i in 0..count {
+        many += &format!(" a{i}={i}");
+    }
     let start = std::time::Instant::now();
     let (dom, doc) = page(&format!("<p id=p{many} a7=no A3=no>x<p id=q a0=other>"));
     assert!(start.elapsed().as_secs() < 10);

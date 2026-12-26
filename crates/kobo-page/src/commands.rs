@@ -426,50 +426,47 @@ fn marks_of(vm: &mut Vm, name: &str) -> Vec<bool> {
 /// Takes `n` out of the element `around` it, which is split if need be.
 fn lift(dom: &mut Dom, n: NodeId, around: NodeId) {
     // Split every element from there down, so that `n` is alone in it.
-    loop {
-        let Some(p) = dom.parent(n) else { return };
-        let mut child = n;
-        let mut p = p;
-        while p != around {
-            child = p;
-            p = match dom.parent(p) {
-                Some(p) => p,
-                None => return,
-            };
-        }
-        let Some(outer) = dom.parent(around) else {
-            return;
+    let Some(p) = dom.parent(n) else { return };
+    let mut child = n;
+    let mut p = p;
+    while p != around {
+        child = p;
+        p = match dom.parent(p) {
+            Some(p) => p,
+            None => return,
         };
-        // All that is before and behind goes into copies of their own.
-        for before in [true, false] {
-            let mut side = Vec::new();
-            let step = |dom: &Dom, x| if before { dom.prev(x) } else { dom.next(x) };
-            let mut at = step(dom, child);
-            while let Some(x) = at {
-                side.push(x);
-                at = step(dom, x);
-            }
-            if side.is_empty() {
-                continue;
-            }
-            if before {
-                side.reverse();
-            }
-            let copy = dom.clone_node(around, None, false);
-            let place = if before {
-                Some(around)
-            } else {
-                dom.next(around)
-            };
-            dom.insert(copy, outer, place);
-            for x in side {
-                dom.append(x, copy);
-            }
-        }
-        dom.insert(child, outer, Some(around));
-        dom.remove(around);
-        return;
     }
+    let Some(outer) = dom.parent(around) else {
+        return;
+    };
+    // All that is before and behind goes into copies of their own.
+    for before in [true, false] {
+        let mut side = Vec::new();
+        let step = |dom: &Dom, x| if before { dom.prev(x) } else { dom.next(x) };
+        let mut at = step(dom, child);
+        while let Some(x) = at {
+            side.push(x);
+            at = step(dom, x);
+        }
+        if side.is_empty() {
+            continue;
+        }
+        if before {
+            side.reverse();
+        }
+        let copy = dom.clone_node(around, None, false);
+        let place = if before {
+            Some(around)
+        } else {
+            dom.next(around)
+        };
+        dom.insert(copy, outer, place);
+        for x in side {
+            dom.append(x, copy);
+        }
+    }
+    dom.insert(child, outer, Some(around));
+    dom.remove(around);
 }
 /// Puts an element around a node, in its place.
 fn wrap_in(dom: &mut Dom, n: NodeId, tag: &str) -> Option<NodeId> {

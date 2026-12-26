@@ -150,6 +150,7 @@ fn fault(page: &Path, work: &Path, seed: u64) -> Option<String> {
         .spawn()
         .expect("this program starts");
     let start = Instant::now();
+    let mut looked = None;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -161,7 +162,14 @@ fn fault(page: &Path, work: &Path, seed: u64) -> Option<String> {
             Some("never ends".to_string())
         } else {
             let has = memory(child.id());
-            (has > MOST).then(|| format!("takes {} MB", has >> 20))
+            // Looking closer takes as long as many pages do.
+            let is_time = looked.is_none_or(|t: Instant| t.elapsed() > Duration::from_secs(1));
+            let held = (has > MOST && is_time).then(|| {
+                looked = Some(Instant::now());
+                held(child.id()).map_or(has, |h| h + BASE)
+            });
+            held.filter(|h| *h > MOST)
+                .map(|h| format!("takes {} MB", h >> 20))
         };
         if why.is_some() {
             let _ = child.kill();
@@ -343,6 +351,34 @@ fn time(child: &Child) -> Duration {
     let parts = text.unwrap_or_default();
     let parts = parts.split(':').map(|x| x.parse::<f64>().unwrap_or(0.0));
     Duration::from_secs_f64(parts.fold(0.0, |sum, x| sum * 60.0 + x))
+}
+/// The program itself, and what it has that is not asked for in pieces.
+const BASE: usize = 25 << 20;
+/// What a process holds of the memory it has asked for, where the system can
+/// tell. This computer keeps much of what was given back for a while, and that
+/// is no fault of a page.
+fn held(process: u32) -> Option<usize> {
+    let out = Command::new("vmmap")
+        .args(["--summary", &process.to_string()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let all = text.lines().skip_while(|l| !l.starts_with("MALLOC ZONE"));
+    let zones = all.filter(|l| l.contains("Zone_0x"));
+    // Where, then what it has in four ways, how many pieces, and their bytes.
+    let bytes = |l: &str| {
+        let t = l.split_once("Zone_0x")?.1.split_whitespace().nth(6)?;
+        let (n, unit) = t.split_at(t.len().checked_sub(1)?);
+        let unit = match unit {
+            "K" => 1 << 10,
+            "M" => 1 << 20,
+            "G" => 1 << 30,
+            _ => return None,
+        };
+        Some((n.parse::<f64>().ok()? * f64::from(unit)) as usize)
+    };
+    let sum: usize = zones.filter_map(bytes).sum();
+    (sum > 0).then_some(sum)
 }
 /// The memory a process has now, in bytes.
 pub fn memory(process: u32) -> usize {

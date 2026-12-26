@@ -429,7 +429,7 @@ impl<'a, 'v> Painter<'a, 'v> {
     fn find_canvas(&mut self, root: Id) {
         let has = |s: &Skin| !read::is_clear(s.background) || !s.layers.is_empty();
         let mut from = root;
-        if !has(&*self.skin(root)) {
+        if !has(&self.skin(root)) {
             let body = page(self.vm).dom.body(self.doc);
             let body = body.and_then(|b| self.d.box_of(b));
             match body.filter(|b| self.d.parent_is(*b, root)) {

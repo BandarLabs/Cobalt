@@ -32,6 +32,8 @@ pub static NAMES: &[&str] = &[
     "Blob",
     "BroadcastChannel",
     "ByteLengthQueuingStrategy",
+    "CanvasGradient",
+    "CanvasPattern",
     "CloseEvent",
     "CompressionStream",
     "CountQueuingStrategy",
@@ -59,6 +61,7 @@ pub static NAMES: &[&str] = &[
     "FileReaderSync",
     "FormData",
     "Headers",
+    "ImageBitmap",
     "ImageData",
     "IDBCursor",
     "IDBCursorWithValue",
@@ -75,7 +78,10 @@ pub static NAMES: &[&str] = &[
     "MessageChannel",
     "MessageEvent",
     "MessagePort",
+    "OffscreenCanvas",
+    "OffscreenCanvasRenderingContext2D",
     "Origin",
+    "Path2D",
     "Performance",
     "PerformanceEntry",
     "PerformanceMark",
@@ -104,6 +110,7 @@ pub static NAMES: &[&str] = &[
     "TextDecoderStream",
     "TextEncoder",
     "TextEncoderStream",
+    "TextMetrics",
     "TransformStream",
     "TransformStreamDefaultController",
     "URL",
@@ -218,7 +225,7 @@ pub fn install(vm: &mut Vm) {
     crate::xhr::install(vm);
     crate::rect::install(vm);
     crate::matrix::install(vm);
-    crate::idl::install(vm, &crate::canvas::IMAGE_DATA);
+    crate::canvas::install_in_worker(vm);
     crate::idl::install(vm, &WORKER);
     crate::live::hide_shared_memory(vm);
     // Nothing here is a script's, so that nothing of it can fail.

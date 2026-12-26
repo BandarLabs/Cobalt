@@ -223,6 +223,10 @@ static CANVAS_METHODS: &[Method] = &[
         let n = canvas(vm, c)?;
         crate::canvas::address(vm, n)
     }),
+    op("transferControlToOffscreen", 0, |vm, c| {
+        canvas(vm, c)?;
+        crate::canvas::offscreen::hand_over(vm, c.this)
+    }),
     op("toBlob", 1, |vm, c| {
         let n = canvas(vm, c)?;
         need(vm, c, 1)?;

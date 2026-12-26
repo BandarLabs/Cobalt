@@ -529,7 +529,7 @@ fn known(name: &str, mut cur: Cur) -> Option<Color> {
     let mut later = false;
     let mut percents = 0;
     let mut nones = false;
-    for i in 0..3 {
+    for (i, slot) in parts.iter_mut().enumerate() {
         if i > 0 {
             let comma = cur.take(&Token::Comma);
             if i == 1 {
@@ -556,7 +556,7 @@ fn known(name: &str, mut cur: Cur) -> Option<Color> {
             (Oklab | Oklch, _) => 0.4,
             _ => 1.0,
         };
-        parts[i] = match p {
+        *slot = match p {
             PartOf::None => {
                 nones = true;
                 None
@@ -568,7 +568,7 @@ fn known(name: &str, mut cur: Cur) -> Option<Color> {
             PartOf::Num(n) => Some(n),
         };
         if is_hue(i) {
-            parts[i] = parts[i].map(|h| {
+            *slot = slot.map(|h| {
                 if h.is_finite() {
                     h.rem_euclid(360.0)
                 } else {

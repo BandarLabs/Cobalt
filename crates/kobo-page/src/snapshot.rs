@@ -436,11 +436,11 @@ fn shown_name(name: &QualName) -> Cow<'_, str> {
     }
 }
 fn attribute(out: &mut String, name: &str, value: &Text) {
-    out.push_str(" ");
+    out.push(' ');
     out.push_str(name);
     out.push_str("=\"");
     escape_attr(value, out);
-    out.push_str("\"");
+    out.push('"');
 }
 
 fn element(vm: &mut Vm, n: NodeId, work: &mut Vec<Work>, out: &mut String) {
@@ -497,7 +497,7 @@ fn element(vm: &mut Vm, n: NodeId, work: &mut Vec<Work>, out: &mut String) {
     let Some(e) = p.dom.element(n) else { return };
     let mut href = None;
     let mut own_name = None;
-    out.push_str("<");
+    out.push('<');
     out.push_str(&name);
     for a in &e.attrs {
         let key = &*shown_name(&a.name);
@@ -556,7 +556,7 @@ fn element(vm: &mut Vm, n: NodeId, work: &mut Vec<Work>, out: &mut String) {
             attribute(out, "href", &Text::from(marked(own, n).as_str()));
         }
     }
-    out.push_str(">");
+    out.push('>');
     if html && is_void(&LocalName::from(local)) {
         return;
     }

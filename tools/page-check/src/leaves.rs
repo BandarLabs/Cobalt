@@ -33,7 +33,7 @@ pub fn all(s: &Settings) {
                 println!("{n}");
                 let _ = std::io::stdin().read_line(&mut String::new());
             }
-            let has = random::memory(std::process::id()) >> 10;
+            let has = kept() >> 10;
             if n == FIRST {
                 had = has;
             } else if n == FIRST + AFTER || n == FIRST + AFTER + LATER {
@@ -52,4 +52,27 @@ pub fn all(s: &Settings) {
     }
     println!("{} pages, {bad} that leave something", s.paths.len());
     std::process::exit(i32::from(bad > 0));
+}
+
+/// The memory that this program still has, in bytes. What it has given back but
+/// what nobody has taken away yet is not counted where the system tells.
+fn kept() -> usize {
+    let me = std::process::id();
+    let out = std::process::Command::new("footprint")
+        .args(["-f", "bytes", "-p", &me.to_string()])
+        .output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let text = text.unwrap_or_default();
+    let number = |l: &str| {
+        l.split_once("phys_footprint:")?
+            .1
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    };
+    match text.lines().find_map(number) {
+        Some(n) => n,
+        None => random::memory(me),
+    }
 }

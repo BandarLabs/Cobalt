@@ -361,21 +361,12 @@ fn known(p: &Page) -> Option<&Workers> {
 // ---- What others ask ----
 
 /// What a realm knows about being a worker's.
+#[derive(Default)]
 struct Scope {
     worker: u32,
     secure: bool,
     shared: bool,
     singles: Vec<Obj>,
-}
-impl Default for Scope {
-    fn default() -> Self {
-        Scope {
-            worker: 0,
-            secure: false,
-            shared: false,
-            singles: Vec::new(),
-        }
-    }
 }
 impl Part for Scope {
     fn per_window() -> bool {
@@ -399,6 +390,10 @@ pub fn is_worker(vm: &mut Vm) -> bool {
 /// a window.
 pub fn is_secure(vm: &mut Vm) -> Option<bool> {
     page(vm).part_ref::<Scope>().map(|s| s.secure)
+}
+/// Whether what runs is a worker that several pages may have in common.
+pub fn is_shared(vm: &mut Vm) -> bool {
+    page(vm).part_ref::<Scope>().is_some_and(|s| s.shared)
 }
 /// Whether an interface is for whoever runs now.
 pub fn shows(vm: &mut Vm, name: &str) -> bool {

@@ -246,7 +246,9 @@ mod tests {
         };
         vm.join_agents(line, Box::new(beside));
         let text = "var a = new Int32Array(new SharedArrayBuffer(8)); a.buffer";
-        let buffer = vm.eval_script(text, "test").ok().expect("a buffer");
+        let Ok(buffer) = vm.eval_script(text, "test") else {
+            panic!("no buffer");
+        };
         *lock(&memory) = vm.share_memory(buffer);
         assert_eq!(run(&mut vm, "Atomics.wait(a, 0, 0) + a[1]"), "ok7");
         assert_eq!(run(&mut vm, "Atomics.wait(a, 0, 0, 5)"), "timed-out");

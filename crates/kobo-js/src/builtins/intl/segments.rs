@@ -381,7 +381,7 @@ impl Rest<'_> {
 mod tests {
     use super::*;
 
-    fn cut<'a>(text: &'a str, how: impl Fn(&Rest<'_>, usize) -> usize) -> Vec<&'a str> {
+    fn cut(text: &str, how: impl Fn(&Rest<'_>, usize) -> usize) -> Vec<&str> {
         let next = |i: usize| text.get(i..)?.chars().next().map(|c| (c, i + c.len_utf8()));
         let rest = Rest { next: &next };
         let mut out = Vec::new();

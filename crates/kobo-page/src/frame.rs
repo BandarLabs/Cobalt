@@ -718,9 +718,7 @@ fn release(vm: &mut Vm, n: NodeId) {
 /// run, where it is to be read by a [`reader`].
 fn put(vm: &mut Vm, n: NodeId, doc: NodeId, origin: Origin, rules: Rules) -> Option<RealmId> {
     let shown = windows(page(vm)).len();
-    let Some(f) = frame(page(vm), n) else {
-        return None;
-    };
+    let f = frame(page(vm), n)?;
     let (old, old_doc) = (f.realm, f.doc);
     let scripting = rules.scripts && shown <= MOST_WINDOWS;
     let goes_on = f.first && f.origin == origin && f.scripting == scripting;

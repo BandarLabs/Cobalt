@@ -218,9 +218,10 @@ pub fn items(p: &mut Page, id: u32) -> Rc<Vec<NodeId>> {
 
 /// The owner and the ways of a collection that has some.
 pub fn special_of(vm: &mut Vm, v: Value) -> Option<(NodeId, &'static Special)> {
-    let Some((LIST, id)) = vm.page_thing(v) else {
+    let (kind, id) = vm.page_thing(v)?;
+    if kind != LIST {
         return None;
-    };
+    }
     special(page(vm), id)
 }
 fn special(p: &Page, id: u32) -> Option<(NodeId, &'static Special)> {

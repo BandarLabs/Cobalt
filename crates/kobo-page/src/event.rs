@@ -117,8 +117,9 @@ impl HostData for Event {
             .path
             .iter()
             .flat_map(|s| [Some(s.at), s.target, s.related])
+            .flatten()
         {
-            if let Some(Target::Obj(o)) = t {
+            if let Target::Obj(o) = t {
                 m.object(o);
             }
         }

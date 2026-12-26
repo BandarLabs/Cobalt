@@ -241,7 +241,9 @@ mod tests {
                 try { r.evaluate(text) } catch (e) { log.push(e.name) }
             }
             log.join()";
-        let v = vm.eval_script(text, "test").ok().expect("it runs");
+        let Ok(v) = vm.eval_script(text, "test") else {
+            panic!("it does not run");
+        };
         let want = "add,11,12,undefined,true,TypeError,TypeError,SyntaxError";
         assert_eq!(vm.describe(v), want);
     }

@@ -160,6 +160,9 @@ pub fn rect(t: &Transform, [x, y, w, h]: [f32; 4]) -> Option<Path> {
     b.finish()
 }
 
+/// The bytes of a picture with as many pixels as a canvas has at most.
+pub const MOST_BYTES: usize = MOST as usize * 4;
+
 impl Canvas {
     /// A clear one. `None` for a size that nothing can be drawn on.
     pub fn new(size: [u32; 2]) -> Option<Canvas> {
@@ -189,6 +192,12 @@ impl Canvas {
             shown: None,
             cuts: Rc::new(Cell::new(CUTS)),
         })
+    }
+    /// The most pixels that are kept of a picture of this size.
+    pub fn most(size: [u32; 2]) -> [u32; 2] {
+        let all = size[0] as f32 * size[1] as f32;
+        let shrink = (MOST / all.max(1.0)).sqrt().min(1.0);
+        size.map(|x| (x as f32 * shrink).ceil().max(1.0) as u32)
     }
     pub fn size(&self) -> [u32; 2] {
         self.size
@@ -402,6 +411,12 @@ impl Canvas {
             .clone()
     }
     /// The picture as it is now, to draw with.
+    pub fn into_stamp(self) -> Stamp {
+        Stamp {
+            size: self.size.map(|x| x as f32),
+            map: self.map,
+        }
+    }
     pub fn stamp(&self) -> Stamp {
         Stamp {
             map: self.map.clone(),

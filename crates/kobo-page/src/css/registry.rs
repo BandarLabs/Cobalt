@@ -77,6 +77,7 @@ fn syntax(s: &str) -> Option<Option<Vec<Part>>> {
 }
 
 /// Whether a syntax and the value it starts with are good.
+#[allow(clippy::result_unit_err)]
 pub fn check(s: &str, initial: Option<&str>) -> Result<(), ()> {
     let Some(parts) = syntax(s).ok_or(())? else {
         return Ok(());

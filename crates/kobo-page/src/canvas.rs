@@ -3,7 +3,9 @@
 //! Everything is painted as soon as the script says so, on pixels of the
 //! canvas's own, see [`pixels`]. The page then shows them like a picture.
 
+pub mod bitmap;
 mod draw;
+pub mod offscreen;
 mod path;
 pub mod pixels;
 
@@ -190,6 +192,15 @@ impl HostData for Context {
     }
 }
 impl Context {
+    fn new(canvas: Value, node: NodeId) -> Context {
+        Context {
+            canvas,
+            node,
+            trace: Trace::default(),
+            now: State::new(),
+            saved: Vec::new(),
+        }
+    }
     fn reset(&mut self) {
         self.saved.clear();
         self.now = State::new();
@@ -236,6 +247,14 @@ fn move_by(vm: &mut Vm, c: &Call, m: M) -> Res<Value> {
 
 static CONTEXT: Interface = Interface {
     name: "CanvasRenderingContext2D",
+    ..DRAWS
+};
+static OFF_CONTEXT: Interface = Interface {
+    name: "OffscreenCanvasRenderingContext2D",
+    ..DRAWS
+};
+/// What both kinds of contexts can do.
+const DRAWS: Interface = Interface {
     attrs: &[ro("canvas", |vm, c| Ok(this(vm, c)?.canvas))],
     methods: &[
         op("getContextAttributes", 0, |vm, c| {
@@ -309,9 +328,9 @@ static CONTEXT: Interface = Interface {
             this(vm, c)?.now.place = ONE;
             Ok(Value::UNDEFINED)
         }),
-        op("createLinearGradient", 4, |vm, c| gradient::<4>(vm, c)),
-        op("createRadialGradient", 6, |vm, c| gradient::<6>(vm, c)),
-        op("createConicGradient", 3, |vm, c| gradient::<3>(vm, c)),
+        op("createLinearGradient", 4, gradient::<4>),
+        op("createRadialGradient", 6, gradient::<6>),
+        op("createConicGradient", 3, gradient::<3>),
         op("createPattern", 2, |vm, c| {
             this(vm, c)?;
             need(vm, c, 2)?;
@@ -770,25 +789,40 @@ pub static IMAGE_DATA: Interface = Interface {
 };
 
 pub fn install(vm: &mut Vm) {
-    for i in [&CONTEXT, &GRADIENT, &PATTERN, &PATH, &METRICS, &IMAGE_DATA] {
+    crate::idl::install(vm, &CONTEXT);
+    install_in_worker(vm);
+}
+/// All that does not need an element.
+pub fn install_in_worker(vm: &mut Vm) {
+    let all = [
+        &OFF_CONTEXT,
+        &GRADIENT,
+        &PATTERN,
+        &PATH,
+        &METRICS,
+        &IMAGE_DATA,
+        &bitmap::IMAGE_BITMAP,
+        &offscreen::OFFSCREEN,
+    ];
+    for i in all {
         crate::idl::install(vm, i);
     }
+    let g = vm.global;
+    crate::idl::members(vm, g, &[], bitmap::MAKE);
 }
 /// The context of a canvas, which is the same one each time.
 pub fn context(vm: &mut Vm, canvas: Value) -> Res<Value> {
     let o = canvas.as_object().expect("an element");
     let slot = page(vm).slots.context;
     if let Some(v) = vm.own_data(o, slot) {
+        if offscreen::context_of(vm, v).is_some() {
+            let words = "The drawing on this canvas was handed to another one.";
+            return Err(dom_error(vm, "InvalidStateError", words));
+        }
         return Ok(v);
     }
     let node = conv::node(vm, canvas)?;
-    let data = Context {
-        canvas,
-        node,
-        trace: Trace::default(),
-        now: State::new(),
-        saved: Vec::new(),
-    };
+    let data = Context::new(canvas, node);
     let v = new_object(vm, &CONTEXT, data).into();
     vm.root(v);
     vm.put_new(o, slot, v, attr::HIDDEN);
@@ -800,8 +834,10 @@ pub fn context(vm: &mut Vm, canvas: Value) -> Res<Value> {
 pub fn resized(vm: &mut Vm, n: NodeId) {
     pixels::clear(vm, n);
     let slot = page(vm).slots.context;
-    let context = page(vm).wrapper(n).and_then(|o| vm.own_data(o, slot));
-    if let Some(x) = context.and_then(|v| vm.host_data_mut::<Context>(v)) {
+    let known = page(vm).wrapper(n).and_then(|o| vm.own_data(o, slot));
+    let Some(v) = known else { return };
+    let v = offscreen::context_of(vm, v).unwrap_or(v);
+    if let Some(x) = vm.host_data_mut::<Context>(v) {
         x.reset();
     }
 }

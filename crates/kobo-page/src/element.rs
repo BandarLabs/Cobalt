@@ -230,8 +230,7 @@ pub fn good_element_name(s: &str) -> bool {
         return false;
     };
     if first.is_ascii_alphabetic() {
-        return !s
-            .contains(|c: char| matches!(c, '\t' | '\n' | '\x0C' | '\r' | ' ' | '\0' | '/' | '>'));
+        return !s.contains(['\t', '\n', '\x0C', '\r', ' ', '\0', '/', '>']);
     }
     (first == ':' || first == '_' || first >= '\u{80}')
         && s.chars().skip(1).all(|c| {
@@ -239,8 +238,7 @@ pub fn good_element_name(s: &str) -> bool {
         })
 }
 fn good_prefix(s: &str) -> bool {
-    !s.is_empty()
-        && !s.contains(|c: char| matches!(c, '\t' | '\n' | '\x0C' | '\r' | ' ' | '\0' | '/' | '>'))
+    !s.is_empty() && !s.contains(['\t', '\n', '\x0C', '\r', ' ', '\0', '/', '>'])
 }
 /// The standard's "validate and extract" for a name with a namespace.
 pub fn split_name(

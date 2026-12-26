@@ -177,7 +177,7 @@ fn write(vm: &mut Vm, state: Value, chunk: Value) -> Res<Obj> {
         return Ok(rejected(vm, e));
     }
     if let Some(e) = entry(vm, id) {
-        e.waiting.push_back(text.into());
+        e.waiting.push_back(text);
         read(vm, id)?;
     }
     if is_lost(vm, id, true) {

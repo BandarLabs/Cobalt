@@ -101,7 +101,7 @@ pub(crate) fn is_watched(p: &Page) -> bool {
 /// moved.
 pub fn is_stale(p: &Page) -> bool {
     p.part_ref::<Boxes>()
-        .map_or(true, |b| b.seen != p.dom.version)
+        .is_none_or(|b| b.seen != p.dom.version)
         && is_watched(p)
 }
 pub fn is_uncovered(p: &Page, n: NodeId) -> bool {

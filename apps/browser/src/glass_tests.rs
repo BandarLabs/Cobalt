@@ -594,7 +594,7 @@ fn a_book_linked_from_a_painted_page_is_offered_and_the_page_is_still_there_afte
     let offered = app.downloads.transfer.as_ref().expect("an offer");
     assert_eq!(offered.url.to_string(), "https://example.com/book.epub");
     assert_eq!(offered.phase, downloads::Phase::Confirm);
-    assert!(!reader.asked.iter().any(|url| url.ends_with(".epub")));
+    assert!(!reader.asked.iter().any(|url| url.contains("book.epub")));
     reader.act("download-cancel");
     reader.act("download-done");
     assert!(!reader.runner.app().downloads.visible);

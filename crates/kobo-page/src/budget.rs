@@ -8,7 +8,7 @@
 //! whose heap is full: its scripts end, and what is there stays and can be
 //! read. The parser stops at the same place.
 
-use crate::page::{Page, Part};
+use crate::page::Page;
 use kobo_js::heap::Heap;
 
 /// Bytes for everything beside the heap. The program that shows the page may
@@ -63,11 +63,7 @@ impl Page {
         self.dom.grown = 0;
         let listeners: usize = self.listeners.values().map(Vec::len).sum();
         let parts = |parts: &crate::page::Parts| -> usize {
-            parts
-                .iter()
-                .flatten()
-                .map(|p: &Box<dyn Part>| p.weigh())
-                .sum()
+            parts.iter().flatten().map(|p| p.weigh()).sum()
         };
         let blobs = &self.wire.borrow().blobs;
         let windows = self.windows.iter().flatten();

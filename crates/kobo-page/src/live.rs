@@ -940,7 +940,12 @@ impl LivePage {
     }
     /// The program has scrolled the page to here.
     pub fn scrolled_to(&mut self, x: f64, y: f64) {
-        self.later(move |p| _ = p.turn(|vm| Ok(crate::ui::scrolled_to(vm, x, y))));
+        self.later(move |p| {
+            _ = p.turn(|vm| {
+                crate::ui::scrolled_to(vm, x, y);
+                Ok(())
+            });
+        });
     }
     /// Where a tap on the element with this number leads if no script minds,
     /// so that the program can go there while a turn is put aside. The second

@@ -35,6 +35,7 @@ static CLONERS: &[&Cloner] = &[
     &crate::blob::CLONER,
     &crate::blob::LIST_CLONER,
     &crate::canvas::CLONER,
+    &crate::canvas::bitmap::CLONER,
     &crate::matrix::CLONER,
 ];
 /// How objects are handed over, which leaves the old one useless.
@@ -44,7 +45,12 @@ pub struct Mover {
     pub pack: fn(&mut Vm, Obj) -> Res<Packed>,
     pub unpack: fn(&mut Vm, &Packed) -> Res<Option<Value>>,
 }
-static MOVERS: &[&Mover] = &[&crate::messaging::MOVER, &crate::streams::moved::MOVER];
+static MOVERS: &[&Mover] = &[
+    &crate::messaging::MOVER,
+    &crate::streams::moved::MOVER,
+    &crate::canvas::bitmap::MOVER,
+    &crate::canvas::offscreen::MOVER,
+];
 
 /// A value inside a message: simple ones as they are, objects by their number.
 enum Val {

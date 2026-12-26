@@ -1,7 +1,8 @@
 //! From what a script says to what is painted.
 
+use super::bitmap::{self, Bits};
 use super::path::{flat, Trace};
-use super::{image_data, numbers, pixels, this, ImageData, Shades, State, Tiles, PATTERN, STATE};
+use super::{image_data, numbers, offscreen, pixels, this, ImageData, Shades, State, Tiles, PATTERN, STATE};
 use crate::conv;
 use crate::error::dom_error;
 use crate::fonts::{self, Words};
@@ -371,15 +372,41 @@ pub fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 
-/// An element that can be drawn. What a film shows is not known here.
-fn source(vm: &mut Vm, v: Value) -> Res<NodeId> {
+/// What can be drawn: an element, or a picture that a script holds.
+pub enum Source {
+    Node(NodeId),
+    Bits(Bits),
+}
+/// What a film shows is not known here.
+pub fn source(vm: &mut Vm, v: Value) -> Res<Source> {
+    let held = bitmap::bits(vm, v).map(|b| b.map(Source::Bits));
+    let held = held.or_else(|| offscreen::element(vm, v).map(|n| n.map(Source::Node)));
+    if let Some(held) = held {
+        let words = "The picture was closed or handed over.";
+        return held.ok_or_else(|| dom_error(vm, "InvalidStateError", words));
+    }
     let known = ["img", "canvas", "video", "image"];
     let n = conv::as_node(vm, v);
     let dom = &page(vm).dom;
     let tag = n.and_then(|n| dom.element(n));
     match n.filter(|_| tag.is_some_and(|e| known.contains(&&*e.name.local))) {
-        Some(n) => Ok(n),
+        Some(n) => Ok(Source::Node(n)),
         None => Err(vm.type_error("This is not a picture.")),
+    }
+}
+/// The size of what an element shows, `None` for one that shows nothing yet.
+pub fn size_of(vm: &mut Vm, n: NodeId) -> Option<[u32; 2]> {
+    let p = page(vm);
+    match p.dom.is_html(n, &kobo_dom::local_name!("canvas")) {
+        true => Some(pixels::size(p, n)),
+        false => crate::image::natural_size(p, n).map(|s| s.0),
+    }
+}
+/// The pixels of it, and whether they are of another site.
+fn stamp(vm: &mut Vm, from: &Source, scale: [f32; 2]) -> Option<(Rc<Stamp>, bool)> {
+    match from {
+        Source::Node(n) => pixels::stamp(vm, *n, scale),
+        Source::Bits(b) => Some((b.held.as_ref()?.stamp().clone(), b.foreign)),
     }
 }
 /// `drawImage`
@@ -404,10 +431,9 @@ pub fn picture(vm: &mut Vm, c: &Call) -> Res<Value> {
     let x = this(vm, c)?;
     let (node, now) = (x.node, x.now.clone());
     let place = flat(&now.place);
-    let p = page(vm);
-    let size = match p.dom.is_html(from, &kobo_dom::local_name!("canvas")) {
-        true => Some(pixels::size(p, from)),
-        false => crate::image::natural_size(p, from).map(|s| s.0),
+    let size = match &from {
+        Source::Node(n) => size_of(vm, *n),
+        Source::Bits(b) => Some(b.size),
     };
     let Some(size) = size.map(|s| s.map(|x| x as f32)) else {
         return Ok(Value::UNDEFINED);
@@ -425,7 +451,7 @@ pub fn picture(vm: &mut Vm, c: &Call) -> Res<Value> {
         to[2] / part[2] * place.sx.hypot(place.ky),
         to[3] / part[3] * place.kx.hypot(place.sy),
     ];
-    if let Some((stamp, foreign)) = pixels::stamp(vm, from, scale) {
+    if let Some((stamp, foreign)) = stamp(vm, &from, scale) {
         let drawn = Drawn::Stamp(&stamp, part, to);
         put(vm, node, &now, "fillStyle", place, foreign, drawn);
     }
@@ -433,7 +459,7 @@ pub fn picture(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 /// The part of a picture that there is, and where that goes. Sizes below 0
 /// name the same rectangle from its other side.
-fn within(from: [f32; 4], to: [f32; 4], size: [f32; 2]) -> Option<([f32; 4], [f32; 4])> {
+pub fn within(from: [f32; 4], to: [f32; 4], size: [f32; 2]) -> Option<([f32; 4], [f32; 4])> {
     let right = |r: [f32; 4]| {
         let [x, y, w, h] = r;
         [x.min(x + w), y.min(y + h), w.abs(), h.abs()]
@@ -471,7 +497,7 @@ pub fn pattern(vm: &mut Vm, c: &Call) -> Res<Value> {
             return Err(dom_error(vm, "SyntaxError", words));
         }
     };
-    let Some((stamp, foreign)) = pixels::stamp(vm, from, [1.0; 2]) else {
+    let Some((stamp, foreign)) = stamp(vm, &from, [1.0; 2]) else {
         return Ok(Value::NULL);
     };
     let tiles = Tiles {

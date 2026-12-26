@@ -838,7 +838,9 @@ mod tests {
     fn the_object_is_filled_by_the_first_look_and_not_before() {
         let mut vm = Vm::new(Limits::default());
         let is_empty = |vm: &mut Vm| {
-            let v = vm.eval_script("Intl", "test").ok().expect("it is there");
+            let Ok(v) = vm.eval_script("Intl", "test") else {
+                panic!("it is not there");
+            };
             let o = v.as_object().expect("it is an object");
             matches!(vm.heap.obj(o).kind, Kind::Page { class: EMPTY, .. })
         };

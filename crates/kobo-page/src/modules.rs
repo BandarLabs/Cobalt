@@ -380,7 +380,7 @@ fn sheet(vm: &mut Vm, text: &str) -> Res<Value> {
     let sheet = vm.construct(c, &[], c)?;
     vm.root(sheet);
     let replace = vm.intern("replaceSync");
-    let text = vm.new_str(&text);
+    let text = vm.new_str(text);
     vm.root(text);
     vm.invoke(sheet, replace, &[text])?;
     Ok(sheet)

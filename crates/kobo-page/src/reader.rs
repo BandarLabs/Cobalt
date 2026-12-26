@@ -38,7 +38,8 @@ struct Reader {
 }
 
 /// XML is read once it is there as a whole, as the way it is written can rule
-/// out all of it.
+/// out all of it. A document has one of these, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 enum Xml {
     Coming(String),
     /// Away only while it reads.
@@ -225,10 +226,8 @@ pub fn advance(vm: &mut Vm, doc: NodeId) -> Res<bool> {
     let Some(parser) = &mut r.parser else {
         return Ok(false);
     };
-    if !parser.has_text() {
-        if r.ended && r.waiting.is_empty() {
-            parser.finish();
-        }
+    if !parser.has_text() && r.ended && r.waiting.is_empty() {
+        parser.finish();
     }
     if !parser.has_text() {
         match r.waiting.pop_front() {

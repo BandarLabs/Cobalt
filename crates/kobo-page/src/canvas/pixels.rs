@@ -13,10 +13,12 @@ use kobo_dom::{LocalName, NodeId};
 use kobo_js::Vm;
 use kobo_paint::canvas::{Canvas, Stamp};
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// Bytes for all that scripts draw on in a page. What is shown of it in greys
+/// Bytes for all that scripts draw on in a page, and for the pictures that they
+/// hold ready to be drawn. What is shown of it in greys
 /// has half as much again at most.
 const ROOM: usize = 12 << 20;
 /// For pictures that were drawn before and may be drawn again.
@@ -33,6 +35,26 @@ struct Canvases {
     all: HashMap<NodeId, Sheet>,
     /// The last one drawn is at the end.
     stamps: Vec<(String, [u32; 2], Rc<Stamp>)>,
+    /// The bytes of the pictures that scripts hold.
+    held: Rc<Cell<usize>>,
+    /// Elements whose drawing is on its way to another script. Nobody else may
+    /// know of them meanwhile.
+    on_the_way: Vec<NodeId>,
+}
+/// A picture that a script holds. Its room is free again when it goes.
+pub struct Held {
+    stamp: Rc<Stamp>,
+    all: Rc<Cell<usize>>,
+}
+impl Held {
+    pub fn stamp(&self) -> &Rc<Stamp> {
+        &self.stamp
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.all.set(self.all.get() - self.stamp.bytes());
+    }
 }
 impl Canvases {
     fn bytes(&self) -> usize {
@@ -42,7 +64,7 @@ impl Canvases {
     /// The same without what is shown, which comes and goes.
     fn drawn(&self) -> usize {
         let of = |s: &Sheet| s.canvas.as_ref().map_or(0, Canvas::drawn);
-        self.all.values().map(of).sum()
+        self.all.values().map(of).sum::<usize>() + self.held.get()
     }
 }
 impl Part for Canvases {
@@ -54,7 +76,10 @@ impl Part for Canvases {
     }
     fn weigh(&self) -> usize {
         let stamps: usize = self.stamps.iter().map(|s| s.2.bytes()).sum();
-        self.bytes() + stamps
+        self.bytes() + stamps + self.held.get()
+    }
+    fn nodes(&self) -> Vec<NodeId> {
+        self.on_the_way.clone()
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.all.retain(|n, _| !gone(*n));
@@ -107,6 +132,32 @@ pub fn change(vm: &mut Vm, n: NodeId, foreign: bool) -> Option<&mut Canvas> {
 pub fn clear(vm: &mut Vm, n: NodeId) {
     if page(vm).part::<Canvases>().all.remove(&n).is_some() {
         pictures::renewed(vm);
+    }
+}
+/// How many bytes there are for one more.
+pub fn left(vm: &mut Vm) -> usize {
+    ROOM.saturating_sub(page(vm).part::<Canvases>().drawn())
+}
+pub fn hold(vm: &mut Vm, stamp: Rc<Stamp>) -> Rc<Held> {
+    let all = page(vm).part::<Canvases>().held.clone();
+    all.set(all.get() + stamp.bytes());
+    Rc::new(Held { stamp, all })
+}
+/// Takes what is drawn, which leaves the canvas clear. `None` for one that
+/// cannot have any pixels.
+pub fn take(vm: &mut Vm, n: NodeId) -> Option<Rc<Held>> {
+    of(vm, n)?;
+    let s = page(vm).part::<Canvases>().all.remove(&n);
+    pictures::renewed(vm);
+    let stamp = Rc::new(s?.canvas?.into_stamp());
+    Some(hold(vm, stamp))
+}
+/// Keeps an element alive while no script has it, or lets it go again.
+pub fn on_its_way(vm: &mut Vm, n: NodeId, is: bool) {
+    let all = &mut page(vm).part::<Canvases>().on_the_way;
+    match is {
+        true => all.push(n),
+        false => all.retain(|x| *x != n),
     }
 }
 pub fn is_foreign(vm: &mut Vm, n: NodeId) -> bool {

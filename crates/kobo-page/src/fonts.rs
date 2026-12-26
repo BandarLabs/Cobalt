@@ -96,7 +96,7 @@ impl Face {
         self.rule = Rc::new(rule);
     }
 }
-fn face<'a>(vm: &'a mut Vm, v: Value) -> Res<&'a mut Face> {
+fn face(vm: &mut Vm, v: Value) -> Res<&mut Face> {
     if vm.host_data::<Face>(v).is_none() {
         return illegal_this(vm);
     }

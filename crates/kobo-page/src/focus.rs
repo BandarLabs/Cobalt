@@ -333,7 +333,7 @@ fn delegates(p: &Page, n: NodeId) -> Option<NodeId> {
         .then_some(shadow)
 }
 /// What gets the focus when it is given to `n`.
-fn area_of(p: &mut Page, n: NodeId, by_click: bool) -> Option<NodeId> {
+fn area_of(p: &mut Page, n: NodeId) -> Option<NodeId> {
     let Some(shadow) = delegates(p, n) else {
         return is_focusable(p, n).then_some(n);
     };
@@ -346,11 +346,11 @@ fn area_of(p: &mut Page, n: NodeId, by_click: bool) -> Option<NodeId> {
             return Some(at);
         }
     }
-    delegate(p, shadow, by_click)
+    delegate(p, shadow)
 }
 /// The first element inside `root` that takes the focus, or the one that asks
 /// for it with `autofocus`.
-pub fn delegate(p: &mut Page, root: NodeId, by_click: bool) -> Option<NodeId> {
+pub fn delegate(p: &mut Page, root: NodeId) -> Option<NodeId> {
     // A dialog starts at something the Tab key would come to as well.
     // Its page may ask for another.
     let by_key = p.dom.is_html(root, &local_name!("dialog"));
@@ -371,7 +371,7 @@ pub fn delegate(p: &mut Page, root: NodeId, by_click: bool) -> Option<NodeId> {
         }
         if let Some(shadow) = delegates(p, n) {
             if is_shown(p, n) && !is_inert(p, n) {
-                if let Some(found) = delegate(p, shadow, by_click) {
+                if let Some(found) = delegate(p, shadow) {
                     return Some(found);
                 }
             }
@@ -388,7 +388,7 @@ pub fn delegate(p: &mut Page, root: NodeId, by_click: bool) -> Option<NodeId> {
 
 /// Gives an element the focus. False when it cannot have it.
 pub fn focus(vm: &mut Vm, n: NodeId, visible: bool) -> Res<bool> {
-    let to = area_of(page(vm), n, false);
+    let to = area_of(page(vm), n);
     let Some(to) = to.filter(|&to| is_styled_to_show(vm, to)) else {
         return Ok(false);
     };
@@ -410,7 +410,7 @@ pub fn follow_press(vm: &mut Vm, n: NodeId) -> Res<()> {
     p.part::<Focus>().from = Some(n);
     let around: Vec<NodeId> = flat_ancestors(p, n).collect();
     let to = around.into_iter().find_map(|a| {
-        let to = area_of(page(vm), a, true);
+        let to = area_of(page(vm), a);
         to.filter(|&to| is_styled_to_show(vm, to))
     });
     let types = to.is_some_and(|t| crate::ui::takes_text(page(vm), t));
@@ -636,7 +636,7 @@ pub fn grant(vm: &mut Vm) -> Res<()> {
         if !p.dom.node(n).connected || p.dom.node(n).doc != p.doc() {
             continue;
         }
-        if let Some(to) = area_of(p, n, false) {
+        if let Some(to) = area_of(p, n) {
             p.part::<Focus>().wishes.clear();
             if let Some(&top) = around.last() {
                 windows::in_window(vm, top, settle);
@@ -894,7 +894,7 @@ pub static METHODS: &[Method] = &[
         // nowhere: then it is likely moved by the keyboard.
         let visible = visible.unwrap_or_else(|| {
             let p = page(vm);
-            let to = area_of(p, n, false).unwrap_or(n);
+            let to = area_of(p, n).unwrap_or(n);
             p.part_ref::<Focus>().is_none_or(|f| f.from.is_none())
                 || is_visible(p)
                 || crate::ui::takes_text(p, to)

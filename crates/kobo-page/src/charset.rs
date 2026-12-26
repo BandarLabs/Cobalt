@@ -272,7 +272,7 @@ const OF_HEAD: &[&[u8]] = &[b"html", b"head", b"meta", b"link", b"base"];
 fn of_meta_tag(attrs: &mut Attrs<'_>) -> Option<&'static Encoding> {
     let (mut pragma, mut needs_pragma, mut found) = (false, false, None);
     let mut seen: Vec<Vec<u8>> = Vec::new();
-    while let Some((name, value)) = attrs.next() {
+    for (name, value) in attrs.by_ref() {
         if seen.contains(&name) {
             continue;
         }
