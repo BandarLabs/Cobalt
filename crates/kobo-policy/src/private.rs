@@ -346,6 +346,9 @@ impl PrivatePlace {
         file_stands(&kept)?;
         let with = match self.key()? {
             Some(with) => with,
+            None if self.is_waiting_for_the_card()? => {
+                return Err(io::Error::other("the card that holds the key is away"));
+            }
             None => self.put_key()?,
         };
         let sealed = self.seal(&with, key, value)?;
@@ -358,6 +361,22 @@ impl PrivatePlace {
             let _ignored = fs::remove_file(&temporary);
         }
         written
+    }
+
+    /// Whether something is kept while the folder of its key is gone. That is
+    /// what a card that dropped out looks like. A new key made now would take
+    /// the place of the old one, and all that was kept would be lost for good.
+    fn is_waiting_for_the_card(&self) -> io::Result<bool> {
+        if self.mark.parent().is_some_and(Path::is_dir) {
+            return Ok(false);
+        }
+        for found in fs::read_dir(&self.folder)? {
+            // What begins with a dot is a save that lost its power halfway.
+            if !found?.file_name().to_string_lossy().starts_with('.') {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(crate) fn has(&self, key: &str) -> bool {
@@ -637,6 +656,30 @@ mod tests {
         fs::remove_dir_all(reader.0.join("card")).unwrap();
         reader.place().settle(true).unwrap();
         assert!(!reader.home().exists());
+    }
+
+    #[test]
+    fn a_save_while_the_card_is_away_fails_and_leaves_what_was_kept() {
+        let reader = Reader::new("saved-while-away");
+        let store = reader.store();
+        let _ignored = save(&store, KEY, b"jar");
+        let away = reader.0.join("away");
+        fs::rename(reader.0.join("card"), &away).unwrap();
+        assert!(!matches!(
+            save(&store, KEY, b"newer"),
+            StoreResult::Saved { .. }
+        ));
+        assert!(
+            !reader.0.join("card").exists(),
+            "a folder in place of the card"
+        );
+        fs::rename(&away, reader.0.join("card")).unwrap();
+        assert_eq!(load(&store, KEY), found(Some(b"jar")));
+        assert!(matches!(
+            save(&store, KEY, b"newer"),
+            StoreResult::Saved { .. }
+        ));
+        assert_eq!(load(&store, KEY), found(Some(b"newer")));
     }
 
     #[test]
