@@ -53,12 +53,26 @@ pub struct Held {
     cut: Cell<bool>,
     /// That was because of what it costs.
     spent: Cell<bool>,
+    /// So much of the budget is not for text, as the page has much else.
+    less: Cell<usize>,
 }
 impl Held {
     fn cost(&self) -> usize {
         // They are counted from time to time only, and there may be less by now.
         let letters = self.letters.get();
         cost(letters, self.pieces.get(), self.parts.get().min(letters))
+    }
+    /// Says how many bytes the text may take. A page with much else has less for
+    /// it, but always a third.
+    pub fn set_budget(&self, bytes: usize) {
+        self.less.set(BUDGET - bytes.clamp(BUDGET / 3, BUDGET));
+    }
+    fn budget(&self) -> usize {
+        BUDGET - self.less.get()
+    }
+    /// About how many bytes the text takes with all that is made of it.
+    pub fn takes(&self) -> usize {
+        self.cost()
     }
     /// Whether some text is not there. Where it ends goes by what else was
     /// there when it came.
@@ -69,7 +83,7 @@ impl Held {
     /// are worth another look. It says so once.
     pub fn has_room_again(&self) -> bool {
         let is_half = self.letters.get() < LETTERS / 2 && self.pieces.get() < PIECES / 2;
-        let has_room = is_half && self.cost() < BUDGET / 2 && self.cut.take();
+        let has_room = is_half && self.cost() < self.budget() / 2 && self.cut.take();
         if has_room {
             self.spent.set(false);
         }
@@ -111,7 +125,7 @@ impl Share {
     pub fn is_cut_from(&self, t: &str, whole: &str) -> bool {
         let is_full = self.all.letters.get() >= LETTERS
             || self.all.pieces.get() >= PIECES
-            || (self.all.spent.get() && self.all.cost() > BUDGET / 2);
+            || (self.all.spent.get() && self.all.cost() > self.all.budget() / 2);
         let start = t.strip_suffix(MARK).or(t.is_empty().then_some(""));
         is_full && start.is_some_and(|s| t.len() < whole.len() && whole.starts_with(s))
     }
@@ -121,12 +135,12 @@ impl Share {
     /// Whether all could be too much, going by the most parts there can be.
     pub fn may_be_too_much(&self) -> bool {
         let (letters, pieces) = (self.all.letters.get(), self.all.pieces.get());
-        cost(letters, pieces, letters) > BUDGET
+        cost(letters, pieces, letters) > self.all.budget()
     }
     /// How much less this has to take, now that its parts are counted.
     pub fn too_much(&mut self, parts: usize) -> Option<usize> {
         self.count_parts(parts);
-        let more = self.all.cost().saturating_sub(BUDGET);
+        let more = self.all.cost().saturating_sub(self.all.budget());
         if more == 0 {
             return None;
         }

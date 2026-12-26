@@ -1,7 +1,7 @@
 //! Putting in what `var()` and `env()` stand for.
 
 use super::value::{close_of, tokens};
-use kobo_dom::token::{Tok, Token, Tokenizer};
+use kobo_dom::token::{Tok, Token};
 use std::rc::Rc;
 
 /// Values that grow larger than this by being put into one another are
@@ -92,7 +92,7 @@ fn bare<'a, 's>(toks: &'a [Tok<'s>]) -> Option<&'a [Tok<'s>]> {
 
 /// A text with everything put in.
 pub fn fill(text: &str, look: &mut dyn FnMut(&str) -> Look) -> Result<String, Stop> {
-    let toks: Vec<Tok> = Tokenizer::new(text).collect();
+    let toks = kobo_dom::token::all(text);
     let mut out = Built::default();
     put(text, &toks, 0, look, &mut out)?;
     Ok(out.text)
@@ -181,7 +181,7 @@ fn put(
         };
         match (own, rest) {
             (Look::Is(v), _) => {
-                let all: Vec<Tok> = Tokenizer::new(&v).collect();
+                let all = kobo_dom::token::all(&v);
                 out.add(&v, trim(&all));
             }
             (Look::Later(n), _) => return Err(Stop::Needs(n)),

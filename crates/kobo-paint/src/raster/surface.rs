@@ -84,6 +84,8 @@ pub struct Surface<const N: usize> {
     pub area: Area,
     pub color: Vec<[u8; N]>,
     pub alpha: Option<Vec<u8>>,
+    /// All that was painted since it was made is within this.
+    pub laid: Area,
     row: Vec<u8>,
 }
 impl<const N: usize> Surface<N> {
@@ -92,6 +94,7 @@ impl<const N: usize> Surface<N> {
             area,
             color: vec![color; area.pixels()],
             alpha: None,
+            laid: Area::default(),
             row: Vec::new(),
         }
     }
@@ -131,6 +134,14 @@ impl<const N: usize> Surface<N> {
         if y < area.top || y >= area.bottom || from >= to {
             return;
         }
+        if matches!(paint, Paint::Even(ink) if ink.alpha == 0) {
+            return;
+        }
+        let one = Area::new(from, y, to, y + 1);
+        self.laid = match self.laid.is_empty() {
+            true => one,
+            false => self.laid.with(&one),
+        };
         let part = (from - x) as usize..(to - x) as usize;
         let start = self.at(from, y);
         let here = start..start + part.len();

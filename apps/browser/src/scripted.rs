@@ -14,6 +14,7 @@
 
 use crate::decoder::Files;
 use crate::glass::{self, Glass};
+use crate::left_out;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
@@ -234,6 +235,8 @@ pub(crate) struct Scripted {
     sheets: Vec<(String, Vec<u8>)>,
     /// This is a kept copy, whose sheets may have to come off the shelf too.
     from_shelf: bool,
+    /// Whether advertising and tracking are left out, as the owner has it now.
+    blocks: Rc<Cell<bool>>,
     /// Its sheets that the network did not bring: the request and the address.
     missed: Vec<(u64, String)>,
     nap: Option<TaskId>,
@@ -292,6 +295,7 @@ impl Scripted {
         zoom: u16,
         color: bool,
         kept: Kept,
+        blocks: Rc<Cell<bool>>,
     ) -> Self {
         let size = glass::size(metrics, zoom);
         let desk = Rc::new(RefCell::new(Desk::default()));
@@ -342,6 +346,7 @@ impl Scripted {
             asked: BTreeMap::new(),
             sheets: Vec::new(),
             from_shelf: false,
+            blocks,
             missed: Vec::new(),
             nap: None,
             crowded: false,
@@ -779,7 +784,10 @@ impl Scripted {
             let Some((id, request)) = self.desk.borrow_mut().next() else {
                 return;
             };
-            let allowed = Url::parse(&request.url).is_ok_and(|to| !is_nearby(to.host()));
+            let allowed = Url::parse(&request.url).is_ok_and(|to| {
+                let is_left_out = self.blocks.get() && left_out::is_left_out(&self.url, &to);
+                !is_nearby(to.host()) && !is_left_out
+            });
             let Some(task) = task(&request).filter(|t| allowed && t.is_sendable()) else {
                 self.desk
                     .borrow_mut()

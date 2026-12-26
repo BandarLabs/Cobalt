@@ -1552,7 +1552,8 @@ impl Vm {
                         poll!();
                         let new_target = r!(at + 1);
                         slow!(self.expect_constructor(r!(at)));
-                        let (mut a, mut n) = (base + at as usize, 0);
+                        let mut a = base + at as usize;
+                        let n;
                         if r!(list).is_empty() {
                             n = self.frames.list[fp].rec as usize;
                             if a + n + 64 > STACK {

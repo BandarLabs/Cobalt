@@ -72,10 +72,10 @@ fn read(vm: &mut Vm, locales: Value, options: Value) -> Res<DurationFormat> {
     };
     let mut units = [nothing; 10];
     let mut before = "";
-    for i in 0..units.len() {
-        units[i] = read_unit(vm, &options, i, style, before)?;
+    for (i, unit) in units.iter_mut().enumerate() {
+        *unit = read_unit(vm, &options, i, style, before)?;
         if i >= HOURS {
-            before = units[i].style;
+            before = unit.style;
         }
     }
     let fraction = options.number(vm, "fractionalDigits", 0, 9)?;

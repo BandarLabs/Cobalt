@@ -766,3 +766,86 @@ fn a_page_at_rest_hears_that_something_was_refused() {
     reader.wait();
     assert!(reader.text().contains("Heard"), "{}", reader.text());
 }
+
+#[test]
+fn a_page_goes_without_what_counts_its_readers_and_is_shown_all_the_same() {
+    let page = "<!doctype html><title>News</title><h1>News</h1>\
+        <script src='https://www.googletagmanager.com/gtag/js'></script>\
+        <script src='https://cdn.example.org/words.js'></script>\
+        <script>fetch('https://other.example/g/collect?x=1')\
+        .catch(() => document.body.append('went on'));</script>";
+    let mut reader = Reader::with_shelf(&[
+        ("https://example.com/", page),
+        (
+            "https://www.googletagmanager.com/gtag/js",
+            "document.body.append('counted')",
+        ),
+        (
+            "https://cdn.example.org/words.js",
+            "document.body.append('words, ')",
+        ),
+        ("https://other.example/g/collect?x=1", "counted"),
+    ]);
+    reader.open("https://example.com/");
+    let text = reader.text();
+    assert!(
+        text.contains("words, ") && text.contains("went on"),
+        "{text}"
+    );
+    assert!(!text.contains("counted"), "{text}");
+    let asked = |part: &str| reader.asked.iter().any(|url| url.contains(part));
+    assert!(asked("words.js"));
+    assert!(
+        !asked("googletagmanager") && !asked("collect"),
+        "{:?}",
+        reader.asked
+    );
+
+    // With the switch off the page is asked for again and gets everything.
+    reader.act("settings");
+    reader.act("block-ads");
+    reader.act("return");
+    let text = reader.text();
+    assert!(text.contains("counted"), "{text}");
+    assert!(reader
+        .asked
+        .iter()
+        .any(|url| url.contains("googletagmanager")));
+
+    // It stays off after a restart.
+    let mut again = Reader::with_shelf(&[]);
+    again.store = reader.store.take();
+    again.runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+    let started = again.runner.start();
+    again.serve(started);
+    assert!(!again.runner.app().blocks_ads.get());
+}
+
+#[test]
+fn the_settings_fit_at_every_text_size_and_lead_back_to_where_they_were_opened() {
+    let mut reader = Reader::new(&[(HOME, "<!doctype html><p>Only words</p>")]);
+    reader.act("settings");
+    assert_eq!(reader.runner.app().view, View::Settings);
+    for text_scale in [
+        kobo_ui::TextScale::Default,
+        kobo_ui::TextScale::Large,
+        kobo_ui::TextScale::ExtraLarge,
+    ] {
+        let metrics = DisplayMetrics {
+            text_scale,
+            ..kobo_ui::CLARA_BW_METRICS
+        };
+        let screen = reader.runner.app().screen(&metrics).build();
+        assert!(kobo_web_layout::fits(&screen, &metrics), "{text_scale:?}");
+    }
+    reader.act("return");
+    assert_eq!(reader.runner.app().view, View::Start);
+    reader.open(HOME);
+    reader.act("browser-more");
+    reader.act("settings");
+    let asked = reader.asked.len();
+    reader.act("back");
+    assert_eq!(reader.runner.app().view, View::Page);
+    // Nothing was changed, so nothing is asked for again.
+    assert_eq!(reader.asked.len(), asked);
+}

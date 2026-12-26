@@ -139,6 +139,9 @@ impl Part for Boxes {
     fn nodes(&self) -> Vec<NodeId> {
         self.scrolled.clone()
     }
+    fn weigh(&self) -> usize {
+        crate::budget::of_text(self.held.takes())
+    }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.marks.retain(|n, _| !gone(*n));
         self.order.retain(|n| !gone(*n));
@@ -574,6 +577,8 @@ pub fn refresh(vm: &mut Vm) {
         return;
     }
     let b = std::mem::take(b);
+    let beside = vm.heap.beside.saturating_sub(b.weigh());
+    b.held.set_budget(crate::budget::for_text(beside));
     vm.heap.worked_long();
     #[cfg(test)]
     let trial = b.trial.clone();

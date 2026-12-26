@@ -189,7 +189,7 @@ impl<'a, 'v> Painter<'a, 'v> {
             Some(k) => {
                 let own = skin::skin(self.vm, k);
                 // Rows and cells of a table mostly look like those before them.
-                match self.latest.iter().find(|s| s.is_like(&own)) {
+                match self.latest.iter().find(|s| ***s == own) {
                     Some(s) => s.clone(),
                     None => {
                         let s = Rc::new(own);

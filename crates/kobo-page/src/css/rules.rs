@@ -300,7 +300,7 @@ impl<'a> Contents<'a> {
                 Token::Semicolon if !nest.is_open() && nested => return None,
                 x => nest.see(x),
             }
-            prelude.push(k);
+            kobo_dom::token::keep(&mut prelude, k);
         }
         self.pos = t.pos;
         // Without a block only a rule with a name is one.
@@ -1032,7 +1032,7 @@ pub fn keys(toks: &[Tok]) -> Option<Vec<f64>> {
     Some(out)
 }
 pub fn keys_of(text: &str) -> Option<Vec<f64>> {
-    let toks: Vec<Tok> = Tokenizer::new(text).collect();
+    let toks = kobo_dom::token::all(text);
     keys(&toks)
 }
 fn page_selector(toks: &[Tok]) -> Option<String> {
@@ -1076,7 +1076,7 @@ fn page_selector(toks: &[Tok]) -> Option<String> {
     Some(lists.join(", "))
 }
 pub fn page_selector_of(text: &str) -> Option<String> {
-    let toks: Vec<Tok> = Tokenizer::new(text).collect();
+    let toks = kobo_dom::token::all(text);
     page_selector(&toks)
 }
 fn features(text: &str) -> Features {
@@ -1754,6 +1754,25 @@ mod tests {
             assert_eq!(depth, DEEPEST, "{open}");
         }
     }
+    #[test]
+    fn text_of_megabytes_where_a_rule_was_to_be_is_none_and_the_next_one_counts() {
+        let long = "a ".repeat(kobo_dom::token::MOST);
+        for one in [
+            format!("{long} {{ color: red }}"),
+            format!("@media {long} {{ a {{ color: red }} }}"),
+            format!("@page {long};"),
+        ] {
+            let kept = sheet(&(one + " b { color: red }"));
+            let last = kept.rules().last().map(|r| r.text());
+            assert_eq!(last.as_deref(), Some("b { color: red; }"));
+        }
+        let s = sheet(&format!("a {{ --x: {long}; width: {long}; color: red }}"));
+        assert_eq!(s.text(), "a { color: red; }");
+        // A long word is one token however long it is.
+        let word = "a".repeat(kobo_dom::token::MOST * 3);
+        assert!(shown(&format!("a {{ --x: {word} }}")).len() > word.len());
+    }
+
     #[test]
     fn rules_are_written_in_the_usual_form() {
         assert_eq!(shown("a{color:red;color:12}"), "a { color: red; }");

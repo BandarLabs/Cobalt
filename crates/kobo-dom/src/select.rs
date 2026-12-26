@@ -6,7 +6,7 @@
 //! is checked, has the focus, reads from right to left) is asked of [`States`].
 
 use crate::text::is_space;
-use crate::token::{write_ident, write_name, write_string, Num, Tok, Token, Tokenizer};
+use crate::token::{write_ident, write_name, write_string, Num, Tok, Token};
 use crate::tree::{Counted, CustomState, Data, Dom, NodeId, Places, Quirks};
 use crate::{local_name, ns, LocalName, Namespace, Text};
 use std::cell::{Cell, RefCell, RefMut};
@@ -386,14 +386,14 @@ struct Rules {
 /// Reads a list of selectors, as `querySelector` and a style rule do.
 pub fn parse(text: &str, names: &Names) -> Parsed<SelectorList> {
     let text = crate::token::preprocess(text);
-    let toks: Vec<Tok> = Tokenizer::new(&text).collect();
+    let toks = crate::token::all(&text);
     parse_tokens(&text, &toks, names, false)
 }
 /// Reads the selectors of a rule inside another one, which may begin with a
 /// combinator and always stand below `&`.
 pub fn parse_nested(text: &str, names: &Names) -> Parsed<SelectorList> {
     let text = crate::token::preprocess(text);
-    let toks: Vec<Tok> = Tokenizer::new(&text).collect();
+    let toks = crate::token::all(&text);
     parse_tokens(&text, &toks, names, true)
 }
 pub fn parse_tokens(text: &str, toks: &[Tok], names: &Names, nested: bool) -> Parsed<SelectorList> {

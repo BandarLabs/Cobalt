@@ -380,10 +380,8 @@ impl Tag {
                 (Some(l), None) if latin => Some(l),
                 _ => None,
             };
-            match found.and_then(|l| Some((l, entry(l)?))) {
-                Some(found) => found,
-                None => ("en", ("Latn", "US")),
-            }
+            let known = found.and_then(|l| Some((l, entry(l)?)));
+            known.unwrap_or(("en", ("Latn", "US")))
         };
         if self.language == "und" {
             language.clone_into(&mut self.language);

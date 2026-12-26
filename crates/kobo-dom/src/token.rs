@@ -96,6 +96,29 @@ fn in_name(b: u8) -> bool {
     starts_name(b) || b.is_ascii_digit() || b == b'-'
 }
 
+/// No selector, value or condition that means something has as many tokens. A
+/// text of megabytes, on the other hand, may stand where one was to be, and its
+/// tokens would take fifty times as much memory as it does.
+pub const MOST: usize = 100_000;
+/// Puts a token behind others. If there are too many it is the end of a bracket
+/// that never began instead, with which they mean nothing.
+pub fn keep<'a>(list: &mut Vec<Tok<'a>>, k: Tok<'a>) {
+    if list.len() < MOST {
+        return list.push(k);
+    }
+    if let Some(last) = list.last_mut() {
+        last.t = Token::Close('}');
+    }
+}
+/// The tokens of a text, unless there are far too many, see [`keep`].
+pub fn all(src: &str) -> Vec<Tok<'_>> {
+    let mut list = Vec::new();
+    // One more than there may be is enough to know.
+    for k in Tokenizer::new(src).take(MOST + 1) {
+        keep(&mut list, k);
+    }
+    list
+}
 /// Reads tokens off a text that went through [`preprocess`]. Comments are left
 /// out.
 #[derive(Clone)]

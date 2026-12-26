@@ -370,6 +370,10 @@ pub(crate) struct Counted {
     pub lists: Vec<Rc<crate::select::SelectorList>>,
 }
 
+/// What was found by looking, by what was looked for, and the version of the
+/// tree it holds for.
+type Found<K> = (u64, HashMap<K, Option<NodeId>>);
+
 /// What goes in each slot of a shadow tree.
 type Given = HashMap<NodeId, Vec<NodeId>>;
 
@@ -413,14 +417,14 @@ pub struct Dom {
     ids: HashMap<Text, Vec<NodeId>>,
     /// The first of several with one `id` under a root, by the version of the
     /// tree they were looked for in. A thousand labels may ask for the same.
-    firsts: RefCell<(u64, HashMap<(NodeId, Text), Option<NodeId>>)>,
+    firsts: RefCell<Found<(NodeId, Text)>>,
     /// What goes in each slot of the shadow trees that were asked for since
     /// the tree last changed, by the version it is for. There may be as many
     /// slots as there is to put in them.
     given: RefCell<(u64, HashMap<NodeId, Given>)>,
     /// What was found by looking for the nearest one around a node deep in the
     /// page, and the version of the tree it is for.
-    near: RefCell<(u64, HashMap<(Near, NodeId), Option<NodeId>>)>,
+    near: RefCell<Found<(Near, NodeId)>>,
     pub(crate) places: RefCell<Counted>,
     /// The `base` elements in documents.
     bases: Vec<NodeId>,

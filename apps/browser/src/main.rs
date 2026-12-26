@@ -38,6 +38,7 @@ mod glass;
 mod hn_tests;
 mod image_supply;
 mod inline_field;
+mod left_out;
 mod live;
 mod local_art;
 mod native_font_adapter;
@@ -59,6 +60,9 @@ use css_stage::CssStage;
 use inline_field::InlineField;
 use pictures::Pictures;
 use saved::{Heard, Saved};
+
+/// Where the choice about advertising and tracking is kept.
+const BLOCKS_ADS: &str = "browser-block-ads";
 
 /// Where the sample pages live. `.invalid` can never be a real host, so a
 /// sample address can never be confused with a page on the web.
@@ -194,6 +198,8 @@ enum View {
     Sections(usize),
     /// The navigation choices where the reader switch uses a bar slot.
     Navigate,
+    /// What the owner can choose for all pages.
+    Settings,
     Bookmarks(usize),
     Recent(usize),
     /// One form, at this screen of its controls.
@@ -358,6 +364,11 @@ struct Browser {
     menu_open: bool,
     zoom_panel: bool,
     home_page: Option<Url>,
+    /// Whether pages go without advertising and tracking. The page in front
+    /// has it too, so that what it asks for next follows the switch.
+    blocks_ads: std::rc::Rc<std::cell::Cell<bool>>,
+    /// What the switch said when the page in front was asked for.
+    page_blocks_ads: bool,
     opening_home: bool,
     zoom: u16,
     scroll_places: std::collections::BTreeMap<String, (u16, u32)>,
@@ -439,6 +450,8 @@ impl Default for Browser {
             menu_open: false,
             zoom_panel: false,
             home_page: None,
+            blocks_ads: std::rc::Rc::new(std::cell::Cell::new(true)),
+            page_blocks_ads: true,
             opening_home: !samples_enabled(),
             zoom: 100,
             scroll_places: BTreeMap::default(),
@@ -750,7 +763,9 @@ impl Browser {
             self.zoom,
             self.pictures.colour(),
             self.kept.clone(),
+            std::rc::Rc::clone(&self.blocks_ads),
         );
+        self.page_blocks_ads = self.blocks_ads.get();
         if let Some(note) = kept {
             page.say_it_is_kept(note);
         }
@@ -1410,6 +1425,10 @@ impl Browser {
                         self.open(context, &url);
                     }
                 }
+                return;
+            }
+            if key == BLOCKS_ADS {
+                self.blocks_ads.set(value.as_deref() != Some(b"off"));
                 return;
             }
             if key == "browser-library" && self.library_state == LibraryState::Loading {
@@ -3882,6 +3901,52 @@ impl Browser {
             )
     }
 
+    fn settings_screen(&self) -> ScreenBuilder {
+        ScreenBuilder::new("browser-settings")
+            .top_bar("Settings")
+            .top_bar_action("return", "Done")
+            .toggle(
+                "block-ads",
+                "Block ads and trackers",
+                "If a site doesn't work, try turning this off.",
+                self.blocks_ads.get(),
+            )
+    }
+
+    /// Whether this was for the settings.
+    fn settings_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if action == action_id("settings") {
+            if self.pending.is_some() || self.reading.is_some() {
+                self.stop(context);
+            }
+            self.menu_open = false;
+            self.zoom_panel = false;
+            self.view = View::Settings;
+        } else if self.view != View::Settings {
+            return false;
+        } else if action == action_id("block-ads") {
+            let on = !self.blocks_ads.get();
+            self.blocks_ads.set(on);
+            let word: &[u8] = if on { b"on" } else { b"off" };
+            context.store().save(BLOCKS_ADS, word.to_vec());
+        } else if action == action_id("back") || action == action_id("return") {
+            if self.loaded.is_none() {
+                self.view = View::Start;
+            } else {
+                self.view = View::Page;
+                // Whoever has turned the switch wants to see what it does to
+                // the page they came from.
+                if self.scripted.is_some() && self.page_blocks_ads != self.blocks_ads.get() {
+                    return self.browser_toolbar_action(context, action_id("reload"));
+                }
+            }
+        } else {
+            return false;
+        }
+        self.show(context);
+        true
+    }
+
     fn handle_form_return(&mut self, context: &mut Context, action: ActionId) -> bool {
         if let View::PostConfirm(index, selected) = self.view {
             if action == action_id("send-post") {
@@ -4030,6 +4095,7 @@ impl Browser {
                 ("bookmarks", "Bookmarks", "", Glyph::Bookmark),
                 ("recent", "History", "", Glyph::Clock),
                 ("downloads", "Downloads", "", Glyph::Download),
+                ("settings", "Settings", "", Glyph::Settings),
             ]);
         if samples {
             screen.fill().divider().rows([(
@@ -4223,6 +4289,7 @@ impl Browser {
             .button("recent", "History")
             .button("go-home", "Home")
             .button("set-home", "Set as home")
+            .button("settings", "Settings")
     }
 
     fn browser_screen(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
@@ -4528,6 +4595,7 @@ impl Browser {
                 )
             }
             (View::Navigate, Some(_)) => self.navigate_screen(),
+            (View::Settings, _) => self.settings_screen(),
             (View::Bookmarks(page), _) => self.library_screen(false, *page, metrics),
             (View::Recent(page), _) => self.library_screen(true, *page, metrics),
             (View::Sections(page), Some(loaded)) => {
@@ -4620,6 +4688,7 @@ impl KoboApp for Browser {
         Saved::start(context);
         context.store().load("browser-library");
         context.store().load("browser-home");
+        context.store().load(BLOCKS_ADS);
         context.store().load(kobo_browser_core::chromium::KEY);
         context.device().read_identity();
         self.view = View::Start;
@@ -4799,6 +4868,9 @@ impl KoboApp for Browser {
         {
             self.menu_open = false;
             self.zoom_panel = false;
+        }
+        if self.settings_action(context, action) {
+            return;
         }
         if self.glass_action(context, action) {
             self.show(context);

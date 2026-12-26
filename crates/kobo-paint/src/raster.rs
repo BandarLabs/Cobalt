@@ -424,6 +424,11 @@ impl<const N: usize> Job<'_, N> {
         let Some(mut top) = self.finish() else {
             return;
         };
+        // A page may have thousands of layers with nothing in them on this
+        // screen, and each would be gone through pixel by pixel.
+        if top.laid.is_empty() {
+            return;
+        }
         let layer = end.layer;
         if let Some(f) = &layer.filter {
             filter(&mut top, f);
@@ -456,16 +461,20 @@ impl<const N: usize> Job<'_, N> {
                 }
             }
         }
+        let spreads = layer.blur > 0.0 || layer.shadow.is_some();
+        let mut seen = if spreads { top.area } else { top.laid };
         if let Some(m) = &end.turn {
-            let within = clip.area.and(&reached(&top.area, m));
+            // Each word of a text that runs down is turned by itself.
+            let within = clip.area.and(&reached(&seen, m));
             top = turned(&top, m, &within);
+            seen = top.area;
         }
         let opacity = layer.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
         let amount = (opacity * 255.0 + 0.5) as u8;
         let under = self.sheet();
-        let count = top.area.width();
-        for y in top.area.top..top.area.bottom {
-            let at = top.at(top.area.left, y);
+        let count = seen.width();
+        for y in seen.top..seen.bottom {
+            let at = top.at(seen.left, y);
             // Much of most layers is empty.
             let (mut from, mut to) = (0, count);
             if let Some(a) = &top.alpha {
@@ -477,7 +486,7 @@ impl<const N: usize> Job<'_, N> {
                 (from, to) = (first, last.map_or(count, |l| l + 1));
             }
             let (at, count) = (at + from, to - from);
-            let left = top.area.left + from as i32;
+            let left = seen.left + from as i32;
             let alpha = top.alpha.as_ref().map(|a| &a[at..at + count]);
             let color = &mut top.color[at..at + count];
             if layer.multiply && y >= under.area.top && y < under.area.bottom {

@@ -19,6 +19,20 @@ pub const BESIDE: usize = 60 << 20;
 /// left over from earlier can be collected.
 const LEEWAY: usize = 16 << 20;
 
+/// Bytes for everything beside the heap and for text that is laid out. Each has
+/// a limit of its own, but a page that comes to both would take more than there
+/// is.
+const WITH_TEXT: usize = 130 << 20;
+/// How much text may be laid out beside so much else.
+pub fn for_text(beside: usize) -> usize {
+    WITH_TEXT.saturating_sub(beside)
+}
+/// What of a text counts as something beside the heap: all that takes the room
+/// that the rest of a page could have.
+pub fn of_text(takes: usize) -> usize {
+    takes.saturating_sub(WITH_TEXT - BESIDE)
+}
+
 /// What a window costs that has a page of its own.
 pub const WINDOW: usize = 200 << 10;
 pub const LISTENER: usize = 100;

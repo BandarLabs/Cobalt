@@ -76,9 +76,8 @@ pub fn cardinal(language: &str, portugal: bool, n: &Operands) -> &'static str {
         "gv" => v == 0 && ten == 1,
         "lt" => whole && ten == 1 && !tens,
         "lv" => {
-            whole && ten == 1 && hundred != 11
-                || v == 2 && f % 10 == 1 && f % 100 != 11
-                || v != 2 && f % 10 == 1
+            let written = f % 10 == 1 && (v != 2 || f % 100 != 11);
+            whole && ten == 1 && hundred != 11 || written
         }
         "be" => whole && ten == 1 && hundred != 11,
         "is" => whole && ten == 1 && hundred != 11 || t % 10 == 1 && t % 100 != 11,

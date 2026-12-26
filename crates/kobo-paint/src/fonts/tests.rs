@@ -511,7 +511,10 @@ fn a_word_without_an_end_is_shaped_in_parts_and_words_do_not_pile_up() {
     });
     assert_eq!(parts, 5);
 
-    let words: String = (0..60_000).map(|i| format!("w{i:x} ")).collect();
+    let mut words = String::new();
+    for i in 0..60_000 {
+        words += &format!("w{i:x} ");
+    }
     assert!(b.width(&f, &words) > 60_000.0);
     let kept: usize = b.shelf.borrow().words.iter().map(|w| w.len()).sum();
     assert!(kept < 3 * WORDS, "{kept}");

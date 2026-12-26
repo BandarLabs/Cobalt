@@ -339,6 +339,26 @@ fn text_that_takes_too_much_memory_by_its_many_lines_ends_with_a_mark() {
 }
 
 #[test]
+fn a_page_with_much_else_has_less_room_for_text() {
+    use crate::held::{Held, BUDGET, MARK};
+    let held = Rc::new(Held::default());
+    let mut p = Page::new(block());
+    p.flow.share(held.clone());
+    held.set_budget(BUDGET / 2);
+    let narrow = p.add(p.root, sized(10.0, 10.0));
+    let t = p.text(narrow, &"a ".repeat(400_000));
+    let ends = |p: &Page| matches!(p.flow.kind(t), Kind::Text(t) if t.ends_with(MARK));
+    p.flow.lay_out();
+    assert!(ends(&p) && held.takes() <= BUDGET / 2, "{}", held.takes());
+    // As much text has room where there is nothing else.
+    let mut p = Page::new(block());
+    let narrow = p.add(p.root, sized(10.0, 10.0));
+    let same = p.text(narrow, &"a ".repeat(400_000));
+    assert_eq!((same, p.lines(same).len()), (t, 400_000));
+    assert!(!ends(&p));
+}
+
+#[test]
 fn boxes_that_very_many_lines_go_through_have_a_place_on_the_first_and_the_last_ones() {
     let mut p = Page::new(block());
     let mut boxes = vec![p.add(p.root, along())];

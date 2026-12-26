@@ -61,9 +61,9 @@ impl Span {
             *out = n as f64;
         }
         let mut left = self.time;
-        for unit in largest.max(3)..10 {
+        for (unit, out) in out.iter_mut().enumerate().skip(largest.max(3)) {
             let size = size_of(unit);
-            out[unit] += (left / size) as f64;
+            *out += (left / size) as f64;
             left %= size;
         }
         let d = Record(out);

@@ -131,7 +131,7 @@ fn close(text: &str, toks: &[Tok]) -> String {
 
 /// Reads the value of a property, `None` when it does not take it.
 pub fn parse(p: Prop, src: &str) -> Option<Set> {
-    let all: Vec<Tok> = Tokenizer::new(src).collect();
+    let all = kobo_dom::token::all(src);
     parse_tokens(p, src, &all)
 }
 fn each(p: Prop, val: impl Fn(u16) -> Val) -> Set {
@@ -1700,7 +1700,7 @@ impl Block {
     /// What `setProperty` does. `false` if nothing changed.
     pub fn set(&mut self, name: &str, value: &str, important: bool) -> bool {
         let value = &*preprocess(value);
-        let toks: Vec<Tok> = Tokenizer::new(value).collect();
+        let toks = kobo_dom::token::all(value);
         if name.starts_with("--") {
             if name.len() == 2 || name.contains(|c: char| c.is_ascii_whitespace()) {
                 return false;
@@ -1947,7 +1947,7 @@ pub fn declaration(src: &str, pos: usize) -> Option<(String, Vec<Tok<'_>>, usize
             }
         }
         nest.see(&k.t);
-        toks.push(k);
+        kobo_dom::token::keep(&mut toks, k);
     }
     // A block is a value only when it is all of it. Otherwise this is likely
     // a rule within the rule.
@@ -1981,7 +1981,7 @@ mod tests {
     fn block(all: &[(&str, &str)]) -> Block {
         let mut b = Block::default();
         for (n, v) in all {
-            let toks: Vec<Tok> = Tokenizer::new(v).collect();
+            let toks = kobo_dom::token::all(v);
             b.read(n, v, &toks);
         }
         b

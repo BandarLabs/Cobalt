@@ -101,7 +101,7 @@ impl Vm {
                                 name: n,
                                 request,
                                 from,
-                            } if name.map_or(true, |name| name == n)
+                            } if name.is_none_or(|name| name == n)
                                 && self.module(m).is_late(request) =>
                             {
                                 if let Some(to) = self.answer(m, request, load)? {

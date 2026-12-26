@@ -101,11 +101,14 @@ pub(crate) fn escape(t: &Text, out: &mut impl Out, name: impl Fn(u16) -> Option<
     out.part(t, from, t.len());
 }
 
+/// Adds attributes to the start tag of an element.
+pub type Extra<'a> = &'a dyn Fn(NodeId, &mut Text);
+
 pub struct Options<'a> {
     /// The page's scripts run, so a `noscript` was read as text.
     pub scripting: bool,
     /// Called at each start tag to add attributes of its own.
-    pub extra: Option<&'a dyn Fn(NodeId, &mut Text)>,
+    pub extra: Option<Extra<'a>>,
     /// Which shadow trees to write, as templates.
     pub shadow: Option<&'a dyn Fn(NodeId) -> bool>,
 }

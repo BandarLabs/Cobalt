@@ -2,7 +2,7 @@
 
 use super::grammar::{escaped, plain, resolve_one, sound};
 use super::value::{self, Cur, Env, Kind};
-use kobo_dom::token::{preprocess, Tok, Token, Tokenizer};
+use kobo_dom::token::{preprocess, Tok, Token};
 use std::cell::RefCell;
 
 /// What a query asks about.
@@ -87,7 +87,7 @@ fn never() -> Query {
 /// Reads a list of queries. One that is no query stands for never.
 pub fn parse(text: &str) -> Vec<Query> {
     let text = preprocess(text);
-    let toks: Vec<Tok> = Tokenizer::new(&text).collect();
+    let toks = kobo_dom::token::all(&text);
     parse_tokens(&toks)
 }
 pub fn parse_tokens(toks: &[Tok]) -> Vec<Query> {
@@ -811,9 +811,7 @@ pub fn uses_custom(list: &[Query]) -> bool {
 
 /// Whether a condition of `@supports` holds, `None` if it is not one.
 pub fn supports(text: &str, names: &kobo_dom::select::Names) -> Option<bool> {
-    let toks: Vec<Tok> = Tokenizer::new(text)
-        .filter(|t| t.t != Token::White)
-        .collect();
+    let toks = super::value::tokens(text);
     if !sound(&toks) {
         return None;
     }
@@ -875,7 +873,7 @@ pub fn supports(text: &str, names: &kobo_dom::select::Names) -> Option<bool> {
 }
 /// Whether a declaration would say something.
 pub fn declaration(name: &str, value: &str) -> bool {
-    let toks: Vec<Tok> = Tokenizer::new(value).collect();
+    let toks = kobo_dom::token::all(value);
     super::decl::Block::default().read(name, value, &toks)
 }
 #[cfg(test)]

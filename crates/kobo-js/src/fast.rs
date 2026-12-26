@@ -2310,14 +2310,9 @@ fn remember_put(m: &mut Run, t: &[Cell<Word>]) {
     // In a very large function uses of a name share what they remember, and
     // the last of them may only have read it.
     let writes = |a: (u32, u8)| a.1 & (attr::ACCESSOR | attr::W) == attr::W;
-    if !adds
-        && !(c.holder == OWN
-            && m.vm
-                .heap
-                .shapes
-                .find_quick(c.shape, place.key)
-                .is_some_and(writes))
-    {
+    let mut own = || m.vm.heap.shapes.find_quick(c.shape, place.key);
+    let may_write = adds || (c.holder == OWN && own().is_some_and(writes));
+    if !may_write {
         return;
     }
     let known = known_own(place, old, OWN_WRITE);
@@ -3275,6 +3270,8 @@ step! {
         }
         // Zeros of both signs and what is not a number are left to the call.
         if let Some((x, y)) = Value::both_num(a, b) {
+            // Not the same as `x != y`, which holds where one is no number.
+            #[allow(clippy::double_comparisons)]
             if x < y || x > y {
                 put(regs, w.a, if (x > y) == MORE { a } else { b });
                 next!()
@@ -4119,11 +4116,11 @@ fn quick<const WIDE: bool>(ops: &[Op], at: usize) -> Option<Word> {
             d: 0,
             n: u32::from(n),
         }),
-        Op::ArrayConst { dst, at } => num(array_const, dst, at.into()),
+        Op::ArrayConst { dst, at } => num(array_const, dst, at),
         Op::Closure { dst, func } => num(closure, dst, func),
         Op::Typeof { dst, a } => three(kind_of, dst, a, 0),
         Op::InstanceOf { dst, a, b } => three(instance_of, dst, a, b),
-        Op::PushScope { size } => num(push_scope, 0, size.into()),
+        Op::PushScope { size } => num(push_scope, 0, size),
         Op::UndefSlots { from, n } => Some(Word {
             run: undef_slots,
             a: 0,

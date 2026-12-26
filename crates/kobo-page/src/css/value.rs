@@ -1,6 +1,6 @@
 //! Numbers with units, and the arithmetic of `calc()` and its relatives.
 
-use kobo_dom::token::{Num, Tok, Token, Tokenizer};
+use kobo_dom::token::{Num, Tok, Token};
 use std::rc::Rc;
 
 /// A place in a row of tokens. White space is left out of the row; where it
@@ -97,7 +97,9 @@ impl Nest {
 }
 /// The tokens of a text without the white space.
 pub fn tokens(s: &str) -> Vec<Tok<'_>> {
-    Tokenizer::new(s).filter(|t| t.t != Token::White).collect()
+    let mut all = kobo_dom::token::all(s);
+    all.retain(|t| t.t != Token::White);
+    all
 }
 
 /// A number as CSS writes it: at most six digits behind the point.

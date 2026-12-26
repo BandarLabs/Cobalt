@@ -225,7 +225,7 @@ pub struct Moves {
     pub transform: Rc<str>,
 }
 /// How a box is painted.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Skin {
     pub visible: bool,
     pub color: Color,
@@ -269,29 +269,6 @@ impl Skin {
             isolated: false,
             mask: Vec::new(),
         }
-    }
-    /// Whether both are the same, if that is quickly told: no pictures, shadows
-    /// or effects.
-    pub fn is_like(&self, o: &Skin) -> bool {
-        let is_plain = |s: &Skin| {
-            s.layers.is_empty()
-                && s.mask.is_empty()
-                && s.shadows.is_empty()
-                && s.border_picture.is_none()
-                && s.radii.is_none()
-                && s.effects.is_none()
-        };
-        is_plain(self)
-            && is_plain(o)
-            && self.visible == o.visible
-            && self.color == o.color
-            && self.background == o.background
-            && self.background_clip == o.background_clip
-            && self.border_colors == o.border_colors
-            && self.border_styles == o.border_styles
-            && self.outline == o.outline
-            && self.z == o.z
-            && self.isolated == o.isolated
     }
     /// Whether there is anything to paint of the box itself.
     pub fn has_back(&self) -> bool {

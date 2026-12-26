@@ -562,3 +562,34 @@ fn what_stays_in_place_is_painted_among_the_things_it_lies_between() {
     assert_eq!(greys(true), [1, 2, 3, 3]);
     assert_eq!(greys(false), [1, 1, 3, 3]);
 }
+#[test]
+fn very_many_layers_with_little_or_nothing_to_see_in_them_take_no_time() {
+    let faint = Layer {
+        opacity: Some(0.5),
+        ..Layer::default()
+    };
+    let turn = Layer {
+        matrix: Some([0.0, 1.0, -1.0, 0.0, 1000.0, 0.0]),
+        ..Layer::default()
+    };
+    let nothing = box_of(at(0.0, 0.0, 1000.0, 1000.0), Color([0; 4]));
+    let dot = box_of(at(3.0, 2.0, 1.0, 1.0), BLACK);
+    // The dot is three to the right in its layer, so it stands three down, in
+    // the third column from the right.
+    for (l, items, dark) in [
+        (faint, vec![nothing.clone()], None),
+        (turn, vec![nothing, dot], Some([997, 3])),
+    ] {
+        let one = layer(l, items);
+        let all = one.iter().cloned().cycle().take(one.len() * 4_000);
+        let begun = std::time::Instant::now();
+        let r = rows(1000, 1000, all.collect());
+        let took = begun.elapsed().as_secs_f64();
+        for (y, row) in r.iter().enumerate() {
+            for (x, v) in row.iter().enumerate() {
+                assert_eq!(*v == 0, dark == Some([x, y]), "{x} {y}");
+            }
+        }
+        assert!(took < 1.0, "{took}");
+    }
+}
