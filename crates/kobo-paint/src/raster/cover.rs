@@ -92,6 +92,10 @@ impl Cover {
     pub fn area(&self) -> Area {
         self.area
     }
+    /// About how many pixels its outline goes through.
+    pub fn length(&self) -> usize {
+        self.cells.len()
+    }
     pub fn move_to(&mut self, p: [f32; 2]) {
         self.close();
         self.first = p;

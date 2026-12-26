@@ -313,10 +313,16 @@ fn send(vm: &mut Vm, interface: &'static Interface, kind: &str, n: NodeId, s: Sh
     let dom = &page(vm).dom;
     // Nobody is told of an element in another document.
     s.related = s.related.filter(|&r| dom.node(r).doc == dom.node(n).doc);
-    crate::windows::in_realm_of(vm, n, |vm| {
+    let mark = vm.mark();
+    let sent = crate::windows::in_realm_of(vm, n, |vm| {
         let e = mouse_event(vm, interface, kind, how, s, &[]);
         dispatch(vm, Target::Node(n), e)
-    })
+    });
+    // One of these goes to each element that the pointer came into.
+    if sent.is_ok() && !vm.is_parked() {
+        vm.release(mark);
+    }
+    sent
 }
 
 fn find(vm: &mut Vm, id: i32) -> Option<&mut Pointer> {
@@ -360,26 +366,34 @@ fn cross(
         if !gone {
             send(vm, interface, names[0], n, Shot { related: to, ..s })?;
         }
-        // Everything around it is told by an event of its own, which takes long
-        // in a deep page if nobody listens.
-        if !crate::event::is_awaited(vm, names[1]) {
-            left.clear();
-        }
-        for a in left {
-            if connected(vm, Some(a)).is_some() {
-                send(vm, interface, names[1], a, Shot { related: to, ..s })?;
-            }
-        }
+        tell_each(vm, interface, names[1], left, Shot { related: to, ..s })?;
     }
     if let Some(n) = connected(vm, to) {
         send(vm, interface, names[2], n, Shot { related: from, ..s })?;
-        if !crate::event::is_awaited(vm, names[3]) {
-            entered.clear();
-        }
-        for a in entered.into_iter().rev() {
-            if connected(vm, Some(a)).is_some() {
-                send(vm, interface, names[3], a, Shot { related: from, ..s })?;
-            }
+        entered.reverse();
+        let s = Shot { related: from, ..s };
+        tell_each(vm, interface, names[3], entered, s)?;
+    }
+    Ok(())
+}
+/// Tells each of some elements by an event of its own. That comes by all that
+/// is around it, which takes long in a deep page where nobody listens.
+fn tell_each(
+    vm: &mut Vm,
+    interface: &'static Interface,
+    name: &str,
+    all: Vec<NodeId>,
+    s: Shot,
+) -> Res<()> {
+    if !crate::event::is_awaited(vm, name) {
+        return Ok(());
+    }
+    let mut before = crate::event::is_taken_before(vm, name);
+    for a in all {
+        let is_heard = before || crate::event::listens(vm, a, name);
+        if is_heard && connected(vm, Some(a)).is_some() {
+            send(vm, interface, name, a, s)?;
+            before = crate::event::is_taken_before(vm, name);
         }
     }
     Ok(())

@@ -230,6 +230,10 @@ pub fn around(p: &Page, doc: NodeId) -> Option<NodeId> {
 }
 /// The frame that shows a document.
 pub fn frame_of(p: &Page, doc: NodeId) -> Option<NodeId> {
+    // Every element of a page asks, and there may be very many frames.
+    if p.doc_of(MAIN) == Some(doc) {
+        return None;
+    }
     let all = &p.part_ref::<Frames>()?.of;
     all.iter().find(|x| x.1.doc == doc).map(|x| *x.0)
 }

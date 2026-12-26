@@ -221,6 +221,13 @@ fn elements_around_the_pointer_cost_nothing_unless_somebody_listens() {
     p.tap(b);
     // An event for each of those around it takes far more.
     assert!(p.vm.heap_bytes() < before + 100_000);
+    // Nor do all of them have one because one of them listens.
+    says(
+        &mut p,
+        "top.onmouseleave = top.onmouseenter = e => { document.title += e.type }; 1",
+    );
+    p.tap(a);
+    assert!(p.vm.heap_bytes() < before + 100_000);
 }
 #[test]
 fn whoever_listens_hears_what_the_pointer_enters_and_leaves() {
@@ -238,6 +245,17 @@ fn whoever_listens_hears_what_the_pointer_enters_and_leaves() {
     assert_eq!(
         says(&mut p, "told.join()"),
         "o in,a in,a out,b in,o out,c in"
+    );
+    // The page can take what those hear who do not listen themselves.
+    says(
+        &mut p,
+        "document.addEventListener('mouseenter', e => told.push('at ' + e.target.id), true); 1",
+    );
+    let n = node(&mut p, "b");
+    p.tap(n);
+    assert_eq!(
+        says(&mut p, "told.slice(6).join()"),
+        "c out,at o,o in,at b,b in"
     );
 }
 #[test]

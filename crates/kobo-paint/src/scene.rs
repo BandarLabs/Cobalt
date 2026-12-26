@@ -269,6 +269,10 @@ impl Lines {
         let one = |l: &Run| l.size.abs() * 2.0 + l.blur.abs() * 1.6 + 2.0;
         self.looks.iter().map(one).fold(0.0, f32::max)
     }
+    /// Whether these are soft shadows of words and no words.
+    pub fn is_shadow(&self) -> bool {
+        self.looks.iter().all(|l| l.blur > 0.0)
+    }
     /// How many lines there are, counting each run on one.
     pub fn count(&self) -> usize {
         self.lines.len()

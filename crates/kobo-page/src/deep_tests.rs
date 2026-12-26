@@ -147,6 +147,18 @@ fn what_is_shown_of_a_page_does_not_grow_with_the_levels_around() {
     }
 }
 #[test]
+fn events_that_one_call_sends_from_deep_in_a_page_leave_nothing_behind() {
+    let mut p = page();
+    let code = "let at = document.body;
+        for (let i = 0; i < 1000; i++) at = at.appendChild(document.createElement('b'));
+        at.insertAdjacentHTML('beforeend', '<iframe></iframe>'.repeat(40));
+        at.childElementCount + '' + frames.length";
+    assert_eq!(p.eval(code).unwrap(), "4040");
+    // The list never gets smaller, so this is the most it was while that ran.
+    let held = p.vm.heap.temps.capacity();
+    assert!(held < 20_000, "{held}");
+}
+#[test]
 fn a_line_under_text_is_drawn_once_however_many_elements_ask_for_it() {
     use kobo_paint::scene::Item;
     let lines = |inside: &str| {

@@ -438,7 +438,7 @@ fn scripts_that_can_wait_let_the_parser_go_first_with_the_text_that_has_come() {
 }
 
 #[test]
-fn what_looks_lay_out_twice_is_no_more_than_a_tenth_of_the_time() {
+fn what_looks_lay_out_twice_is_little_or_no_more_than_a_tenth_of_the_time() {
     let now = Instant::now();
     let ms = Duration::from_millis;
     let look = |nodes, took| Look {
@@ -452,16 +452,20 @@ fn what_looks_lay_out_twice_is_no_more_than_a_tenth_of_the_time() {
         begun: Some(now),
         ..First::default()
     };
-    f.note(look(100, 10));
+    f.note(look(100, 100));
     // Nobody knows yet what the page is like.
     assert!(f.may_look(now));
     // As many nodes more in the same time: nothing was laid out again.
-    f.note(look(200, 10));
+    f.note(look(200, 100));
     assert!(f.may_look(now));
-    // Everything once more: ten so far, and another fifteen with the next.
-    f.note(look(300, 15));
-    assert!(!f.may_look(now + ms(240)));
-    assert!(f.may_look(now + ms(260)));
+    // Everything once more: a hundred so far, and another 150 with the next.
+    // That is little enough however early it is.
+    f.note(look(300, 150));
+    assert!(f.may_look(now));
+    // Now 250 so far, and another 200 with the next.
+    f.note(look(400, 200));
+    assert!(!f.may_look(now + ms(4490)));
+    assert!(f.may_look(now + ms(4510)));
 }
 
 #[test]

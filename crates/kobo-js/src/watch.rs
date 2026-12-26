@@ -106,9 +106,12 @@ pub struct Watcher {
 }
 impl Watcher {
     pub(crate) fn new(w: &Watch) -> Watcher {
+        // A script that can be put aside soon after this is not to be ended
+        // because somebody wants the engine: the page would be broken for good.
+        let ends = w.rest.is_none();
         Watcher {
             deadline: w.deadline,
-            pulse: w.pulse.clone(),
+            pulse: w.pulse.clone().filter(|_| ends),
             always: w.always,
             next: Cell::new(w.next),
             ended: Cell::new(w.ended),
@@ -124,6 +127,7 @@ impl Watcher {
         Watcher {
             rest: Some(w.rest.unwrap_or_else(never)),
             tired: Cell::new(w.tired),
+            pulse: w.pulse.clone(),
             ..Watcher::new(w)
         }
     }
@@ -219,5 +223,25 @@ mod tests {
         assert!(vm.run_jobs().is_ok());
         let v = vm.eval_script("x", "b").ok();
         assert_eq!(v.map(|v| vm.describe(v)).as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn work_for_a_script_that_can_rest_hears_a_pulse_only_where_it_can_go_on_later() {
+        let asked = |rest: Option<Instant>, whom: fn(&Watch) -> Watcher| {
+            let watch = Watch {
+                pulse: Some(Rc::new(|| true)),
+                always: true,
+                rest,
+                ..Watch::default()
+            };
+            let w = whom(&watch);
+            // Nobody is asked about work that has only just begun.
+            (w.is_over(), w.is_over(), w.ended.get())
+        };
+        let later = Some(Instant::now() + Duration::from_secs(3600));
+        assert_eq!(asked(None, Watcher::new), (false, true, Some(Ended::Asked)));
+        assert_eq!(asked(later, Watcher::new), (false, false, None));
+        assert_eq!(asked(later, Watcher::of_pieces), (false, true, None));
+        assert_eq!(asked(None, Watcher::of_pieces), (false, true, None));
     }
 }

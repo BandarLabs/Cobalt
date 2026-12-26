@@ -37,6 +37,10 @@ const MORE: [f32; 2] = [1.15, 1.5];
 /// long. What is laid out for a look and has to be laid out once more later
 /// takes no larger part of the page's time either.
 const REST: u32 = 9;
+/// So much may be laid out twice however little time has passed. A tenth of
+/// the first seconds would forbid the second look, which on many pages is the
+/// one that finds the first screen.
+const FREE: Duration = Duration::from_millis(400);
 /// So long the first screen waits for its fonts. In others every line would
 /// move a moment later.
 const FONTS: Duration = Duration::from_secs(1);
@@ -103,7 +107,7 @@ impl First {
         let since = self
             .begun
             .map_or(Duration::ZERO, |b| now.saturating_duration_since(b));
-        spent * (REST + 1) <= since
+        spent <= FREE.max(since / (REST + 1))
     }
     /// A look was in vain.
     fn note(&mut self, look: Look) {

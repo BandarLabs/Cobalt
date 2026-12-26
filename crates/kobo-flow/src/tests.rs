@@ -651,6 +651,26 @@ fn only_what_has_changed_is_laid_out_again() {
 }
 
 #[test]
+fn tables_in_tables_that_are_shares_of_their_cells_take_little_more_with_each() {
+    let mut works = [0; 2];
+    for (work, deep) in works.iter_mut().zip([10, 20]) {
+        let mut p = Page::new(block());
+        let mut at = p.root;
+        for _ in 0..deep {
+            let mut s = block();
+            s.display = Display::Table;
+            s.min[1] = Len::Part(0.25);
+            at = p.add(at, s);
+        }
+        p.text(at, "a");
+        p.at(p.root);
+        *work = p.flow.work;
+    }
+    // Twice as many are at most four times the work, and not a thousand times.
+    assert!(works[1] < 5 * works[0], "{works:?} boxes");
+}
+
+#[test]
 fn boxes_within_boxes_without_end_are_given_up() {
     for display in [
         Display::Block,

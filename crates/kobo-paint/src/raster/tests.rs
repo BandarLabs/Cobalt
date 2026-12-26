@@ -71,6 +71,165 @@ fn boxes_that_touch_on_the_page_touch_on_the_panel() {
     );
     assert_eq!(r, [[0, 90, 90, 90, 255]]);
 }
+/// Paints a small scene, and once more with all that is hidden, and says how
+/// often it was painted over.
+fn both_ways(w: u32, h: u32, items: Vec<Item>) -> [(Vec<u8>, f32); 2] {
+    let s = scene(w, h, items);
+    [false, true].map(|all| {
+        let mut p = Painter::new();
+        p.set_thorough(all);
+        let pixels = p.paint(&s, &Bands::of(&s), &FontBook::new(), window(w, h));
+        (pixels.data, p.times_over()[0])
+    })
+}
+#[test]
+fn a_screen_is_painted_over_so_often_and_then_only_see_through_boxes_are_left_out() {
+    let faint = Color([0, 0, 0, 1]);
+    let line = |y: f32| Item::Line {
+        from: [0.0, y],
+        length: 100.0,
+        thickness: 4.0,
+        style: LineStyle::Solid,
+        color: BLACK,
+    };
+    let mut items = vec![box_of(at(0.0, 0.0, 100.0, 100.0), faint); 5000];
+    items.push(box_of(at(0.0, 0.0, 100.0, 20.0), BLACK));
+    items.push(line(80.0));
+    items.extend(layer(
+        Layer {
+            opacity: Some(0.5),
+            ..Layer::default()
+        },
+        vec![box_of(at(0.0, 40.0, 100.0, 20.0), BLACK)],
+    ));
+    let s = scene(100, 100, items);
+    let mut p = Painter::new();
+    let mut paint = || {
+        p.paint(&s, &Bands::of(&s), &FontBook::new(), window(100, 100))
+            .data
+    };
+    let first = paint();
+    let see = |y: usize| first[y * 100 + 50];
+    // The box and the line are there, the layer that is seen through is not.
+    assert_eq!([see(10), see(80)], [0, 0]);
+    assert_eq!(see(50), see(70));
+    // Nothing is left over from one screen for the next.
+    assert_eq!(first, paint());
+    let [over, _] = p.times_over();
+    assert!(over < 2500.0, "{over}");
+}
+#[test]
+fn what_an_opaque_box_covers_is_not_painted_and_nobody_sees_that() {
+    let whole = || at(0.0, 0.0, 50.0, 50.0);
+    let faint = Layer {
+        opacity: Some(0.5),
+        ..Layer::default()
+    };
+    let glass = Item::Glass {
+        shape: at(0.0, 0.0, 50.0, 12.0),
+        blur: 4.0,
+        filter: [0.0, 1.0, 1.0, 0.0],
+        through: false,
+    };
+    let behind = |last: Vec<Item>| {
+        let mut items = Vec::new();
+        for i in 0..40 {
+            let one = at(i as f32, 10.0, 9.0, 28.0);
+            items.push(box_of(one, grey(i * 6)));
+            items.extend(layer(faint.clone(), vec![box_of(one, BLACK)]));
+        }
+        items.extend(last);
+        let [(some, less), (all, more)] = both_ways(50, 50, items);
+        assert_eq!(some, all);
+        less / more
+    };
+    assert!(behind(vec![box_of(whole(), grey(9))]) < 0.1);
+    // One with round corners hides what is between them.
+    assert!(behind(vec![box_of(round(0.0, 0.0, 50.0, 50.0, 6.0), grey(9))]) < 0.1);
+    // Two that hide it together do as well as one.
+    let half = |x: f32| box_of(at(x, 0.0, 24.0, 50.0), grey(9));
+    let rest = box_of(at(48.0, 0.0, 2.0, 50.0), grey(9));
+    assert!(behind(vec![half(0.0), half(24.0), rest]) < 0.1);
+    // What lets others through hides nothing, nor does a box in a layer that
+    // does. In one that only cuts it does, and goes no further than that.
+    assert!(behind(vec![box_of(whole(), Color([9, 9, 9, 200]))]) > 0.7);
+    assert!(behind(layer(faint.clone(), vec![box_of(whole(), BLACK)])) > 0.7);
+    let cut = |high: f32| Layer {
+        clip: Some(at(0.0, 0.0, 50.0, high)),
+        ..Layer::default()
+    };
+    assert!(behind(layer(cut(50.0), vec![box_of(whole(), grey(9))])) < 0.1);
+    let some = behind(layer(cut(25.0), vec![box_of(whole(), grey(9))]));
+    assert!(some > 0.3, "{some}");
+    // A border hides what is behind its sides.
+    let border = Item::Border {
+        shape: whole(),
+        widths: [40.0, 0.0, 0.0, 0.0],
+        styles: [LineStyle::Solid; 4],
+        colors: [grey(9); 4],
+    };
+    assert!(behind(vec![border]) < 0.1);
+    // What looks at the ground it is on finds that there.
+    let line = Item::Line {
+        from: [0.0, 24.0],
+        length: 50.0,
+        thickness: 1.0,
+        style: LineStyle::Solid,
+        color: grey(100),
+    };
+    behind(vec![line, box_of(at(0.0, 0.0, 30.0, 50.0), grey(9))]);
+    // Glass shows what is behind it before that is covered.
+    let low = box_of(at(0.0, 10.0, 50.0, 40.0), grey(9));
+    behind(vec![glass, low]);
+}
+#[test]
+fn a_box_behind_hundreds_of_others_is_not_painted_though_they_leave_a_corner_free() {
+    let border = |i: i32| Item::Border {
+        shape: round(8.0, 0.0, 200.0, 200.0, 20.0),
+        widths: [60.0; 4],
+        styles: [LineStyle::Solid; 4],
+        colors: [0, 60, 120, 180].map(|v| grey((v + i % 40) as u8)),
+    };
+    let many = |n: i32| {
+        // They begin where a square does, and nothing is beside them.
+        let mut items = vec![box_of(at(0.0, 0.0, 208.0, 200.0), Color([0, 0, 0, 9]))];
+        items.extend((0..n).map(border));
+        items.push(box_of(at(90.0, 90.0, 20.0, 20.0), BLACK));
+        both_ways(208, 200, items)
+    };
+    let [(some, _), (all, _)] = many(100);
+    assert_eq!(some, all);
+    let [(some, less), (all, more)] = many(2000);
+    // Hundreds of faint edges on one pixel of a corner are a little less than
+    // thousands of them.
+    let apart = some.iter().zip(&all).map(|(a, b)| a.abs_diff(*b));
+    let apart: Vec<u8> = apart.filter(|d| *d > 0).collect();
+    assert!(
+        apart.len() < 40 && apart.iter().all(|d| *d < 30),
+        "{apart:?}"
+    );
+    assert!(less < more / 5.0, "{less} of {more}");
+}
+#[test]
+fn a_painting_stops_when_nobody_wants_it_any_more() {
+    let faint = Color([0, 0, 0, 1]);
+    let s = scene(
+        900,
+        900,
+        vec![box_of(at(0.0, 0.0, 900.0, 900.0), faint); 300],
+    );
+    let mut p = Painter::new();
+    let (bands, fonts, asked) = (Bands::of(&s), FontBook::new(), std::cell::Cell::new(0));
+    let is_over = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 3
+    };
+    let some = p.paint_unless(&s, &bands, &fonts, window(900, 900), &is_over);
+    assert!(some.is_none());
+    assert_eq!(asked.get(), 4);
+    let all = p.paint_unless(&s, &bands, &fonts, window(900, 900), &|| false);
+    assert!(all.is_some());
+}
 #[test]
 fn the_screen_shows_the_page_from_where_it_is_turned_to() {
     let s = scene(2, 40, vec![box_of(at(0.0, 20.0, 1.0, 1.0), BLACK)]);

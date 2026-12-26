@@ -466,6 +466,13 @@ impl Atoms {
         &self.strings[atom.0 as usize]
     }
 
+    /// Whether an atom is this name, which is neither a whole number nor a
+    /// symbol.
+    pub fn is_named(&self, atom: Atom, name: &str) -> bool {
+        let in_table = !(atom.is_index() || atom.is_symbol() || atom.is_none());
+        in_table && self.string(atom).view().is_str(name)
+    }
+
     /// Any atom as text, for messages. A symbol gives its description.
     pub fn text(&self, atom: Atom) -> String {
         if atom.is_none() {

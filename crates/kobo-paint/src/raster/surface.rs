@@ -86,6 +86,8 @@ pub struct Surface<const N: usize> {
     pub alpha: Option<Vec<u8>>,
     /// All that was painted since it was made is within this.
     pub laid: Area,
+    /// How many pixels were painted since then, over each other or not.
+    pub work: u64,
     row: Vec<u8>,
 }
 impl<const N: usize> Surface<N> {
@@ -95,6 +97,7 @@ impl<const N: usize> Surface<N> {
             color: vec![color; area.pixels()],
             alpha: None,
             laid: Area::default(),
+            work: 0,
             row: Vec::new(),
         }
     }
@@ -142,6 +145,8 @@ impl<const N: usize> Surface<N> {
             true => one,
             false => self.laid.with(&one),
         };
+        // Each shape it is cut to is gone through as well.
+        self.work += (to - from + 8) as u64 * (1 + clip.shapes.len() as u64);
         let part = (from - x) as usize..(to - x) as usize;
         let start = self.at(from, y);
         let here = start..start + part.len();
@@ -199,7 +204,10 @@ fn put<const N: usize>(
             Amount::Even(v) => {
                 let v = of(v, ink.alpha);
                 if v == 255 {
-                    color.fill(ink.color);
+                    match ink.color.iter().all(|c| *c == ink.color[0]) {
+                        true => color.as_flattened_mut().fill(ink.color[0]),
+                        false => color.fill(ink.color),
+                    }
                     alpha.into_iter().for_each(|a| a.fill(255));
                 } else if v > 0 {
                     for p in color.iter_mut() {

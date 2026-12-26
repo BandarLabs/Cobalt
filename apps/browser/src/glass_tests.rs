@@ -183,6 +183,26 @@ fn the_reader_can_have_plain_text_instead_and_go_back() {
 }
 
 #[test]
+fn a_page_that_takes_too_long_to_paint_is_shown_as_text_and_not_tried_again() {
+    let mut reader = painted(&[(
+        HOME,
+        "<style>body { height: 700px; background: linear-gradient(#ccc, #fff) }</style>\
+         <h1>Hello</h1><button onclick='document.body.append(\"again \")'>More</button>",
+    )]);
+    let node = target(&reader, TargetKind::Press).node;
+    let app = reader.runner.app_mut();
+    app.glass.as_mut().unwrap().patience = std::time::Duration::ZERO;
+    reader.act(&format!("glass-{node}"));
+    let app = reader.runner.app();
+    assert!(app.glass.is_none() && !app.on_glass());
+    assert!(app.scripted.as_ref().unwrap().too_heavy);
+    assert!(reader.text().contains("Hello"), "{}", reader.text());
+    // Opened anew it has another chance, as it may have been changed since.
+    reader.open(HOME);
+    glass(&reader);
+}
+
+#[test]
 fn a_sheet_whose_address_does_not_say_so_is_used_all_the_same() {
     let reader = painted(&[
         (

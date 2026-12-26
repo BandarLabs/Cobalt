@@ -11,8 +11,9 @@ use kobo_paint::scene::Target;
 use kobo_paint::{FontBook, Scene, Window};
 use kobo_sdk::keyboard::Keyboard;
 use kobo_sdk::{action_id, ActionId, Context, DisplayMetrics, PictureLink, ScreenBuilder};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// Dots of the panel to one CSS pixel when nothing is enlarged. A phone shows
 /// about as much of a page on the same size of glass.
@@ -25,6 +26,11 @@ const EMPTY: f32 = 0.25;
 /// The part of a screen that a line of text is lower than. Lines are kept whole
 /// also where a picture or a box beside them has to be cut.
 const LINE: f32 = 0.1;
+
+/// How long one screen may be painted. Heavy pages take two or three seconds
+/// on a reader. One that takes longer than this was made to, or as good as,
+/// and nothing else can be done while it is painted.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 pub(crate) struct Glass {
     scene: Rc<Scene>,
@@ -44,6 +50,9 @@ pub(crate) struct Glass {
     /// Where each screen begins, in CSS pixels.
     tops: Vec<f32>,
     screen: usize,
+    pub(crate) patience: Duration,
+    /// A screen was not finished in that time.
+    gave_up: Cell<bool>,
 }
 
 /// The width in CSS pixels a page is laid out for, and the height of a screen.
@@ -102,6 +111,8 @@ impl Glass {
             scale,
             tops,
             screen: 0,
+            patience: PATIENCE,
+            gave_up: Cell::new(false),
         })
     }
 
@@ -273,7 +284,13 @@ impl Glass {
         .picture_links(self.links(height))
     }
 
-    /// Paints the screen and sends it. False when there was no room for it.
+    /// Whether the page takes longer to paint than anybody would wait.
+    pub(crate) fn gave_up(&self) -> bool {
+        self.gave_up.get()
+    }
+
+    /// Paints the screen and sends it. False when there was no room for it or
+    /// when it took too long.
     pub(crate) fn publish(
         &self,
         context: &mut Context,
@@ -281,7 +298,10 @@ impl Glass {
         keyboard: Option<&Keyboard>,
     ) -> bool {
         let (width, height) = (self.room.0, self.seen(keyboard));
-        let pixels = self.pixels(height, color);
+        let Some(pixels) = self.pixels(height, color) else {
+            self.gave_up.set(true);
+            return false;
+        };
         let sent = if color {
             context.put_colour_picture(HANDLE, width, height, pixels)
         } else {
@@ -290,12 +310,13 @@ impl Glass {
         sent.is_some()
     }
 
-    fn pixels(&self, height: u32, color: bool) -> Vec<u8> {
+    fn pixels(&self, height: u32, color: bool) -> Option<Vec<u8>> {
+        let start = Instant::now();
         // What belongs to the next screen is not begun on this one.
         let used = (((self.bottom() - self.top()) * self.scale).round() as u32).min(height);
         let mut painter = self.painter.borrow_mut();
         let mut data = painter
-            .paint(
+            .paint_unless(
                 &self.scene,
                 &self.bands,
                 &self.fonts,
@@ -309,7 +330,8 @@ impl Glass {
                     stuck: self.screen == 0,
                     color,
                 },
-            )
+                &|| start.elapsed() >= self.patience,
+            )?
             .data;
         let [r, g, b, _] = self.scene.ground.0;
         let rest = (height - used) as usize * self.room.0 as usize;
@@ -319,7 +341,7 @@ impl Glass {
             let grey = (u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29 + 128) >> 8;
             data.resize(data.len() + rest, grey as u8);
         }
-        data
+        Some(data)
     }
 }
 
@@ -477,9 +499,12 @@ mod tests {
     fn a_screen_has_as_many_pixels_as_the_glass_even_where_the_page_was_cut_early() {
         let glass = glass(page(5000.0, 23.0));
         let (width, height) = glass.room;
-        assert_eq!(glass.pixels(height, false).len(), (width * height) as usize);
         assert_eq!(
-            glass.pixels(height, true).len(),
+            glass.pixels(height, false).unwrap().len(),
+            (width * height) as usize
+        );
+        assert_eq!(
+            glass.pixels(height, true).unwrap().len(),
             (width * height * 3) as usize
         );
     }

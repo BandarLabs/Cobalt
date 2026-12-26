@@ -776,6 +776,11 @@ impl Flow {
         });
         if shares || look.mode.vertical || look.tracks.is_some() {
             self.by_itself(id, ask);
+            // What it was before is asked for again. Were it forgotten, tables
+            // in tables would take twice the time with each one more.
+            if !self.cut {
+                self.node_mut(id).is_done(Done::Stretched(ask, got));
+            }
             return;
         }
         if self.cut {

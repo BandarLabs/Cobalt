@@ -96,7 +96,7 @@ fn object_arg(vm: &mut Vm, v: Value, method: &str) -> Res<Obj> {
 
 /// An array index that is too large to be written into an [`Atom`]. It comes
 /// before the names in an object's order, which is not where shapes keep it.
-fn is_large_index(vm: &Vm, key: Atom) -> bool {
+pub(super) fn is_large_index(vm: &Vm, key: Atom) -> bool {
     match vm.heap.atoms.string(key).view() {
         v @ View::Latin1(s) => s.len() == 10 && s[0].is_ascii_digit() && array_index(v).is_some(),
         View::Wide(_) => false,

@@ -490,13 +490,18 @@ mod tests {
                 return Ok(Value::int(0));
             };
             let from = Instant::now();
-            while from.elapsed() < Duration::from_millis(30) {
+            loop {
+                // Looked at before asking, so that it is asked once more at
+                // the end even on a machine that let nothing run in between.
+                let done = from.elapsed() >= Duration::from_millis(30);
                 if w.is_over() {
                     vm.heed(&w);
                     return Err(vm.repeat_later());
                 }
+                if done {
+                    return Ok(Value::int(1));
+                }
             }
-            Ok(Value::int(1))
         });
         let mut go = |rest: u64, deadline: u64| {
             let now = Instant::now();

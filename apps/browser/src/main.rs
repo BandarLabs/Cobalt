@@ -959,7 +959,7 @@ impl Browser {
 
     /// Has the page painted as it is now.
     fn paint_page(&mut self, context: &mut Context) {
-        let Some(page) = self.scripted.as_mut() else {
+        let Some(page) = self.scripted.as_mut().filter(|page| !page.too_heavy) else {
             return;
         };
         let metrics = context.metrics();
@@ -3319,6 +3319,9 @@ impl Browser {
             {
                 context.set_screen(self.screen(&context.metrics()).build());
                 return;
+            }
+            if let (Some(page), Some(glass)) = (&mut self.scripted, &self.glass) {
+                page.too_heavy = glass.gave_up();
             }
             self.show_as_text(context);
         }

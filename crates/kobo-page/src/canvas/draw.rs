@@ -120,7 +120,7 @@ fn put(
     place: Transform,
     mut foreign: bool,
     drawn: Drawn,
-) {
+) -> Res<()> {
     let v = now.value(name);
     let fill = if let Some(s) = vm.host_data::<Shades>(v) {
         Fill::Shades(s.0.clone())
@@ -139,7 +139,7 @@ fn put(
     });
     let smooth = now.value("imageSmoothingEnabled") != Value::FALSE;
     let Some(canvas) = pixels::change(vm, n, foreign) else {
-        return;
+        return Ok(());
     };
     let base = canvas.base();
     let shades;
@@ -165,6 +165,7 @@ fn put(
         true => Some(p),
         false => p.transform(base),
     };
+    let bytes = canvas.drawn();
     match drawn {
         Drawn::Fill(p, rule) => {
             if let Some(p) = own(p) {
@@ -178,6 +179,9 @@ fn put(
         }
         Drawn::Stamp(s, from, to) => canvas.draw(&What::Stamp(s, from, to), &look),
     }
+    // One call may take as long as thousands of others, so that the time that a
+    // script has is looked at more often.
+    vm.tick_by(bytes / 1024)
 }
 
 /// `clearRect`, `fillRect` and `strokeRect`.
@@ -201,11 +205,11 @@ pub fn rect(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
         (1, Some(p)) => {
             let fill = Drawn::Fill(p, FillRule::Winding);
-            put(vm, node, &now, "fillStyle", place, false, fill);
+            put(vm, node, &now, "fillStyle", place, false, fill)?;
         }
         (_, Some(p)) => {
             let line = Drawn::Stroke(p, now.line(vm));
-            put(vm, node, &now, "strokeStyle", place, false, line);
+            put(vm, node, &now, "strokeStyle", place, false, line)?;
         }
         _ => {}
     }
@@ -249,11 +253,11 @@ pub fn path(vm: &mut Vm, c: &Call) -> Res<Value> {
     match (c.data, path) {
         (0, Some(p)) => {
             let fill = Drawn::Fill(p, rule);
-            put(vm, node, &now, "fillStyle", place, false, fill);
+            put(vm, node, &now, "fillStyle", place, false, fill)?;
         }
         (1, Some(p)) => {
             let line = Drawn::Stroke(p, now.line(vm));
-            put(vm, node, &now, "strokeStyle", place, false, line);
+            put(vm, node, &now, "strokeStyle", place, false, line)?;
         }
         (2, path) => {
             // Without a path nothing is seen of what comes.
@@ -369,7 +373,7 @@ pub fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
             0 => ("fillStyle", Drawn::Fill(p, FillRule::Winding)),
             _ => ("strokeStyle", Drawn::Stroke(p, now.line(vm))),
         };
-        put(vm, node, &now, name, place, false, drawn);
+        put(vm, node, &now, name, place, false, drawn)?;
     }
     Ok(Value::UNDEFINED)
 }
@@ -455,7 +459,7 @@ pub fn picture(vm: &mut Vm, c: &Call) -> Res<Value> {
     ];
     if let Some((stamp, foreign)) = stamp(vm, &from, scale) {
         let drawn = Drawn::Stamp(&stamp, part, to);
-        put(vm, node, &now, "fillStyle", place, foreign, drawn);
+        put(vm, node, &now, "fillStyle", place, foreign, drawn)?;
     }
     Ok(Value::UNDEFINED)
 }

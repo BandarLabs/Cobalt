@@ -241,3 +241,12 @@ fn a_function_bound_very_many_times_is_called_in_one_go() {
     assert!(shown.contains("100003 RangeError"), "{shown}");
     assert!(start.elapsed().as_secs() < 5);
 }
+
+#[test]
+fn numbers_too_large_for_the_keys_of_elements_are_written_in_their_order() {
+    let script = "JSON.stringify({ b: 1, 4294967290: 2, 2147483648: 3, 5: 4 })
+        + JSON.stringify({ b: 1, 4294967290: 2, 2147483648: 3 })";
+    let written = "{\"5\":4,\"2147483648\":3,\"4294967290\":2,\"b\":1}\
+        {\"2147483648\":3,\"4294967290\":2,\"b\":1}";
+    assert_eq!(run(script), Ok(written.into()));
+}

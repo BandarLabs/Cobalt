@@ -729,6 +729,12 @@ pub fn is_awaited(vm: &mut Vm, kind: &str) -> bool {
     let mut all = page(vm).listeners.values().flatten();
     all.any(|l| l.kind == kind)
 }
+/// Whether anything takes events of a kind on their way to where they happen.
+pub fn is_taken_before(vm: &mut Vm, kind: &str) -> bool {
+    let kind = vm.intern(kind);
+    let mut all = page(vm).listeners.values().flatten();
+    all.any(|l| l.capture && l.kind == kind)
+}
 /// Takes away the listeners of an object that `gone` picks.
 pub fn forget(vm: &mut Vm, o: Obj, gone: impl Fn(&Listener) -> bool) {
     if let Some(list) = page(vm).listeners.get_mut(&o) {
@@ -862,7 +868,7 @@ impl Trees {
 fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
     let event = data(vm, e);
     let (related, composed, kind) = (event.related, event.composed, event.kind);
-    let load = vm.heap.atoms.string(kind).view().is_str("load");
+    let load = vm.heap.atoms.is_named(kind, "load");
     let around = match target {
         Target::Obj(o) => crate::idb::around(vm, o),
         Target::Node(_) => Vec::new(),
@@ -970,7 +976,7 @@ fn begin(vm: &mut Vm, target: Target, e: Obj, path: Vec<Step>, keep: usize) -> J
     let is_click = {
         let event = data(vm, e);
         let (kind, mouse) = (event.kind, event.is(&MOUSE_EVENT));
-        mouse && vm.heap.atoms.string(kind).view().is_str("click")
+        mouse && vm.heap.atoms.is_named(kind, "click")
     };
     let mut activation = None;
     if is_click {
@@ -1028,6 +1034,7 @@ fn travel(vm: &mut Vm, ours: bool, mut j: Journey) -> Res<bool> {
     let e = j.e;
     let mut done = Ok(());
     while let Some((i, capturing)) = next_place(vm, &mut j) {
+        let mark = vm.mark();
         done = crate::rest::opened(vm, ours, |vm| invoke(vm, e, i, capturing));
         if vm.is_parked() {
             let before = j.before.unwrap_or_default();
@@ -1044,6 +1051,9 @@ fn travel(vm: &mut Vm, ours: bool, mut j: Journey) -> Res<bool> {
         if done.is_err() {
             break;
         }
+        // Everything in a deep page may be told by an event of its own, which
+        // comes by all around it.
+        vm.release(mark);
     }
     arrive(vm, j, done)
 }
@@ -1157,8 +1167,8 @@ fn invoke(vm: &mut Vm, e: Obj, i: usize, capturing: bool) -> Res<()> {
         ("animationstart", "webkitAnimationStart"),
         ("transitionend", "webkitTransitionEnd"),
     ];
-    let name = vm.heap.atoms.string(kind).view();
-    let Some((_, old)) = OLD.iter().find(|x| name.is_str(x.0)) else {
+    let atoms = &vm.heap.atoms;
+    let Some((_, old)) = OLD.iter().find(|x| atoms.is_named(kind, x.0)) else {
         return Ok(());
     };
     let old = vm.intern(old);
@@ -1311,6 +1321,68 @@ mod tests {
     use crate::{LivePage, Options};
 
     #[test]
+    fn an_event_of_any_type_is_heard_however_it_was_made() {
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", Options::default(), net);
+        p.read("<body><p id=at on7='on++' onload='on++'>x");
+        p.end();
+        let script = "
+            const types = [7, '7', 0, -0, 2147483647, 2147483648, 4294967295, 1e21, -1, 1.5, NaN, '',
+                ' ', 'x'.repeat(100000), '\\ud800', '__proto__', null, undefined, 7n, [], {}];
+            const old = (kind, type) => {
+                const e = document.createEvent(kind);
+                e['init' + kind](type, true, true);
+                return e;
+            };
+            const makes = [
+                type => new Event(type, { bubbles: true }),
+                type => new CustomEvent(type, { bubbles: true, detail: type }),
+                type => new MouseEvent(type, { bubbles: true, composed: true }),
+                type => new KeyboardEvent(type, { bubbles: true }),
+                type => new PointerEvent(type, { bubbles: true }),
+                type => old('Event', type),
+                type => old('CustomEvent', type),
+                type => old('MouseEvent', type),
+                type => old('UIEvent', type),
+            ];
+            var on = 0;
+            const wrong = [];
+            const note = (why, i, k) => wrong.push(why + ' ' + String(types[i]).slice(0, 9) + ' by ' + k);
+            types.forEach((type, i) => makes.forEach((make, k) => {
+                for (const target of [at, at.firstChild, document, window]) {
+                    let heard = 0;
+                    const hear = e => { heard += e.type === String(type) };
+                    const object = { handleEvent: hear };
+                    addEventListener(type, hear, true);
+                    addEventListener(type, object, { once: true });
+                    target.dispatchEvent(make(type));
+                    if (heard != 2) note(heard + ' heard', i, k);
+                    removeEventListener(type, hear, true);
+                    target.dispatchEvent(make(type));
+                    if (heard != 2) note('heard later', i, k);
+                }
+                const alone = new EventTarget;
+                let heard = 0;
+                alone.addEventListener(type, () => heard++);
+                alone.dispatchEvent(make(type));
+                if (heard != 1) note('not heard alone', i, k);
+            }));
+            // A symbol is no text, so it is refused and nothing else.
+            const s = Symbol('click');
+            for (const f of [() => makes[0](s), () => makes[1](s), () => makes[5](s), () => makes[6](s),
+                () => addEventListener(s, () => 1), () => removeEventListener(s, () => 1)]) {
+                try { f(); wrong.push('took a symbol'); } catch (e) { if (!(e instanceof TypeError)) wrong.push(e) }
+            }
+            // Handlers are there for the names that have one.
+            at.on7 = () => on += 100;
+            at.dispatchEvent(new Event('load'));
+            at.onclick = () => on += 10;
+            at.dispatchEvent(new Event('click'));
+            wrong.join() + ' ' + on";
+        assert_eq!(p.eval(script).expect("it runs"), " 11");
+    }
+
+    #[test]
     fn an_event_that_is_over_does_not_hold_all_it_went_through() {
         let net = Box::new(crate::net::Offline::new());
         let mut p = LivePage::new("https://a.test/", Options::default(), net);
@@ -1319,8 +1391,10 @@ mod tests {
         let doc = page(&mut p.vm).main_doc();
         let last = page(&mut p.vm).dom.descendants(doc).last();
         let e = trusted(&mut p.vm, &EVENT, "a", QUIET, &[]);
+        let before = p.vm.mark();
         let sent = dispatch(&mut p.vm, Target::Node(last.expect("it is deep")), e);
         assert!(sent.is_ok());
+        assert!(p.vm.mark() < before + 9, "no value of each place is kept");
         assert_eq!(data(&mut p.vm, e).path.capacity(), 0);
     }
 }

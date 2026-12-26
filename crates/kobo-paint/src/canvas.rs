@@ -629,6 +629,16 @@ fn paint(
             let (Some(p), Some(back)) = (moved(p), place.invert()) else {
                 return;
             };
+            if let (Ink::Color(c), BlendMode::SourceOver, Some(scale)) =
+                (&look.ink, blend, even(&place))
+            {
+                let mut c = tiny(*c);
+                c.apply_opacity(look.alpha);
+                let wide = s.stroke.width * scale;
+                if crate::lines::draw(on, &p, s, wide, c.to_color_u8(), cut) {
+                    return;
+                }
+            }
             let Some(p) = p.transform(back) else { return };
             along(on, &p, &dashed(&p, s), &place, back, paint, cut);
         }
@@ -639,6 +649,12 @@ fn paint(
 fn is_near(p: &Path, most: f32) -> bool {
     let near = |x: f32| x.abs() <= most;
     p.points().iter().all(|p| near(p.x) && near(p.y))
+}
+/// By how much lengths grow, if they do so alike in all directions.
+fn even(t: &Transform) -> Option<f32> {
+    let [a, b] = [t.sx.hypot(t.ky), t.kx.hypot(t.sy)];
+    let straight = (t.sx * t.kx + t.ky * t.sy).abs() <= a * b * 1e-3;
+    (straight && (a - b).abs() <= a * 1e-3).then_some(a)
 }
 /// Paints a line along a path that is in the coordinates it was drawn in, which
 /// `place` takes to the canvas and `back` takes there.

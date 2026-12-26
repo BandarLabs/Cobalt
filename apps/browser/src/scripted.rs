@@ -259,6 +259,9 @@ pub(crate) struct Scripted {
     pause: Duration,
     /// Its first screen is there and has yet to be shown.
     owes_first: bool,
+    /// A screen of it took too long to paint. Its text is shown from then on,
+    /// or every change that a script makes would cost that time again.
+    pub(crate) too_heavy: bool,
     /// What it looked like when it was found ready to be shown.
     ready: Option<Rc<Scene>>,
     /// The state of the document that was found to say too little.
@@ -358,6 +361,7 @@ impl Scripted {
             held: false,
             pause: HOLDS,
             owes_first: false,
+            too_heavy: false,
             ready: None,
             tried: 0,
             began,

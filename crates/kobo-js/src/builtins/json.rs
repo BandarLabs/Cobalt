@@ -7,6 +7,7 @@
 //! Writing prepares each shape once, with its keys already quoted. Neither uses
 //! the machine's stack for nesting, so depth costs memory and nothing else.
 
+use super::object::is_large_index;
 use crate::atom::{Atom, View};
 use crate::data::Kind;
 use crate::heap::{flag, Object};
@@ -1084,7 +1085,13 @@ fn enumerable_keys(vm: &mut Vm, o: Obj) -> Res<Vec<Atom>> {
         .shapes
         .props(ob.shape)
         .filter(|(_, p)| p.attrs & attr::E != 0 && !p.key.is_symbol());
+    let first = keys.len();
     keys.extend(named.map(|(_, p)| p.key));
+    // Large numbers are names to a shape, and still come before all others.
+    let number = |k: &Atom| vm.array_index(*k);
+    if keys[first..].iter().any(|k| number(k).is_some()) {
+        keys[first..].sort_by_key(|k| number(k).map_or(u64::MAX, u64::from));
+    }
     Ok(keys)
 }
 
@@ -1374,16 +1381,15 @@ impl Writer {
                     keys: enumerable_keys(vm, o)?.into(),
                     at: 0,
                 }
-            } else if ob.elems().is_empty() && ob.sparse.is_none() {
-                let shape = ob.shape;
-                Walk::Plan {
-                    plan: self.plan(vm, shape),
-                    at: 0,
-                }
             } else {
-                Walk::Keys {
-                    keys: enumerable_keys(vm, o)?.into(),
-                    at: 0,
+                let only_shape = ob.elems().is_empty() && ob.sparse.is_none();
+                let shape = only_shape.then_some(ob.shape);
+                match shape.and_then(|s| self.plan(vm, s)) {
+                    Some(plan) => Walk::Plan { plan, at: 0 },
+                    None => Walk::Keys {
+                        keys: enumerable_keys(vm, o)?.into(),
+                        at: 0,
+                    },
                 }
             }
         };
@@ -1405,11 +1411,13 @@ impl Writer {
         Ok(())
     }
 
-    fn plan(&mut self, vm: &Vm, shape: ShapeId) -> Rc<Plan> {
+    /// How objects of a shape are written, unless their properties have
+    /// another order than the shape keeps.
+    fn plan(&mut self, vm: &Vm, shape: ShapeId) -> Option<Rc<Plan>> {
         let place = shape.0 as usize % PLANS;
         if let Some((s, plan)) = &self.plans[place] {
             if *s == shape {
-                return plan.clone();
+                return Some(plan.clone());
             }
         }
         let mut props = Vec::with_capacity(vm.heap.shapes.get(shape).count as usize);
@@ -1422,6 +1430,9 @@ impl Writer {
             // An index is an element and never in a shape; were one here, the
             // empty part sends it the long way.
             if !p.key.is_index() {
+                if is_large_index(vm, p.key) {
+                    return None;
+                }
                 if let name @ View::Latin1(_) = vm.heap.atoms.string(p.key).view() {
                     text.quoted(name);
                     text.byte(b':');
@@ -1443,7 +1454,7 @@ impl Writer {
             text: text.narrow,
         });
         self.plans[place] = Some((shape, plan.clone()));
-        plan
+        Some(plan)
     }
 
     fn quoted_key(&mut self, vm: &mut Vm, key: Atom) {

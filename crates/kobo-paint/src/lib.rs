@@ -12,6 +12,7 @@ pub mod drawing;
 #[cfg(feature = "files")]
 pub mod files;
 pub mod fonts;
+mod lines;
 #[cfg(feature = "drawings")]
 pub mod pens;
 pub mod raster;
