@@ -5,10 +5,11 @@
 //! password the way an owner would, through the same resolution every tap
 //! goes through, and read back what the log would hold.
 
-use super::{is_keyboard_key, metrics_for, resolve_touch, TERMINAL_KEYS};
+use super::{metrics_for, resolve_touch};
 use kobo_hal::touch::TouchEvent;
 use kobo_ui::keyboard::{key_name, Keyboard, LAYER, SPACE};
 use kobo_ui::{ActionId, Chrome, FieldKind, Node, NodeId, Screen};
+use kobod::text_entry::{is_keyboard_key, TERMINAL_KEYS};
 
 const JOIN: &str = "join-network";
 

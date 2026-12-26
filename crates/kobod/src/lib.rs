@@ -18,6 +18,7 @@ pub mod ssh_hardening;
 #[cfg(unix)]
 pub mod storage;
 pub mod sweep;
+pub mod swipe;
 pub mod switcher;
 pub mod text_entry;
 pub mod time_zone;

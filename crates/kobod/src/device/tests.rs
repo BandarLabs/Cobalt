@@ -527,7 +527,9 @@ fn an_application_cannot_change_protocol_version_after_greeting() {
     ));
 }
 
-fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, PathBuf) {
+pub(super) fn hosted_peer(
+    protocol: u8,
+) -> (super::Hosted, kobo_protocol::channel::Stream, PathBuf) {
     use super::{ApplicationChild, Hosted};
     let root = std::env::temp_dir().join(format!(
         "cobalt-protocol-echo-{}-{}-{}",

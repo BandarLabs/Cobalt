@@ -4541,6 +4541,7 @@ fn host_applications(
         // panel last took one, and, once the finger has lifted, when the wash
         // it left is taken off if the application has not drawn by then.
         let mut sweeper = kobod::sweep::Sweeper::default();
+        let mut travels = kobod::swipe::Swiper::default();
         let mut wash_pending: Option<kobo_ui::TextSweep> = None;
         let mut washed_at = Instant::now();
         let mut wash_due: Option<Instant> = None;
@@ -5926,6 +5927,14 @@ fn host_applications(
                     if !matches!(event, TouchEvent::Move { .. } | TouchEvent::Up { .. }) {
                         scroll_drag = None;
                     }
+                    // Followed from here, ahead of everything that may take
+                    // the event for itself, so that a lift is never measured
+                    // from where some earlier finger landed.
+                    let mut swiped = travels.observe(
+                        front,
+                        event,
+                        kobod::swipe::tap_drift(&crate::device_metrics()),
+                    );
                     last_activity = Instant::now();
                     finger_down = !matches!(
                         event,
@@ -5942,6 +5951,9 @@ fn host_applications(
                             continue;
                         }
                         event = TouchEvent::Cancel;
+                        // A swipe that ends as the reader is put down turns
+                        // no page behind the sleep screen.
+                        swiped = None;
                     } else if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
                         apply_power_effect(&mut apps, effect)?;
                         swallow_gesture = true;
@@ -6139,6 +6151,11 @@ fn host_applications(
                                     let metrics = metrics_for(current);
                                     let logical_metrics = metrics.oriented(orientation);
                                     let layout = current.layout_shown(&logical_metrics, &chrome);
+                                    if kobod::swipe::follows_the_finger(
+                                        &layout, logical_x, logical_y,
+                                    ) {
+                                        travels.excuse();
+                                    }
                                     if sweeper.grab(&layout, logical_x, logical_y).is_some() {
                                         let mut page = current.clone();
                                         page.lift_selection_menu(
@@ -6240,13 +6257,18 @@ fn host_applications(
                                 }
                             }
                             TouchEvent::Move { x, y } => {
-                                // Slid off the control. Cancel the press the
-                                // way every other platform does, so the reader
-                                // can see that letting go here will do nothing.
+                                // Slid off the control, or along a wide one
+                                // for too far to be tapping it. Cancel the
+                                // press the way every other platform does, so
+                                // the reader can see that letting go here will
+                                // do nothing.
+                                let swiping = travels.travelling() && takes_swipes(&apps[index]);
                                 let off = match (i32::try_from(x), i32::try_from(y)) {
-                                    (Ok(x), Ok(y)) => pressed
-                                        .as_ref()
-                                        .is_some_and(|(rect, _, _)| !rect.contains(x, y)),
+                                    (Ok(x), Ok(y)) => {
+                                        pressed.as_ref().is_some_and(|(rect, _, _)| {
+                                            swiping || !rect.contains(x, y)
+                                        })
+                                    }
                                     _ => true,
                                 };
                                 if off {
@@ -6300,6 +6322,16 @@ fn host_applications(
                             &chrome,
                             landscape_turn,
                         )?
+                    } else if let Some(tap) = swiped.and_then(|travel| {
+                        deliver_swipe(
+                            &mut apps[index],
+                            travel,
+                            screen.as_ref(),
+                            &chrome,
+                            landscape_turn,
+                        )
+                    }) {
+                        tap
                     } else {
                         deliver_touch(
                             &mut apps[index].stream,
@@ -11069,62 +11101,15 @@ fn resolve_touch(
 /// shows that typing happened, and not what was typed.
 fn touch_note(x: i32, y: i32, hit: Option<ActionId>) -> String {
     match hit {
-        Some(action) if is_keyboard_key(action) => {
+        Some(action) if kobod::text_entry::is_keyboard_key(action) => {
             "touch up -> a keyboard key (which one is not recorded)".to_owned()
         }
         _ => format!("touch up ({x},{y}) -> {hit:?}"),
     }
 }
 
-/// The keys a terminal adds to the shared keyboard's, as the SDK's terminal
-/// keys and Paperterm name them.
-const TERMINAL_KEYS: [&str; 7] = [
-    "term.ctrl",
-    "term.esc",
-    "term.tab",
-    "term.up",
-    "term.down",
-    "term.left",
-    "term.right",
-];
-
-/// Whether `action` is a key on an on-screen keyboard: the shared
-/// keyboard's `kb.*` keys, or the `term.*` keys a terminal adds to them.
-///
-/// Matched by name because a keyboard reaches the runtime as ordinary grids
-/// of cells; nothing in the screen marks them as keys. The character keys
-/// are named by position, so every position a keyboard could draw is
-/// covered, with room for rows and columns it does not have yet.
-fn is_keyboard_key(action: ActionId) -> bool {
-    use kobo_ui::keyboard::{
-        key_name, AT, BACKSPACE, CANCEL, DOT, ENTER, LAYER, SHIFT, SLASH, SPACE,
-    };
-    static KEYS: std::sync::OnceLock<std::collections::BTreeSet<ActionId>> =
-        std::sync::OnceLock::new();
-    KEYS.get_or_init(|| {
-        let named = [
-            SHIFT,
-            LAYER,
-            SPACE,
-            BACKSPACE,
-            ENTER,
-            CANCEL,
-            AT,
-            SLASH,
-            DOT,
-            kobod::text_entry::REVEAL,
-        ]
-        .into_iter()
-        .chain(TERMINAL_KEYS)
-        .map(ActionId::from_name);
-        let positions = (0..6)
-            .flat_map(|row| (0..16).map(move |column| ActionId::from_name(&key_name(row, column))));
-        named.chain(positions).collect()
-    })
-    .contains(&action)
-}
-
-/// Resolves a page-key press to the message the application should hear.
+/// Resolves a page-key press, or a swipe, to the message the application
+/// should hear.
 ///
 /// The sibling of [`action_for`], and deliberately the same shape: a press and
 /// a tap on a side zone mean the same thing, so they must not disagree about
@@ -11149,8 +11134,8 @@ fn page_key_message(
         // the black box is off unless somebody asked for it and this has to
         // be answerable in an ordinary session.
         kobo_ui::PagingState::SuppressedByOverlay => {
-            trace("page key dropped: an overlay is up");
-            println!("page key dropped: an overlay is up");
+            trace("page turn dropped: an overlay is up");
+            println!("page turn dropped: an overlay is up");
             None
         }
     }
@@ -11986,6 +11971,75 @@ fn deliver_touch(
     })
 }
 
+/// Whether a finger drawn across `app`'s screen can be a swipe at all.
+///
+/// Not over a question of the shell's own or a text field it is holding. Those
+/// answer their own touches, by where the finger lifts.
+const fn takes_swipes(app: &Hosted) -> bool {
+    app.asking_awake.is_none() && app.asking_sender.is_none() && app.typing.is_none()
+}
+
+/// Routes a finger that travelled too far to be a tap.
+///
+/// `None` when the touch is to be delivered as it always was. Otherwise no
+/// control hears of it: what it asked for is a page turn, the top bar, or
+/// nothing.
+fn deliver_swipe(
+    app: &mut Hosted,
+    travel: kobod::swipe::Travel,
+    current: Option<&Screen>,
+    chrome: &Chrome,
+    landscape_turn: kobo_ui::LandscapeTurn,
+) -> Option<Tap> {
+    use kobod::swipe::Meaning;
+    // Another application came to the panel while the finger was down. The
+    // gesture was meant for neither what it covers now nor what is gone.
+    if travel.owner != app.id {
+        return Some(Tap::Handled);
+    }
+    let screen = current?;
+    let physical = crate::device_metrics();
+    let logical = |(x, y): (u32, u32)| {
+        Some(kobo_ui::logical_point_with_turn(
+            app.orientation,
+            landscape_turn,
+            physical.width,
+            physical.height,
+            i32::try_from(x).ok()?,
+            i32::try_from(y).ok()?,
+        ))
+    };
+    let (from, to) = (logical(travel.from)?, logical(travel.to)?);
+    let metrics = metrics_for(screen).oriented(app.orientation);
+    let layout = screen.layout_shown(&metrics, chrome);
+    let meaning = kobod::swipe::meaning(screen, &layout, &metrics, chrome, app.top_bar, from, to);
+    let tap = match meaning {
+        Meaning::Touch => return None,
+        Meaning::Bar(state) => Tap::TopBar(state),
+        Meaning::Turn { forward } => {
+            if let Some(message) = page_key_message(screen, chrome, forward) {
+                hand_to(
+                    &mut app.stream,
+                    &app.name,
+                    &Frame {
+                        version: app.protocol,
+                        request_id: 0,
+                        message,
+                    },
+                );
+            }
+            Tap::Handled
+        }
+        Meaning::Nothing => Tap::Handled,
+    };
+    // Said for the same reason a tap's landing is: a swipe that turned
+    // nothing has to be told from one that never arrived.
+    let note = format!("swipe {from:?} to {to:?} -> {meaning:?}");
+    trace(&note);
+    println!("{note}");
+    Some(tap)
+}
+
 /// One short word for a task outcome, for the session log.
 ///
 /// Deliberately says how much came back rather than what came back: a task
@@ -12750,6 +12804,9 @@ mod sender_question_tests;
 
 #[cfg(test)]
 mod touch_trace_tests;
+
+#[cfg(test)]
+mod swipe_tests;
 
 #[cfg(test)]
 mod sleep_tests;
