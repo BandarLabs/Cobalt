@@ -26,6 +26,7 @@
 
 #[cfg(debug_assertions)]
 pub mod fixture;
+pub mod flow;
 pub mod gzip;
 mod lines;
 pub mod pem;
