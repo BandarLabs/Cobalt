@@ -2,7 +2,8 @@
 //!
 //! Charts and plans have the words in their boxes this way, so that they are
 //! broken into lines. They are written into the drawing as its own text, with
-//! the styles they have, line by line. Other things in there are left out.
+//! the styles they have, line by line, on the ground that hides the lines of
+//! the drawing behind them. Other things in there are left out.
 
 use super::{attribute, escape};
 use crate::css::cascade;
@@ -27,6 +28,8 @@ struct Look {
     whole: bool,
     /// The shares of the free room that are before a line.
     before: f32,
+    /// What is behind the words, and whether it is as wide as all of it.
+    ground: Option<(Color, bool)>,
 }
 struct Word {
     text: String,
@@ -83,17 +86,34 @@ pub fn write(vm: &mut Vm, n: NodeId, out: &mut String) {
         true => (h - all).max(0.0) / 2.0,
         false => 0.0,
     };
-    for (words, _, high) in lines {
+    for (words, wide, high) in lines {
         let Some(first) = words.first() else { continue };
         let before = first.look.before;
         let size = words.iter().map(|w| w.look.size).fold(0.0, f32::max);
         // Letters stand about so far below the middle of their line.
         let base = y + high / 2.0 + size * 0.35;
+        if let Some((color, is_wide)) = words.iter().find_map(|w| w.look.ground) {
+            let (left, wide) = match is_wide {
+                true => (x, w),
+                // The words may be drawn a little wider than they were measured.
+                false => {
+                    let more = size * 0.2;
+                    (x + (w - wide) * before - more, wide + 2.0 * more)
+                }
+            };
+            out.push_str(&format!(
+                "<rect x=\"{left}\" y=\"{y}\" width=\"{wide}\" height=\"{high}\" stroke=\"none\""
+            ));
+            fill(color, out);
+            out.push_str("/>");
+        }
         y += high;
-        let anchor = match before {
-            b if b == 0.0 => "start",
-            b if b == 1.0 => "end",
-            _ => "middle",
+        let anchor = if before == 0.0 {
+            "start"
+        } else if before == 1.0 {
+            "end"
+        } else {
+            "middle"
         };
         let at = x + w * before;
         out.push_str(&format!(
@@ -157,7 +177,7 @@ fn words(vm: &mut Vm, n: NodeId) -> Vec<Word> {
         let look = match looks.get(&up) {
             Some(l) => l.clone(),
             None => {
-                let l = Rc::new(look(vm, up));
+                let l = Rc::new(look(vm, up, n));
                 looks.insert(up, l.clone());
                 l
             }
@@ -190,7 +210,30 @@ fn kids(vm: &mut Vm, n: NodeId) -> Vec<(NodeId, bool)> {
     all.reverse();
     all
 }
-fn look(vm: &mut Vm, n: NodeId) -> Look {
+fn fill(c: Color, out: &mut String) {
+    let [r, g, b, a] = c.0;
+    attribute("fill", &format!("rgb({r},{g},{b})"), out);
+    if a < 255 {
+        attribute("fill-opacity", &(f32::from(a) / 255.0).to_string(), out);
+    }
+}
+/// The ground that a text has from the nearest boxes around it, up to the
+/// drawing. Those far out are not asked, as each text would ask them again.
+fn ground(vm: &mut Vm, n: NodeId, end: NodeId) -> Option<(Color, bool)> {
+    let mut at = Some(n);
+    for _ in 0..8 {
+        let n = at.filter(|n| *n != end)?;
+        let color = read::color(&cascade::named(vm, (n, 0), "background-color"));
+        if let Some(c) = color.filter(|c| c.0[3] > 0) {
+            let display = cascade::named(vm, (n, 0), "display");
+            return Some((c, !display.starts_with("inline")));
+        }
+        at = page(vm).dom.parent(n);
+    }
+    None
+}
+fn look(vm: &mut Vm, n: NodeId, end: NodeId) -> Look {
+    let ground = ground(vm, n, end);
     let mut of = |p: &str| cascade::named(vm, (n, 0), p);
     let [family, size, weight, style] =
         ["font-family", "font-size", "font-weight", "font-style"].map(&mut of);
@@ -205,15 +248,7 @@ fn look(vm: &mut Vm, n: NodeId) -> Look {
     let color = read::color(&of("color")).unwrap_or(Color([0, 0, 0, 255]));
     let px = read::px(&size);
     let mut says = String::new();
-    let [r, g, b, a] = color.0;
-    attribute("fill", &format!("rgb({r},{g},{b})"), &mut says);
-    if a < 255 {
-        attribute(
-            "fill-opacity",
-            &(f32::from(a) / 255.0).to_string(),
-            &mut says,
-        );
-    }
+    fill(color, &mut says);
     attribute("font-family", &family, &mut says);
     attribute("font-size", &px.to_string(), &mut says);
     attribute("font-weight", &weight, &mut says);
@@ -230,6 +265,7 @@ fn look(vm: &mut Vm, n: NodeId) -> Look {
         font: format!("{style} {weight} {size} {family}"),
         size: px,
         line,
+        ground,
         whole: &*wrap == "nowrap" || space.starts_with("preserve"),
         before: match &*align {
             "center" | "-webkit-center" => 0.5,

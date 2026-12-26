@@ -36,6 +36,10 @@
 //! into its own body therefore only ever writes it behind the real one, and
 //! what is read as the status, the address and the headers is always what the
 //! runtime saw.
+//!
+//! The answer is cut where it no longer fits what the application asked for,
+//! unless it said that it wants a long one whole. Then one that does not fit is
+//! refused, because half a script does nothing.
 
 use super::{whole_body, TaskError, MAX_HEADER_BYTES, MAX_RESPONSE_HEADERS};
 use std::borrow::Cow;
@@ -59,7 +63,7 @@ const ASKED: &str = "\0Cobalt-Request ";
 const ANSWERED: &[u8] = b"\0Cobalt-Exchange ";
 
 /// The longest address a frame carries: the longest that can be asked for.
-const MAX_ADDRESS: usize = kobo_protocol::MAX_EXCHANGE_URL_LEN;
+const MAX_ADDRESS: usize = kobo_protocol::MAX_TASK_URL_LEN;
 
 /// Headers a framed request may not set.
 ///
@@ -393,7 +397,8 @@ fn front(
 /// The front takes its room from the end of the body, as the address in front
 /// of a page does: a body within a front's length of the cap gives up its last
 /// bytes rather than failing altogether. A front that does not fit by itself
-/// is refused, because half a list of cookies is not one to act on.
+/// is refused, because half a list of cookies is not one to act on. So is a
+/// body that does not fit when all of it is wanted.
 ///
 /// The body is moved inside the memory it arrived in whenever it needed no
 /// unpacking, so that a picture of several megabytes is not held twice.
@@ -402,6 +407,7 @@ pub(crate) fn frame(
     verb: Verb,
     address: &str,
     limit: u32,
+    whole: bool,
 ) -> Result<Vec<u8>, TaskError> {
     let (front, head_end, unpacked) = {
         let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
@@ -439,6 +445,9 @@ pub(crate) fn frame(
         Some(body) => (body, 0),
         None => (std::mem::take(&mut response), head_end),
     };
+    if whole && framed.len() > start + room {
+        return Err(TaskError::TooLarge);
+    }
     framed.truncate(start + room);
     framed.splice(..start, front);
     framed.shrink_to_fit();
@@ -454,11 +463,23 @@ mod tests {
     const LIMIT: u32 = 64 * 1024;
 
     fn framed(response: &[u8]) -> Result<Vec<u8>, TaskError> {
-        frame(response.to_vec(), Verb::Get, HERE, LIMIT)
+        frame(response.to_vec(), Verb::Get, HERE, LIMIT, false)
     }
 
     fn asked(rest: &str) -> String {
         format!("\0Cobalt-Request {rest}")
+    }
+
+    #[test]
+    fn a_body_that_is_wanted_whole_is_refused_rather_than_cut() {
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789".to_vec();
+        let long = frame(response.clone(), Verb::Get, HERE, LIMIT, true).unwrap();
+        let fits = u32::try_from(long.len()).unwrap();
+        let framed = |limit, whole| frame(response.clone(), Verb::Get, HERE, limit, whole);
+        assert_eq!(framed(fits, true), Ok(long));
+        assert_eq!(framed(fits - 1, true), Err(TaskError::TooLarge));
+        let cut = framed(fits - 1, false).unwrap();
+        assert_eq!(Exchanged::parse(&cut).unwrap().body, b"012345678");
     }
 
     #[test]
@@ -706,7 +727,7 @@ mod tests {
         );
         let cut = |limit: usize| {
             let limit = u32::try_from(limit).unwrap();
-            frame(response.clone().into_bytes(), Verb::Get, HERE, limit)
+            frame(response.clone().into_bytes(), Verb::Get, HERE, limit, false)
         };
         let whole = cut(LIMIT as usize).unwrap().len();
         let front = whole - 500;
@@ -762,7 +783,7 @@ mod tests {
             let response = format!(
                 "HTTP/1.1 {status} None\r\nContent-Encoding: gzip\r\nContent-Length: 90\r\n\r\n"
             );
-            let bytes = frame(response.into_bytes(), verb, HERE, LIMIT).unwrap();
+            let bytes = frame(response.into_bytes(), verb, HERE, LIMIT, false).unwrap();
             let seen = Exchanged::parse(&bytes).unwrap();
             assert_eq!((seen.status, seen.body), (status, &b""[..]));
             assert_eq!(seen.header("content-length"), Some(&b"90"[..]));

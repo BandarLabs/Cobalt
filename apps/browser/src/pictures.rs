@@ -215,7 +215,7 @@ impl Pictures {
             }
             // A full task pool is temporary. Recompute the visible images
             // when a slot opens, so a page turn also drops stale requests.
-            if context.tasks_in_flight() >= kobo_sdk::MAX_TASKS_IN_FLIGHT {
+            if context.tasks_in_flight() >= context.tasks_at_once() {
                 self.waiting_for_slot = true;
                 return;
             }

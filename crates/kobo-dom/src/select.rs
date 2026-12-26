@@ -1717,10 +1717,12 @@ pub struct Matcher<'a> {
     /// The elements last asked for a class, each with the marks of its words.
     words: Words,
 }
+/// An element with the marks of its words, or none where it has too many.
+type Marked = (NodeId, Option<u128>);
 /// What is known of the classes of the last few elements.
 #[derive(Default)]
 struct Words {
-    marks: Cell<[Option<(NodeId, Option<u128>)>; 4]>,
+    marks: Cell<[Option<Marked>; 4]>,
     /// All classes of one that has a great many, in small letters if their
     /// size does not count.
     long: RefCell<Option<(NodeId, HashSet<Text>)>>,

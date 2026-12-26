@@ -67,6 +67,10 @@ impl AppProcess {
                 || (own.len() > 1 && name.starts_with(&own))
         });
         command.env("KOBO_SIM_CALLBACKS", "1");
+        command.env(
+            kobo_policy::offers::VARIABLE,
+            kobo_policy::offers::Offers::HERE.to_words(),
+        );
         if let Some(minutes) = crate::reader_offset_for_app() {
             command.env(
                 kobo_policy::clock::READER_OFFSET_VARIABLE,

@@ -1456,6 +1456,10 @@ impl Downloads {
         .then_some(&t.url)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each state of a download"
+    )]
     pub fn screen(&self, preview_available: bool) -> Option<kobo_sdk::Screen> {
         if !self.visible {
             return None;

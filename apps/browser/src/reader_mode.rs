@@ -53,9 +53,6 @@ const ENOUGH: f64 = 20.0;
 /// never offered: its teasers can be as long as paragraphs, and what is read
 /// from start to end has an address of its own.
 pub(crate) fn is_worth_offering(document: &Document, url: &Url) -> bool {
-    if url.path() == "/" && url.query().is_none() {
-        return false;
-    }
     fn weigh(blocks: &[Block], score: &mut f64) {
         for block in blocks {
             match block {
@@ -72,6 +69,9 @@ pub(crate) fn is_worth_offering(document: &Document, url: &Url) -> bool {
                 _ => {}
             }
         }
+    }
+    if url.path() == "/" && url.query().is_none() {
+        return false;
     }
     let mut score = 0.0;
     weigh(&document.blocks, &mut score);

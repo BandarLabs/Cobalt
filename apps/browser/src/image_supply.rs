@@ -184,7 +184,12 @@ impl ImageSupply {
         self.clear(context);
         let mut requested = 0;
         for (src, url) in sources {
-            if url.scheme() != kobo_web_document::Scheme::Https {
+            // An address that this runtime does not take would cost the others
+            // their turn.
+            let address = url.without_fragment().to_string();
+            if url.scheme() != kobo_web_document::Scheme::Https
+                || address.len() > context.longest_address()
+            {
                 self.counts.failed += 1;
                 continue;
             }
@@ -193,8 +198,7 @@ impl ImageSupply {
                 continue;
             }
             requested += 1;
-            self.pending
-                .push_back((src.clone(), url.without_fragment().to_string()));
+            self.pending.push_back((src.clone(), address));
         }
         self.pump(context);
         self.settle_if_done();
@@ -205,7 +209,7 @@ impl ImageSupply {
         if self.settled {
             return;
         }
-        while context.tasks_in_flight() < kobo_sdk::MAX_TASKS_IN_FLIGHT {
+        while context.tasks_in_flight() < context.tasks_at_once() {
             let Some((src, url)) = self.pending.pop_front() else {
                 break;
             };

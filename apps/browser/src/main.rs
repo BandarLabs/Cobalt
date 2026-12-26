@@ -43,6 +43,7 @@ mod image_supply;
 mod inline_field;
 mod jar;
 mod left_out;
+mod listening;
 mod live;
 mod local_art;
 mod native_font_adapter;
@@ -379,6 +380,8 @@ struct Browser {
     live: Option<live::Session>,
     /// The page being read, when it has scripts of its own to run.
     scripted: Option<scripted::Scripted>,
+    /// The sound that a page has asked for.
+    listening: listening::Listening,
     /// The page as its styles have it, while its engine is running.
     glass: Option<glass::Glass>,
     /// Whether the page in front is painted from its own styles, or will be
@@ -492,6 +495,7 @@ impl Default for Browser {
             render_after_pairing: None,
             live: None,
             scripted: None,
+            listening: listening::Listening::default(),
             glass: None,
             // Most tests are about the text, those of painted pages say so.
             to_paint: false,
@@ -571,7 +575,7 @@ fn page_response<'a>(url: &mut Url, body: &'a [u8]) -> Option<&'a [u8]> {
     };
     let end = framed.iter().position(|&b| b == b'\n')?;
     let target = std::str::from_utf8(&framed[..end]).ok()?;
-    if !target.starts_with("https://") || target.len() > 4096 {
+    if !target.starts_with("https://") || target.len() > kobo_web_document::url::MAX_URL_LEN {
         return None;
     }
     let final_url = Url::parse(target).ok()?;
@@ -881,7 +885,8 @@ impl Browser {
     fn send_on(&mut self, context: &mut Context, mut pending: Pending) {
         let errand = pending.errand.as_ref();
         let task = errand.and_then(|e| e.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES));
-        let Some(task) = task else {
+        // One that this runtime does not take would wait for a place for ever.
+        let Some(task) = task.filter(|task| context.can_send(task)) else {
             self.clock.stop(context);
             if pending.post {
                 self.view = View::PostFailed(Failure::Unreachable);
@@ -913,13 +918,13 @@ impl Browser {
         }
         if let Some(errand) = self.with_cookies(url, form) {
             let task = errand.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES);
-            if let Some(task) = task {
+            if let Some(task) = task.filter(|task| context.can_send(task)) {
                 let task = context.spawn(task).ok_or(Held::ForNow)?;
                 return Ok((task, Some(errand)));
             }
         }
         let is_kept = archive::Page::for_url(url).is_some();
-        if !is_kept && url.to_string().len() > kobo_sdk::MAX_URL_LEN {
+        if !is_kept && url.without_fragment().to_string().len() > context.longest_address() {
             return Err(Held::ForGood);
         }
         let task = match form {
@@ -934,7 +939,7 @@ impl Browser {
                     headers: vec![Header::new("Accept", fetch::ACCEPT)],
                     max_bytes: fetch::MAX_PAGE_BYTES,
                 };
-                if !post.is_sendable() {
+                if !context.can_send(&post) {
                     return Err(Held::ForGood);
                 }
                 context.spawn(post)
@@ -1118,6 +1123,7 @@ impl Browser {
         if let Some(mut page) = self.scripted.take() {
             page.end(context);
         }
+        self.listening.page_ended(context);
     }
 
     /// Takes over the address that scripts gave the page without leaving it.
@@ -1141,7 +1147,12 @@ impl Browser {
     }
 
     /// Hands an answer to the page's scripts if it is one of theirs.
-    fn page_task(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> bool {
+    fn page_task(
+        &mut self,
+        context: &mut Context,
+        task: TaskId,
+        outcome: &mut TaskOutcome,
+    ) -> bool {
         if let Some(news) = self
             .scripted
             .as_mut()
@@ -1190,6 +1201,7 @@ impl Browser {
     fn page_news(&mut self, context: &mut Context, news: scripted::News) {
         use scripted::News;
         self.follow_address();
+        self.hear_page(context);
         match news {
             News::Nothing => self.see_to_wishes(context),
             News::Page(html) => {
@@ -1250,6 +1262,63 @@ impl Browser {
             Some(from) => LedBy::Page(site, from),
             None => LedBy::Site(site),
         }
+    }
+
+    /// Does what the page wants of its sound.
+    fn hear_page(&mut self, context: &mut Context) {
+        let Some(page) = &mut self.scripted else {
+            return;
+        };
+        let sounds = page.sounds();
+        if sounds.is_empty() {
+            return;
+        }
+        let title = self
+            .loaded
+            .as_ref()
+            .map_or("", |loaded| loaded.title.as_str());
+        let was_open = self.listening.is_open();
+        for sound in sounds {
+            self.listening.ask(context, sound, title);
+        }
+        if was_open || self.listening.is_open() {
+            self.show(context);
+        }
+    }
+
+    fn tell_page(&mut self, context: &mut Context, news: Option<(u32, kobo_page::sound::Heard)>) {
+        if let (Some(page), Some((node, how))) = (&mut self.scripted, news) {
+            page.heard(context, node, how);
+        }
+    }
+
+    fn listening_task(
+        &mut self,
+        context: &mut Context,
+        task: TaskId,
+        outcome: &TaskOutcome,
+    ) -> bool {
+        let is_its = self.listening.on_task(context, task, outcome);
+        if is_its && self.listening.is_open() {
+            self.show(context);
+        }
+        is_its
+    }
+
+    /// Whether a press was for the player. Back shows the page again, and the
+    /// sound goes on.
+    fn listening_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if action == action_id("now-playing") && self.menu_open {
+            self.menu_open = false;
+            self.listening.open();
+        } else if !self.listening.press(context, action) {
+            return false;
+        } else if !self.listening.is_open() {
+            let news = self.listening.left();
+            self.tell_page(context, news);
+        }
+        self.show(context);
+        true
     }
 
     /// Has the page painted as it is now.
@@ -3643,6 +3712,10 @@ impl Browser {
     }
 
     fn show(&mut self, context: &mut Context) {
+        if let Some(screen) = self.listening.screen(context) {
+            context.set_screen(screen);
+            return;
+        }
         if !self.downloads.previewing_pdf {
             if let Some(screen) = self.downloads.screen(self.pdf_source().is_some()) {
                 context.set_screen(screen);
@@ -4665,6 +4738,11 @@ impl Browser {
                 .button("go-home", "Home")
                 .button("home", "Bookmarks, history and downloads");
         }
+        let menu = if self.listening.is_there() {
+            menu.button("now-playing", "Now playing")
+        } else {
+            menu
+        };
         let menu = match &self.loaded {
             Some(page) if self.runs_scripts_of(&page.url) => {
                 menu.button("scripts", "Render without JavaScript")
@@ -5106,6 +5184,10 @@ impl Browser {
 }
 
 impl KoboApp for Browser {
+    fn fetches_many_files(&self) -> bool {
+        true
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         Saved::start(context);
         context.store().load("browser-library");
@@ -5127,6 +5209,7 @@ impl KoboApp for Browser {
     fn on_open_url(&mut self, context: &mut Context, target: &str) {
         self.opening_home = false;
         self.render_after_pairing = None;
+        self.listening.close();
         self.end_live(context);
         self.companion.help = false;
         if let Ok(url) = Url::parse(target) {
@@ -5166,6 +5249,9 @@ impl KoboApp for Browser {
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
         self.keep_cookies(context);
+        if self.listening_action(context, action) {
+            return;
+        }
         self.opening_home = false;
         self.render_after_pairing = None;
         if self.panel_action(context, action) {
@@ -5592,8 +5678,11 @@ impl KoboApp for Browser {
     }
 
     #[expect(clippy::too_many_lines, reason = "one question for each that asked")]
-    fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+    fn on_task(&mut self, context: &mut Context, task: TaskId, mut outcome: TaskOutcome) {
         self.keep_cookies(context);
+        if self.listening_task(context, task, &outcome) {
+            return;
+        }
         // Whatever has ended made room for one more.
         self.ask_for_next(context);
         if self.pictures.waiting_for_slot()
@@ -5603,7 +5692,7 @@ impl KoboApp for Browser {
             self.fetch_pictures(context);
         }
         if self.pdf_result(context, task, &outcome)
-            || self.page_task(context, task, &outcome)
+            || self.page_task(context, task, &mut outcome)
             || self.letter_goes(context, task)
         {
             return;
@@ -5706,6 +5795,14 @@ impl KoboApp for Browser {
     ) {
         if let kobo_sdk::DeviceResult::Frontlight { percent } = result {
             if self.downloads.book.took_light(percent) {
+                self.show(context);
+            }
+            return;
+        }
+        let answer = self.listening.on_device_result(context, &request, &result);
+        if let listening::Answer::Own(news) = answer {
+            self.tell_page(context, news);
+            if self.listening.is_open() {
                 self.show(context);
             }
             return;
@@ -5821,11 +5918,15 @@ impl KoboApp for Browser {
         if jar::are_on() {
             self.kept.cookies().leave(context);
         }
+        self.listening.end(context);
         self.end_live(context);
         self.css.clear();
     }
 
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
+        if self.listening.is_open() {
+            return;
+        }
         self.render_after_pairing = None;
         if self.live.is_some() {
             self.on_action(
@@ -6124,6 +6225,8 @@ mod glass_tests;
 mod image_supply_tests;
 #[cfg(test)]
 mod image_tests;
+#[cfg(test)]
+mod listening_tests;
 #[cfg(test)]
 mod scripted_tests;
 #[cfg(test)]

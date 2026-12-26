@@ -28,6 +28,7 @@ use kobo_page::fill::Entry;
 use kobo_page::live::{LivePage, Options, Status};
 use kobo_page::net::{Arrival, Head, Net, Rank, Request};
 use kobo_page::shell::{set_shell, Shell};
+use kobo_page::sound::{Heard, Sound};
 use kobo_page::Text;
 use kobo_paint::{FontBook, Scene};
 use kobo_sdk::{Context, DisplayMetrics, Header, LogLevel, Task, TaskError, TaskId, TaskOutcome};
@@ -82,11 +83,14 @@ const HEAP: usize = 64 * 1024 * 1024;
 /// when it is reached. A turned page is drawn once, and a picture that comes
 /// after it makes the panel flash again.
 const AHEAD: u32 = 2;
-/// Requests a page may have open, which leaves one for Browse itself.
-const AT_ONCE: usize = 3;
+/// Requests a page may have open with one host, which is what browsers keep to
+/// and servers expect. More would only wait in the runtime, where something
+/// more urgent can no longer overtake them.
+const WITH_ONE_HOST: usize = 6;
 
-/// How large one of its files may be, which is the most an app can be sent.
-/// Whole programs come as one script today.
+/// How large one of its files may be at first, which is the most every runtime
+/// can send. Whole programs come as one script today, and one that is larger
+/// is asked for again where the runtime sends more.
 const FILE: u32 = 4 * 1024 * 1024;
 
 /// What all sites together may keep while Browse is open.
@@ -133,6 +137,9 @@ impl Kept {
 }
 
 impl Shell for Kept {
+    fn sound(&mut self) -> bool {
+        true
+    }
     fn cookies(&mut self, url: &str) -> String {
         Kept::cookies(self).of_page(url)
     }
@@ -184,9 +191,11 @@ impl Desk {
         self.waits() > 0
     }
     /// What is to be asked for next: first what the page cannot be read
-    /// without, and its pictures last.
-    fn next(&mut self) -> Option<(u64, Request)> {
+    /// without, and its pictures last. What would only wait for its host lets
+    /// others go before it.
+    fn next(&mut self, has_room: impl Fn(&str) -> bool) -> Option<(u64, Request)> {
         let wanted = self.wanted.iter().enumerate();
+        let wanted = wanted.filter(|(_, (_, request))| has_room(&request.url));
         let (at, _) = wanted.min_by_key(|(at, (_, request))| (request.rank, *at))?;
         self.wanted.remove(at)
     }
@@ -194,6 +203,12 @@ impl Desk {
     fn waits(&self) -> usize {
         self.open + self.wanted.len() + self.came.len()
     }
+}
+
+/// The host of an address, to count what is open with it.
+fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
 }
 
 struct Counter(Rc<RefCell<Desk>>);
@@ -226,11 +241,13 @@ impl Net for Counter {
 struct Asked {
     /// The page's name for it.
     id: u64,
+    /// Where it goes now.
     url: String,
     /// It is for a style sheet.
     sheet: bool,
-    /// How it is sent with cookies, if it is.
-    errand: Option<Errand>,
+    way: Way,
+    /// Whether an answer of more than [`FILE`] has been asked for.
+    long: bool,
 }
 
 /// What a slice of time led to.
@@ -282,6 +299,8 @@ pub(crate) struct Scripted {
     asked: BTreeMap<TaskId, Asked>,
     /// Requests that their servers have sent on to another address.
     sent_on: VecDeque<(u64, bool, Errand)>,
+    /// What has turned out to be longer than an ordinary answer.
+    long: Vec<u64>,
     kept: Kept,
     /// The site that wants it to be left for another page: its own, or that of
     /// a frame in it.
@@ -336,6 +355,8 @@ pub(crate) struct Scripted {
     laid_out_in: Duration,
     /// The state of the document that was last handed over.
     shown: u64,
+    /// What it wants of its sound.
+    sounds: Vec<Sound>,
 }
 
 /// Whether the owner has done something that Browse has yet to hear of.
@@ -428,6 +449,7 @@ impl Scripted {
             desk,
             asked: BTreeMap::new(),
             sent_on: VecDeque::new(),
+            long: Vec::new(),
             kept,
             leaves: String::new(),
             referrer: None,
@@ -456,6 +478,7 @@ impl Scripted {
             handed_over: now,
             laid_out_in: Duration::ZERO,
             shown: 0,
+            sounds: Vec::new(),
         }
     }
 
@@ -497,7 +520,7 @@ impl Scripted {
         for (id, url) in mine {
             let mut desk = self.desk.borrow_mut();
             desk.open -= 1;
-            for arrival in arrivals(&origin, &url, true, &outcome) {
+            for arrival in arrivals(&origin, &url, true, outcome.clone()) {
                 desk.came.push_back((id, arrival));
             }
         }
@@ -510,6 +533,10 @@ impl Scripted {
     }
 
     /// Gives the page a slice of time.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "what is asked for one after the other each time"
+    )]
     fn work(&mut self, context: &mut Context) -> News {
         let start = Instant::now();
         self.began.set(start);
@@ -672,6 +699,7 @@ impl Scripted {
                 Ask::Picker(node) => self.wishes.wants = Some(node.raw()),
                 Ask::Correct(node) => self.wishes.wrong = Some(node.raw()),
                 Ask::Copy(text) => self.wishes.copied = Some(text),
+                Ask::Sound(sound) => self.sounds.push(sound),
                 _ => {}
             }
         }
@@ -931,12 +959,21 @@ impl Scripted {
                 context.cancel(task);
             }
         }
-        while self.asked.len() < AT_ONCE {
-            let (id, sheet, way) = if let Some((id, sheet, errand)) = self.sent_on.pop_front() {
+        let most = context.longest_answer();
+        // One place is left for Browse itself.
+        while self.asked.len() + 1 < context.tasks_at_once() {
+            let open = &self.asked;
+            let has_room = |url: &str| {
+                let there = open.values().filter(|a| host(&a.url) == host(url));
+                there.count() < WITH_ONE_HOST
+            };
+            let sent_on = self.sent_on.iter().position(|s| has_room(&s.2.url()));
+            let sent_on = sent_on.and_then(|at| self.sent_on.remove(at));
+            let (id, sheet, way) = if let Some((id, sheet, errand)) = sent_on {
                 self.desk.borrow_mut().open -= 1;
                 (id, sheet, Way::With(Box::new(errand)))
             } else {
-                let Some((id, request)) = self.desk.borrow_mut().next() else {
+                let Some((id, request)) = self.desk.borrow_mut().next(has_room) else {
                     return;
                 };
                 let sheet = is_for_a_sheet(&request);
@@ -966,11 +1003,16 @@ impl Scripted {
                 self.refuse(id);
                 continue;
             }
+            let long = self.long.contains(&id);
+            let length = if long { most } else { FILE };
             let task = match &way {
-                Way::With(errand) => errand.task(&mut self.kept.cookies(), FILE),
-                Way::Without(request) => task(request).filter(Task::is_sendable),
+                Way::With(errand) => errand.task(&mut self.kept.cookies(), length),
+                Way::Without(request) => task(request, length),
             };
-            let Some(task) = task else {
+            // One with an address that this runtime does not take ends here,
+            // or it would wait for a place for ever.
+            let task = task.map(|task| wanted_whole(task, most));
+            let Some(task) = task.filter(|task| context.can_send(task)) else {
                 self.refuse(id);
                 continue;
             };
@@ -988,15 +1030,13 @@ impl Scripted {
                 self.crowded = true;
                 return;
             };
-            let errand = match way {
-                Way::With(errand) => Some(*errand),
-                Way::Without(_) => None,
-            };
+            self.long.retain(|one| *one != id);
             let asked = Asked {
                 id,
                 url,
                 sheet,
-                errand,
+                way,
+                long,
             };
             self.asked.insert(task, asked);
             self.desk.borrow_mut().open += 1;
@@ -1016,7 +1056,7 @@ impl Scripted {
         &mut self,
         context: &mut Context,
         task: TaskId,
-        outcome: &TaskOutcome,
+        outcome: &mut TaskOutcome,
     ) -> Option<News> {
         if self.nap == Some(task) {
             self.nap = None;
@@ -1031,13 +1071,29 @@ impl Scripted {
             id,
             url,
             sheet,
-            errand,
+            way,
+            long,
         } = self.asked.remove(&task)?;
-        if let Some(errand) = errand {
-            return Some(self.on_errand(context, id, sheet, errand, outcome));
+        // It would be good for nothing if it were cut short, so it has not
+        // come at all, and all of it is asked for now.
+        let too_long = matches!(outcome, TaskOutcome::Failed(TaskError::TooLarge));
+        if too_long && !long && way.may_be_asked_again() && context.longest_answer() > FILE {
+            self.long.push(id);
+            match way {
+                Way::With(errand) => self.sent_on.push_front((id, sheet, *errand)),
+                Way::Without(request) => {
+                    let mut desk = self.desk.borrow_mut();
+                    desk.open -= 1;
+                    desk.wanted.push_front((id, request));
+                }
+            }
+            return Some(self.work(context));
+        }
+        if let Way::With(errand) = way {
+            return Some(self.on_errand(context, id, sheet, *errand, outcome));
         }
         let refused =
-            matches!(outcome, TaskOutcome::Failed(e) if !matches!(e, TaskError::NotFound));
+            matches!(&*outcome, TaskOutcome::Failed(e) if !matches!(e, TaskError::NotFound));
         if sheet && self.from_shelf && refused {
             // It stays open until the shelf has answered.
             self.missed.push((id, url));
@@ -1047,6 +1103,8 @@ impl Scripted {
             let origin = self.url.origin();
             let mut desk = self.desk.borrow_mut();
             desk.open -= 1;
+            // Taken and not copied: it may be a script of ten megabytes.
+            let outcome = std::mem::replace(outcome, TaskOutcome::Cancelled);
             for arrival in arrivals(&origin, &url, sheet, outcome) {
                 if let (true, Arrival::Data(bytes)) = (sheet, &arrival) {
                     self.sheets.push((url.clone(), bytes.clone()));
@@ -1200,6 +1258,19 @@ impl Scripted {
         Some(self.wants_to_leave().unwrap_or(News::Nothing))
     }
 
+    /// What the page has asked of its sound since this was last asked.
+    pub(crate) fn sounds(&mut self) -> Vec<Sound> {
+        std::mem::take(&mut self.sounds)
+    }
+
+    /// Tells the page how its sound is doing. A site with a player of its own
+    /// draws that from this. It is no tap, so what the page makes of it is
+    /// shown in its own time.
+    pub(crate) fn heard(&mut self, context: &mut Context, node: u32, how: Heard) {
+        self.live.heard(node, how);
+        self.sleep(context, Status::Busy);
+    }
+
     /// The document as it is now.
     pub(crate) fn html(&mut self) -> String {
         self.live.html()
@@ -1314,6 +1385,13 @@ impl Way {
             Way::Without(request) => request.report,
         }
     }
+    /// Whether asking twice does nothing that asking once does not.
+    fn may_be_asked_again(&self) -> bool {
+        match self {
+            Way::With(errand) => errand.may_be_asked_again(),
+            Way::Without(request) => request.method == "GET",
+        }
+    }
 }
 
 /// Whether the page means to read it as a style sheet.
@@ -1323,7 +1401,7 @@ fn is_for_a_sheet(request: &Request) -> bool {
 }
 
 /// The request as the runtime takes it, which knows only reading and posting.
-fn task(request: &Request) -> Option<Task> {
+fn task(request: &Request, max_bytes: u32) -> Option<Task> {
     let url = Url::parse(&request.url)
         .ok()?
         .upgraded()
@@ -1347,7 +1425,7 @@ fn task(request: &Request) -> Option<Task> {
         "GET" => Some(Task::Fetch {
             url,
             offset: 0,
-            max_bytes: FILE,
+            max_bytes,
             credential: None,
             headers: headers
                 .chain([Header::new("X-Cobalt-Final-URL", "1")])
@@ -1365,6 +1443,21 @@ fn task(request: &Request) -> Option<Task> {
     }
 }
 
+/// The same task, which says that it is no use when it is cut short. `most` is
+/// the longest answer there can be: a runtime that sends no more than others
+/// does not know this field, and refuses what it does not know.
+fn wanted_whole(mut task: Task, most: u32) -> Task {
+    let is_plain = |header: &Header| !header.name.eq_ignore_ascii_case("x-cobalt-exchange");
+    match &mut task {
+        Task::Post { headers, .. } if headers.iter().all(is_plain) => {}
+        Task::Fetch { headers, .. } | Task::Post { headers, .. } if most > FILE => {
+            headers.push(Header::new(kobo_sdk::LARGE_ANSWER_HEADER, "1"));
+        }
+        _ => {}
+    }
+    task
+}
+
 /// An outcome as the page expects to hear of it. The runtime passes on what
 /// was sent but not the status or the headers, so those are what they must
 /// have been.
@@ -1374,7 +1467,7 @@ fn task(request: &Request) -> Option<Task> {
 /// it knows, and what is asked for in this way never says who is asking: it
 /// has no cookies. What has them comes back as an [`Errand`], with what the
 /// server itself allows.
-fn arrivals(origin: &str, asked: &str, sheet: bool, outcome: &TaskOutcome) -> Vec<Arrival> {
+fn arrivals(origin: &str, asked: &str, sheet: bool, outcome: TaskOutcome) -> Vec<Arrival> {
     let head = |status, reason: &str, url: String, kind: &str| {
         Arrival::Head(Head {
             status,
@@ -1394,14 +1487,16 @@ fn arrivals(origin: &str, asked: &str, sheet: bool, outcome: &TaskOutcome) -> Ve
         ]
     };
     match outcome {
-        TaskOutcome::Completed(body) => {
+        TaskOutcome::Completed(mut body) => {
             let mut url = Url::parse(asked).ok();
-            let bytes = match &mut url {
-                Some(url) => super::page_response(url, body).unwrap_or_default(),
-                None => body,
+            let length = match &mut url {
+                Some(url) => super::page_response(url, &body).unwrap_or_default().len(),
+                None => body.len(),
             };
+            // What it says about its address stands in front.
+            body.drain(..body.len() - length);
             let url = url.map_or_else(|| asked.to_owned(), |u| u.to_string());
-            let kind = match kind_of(&url, bytes) {
+            let kind = match kind_of(&url, &body) {
                 // A sheet that comes from a program has no telling name, and
                 // begins like a script. A page in its place is refused.
                 "text/javascript" if sheet => "text/css",
@@ -1409,7 +1504,7 @@ fn arrivals(origin: &str, asked: &str, sheet: bool, outcome: &TaskOutcome) -> Ve
             };
             vec![
                 head(200, "OK", url, kind),
-                Arrival::Data(bytes.to_vec()),
+                Arrival::Data(body),
                 Arrival::Done,
             ]
         }

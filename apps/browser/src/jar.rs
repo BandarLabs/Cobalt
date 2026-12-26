@@ -341,6 +341,11 @@ impl Errand {
     pub(crate) fn is_report(&self) -> bool {
         self.request.report
     }
+    /// Whether the request itself is on its way, and asking for it once more
+    /// does nothing that asking once does not.
+    pub(crate) fn may_be_asked_again(&self) -> bool {
+        self.ask == Ask::It && self.request.method == "GET"
+    }
     /// Where it goes next, for whoever wants a say in that, such as the list of
     /// advertisers.
     pub(crate) fn url(&self) -> String {
@@ -770,6 +775,11 @@ pub(crate) mod tests {
     /// Answers any request with a file, or that there is none, as a Cobalt
     /// that can do both.
     pub(crate) fn answer(task: &Task, file: Option<&[u8]>) -> TaskOutcome {
+        if let Task::Fetch { max_bytes, .. } | Task::Post { max_bytes, .. } = task {
+            if file.is_some_and(|file| file.len() > *max_bytes as usize) {
+                return TaskOutcome::Failed(TaskError::TooLarge);
+            }
+        }
         let framed = match task {
             Task::Post {
                 url, body, headers, ..
@@ -1276,7 +1286,7 @@ pub(crate) mod tests {
         assert!(!cookies.can_send());
         // That many are the end for any.
         cookies.exchanges = Some(true);
-        let far = format!("{BANK}{}", "x".repeat(9000));
+        let far = format!("{BANK}{}", "x".repeat(17_000));
         let errand = Errand::new(&cookies, Request::by_hand(&far)).unwrap();
         assert!(errand.task(&mut cookies, 9).is_none());
     }
@@ -1533,14 +1543,13 @@ pub(crate) mod tests {
         let mut cookies = signed_in(&Log::default());
         let errand = Errand::new(&cookies, Request::by_hand(BANK)).unwrap();
         let task = errand.task(&mut cookies, 9).unwrap();
-        assert!(format!("{task:?}").contains("sid=42"), "a task says it all");
         let answer = Answer {
             status: 200,
             url: BANK.into(),
             headers: vec![("Set-Cookie".into(), "sid=42".into())],
             body: b"sid=42".to_vec(),
         };
-        let said = format!("{cookies:?} {errand:?} {answer:?}");
+        let said = format!("{cookies:?} {errand:?} {task:?} {answer:?}");
         assert!(!said.contains("sid") && !said.contains("42"), "{said}");
     }
 }

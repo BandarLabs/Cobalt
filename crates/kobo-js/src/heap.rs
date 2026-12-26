@@ -880,6 +880,28 @@ impl Heap {
             }
         }
     }
+    /// Adds the element behind the last one of a plain list that has room for
+    /// it, and tells whether it could. `bars` are the flags that forbid it.
+    #[inline(always)]
+    pub(crate) fn add_behind(&mut self, place: usize, i: usize, v: Value, bars: u16) -> bool {
+        let bare = self.known_bare();
+        let Some(ob) = self.objects.get_mut(place) else {
+            return false;
+        };
+        if ob.flags & bars != 0 || bare != Some(ob.shape) {
+            return false;
+        }
+        let (Some(rest), Kind::Array(n)) = (&mut ob.rest, &mut ob.kind) else {
+            return false;
+        };
+        let has_room = rest.elems.len() == i && i < rest.elems.capacity();
+        if !has_room || i > *n as usize || rest.sparse.is_some() {
+            return false;
+        }
+        rest.elems.push(v);
+        *n = (*n).max(i as u32 + 1);
+        true
+    }
     /// A dense element to write to, a hole included.
     #[inline(always)]
     pub fn elem_mut(&mut self, o: Obj, i: usize) -> Option<&mut Value> {
