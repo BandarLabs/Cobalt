@@ -14,6 +14,7 @@ publish = false
 dom_smoothie = "=0.20.0"
 dom_query = { version = "=0.30.0", default-features = false }
 image = { version = "=0.25.8", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+kobo-avif = { path = "../kobo-avif" }
 kobo-doc = { path = "../kobo-doc" }
 kobo-json = { path = "../kobo-json" }
 kobo-net = { path = "../kobo-net" }

@@ -25,7 +25,7 @@ kobo-js = { path = "../../crates/kobo-js" }
 kobo-json = { path = "../../crates/kobo-json" }
 kobo-paint = { path = "../../crates/kobo-paint", features = ["drawings", "files"] }
 kobo-page = { path = "../../crates/kobo-page" }
-kobo-image = { path = "../../crates/kobo-image" }
+kobo-image = { path = "../../crates/kobo-image", features = ["avif"] }
 kobo-sdk = { path = "../../crates/kobo-sdk" }
 kobo-ui = { path = "../../crates/kobo-ui" }
 kobo-svg = { path = "../../crates/kobo-svg" }

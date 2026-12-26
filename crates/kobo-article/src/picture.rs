@@ -75,7 +75,53 @@ pub fn fitted(source: (u32, u32), panel: (u32, u32)) -> (u32, u32) {
     }
 }
 
+/// The largest AVIF decoded, in pixels. A reader takes three times as long
+/// over one as over a JPEG, and a computer does not notice.
+const MAX_AVIF_PIXELS: u64 = if cfg!(target_arch = "arm") {
+    kobo_avif::MOST_PIXELS
+} else {
+    MAX_SOURCE_PIXELS
+};
+
+/// Refuses a picture by its size alone, before there are any pixels of it.
+fn check(width: u32, height: u32, most: u64) -> Result<(), Unusable> {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > most {
+        return Err(Unusable::TooBig);
+    }
+    if width.min(height) < MIN_SHORT_SIDE || pixels < MIN_AREA {
+        return Err(Unusable::TooSmall);
+    }
+    Ok(())
+}
+
+fn decode_avif(bytes: &[u8]) -> Result<DynamicImage, Unusable> {
+    let picture = kobo_avif::Avif::open(bytes).map_err(|_| Unusable::Undecodable)?;
+    let [width, height] = picture.size;
+    check(width, height, MAX_AVIF_PIXELS)?;
+    let order = kobo_avif::Order {
+        greys: false,
+        pixels: MAX_AVIF_PIXELS,
+        rough: false,
+    };
+    let (each, all) = picture.whole(order).map_err(|_| Unusable::Undecodable)?;
+    let image = match each {
+        1 => image::GrayImage::from_raw(width, height, all).map(DynamicImage::ImageLuma8),
+        2 => image::GrayAlphaImage::from_raw(width, height, all).map(DynamicImage::ImageLumaA8),
+        3 => image::RgbImage::from_raw(width, height, all).map(DynamicImage::ImageRgb8),
+        _ => image::RgbaImage::from_raw(width, height, all).map(DynamicImage::ImageRgba8),
+    };
+    let mut image = image.ok_or(Unusable::Undecodable)?;
+    if let Some(way) = image::metadata::Orientation::from_exif(picture.way) {
+        image.apply_orientation(way);
+    }
+    Ok(image)
+}
+
 fn decode(bytes: &[u8]) -> Result<(DynamicImage, bool), Unusable> {
+    if kobo_avif::is_avif(bytes) {
+        return Ok((decode_avif(bytes)?, true));
+    }
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| Unusable::Undecodable)?;
@@ -88,13 +134,7 @@ fn decode(bytes: &[u8]) -> Result<(DynamicImage, bool), Unusable> {
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(|_| Unusable::Undecodable)?;
     let (width, height) = decoder.dimensions();
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels > MAX_SOURCE_PIXELS {
-        return Err(Unusable::TooBig);
-    }
-    if width.min(height) < MIN_SHORT_SIDE || pixels < MIN_AREA {
-        return Err(Unusable::TooSmall);
-    }
+    check(width, height, MAX_SOURCE_PIXELS)?;
     let orientation = decoder.orientation().ok();
     let mut image = DynamicImage::from_decoder(decoder).map_err(|_| Unusable::Undecodable)?;
     if let Some(orientation) = orientation {
@@ -283,6 +323,18 @@ pub(crate) mod tests {
             .write_to(&mut out, image::ImageFormat::Png)
             .expect("encodes");
         out.into_inner()
+    }
+
+    #[test]
+    fn an_avif_photograph_becomes_one_that_books_have() {
+        let file = include_bytes!("../../kobo-avif/samples/tiles.avif");
+        let ready = prepare(file, (150, 1448), false).expect("a picture");
+        assert_eq!((ready.width, ready.height), (150, 100));
+        assert!(image::load_from_memory(&ready.bytes).is_ok());
+        assert_eq!(
+            prepare(&file[..900], (150, 1448), false),
+            Err(Unusable::Undecodable)
+        );
     }
 
     #[test]

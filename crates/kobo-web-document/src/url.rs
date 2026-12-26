@@ -273,10 +273,20 @@ impl Url {
                     return None;
                 }
                 let url = self.join(href).ok()?;
+                // It takes the reader three times as long as a JPEG.
+                if url.is_avif() && !src.is_avif() {
+                    return None;
+                }
                 (url.scheme == src.scheme && url.host == src.host && url.port == src.port)
                     .then_some((width, url))
             })
             .max_by_key(|(width, _)| (*width >= slot, std::cmp::Reverse(width.abs_diff(slot))))
+    }
+
+    /// Whether its path ends as those of AVIF pictures do.
+    fn is_avif(&self) -> bool {
+        let end = self.path.rsplit_once('.').map(|(_, end)| end);
+        end.is_some_and(|end| end.eq_ignore_ascii_case("avif"))
     }
 
     /// Whether two addresses name the same document, ignoring fragments.
