@@ -1141,6 +1141,7 @@ impl<'a> Catch<'a> {
     /// Sheets came, went or have other rules.
     fn sheets(&mut self) {
         let vm = &mut *self.vm;
+        super::motion::forget_ends(vm);
         let roots: Vec<NodeId> = styles(vm).trees.keys().copied().collect();
         let mut listed = sheets::by_root(vm);
         let mut turns: Vec<(NodeId, Turn)> = Vec::new();

@@ -891,14 +891,26 @@ impl Heap {
         if ob.flags & bars != 0 || bare != Some(ob.shape) {
             return false;
         }
-        let (Some(rest), Kind::Array(n)) = (&mut ob.rest, &mut ob.kind) else {
+        let inside = ob.inside();
+        let Kind::Array(n) = &mut ob.kind else {
             return false;
         };
-        let has_room = rest.elems.len() == i && i < rest.elems.capacity();
-        if !has_room || i > *n as usize || rest.sparse.is_some() {
+        if i > *n as usize {
             return false;
         }
-        rest.elems.push(v);
+        if let Some(rest) = &mut ob.rest {
+            let has_room = rest.elems.len() == i && i < rest.elems.capacity();
+            if !has_room || rest.sparse.is_some() {
+                return false;
+            }
+            rest.elems.push(v);
+        } else {
+            if inside != i || ob.flags & flag::INSIDE == 0 || i >= self.blocks.room(ob.block) {
+                return false;
+            }
+            ob.flags += ONE;
+            self.blocks.values[ob.block.start() + i] = v;
+        }
         *n = (*n).max(i as u32 + 1);
         true
     }

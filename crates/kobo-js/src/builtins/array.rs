@@ -869,10 +869,6 @@ pub(crate) fn fast_push(vm: &mut Vm, o: Obj, v: Value) -> Option<u32> {
     let Kind::Array(len) = ob.kind else {
         return None;
     };
-    if u64::from(len) < FAR - 1 && vm.heap.add_behind(o.0 as usize, len as usize, v, BARS) {
-        return Some(len + 1);
-    }
-    let ob = vm.heap.obj(o);
     if ob.flags & BARS != 0
         || ob.elems().len() != len as usize
         || ob.sparse.is_some()

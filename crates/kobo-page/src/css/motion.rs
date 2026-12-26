@@ -209,18 +209,20 @@ fn read(names: &str, mut text: impl FnMut(u16) -> Rc<str>) -> Vec<Animation> {
 /// The keyframes an element looks like while it has its animations. This is
 /// asked while its rules are gathered, so it may only look at those.
 pub(super) fn ends(vm: &mut Vm, k: Key) -> Vec<Rc<Rule>> {
+    let name = ids(|i| i.name);
+    if cascade::plain(vm, k, name).is_none() {
+        return Vec::new();
+    }
     // Lists that are still to come are shown as hundreds of boxes that move all
     // the same way, and are looked at again whenever something is put in.
     let key = cascade::looks_of(vm, k);
     if let Some(known) = key.as_ref().and_then(|key| motions(vm).ends.get(&key.0)) {
-        let (rules, moves) = (known.rules.clone(), known.moves);
-        if moves {
-            note(vm, k);
-        }
+        let rules = known.rules.clone();
+        note(vm, k);
         return rules;
     }
     let (rules, moves) = find_ends(vm, k);
-    if let Some((key, group)) = key {
+    if let Some((key, group)) = key.filter(|_| moves) {
         let all = &mut motions(vm).ends;
         if all.len() >= ENDS {
             all.clear();
@@ -228,11 +230,15 @@ pub(super) fn ends(vm: &mut Vm, k: Key) -> Vec<Rc<Rule>> {
         let known = Ends {
             _group: group,
             rules: rules.clone(),
-            moves,
         };
         all.insert(key, known);
     }
     rules
+}
+/// Sheets came or went. What is remembered holds rules, and with them all that
+/// was made of the sheets they are from.
+pub(super) fn forget_ends(vm: &mut Vm) {
+    motions(vm).ends.clear();
 }
 /// The same without what is remembered, and whether there are animations.
 fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
@@ -413,11 +419,10 @@ impl Motions {
 /// So many answers of [`ends`] are remembered.
 const ENDS: usize = 256;
 struct Ends {
-    /// Held, so that no other one gets its place.
+    /// The place of the rules is in the key, and while they are held no other
+    /// ones get it.
     _group: Rc<dyn Any>,
     rules: Vec<Rc<Rule>>,
-    /// There are animations, though they may leave nothing to see.
-    moves: bool,
 }
 struct FoundWith {
     /// The values, `None` for one that was not shown.
