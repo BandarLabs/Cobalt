@@ -4411,8 +4411,8 @@ fn host_applications(
     // [`kobod::awake`]. Declared here so the battery rule in the services
     // still refuses it on a nearly flat reader before anyone is asked.
     backends.push(Capability::KeepAwake);
-    let audio_fetcher: kobo_hal::audio::StreamFetcher = Arc::new(|url, offset, max_bytes| {
-        kobo_net::fetch_from(url, offset, max_bytes, None, &[]).map_err(|error| match error {
+    let audio_opener: kobo_hal::audio::StreamOpener = Arc::new(|url, from, cancel| {
+        let flow = kobo_net::flow::open(url, from, cancel).map_err(|error| match error {
             // A reader with no route and a service that will not answer are
             // different things everywhere else, but `DeviceError` is the radio
             // vocabulary and has one word for both. Unreachable is the honest
@@ -4435,9 +4435,18 @@ fn host_applications(
             kobo_protocol::TaskError::NoCredential | kobo_protocol::TaskError::Unauthorized => {
                 kobo_protocol::DeviceError::Authentication
             }
+        })?;
+        Ok(kobo_hal::audio::StreamPiece {
+            start: flow.start,
+            total: flow.total,
+            ranges: flow.ranges,
+            endless: flow.station,
+            content_type: flow.content_type,
+            address: flow.address,
+            body: Box::new(flow.body),
         })
     });
-    let audio = kobo_hal::audio::Audio::open(Some(audio_fetcher));
+    let audio = kobo_hal::audio::Audio::open(Some(audio_opener));
     if audio.is_some() {
         backends.push(Capability::Audio);
         backends.push(Capability::BluetoothAudio);

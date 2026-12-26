@@ -36,6 +36,10 @@
 //! into its own body therefore only ever writes it behind the real one, and
 //! what is read as the status, the address and the headers is always what the
 //! runtime saw.
+//!
+//! The answer is cut where it no longer fits what the application asked for,
+//! unless it said that it wants a long one whole. Then one that does not fit is
+//! refused, because half a script does nothing.
 
 use super::{whole_body, TaskError, MAX_HEADER_BYTES, MAX_RESPONSE_HEADERS};
 use std::borrow::Cow;
