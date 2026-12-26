@@ -76,5 +76,5 @@ test("Stash previews first and confirms before updating either side", () => {
   assert.equal(stash.tasks[0].warning, "");
   for (const task of stash.tasks.slice(1)) assert.match(task.warning, /replace/i);
   const receive = panels.find(panel => panel.id === "receive");
-  assert.ok(receive.tasks[0].fields.source.options.includes("stash"));
+  assert.ok(!receive.tasks[0].fields.source.options.includes("stash"));
 });

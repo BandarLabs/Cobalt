@@ -283,7 +283,7 @@ fn options(line: &mut Vec<String>, body: &Value, spec: &str) -> Result<(), Respo
                 let app = word(body, "source")?;
                 if !matches!(
                     app,
-                    "books" | "chat" | "draft" | "habits" | "inkling" | "stash" | "todo" | "verses"
+                    "books" | "chat" | "draft" | "habits" | "inkling" | "todo" | "verses"
                 ) {
                     return Err(bad("Choose an app that exports files."));
                 }
