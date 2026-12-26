@@ -101,6 +101,7 @@ pub mod failure;
 pub mod feedback;
 pub mod game;
 pub mod imports;
+mod inbox;
 /// Common application and builder types.
 pub mod keyboard;
 mod page_memo;
@@ -113,6 +114,7 @@ pub mod verse;
 pub mod when;
 
 pub use audio::{AudioMetadata, AudioPlayer};
+pub use inbox::owner_is_waiting;
 
 pub mod prelude {
     pub use crate::{
@@ -4176,6 +4178,8 @@ impl From<StreamError> for ClientError {
 #[derive(Debug)]
 pub struct Client {
     stream: channel::Stream,
+    /// The same connection, for reading.
+    inbox: std::rc::Rc<std::cell::RefCell<inbox::Inbox>>,
     next_request: u32,
     metrics: DisplayMetrics,
     simulator_callbacks: bool,
@@ -4227,8 +4231,10 @@ impl Client {
         else {
             return Err(ClientError::UnexpectedMessage);
         };
+        let inbox = inbox::Inbox::new(stream.try_clone().map_err(StreamError::from)?);
         Ok(Self {
             stream,
+            inbox,
             next_request: 2,
             simulator_callbacks: std::env::var("KOBO_SIM_CALLBACKS").as_deref() == Ok("1"),
             metrics: DisplayMetrics {
@@ -4395,7 +4401,7 @@ impl Client {
     /// Returns a stream/protocol error or `UnexpectedMessage` for a message that
     /// is not an application event.
     pub fn next_event(&mut self) -> Result<ClientEvent, ClientError> {
-        match kobo_protocol::read_from(&mut self.stream)?.message {
+        match kobo_protocol::read_from(&mut *self.inbox.borrow_mut())?.message {
             Message::Launch { name } if kobo_protocol::is_web_url(&name) => {
                 Ok(ClientEvent::OpenUrl(name))
             }

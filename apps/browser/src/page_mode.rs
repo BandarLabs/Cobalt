@@ -22,7 +22,7 @@ pub(crate) struct PageMode {
     reading_anchor: Option<(usize, usize, u32)>,
 }
 
-fn frame(
+pub(crate) fn frame(
     title: &str,
     width: u32,
     height: u32,
@@ -541,7 +541,12 @@ impl PageMode {
 /// Give a finger a little space around each painted run. Stop halfway to
 /// another destination so padding never steals an exact hit. The page-turn
 /// zones still own the empty margins.
-fn pad_link_targets(links: &mut [kobo_sdk::PictureLink], width: u32, height: u32, ppi: i32) {
+pub(crate) fn pad_link_targets(
+    links: &mut [kobo_sdk::PictureLink],
+    width: u32,
+    height: u32,
+    ppi: i32,
+) {
     let pad = u32::try_from(ppi).unwrap_or(0).min(600) / 16;
     let original = links.to_vec();
     for link in links {

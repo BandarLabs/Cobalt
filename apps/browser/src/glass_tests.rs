@@ -1,0 +1,603 @@
+//! Pages painted from their own styles, from the address to the glass.
+
+use super::scripted_tests::Reader;
+use super::*;
+use kobo_paint::scene::{Target, TargetKind};
+
+const HOME: &str = "https://example.com/";
+
+fn painted(files: &[(&'static str, &str)]) -> Reader {
+    let mut reader = Reader::new(files);
+    reader.runner.app_mut().plain = false;
+    reader.open(HOME);
+    reader
+}
+
+fn glass(reader: &Reader) -> &glass::Glass {
+    let app = reader.runner.app();
+    assert!(
+        app.on_glass(),
+        "not painted: {:?}, {}, glass {}",
+        app.view,
+        app.loaded.is_some(),
+        app.glass.is_some()
+    );
+    app.glass.as_ref().unwrap()
+}
+
+fn target(reader: &Reader, kind: TargetKind) -> Target {
+    let scene = glass(reader).scene();
+    let found = scene.targets.iter().find(|target| target.kind == kind);
+    found.cloned().expect("something of that kind to tap")
+}
+
+fn tap(reader: &mut Reader, kind: TargetKind) {
+    let node = target(reader, kind).node;
+    reader.act(&format!("glass-{node}"));
+}
+
+#[test]
+fn a_page_without_scripts_is_painted_too_with_its_own_sheet() {
+    let reader = painted(&[
+        (
+            HOME,
+            "<title>Plain</title><link rel=stylesheet href=/s.css><h1>Hello</h1>",
+        ),
+        (
+            "https://example.com/s.css",
+            "body { background: rgb(10, 20, 30) }",
+        ),
+    ]);
+    assert_eq!(glass(&reader).scene().ground.0, [10, 20, 30, 255]);
+    assert!(reader.text().contains("Hello"));
+}
+
+#[test]
+fn a_long_word_in_a_narrow_column_is_broken_only_where_its_page_asks_for_it() {
+    let lines = |hyphens: &str, language: &str| {
+        let page = format!(
+            "<html lang={language}><p style='width: 60px; hyphens: {hyphens}'>hyphenation</p>"
+        );
+        glass(&painted(&[(HOME, &page)])).scene().whole.len()
+    };
+    assert_eq!(lines("manual", "en"), 1);
+    assert!(lines("auto", "en") > 1);
+    // There are no patterns for this one, so the word stays whole.
+    assert_eq!(lines("auto", "fi"), 1);
+}
+
+#[test]
+fn a_long_page_is_turned_screen_by_screen_and_stops_at_its_ends() {
+    let words = "<p>Some words to read</p>".repeat(200);
+    let mut reader = painted(&[(HOME, &words)]);
+    let screens = glass(&reader).screens();
+    assert!(screens > 3, "{screens}");
+    reader.act("previous-page");
+    assert!(glass(&reader).top() < 1.0);
+    for _ in 0..screens + 2 {
+        reader.act("next-page");
+    }
+    let end = glass(&reader).top();
+    assert!(end > 1000.0);
+    reader.act("previous-page");
+    assert!(glass(&reader).top() < end);
+}
+
+#[test]
+fn the_scroll_bar_beside_a_painted_page_goes_from_its_top_to_its_end() {
+    // Text that is hidden is still in the plain version of the page, whose
+    // own pages would put the bar somewhere else.
+    let words = "<p>Some words to read</p>".repeat(200);
+    let hidden = format!("<div style='display: none'>{words}</div>{words}");
+    let mut reader = painted(&[(HOME, &hidden)]);
+    let bar = |reader: &Reader| {
+        let app = reader.runner.app();
+        let screen = app.screen(&kobo_ui::CLARA_BW_METRICS).build();
+        let turns = screen.page_turns.expect("a page to turn");
+        kobo_ui::PageTurns::scroll_fraction(turns.previous).expect("a scroll bar")
+    };
+    assert_eq!(bar(&reader), 0);
+    let mut last = 0;
+    for _ in 1..glass(&reader).screens() {
+        reader.act("next-page");
+        assert!(bar(&reader) > last, "{} after {last}", bar(&reader));
+        last = bar(&reader);
+    }
+    assert_eq!(last, u16::MAX);
+}
+
+#[test]
+fn a_page_with_a_long_menu_before_its_headline_is_painted_all_the_same() {
+    let menu = "<li><a href=/x>Section</a></li>".repeat(300);
+    let story = "<p>A sentence of the story that goes on for some while.</p>".repeat(40);
+    let page = format!(
+        "<title>News</title><nav><ul>{menu}</ul></nav>\
+         <main><article><h1>Headline</h1>{story}</article></main>"
+    );
+    let mut reader = painted(&[(HOME, &page)]);
+    glass(&reader);
+    // As text it still opens at the headline.
+    reader.runner.app_mut().plain = true;
+    reader.open(HOME);
+    let app = reader.runner.app();
+    assert!(app.loaded.as_ref().is_some_and(|page| page.full.is_some()));
+}
+
+#[test]
+fn back_leads_through_every_page_also_through_one_that_was_reloaded() {
+    let mut reader = painted(&[
+        (HOME, "<h1>First</h1>"),
+        ("https://example.com/2", "<h1>Second</h1>"),
+        ("https://example.com/3", "<h1>Third</h1>"),
+    ]);
+    reader.open("https://example.com/2");
+    reader.act("reload");
+    assert!(reader.text().contains("Second"));
+    reader.open("https://example.com/3");
+    reader.act("back");
+    assert!(reader.text().contains("Second"), "{}", reader.text());
+    reader.act("back");
+    assert!(reader.text().contains("First"), "{}", reader.text());
+}
+
+#[test]
+fn a_link_on_a_painted_page_leads_to_its_page() {
+    let mut reader = painted(&[
+        (HOME, "<a href=/next>Next</a>"),
+        ("https://example.com/next", "<h1>Arrived</h1>"),
+    ]);
+    tap(&mut reader, TargetKind::Link);
+    assert!(reader.text().contains("Arrived"), "{}", reader.text());
+    glass(&reader);
+}
+
+#[test]
+fn a_button_on_a_painted_page_runs_its_script_and_the_page_is_painted_anew() {
+    let mut reader = painted(&[(
+        HOME,
+        "<!doctype html><button onclick=\"document.body.style.background='rgb(1, 2, 3)'\">Go</button>",
+    )]);
+    assert_ne!(glass(&reader).scene().ground.0, [1, 2, 3, 255]);
+    tap(&mut reader, TargetKind::Press);
+    assert_eq!(glass(&reader).scene().ground.0, [1, 2, 3, 255]);
+}
+
+#[test]
+fn a_field_on_a_painted_page_opens_the_keyboard_with_what_it_says() {
+    let mut reader = painted(&[(HOME, "<form><input name=q value=moon></form>")]);
+    tap(&mut reader, TargetKind::Entry);
+    let app = reader.runner.app();
+    assert!(app.form_entry.is_open());
+    assert_eq!(app.form_entry.text(), "moon");
+    reader.act("kb.cancel");
+    glass(&reader);
+}
+
+#[test]
+fn the_reader_can_have_plain_text_instead_and_go_back() {
+    let mut reader = painted(&[(HOME, "<h1>Hello</h1>")]);
+    reader.act("native-reader");
+    assert!(!reader.runner.app().on_glass());
+    reader.act("page-view");
+    glass(&reader);
+}
+
+#[test]
+fn a_sheet_whose_address_does_not_say_so_is_used_all_the_same() {
+    let reader = painted(&[
+        (
+            HOME,
+            "<!doctype html><link rel=stylesheet href='/load.php?only=styles'><h1>Hello</h1>",
+        ),
+        (
+            "https://example.com/load.php?only=styles",
+            "body { background: rgb(10, 20, 30) }",
+        ),
+    ]);
+    assert_eq!(glass(&reader).scene().ground.0, [10, 20, 30, 255]);
+}
+
+#[test]
+fn a_page_made_for_a_wide_window_is_shown_whole_and_not_cut_at_the_side() {
+    let page = "<!doctype html><div style='width:900px;text-align:right'><a href=/a>Last</a></div>";
+    let mut reader = painted(&[(HOME, page), ("https://example.com/a", "<h1>Arrived</h1>")]);
+    let wide = glass(&reader).scene().size[0];
+    assert!(wide > 900.0, "{wide}");
+    // What is at its right edge is on the glass, where it can be tapped.
+    tap(&mut reader, TargetKind::Link);
+    assert!(reader.text().contains("Arrived"));
+    let phone = "<!doctype html><meta name=viewport content='width=device-width'><p>Narrow</p>";
+    let reader = painted(&[(HOME, phone)]);
+    let narrow = glass(&reader).scene().size[0];
+    assert!((narrow - 536.0).abs() < 1.0, "{narrow}");
+}
+
+#[test]
+fn styles_and_scripts_are_asked_for_before_pictures() {
+    let reader = painted(&[
+        (
+            HOME,
+            "<!doctype html><img src=/1.png><img src=/2.png><img src=/3.png><img src=/4.png>\
+             <link rel=stylesheet href=/s.css><script src=/a.js></script><h1>Hello</h1>",
+        ),
+        ("https://example.com/s.css", "h1 { color: red }"),
+        ("https://example.com/a.js", "1"),
+    ]);
+    let at = |name: &str| {
+        let found = reader.asked.iter().position(|url| url.ends_with(name));
+        found.unwrap_or_else(|| panic!("{name} was never asked for"))
+    };
+    assert!(at("s.css") < at("4.png"), "{:?}", reader.asked);
+    assert!(at("a.js") < at("4.png"), "{:?}", reader.asked);
+}
+
+#[test]
+fn a_page_that_asks_for_a_wide_window_but_fits_without_one_keeps_its_text_large() {
+    let page = "<!doctype html><meta name=viewport content='width=1120'><p>It wraps</p>";
+    let reader = painted(&[(HOME, page)]);
+    let width = glass(&reader).scene().size[0];
+    assert!((width - 536.0).abs() < 1.0, "{width}");
+}
+
+const KEPT: &str = "<!doctype html><title>Kept</title><link rel=stylesheet href=/s.css>\
+                    <body style='display:flex'><h1>Hello</h1>";
+
+/// Reads a page with a sheet, and opens it again without a network once
+/// something may have happened to what was kept.
+fn reopened_offline(meanwhile: impl FnOnce(&mut tests::Store)) -> Reader {
+    let sheet = "body { background: rgb(10, 20, 30) }";
+    let mut reader = Reader::with_shelf(&[(HOME, KEPT), ("https://example.com/s.css", sheet)]);
+    reader.runner.app_mut().plain = false;
+    reader.open(HOME);
+    assert_eq!(glass(&reader).scene().ground.0, [10, 20, 30, 255]);
+    assert!(!reader.text().contains("Saved copy"));
+    meanwhile(reader.store.as_mut().unwrap());
+    reader.offline = true;
+    reader.open(HOME);
+    reader
+}
+
+#[test]
+fn a_kept_page_is_painted_with_its_own_sheet_when_there_is_no_network() {
+    let reader = reopened_offline(|_| {});
+    assert_eq!(glass(&reader).scene().ground.0, [10, 20, 30, 255]);
+    let text = reader.text();
+    assert_eq!(text.matches("Saved copy from today").count(), 1, "{text}");
+    assert!(text.find("Saved copy") < text.find("Hello"), "{text}");
+}
+
+#[test]
+fn a_kept_page_whose_sheet_is_gone_is_shown_as_text() {
+    let reader = reopened_offline(|store| {
+        let before = store.shelf.len();
+        store
+            .shelf
+            .retain(|_, bytes| bytes.starts_with(b"<!doctype"));
+        assert_eq!((before, store.shelf.len()), (2, 1));
+    });
+    let app = reader.runner.app();
+    assert!(!app.on_glass());
+    assert_eq!(app.view, View::Page);
+    assert!(reader.text().contains("Hello"));
+    assert!(app.loaded.as_ref().unwrap().note.is_some());
+}
+
+#[test]
+fn a_bar_that_sticks_to_the_lower_edge_can_be_tapped_there_on_the_first_screen() {
+    let page = "<!doctype html><body style='margin:0'><main><p style='height:3000px'>Words</p>\
+                <a href=/next style='position:sticky;bottom:0;display:block;height:40px'>Next</a>\
+                </main>";
+    let mut reader = painted(&[(HOME, page)]);
+    let link = target(&reader, TargetKind::Link);
+    assert!(link.rect.at[1] > 2900.0, "its own place is at the end");
+    let action = glass::target_action(link.node);
+    assert!(glass(&reader).target(action).is_some());
+    reader.act("next-page");
+    assert!(glass(&reader).target(action).is_none());
+}
+
+#[test]
+fn the_glass_follows_a_page_that_scrolls_itself_and_changes_nothing_else() {
+    let words = "<p>Some words to read</p>".repeat(200);
+    let page = format!(
+        "<button onclick='window.scrollTo(0, 3000)'>Down</button>{words}\
+         <script>let heard = 0; addEventListener('scroll', () => heard++)</script>"
+    );
+    let mut reader = painted(&[(HOME, &page)]);
+    assert!(glass(&reader).top() < 1.0);
+    tap(&mut reader, TargetKind::Press);
+    let top = glass(&reader).top();
+    assert!(top > 2000.0 && top <= 3000.5, "{top}");
+    // The owner can turn on from there and back again.
+    reader.act("next-page");
+    assert!(glass(&reader).top() > top);
+    reader.act("previous-page");
+    assert!((glass(&reader).top() - top).abs() < 1.0);
+}
+
+#[test]
+fn pictures_of_the_next_screen_are_fetched_before_it_is_turned_to() {
+    let page = "<p>Read this first</p>\
+        <div style='height: 1000px'></div><img src=/next.png loading=lazy width=50 height=50>\
+        <div style='height: 9000px'></div><img src=/far.png loading=lazy width=50 height=50>";
+    let reader = painted(&[(HOME, page)]);
+    let asked = |name: &str| {
+        let of_that_name = reader.asked.iter().filter(|url| url.ends_with(name));
+        of_that_name.count()
+    };
+    // Once: the text of the page is not on the screen and needs none.
+    assert_eq!(asked("/next.png"), 1, "{:?}", reader.asked);
+    assert_eq!(asked("/far.png"), 0, "{:?}", reader.asked);
+}
+
+#[test]
+fn the_text_of_a_painted_page_fetches_its_pictures_when_it_is_turned_to() {
+    let page = "<p>Read this first</p><img src=/one.png width=50 height=50>";
+    let mut reader = painted(&[(HOME, page)]);
+    let before = reader.asked.len();
+    reader.act("native-reader");
+    assert_eq!(&reader.asked[before..], ["https://example.com/one.png"]);
+}
+
+/// A page as long as a book, with its last words after everything else.
+fn long_page() -> String {
+    let words = "<p>Some words to read on the way</p>".repeat(3000);
+    format!("{words}<p>The very end</p>")
+}
+
+#[test]
+fn a_long_page_can_be_read_before_all_of_it_has_been() {
+    let mut reader = Reader::new(&[(HOME, &long_page())]);
+    reader.runner.app_mut().plain = false;
+    reader.runner.app_mut().retry = Some(Url::parse(HOME).unwrap());
+    let commands = reader.runner.action(action_id("retry"));
+    let rest = reader.serve_until(commands, |app| app.glass.is_some());
+    assert!(reader.text().contains("Some words"));
+    assert!(!reader.text().contains("The very end"));
+    let screens = glass(&reader).screens();
+    reader.serve(rest);
+    assert!(reader.text().contains("The very end"));
+    assert!(glass(&reader).screens() > screens);
+}
+
+#[test]
+fn a_reader_at_the_end_of_what_is_there_is_taken_on_when_more_has_come() {
+    let mut reader = Reader::new(&[(HOME, &long_page())]);
+    reader.runner.app_mut().plain = false;
+    reader.runner.app_mut().retry = Some(Url::parse(HOME).unwrap());
+    let commands = reader.runner.action(action_id("retry"));
+    let mut rest = reader.serve_until(commands, |app| app.glass.is_some());
+    let mut last = -1.0;
+    while glass(&reader).top() > last {
+        last = glass(&reader).top();
+        rest.extend(reader.runner.action(action_id("next-page")));
+    }
+    reader.serve(rest);
+    assert!(glass(&reader).top() > last);
+}
+
+#[test]
+fn a_reader_who_turns_back_while_the_rest_is_read_stays_where_they_went() {
+    let mut reader = Reader::new(&[(HOME, &long_page())]);
+    reader.runner.app_mut().plain = false;
+    reader.runner.app_mut().retry = Some(Url::parse(HOME).unwrap());
+    let commands = reader.runner.action(action_id("retry"));
+    let mut rest = reader.serve_until(commands, |app| app.glass.is_some());
+    assert!(
+        glass(&reader).screens() > 1,
+        "there is a screen to turn back from"
+    );
+    let mut last = -1.0;
+    while glass(&reader).top() > last {
+        last = glass(&reader).top();
+        rest.extend(reader.runner.action(action_id("next-page")));
+    }
+    rest.extend(reader.runner.action(action_id("previous-page")));
+    let there = glass(&reader).top();
+    assert!(there < last);
+    reader.serve(rest);
+    assert!((glass(&reader).top() - there).abs() < 1.0);
+}
+
+#[test]
+fn a_page_whose_layout_is_broken_off_by_its_owner_is_still_shown_whole() {
+    for times in [1, 2, 5, 40] {
+        scripted::tests::BREAKS_OFF.set(times);
+        let reader = painted(&[(HOME, &long_page())]);
+        assert_eq!(scripted::tests::BREAKS_OFF.get(), 0, "{times}");
+        assert!(reader.text().contains("The very end"), "{times}");
+        assert!(glass(&reader).screens() > 10, "{times}");
+    }
+}
+
+#[test]
+fn a_picture_that_comes_after_the_page_has_settled_is_shown_without_a_tap() {
+    let page = "<!doctype html><p>Read this first</p><img src=/late.svg width=50 height=50>";
+    let mut reader = Reader::new(&[
+        (HOME, page),
+        (
+            "https://example.com/late.svg",
+            "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'>\
+             <path d='M0 0h50v50z'/></svg>",
+        ),
+    ]);
+    reader.late = Some("https://example.com/late.svg");
+    reader.runner.app_mut().plain = false;
+    reader.open(HOME);
+    let drawn = |reader: &Reader| {
+        use kobo_paint::scene::Item;
+        let items = &glass(reader).scene().items;
+        let is_one = |item: &&Item| matches!(item, Item::Drawing { .. } | Item::Image { .. });
+        items.iter().filter(is_one).count()
+    };
+    assert_eq!(drawn(&reader), 0);
+    reader.send_late();
+    assert_eq!(drawn(&reader), 1);
+}
+
+/// A page that is shown and then works on something for a long time.
+const BUSY: &str = "<a href=/next>Go on</a>
+    <p>One line</p><p>and another</p><p>and another</p><p>and another</p><p>and another</p>
+    <script>
+      let rounds = 0;
+      setTimeout(() => {
+        const until = performance.now() + 20000;
+        while (performance.now() < until) rounds++;
+      }, 1);
+    </script>";
+
+/// The page above in the middle of its work.
+fn busy() -> Reader {
+    let next = "https://example.com/next";
+    let busy = "https://example.com/busy";
+    let mut reader = painted(&[
+        (HOME, "<p>Home</p>"),
+        (next, "<h1>The next page</h1>"),
+        (busy, BUSY),
+    ]);
+    reader.interrupts = true;
+    reader.open(busy);
+    // It is shown, and then its timer is due.
+    for _ in 0..200 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let page = reader.runner.app_mut().scripted.as_mut();
+        if page.expect("a page with scripts").is_at_it() {
+            return reader;
+        }
+        reader.wait();
+    }
+    panic!("the script was never put aside: {}", reader.text());
+}
+
+#[test]
+fn a_link_can_be_followed_while_a_script_is_half_done() {
+    let mut reader = busy();
+    reader.interrupts = false;
+    let start = std::time::Instant::now();
+    tap(&mut reader, TargetKind::Link);
+    assert!(reader.text().contains("The next page"), "{}", reader.text());
+    assert!(start.elapsed().as_secs() < 15, "the script went first");
+}
+
+#[test]
+fn whoever_goes_back_or_reads_on_does_not_wait_for_a_script() {
+    let mut reader = busy();
+    let start = std::time::Instant::now();
+    reader.act("next-page");
+    reader.interrupts = false;
+    reader.act("back");
+    assert!(reader.text().contains("Home"), "{}", reader.text());
+    assert!(start.elapsed().as_secs() < 15, "the script went first");
+}
+
+#[test]
+fn a_link_still_leads_somewhere_when_the_scripts_of_its_page_are_off() {
+    let next = "https://example.com/next";
+    let mut reader = painted(&[
+        (
+            HOME,
+            "<a href=/next>Go on</a>
+             <script>const all = []; for (;;) all.push(new Array(1000).fill(all));</script>",
+        ),
+        (next, "<h1>The next page</h1>"),
+    ]);
+    tap(&mut reader, TargetKind::Link);
+    assert!(reader.text().contains("The next page"), "{}", reader.text());
+}
+
+#[test]
+fn a_page_hears_whether_the_panel_shows_colours() {
+    let says = |colour: bool| {
+        let mut reader = Reader::new(&[(
+            HOME,
+            "<p id=p></p><script>
+               p.textContent = matchMedia('(monochrome)').matches ? 'Greys' : 'Colours';
+             </script>",
+        )]);
+        let app = reader.runner.app_mut();
+        app.plain = false;
+        app.pictures.set_colour(colour);
+        reader.open(HOME);
+        reader.text()
+    };
+    assert!(says(false).contains("Greys"));
+    assert!(says(true).contains("Colours"));
+}
+
+/// Three pages, each of which gets its name and words from its scripts.
+fn three_written_by_scripts() -> Reader {
+    let page = |name: &str, next: &str| {
+        format!(
+            "<!doctype html><title>Loading</title><div id=root></div><script>\
+             document.title = '{name}';\
+             root.innerHTML = '<h1>{name}</h1><a href=\"{next}\">On</a>';</script>"
+        )
+    };
+    let first = page("First", "/2");
+    let second = page("Second", "/3");
+    let third = page("Third", "/book.epub");
+    let mut reader = Reader::with_shelf(&[
+        (HOME, &first),
+        ("https://example.com/2", &second),
+        ("https://example.com/3", &third),
+    ]);
+    reader.runner.app_mut().plain = false;
+    reader.open(HOME);
+    reader
+}
+
+#[test]
+fn history_has_every_painted_page_once_under_the_name_its_scripts_gave_it() {
+    let mut reader = three_written_by_scripts();
+    tap(&mut reader, TargetKind::Link);
+    tap(&mut reader, TargetKind::Link);
+    let names: Vec<String> = {
+        let recent = &reader.runner.app().library.recent;
+        recent.iter().map(|place| place.title.clone()).collect()
+    };
+    assert_eq!(names[..3], ["Third", "Second", "First"], "{names:?}");
+    // The oldest of the three is opened from the list, and Back leads to
+    // where the list was opened from.
+    reader.act("recent");
+    reader.act("place-2");
+    assert!(reader.text().contains("First"), "{}", reader.text());
+    glass(&reader);
+    reader.act("back");
+    assert!(reader.text().contains("Third"), "{}", reader.text());
+    glass(&reader);
+}
+
+#[test]
+fn a_painted_page_can_be_bookmarked_and_opened_again_after_a_restart() {
+    let mut reader = three_written_by_scripts();
+    tap(&mut reader, TargetKind::Link);
+    reader.act("add-favourite");
+    let mut again = Reader::with_shelf(&[]);
+    again.store = reader.store.take();
+    again.runner = kobo_sdk::AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+    let started = again.runner.start();
+    again.serve(started);
+    let marked = &again.runner.app().library.bookmarks;
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0].title, "Second");
+    assert_eq!(marked[0].url.to_string(), "https://example.com/2");
+}
+
+#[test]
+fn a_book_linked_from_a_painted_page_is_offered_and_the_page_is_still_there_after() {
+    let mut reader = three_written_by_scripts();
+    tap(&mut reader, TargetKind::Link);
+    tap(&mut reader, TargetKind::Link);
+    tap(&mut reader, TargetKind::Link);
+    let app = reader.runner.app();
+    assert!(app.downloads.visible);
+    let offered = app.downloads.transfer.as_ref().expect("an offer");
+    assert_eq!(offered.url.to_string(), "https://example.com/book.epub");
+    assert_eq!(offered.phase, downloads::Phase::Confirm);
+    assert!(!reader.asked.iter().any(|url| url.ends_with(".epub")));
+    reader.act("download-cancel");
+    reader.act("download-done");
+    assert!(!reader.runner.app().downloads.visible);
+    assert!(reader.text().contains("Third"), "{}", reader.text());
+    glass(&reader);
+}

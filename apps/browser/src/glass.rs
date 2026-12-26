@@ -1,0 +1,486 @@
+//! A live page on the glass, painted from its own styles.
+//!
+//! The page engine says what is to be painted. This cuts it into screens,
+//! since a panel of electronic ink turns pages better than it scrolls, sends
+//! one screen at a time to be painted, and finds the element under a tap.
+
+use crate::decoder::Drawn;
+use crate::page_mode::{frame, pad_link_targets, PageMode, HANDLE};
+use kobo_paint::raster::{Bands, Painter};
+use kobo_paint::scene::Target;
+use kobo_paint::{FontBook, Scene, Window};
+use kobo_sdk::keyboard::Keyboard;
+use kobo_sdk::{action_id, ActionId, Context, DisplayMetrics, PictureLink, ScreenBuilder};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Dots of the panel to one CSS pixel when nothing is enlarged. A phone shows
+/// about as much of a page on the same size of glass.
+const DENSITY: f32 = 2.0;
+
+/// The most of a screen left empty so that nothing is cut in two. Something
+/// taller than that is cut after all.
+const EMPTY: f32 = 0.25;
+
+/// The part of a screen that a line of text is lower than. Lines are kept whole
+/// also where a picture or a box beside them has to be cut.
+const LINE: f32 = 0.1;
+
+pub(crate) struct Glass {
+    scene: Rc<Scene>,
+    /// What of the scene is where, so that a screen need not go through all.
+    bands: Bands,
+    /// Keeps the letters it has drawn for the next screen.
+    painter: RefCell<Painter>,
+    fonts: Rc<FontBook>,
+    metrics: DisplayMetrics,
+    zoom: u16,
+    /// How many times wider than the screen its window is.
+    wide: f32,
+    /// The room for the page in dots.
+    room: (u32, u32),
+    /// Dots to a CSS pixel, with the zoom.
+    scale: f32,
+    /// Where each screen begins, in CSS pixels.
+    tops: Vec<f32>,
+    screen: usize,
+}
+
+/// The width in CSS pixels a page is laid out for, and the height of a screen.
+pub(crate) fn size(metrics: &DisplayMetrics, zoom: u16) -> Option<(u32, u32)> {
+    let (width, height) = PageMode::viewport(metrics, "", zoom)?;
+    let scale = scale(zoom);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "a panel has a few thousand dots"
+    )]
+    let css = |dots: u32| (dots as f32 / scale).round() as u32;
+    Some((css(width), css(height)))
+}
+
+/// Dots of the panel to one CSS pixel at this zoom.
+pub(crate) fn dots(zoom: u16) -> f64 {
+    f64::from(scale(zoom))
+}
+
+fn scale(zoom: u16) -> f32 {
+    DENSITY * f32::from(zoom.max(25)) / 100.0
+}
+
+pub(crate) fn target_action(node: u32) -> ActionId {
+    action_id(&format!("glass-{node}"))
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "places on a panel of a few thousand dots, cut to it before"
+)]
+impl Glass {
+    pub(crate) fn new(
+        scene: Rc<Scene>,
+        fonts: Rc<FontBook>,
+        metrics: &DisplayMetrics,
+        zoom: u16,
+        wide: f32,
+    ) -> Option<Self> {
+        let room = PageMode::viewport(metrics, "", zoom)?;
+        let scale = scale(zoom) / wide;
+        let tops = cuts(&scene, room.1 as f32 / scale);
+        Some(Self {
+            bands: Bands::of(&scene),
+            painter: RefCell::new(Painter::with_drawings(Box::new(Drawn::default()))),
+            scene,
+            fonts,
+            metrics: *metrics,
+            zoom,
+            wide,
+            room,
+            scale,
+            tops,
+            screen: 0,
+        })
+    }
+
+    /// Takes over what the page looks like now and stays at the same place.
+    pub(crate) fn change(&mut self, scene: Rc<Scene>) {
+        let top = self.top();
+        self.tops = cuts(&scene, self.room.1 as f32 / self.scale);
+        self.bands = Bands::of(&scene);
+        self.scene = scene;
+        self.go_to(top);
+    }
+
+    pub(crate) fn is_for(&self, metrics: &DisplayMetrics, zoom: u16, wide: f32) -> bool {
+        self.metrics == *metrics && self.zoom == zoom && (self.wide - wide).abs() < 0.001
+    }
+    /// How far down the page the glass is, from 0 to 1.
+    pub(crate) fn part(&self) -> f32 {
+        self.top() / self.scene.size[1].max(1.0)
+    }
+    pub(crate) fn go_to_part(&mut self, part: f32) {
+        self.go_to(part * self.scene.size[1]);
+    }
+    pub(crate) fn screens(&self) -> usize {
+        self.tops.len()
+    }
+    /// Which of its screens is on the glass, from 0.
+    pub(crate) fn at(&self) -> usize {
+        self.screen
+    }
+    /// The upper edge of what is on the glass, in CSS pixels.
+    pub(crate) fn top(&self) -> f32 {
+        self.tops[self.screen]
+    }
+    #[cfg(test)]
+    pub(crate) fn scene(&self) -> &Scene {
+        &self.scene
+    }
+    pub(crate) fn scene_mut(&mut self) -> &mut Rc<Scene> {
+        &mut self.scene
+    }
+    pub(crate) fn bottom(&self) -> f32 {
+        let full = self.top() + self.room.1 as f32 / self.scale;
+        self.tops
+            .get(self.screen + 1)
+            .map_or(full, |next| next.min(full))
+    }
+
+    /// Turns to the screen that shows this height of the page.
+    pub(crate) fn go_to(&mut self, y: f32) {
+        self.screen = self
+            .tops
+            .partition_point(|top| *top <= y + 0.5)
+            .saturating_sub(1);
+    }
+    /// False at either end.
+    pub(crate) fn turn(&mut self, forward: bool) -> bool {
+        let to = if forward {
+            self.screen + 1
+        } else {
+            match self.screen.checked_sub(1) {
+                Some(to) => to,
+                None => return false,
+            }
+        };
+        if to >= self.tops.len() {
+            return false;
+        }
+        self.screen = to;
+        true
+    }
+
+    /// The element a tap on this action was meant for.
+    pub(crate) fn target(&self, action: ActionId) -> Option<&Target> {
+        self.on_screen()
+            .into_iter()
+            .map(|(target, _)| target)
+            .find(|target| target_action(target.node) == action)
+    }
+
+    /// What can be tapped on this screen, and where on it, in dots.
+    fn on_screen(&self) -> Vec<(&Target, [f32; 4])> {
+        let (top, bottom) = (self.top(), self.bottom());
+        let mut found = Vec::new();
+        for target in &self.scene.targets {
+            let [x, mut y] = target.rect.at;
+            let [w, h] = target.rect.size;
+            if target.fixed {
+                if self.screen > 0 {
+                    continue;
+                }
+                y += top;
+            } else if let Some(stick) = target.stick.filter(|_| self.screen == 0) {
+                y += stick.moved(top, bottom);
+            }
+            let (from, to) = (y.max(top), (y + h).min(bottom));
+            let (left, right) = (x.max(0.0), (x + w).min(self.room.0 as f32 / self.scale));
+            if to - from < 1.0 || right - left < 1.0 {
+                continue;
+            }
+            let dots = [left, from - top, right, to - top].map(|v| v * self.scale);
+            found.push((target, dots));
+        }
+        found
+    }
+
+    fn links(&self, height: u32) -> Vec<PictureLink> {
+        let mut links: Vec<PictureLink> = Vec::new();
+        for (target, [left, top, right, bottom]) in self.on_screen() {
+            let (x, y) = (left as u32, top as u32);
+            let right = (right.ceil() as u32).min(self.room.0);
+            let bottom = (bottom.ceil() as u32).min(height);
+            if right <= x || bottom <= y {
+                continue;
+            }
+            links.push(PictureLink {
+                action: target_action(target.node),
+                x,
+                y,
+                width: right - x,
+                height: bottom - y,
+            });
+        }
+        // The smallest first: a button within a card that can be tapped as a
+        // whole is what was meant when it is hit.
+        links.sort_by_key(|link| link.width * link.height);
+        links.truncate(kobo_ui::MAX_PICTURE_LINKS);
+        pad_link_targets(
+            &mut links,
+            self.room.0,
+            height,
+            self.metrics.pixels_per_inch,
+        );
+        links
+    }
+
+    /// How much of the page is seen above a keyboard.
+    fn seen(&self, keyboard: Option<&Keyboard>) -> u32 {
+        let (width, height) = self.room;
+        let Some(keyboard) = keyboard else {
+            return height;
+        };
+        let preview = crate::browser_chrome::address_keys(crate::browser_chrome::toolbar(
+            frame("", width, height, 0, 1, "", true),
+            100,
+            true,
+        ))
+        .keyboard(keyboard, "Go")
+        .build();
+        kobo_web_layout::picture_box(&preview, &self.metrics, HANDLE)
+            .map_or(1, |(_, room)| room.min(height).max(1))
+    }
+
+    pub(crate) fn screen(
+        &self,
+        title: &str,
+        address: &str,
+        keyboard: Option<&Keyboard>,
+    ) -> ScreenBuilder {
+        let height = self.seen(keyboard);
+        frame(
+            title,
+            self.room.0,
+            height,
+            self.screen,
+            self.screens(),
+            address,
+            keyboard.is_some(),
+        )
+        .picture_links(self.links(height))
+    }
+
+    /// Paints the screen and sends it. False when there was no room for it.
+    pub(crate) fn publish(
+        &self,
+        context: &mut Context,
+        color: bool,
+        keyboard: Option<&Keyboard>,
+    ) -> bool {
+        let (width, height) = (self.room.0, self.seen(keyboard));
+        let pixels = self.pixels(height, color);
+        let sent = if color {
+            context.put_colour_picture(HANDLE, width, height, pixels)
+        } else {
+            context.put_picture(HANDLE, width, height, pixels)
+        };
+        sent.is_some()
+    }
+
+    fn pixels(&self, height: u32, color: bool) -> Vec<u8> {
+        // What belongs to the next screen is not begun on this one.
+        let used = (((self.bottom() - self.top()) * self.scale).round() as u32).min(height);
+        let mut painter = self.painter.borrow_mut();
+        let mut data = painter
+            .paint(
+                &self.scene,
+                &self.bands,
+                &self.fonts,
+                Window {
+                    top: self.top(),
+                    width: self.room.0,
+                    height: used,
+                    scale: self.scale,
+                    fixed: self.screen == 0,
+                    // Bars that stick cost a part of every screen too.
+                    stuck: self.screen == 0,
+                    color,
+                },
+            )
+            .data;
+        let [r, g, b, _] = self.scene.ground.0;
+        let rest = (height - used) as usize * self.room.0 as usize;
+        if color {
+            data.extend([r, g, b].repeat(rest));
+        } else {
+            let grey = (u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29 + 128) >> 8;
+            data.resize(data.len() + rest, grey as u8);
+        }
+        data
+    }
+}
+
+/// Where the screens of a page begin, so that no line of text and no picture
+/// that fits on a screen is cut in two.
+fn cuts(scene: &Scene, height: f32) -> Vec<f32> {
+    let mut whole = scene.whole.clone();
+    whole.retain(|[from, to]| to - from < height * EMPTY);
+    whole.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut lines = whole.clone();
+    lines.retain(|[from, to]| to - from < height * LINE);
+    let mut tops = vec![0.0];
+    let mut top = 0.0;
+    // A page that never ends is not shown to its end either.
+    while tops.len() < 10_000 {
+        let end = top + height;
+        if end >= scene.size[1] - 0.5 {
+            break;
+        }
+        let least = end - height * EMPTY;
+        top = cut(&whole, end, least)
+            .or_else(|| cut(&lines, end, least))
+            .unwrap_or(end);
+        tops.push(top);
+    }
+    tops
+}
+
+/// The last place up to `end` that goes through none of `whole`, unless that is
+/// above `least`.
+fn cut(whole: &[[f32; 2]], end: f32, least: f32) -> Option<f32> {
+    let mut place = end;
+    // From the last that begins above the cut backwards. What it goes through
+    // moves it up, and then it may go through something else.
+    for [from, to] in whole[..whole.partition_point(|span| span[0] < end)]
+        .iter()
+        .rev()
+    {
+        if *to > place + 0.5 && *from < place {
+            place = *from;
+        }
+        if place < least {
+            return None;
+        }
+    }
+    Some(place)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kobo_paint::scene::{Color, Rect, TargetKind};
+
+    fn page(height: f32, lines: f32) -> Scene {
+        let mut whole = Vec::new();
+        let mut top = 0.0;
+        while top + lines <= height {
+            whole.push([top, top + lines * 0.8]);
+            top += lines;
+        }
+        Scene {
+            size: [536.0, height],
+            ground: Color([255; 4]),
+            whole,
+            ..Scene::default()
+        }
+    }
+    fn glass(scene: Scene) -> Glass {
+        Glass::new(
+            Rc::new(scene),
+            Rc::default(),
+            &kobo_ui::CLARA_BW_METRICS,
+            100,
+            1.0,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_page_is_cut_between_its_lines_and_nothing_is_left_out() {
+        let scene = page(5000.0, 23.0);
+        let tops = cuts(&scene, 600.0);
+        assert!(tops[0].abs() < f32::EPSILON);
+        for pair in tops.windows(2) {
+            assert!(pair[1] > pair[0] && pair[1] - pair[0] <= 600.0);
+            let cut = |span: &[f32; 2]| span[0] < pair[1] && span[1] > pair[1] + 0.5;
+            assert!(!scene.whole.iter().any(cut), "{pair:?}");
+        }
+        assert!(5000.0 - tops.last().unwrap() <= 600.5);
+    }
+
+    #[test]
+    fn something_taller_than_the_glass_does_not_stop_the_page() {
+        let mut scene = page(3000.0, 3000.0);
+        scene.whole = vec![[10.0, 2900.0]];
+        assert_eq!(cuts(&scene, 600.0), [0.0, 600.0, 1200.0, 1800.0, 2400.0]);
+    }
+
+    #[test]
+    fn a_picture_that_would_leave_much_of_a_screen_empty_is_cut_but_no_line_is() {
+        let mut scene = page(3000.0, 20.0);
+        // Three in a row lead the cut far up, one after the other.
+        scene
+            .whole
+            .extend([[330.0, 450.0], [440.0, 560.0], [550.0, 670.0]]);
+        let tops = cuts(&scene, 600.0);
+        assert!(tops[1] > 450.0, "{tops:?}");
+        for top in &tops {
+            assert!((top % 20.0).abs() < 0.01, "{tops:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_page_is_one_screen() {
+        assert_eq!(cuts(&page(100.0, 20.0), 600.0), [0.0]);
+    }
+
+    #[test]
+    fn a_tap_finds_the_element_that_is_on_the_glass_and_no_other() {
+        let mut scene = page(5000.0, 20.0);
+        let at = |node, y| Target {
+            rect: Rect {
+                at: [10.0, y],
+                size: [100.0, 18.0],
+            },
+            node,
+            kind: TargetKind::Link,
+            fixed: false,
+            stick: None,
+        };
+        scene.targets = vec![at(7, 40.0), at(8, 700.0)];
+        let mut glass = glass(scene);
+        assert!(glass.target(target_action(7)).is_some());
+        assert!(glass.target(target_action(8)).is_none());
+        assert!(glass.turn(true));
+        assert!(glass.target(target_action(7)).is_none());
+        assert_eq!(glass.target(target_action(8)).unwrap().node, 8);
+    }
+
+    #[test]
+    fn a_page_that_grows_stays_at_the_place_that_was_being_read() {
+        let mut glass = glass(page(5000.0, 20.0));
+        glass.turn(true);
+        glass.turn(true);
+        let top = glass.top();
+        glass.change(Rc::new(page(9000.0, 20.0)));
+        assert!((glass.top() - top).abs() < f32::EPSILON);
+        assert!(glass.screens() > 9);
+        // One that shrinks shows its end.
+        glass.change(Rc::new(page(700.0, 20.0)));
+        assert_eq!(glass.screen, glass.screens() - 1);
+    }
+
+    #[test]
+    fn a_screen_has_as_many_pixels_as_the_glass_even_where_the_page_was_cut_early() {
+        let glass = glass(page(5000.0, 23.0));
+        let (width, height) = glass.room;
+        assert_eq!(glass.pixels(height, false).len(), (width * height) as usize);
+        assert_eq!(
+            glass.pixels(height, true).len(),
+            (width * height * 3) as usize
+        );
+    }
+}
