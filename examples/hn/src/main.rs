@@ -1378,8 +1378,21 @@ impl Hn {
     fn memory(&self) -> kobo_read::Memory {
         self.reading
             .as_deref()
-            .map(|id| self.progress.memory(id))
+            .map(|id| self.kept_place(id))
             .unwrap_or_default()
+    }
+
+    /// Reads a kept place back without the light level kept beside it.
+    ///
+    /// Until this app could change the front light, its light button moved a
+    /// number and nothing else, and that number was saved. Obeying it now would
+    /// dim the lamp, or put it out, on opening an article. The page takes the
+    /// level the lamp is already at instead.
+    fn kept_place(&self, id: &str) -> kobo_read::Memory {
+        kobo_read::Memory {
+            light: None,
+            ..self.progress.memory(id)
+        }
     }
 
     /// Writes down where the open article has got to.
@@ -2010,6 +2023,19 @@ impl KoboApp for Hn {
     /// bar this is before reading the title.
     fn accent(&self) -> Option<kobo_sdk::Accent> {
         Some(kobo_sdk::Accent::Orange)
+    }
+
+    fn on_device_result(
+        &mut self,
+        context: &mut Context,
+        _request: kobo_sdk::DeviceRequest,
+        result: kobo_sdk::DeviceResult,
+    ) {
+        if let kobo_sdk::DeviceResult::Frontlight { percent } = result {
+            if self.book.took_light(percent) {
+                self.show(context);
+            }
+        }
     }
 
     fn on_start(&mut self, context: &mut Context) {
@@ -4687,6 +4713,47 @@ mod tests {
         assert!(fetch_for(&commands, link).is_none(), "the PDF was fetched");
         assert!(runner.app().marks.was_saved(&id));
         assert_eq!(runner.app().note.as_deref(), Some(super::SAVED_WITHOUT_PDF));
+    }
+
+    /// The light button moved a number and not the lamp before this app could
+    /// change the light, so an article may carry a level nobody ever saw.
+    #[test]
+    fn a_light_level_kept_before_the_button_worked_leaves_the_lamp_alone() {
+        let mut device = Device::default();
+        let mut runner = loaded_on(&mut device);
+        let (_, link) = open_linked(&mut runner, &mut device);
+        for _ in 0..2 {
+            let commands = runner.action(action_id("read-article"));
+            let commands = device.settle(&mut runner, commands);
+            let page = fetch_for(&commands, &link).expect("the article was asked for");
+            let commands = runner.task_outcome(page, TaskOutcome::Completed(ARTICLE.into()));
+            assert!(
+                !commands.iter().any(|command| matches!(
+                    command,
+                    Command::Device(kobo_sdk::DeviceRequest::SetFrontlight { .. })
+                )),
+                "opening an article moved the lamp"
+            );
+            for _ in 0..5 {
+                runner.action(action_id(kobo_read::action::DIMMER));
+            }
+            assert_eq!(runner.app().book.memory().unwrap().light, Some(0));
+            let commands = runner.action(ActionId::BACK);
+            device.settle(&mut runner, commands);
+        }
+    }
+
+    #[test]
+    fn an_open_article_shows_the_level_the_light_is_at() {
+        let mut device = Device::default();
+        let mut runner = loaded_on(&mut device);
+        let (_, link) = open_linked(&mut runner, &mut device);
+        let commands = runner.action(action_id("read-article"));
+        let commands = device.settle(&mut runner, commands);
+        let page = fetch_for(&commands, &link).unwrap();
+        runner.task_outcome(page, TaskOutcome::Completed(ARTICLE.into()));
+        runner.device_result(kobo_sdk::DeviceResult::Frontlight { percent: 40 });
+        assert_eq!(runner.app().book.memory().unwrap().light, Some(40));
     }
 
     #[test]

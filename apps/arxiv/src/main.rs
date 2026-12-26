@@ -894,6 +894,18 @@ struct Arxiv {
 const TOO_LONG_TO_KEEP: &str =
     "This paper is too long to keep for offline reading. Full text shows its beginning.";
 
+/// Reads a kept place back without the light level kept beside it.
+///
+/// Until this app could change the front light, its light button moved a
+/// number and nothing else, and that number was saved. Obeying it now would
+/// dim the lamp, or put it out, on opening a book. The page takes the level
+/// the lamp is already at instead.
+fn kept_place(bytes: &[u8]) -> Memory {
+    let mut place = Memory::decode(bytes);
+    place.light = None;
+    place
+}
+
 /// The store key a paper's reading position is written under.
 fn place_key(id: &str) -> String {
     format!("place.{}", key_safe(id))
@@ -3143,9 +3155,10 @@ impl KoboApp for Arxiv {
                 // A miss is the ordinary answer for a paper never opened
                 // before, and `Memory::default` is exactly the right place to
                 // start one.
-                let place = value
-                    .as_deref()
-                    .map_or_else(Memory::default, Memory::decode);
+                let mut place = value.as_deref().map_or_else(Memory::default, kept_place);
+                // The lamp was read when the paper opened, and may have answered
+                // before the place did.
+                place.light = self.book.memory().and_then(|open| open.light);
                 // Usually the place gets here first and is waiting when the
                 // paper arrives. When the paper wins the race instead, it is
                 // already open at page one, and putting it back is the whole
@@ -5037,6 +5050,46 @@ mod tests {
             3,
             "a place that lost the race was thrown away"
         );
+    }
+
+    /// The light button moved a number and not the lamp before this app could
+    /// change the light, so a place may carry a level nobody ever saw.
+    #[test]
+    fn a_light_level_kept_before_the_button_worked_leaves_the_lamp_alone() {
+        let rendering = "<article><p>A paragraph of text.</p></article>";
+        for the_place_comes_first in [true, false] {
+            let mut runner = AppRunner::new(Arxiv::default());
+            let old = StoreResult::Loaded {
+                key: place_key(&paper().id),
+                value: Some(
+                    Memory {
+                        light: Some(0),
+                        ..Memory::default()
+                    }
+                    .encode(),
+                ),
+            };
+            let mut commands = Vec::new();
+            if the_place_comes_first {
+                runner.app_mut().papers = vec![paper()];
+                runner.app_mut().open = Some(0);
+                commands.extend(runner.store_result(old.clone()));
+            }
+            commands.extend(opened_on(&mut runner, rendering));
+            commands
+                .extend(runner.device_result(kobo_sdk::DeviceResult::Frontlight { percent: 40 }));
+            if !the_place_comes_first {
+                commands.extend(runner.store_result(old));
+            }
+            assert_eq!(runner.app().book.memory().expect("open").light, Some(40));
+            assert!(
+                !commands.iter().any(|command| matches!(
+                    command,
+                    Command::Device(kobo_sdk::DeviceRequest::SetFrontlight { .. })
+                )),
+                "opening it moved the lamp"
+            );
+        }
     }
 
     /// Answers the keeper's request for its index as a reader with nothing

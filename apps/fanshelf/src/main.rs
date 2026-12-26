@@ -1,6 +1,7 @@
 //! A tap-driven, offline-after-download reader for public AO3 works.
 #[cfg(test)]
 mod collection_tests;
+mod download;
 mod library;
 mod shelf;
 use shelf::Status;
@@ -30,13 +31,17 @@ const READING_KEY: &str = "reading.v1";
 const FRESH_KEY: &str = "fresh.v1";
 const LEGACY_WORKS_KEY: &str = "works";
 const TAGS_KEY: &str = "tags.v1";
-const CHUNK: u32 = 256 * 1024;
+/// AO3 makes a download when it is asked for and sends all of it, whatever part
+/// was asked for, so one request has room for as much as the reader carries.
+const CHUNK: u32 = 4 * 1024 * 1024;
 const PAGE_BYTES: u32 = 512 * 1024;
 const FEED_BYTES: u32 = 512 * 1024;
 const MAX_EPUB: usize = 12 * 1024 * 1024;
 const UA: &str = "kobo-fanshelf/0.2.0 (+https://github.com/BandarLabs/Cobalt)";
 const LOCKED: &str =
     "Locked to AO3 members. Fanshelf has no account sign-in, so it cannot download this work.";
+const TOO_LARGE: &str = "This EPUB is too large to keep on this reader.";
+const NOT_SENT: &str = "AO3 did not send this work. Try again later.";
 /// The mark on a row for a work AO3 no longer has.
 const REMOVED: &str = "removed from AO3";
 /// What the work's own page says about it, as a sentence. Only a work with a
@@ -44,6 +49,8 @@ const REMOVED: &str = "removed from AO3";
 const GONE: &str = "AO3 no longer has this work. The copy on this reader still opens.";
 /// A work AO3 does not have, looked up or checked without a copy here.
 const NOT_FOUND: &str = "AO3 has no work at that number. It may have been taken down.";
+/// A followed tag AO3 has no page for.
+const NO_TAG: &str = "AO3 has no tag by that name.";
 const OFFLINE: &str = "This reader is not on Wi-Fi. Join Wi-Fi, then try again.";
 const SLOW_DOWN: &str = "AO3 asked Fanshelf to slow down. It waits, then carries on by itself.";
 
@@ -580,7 +587,9 @@ impl Fanshelf {
             self.tag_entry.open_with(entered);
             return;
         };
-        if self.tags.iter().any(|known| known.slug == tag.slug) {
+        // One tag has several spellings: its name, and its address on AO3.
+        let page = tag_page_url(&tag);
+        if self.tags.iter().any(|known| tag_page_url(known) == page) {
             self.view = View::Follow;
             self.message = Some("You already follow this tag.".into());
         } else if self.tags.len() >= MAX_TAGS {
@@ -1553,7 +1562,7 @@ impl Fanshelf {
 
     fn finish_epub(&mut self, context: &mut Context, work: usize, chunk: &[u8]) {
         if self.bytes.len().saturating_add(chunk.len()) > MAX_EPUB {
-            self.message = Some("This EPUB is too large to keep on this reader.".into());
+            self.message = Some(TOO_LARGE.into());
             self.download_ended(context);
             return;
         }
@@ -1573,11 +1582,37 @@ impl Fanshelf {
             self.download_ended(context);
             return;
         };
-        let mut upload = ShelfUpload::new(shelf_name(&item.id), self.bytes.clone());
+        let Some(epub) = download::as_epub(item, std::mem::take(&mut self.bytes)) else {
+            if !self.ask_for_html(context, work) {
+                self.message = Some(NOT_SENT.into());
+                self.download_ended(context);
+            }
+            return;
+        };
+        let mut upload = ShelfUpload::new(shelf_name(&item.id), epub);
         upload.start(context);
         self.upload = Some(upload);
         self.upload_work = Some(work);
         self.message = Some("Saving EPUB…".into());
+    }
+
+    /// Asks for a work's HTML file when its EPUB did not come. Says whether
+    /// there was one to ask for.
+    ///
+    /// Works saved while AO3 made EPUBs carry an EPUB's address. The new one is
+    /// kept, so this happens once a work.
+    fn ask_for_html(&mut self, context: &mut Context, work: usize) -> bool {
+        let Some(item) = self.works.get_mut(work) else {
+            return false;
+        };
+        let Some(html) = download::html_instead(&item.epub) else {
+            return false;
+        };
+        item.epub = html;
+        self.save_works(context);
+        self.bytes.clear();
+        self.enqueue(context, Request::Epub { work, offset: 0 });
+        true
     }
 
     fn start_read(&mut self, context: &mut Context, work: usize) {
@@ -1758,6 +1793,18 @@ impl Fanshelf {
     }
 }
 
+/// Reads a kept place back without the light level kept beside it.
+///
+/// Until this app could change the front light, its light button moved a
+/// number and nothing else, and that number was saved. Obeying it now would
+/// dim the lamp, or put it out, on opening a book. The page takes the level
+/// the lamp is already at instead.
+fn kept_place(bytes: &[u8]) -> Memory {
+    let mut place = Memory::decode(bytes);
+    place.light = None;
+    place
+}
+
 impl KoboApp for Fanshelf {
     fn accent(&self) -> Option<kobo_sdk::Accent> {
         Some(kobo_sdk::Accent::Cobalt)
@@ -1817,12 +1864,13 @@ impl KoboApp for Fanshelf {
                 .or(self.reading_id.as_ref())
                 .is_some_and(|id| place_key(id) == *key)
             {
-                let memory = value
-                    .as_deref()
-                    .map_or_else(Memory::default, Memory::decode);
+                let mut memory = value.as_deref().map_or_else(Memory::default, kept_place);
                 if self.loading_work.is_some() {
                     self.place = Some(memory);
                 } else {
+                    // The lamp was read when the book opened, and may have
+                    // answered before the place did.
+                    memory.light = self.book.memory().and_then(|open| open.light);
                     self.book.restore(context, memory);
                 }
             }
@@ -1866,6 +1914,19 @@ impl KoboApp for Fanshelf {
             }
         }
         self.show(context);
+    }
+
+    fn on_device_result(
+        &mut self,
+        context: &mut Context,
+        _request: kobo_sdk::DeviceRequest,
+        result: kobo_sdk::DeviceResult,
+    ) {
+        if let kobo_sdk::DeviceResult::Frontlight { percent } = result {
+            if self.book.took_light(percent) {
+                self.show(context);
+            }
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2163,9 +2224,17 @@ impl KoboApp for Fanshelf {
                     self.start_next(context);
                 }
                 TaskOutcome::Failed(TaskError::NotFound) => {
+                    if let Request::Epub { work, .. } = request {
+                        if self.ask_for_html(context, work) {
+                            self.show(context);
+                            return;
+                        }
+                    }
                     self.message = Some(match request {
                         Request::Update { work, .. } => self.taken_down(context, work).into(),
-                        _ => NOT_FOUND.into(),
+                        Request::Epub { .. } => NOT_SENT.into(),
+                        Request::TagPage { .. } | Request::Feed { .. } => NO_TAG.into(),
+                        Request::Lookup { .. } => NOT_FOUND.into(),
                     });
                     self.request_failed(context, &request);
                     self.start_next(context);
@@ -2181,6 +2250,9 @@ impl KoboApp for Fanshelf {
                     }
                     self.message = Some(match error {
                         TaskError::Offline => OFFLINE.into(),
+                        TaskError::TooLarge if matches!(request, Request::Epub { .. }) => {
+                            TOO_LARGE.into()
+                        }
                         TaskError::TooLarge => {
                             "AO3 returned more data than Fanshelf's safety limit.".into()
                         }
@@ -2692,6 +2764,20 @@ mod tests {
         assert!(!offers(&runner.app().screen(&runner.context()), "resume"));
     }
 
+    /// The light button moved a number and not the lamp before this app could
+    /// change the light, so a place may carry a level nobody ever saw.
+    #[test]
+    fn a_light_level_kept_before_the_button_worked_leaves_the_lamp_alone() {
+        let place = Memory {
+            at: 7,
+            light: Some(0),
+            ..Memory::default()
+        };
+        let kept = kept_place(&place.encode());
+        assert_eq!(kept.light, None, "the old level would be obeyed");
+        assert_eq!(kept.at, 7, "the reading place was lost with it");
+    }
+
     #[test]
     fn checking_a_downloaded_work_downloads_its_new_chapters_without_another_tap() {
         let mut runner = AppRunner::new(Fanshelf::default());
@@ -2706,16 +2792,66 @@ mod tests {
         assert_eq!(runner.app().downloading, Some(0));
         let epub = Request::Epub { work: 0, offset: 0 };
         run_until(&mut runner, &epub);
-        answer(&mut runner, b"a small epub".to_vec());
+        answer(&mut runner, b"PK\x03\x04 a small epub".to_vec());
         assert!(runner.app().upload.is_some(), "the chapters were not saved");
         runner.store_result(StoreResult::ShelfWritten {
             name: shelf_name("42"),
-            size: 12,
+            size: 17,
         });
         let app = runner.app();
         assert_eq!(app.works[0].download, DownloadState::Downloaded);
         assert_eq!(app.downloading, None);
         assert!(app.fresh.contains("42"), "new chapters lost their mark");
+    }
+
+    /// A work saved while AO3 made EPUBs still carries an EPUB's address, and
+    /// AO3 answers it with "not found" or with the work's own page.
+    #[test]
+    fn a_work_kept_with_an_epub_address_downloads_as_html_and_remembers_it() {
+        for refusal in [
+            TaskOutcome::Failed(TaskError::NotFound),
+            TaskOutcome::Completed(page(41)),
+        ] {
+            let mut runner = AppRunner::new(Fanshelf::default());
+            runner.start();
+            runner.app_mut().works = vec![work()];
+            runner.app_mut().open = Some(0);
+            runner.app_mut().view = View::Work;
+            runner.action(action_id("download"));
+            let epub = Request::Epub { work: 0, offset: 0 };
+            run_until(&mut runner, &epub);
+            let task = runner.app().task.as_ref().unwrap().0;
+            runner.task_outcome(task, refusal);
+            run_until(&mut runner, &epub);
+            assert_eq!(
+                runner.app().works[0].epub,
+                "https://archiveofourown.org/downloads/42/work.html"
+            );
+            let commands = answer(
+                &mut runner,
+                download::tests::downloaded(&[("One", "<p>1</p>"), ("Two", "<p>2</p>")]),
+            );
+            assert!(runner.app().upload.is_some(), "the work was not saved");
+            assert!(!commands.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_page_sent_in_place_of_a_work_never_replaces_the_copy_on_the_reader() {
+        let mut runner = AppRunner::new(Fanshelf::default());
+        runner.start();
+        let mut kept = work();
+        kept.download = DownloadState::Downloaded;
+        kept.epub = "https://archiveofourown.org/downloads/42/work.html".into();
+        runner.app_mut().works = vec![kept];
+        let mut context = runner.context();
+        runner.app_mut().begin_download(&mut context, 0, false);
+        answer(&mut runner, page(41));
+        let app = runner.app();
+        assert!(app.upload.is_none(), "a web page was kept as the work");
+        assert_eq!(app.message.as_deref(), Some(NOT_SENT));
+        assert_eq!(app.downloading, None);
+        assert_eq!(app.works[0].download, DownloadState::Downloaded);
     }
 
     #[test]
@@ -2763,10 +2899,10 @@ mod tests {
         );
         answer(&mut runner, page(41));
         run_until(&mut runner, &Request::Epub { work: 0, offset: 0 });
-        answer(&mut runner, b"a small epub".to_vec());
+        answer(&mut runner, b"PK\x03\x04 a small epub".to_vec());
         runner.store_result(StoreResult::ShelfWritten {
             name: shelf_name("42"),
-            size: 12,
+            size: 17,
         });
         assert_eq!(runner.app().sweep, None);
         assert_eq!(
@@ -3138,6 +3274,49 @@ mod tests {
             asked.as_deref(),
             Some(format!("{}/tags/101375/feed.atom", library::ao3_base()).as_str())
         );
+    }
+
+    #[test]
+    fn a_tag_ao3_does_not_have_is_called_a_tag_and_not_a_work() {
+        let mut runner = AppRunner::new(Fanshelf::default());
+        runner.start();
+        runner.app_mut().tags_loaded = true;
+        runner.app_mut().tags = vec![parse_tag("No Such Tag").expect("a tag")];
+        runner.action(action_id("tag-0"));
+        let task = runner
+            .app()
+            .task
+            .as_ref()
+            .expect("the page was asked for")
+            .0;
+        runner.task_outcome(task, TaskOutcome::Failed(TaskError::NotFound));
+        assert_eq!(
+            runner.app().message.as_deref(),
+            Some("AO3 has no tag by that name.")
+        );
+    }
+
+    #[test]
+    fn a_pairing_followed_by_name_is_not_followed_again_by_its_address() {
+        let name = "Elizabeth Bennet/Fitzwilliam Darcy";
+        let address = "https://archiveofourown.org/tags/Elizabeth%20Bennet*s*Fitzwilliam%20Darcy";
+        for (first, second) in [(name, address), (address, name)] {
+            let mut runner = AppRunner::new(Fanshelf {
+                view: View::Follow,
+                tags_loaded: true,
+                ..Fanshelf::default()
+            });
+            for typed in [first, second] {
+                runner.action(action_id("add-tag"));
+                runner.type_text(typed);
+            }
+            assert_eq!(runner.app().tags.len(), 1);
+            assert_eq!(runner.app().tags[0].name, name);
+            assert_eq!(
+                runner.app().message.as_deref(),
+                Some("You already follow this tag.")
+            );
+        }
     }
 
     #[test]
