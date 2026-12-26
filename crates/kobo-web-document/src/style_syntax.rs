@@ -6,7 +6,9 @@
 
 pub(crate) const MAX_BYTES: usize = 256 * 1024;
 const MAX_RULES: usize = 4096;
-const MAX_DEPTH: usize = 16;
+/// Nested grouping rules read. What a deeper one holds is never looked at, so
+/// the page view's filter stops at the same level.
+pub(crate) const MAX_DEPTH: usize = 16;
 
 /// A qualified rule and its enclosing conditional at-rules, in source order.
 #[derive(Debug, Eq, PartialEq)]

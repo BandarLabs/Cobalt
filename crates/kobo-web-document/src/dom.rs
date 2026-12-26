@@ -52,6 +52,12 @@ pub const MAX_ATTRIBUTE_LEN: usize = 64 * 1024;
 /// 512 B/node leaves roughly 6x to 8x headroom while staying proportional to the document.
 pub const ATTR_BYTES_BASE: usize = 1024 * 1024;
 pub const ATTR_BYTES_PER_NODE: usize = 512;
+/// Deepest node the page view accepts, counting `html` as zero. The XML reader
+/// and the painter both call themselves once per level, and running out of
+/// stack ends the app with nothing to catch. A nested table costs the painter
+/// the most, about 100 KB of a debug build's eight megabytes for its four
+/// levels. The deepest page in our saved corpus reaches 33.
+pub const MAX_PAGE_DEPTH: usize = 128;
 /// Barrier-B retention budget (ext parse entries): oversize resource-reference
 /// values - img[src], and link[href] NOT starting with data:text/css. (0, 0) is
 /// off and byte-identical to the default behavior; per-parse, never process-global.
@@ -354,11 +360,84 @@ impl html5ever::interface::ElemName for Name {
     }
 }
 
+/// Whether any node lies deeper than `limit`, counting the document's own
+/// children as zero. Keeps its own stack: the page it is asked about may be
+/// too deep to walk any other way.
+pub(crate) fn nests_deeper_than(nodes: &[Node], limit: usize) -> bool {
+    let mut stack: Vec<(Handle, usize)> = nodes[DOCUMENT]
+        .children
+        .iter()
+        .map(|&child| (child, 0))
+        .collect();
+    while let Some((handle, depth)) = stack.pop() {
+        if depth > limit {
+            return true;
+        }
+        stack.extend(nodes[handle].children.iter().map(|&c| (c, depth + 1)));
+    }
+    false
+}
+
+/// Whether XML source opens elements deeper than `limit`, counting the root
+/// as zero. The XML reader calls itself for every open element, so this has
+/// to be answered from the text, before the reader sees it. Anything this
+/// scan cannot follow counts as too deep, which costs only the XML reading:
+/// the caller still has the HTML parser.
+fn xml_nests_deeper_than(text: &str, limit: usize) -> bool {
+    let mut rest = text;
+    let mut open = 0_usize;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        // Markup inside these is text to the XML reader, however it looks.
+        let opaque = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+            .into_iter()
+            .find(|(start, _)| rest.starts_with(start));
+        if let Some((start, end)) = opaque {
+            let body = &rest[start.len()..];
+            let Some(length) = body.find(end) else {
+                return true;
+            };
+            rest = &body[length + end.len()..];
+            continue;
+        }
+        // A quoted attribute value may hold `>` or end in `/`.
+        let mut quote = None;
+        let Some(end) = rest.bytes().position(|byte| match (quote, byte) {
+            (None, b'>') => true,
+            (None, b'"' | b'\'') => {
+                quote = Some(byte);
+                false
+            }
+            (Some(mark), _) if mark == byte => {
+                quote = None;
+                false
+            }
+            _ => false,
+        }) else {
+            return true;
+        };
+        let tag = &rest[..end];
+        if tag.starts_with("</") {
+            open = open.saturating_sub(1);
+        } else if !tag.ends_with('/') {
+            open += 1;
+            if open > limit + 1 {
+                return true;
+            }
+        }
+        rest = &rest[end + 1..];
+    }
+    false
+}
+
 /// A declared XHTML document has XML tree-building rules. HTML repair
 /// would nest self-closing blocks and remove table parts in flex layouts.
 /// Reuse the arena's attribute and text budgets. Never resolve a DTD.
 pub(crate) fn xhtml(text: &str, limits: &crate::Limits, resources: bool) -> Option<Sink> {
     if text.len() > 512 * 1024 || !text.starts_with("<?xml ") {
+        return None;
+    }
+    if xml_nests_deeper_than(text, MAX_PAGE_DEPTH) {
         return None;
     }
     let options = roxmltree::ParsingOptions {
@@ -374,9 +453,9 @@ pub(crate) fn xhtml(text: &str, limits: &crate::Limits, resources: bool) -> Opti
     if resources {
         sink.set_resource_attr_caps(RESOURCE_ATTR_PER_VALUE, RESOURCE_ATTR_AGGREGATE);
     }
-    let mut stack = vec![(root, DOCUMENT, 0u16)];
+    let mut stack = vec![(root, DOCUMENT, 0_usize)];
     while let Some((node, parent, depth)) = stack.pop() {
-        if depth > 128 || sink.len() >= limits.max_nodes {
+        if depth > MAX_PAGE_DEPTH || sink.len() >= limits.max_nodes {
             return None;
         }
         if node.is_text() {
@@ -533,6 +612,54 @@ impl TreeSink for Sink {
             nodes[child].parent = Some(*new_parent);
         }
         nodes[*new_parent].children.extend(children);
+    }
+}
+
+#[cfg(test)]
+mod nesting_tests {
+    use super::*;
+
+    fn xhtml_page(body: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body>{body}</body></html>"
+        )
+    }
+
+    fn read_as_xml(page: &str) -> bool {
+        xhtml(page, &crate::Limits::DEFAULT, false).is_some()
+    }
+
+    #[test]
+    fn only_elements_that_stay_open_count_towards_the_depth_of_an_xml_page() {
+        let lookalikes = "<i>".repeat(MAX_PAGE_DEPTH * 2);
+        for body in [
+            format!("<!-- {lookalikes} -->"),
+            format!("<![CDATA[{lookalikes}]]>"),
+            format!("<?note {lookalikes}?>"),
+            "<br/>".repeat(MAX_PAGE_DEPTH * 2),
+            "<br class='a>b' />".repeat(MAX_PAGE_DEPTH * 2),
+            "<i title='1/'>a</i>".repeat(MAX_PAGE_DEPTH * 2),
+        ] {
+            assert!(read_as_xml(&xhtml_page(&body)), "{}", &body[..20]);
+        }
+    }
+
+    #[test]
+    fn the_scan_and_the_xml_reader_agree_on_the_deepest_page() {
+        // `html` is zero and `body` one, so this many more fit below them.
+        let fits = MAX_PAGE_DEPTH - 1;
+        let nested = |n: usize| xhtml_page(&format!("{}{}", "<i>".repeat(n), "</i>".repeat(n)));
+        assert!(!xml_nests_deeper_than(&nested(fits), MAX_PAGE_DEPTH));
+        assert!(read_as_xml(&nested(fits)));
+        assert!(xml_nests_deeper_than(&nested(fits + 1), MAX_PAGE_DEPTH));
+        assert!(!read_as_xml(&nested(fits + 1)));
+    }
+
+    #[test]
+    fn xml_the_scan_cannot_follow_is_left_to_the_html_parser() {
+        for body in ["<!-- never closed", "<![CDATA[ never closed", "<i title='"] {
+            assert!(xml_nests_deeper_than(body, MAX_PAGE_DEPTH), "{body}");
+        }
     }
 }
 
