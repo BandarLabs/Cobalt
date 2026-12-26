@@ -510,6 +510,10 @@ impl Scripted {
     }
 
     /// Gives the page a slice of time.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "what is asked for one after the other each time"
+    )]
     fn work(&mut self, context: &mut Context) -> News {
         let start = Instant::now();
         self.began.set(start);

@@ -7521,9 +7521,7 @@ fn an_article_in_reader_mode_opens_again_where_it_was_left() {
 
 #[test]
 fn reader_mode_is_only_offered_where_there_is_something_to_read() {
-    let listing: String = (0..60)
-        .map(|n| format!("<p><a href='/{n}'>Story {n}</a> and one line about it.</p>"))
-        .collect();
+    let listing = "<p><a href='/story'>A story</a> and one line about it.</p>".repeat(60);
     for (html, offered) in [
         (article_for_export(), true),
         (format!("<title>News</title><h1>News</h1>{listing}"), false),
