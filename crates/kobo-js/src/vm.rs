@@ -784,7 +784,9 @@ impl Vm {
     }
     /// Whether the time is up, for a host that waits.
     pub fn is_over_time(&self) -> bool {
-        self.watch.deadline.is_some_and(|d| crate::clock::now() >= d)
+        self.watch
+            .deadline
+            .is_some_and(|d| crate::clock::now() >= d)
     }
     /// The one place where a running script is ended from.
     #[cold]

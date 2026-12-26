@@ -14,8 +14,8 @@
 //! keep words of their own for whoever jumps between them.
 
 use crate::atom::{Atom, View};
-use crate::builtins::{self, round};
 use crate::builtins::typed::{quick_get, quick_put};
+use crate::builtins::{self, round};
 use crate::code::{Code, Op, Site, ADDS, GETTER, LEXICAL, MISSING, NO_FIELDS, OWN, R, SELF};
 use crate::data::{ElemKind, Kind};
 use crate::heap::{flag, Object, INLINE};
