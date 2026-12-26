@@ -17,7 +17,7 @@ cargo metadata --format-version 1 --all-features
 | Selected licence | Crates |
 | --- | --- |
 | Apache-2.0 | dependencies that offer Apache-2.0 as an alternative, including `image`, `jpeg-decoder`, `http`, `rustls`, `libc`, `png`, `flate2`, `ttf-parser`, and their transitive dependencies |
-| MIT | `bytes`, `byteorder-lite`, `derive_more`, `dom_query`, `dom_smoothie`, `extended`, `gjson`, `html-escape`, `memchr`, `memoffset`, `new_debug_unreachable`, `nix`, `nom`, `phf`, `phf_shared`, `precomputed-hash`, `pulldown-cmark`, `pulldown-cmark-escape`, `qrcodegen`, `rustbus`, `simd-adler32`, `vt100`, `zip` |
+| MIT | `bytes`, `byteorder-lite`, `derive_more`, `dom_query`, `dom_smoothie`, `extended`, `gjson`, `h2`, `html-escape`, `memchr`, `memoffset`, `new_debug_unreachable`, `nix`, `nom`, `phf`, `phf_shared`, `precomputed-hash`, `pulldown-cmark`, `pulldown-cmark-escape`, `qrcodegen`, `rustbus`, `simd-adler32`, `slab`, `tokio`, `tokio-util`, `tracing`, `tracing-core`, `vt100`, `zip` |
 | Apache-2.0 and ISC | `ring` |
 | ISC | `rustls-webpki`, `untrusted` |
 | BSD-3-Clause | `alloc-no-stdlib`, `alloc-stdlib`, `brotli-decompressor`, `rusty-opus`, `subtle` |
@@ -67,6 +67,13 @@ selected) and the `alloc-no-stdlib` 3.0.0 and `alloc-stdlib` 0.3.0 crates it
 takes its memory through (BSD-3-Clause). They are built without their `unsafe`
 features. The `brotli` 9.1.5 encoder (BSD-3-Clause and MIT) packs what the tests
 unpack and is in no binary.
+
+Requests that share a connection speak HTTP/2 with `h2` 0.4.19 (MIT). It brings
+`tokio` 1.55.0, `tokio-util` 0.7.19, `tracing` 0.1.44, `tracing-core` 0.1.36 and
+`slab` 0.4.12 (MIT), and `atomic-waker` 1.1.2, `fnv` 1.0.7 and `futures-sink`
+0.3.34 (MIT or Apache-2.0; Apache-2.0 is selected). Of `tokio` only the traits
+for reading and writing are built. There is no async runtime, and `tracing` is
+compiled out of release builds.
 
 ## QR code dependency
 

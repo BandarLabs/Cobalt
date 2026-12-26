@@ -21,6 +21,13 @@ httpdate = "1"
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 # Unpacks Brotli. Safe Rust as long as its `unsafe` feature stays off.
 brotli-decompressor = { version = "6.4.2", default-features = false, features = ["std"] }
+# HTTP/2, driven by hand from `shared.rs`: of `tokio` it needs the two traits it
+# reads and writes through, and nothing here starts a runtime.
+bytes = "1"
+h2 = "0.4.19"
+tokio = { version = "1", default-features = false }
+# Named only to leave out what `h2` would write to a log that nobody keeps.
+tracing = { version = "0.1", default-features = false, features = ["release_max_level_off"] }
 # The same `ring` rustls uses, named here for its SHA-256.
 ring = "0.17"
 # Where a redirect leads. The rules for addresses are longer than they look.

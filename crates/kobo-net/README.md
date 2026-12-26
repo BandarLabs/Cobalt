@@ -27,6 +27,25 @@ permits bounded entry PUTs through its server-bound token policy; other existing
 provider grants do not inherit that permission. The SDK retry helper never silently
 replays an update after an uncertain failure.
 
+## One connection for many requests
+
+A `Fetch` and a framed request offer HTTP/2 when they connect. If the server
+takes it, all of them to that host and port share the connection. It has no
+thread of its own: whichever request is waiting reads for all of them. Its
+answer is written out as an HTTP/1.1 one and then goes through the same checks
+of status, redirect, coding and size, so no rule exists twice.
+
+Anything that goes wrong before the server has answered sends the request over
+HTTP/1.1 instead, or once more if the server cannot have acted on it. A request
+that may change something is never sent a second time unless the server said
+that it had not read the first. Connections are kept apart by what their address
+was checked for, and one that is idle for a minute is closed.
+
+PUT, PATCH, plain posts, lines, streams, the relay and bodies past 64 KB stay
+on HTTP/1.1.
+
+`examples/fetch_page.rs` measures how long the files of a page take.
+
 ## Validation
 
 Run `cargo test -p kobo-net`. Local TLS fixtures verify the HTTP verb, UTF-8 body

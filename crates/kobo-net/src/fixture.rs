@@ -61,6 +61,15 @@ pub fn install(specification: &str) -> Result<(), TaskError> {
     ENDPOINTS.set(endpoints).map_err(|_| TaskError::Denied)
 }
 
+/// Forgets every connection that is kept, and which hosts have turned out not
+/// to offer one that can be shared, so that tests in one process start alike.
+pub fn forget_hosts() {
+    super::shared::forget();
+    if let Ok(mut idle) = super::IDLE.lock() {
+        idle.clear();
+    }
+}
+
 fn parse_specification(specification: &str) -> Result<Vec<Endpoint>, TaskError> {
     let mut endpoints = Vec::new();
     for part in specification.split(',') {

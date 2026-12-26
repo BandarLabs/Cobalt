@@ -37,10 +37,13 @@ pub mod pem;
 pub mod refusal;
 pub mod serve;
 pub mod sha256;
+mod shared;
 
 pub use exchanged::{Asking, Exchanged, Verb};
 pub use lines::{LineStreamAction, LineStreamOwner, LineStreams, MAX_RETAINED_STREAMS};
 pub use refusal::Refusal;
+pub use shared::is_shared;
+use shared::Lost;
 
 use kobo_protocol::{TaskError, MAX_TASK_URL_LEN};
 use moment::Moment;
@@ -1152,6 +1155,29 @@ impl Method<'_> {
         }
     }
 
+    /// What is sent behind the head, if anything is.
+    fn body(&self) -> Option<&[u8]> {
+        match self {
+            Self::Get { .. } => None,
+            Self::Body { body, .. } => Some(body),
+            Self::Framed(asking) => Some(asking.body.as_bytes()).filter(|body| !body.is_empty()),
+        }
+    }
+
+    /// Whether this may go over a connection that others share.
+    ///
+    /// The files of a page do. A stream of lines holds its connection for as
+    /// long as it is listened to. A write to a service, which goes out once
+    /// and may be answered minutes later, keeps one of its own as well: there
+    /// is only ever one of them at a time, so there is nothing to gain.
+    fn shares(&self) -> bool {
+        match self {
+            Self::Get { streaming, .. } => !streaming,
+            Self::Framed(_) => true,
+            Self::Body { .. } => false,
+        }
+    }
+
     /// What the application asked for in a frame, if this is one.
     fn framed(&self) -> Option<Verb> {
         match self {
@@ -2056,7 +2082,16 @@ fn request(
     // worse failure than the one being recovered from.
     // Public requests must never borrow a socket opened without the check.
     let reusable = reach != Reach::Public && method.repeats();
-    if reusable {
+    let cancelled = || cancel.load(Ordering::SeqCst);
+    let mut opened = None;
+    if reach != Reach::Public && method.shares() {
+        match request_shared(address, method, max_bytes, reach, &cancelled) {
+            Ok(response) => return Ok(response),
+            Err(NotShared::Failed(error)) => return Err(error),
+            Err(NotShared::Alone(held)) => opened = held,
+        }
+    }
+    if reusable && opened.is_none() {
         if let Some((mut held, patience)) = take_idle(address, reach) {
             match exchange(&mut held, address, method, max_bytes, patience, cancel) {
                 Ok((response, again)) => {
@@ -2070,8 +2105,10 @@ fn request(
             }
         }
     }
-    let cancelled = || cancel.load(Ordering::SeqCst);
-    let mut held = connect(address, reach, &cancelled)?;
+    let mut held = match opened {
+        Some(held) => *held,
+        None => connect(address, reach, &cancelled)?,
+    };
     match exchange(
         &mut held,
         address,
@@ -2093,6 +2130,40 @@ fn request(
     }
 }
 
+/// How often a request is given to a shared connection. The first may be one
+/// that its server was about to close.
+const SHARED_ATTEMPTS: usize = 2;
+
+/// Why a request was not answered over a shared connection.
+enum NotShared {
+    Failed(TaskError),
+    /// It has to go over a connection of its own, which may be open already.
+    Alone(Option<Box<Held>>),
+}
+
+/// Sends a request over the connection that everything to its host shares.
+fn request_shared(
+    address: &Address,
+    method: &Method<'_>,
+    max_bytes: u32,
+    reach: Reach,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, NotShared> {
+    for _ in 0..SHARED_ATTEMPTS {
+        let line = match shared::way(address, reach, cancelled).map_err(NotShared::Failed)? {
+            shared::Way::Shared(line) => line,
+            shared::Way::Alone(held) => return Err(NotShared::Alone(held)),
+        };
+        match line.ask(address, method, max_bytes, cancelled) {
+            Ok(response) => return Ok(response),
+            Err(Lost::Real(error)) => return Err(NotShared::Failed(error)),
+            Err(Lost::Elsewhere) => break,
+            Err(Lost::Again) => {}
+        }
+    }
+    Err(NotShared::Alone(None))
+}
+
 /// Opens a socket to `address`.
 ///
 /// Name resolution runs in a fixed-size service because the standard resolver
@@ -2104,10 +2175,18 @@ fn connect(
     reach: Reach,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Held, TaskError> {
+    connect_with(tls_config()?, address, reach, cancelled)
+}
+
+fn connect_with(
+    config: Arc<rustls::ClientConfig>,
+    address: &Address,
+    reach: Reach,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Held, TaskError> {
     if cancelled() {
         return Err(TaskError::TimedOut);
     }
-    let config = tls_config()?;
     let name = address
         .host
         .clone()
@@ -2538,12 +2617,7 @@ fn send_request<T: Write>(
             WriteFailure::Cancelled | WriteFailure::TimedOut => Failed::Real(TaskError::TimedOut),
         }
     })?;
-    let body = match method {
-        Method::Get { .. } => None,
-        Method::Body { body, .. } => Some(*body),
-        Method::Framed(asking) => Some(asking.body.as_bytes()).filter(|body| !body.is_empty()),
-    };
-    if let Some(body) = body {
+    if let Some(body) = method.body() {
         let body_deadline = Instant::now() + RESPONSE_TIMEOUT;
         write_all_cancellable(tls, body, body_deadline, cancelled).map_err(
             |error| match error {
