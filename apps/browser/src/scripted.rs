@@ -234,7 +234,7 @@ struct Asked {
 }
 
 /// What a slice of time led to.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) enum News {
     /// Nothing to show.
     Nothing,
@@ -251,6 +251,22 @@ pub(crate) enum News {
     Reload,
     /// Steps through the history, back when less than zero.
     Travel(i32),
+}
+// A form may have a password in it, and whoever writes down what went wrong
+// need not have it.
+impl std::fmt::Debug for News {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Nothing => f.write_str("Nothing"),
+            Self::Page(page) => write!(f, "Page({} bytes)", page.len()),
+            Self::Look => f.write_str("Look"),
+            Self::Go(url) => write!(f, "Go({url})"),
+            Self::Post(url, _, body) => write!(f, "Post({url}, {} bytes)", body.len()),
+            Self::Files => f.write_str("Files"),
+            Self::Reload => f.write_str("Reload"),
+            Self::Travel(steps) => write!(f, "Travel({steps})"),
+        }
+    }
 }
 
 #[expect(

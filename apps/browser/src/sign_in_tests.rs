@@ -197,7 +197,9 @@ pub(super) fn site(asking: &Asking<'_>, url: &str) -> Option<(u16, Vec<String>, 
                 ty => format!("<input id=f type={ty}>"),
             };
             page(&format!(
-                "<style>label{{display:block}}input,select{{width:100%}}</style><p>Fill in</p>
+                "<style>label{{display:block;margin:18px 0 6px}}
+                input,select,textarea{{width:100%;box-sizing:border-box;padding:10px;
+                border:1px solid #555;border-radius:6px;min-height:46px}}</style><p>Fill in</p>
                 <label>Field {field}</label><p>That is all</p>"
             ))
         }
@@ -482,4 +484,12 @@ fn a_finger_on_any_kind_of_field_opens_what_it_is_filled_in_with() {
         let filling = reader.runner.app().filling.as_ref();
         assert!(filling.is_some_and(|f| f.control.node == node), "{ty}");
     }
+}
+
+#[test]
+fn a_form_on_its_way_does_not_show_what_is_in_it_to_whoever_writes_down_errors() {
+    let url = Url::parse("https://shop.example/sign-in").unwrap();
+    let news = scripted::News::Post(url, FORM.into(), format!("word={SECRET}"));
+    let shown = format!("{news:?}");
+    assert!(shown.contains("shop.example") && !shown.contains("Sesame"));
 }
