@@ -5162,6 +5162,12 @@ impl KoboApp for Browser {
         request: kobo_sdk::DeviceRequest,
         result: kobo_sdk::DeviceResult,
     ) {
+        if let kobo_sdk::DeviceResult::Frontlight { percent } = result {
+            if self.downloads.book.took_light(percent) {
+                self.show(context);
+            }
+            return;
+        }
         let mut colour_changed = false;
         if request == kobo_sdk::DeviceRequest::ReadIdentity {
             if let kobo_sdk::DeviceResult::Identity(identity) = result {

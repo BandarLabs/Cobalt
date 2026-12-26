@@ -1,5 +1,6 @@
 //! Radio settings implemented entirely through the public SDK.
 
+use kobo_app_store::published::{self, Published};
 use kobo_json::Value;
 use kobo_policy::zones::{Zone, REGIONS, ZONES};
 use kobo_sdk::keyboard::{Keyboard, Pressed};
@@ -136,7 +137,10 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// for both, because on a reader the two are one question: how long the
 /// charge lasts depends on how soon it sleeps.
 const POWER_AND_BATTERY: &str = "Battery & sleep";
-/// Where releases are published.
+/// The listing of releases, asked when the addresses in
+/// [`kobo_app_store::published`] did not lead to one. That module says why it
+/// is not the first place to look. The runtime's own background check looks
+/// in the same two places in the same order.
 const RELEASES: &str = "https://api.github.com/repos/BandarLabs/Cobalt/releases/latest";
 /// Only the newest few releases, because a hundred of them is a megabyte and
 /// a half of assets a reader downloads over their own Wi-Fi to learn one
@@ -590,6 +594,13 @@ enum UpdateFlow {
         release: Release,
         manifest: Vec<u8>,
     },
+    /// The release is newer and verified, and what it changes is being
+    /// fetched. A stable release found by its own address comes without that.
+    Describing {
+        version: String,
+        url: String,
+        sha256: String,
+    },
     Ready {
         version: String,
         url: String,
@@ -608,6 +619,16 @@ enum UpdateFlow {
     /// is the one the owner can fix from here, so it gets the way to do it.
     Offline,
     Failed(String),
+}
+
+/// Where a check looks for the newest release, in the order they are tried.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum UpdateSource {
+    /// The pages releases are downloaded from.
+    #[default]
+    Downloads,
+    /// The JSON listing of releases.
+    Listing,
 }
 
 /// Which row a failure belongs to.
@@ -814,6 +835,8 @@ struct Settings {
     address: Option<String>,
     update: UpdateFlow,
     update_task: Option<TaskId>,
+    /// Where the check under way is looking. See [`Settings::check_failed`].
+    update_source: UpdateSource,
     /// What the runtime updates on its own, once it has answered. `None`
     /// until the first reply, so the switches are drawn from a real answer
     /// rather than a guess that a tap would then contradict.
@@ -1384,7 +1407,8 @@ impl Settings {
                 .unwrap_or_else(|| "Not checked yet".to_owned()),
             UpdateFlow::Checking { .. }
             | UpdateFlow::Manifest { .. }
-            | UpdateFlow::ManifestSignature { .. } => "Checking".to_owned(),
+            | UpdateFlow::ManifestSignature { .. }
+            | UpdateFlow::Describing { .. } => "Checking".to_owned(),
             UpdateFlow::UpToDate { .. } => "Up to date".to_owned(),
             UpdateFlow::Ahead { .. } => "Newer than this channel".to_owned(),
             UpdateFlow::Ready { version, .. } => format!("{version} available"),
@@ -1450,7 +1474,8 @@ impl Settings {
             }
             UpdateFlow::Checking { .. }
             | UpdateFlow::Manifest { .. }
-            | UpdateFlow::ManifestSignature { .. } => {
+            | UpdateFlow::ManifestSignature { .. }
+            | UpdateFlow::Describing { .. } => {
                 return screen
                     .splash(
                         Some(Glyph::Refresh),
@@ -2882,29 +2907,81 @@ impl Settings {
         context.device().read_warmth();
     }
 
-    /// Asks GitHub what the newest published release is. Nothing is
-    /// downloaded beyond the release description until the reader chooses to
-    /// install.
+    /// Finds out what the newest published release is. Nothing is downloaded
+    /// beyond the release description until the reader chooses to install.
     fn check_for_update(&mut self, context: &mut Context) {
+        self.update_source = UpdateSource::Downloads;
+        self.look_for_release(context);
+    }
+
+    /// Asks the place `update_source` names what the newest release is.
+    fn look_for_release(&mut self, context: &mut Context) {
         let Some(channel) = self.update_channel else {
             self.update =
                 UpdateFlow::Failed("Update preferences are still loading. Try again.".to_owned());
             return;
         };
-        self.update = UpdateFlow::Checking { channel };
-        self.update_task = context.spawn(Task::Fetch {
-            url: match channel {
-                UpdateChannel::Stable => RELEASES,
-                UpdateChannel::Beta => BETA_RELEASES,
+        let (url, max_bytes) = match (self.update_source, channel) {
+            (UpdateSource::Downloads, UpdateChannel::Stable) => {
+                (published::NEWEST_STABLE_MANIFEST, 64 * 1024)
             }
-            .to_owned(),
+            (UpdateSource::Downloads, UpdateChannel::Beta) => {
+                (published::RELEASE_FEED, published::RELEASE_FEED_LIMIT)
+            }
+            (UpdateSource::Listing, UpdateChannel::Stable) => (RELEASES, release_window(channel)),
+            (UpdateSource::Listing, UpdateChannel::Beta) => {
+                (BETA_RELEASES, release_window(channel))
+            }
+        };
+        self.fetch_for_update(context, url, max_bytes, UpdateFlow::Checking { channel });
+    }
+
+    /// Starts one fetch of the check, which is then at `next`.
+    fn fetch_for_update(
+        &mut self,
+        context: &mut Context,
+        url: &str,
+        max_bytes: u32,
+        next: UpdateFlow,
+    ) {
+        self.update_task = context.spawn(Task::Fetch {
+            url: url.to_owned(),
             offset: 0,
-            max_bytes: release_window(channel),
+            max_bytes,
             credential: None,
             headers: Vec::new(),
         });
-        if self.update_task.is_none() {
-            self.update = UpdateFlow::Failed(NO_NETWORK_ALLOWED.to_owned());
+        self.update = if self.update_task.is_none() {
+            UpdateFlow::Failed(NO_NETWORK_ALLOWED.to_owned())
+        } else {
+            next
+        };
+    }
+
+    /// Takes a step of the check that did not work out. The first time, the
+    /// whole check is made again from the listing. Only the second time is
+    /// the owner told, and then with `failure`.
+    ///
+    /// Without Wi-Fi there is nothing to try a second time. A verified
+    /// release that only lacks its description is offered without one.
+    fn check_failed(&mut self, context: &mut Context, failure: UpdateFlow) {
+        if let UpdateFlow::Describing {
+            version,
+            url,
+            sha256,
+        } = self.update.clone()
+        {
+            self.update = UpdateFlow::Ready {
+                version,
+                url,
+                sha256,
+                notes: Vec::new(),
+            };
+        } else if self.update_source == UpdateSource::Listing || failure == UpdateFlow::Offline {
+            self.update = failure;
+        } else {
+            self.update_source = UpdateSource::Listing;
+            self.look_for_release(context);
         }
     }
 
@@ -2985,65 +3062,106 @@ impl Settings {
     fn took_update_reply(&mut self, context: &mut Context, bytes: &[u8]) {
         let body = String::from_utf8_lossy(bytes);
         match self.update.clone() {
-            UpdateFlow::Checking { channel } => match latest_release(&body, channel) {
-                Err(reason) => self.update = UpdateFlow::Failed(reason),
-                Ok(release) if release.newer_than(VERSION) => {
-                    self.update_task = context.spawn(Task::Fetch {
-                        url: release.manifest.clone(),
-                        offset: 0,
-                        max_bytes: 64 * 1024,
-                        credential: None,
-                        headers: Vec::new(),
-                    });
-                    self.update = if self.update_task.is_none() {
-                        UpdateFlow::Failed(NO_NETWORK_ALLOWED.to_owned())
-                    } else {
-                        UpdateFlow::Manifest { release }
-                    };
+            UpdateFlow::Checking { channel } => {
+                let found = match self.update_source {
+                    UpdateSource::Downloads => published_release(&body, channel),
+                    UpdateSource::Listing => latest_release(&body, channel),
+                };
+                match found {
+                    Err(reason) => self.check_failed(context, UpdateFlow::Failed(reason)),
+                    Ok(release) if release.newer_than(VERSION) => {
+                        let url = release.manifest.clone();
+                        self.fetch_for_update(
+                            context,
+                            &url,
+                            64 * 1024,
+                            UpdateFlow::Manifest { release },
+                        );
+                    }
+                    Ok(release) if release.older_than(VERSION) => {
+                        self.update = UpdateFlow::Ahead {
+                            latest: release.version,
+                        };
+                    }
+                    Ok(release) => {
+                        self.update = UpdateFlow::UpToDate {
+                            latest: release.version,
+                        };
+                    }
                 }
-                Ok(release) if release.older_than(VERSION) => {
-                    self.update = UpdateFlow::Ahead {
-                        latest: release.version,
-                    };
-                }
-                Ok(release) => {
-                    self.update = UpdateFlow::UpToDate {
-                        latest: release.version,
-                    };
-                }
-            },
+            }
             UpdateFlow::Manifest { release } => {
-                self.update_task = context.spawn(Task::Fetch {
-                    url: release.signature.clone(),
-                    offset: 0,
-                    max_bytes: 1024,
-                    credential: None,
-                    headers: Vec::new(),
-                });
-                self.update = if self.update_task.is_none() {
-                    UpdateFlow::Failed(NO_NETWORK_ALLOWED.to_owned())
-                } else {
+                let url = release.signature.clone();
+                self.fetch_for_update(
+                    context,
+                    &url,
+                    1024,
                     UpdateFlow::ManifestSignature {
                         release,
                         manifest: bytes.to_vec(),
-                    }
-                };
+                    },
+                );
             }
             UpdateFlow::ManifestSignature { release, manifest } => {
-                self.update = match verified_device_digest(&release, &manifest, &body) {
-                    Some(sha256) => UpdateFlow::Ready {
-                        version: release.version,
-                        url: release.archive,
-                        sha256,
-                        notes: release.notes,
-                    },
-                    None => UpdateFlow::Failed(
-                        "The update could not be verified, so it was not installed. Try again later."
-                            .to_owned(),
+                match verified_device_digest(&release, &manifest, &body) {
+                    Some(sha256) => self.offer(context, release, sha256),
+                    None => self.check_failed(
+                        context,
+                        UpdateFlow::Failed(
+                            "The update could not be verified, so it was not installed. Try again later."
+                                .to_owned(),
+                        ),
                     ),
+                }
+            }
+            UpdateFlow::Describing {
+                version,
+                url,
+                sha256,
+            } => {
+                let notes = published::stable_description(&body, &version)
+                    .map(|description| release_notes::parse(&description))
+                    .unwrap_or_default();
+                self.update = UpdateFlow::Ready {
+                    version,
+                    url,
+                    sha256,
+                    notes,
                 };
             }
             _ => {}
+        }
+    }
+
+    /// Offers a verified release, after fetching what it changes if the way
+    /// it was found did not bring that along.
+    fn offer(&mut self, context: &mut Context, release: Release, sha256: String) {
+        let Release {
+            version,
+            archive: url,
+            notes,
+            ..
+        } = release;
+        if self.update_source == UpdateSource::Downloads
+            && self.update_channel == Some(UpdateChannel::Stable)
+        {
+            self.fetch_for_update(
+                context,
+                published::RELEASE_FEED,
+                published::RELEASE_FEED_LIMIT,
+                UpdateFlow::Describing {
+                    version,
+                    url,
+                    sha256,
+                },
+            );
+        } else {
+            self.update = UpdateFlow::Ready {
+                version,
+                url,
+                sha256,
+                notes,
+            };
         }
     }
 
@@ -4051,10 +4169,13 @@ impl KoboApp for Settings {
             self.update_task = None;
             match outcome {
                 TaskOutcome::Completed(bytes) => self.took_update_reply(context, &bytes),
-                TaskOutcome::Failed(TaskError::Offline) => self.update = UpdateFlow::Offline,
-                TaskOutcome::Failed(error) => {
-                    self.update = UpdateFlow::Failed(check_failure_words(error).to_owned());
+                TaskOutcome::Failed(TaskError::Offline) => {
+                    self.check_failed(context, UpdateFlow::Offline);
                 }
+                TaskOutcome::Failed(error) => self.check_failed(
+                    context,
+                    UpdateFlow::Failed(check_failure_words(error).to_owned()),
+                ),
                 TaskOutcome::Cancelled => self.update = UpdateFlow::Idle,
             }
             self.show(context);
@@ -4133,7 +4254,7 @@ const fn failure_words(error: DeviceError) -> &'static str {
     }
 }
 
-/// Why asking GitHub for the newest release failed, with what to do.
+/// Why asking for the newest release failed, with what to do.
 const fn check_failure_words(error: TaskError) -> &'static str {
     match error {
         TaskError::Offline => "This reader is not on Wi-Fi. Join a network, then check again.",
@@ -4143,7 +4264,12 @@ const fn check_failure_words(error: TaskError) -> &'static str {
         TaskError::RateLimited(_) => {
             "The update server asked this reader to wait. Try again in an hour."
         }
-        TaskError::Denied | TaskError::NoCredential | TaskError::Unauthorized => NO_NETWORK_ALLOWED,
+        // Cobalt itself refused the request. A server that refuses it says
+        // Unauthorized, and is not Settings being kept off the network.
+        TaskError::Denied => NO_NETWORK_ALLOWED,
+        TaskError::NoCredential | TaskError::Unauthorized => {
+            "The update server refused to answer. Try again later."
+        }
         TaskError::NotFound | TaskError::TooLarge => {
             "The list of updates could not be read. Try again later."
         }
@@ -4288,6 +4414,29 @@ fn numbers(version: &str) -> Option<(u64, u64, u64)> {
 
 fn archive_name(version: &str) -> String {
     format!("cobalt-{version}-KoboRoot.tgz")
+}
+
+/// Reads the newest release from what the first way of looking brings: the
+/// signed manifest of the newest stable release, or the feed of releases.
+///
+/// The manifest is read here for its version alone. It is fetched again from
+/// the release's own folder and checked there with its signature.
+fn published_release(body: &str, channel: UpdateChannel) -> Result<Release, String> {
+    let (found, description) = match channel {
+        UpdateChannel::Stable => kobo_app_store::ReleaseManifest::parse(body.as_bytes())
+            .ok()
+            .and_then(|manifest| Published::at(published::STABLE_TAG, &manifest.version))
+            .map(|found| (found, String::new())),
+        UpdateChannel::Beta => published::newest_beta(body),
+    }
+    .ok_or_else(|| "The update server sent something that is not an update.".to_owned())?;
+    Ok(Release {
+        version: found.version,
+        archive: found.archive,
+        manifest: found.manifest,
+        signature: found.signature,
+        notes: release_notes::parse(&description),
+    })
 }
 
 /// Reads the selected GitHub release feed down to the two URLs this device
@@ -5395,6 +5544,177 @@ mod tests {
     #[test]
     fn the_release_archive_name_is_device_neutral() {
         assert_eq!(super::archive_name("9.9.9"), "cobalt-9.9.9-KoboRoot.tgz");
+    }
+
+    /// Settings on the update screen of a reader on `channel`.
+    fn ready_to_check(channel: UpdateChannel) -> kobo_sdk::AppRunner<Settings> {
+        kobo_sdk::AppRunner::new(Settings {
+            view: View::Update,
+            auto_update: Some((true, true)),
+            update_channel: Some(channel),
+            ..Settings::default()
+        })
+    }
+
+    /// The one fetch among `commands`, and the address it asks.
+    fn asked(commands: &[kobo_sdk::Command]) -> (kobo_sdk::TaskId, String) {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                kobo_sdk::Command::Spawn {
+                    task,
+                    work: super::Task::Fetch { url, .. },
+                } => Some((*task, url.clone())),
+                _ => None,
+            })
+            .expect("a fetch")
+    }
+
+    fn feed_naming(tag: &str) -> Vec<u8> {
+        format!(
+            "<feed><entry><id>tag:github.com,2008:Repository/1/{tag}</id>\
+             <content type=\"html\">&lt;ul&gt;&lt;li&gt;&lt;strong&gt;Light.&lt;/strong&gt; \
+             It isn&amp;#39;t lost.&lt;/li&gt;&lt;/ul&gt;</content></entry></feed>"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_check_looks_where_downloads_are_and_reads_the_listing_only_when_that_fails() {
+        use kobo_sdk::{TaskError, TaskOutcome};
+        for (channel, first, second) in [
+            (
+                UpdateChannel::Stable,
+                super::published::NEWEST_STABLE_MANIFEST,
+                super::RELEASES,
+            ),
+            (
+                UpdateChannel::Beta,
+                super::published::RELEASE_FEED,
+                super::BETA_RELEASES,
+            ),
+        ] {
+            for failure in [
+                TaskOutcome::Failed(TaskError::Unreachable),
+                TaskOutcome::Failed(TaskError::RateLimited(3600)),
+                TaskOutcome::Completed(b"<html>Sign in to Hotel Wi-Fi</html>".to_vec()),
+            ] {
+                let mut runner = ready_to_check(channel);
+                let (task, url) = asked(&runner.action(action_id(super::CHECK)));
+                assert_eq!(url, first);
+                let (task, url) = asked(&runner.task_outcome(task, failure.clone()));
+                assert_eq!(url, second, "{failure:?}");
+                assert_eq!(
+                    runner.app().update,
+                    super::UpdateFlow::Checking { channel },
+                    "the owner is not told while there is a way left"
+                );
+                runner.task_outcome(task, TaskOutcome::Failed(TaskError::Unreachable));
+                assert!(
+                    matches!(runner.app().update, super::UpdateFlow::Failed(_)),
+                    "{:?}",
+                    runner.app().update
+                );
+                // Checking again starts from the first place again.
+                let (_, url) = asked(&runner.action(action_id(super::CHECK)));
+                assert_eq!(url, first);
+            }
+        }
+    }
+
+    #[test]
+    fn a_release_that_cannot_be_verified_is_looked_for_once_more_and_never_offered() {
+        use kobo_sdk::TaskOutcome;
+        let folder = "https://github.com/BandarLabs/Cobalt/releases/download/beta-v99.0.0";
+        let mut runner = ready_to_check(UpdateChannel::Beta);
+        let (task, _) = asked(&runner.action(action_id(super::CHECK)));
+        let (task, url) =
+            asked(&runner.task_outcome(task, TaskOutcome::Completed(feed_naming("beta-v99.0.0"))));
+        assert_eq!(url, format!("{folder}/cobalt-host-manifest.txt"));
+        let (task, url) =
+            asked(&runner.task_outcome(task, TaskOutcome::Completed(b"manifest".to_vec())));
+        assert_eq!(url, format!("{folder}/cobalt-host-manifest.txt.sig"));
+        let (task, url) =
+            asked(&runner.task_outcome(task, TaskOutcome::Completed(b"signature".to_vec())));
+        assert_eq!(url, super::BETA_RELEASES);
+        let listing = format!(
+            "[{}]",
+            release_json("99.0.0", true).replace(
+                r#""tag_name":"v"#,
+                r#""prerelease":true,"tag_name":"beta-v"#
+            )
+        );
+        let (task, _) =
+            asked(&runner.task_outcome(task, TaskOutcome::Completed(listing.into_bytes())));
+        let (task, _) =
+            asked(&runner.task_outcome(task, TaskOutcome::Completed(b"manifest".to_vec())));
+        runner.task_outcome(task, TaskOutcome::Completed(b"signature".to_vec()));
+        let super::UpdateFlow::Failed(said) = &runner.app().update else {
+            panic!("{:?}", runner.app().update);
+        };
+        assert!(said.contains("could not be verified"), "{said}");
+    }
+
+    #[test]
+    fn without_wifi_a_check_stops_at_once_and_says_so() {
+        use kobo_sdk::{TaskError, TaskOutcome};
+        let mut runner = ready_to_check(UpdateChannel::Beta);
+        let (task, _) = asked(&runner.action(action_id(super::CHECK)));
+        runner.task_outcome(task, TaskOutcome::Failed(TaskError::Offline));
+        assert_eq!(runner.app().update, super::UpdateFlow::Offline);
+    }
+
+    #[test]
+    fn a_verified_stable_release_is_offered_with_or_without_its_description() {
+        use kobo_sdk::{TaskError, TaskOutcome};
+        let release = || super::Release {
+            version: "99.0.0".to_owned(),
+            archive: "https://example.test/KoboRoot.tgz".to_owned(),
+            manifest: String::new(),
+            signature: String::new(),
+            notes: Vec::new(),
+        };
+        for (reply, changes) in [
+            (TaskOutcome::Completed(feed_naming("v99.0.0")), 1),
+            (TaskOutcome::Completed(feed_naming("v98.0.0")), 0),
+            (TaskOutcome::Failed(TaskError::Unreachable), 0),
+            (TaskOutcome::Failed(TaskError::Offline), 0),
+        ] {
+            let mut context = kobo_sdk::Context::default();
+            let mut settings = Settings {
+                update_channel: Some(UpdateChannel::Stable),
+                ..Settings::default()
+            };
+            settings.offer(&mut context, release(), "a".repeat(64));
+            let (task, url) = asked(context.commands());
+            assert_eq!(url, super::published::RELEASE_FEED);
+            kobo_sdk::KoboApp::on_task(&mut settings, &mut context, task, reply.clone());
+            let super::UpdateFlow::Ready { version, notes, .. } = &settings.update else {
+                panic!("{reply:?} left {:?}", settings.update);
+            };
+            assert_eq!(version, "99.0.0");
+            assert_eq!(notes.len(), changes, "{reply:?}");
+            if let Some(note) = notes.first() {
+                assert_eq!(note.lead, "Light");
+                assert_eq!(note.detail, "It isn't lost.");
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_that_refuses_is_not_called_settings_being_kept_off_the_network() {
+        use super::{check_failure_words, TaskError, NO_NETWORK_ALLOWED};
+        assert_eq!(check_failure_words(TaskError::Denied), NO_NETWORK_ALLOWED);
+        for error in [
+            TaskError::Unauthorized,
+            TaskError::NoCredential,
+            TaskError::RateLimited(3600),
+            TaskError::NotFound,
+        ] {
+            let said = check_failure_words(error);
+            assert_ne!(said, NO_NETWORK_ALLOWED, "{error:?}");
+            assert!(said.contains("Try again"), "{said}");
+        }
     }
 
     #[test]

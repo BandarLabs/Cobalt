@@ -35,6 +35,7 @@ A news brief that keeps loading while you use other apps.
 - `network`: fetches stories and articles.
 - `scheduled-wake`: asks to wake the reader each morning to fetch the brief.
   Readers refuse this for now, and Brief refreshes when you open it instead.
+- `frontlight-control`: the light button on a reading page.
 
 ## Development
 

@@ -10,6 +10,7 @@
 mod bundle;
 mod error;
 mod model;
+pub mod published;
 mod release;
 mod signing;
 

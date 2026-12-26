@@ -52,7 +52,7 @@ export const panels = [
     title: "Receive Files",
     tasks: [
       actions("receive", "Receive files", {
-        source: { label: "From app", options: ["books", "chat", "draft", "habits", "inkling", "stash", "todo", "verses"] },
+        source: { label: "From app", options: ["books", "chat", "draft", "habits", "inkling", "todo", "verses"] },
         output: output(),
       }),
     ],

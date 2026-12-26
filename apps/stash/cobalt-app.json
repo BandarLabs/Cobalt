@@ -4,8 +4,8 @@
   "short_label": "Stash",
   "summary": "Read and tag Web Clipper articles. Sync changes from your computer.",
   "page_description": "Send your Web Clipper folder to your Kobo and sync read status and new tags back to your notes.",
-  "version": "0.1.1",
-  "release_notes": "Preview and sync read status and new tags with kobo stash sync. A full queue keeps earlier changes and asks you to sync.",
+  "version": "0.1.2",
+  "release_notes": "Stash no longer adds Stash sync text files to My Books. kobo stash sync is the way to collect changes.",
   "glyph": "note",
   "capabilities": [],
   "setup": {

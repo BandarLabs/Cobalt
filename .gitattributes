@@ -6,6 +6,8 @@
 apps/browser/tests/corpus/*.html -text
 crates/kobo-web-document/tests/fixtures/**/*.html -text
 crates/kobo-web-document/tests/wpt/html5lib/*.dat -text
+# A published release's signed manifest: a changed line ending breaks its signature.
+crates/kobo-app-store/tests/releases/* -text
 # Compare snapshots byte for byte with Rust's LF output on every platform.
 apps/browser/tests/corpus/expected/* text eol=lf
 crates/kobo-web-document/tests/fixtures/*.ir text eol=lf

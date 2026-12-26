@@ -37,8 +37,7 @@ fn matches_source(revision: &str, hash: &str) -> bool {
     revision.split('.').next() == Some(hash)
 }
 
-// Read the committed queue rather than an export that may still be
-// publishing (or may belong to a previous, since undone edit).
+// The committed queue is the only record of the reader's changes.
 fn snapshot(target: &Target) -> Result<Vec<u8>, String> {
     let limit = kobo_sdk::MAX_STORE_VALUE;
     let bytes = match target {
@@ -129,9 +128,14 @@ fn prepare(
         if !seen.insert(name) {
             return Err(invalid.into());
         }
+        // Nothing else shows what a skipped change was, so each report
+        // carries it. A tag-only edit's read state is not a change.
+        let tag_only = row.get("tag_only").is_some_and(|v| v == true);
+        let wanted = describe((!tag_only).then_some(read), &tags);
         let Ok(index) = notes.binary_search_by(|(path, _)| path.as_str().cmp(name)) else {
-            plan.conflicts
-                .push(format!("{name:?} is missing or outside this folder"));
+            plan.conflicts.push(format!(
+                "{name:?} is missing or outside this folder ({wanted})"
+            ));
             continue;
         };
         let (path, raw) = &mut notes[index];
@@ -140,8 +144,9 @@ fn prepare(
             .get(name)
             .filter(|n| matches_source(&n.source, &fingerprint))
         else {
-            plan.conflicts
-                .push(format!("{path:?} changed or has no matching push"));
+            plan.conflicts.push(format!(
+                "{path:?} changed or has no matching push ({wanted})"
+            ));
             continue;
         };
         // A second sync before the app returns to the foreground may see
@@ -150,34 +155,26 @@ fn prepare(
             .into_iter()
             .filter(|tag| !old.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
             .collect();
-        let tag_only = row.get("tag_only").is_some_and(|v| v == true);
         let toggle = (!tag_only && old.read != read).then_some(read);
         if toggle.is_none() && additions.is_empty() {
             continue;
         }
         if row["source"].as_str() != Some(old.source.as_str()) {
             plan.conflicts
-                .push(format!("{path:?} was edited on an older copy"));
+                .push(format!("{path:?} was edited on an older copy ({wanted})"));
             continue;
         }
 
         match merge(raw, toggle, &additions) {
             Ok(after) => {
-                let mut details = Vec::new();
-                if let Some(value) = toggle {
-                    details.push(format!("read: {value}"));
-                }
-                for tag in additions {
-                    details.push(format!("+{tag:?}"));
-                }
                 plan.changes.push(Change {
                     path: path.clone(),
                     before: std::mem::replace(raw, after.clone()),
                     after,
-                    details: details.join(", "),
+                    details: describe(toggle, &additions),
                 });
             }
-            Err(reason) => plan.conflicts.push(format!("{path:?} {reason}")),
+            Err(reason) => plan.conflicts.push(format!("{path:?} {reason} ({wanted})")),
         }
     }
     Ok(plan)
@@ -206,10 +203,18 @@ impl Plan {
             eprintln!("Skipped {reason}");
         }
         if !self.conflicts.is_empty() {
-            return Err("Review skipped changes with kobo export --app stash --out DIR. Reopen Stash after syncing.".into());
+            return Err("Make the skipped changes by hand, sync again, then reopen Stash.".into());
         }
         Ok(())
     }
+}
+
+fn describe(read: Option<bool>, tags: &[&str]) -> String {
+    read.map(|value| format!("read: {value}"))
+        .into_iter()
+        .chain(tags.iter().map(|tag| format!("+{tag:?}")))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn replace(root: &Path, change: &Change) -> std::io::Result<()> {
@@ -421,6 +426,7 @@ mod tests {
         for (name, fingerprint) in [("../A.md", &hash[..]), (path, ""), (path, "old")] {
             let plan = prepare(root, &mut notes, &previous, queue(name, fingerprint)).unwrap();
             assert_eq!(plan.conflicts.len(), 1);
+            assert!(plan.conflicts[0].ends_with(r#"(read: true, +"one")"#));
             assert_eq!(notes[0].1, raw);
         }
         notes[0].1 = raw.replace("false", "true");

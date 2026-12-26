@@ -542,7 +542,7 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
     /// Books is built into Cobalt, so it isn't in apps installed. Inkling
     /// exports its result directly. The other apps publish SDK offers.
     public static func exportSources(installed: [String]) -> [String] {
-        ["books"] + ["chat", "draft", "habits", "inkling", "stash", "todo", "verses"].filter(installed.contains)
+        ["books"] + ["chat", "draft", "habits", "inkling", "todo", "verses"].filter(installed.contains)
     }
 
     /// Setup examples come from the catalogue. Match known tools only.

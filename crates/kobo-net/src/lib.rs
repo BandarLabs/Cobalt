@@ -358,6 +358,16 @@ pub fn split_response(response: &[u8], max_bytes: u32) -> Result<Response<'_>, T
         // can do something about. A catalogue behind a subscription answers
         // exactly this, and reporting it as "not found" sent them looking for
         // a book rather than for a login.
+        //
+        // A host that counts requests may say 403 where 429 is meant. Its
+        // headers tell the two apart: nothing left of the allowance, or a
+        // time to come back. Said as a refusal, that reached the owner as
+        // Settings not being allowed to use the network.
+        403 if header(headers, "retry-after").is_some()
+            || header(headers, "x-ratelimit-remaining").is_some_and(|left| left.trim() == "0") =>
+        {
+            Err(TaskError::RateLimited(retry_after_seconds(headers)))
+        }
         401 | 403 => Err(TaskError::Unauthorized),
         429 => Err(TaskError::RateLimited(retry_after_seconds(headers))),
         // A server that has broken is not a host answering "no". NotFound is
@@ -3099,6 +3109,29 @@ mod tests {
                 split_response(&response, CEILING),
                 Err(TaskError::NotFound),
                 "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_403_from_a_host_that_counts_requests_is_a_wait_and_not_a_refusal() {
+        for headers in [
+            "X-RateLimit-Limit: 60\r\nX-RateLimit-Remaining: 0\r\n",
+            "Retry-After: 60\r\n",
+        ] {
+            let response = format!("HTTP/1.1 403 Forbidden\r\n{headers}Content-Length: 0\r\n\r\n");
+            assert_eq!(
+                split_response(response.as_bytes(), CEILING),
+                Err(TaskError::RateLimited(60)),
+                "{headers}"
+            );
+        }
+        for headers in ["", "X-RateLimit-Remaining: 41\r\n"] {
+            let response = format!("HTTP/1.1 403 Forbidden\r\n{headers}Content-Length: 0\r\n\r\n");
+            assert_eq!(
+                split_response(response.as_bytes(), CEILING),
+                Err(TaskError::Unauthorized),
+                "{headers}"
             );
         }
     }

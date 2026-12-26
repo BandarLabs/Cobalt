@@ -65,7 +65,7 @@ struct ReaderToolTests {
         store.settlePanels()
         store.panels.installed.value = ["parser", "frame"]
         #expect(store.readerTools == [.receive, .frame, .parser, .access])
-        #expect(PanelApp.exportSources(installed: ["draft", "fieldbook", "deck", "inkling"]) == ["books", "draft", "inkling"])
+        #expect(PanelApp.exportSources(installed: ["draft", "fieldbook", "deck", "inkling", "stash"]) == ["books", "draft", "inkling"])
     }
 
     @Test("A new pad asks for confirmation and keeps a command in one argument")
@@ -217,7 +217,7 @@ extension ReaderToolTests {
         let suffix = ["--reader", reader]
         #expect(PanelApp.setupTool("kobo stash sync DIR --dry-run") == .stash)
         #expect(PanelApp.shown(for: ["stash"]) == [.stash])
-        #expect(PanelApp.exportSources(installed: ["stash"]) == ["books", "stash"])
+        #expect(PanelApp.exportSources(installed: ["stash"]) == ["books"])
         #expect(StashAction.preview.command(folder: folder, reader: reader).arguments ==
                 ["stash", "sync", folder.path, "--dry-run"] + suffix)
         #expect(StashAction.sync.command(folder: folder, reader: reader).arguments ==

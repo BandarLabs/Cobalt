@@ -4790,6 +4790,9 @@ fn download_stream_saves_before_explicit_open_and_preserves_the_page() {
     let commands = r.action(action_id("download-open"));
     store.pump(&mut r, commands);
     assert!(r.app().downloads.book.is_open());
+    // The page shows the level the light is at, not a number of its own.
+    r.device_result(kobo_sdk::DeviceResult::Frontlight { percent: 40 });
+    assert_eq!(r.app().downloads.book.memory().unwrap().light, Some(40));
     r.action(ActionId::BACK);
     assert!(!r.app().downloads.book.is_open());
     r.action(action_id("download-done"));

@@ -4,11 +4,12 @@
   "short_label": "Library",
   "summary": "Browse and read books from your calibre-web library. Needs an account.",
   "page_description": "Browse a public or private OPDS library, download EPUBs and continue reading offline. Library is an unofficial OPDS client and is not affiliated with or endorsed by the calibre-web or calibre projects.",
-  "version": "0.1.19",
-  "release_notes": "Show large photographs in books. They were left out before.",
+  "version": "0.1.20",
+  "release_notes": "The front light button on a reading page now changes the light. It used to change only the number. The app asks for one new permission for this.",
   "glyph": "books",
   "capabilities": [
-    "network"
+    "network",
+    "frontlight-control"
   ],
   "setup": {
     "steps": [

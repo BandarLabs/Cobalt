@@ -66,6 +66,7 @@ Cobalt reflowed the text and scaled the plot for the screen.
 ## Permissions
 
 - `network`: fetches listings, papers and figures from arXiv.
+- `frontlight-control`: the light button on a reading page.
 
 ## Development
 
