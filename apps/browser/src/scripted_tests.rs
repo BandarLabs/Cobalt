@@ -16,7 +16,13 @@ pub(super) struct Reader {
     asleep: std::collections::HashSet<kobo_sdk::TaskId>,
     /// A file that is not sent before [`Reader::send_late`].
     pub(super) late: Option<&'static str>,
-    on_their_way: Vec<kobo_sdk::TaskId>,
+    on_their_way: Vec<(kobo_sdk::TaskId, Task)>,
+    /// Sites that answer in place of the files, and what they have heard.
+    pub(super) sites: Option<jar::tests::Log>,
+    /// Its Cobalt is an older one, which knows no exchanges.
+    pub(super) refuses_exchanges: bool,
+    /// Every request that Browse has handed to Cobalt.
+    pub(super) sent: Vec<Task>,
     /// One that nobody ever answers for.
     pub(super) never: Option<&'static str>,
     /// How often a page has let Browse see to its events and wanted to go on
@@ -31,6 +37,10 @@ impl Reader {
     pub(super) fn new(files: &[(&'static str, &str)]) -> Self {
         let mut runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
         runner.start();
+        // As most readers have it: what can be sent with cookies is.
+        let kept = scripted::Kept::default();
+        kept.cookies().opened(None);
+        runner.app_mut().kept = kept;
         Self {
             runner,
             files: files
@@ -43,6 +53,9 @@ impl Reader {
             asleep: std::collections::HashSet::new(),
             late: None,
             on_their_way: Vec::new(),
+            sites: None,
+            refuses_exchanges: false,
+            sent: Vec::new(),
             never: None,
             pauses: 0,
             interrupts: false,
@@ -99,7 +112,7 @@ impl Reader {
                 // A task keeps its place until its end has been confirmed.
                 (Command::Cancel(task), _) => {
                     let was_out = self.on_their_way.len();
-                    self.on_their_way.retain(|t| *t != task);
+                    self.on_their_way.retain(|t| t.0 != task);
                     if self.asleep.remove(&task) || self.on_their_way.len() < was_out {
                         let over = self.runner.task_outcome(task, TaskOutcome::Cancelled);
                         queue.extend(over);
@@ -113,6 +126,9 @@ impl Reader {
                 }
                 _ => continue,
             };
+            if matches!(work, Task::Fetch { .. } | Task::Post { .. }) {
+                self.sent.push(work.clone());
+            }
             let outcome = match work {
                 Task::Sleep { seconds: 0 } if !self.interrupts => {
                     self.pauses += 1;
@@ -122,20 +138,36 @@ impl Reader {
                     self.asleep.insert(task);
                     continue;
                 }
+                Task::Post { ref headers, .. }
+                    if self.refuses_exchanges && headers.iter().any(jar::tests::is_exchange) =>
+                {
+                    TaskOutcome::Failed(TaskError::Denied)
+                }
                 Task::Fetch { .. } if self.offline => TaskOutcome::Failed(TaskError::Offline),
-                Task::Fetch { url, .. } if self.never == Some(url.as_str()) => continue,
-                Task::Fetch { url, .. } if self.late == Some(url.as_str()) => {
-                    self.on_their_way.push(task);
+                Task::Fetch { ref url, .. } | Task::Post { ref url, .. }
+                    if self.never == Some(url.as_str()) =>
+                {
                     continue;
                 }
-                Task::Fetch { url, .. } | Task::Post { url, .. } => {
+                Task::Post { ref headers, .. }
+                    if self.offline && headers.iter().any(jar::tests::is_exchange) =>
+                {
+                    TaskOutcome::Failed(TaskError::Offline)
+                }
+                Task::Fetch { ref url, .. } | Task::Post { ref url, .. }
+                    if self.late == Some(url.as_str()) =>
+                {
+                    self.on_their_way.push((task, work));
+                    continue;
+                }
+                Task::Fetch { ref url, .. } | Task::Post { ref url, .. } => {
                     self.asked.push(url.clone());
-                    self.files
-                        .iter()
-                        .find(|f| f.0 == url)
-                        .map_or(TaskOutcome::Failed(TaskError::NotFound), |f| {
-                            TaskOutcome::Completed(f.1.clone())
-                        })
+                    if let Some(heard) = &self.sites {
+                        jar::tests::cobalt(&work, heard)
+                    } else {
+                        let file = self.files.iter().find(|f| f.0 == url);
+                        jar::tests::answer(&work, file.map(|f| &*f.1))
+                    }
                 }
                 _ => continue,
             };
@@ -149,8 +181,8 @@ impl Reader {
         let url = self.late.take().expect("a late file");
         let bytes = self.files.iter().find(|f| f.0 == url).expect("a file");
         let bytes = bytes.1.clone();
-        for task in std::mem::take(&mut self.on_their_way) {
-            let outcome = TaskOutcome::Completed(bytes.clone());
+        for (task, work) in std::mem::take(&mut self.on_their_way) {
+            let outcome = jar::tests::answer(&work, Some(&bytes));
             let commands = self.runner.task_outcome(task, outcome);
             self.serve(commands);
         }

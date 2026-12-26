@@ -194,9 +194,9 @@ fn a_field_on_a_painted_page_opens_the_keyboard_with_what_it_says() {
     let mut reader = painted(&[(HOME, "<form><input name=q value=moon></form>")]);
     tap(&mut reader, TargetKind::Entry);
     let app = reader.runner.app();
-    assert!(app.form_entry.is_open());
-    assert_eq!(app.form_entry.text(), "moon");
-    reader.act("kb.cancel");
+    let filling = app.filling.as_ref().expect("a keyboard");
+    assert_eq!(filling.seen(), "moon");
+    reader.act("fill-close");
     glass(&reader);
 }
 
@@ -673,4 +673,19 @@ fn a_book_linked_from_a_painted_page_is_offered_and_the_page_is_still_there_afte
     assert!(!reader.runner.app().downloads.visible);
     assert!(reader.text().contains("Third"), "{}", reader.text());
     glass(&reader);
+}
+
+#[test]
+fn a_button_within_a_card_is_what_a_finger_on_it_presses() {
+    let mut reader = painted(&[(
+        HOME,
+        "<style>a{display:block;padding:40px}</style>
+         <a href=/story>A story <button id=save>Save</button></a>
+         <script>save.onclick = e => e.preventDefault()</script>",
+    )]);
+    let app = reader.runner.app_mut();
+    let save = app.scripted.as_mut().and_then(|p| p.by_id("save"));
+    let save = save.expect("a button");
+    let glass = app.glass.as_ref().expect("a painted page");
+    assert_eq!(glass.finger_on(save), Some(save));
 }

@@ -415,23 +415,6 @@ pub fn entries(form: &Form) -> Vec<(u32, kobo_page::fill::Entry)> {
         .collect()
 }
 
-/// Where the control with this number is: its form, and its place in it.
-pub fn find_control(blocks: &[Block], node: u32) -> Option<(usize, usize)> {
-    forms(blocks).iter().enumerate().find_map(|(index, form)| {
-        let field = form.fields.iter().position(|field| {
-            let (Field::Text { name, .. }
-            | Field::TextArea { name, .. }
-            | Field::Checkbox { name, .. }
-            | Field::Select { name, .. }) = field
-            else {
-                return false;
-            };
-            kobo_page::fill::unmark_name(name).is_some_and(|(number, _)| number == node)
-        })?;
-        Some((index, field))
-    })
-}
-
 /// Whether there is one thing to write in the form and nothing else to fill
 /// in, so that Return can only mean to send it.
 pub fn asks_one_thing(form: &Form) -> bool {
@@ -473,6 +456,8 @@ pub(super) enum Target {
     Get(kobo_web_document::Url),
     Review(usize, Option<usize>),
     Post(kobo_web_document::Url, String),
+    /// One that is written in another way than most forms, which it names.
+    Written(kobo_web_document::Url, String, String),
 }
 
 pub(super) fn post_target(form: &Form, selected: Option<usize>) -> Option<Target> {

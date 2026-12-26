@@ -1,0 +1,1022 @@
+//! Filling in the controls of a painted page.
+//!
+//! The page stays in front, as it does while an address is typed: the field is
+//! above it with what is typed, and the keyboard is below. What is not typed,
+//! such as a day or a colour, is picked from a screen of its own. The engine
+//! says what a control is, so that this does not depend on what the document
+//! as text knows of it.
+
+use crate::address_with_caret;
+use crate::inline_field::InlineField;
+use kobo_page::control::{wipe, Choice, Control, Keys, Kind};
+use kobo_page::dates;
+use kobo_page::fill::Entry;
+use kobo_sdk::keyboard::{Keyboard, Typing};
+use kobo_sdk::{action_id, ActionId, CellTone, DisplayMetrics, FieldKind, RowState, ScreenBuilder};
+use kobo_ui::Glyph;
+
+/// What an action has come to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Did {
+    /// It was meant for something else.
+    Nothing,
+    /// The same control, looking another way.
+    Changed,
+    /// The control is done with.
+    Over(Vec<(u32, Entry)>, Then),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Then {
+    /// Back to the page.
+    Stay,
+    /// The next field of the form.
+    Next(u32),
+    /// The Return key: the form goes off.
+    Send,
+}
+
+pub(crate) struct Filling {
+    pub(crate) control: Control,
+    what: What,
+    /// What the page has to say about what is there now.
+    complaint: Option<String>,
+}
+enum What {
+    Typed(Typed),
+    Days(Days),
+    Clock(Clock),
+    /// A year whose months are shown.
+    Months(i32),
+    Slider(f64),
+    Colors,
+    Options(Options),
+    NoFiles,
+}
+struct Options {
+    all: Vec<Choice>,
+    /// Several may be chosen.
+    several: bool,
+    /// How many there are on a screen, and which screen is in front.
+    size: usize,
+    page: usize,
+}
+
+/// Text with the keyboard for it.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each says one thing about how the text is shown"
+)]
+struct Typed {
+    field: InlineField,
+    secret: bool,
+    /// The dots have been taken away from a password.
+    open: bool,
+    /// The letter before the caret has just been typed and can still be seen.
+    fresh: bool,
+    lines: bool,
+}
+impl Drop for Typed {
+    fn drop(&mut self) {
+        if self.secret {
+            self.field.wipe();
+        }
+    }
+}
+/// A month, or the years to choose one from.
+struct Days {
+    year: i32,
+    /// From 0.
+    month: u32,
+    years: bool,
+    /// A time belongs to it, which comes next.
+    then: Option<(u32, u32)>,
+}
+struct Clock {
+    /// The day it belongs to, as the page writes it.
+    day: Option<String>,
+    hour: u32,
+    minute: u32,
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const DAY: f64 = 86_400_000.0;
+/// Years on one screen.
+const YEARS: i32 = 24;
+const COLORS: [(&str, &str); 18] = [
+    ("Black", "#000000"),
+    ("Dark grey", "#555555"),
+    ("Grey", "#808080"),
+    ("Light grey", "#c0c0c0"),
+    ("White", "#ffffff"),
+    ("Brown", "#8b4513"),
+    ("Dark red", "#8b0000"),
+    ("Red", "#ff0000"),
+    ("Pink", "#ffc0cb"),
+    ("Orange", "#ffa500"),
+    ("Yellow", "#ffff00"),
+    ("Light green", "#90ee90"),
+    ("Green", "#008000"),
+    ("Teal", "#008080"),
+    ("Light blue", "#add8e6"),
+    ("Blue", "#0000ff"),
+    ("Dark blue", "#00008b"),
+    ("Purple", "#800080"),
+];
+
+fn kind_of(keys: Keys) -> FieldKind {
+    match keys {
+        Keys::Number | Keys::Phone => FieldKind::Number,
+        Keys::Email | Keys::Address => FieldKind::Address,
+        Keys::Text | Keys::Search => FieldKind::Text,
+    }
+}
+
+impl Filling {
+    /// `today` is in milliseconds, by the reader's clock.
+    pub(crate) fn new(control: Control, today: Option<f64>, metrics: &DisplayMetrics) -> Self {
+        let what = What::for_control(&control, today, metrics);
+        Self {
+            control,
+            what,
+            complaint: None,
+        }
+    }
+    pub(crate) fn with_complaint(mut self, why: String) -> Self {
+        self.complain(why);
+        self
+    }
+
+    /// The keyboard, for what is typed.
+    pub(crate) fn keyboard(&self) -> Option<&Keyboard> {
+        match &self.what {
+            What::Typed(t) => Some(t.field.keyboard()),
+            _ => None,
+        }
+    }
+    /// Whether a letter of a password can be seen that is to go soon.
+    pub(crate) fn shows_a_letter(&self) -> bool {
+        matches!(&self.what, What::Typed(t) if t.secret && t.fresh && !t.open)
+    }
+    /// Has this said below the field, or nothing.
+    pub(crate) fn complain(&mut self, why: String) {
+        self.complaint = Some(why).filter(|w| !w.is_empty());
+    }
+    /// Puts the dots back, as the reader is about to be put down.
+    pub(crate) fn cover(&mut self) {
+        if let What::Typed(t) = &mut self.what {
+            (t.open, t.fresh) = (false, false);
+        }
+    }
+    /// Whether this is a box for one letter that has just been given it. Codes
+    /// are asked for in a row of such, and the page goes on to the next by
+    /// itself.
+    pub(crate) fn has_filled_its_box(&self) -> bool {
+        let What::Typed(t) = &self.what else {
+            return false;
+        };
+        let one = self.control.longest == Some(1) && t.field.text().chars().count() == 1;
+        one && t.field.text() != self.control.value
+    }
+    pub(crate) fn hide_the_letter(&mut self) {
+        if let What::Typed(t) = &mut self.what {
+            t.fresh = false;
+        }
+    }
+    /// What has been typed so far goes to the page, as when somebody taps
+    /// elsewhere. Nothing is picked that way.
+    pub(crate) fn leave(self) -> Vec<(u32, Entry)> {
+        match &self.what {
+            What::Typed(t) => vec![(self.control.node, Entry::Text(t.field.text().to_owned()))],
+            _ => Vec::new(),
+        }
+    }
+
+    pub(crate) fn press(&mut self, action: ActionId, held: &str) -> Did {
+        let is = |name: &str| action == action_id(name);
+        let node = self.control.node;
+        if is("fill-close") || is("kb.cancel") || action == ActionId::BACK || is("back") {
+            if let What::Days(d) = &mut self.what {
+                if std::mem::take(&mut d.years) {
+                    return Did::Changed;
+                }
+            }
+            let kept = match &self.what {
+                What::Typed(t) => vec![(node, Entry::Text(t.field.text().to_owned()))],
+                _ => Vec::new(),
+            };
+            return Did::Over(kept, Then::Stay);
+        }
+        if is("fill-clear") {
+            return Did::Over(vec![(node, Entry::Text(String::new()))], Then::Stay);
+        }
+        if let What::Typed(t) = &mut self.what {
+            let did = t.press(action, held, &self.control);
+            if did == Did::Changed {
+                self.complaint = None;
+            }
+            return did;
+        }
+        let text = |t: String| Did::Over(vec![(node, Entry::Text(t))], Then::Stay);
+        match &mut self.what {
+            What::Days(d) => match d.press(action) {
+                Pick::Nothing => Did::Nothing,
+                Pick::Changed => Did::Changed,
+                Pick::Day(day) => {
+                    let ms = day_number(d.year, d.month, day) * DAY;
+                    let day = if self.control.kind == Kind::Week {
+                        dates::week_text(monday(ms))
+                    } else {
+                        dates::date_text(ms)
+                    };
+                    let Some(day) = day else { return Did::Changed };
+                    let Some((hour, minute)) = d.then else {
+                        return text(day);
+                    };
+                    let day = Some(day);
+                    self.what = What::Clock(Clock { day, hour, minute });
+                    Did::Changed
+                }
+            },
+            What::Clock(c) => {
+                if is("fill-set") {
+                    let time = format!("{:02}:{:02}", c.hour, c.minute);
+                    return text(match &c.day {
+                        Some(day) => format!("{day}T{time}"),
+                        None => time,
+                    });
+                }
+                c.press(action)
+            }
+            What::Months(year) => {
+                if let Some(month) = (0..12).find(|m| is(&format!("fill-month-{m}"))) {
+                    return text(format!("{year:04}-{:02}", month + 1));
+                }
+                let step = i32::from(is("fill-later")) - i32::from(is("fill-earlier"));
+                *year = (*year + step).clamp(1, 9999);
+                changed(step != 0)
+            }
+            What::Slider(value) => {
+                if is("fill-set") {
+                    return text(number(*value));
+                }
+                let step = f64::from(i8::from(is("fill-more")) - i8::from(is("fill-less")));
+                if step != 0.0 {
+                    *value = self.control.at_step(*value + step * self.control.stride());
+                    return Did::Changed;
+                }
+                let mark = (0..5).find(|m| is(&format!("fill-mark-{m}")));
+                if let Some(m) = mark {
+                    *value = self.control.mark(m);
+                }
+                changed(mark.is_some())
+            }
+            What::Colors => {
+                if is("fill-code") {
+                    self.what = What::Typed(Typed::new(&self.control));
+                    return Did::Changed;
+                }
+                let found = (0..COLORS.len()).find(|i| is(&format!("fill-color-{i}")));
+                found.map_or(Did::Nothing, |i| text(COLORS[i].1.into()))
+            }
+            What::Options(o) => o.press(action),
+            What::NoFiles | What::Typed(_) => Did::Nothing,
+        }
+    }
+
+    // ---- How it looks ----
+
+    /// What the page calls the control, or what it is when it does not say.
+    fn title(&self) -> String {
+        if !self.control.label.is_empty() {
+            return self.control.label.clone();
+        }
+        match self.control.kind {
+            Kind::Secret(_) => "Password",
+            Kind::Line(Keys::Email) => "Email",
+            Kind::Line(Keys::Phone) => "Phone",
+            Kind::Line(Keys::Number) => "Number",
+            Kind::Line(Keys::Search) => "Search",
+            Kind::Line(_) | Kind::Lines | Kind::Editor => "Text",
+            Kind::Date => "Choose a day",
+            Kind::DateTime => "Choose a day and time",
+            Kind::Month => "Choose a month",
+            Kind::Week => "Choose a week",
+            Kind::Time => "Choose a time",
+            Kind::Range => "Choose a value",
+            Kind::Color => "Choose a colour",
+            Kind::Choice { .. } => "Choose",
+            Kind::File => "File",
+        }
+        .into()
+    }
+    /// What stands above the page while something is typed.
+    pub(crate) fn above(&self, builder: ScreenBuilder) -> ScreenBuilder {
+        let What::Typed(t) = &self.what else {
+            return builder;
+        };
+        let mut builder = builder.top_bar(self.title());
+        if t.secret {
+            let label = if t.open {
+                "Hide password"
+            } else {
+                "Show password"
+            };
+            builder = builder.top_bar_action("fill-show", label);
+        } else if t.lines {
+            builder = builder.top_bar_action("fill-line", "New line");
+        }
+        let builder = builder.top_bar_glyph("fill-close", "Close keyboard", Glyph::Close);
+        let builder = if t.lines {
+            builder.text(t.last_lines())
+        } else {
+            let shown = address_with_caret(&t.shown());
+            builder.field("fill-value", shown, self.control.hint.clone())
+        };
+        match &self.complaint {
+            Some(why) => builder.secondary(why.clone()),
+            None => builder,
+        }
+    }
+    /// What stands below the page: keys to move with, and the keyboard.
+    pub(crate) fn below(&self, builder: ScreenBuilder, can_paste: bool) -> ScreenBuilder {
+        let What::Typed(t) = &self.what else {
+            return builder;
+        };
+        let mut keys: Vec<(&str, &str)> = Vec::new();
+        if t.field.keyboard().kind() == FieldKind::Address {
+            keys.push(("fill-com", ".com"));
+        }
+        keys.extend([
+            ("kb.home", "|<"),
+            ("kb.left", "<"),
+            ("kb.right", ">"),
+            ("kb.end", ">|"),
+        ]);
+        if can_paste {
+            keys.push(("fill-paste", "Paste"));
+        }
+        let columns = u8::try_from(keys.len()).unwrap_or(6);
+        builder
+            .fill()
+            .grid(columns, false, keys)
+            .keyboard(t.field.keyboard(), self.enter())
+    }
+    /// What the Return key says, which is what it does.
+    fn enter(&self) -> &'static str {
+        match self.control.enter.as_deref() {
+            Some("next") if self.control.next.is_some() => return "Next",
+            Some("send") => return "Send",
+            Some("search") => return "Search",
+            Some("done") => return "Done",
+            Some("go") => return "Go",
+            _ => {}
+        }
+        match (self.control.kind, self.control.next) {
+            (Kind::Lines | Kind::Editor | Kind::Color, _) => "Done",
+            (_, Some(_)) => "Next",
+            (Kind::Line(Keys::Search), _) => "Search",
+            _ => "Go",
+        }
+    }
+    /// The screen of what is not typed.
+    pub(crate) fn picker(&self) -> ScreenBuilder {
+        let builder = |name: &str| {
+            ScreenBuilder::new(name)
+                .top_bar(self.title())
+                .top_bar_glyph("fill-close", "Close", Glyph::Close)
+        };
+        match &self.what {
+            What::Days(d) => d.screen(builder("browser-day"), &self.control),
+            What::Clock(c) => c.screen(builder("browser-time"), &self.control),
+            What::Months(year) => {
+                let builder = builder("browser-month")
+                    .stepper(
+                        format!("{year}"),
+                        "fill-earlier",
+                        Glyph::Previous,
+                        "fill-later",
+                        Glyph::Next,
+                    )
+                    .grid_with_selection(
+                        3,
+                        false,
+                        MONTHS.iter().enumerate().map(|(i, month)| {
+                            let is = format!("{year:04}-{:02}", i + 1) == self.control.value;
+                            (format!("fill-month-{i}"), *month, is)
+                        }),
+                    );
+                self.clearable(builder)
+            }
+            What::Slider(value) => {
+                let c = &self.control;
+                let (low, high) = c.ends();
+                let marks: Vec<f64> = (0..5).map(|m| c.mark(m)).collect();
+                let part = (value - low) / (high - low).max(f64::MIN_POSITIVE);
+                builder("browser-value")
+                    .stepper(
+                        number(*value),
+                        "fill-less",
+                        Glyph::Minus,
+                        "fill-more",
+                        Glyph::Plus,
+                    )
+                    .stepper_ends(*value > low, *value < high)
+                    .stepper_track(percent(part))
+                    .grid_with_selection(
+                        5,
+                        false,
+                        marks.iter().enumerate().map(|(i, m)| {
+                            let is = (m - value).abs() < f64::EPSILON;
+                            (format!("fill-mark-{i}"), number(*m), is)
+                        }),
+                    )
+                    .primary_button("fill-set", "Done")
+            }
+            What::Colors => builder("browser-color")
+                .grid_with_selection(
+                    3,
+                    false,
+                    COLORS.iter().enumerate().map(|(i, (name, code))| {
+                        let is = self.control.value.eq_ignore_ascii_case(code);
+                        (format!("fill-color-{i}"), *name, is)
+                    }),
+                )
+                .button("fill-code", "Enter a colour code"),
+            What::Options(o) => o.screen(builder("browser-choices")),
+            What::NoFiles => builder("browser-no-files")
+                .heading("Files cannot be sent yet")
+                .text(
+                    "Browse can send what you type, but not a picture or a document. \
+                     To send a file, open this page on a phone or a computer.",
+                )
+                .button("fill-close", "Back to the page"),
+            What::Typed(_) => builder("browser-typing"),
+        }
+    }
+    fn clearable(&self, builder: ScreenBuilder) -> ScreenBuilder {
+        clearable(builder, &self.control)
+    }
+    #[cfg(test)]
+    pub(crate) fn complaint(&self) -> &str {
+        self.complaint.as_deref().unwrap_or_default()
+    }
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> String {
+        match &self.what {
+            What::Typed(t) => t.shown().text().to_owned(),
+            _ => String::new(),
+        }
+    }
+}
+fn changed(is: bool) -> Did {
+    if is {
+        Did::Changed
+    } else {
+        Did::Nothing
+    }
+}
+fn clearable(builder: ScreenBuilder, control: &Control) -> ScreenBuilder {
+    if control.value.is_empty() {
+        builder
+    } else {
+        builder.button("fill-clear", "Clear")
+    }
+}
+/// A number as a page wants it, without what the machine adds at the far end.
+fn number(value: f64) -> String {
+    let rounded = (value * 1e9).round() / 1e9;
+    rounded.to_string()
+}
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "it is between 0 and 100"
+)]
+fn percent(part: f64) -> u8 {
+    (part.clamp(0.0, 1.0) * 100.0).round() as u8
+}
+
+/// What a slider goes by.
+trait Between {
+    fn ends(&self) -> (f64, f64);
+    fn stride(&self) -> f64;
+    fn at_step(&self, value: f64) -> f64;
+    fn mark(&self, which: u8) -> f64;
+}
+impl Between for Control {
+    fn ends(&self) -> (f64, f64) {
+        let low = self.min.unwrap_or(0.0);
+        (low, self.max.unwrap_or(100.0).max(low))
+    }
+    /// One step of the page. Without one it is a hundredth of the way.
+    fn stride(&self) -> f64 {
+        let (low, high) = self.ends();
+        self.step
+            .filter(|s| *s > 0.0)
+            .unwrap_or((high - low) / 100.0)
+    }
+    fn at_step(&self, value: f64) -> f64 {
+        let (low, high) = self.ends();
+        let stride = self.stride();
+        if stride <= 0.0 {
+            return low;
+        }
+        let most = ((high - low) / stride + 1e-9).floor();
+        low + ((value - low) / stride).round().clamp(0.0, most) * stride
+    }
+    fn mark(&self, which: u8) -> f64 {
+        let (low, high) = self.ends();
+        self.at_step(low + (high - low) * f64::from(which) / 4.0)
+    }
+}
+
+impl What {
+    fn for_control(control: &Control, today: Option<f64>, metrics: &DisplayMetrics) -> What {
+        let near = |ms: f64| {
+            let ms = control.min.map_or(ms, |m| ms.max(m));
+            control.max.map_or(ms, |m| ms.min(m))
+        };
+        let now = today.unwrap_or(0.0);
+        match control.kind {
+            Kind::Line(_) | Kind::Secret(_) | Kind::Lines | Kind::Editor => {
+                What::Typed(Typed::new(control))
+            }
+            Kind::Date | Kind::Week | Kind::DateTime => {
+                let own = match control.kind {
+                    Kind::Date => dates::date(&control.value),
+                    Kind::Week => dates::week(&control.value),
+                    _ => dates::date_time(&control.value),
+                };
+                let ms = own.unwrap_or_else(|| near(now));
+                let (year, month) = month_of(ms);
+                let then = (control.kind == Kind::DateTime).then(|| time_of(ms));
+                What::Days(Days {
+                    year,
+                    month,
+                    years: false,
+                    then,
+                })
+            }
+            Kind::Month => {
+                let own = control.value.split('-').next().and_then(|y| y.parse().ok());
+                What::Months(own.unwrap_or_else(|| month_of(now).0))
+            }
+            Kind::Time => {
+                let ms = dates::time(&control.value).unwrap_or(now);
+                let (hour, minute) = time_of(ms);
+                What::Clock(Clock {
+                    day: None,
+                    hour,
+                    minute,
+                })
+            }
+            Kind::Range => {
+                let (low, high) = control.ends();
+                let value = control.value.parse().unwrap_or(f64::midpoint(low, high));
+                What::Slider(control.at_step(value))
+            }
+            Kind::Color => What::Colors,
+            Kind::Choice { several } => {
+                let all = control.options.clone();
+                let grouped = all.iter().any(|o| o.group.is_some());
+                let size = kobo_ui::options_per_page(metrics, grouped || !several);
+                let size = size.clamp(1, kobo_ui::MAX_ROWS);
+                // It opens where the first of those that are chosen is.
+                let page = all.iter().position(|o| o.chosen).unwrap_or(0) / size;
+                What::Options(Options {
+                    all,
+                    several,
+                    size,
+                    page,
+                })
+            }
+            Kind::File => What::NoFiles,
+        }
+    }
+}
+
+// ---- Typing ----
+
+impl Typed {
+    fn new(control: &Control) -> Self {
+        let (keys, secret) = match control.kind {
+            Kind::Secret(keys) => (keys, true),
+            Kind::Line(keys) => (keys, false),
+            _ => (Keys::Text, false),
+        };
+        let mut field = InlineField::new(kind_of(keys));
+        field.open_with(control.value.clone());
+        Self {
+            field,
+            secret,
+            open: false,
+            fresh: false,
+            lines: matches!(control.kind, Kind::Lines | Kind::Editor),
+        }
+    }
+    fn press(&mut self, action: ActionId, held: &str, control: &Control) -> Did {
+        let is = |name: &str| action == action_id(name);
+        if is("fill-show") && self.secret {
+            self.open = !self.open;
+            return Did::Changed;
+        }
+        let fits = |text: &str| {
+            control
+                .longest
+                .is_none_or(|most| text.encode_utf16().count() <= most)
+        };
+        let more = [
+            ("fill-line", "\n"),
+            ("fill-com", ".com"),
+            ("fill-paste", held),
+        ];
+        if let Some((name, text)) = more.iter().find(|(name, _)| is(name)) {
+            let text = if self.lines || *name != "fill-paste" {
+                (*text).to_owned()
+            } else {
+                // One line has no room for others.
+                text.replace(['\r', '\n'], " ").trim().to_owned()
+            };
+            let whole = format!("{}{text}", self.field.text());
+            if fits(&whole) {
+                self.field.insert(&text);
+            }
+            self.fresh = false;
+            return Did::Changed;
+        }
+        let before = self.field.text().chars().count();
+        let mut whole = self.field.text().to_owned();
+        let did = match self.field.press_verbatim(action) {
+            Some(Typing::Submitted(text)) => {
+                let then = match control.next {
+                    _ if self.lines && control.enter.as_deref() != Some("send") => Then::Stay,
+                    _ if control.kind == Kind::Color => Then::Stay,
+                    Some(next) => Then::Next(next),
+                    None => Then::Send,
+                };
+                Did::Over(vec![(control.node, Entry::Text(text))], then)
+            }
+            Some(Typing::Changed) => {
+                let now = self.field.text().chars().count();
+                if now > before && !fits(self.field.text()) {
+                    let at = self.field.caret().saturating_sub(1);
+                    self.field.open_with(whole.clone());
+                    self.field.put_caret(at);
+                }
+                self.fresh = now > before;
+                Did::Changed
+            }
+            None => Did::Nothing,
+            Some(_) => Did::Changed,
+        };
+        if self.secret {
+            wipe(&mut whole);
+        }
+        did
+    }
+    /// The field as it may be seen: dots in place of a password.
+    fn shown(&self) -> InlineField {
+        let mut out = InlineField::default();
+        if !self.secret || self.open {
+            out.open_with(self.field.text());
+        } else {
+            let last = self.field.caret().checked_sub(1).filter(|_| self.fresh);
+            let letters = self.field.text().chars().enumerate();
+            let dots = letters.map(|(i, c)| if Some(i) == last { c } else { '\u{2022}' });
+            out.open_with(dots.collect::<String>());
+        }
+        out.put_caret(self.field.caret());
+        out
+    }
+    /// The lines around the caret. All of a long text would leave no room for
+    /// the keyboard.
+    fn last_lines(&self) -> String {
+        const LINE: usize = 36;
+        const LINES: usize = 3;
+        let mut whole: Vec<char> = self.field.text().chars().collect();
+        whole.insert(self.field.caret().min(whole.len()), '|');
+        let mut lines: Vec<String> = vec![String::new()];
+        let mut at = 0;
+        for c in whole {
+            let last = lines.last_mut().expect("there is always one");
+            if c == '\n' {
+                lines.push(String::new());
+                continue;
+            }
+            last.push(c);
+            if c == '|' {
+                at = lines.len() - 1;
+            }
+            let full = lines[lines.len() - 1].chars().count() >= LINE;
+            if full {
+                // The word that does not fit goes with it.
+                let last = lines.last_mut().expect("there is always one");
+                let cut = last.rfind(' ').map_or(last.len(), |i| i + 1);
+                let rest = last.split_off(cut);
+                if rest.contains('|') {
+                    at = lines.len();
+                }
+                lines.push(rest);
+            }
+        }
+        let start = (at + 1).saturating_sub(LINES);
+        lines[start..lines.len().min(start + LINES)].join("\n")
+    }
+}
+
+// ---- Days and times ----
+
+enum Pick {
+    Nothing,
+    Changed,
+    /// Of the month that is shown, from 1.
+    Day(u32),
+}
+impl Days {
+    fn press(&mut self, action: ActionId) -> Pick {
+        let is = |name: &str| action == action_id(name);
+        let step = i32::from(is("fill-later")) - i32::from(is("fill-earlier"));
+        if self.years {
+            if step != 0 {
+                self.year = (self.year + step * YEARS).clamp(1, 9999);
+                return Pick::Changed;
+            }
+            let first = first_year(self.year);
+            let found = (first..first + YEARS).find(|y| is(&format!("fill-year-{y}")));
+            if let Some(year) = found {
+                self.year = year;
+                self.years = false;
+                return Pick::Changed;
+            }
+            return Pick::Nothing;
+        }
+        if step != 0 {
+            let months = self.year * 12 + i32::try_from(self.month).unwrap_or(0) + step;
+            let months = months.clamp(12, 9999 * 12 + 11);
+            self.year = months.div_euclid(12);
+            self.month = u32::try_from(months.rem_euclid(12)).unwrap_or(0);
+            return Pick::Changed;
+        }
+        if is("fill-years") {
+            self.years = true;
+            return Pick::Changed;
+        }
+        let day = (1..=days_in(self.year, self.month)).find(|d| is(&format!("fill-day-{d}")));
+        day.map_or(Pick::Nothing, Pick::Day)
+    }
+    fn screen(&self, builder: ScreenBuilder, control: &Control) -> ScreenBuilder {
+        if self.years {
+            let first = first_year(self.year);
+            return builder
+                .stepper(
+                    format!("{first} to {}", first + YEARS - 1),
+                    "fill-earlier",
+                    Glyph::Previous,
+                    "fill-later",
+                    Glyph::Next,
+                )
+                .grid_with_selection(
+                    4,
+                    false,
+                    (first..first + YEARS)
+                        .map(|y| (format!("fill-year-{y}"), y.to_string(), y == self.year)),
+                );
+        }
+        let first = day_number(self.year, self.month, 1);
+        // The week begins on Monday; the first day of all was a Thursday.
+        let before = (first + 3.0).rem_euclid(7.0);
+        let own = match control.kind {
+            Kind::Week => dates::week(&control.value),
+            Kind::DateTime => dates::date_time(&control.value),
+            _ => dates::date(&control.value),
+        };
+        let own = own.map(|ms| (ms / DAY).floor());
+        let week = control.kind == Kind::Week;
+        // As a calendar is printed: the chosen day is black, and what cannot
+        // be chosen is faint.
+        let faint = |text: String| ("fill-none".to_owned(), text, CellTone::Faded);
+        let mut cells: Vec<(String, String, CellTone)> = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+            .map(|n| faint(n.into()))
+            .into();
+        let blanks = (0..7).filter(|&place| f64::from(place) < before);
+        cells.extend(blanks.map(|_| faint(String::new())));
+        for day in 1..=days_in(self.year, self.month) {
+            let number = first + f64::from(day - 1);
+            let ms = number * DAY;
+            // A week counts by its Monday.
+            let ms = if week { monday(ms) } else { ms };
+            let open =
+                control.min.is_none_or(|m| ms + DAY > m) && control.max.is_none_or(|m| ms <= m);
+            if !open {
+                cells.push(faint(day.to_string()));
+                continue;
+            }
+            let last = if week { 7.0 } else { 1.0 };
+            let chosen = own.is_some_and(|o| (o..o + last).contains(&number));
+            let tone = if chosen {
+                CellTone::Solid
+            } else {
+                CellTone::Plain
+            };
+            cells.push((format!("fill-day-{day}"), day.to_string(), tone));
+        }
+        while cells.len() % 7 != 0 {
+            cells.push(faint(String::new()));
+        }
+        let month = MONTHS[self.month.min(11) as usize];
+        let builder = builder
+            .stepper(
+                format!("{month} {}", self.year),
+                "fill-earlier",
+                Glyph::Previous,
+                "fill-later",
+                Glyph::Next,
+            )
+            .board_with_tones(7, cells);
+        let mut buttons = vec![("fill-years", "Choose a year")];
+        if !control.value.is_empty() {
+            buttons.push(("fill-clear", "Clear"));
+        }
+        builder.buttons(buttons)
+    }
+}
+impl Clock {
+    fn press(&mut self, action: ActionId) -> Did {
+        let is = |name: &str| action == action_id(name);
+        if let Some(hour) = (0..24).find(|h| is(&format!("fill-hour-{h}"))) {
+            self.hour = hour;
+            return Did::Changed;
+        }
+        if let Some(minute) = (0..60).find(|m| is(&format!("fill-minute-{m}"))) {
+            self.minute = minute;
+            return Did::Changed;
+        }
+        if is("fill-more") {
+            self.minute = (self.minute + 1) % 60;
+            return Did::Changed;
+        }
+        if is("fill-less") {
+            self.minute = (self.minute + 59) % 60;
+            return Did::Changed;
+        }
+        Did::Nothing
+    }
+    fn screen(&self, builder: ScreenBuilder, control: &Control) -> ScreenBuilder {
+        let builder = builder
+            .section("Hour")
+            .grid_with_selection(
+                8,
+                false,
+                (0..24).map(|h| (format!("fill-hour-{h}"), format!("{h:02}"), h == self.hour)),
+            )
+            .section("Minute")
+            .grid_with_selection(
+                6,
+                false,
+                (0..60).step_by(5).map(|m| {
+                    let is = m == self.minute;
+                    (format!("fill-minute-{m}"), format!("{m:02}"), is)
+                }),
+            )
+            .stepper(
+                format!("{:02}:{:02}", self.hour, self.minute),
+                "fill-less",
+                Glyph::Minus,
+                "fill-more",
+                Glyph::Plus,
+            )
+            .primary_button("fill-set", "Done");
+        clearable(builder, control)
+    }
+}
+fn first_year(year: i32) -> i32 {
+    year - year.rem_euclid(YEARS)
+}
+fn is_leap(year: i32) -> bool {
+    year % 4 == 0 && year % 100 != 0 || year % 400 == 0
+}
+fn days_in(year: i32, month: u32) -> u32 {
+    match month {
+        1 if is_leap(year) => 29,
+        1 => 28,
+        3 | 5 | 8 | 10 => 30,
+        _ => 31,
+    }
+}
+/// The days since 1970 of a day, whose month is counted from 0.
+fn day_number(year: i32, month: u32, day: u32) -> f64 {
+    let months = f64::from(year - 1970) * 12.0 + f64::from(month);
+    (dates::month_start(months) / DAY).round() + f64::from(day) - 1.0
+}
+fn monday(ms: f64) -> f64 {
+    let day = (ms / DAY).floor();
+    (day - (day + 3.0).rem_euclid(7.0)) * DAY
+}
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a page knows no year beyond 275760"
+)]
+fn month_of(ms: f64) -> (i32, u32) {
+    let months = dates::month_of(ms).floor();
+    let year = 1970.0 + (months / 12.0).floor();
+    (year as i32, months.rem_euclid(12.0) as u32)
+}
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a day has 1440 minutes"
+)]
+fn time_of(ms: f64) -> (u32, u32) {
+    let minutes = (ms.rem_euclid(DAY) / 60_000.0).floor() as u32;
+    (minutes / 60, minutes % 60)
+}
+
+// ---- Options ----
+
+impl Options {
+    fn pages(&self) -> usize {
+        self.all.len().div_ceil(self.size).max(1)
+    }
+    fn press(&mut self, action: ActionId) -> Did {
+        let is = |name: &str| action == action_id(name);
+        if is("fill-set") {
+            let entry = |o: &Choice| (o.node, Entry::Checked(o.chosen));
+            return Did::Over(self.all.iter().map(entry).collect(), Then::Stay);
+        }
+        if is("fill-next") {
+            self.page = (self.page + 1).min(self.pages() - 1);
+            return Did::Changed;
+        }
+        if is("fill-previous") {
+            self.page = self.page.saturating_sub(1);
+            return Did::Changed;
+        }
+        let found = (0..self.all.len()).find(|i| is(&format!("fill-option-{i}")));
+        let Some(option) = found.and_then(|i| self.all.get_mut(i)) else {
+            return Did::Nothing;
+        };
+        if option.disabled {
+            return Did::Changed;
+        }
+        if self.several {
+            option.chosen = !option.chosen;
+            return Did::Changed;
+        }
+        Did::Over(vec![(option.node, Entry::Checked(true))], Then::Stay)
+    }
+    fn screen(&self, builder: ScreenBuilder) -> ScreenBuilder {
+        let shown = self.all.iter().enumerate();
+        let shown = shown.skip(self.page * self.size).take(self.size);
+        let shown = shown.map(|(i, o)| {
+            let note = match (&o.group, o.disabled) {
+                (_, true) => "Not available",
+                (Some(group), _) => group,
+                (None, _) if o.chosen && !self.several => "Selected",
+                (None, _) => "",
+            };
+            let texts = (o.label.clone(), note.to_owned());
+            (format!("fill-option-{i}"), texts, o.chosen)
+        });
+        let builder = builder
+            .page_turns("fill-previous", "fill-next")
+            .page_position(
+                u16::try_from(self.page + 1).unwrap_or(u16::MAX),
+                u16::try_from(self.pages()).unwrap_or(u16::MAX),
+            );
+        if !self.several {
+            // Boxes to tick would say that more than one may be chosen.
+            return builder.rows(shown.map(|(name, (label, note), chosen)| {
+                let lead = if chosen { Glyph::Check } else { Glyph::Circle };
+                (name, label, note, lead)
+            }));
+        }
+        builder
+            .checked_rows(shown.map(|(name, (label, note), chosen)| {
+                let state = if chosen {
+                    RowState::Checked
+                } else {
+                    RowState::Unchecked
+                };
+                (name, label, note, Glyph::Circle, state)
+            }))
+            .primary_button("fill-set", "Done")
+    }
+}
+
+#[cfg(test)]
+#[path = "filling_tests.rs"]
+mod tests;

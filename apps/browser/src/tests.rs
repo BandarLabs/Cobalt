@@ -916,7 +916,7 @@ fn len32(blob: &[u8]) -> u32 {
 /// The reader's store and shelf, kept in memory and answered in order.
 #[derive(Default)]
 pub(super) struct Store {
-    keys: std::collections::BTreeMap<String, Vec<u8>>,
+    pub(super) keys: std::collections::BTreeMap<String, Vec<u8>>,
     pub(super) shelf: std::collections::BTreeMap<String, Vec<u8>>,
     /// Refuse shelf writes, as a full reader does.
     full: bool,

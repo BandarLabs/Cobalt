@@ -1,0 +1,226 @@
+use super::*;
+
+fn control(kind: Kind) -> Control {
+    Control {
+        node: 7,
+        kind,
+        value: String::new(),
+        label: String::new(),
+        hint: String::new(),
+        min: None,
+        max: None,
+        step: None,
+        longest: None,
+        options: Vec::new(),
+        read_only: false,
+        next: None,
+        enter: None,
+    }
+}
+fn open(control: Control) -> Filling {
+    // The day before the one after Christmas in 2026, at half past nine.
+    let today = dates::date_time("2026-12-26T09:30");
+    Filling::new(control, today, &kobo_ui::CLARA_BW_METRICS)
+}
+fn press(f: &mut Filling, name: &str) -> Did {
+    f.press(action_id(name), "put aside")
+}
+/// Types the first letters of the second row, which are on every layer.
+fn type_keys(f: &mut Filling, count: usize) {
+    for key in 0..count {
+        assert_eq!(press(f, &format!("kb.r0c{key}")), Did::Changed);
+    }
+}
+fn over(did: Did) -> String {
+    match did {
+        Did::Over(entries, _) => match entries.as_slice() {
+            [(7, Entry::Text(text))] => text.clone(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_password_is_seen_as_dots_but_for_the_letter_just_typed() {
+    let mut f = open(control(Kind::Secret(Keys::Text)));
+    type_keys(&mut f, 3);
+    let seen = f.seen();
+    assert!(seen.starts_with("\u{2022}\u{2022}") && !seen.ends_with('\u{2022}'));
+    assert!(f.shows_a_letter());
+    f.hide_the_letter();
+    assert_eq!(f.seen(), "\u{2022}\u{2022}\u{2022}");
+    press(&mut f, "fill-show");
+    assert!(!f.seen().contains('\u{2022}'));
+    press(&mut f, "fill-show");
+    assert_eq!(f.seen(), "\u{2022}\u{2022}\u{2022}");
+}
+
+#[test]
+fn a_password_that_is_shown_is_covered_when_the_reader_is_put_down() {
+    let mut f = open(control(Kind::Secret(Keys::Text)));
+    type_keys(&mut f, 2);
+    press(&mut f, "fill-show");
+    f.cover();
+    assert_eq!(f.seen(), "\u{2022}\u{2022}");
+}
+
+#[test]
+fn a_password_that_was_there_is_not_shown_when_its_field_opens() {
+    let mut c = control(Kind::Secret(Keys::Text));
+    c.value = "made up".into();
+    let mut f = open(c);
+    assert!(!f.seen().contains("made"));
+    assert_eq!(over(press(&mut f, "fill-close")), "made up");
+}
+
+#[test]
+fn return_goes_to_the_next_field_and_sends_from_the_last() {
+    let mut c = control(Kind::Line(Keys::Email));
+    c.next = Some(9);
+    let mut f = open(c.clone());
+    assert_eq!(f.enter(), "Next");
+    assert!(matches!(
+        press(&mut f, "kb.enter"),
+        Did::Over(_, Then::Next(9))
+    ));
+    c.next = None;
+    let mut f = open(c);
+    assert_eq!(f.enter(), "Go");
+    assert!(matches!(
+        press(&mut f, "kb.enter"),
+        Did::Over(_, Then::Send)
+    ));
+}
+
+#[test]
+fn a_field_takes_no_more_than_the_page_says_it_does() {
+    let mut c = control(Kind::Line(Keys::Text));
+    c.longest = Some(2);
+    let mut f = open(c);
+    type_keys(&mut f, 5);
+    assert_eq!(f.seen().chars().count(), 2);
+    press(&mut f, "fill-paste");
+    assert_eq!(f.seen().chars().count(), 2);
+}
+
+#[test]
+fn what_was_put_aside_is_pasted_where_the_caret_is() {
+    let mut c = control(Kind::Line(Keys::Text));
+    c.value = "ab".into();
+    let mut f = open(c);
+    press(&mut f, "kb.left");
+    press(&mut f, "fill-paste");
+    assert_eq!(over(press(&mut f, "fill-close")), "aput asideb");
+}
+
+#[test]
+fn lines_are_added_and_return_only_puts_the_keyboard_away() {
+    let mut f = open(control(Kind::Lines));
+    type_keys(&mut f, 1);
+    press(&mut f, "fill-line");
+    let did = press(&mut f, "kb.enter");
+    assert!(matches!(&did, Did::Over(_, Then::Stay)));
+    assert!(over(did).ends_with('\n'));
+}
+
+#[test]
+fn a_day_is_picked_from_its_month_and_the_month_from_its_year() {
+    let mut f = open(control(Kind::Date));
+    press(&mut f, "fill-later");
+    assert_eq!(over(press(&mut f, "fill-day-31")), "2027-01-31");
+    let mut f = open(control(Kind::Date));
+    press(&mut f, "fill-years");
+    press(&mut f, "fill-earlier");
+    press(&mut f, "fill-year-1992");
+    press(&mut f, "fill-earlier");
+    press(&mut f, "fill-earlier");
+    for _ in 0..8 {
+        press(&mut f, "fill-earlier");
+    }
+    assert_eq!(over(press(&mut f, "fill-day-29")), "1992-02-29");
+    assert_eq!(press(&mut f, "fill-day-30"), Did::Nothing);
+}
+
+#[test]
+fn a_week_a_month_and_a_time_are_said_as_pages_want_them() {
+    let mut f = open(control(Kind::Week));
+    assert_eq!(over(press(&mut f, "fill-day-27")), "2026-W52");
+    let mut f = open(control(Kind::Month));
+    assert_eq!(over(press(&mut f, "fill-month-0")), "2026-01");
+    let mut f = open(control(Kind::Time));
+    press(&mut f, "fill-hour-7");
+    press(&mut f, "fill-more");
+    assert_eq!(over(press(&mut f, "fill-set")), "07:31");
+    let mut f = open(control(Kind::DateTime));
+    assert_eq!(press(&mut f, "fill-day-1"), Did::Changed);
+    assert_eq!(over(press(&mut f, "fill-set")), "2026-12-01T09:30");
+}
+
+#[test]
+fn a_slider_moves_by_the_steps_of_the_page_and_stays_between_its_ends() {
+    let mut c = control(Kind::Range);
+    (c.min, c.max, c.step) = (Some(1.0), Some(10.0), Some(4.0));
+    c.value = "5".into();
+    let mut f = open(c);
+    for _ in 0..3 {
+        press(&mut f, "fill-more");
+    }
+    assert_eq!(over(press(&mut f, "fill-set")), "9");
+    let mut c = control(Kind::Range);
+    (c.min, c.max, c.step) = (Some(0.0), Some(1.0), Some(0.1));
+    c.value = "0.2".into();
+    let mut f = open(c);
+    press(&mut f, "fill-more");
+    assert_eq!(over(press(&mut f, "fill-set")), "0.3");
+}
+
+#[test]
+fn of_a_list_that_takes_several_all_are_said_at_the_end() {
+    let option = |node, chosen| Choice {
+        node,
+        label: format!("Number {node}"),
+        group: None,
+        chosen,
+        disabled: false,
+    };
+    let mut c = control(Kind::Choice { several: true });
+    c.options = vec![option(1, true), option(2, false)];
+    let mut f = open(c.clone());
+    assert_eq!(press(&mut f, "fill-option-1"), Did::Changed);
+    let all = vec![(1, Entry::Checked(true)), (2, Entry::Checked(true))];
+    assert_eq!(press(&mut f, "fill-set"), Did::Over(all, Then::Stay));
+    c.kind = Kind::Choice { several: false };
+    let mut f = open(c);
+    let one = vec![(2, Entry::Checked(true))];
+    assert_eq!(press(&mut f, "fill-option-1"), Did::Over(one, Then::Stay));
+}
+
+#[test]
+fn every_picker_fits_on_the_glass() {
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    for kind in [
+        Kind::Date,
+        Kind::DateTime,
+        Kind::Month,
+        Kind::Week,
+        Kind::Time,
+        Kind::Range,
+        Kind::Color,
+        Kind::File,
+    ] {
+        let mut c = control(kind);
+        // Three months of 2026 need six weeks, and one that is chosen can be
+        // cleared as well.
+        c.value = match kind {
+            Kind::Date => "2026-08-30".into(),
+            Kind::Time => "10:35".into(),
+            _ => String::new(),
+        };
+        let f = open(c);
+        assert!(
+            kobo_web_layout::fits(&f.picker().build(), &metrics),
+            "{kind:?}"
+        );
+    }
+}
