@@ -6106,6 +6106,8 @@ mod image_tests;
 mod scripted_tests;
 #[cfg(test)]
 mod sheet_supply_tests;
+#[cfg(test)]
+mod sign_in_tests;
 
 // A single search box on a link index is still editable through More → Forms.
 // Keep pages with other controls in Reader so they can be filled in directly.

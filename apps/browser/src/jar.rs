@@ -29,7 +29,7 @@ const STEPS: u8 = 20;
 /// Whether requests go out with the cookies of their site. Without, Browse asks
 /// as it always has, and nothing that a site leaves here is sent to anyone or
 /// kept once Browse is closed.
-const ON: bool = false;
+const ON: bool = true;
 #[cfg(not(test))]
 pub(crate) const fn are_on() -> bool {
     ON
@@ -821,7 +821,8 @@ pub(crate) mod tests {
         let verb = asking.verb.as_str();
         log.borrow_mut()
             .push(format!("{verb} {url} [{}]", of("cookie")));
-        let (status, headers, text) = site(verb, url, of("cookie"), asking.body);
+        let (status, headers, text) = crate::sign_in_tests::site(&asking, url)
+            .unwrap_or_else(|| site(verb, url, of("cookie"), asking.body));
         let mut out = format!("\0Cobalt-Exchange {status} {url}\n");
         for h in headers {
             out.push_str(&h);
