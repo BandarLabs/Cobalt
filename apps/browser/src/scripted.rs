@@ -13,8 +13,10 @@
 //! touched for a while, so a page left open costs no battery.
 
 use crate::decoder::Files;
+use crate::fresh::{Fresh, Key};
 use crate::glass::{self, Glass};
-use crate::jar::{is_at_home, Cookies, Errand, Led};
+use crate::jar::{is_at_home, Answer, Cookies, Errand, Led};
+use crate::left::Left;
 use crate::left_out;
 use crate::room::{Room, Watch};
 use std::cell::{Cell, RefCell, RefMut};
@@ -111,7 +113,10 @@ pub(crate) struct Kept(Rc<RefCell<Memory>>);
 
 #[derive(Default)]
 struct Memory {
+    /// The page that was in front before.
+    left: Option<Box<Left>>,
     cookies: Cookies,
+    fresh: Fresh,
     /// By origin, with whether it is for the session.
     entries: BTreeMap<(String, bool), Vec<(Text, Text)>>,
     bytes: usize,
@@ -133,10 +138,19 @@ impl Kept {
     pub(crate) fn cookies(&self) -> RefMut<'_, Cookies> {
         RefMut::map(self.0.borrow_mut(), |memory| &mut memory.cookies)
     }
+    pub(crate) fn left(&self) -> RefMut<'_, Option<Box<Left>>> {
+        RefMut::map(self.0.borrow_mut(), |memory| &mut memory.left)
+    }
+    fn fresh(&self) -> RefMut<'_, Fresh> {
+        RefMut::map(self.0.borrow_mut(), |memory| &mut memory.fresh)
+    }
     /// Forgets everything that a site could know its owner by.
     pub(crate) fn clear(&self, context: &mut Context) {
+        drop(self.left().take());
         let memory = &mut *self.0.borrow_mut();
         memory.cookies.clear(context);
+        // Files may have a mark in them that tells one reader from another.
+        memory.fresh.clear();
         memory.entries.clear();
         memory.bytes = 0;
     }
@@ -556,6 +570,9 @@ impl Scripted {
     fn see_to_room(&mut self) {
         let mut room = self.room.look();
         if room == Room::Little {
+            // In the order of what is missed least.
+            drop(self.kept.left().take());
+            self.kept.fresh().clear();
             self.live.give_back();
             room = self.room.look();
         }
@@ -1043,6 +1060,10 @@ impl Scripted {
                 self.refuse(id);
                 continue;
             }
+            if let Some(answer) = self.used_again(&way) {
+                self.takes(id, sheet, url, answer);
+                continue;
+            }
             let long = self.long.contains(&id);
             let length = if long { most } else { FILE };
             let task = match &way {
@@ -1081,6 +1102,25 @@ impl Scripted {
             self.asked.insert(task, asked);
             self.desk.borrow_mut().open += 1;
         }
+    }
+
+    /// What has come for the same request before and is still good.
+    fn used_again(&self, way: &Way) -> Option<Answer> {
+        let Way::With(errand) = way else {
+            // Without a head nobody knows how long an answer is good.
+            return None;
+        };
+        let key = Key::of(&self.url.origin(), errand.request()?)?;
+        self.kept.fresh().find(&key)
+    }
+
+    /// Hands the page an answer in full.
+    fn takes(&mut self, id: u64, sheet: bool, url: String, answer: Answer) {
+        if sheet && (200..300).contains(&answer.status) && answer.may_be_kept() {
+            self.sheets.push((url, answer.body.clone()));
+        }
+        let all = answer.arrivals().into_iter().map(|a| (id, a));
+        self.desk.borrow_mut().came.extend(all);
     }
 
     /// Tells the page that what it wants cannot be had. That is also so for a
@@ -1130,6 +1170,7 @@ impl Scripted {
             return Some(self.work(context));
         }
         if let Way::With(errand) = way {
+            let outcome = std::mem::replace(outcome, TaskOutcome::Cancelled);
             return Some(self.on_errand(context, id, sheet, *errand, outcome));
         }
         let refused =
@@ -1163,11 +1204,14 @@ impl Scripted {
         id: u64,
         sheet: bool,
         errand: Errand,
-        outcome: &TaskOutcome,
+        outcome: TaskOutcome,
     ) -> News {
         let url = errand.asked_for().to_owned();
-        let led = errand.answered(&mut self.kept.cookies(), outcome);
-        let all = match led {
+        let origin = self.url.origin();
+        let request = errand.request();
+        let key = request.and_then(|r| Some((Key::of(&origin, r)?, r.picture)));
+        let led = errand.taken(&mut self.kept.cookies(), outcome);
+        match led {
             Led::On(errand) => {
                 // For the page it is still the same request.
                 self.sent_on.push_back((id, sheet, *errand));
@@ -1185,18 +1229,18 @@ impl Scripted {
                 self.missed.push((id, url));
                 return News::Nothing;
             }
-            Led::Failed(_) => vec![Arrival::Failed("the request failed".into())],
-            Led::Done(answer) => {
-                if sheet && (200..300).contains(&answer.status) && answer.may_be_kept() {
-                    self.sheets.push((url, answer.body.clone()));
-                }
-                answer.arrivals()
+            Led::Failed(_) => {
+                let failed = Arrival::Failed("the request failed".into());
+                self.desk.borrow_mut().came.push_back((id, failed));
             }
-        };
-        let mut desk = self.desk.borrow_mut();
-        desk.open -= 1;
-        desk.came.extend(all.into_iter().map(|a| (id, a)));
-        drop(desk);
+            Led::Done(answer) => {
+                if let Some((key, is_picture)) = key {
+                    self.kept.fresh().keep(key, &answer, is_picture);
+                }
+                self.takes(id, sheet, url, answer);
+            }
+        }
+        self.desk.borrow_mut().open -= 1;
         self.work(context)
     }
 
@@ -1365,6 +1409,45 @@ impl Scripted {
     }
 
     /// Ends everything the page has under way.
+    /// Stops all it does, for as long as another page is in front. What it was
+    /// waiting for it asks for once more after that. False when it is in the
+    /// middle of something.
+    pub(crate) fn stand_still(&mut self, context: &mut Context) -> bool {
+        if self.unread.is_some() || self.live.is_aside() || self.shown == 0 {
+            self.end(context);
+            return false;
+        }
+        for task in self.asked.keys().copied().chain(self.nap.take()) {
+            context.cancel(task);
+        }
+        let asked = std::mem::take(&mut self.asked).into_values();
+        let asked = asked.map(|asked| (asked.id, asked.way.again()));
+        let sent_on = std::mem::take(&mut self.sent_on).into_iter();
+        let sent_on = sent_on.map(|(id, _, errand)| (id, errand.again()));
+        let missed = std::mem::take(&mut self.missed).into_iter();
+        let missed = missed.map(|(id, _)| (id, None));
+        let all: Vec<_> = asked.chain(sent_on).chain(missed).collect();
+        for (id, request) in all {
+            let mut desk = self.desk.borrow_mut();
+            desk.open -= 1;
+            match request {
+                Some(request) => desk.wanted.push_back((id, request)),
+                None => {
+                    let failed = Arrival::Failed("the page was left".into());
+                    desk.came.push_back((id, failed));
+                }
+            }
+        }
+        self.woken = false;
+        true
+    }
+    /// It is in front again.
+    pub(crate) fn go_on_living(&mut self, context: &mut Context) {
+        self.touched = Instant::now();
+        self.began.set(self.touched);
+        self.sleep(context, Status::Busy);
+    }
+
     pub(crate) fn end(&mut self, context: &mut Context) {
         for task in self.asked.keys().copied().chain(self.nap.take()) {
             context.cancel(task);
@@ -1423,6 +1506,12 @@ impl Way {
         match self {
             Way::With(errand) => errand.is_report(),
             Way::Without(request) => request.report,
+        }
+    }
+    fn again(self) -> Option<Request> {
+        match self {
+            Way::With(errand) => errand.again(),
+            Way::Without(request) => (request.method == "GET").then_some(request),
         }
     }
     /// Whether asking twice does nothing that asking once does not.

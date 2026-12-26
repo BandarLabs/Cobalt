@@ -396,3 +396,29 @@ fn the_settings_about_cookies_fit_at_every_text_size() {
         assert!(!format!("{screen:?}").contains("Clear cookies"));
     });
 }
+
+#[test]
+fn the_next_page_of_a_site_has_the_files_that_may_be_used_again_at_once() {
+    with_cookies(true, || {
+        let mut reader = reader(tests::Store::default());
+        let times =
+            |heard: &[String], name: &str| heard.iter().filter(|h| h.contains(name)).count();
+        for page in ["https://bank.example/one", "https://bank.example/two"] {
+            assert!(
+                visit(&mut reader, page).contains("Page shared now"),
+                "{}",
+                reader.text()
+            );
+        }
+        let all = heard(&reader);
+        assert_eq!(times(&all, "/shared.js"), 1, "{all:?}");
+        assert_eq!(times(&all, "/now.js"), 2, "{all:?}");
+        // Whoever clears the cookies is a stranger to the site again.
+        reader.act("browser-more");
+        reader.act("settings");
+        reader.act("clear-cookies");
+        reader.act("confirm-clear-cookies");
+        reader.wait();
+        assert_eq!(times(&heard(&reader), "/shared.js"), 1);
+    });
+}

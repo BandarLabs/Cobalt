@@ -58,7 +58,7 @@ impl Watch {
 
 /// Whether so much could be had in one piece. Nothing is written to it, so it
 /// takes address space for a moment, which is what is limited, and no memory.
-fn is_there(bytes: usize) -> bool {
+pub(crate) fn is_there(bytes: usize) -> bool {
     #[cfg(test)]
     if let Some(left) = LEFT.get() {
         return bytes <= left;

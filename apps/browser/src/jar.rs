@@ -277,6 +277,7 @@ pub(crate) enum Led {
     Older(Request),
 }
 /// All that a server has answered.
+#[derive(Clone)]
 pub(crate) struct Answer {
     pub(crate) status: u16,
     /// Where it came from in the end, with the part behind `#`.
@@ -336,6 +337,15 @@ impl Errand {
     /// The address that was asked for first.
     pub(crate) fn asked_for(&self) -> &str {
         &self.request.url
+    }
+    /// The request as the page made it, as long as no server has sent it on.
+    pub(crate) fn request(&self) -> Option<&Request> {
+        (self.steps == 0).then_some(&self.request)
+    }
+    /// The request, to be sent from the start once more. `None` for one that
+    /// might do something twice.
+    pub(crate) fn again(self) -> Option<Request> {
+        (self.request.method == "GET").then_some(self.request)
     }
     /// Whether the page only wants to tell somebody something with it.
     pub(crate) fn is_report(&self) -> bool {
@@ -399,7 +409,23 @@ impl Errand {
     }
 
     /// Takes the answer to the task.
-    pub(crate) fn answered(mut self, cookies: &mut Cookies, outcome: &TaskOutcome) -> Led {
+    pub(crate) fn answered(self, cookies: &mut Cookies, outcome: &TaskOutcome) -> Led {
+        self.taken(cookies, outcome.clone())
+    }
+    /// The same without a second copy of the answer, which may have many
+    /// megabytes.
+    pub(crate) fn taken(self, cookies: &mut Cookies, outcome: TaskOutcome) -> Led {
+        let mut body = 0;
+        let mut led = self.read(cookies, &outcome, &mut body);
+        if let (Led::Done(answer), TaskOutcome::Completed(mut bytes)) = (&mut led, outcome) {
+            // It comes last.
+            bytes.drain(..bytes.len() - body);
+            answer.body = bytes;
+        }
+        led
+    }
+    /// All of it but the body, of which it only says how long it is.
+    fn read(mut self, cookies: &mut Cookies, outcome: &TaskOutcome, body: &mut usize) -> Led {
         let bytes = match outcome {
             TaskOutcome::Failed(TaskError::Denied) if cookies.exchanges == Some(false) => {
                 return self.older();
@@ -448,11 +474,12 @@ impl Errand {
                 None => Led::Failed(REFUSED),
             };
         }
+        *body = got.body.len();
         Led::Done(Answer {
             status: got.status,
             url: self.url.href(),
             headers,
-            body: got.body.to_vec(),
+            body: Vec::new(),
         })
     }
 
@@ -730,6 +757,17 @@ pub(crate) mod tests {
                 let has_begun = cookie.split("; ").any(|c| c == "began=1");
                 to(302, if has_begun { "/" } else { "/lost" }, vec![signs_in])
             }
+            // Two pages that share a script, which may be used again, and one
+            // that is another each time.
+            (_, "https://bank.example/one" | "https://bank.example/two") => page(
+                "<p id=a>Page</p><script src=/shared.js></script><script src=/now.js></script>",
+            ),
+            (_, "https://bank.example/shared.js") => (
+                200,
+                vec!["Cache-Control: public, max-age=600".into()],
+                "a.append(' shared')".into(),
+            ),
+            (_, "https://bank.example/now.js") => (200, vec![], "a.append(' now')".into()),
             // Something that counts its readers by way of its own address.
             (_, "https://bank.example/news") => {
                 page("<p>What is new</p><script src=/own.js></script><script src=/count></script>")

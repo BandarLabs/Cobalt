@@ -689,3 +689,64 @@ fn a_button_within_a_card_is_what_a_finger_on_it_presses() {
     let glass = app.glass.as_ref().expect("a painted page");
     assert_eq!(glass.finger_on(save), Some(save));
 }
+
+/// Two pages, of which the first has something that can be opened.
+const TWO: [(&str, &str); 2] = [
+    (
+        "https://example.com/",
+        "<body><button onclick=\"a.textContent = 'Opened'\">More</button>
+        <p id=a>Closed</p><a href=/two>To the second</a>",
+    ),
+    (
+        "https://example.com/two",
+        "<body><p>The second</p><script></script>",
+    ),
+];
+fn to_the_second(reader: &mut Reader) {
+    tap(reader, TargetKind::Press);
+    assert!(reader.text().contains("Opened"), "{}", reader.text());
+    tap(reader, TargetKind::Link);
+    assert!(reader.text().contains("The second"), "{}", reader.text());
+    reader.asked.clear();
+}
+
+#[test]
+fn back_and_forward_have_the_last_page_as_it_was_and_ask_for_nothing() {
+    let mut reader = painted(&TWO);
+    to_the_second(&mut reader);
+    for _ in 0..2 {
+        reader.act("back");
+        assert!(reader.text().contains("Opened"), "{}", reader.text());
+        assert!(reader.runner.app().on_glass());
+        reader.act("forward");
+        assert!(reader.text().contains("The second"), "{}", reader.text());
+        assert!(reader.runner.app().on_glass());
+    }
+    assert!(reader.asked.is_empty(), "{:?}", reader.asked);
+    // It is no picture of a page: it still does what it did.
+    reader.act("back");
+    tap(&mut reader, TargetKind::Link);
+    assert_eq!(reader.asked, ["https://example.com/two"]);
+}
+
+#[test]
+fn a_page_is_loaded_again_where_there_was_no_memory_to_keep_it() {
+    room::LEFT.set(Some(100 << 20));
+    let mut reader = painted(&TWO);
+    to_the_second(&mut reader);
+    reader.act("back");
+    assert_eq!(reader.asked, ["https://example.com/"]);
+    assert!(reader.text().contains("Closed"), "{}", reader.text());
+}
+
+#[test]
+fn the_page_in_front_goes_on_when_the_next_one_is_stopped_on_its_way() {
+    let mut reader = painted(&TWO);
+    reader.late = Some("https://example.com/two");
+    tap(&mut reader, TargetKind::Link);
+    assert!(matches!(reader.runner.app().view, View::Loading(_)));
+    reader.act("cancel-load");
+    assert!(reader.runner.app().on_glass());
+    tap(&mut reader, TargetKind::Press);
+    assert!(reader.text().contains("Opened"), "{}", reader.text());
+}

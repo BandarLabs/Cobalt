@@ -36,12 +36,14 @@ mod downloads;
 mod filling;
 mod filling_in;
 mod forms;
+mod fresh;
 mod glass;
 #[cfg(test)]
 mod hn_tests;
 mod image_supply;
 mod inline_field;
 mod jar;
+mod left;
 mod left_out;
 mod listening;
 mod live;
@@ -409,6 +411,8 @@ struct Browser {
     blocks_ads: std::rc::Rc<std::cell::Cell<bool>>,
     /// What the switch said when the page in front was asked for.
     page_blocks_ads: bool,
+    /// The server of the page in front wants no copy of it to stay behind.
+    guards_page: bool,
     /// Whether the owner is being asked if the cookies may go.
     asks_to_clear: bool,
     /// What the page says of something that will not do.
@@ -518,6 +522,7 @@ impl Default for Browser {
             home_page: None,
             blocks_ads: std::rc::Rc::new(std::cell::Cell::new(true)),
             page_blocks_ads: true,
+            guards_page: false,
             asks_to_clear: false,
             page_says: None,
             rules: rules::Rules::new(),
@@ -723,6 +728,7 @@ impl Browser {
         } else {
             View::Start
         };
+        self.stay(context);
     }
 
     fn load(&mut self, context: &mut Context, url: &Url) {
@@ -730,6 +736,9 @@ impl Browser {
             self.show_document(context, url, html.as_bytes());
         } else {
             let from = self.stepped_from.take();
+            if from.is_some_and(|from| self.bring_back(context, url, from)) {
+                return;
+            }
             if from.is_some_and(|position| position > self.history.position()) {
                 if let Some((source, initial)) = self
                     .previous_index
@@ -786,6 +795,7 @@ impl Browser {
                         self.show(context);
                         return;
                     }
+                    self.guards_page = pending.leaves_no_copy;
                     if pending.post {
                         self.display(context, pending.url, None, page, None);
                     } else {
@@ -1594,6 +1604,7 @@ impl Browser {
 
     /// Sends a form that is written in this way, and shows what comes back.
     fn post(&mut self, context: &mut Context, url: Url, kind: String, body: String) {
+        self.put_aside(context, None);
         self.begin_navigation(context);
         match self.ask_for(context, &url, Some((&kind, &body))) {
             Ok((task, errand)) => {
@@ -1622,6 +1633,7 @@ impl Browser {
     }
 
     fn fetch(&mut self, context: &mut Context, url: &Url, stepped_from: Option<usize>) {
+        self.put_aside(context, stepped_from);
         self.begin_navigation(context);
         // Pairing is permission to offer JavaScript, never to share navigation.
         let report_address = archive::Page::for_url(url).is_none();
@@ -1769,6 +1781,7 @@ impl Browser {
                 false
             }
             kind => {
+                self.hand_to_left();
                 if stepped_from.is_none() {
                     let _ = self.navigate(url.clone());
                 } else {
@@ -1939,18 +1952,9 @@ impl Browser {
         clippy::too_many_lines,
         reason = "keep related view transitions together"
     )]
-    fn show_document_noted(
-        &mut self,
-        context: &mut Context,
-        url: &Url,
-        bytes: &[u8],
-        note: Option<String>,
-        initial: Option<InitialView>,
-    ) {
+    /// Lets go of all that belongs to the page in front and not to Browse.
+    fn clear_page(&mut self, context: &mut Context) {
         self.clear_panel(context);
-        // Each arriving native document starts at actual size. Painted zoom is
-        // an explicit page operation, never a label carried onto native prose.
-        self.zoom = 100;
         for key in self.pictures.clear(context) {
             self.saved.stop_reading(&key);
         }
@@ -1963,6 +1967,20 @@ impl Browser {
         self.sheets.clear(context);
         self.images.clear(context);
         self.image_owner = None;
+    }
+
+    fn show_document_noted(
+        &mut self,
+        context: &mut Context,
+        url: &Url,
+        bytes: &[u8],
+        note: Option<String>,
+        initial: Option<InitialView>,
+    ) {
+        // Each arriving native document starts at actual size. Painted zoom is
+        // an explicit page operation, never a label carried onto native prose.
+        self.zoom = 100;
+        self.clear_page(context);
         let media = page_mode::PageMode::css_width(&context.metrics(), self.zoom)
             .and_then(kobo_web_document::MediaContext::new)
             .map(kobo_web_document::MediaContext::with_light_scheme);
@@ -5286,6 +5304,7 @@ impl KoboApp for Browser {
                 self.saved.clear(context);
                 self.history = History::new();
                 self.previous_index = None;
+                drop(self.kept.left().take());
                 self.loaded = None;
                 self.view = View::Start;
             }
