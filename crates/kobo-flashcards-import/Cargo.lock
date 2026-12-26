@@ -1619,6 +1619,7 @@ version = "0.3.87"
 dependencies = [
  "flate2",
  "kobo-image",
+ "kobo-svg",
  "kobo-text",
  "resvg",
  "roxmltree",
@@ -1664,6 +1665,14 @@ name = "kobo-image"
 version = "0.3.87"
 dependencies = [
  "image",
+]
+
+[[package]]
+name = "kobo-svg"
+version = "0.3.87"
+dependencies = [
+ "roxmltree",
+ "simplecss",
 ]
 
 [[package]]
