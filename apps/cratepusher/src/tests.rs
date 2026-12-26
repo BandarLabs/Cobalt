@@ -17,19 +17,19 @@ fn kept() -> StoreResult {
     }
 }
 
-fn on_panel(width: i32, height: i32, ppi: i32, scale: TextScale) -> AppRunner<Sokoban> {
+fn on_panel(width: i32, height: i32, ppi: i32, scale: TextScale) -> AppRunner<CratePusher> {
     let metrics = DisplayMetrics::for_panel(width, height, ppi, scale);
-    let mut runner = AppRunner::with_metrics(Sokoban::default(), metrics);
+    let mut runner = AppRunner::with_metrics(CratePusher::default(), metrics);
     runner.start();
     runner.store_result(loaded(None));
     runner
 }
 
-fn ready() -> AppRunner<Sokoban> {
+fn ready() -> AppRunner<CratePusher> {
     on_panel(1072, 1448, 300, TextScale::Default)
 }
 
-fn tap(runner: &mut AppRunner<Sokoban>, name: &str) -> Vec<Command> {
+fn tap(runner: &mut AppRunner<CratePusher>, name: &str) -> Vec<Command> {
     let commands = runner.action(action_id(name));
     let saving = commands
         .iter()
@@ -43,7 +43,7 @@ fn tap(runner: &mut AppRunner<Sokoban>, name: &str) -> Vec<Command> {
     commands
 }
 
-fn tap_cell(runner: &mut AppRunner<Sokoban>, cell: usize) -> Vec<Command> {
+fn tap_cell(runner: &mut AppRunner<CratePusher>, cell: usize) -> Vec<Command> {
     tap(runner, &art::cell_name(cell))
 }
 
@@ -63,7 +63,7 @@ fn pictures(commands: &[Command]) -> usize {
 
 /// The first crate of the level being played that can be pushed, with where
 /// it can go.
-fn a_push(runner: &AppRunner<Sokoban>) -> (usize, Vec<(usize, String)>) {
+fn a_push(runner: &AppRunner<CratePusher>) -> (usize, Vec<(usize, String)>) {
     let app = runner.app();
     (0..app.level().floor.len())
         .filter(|&cell| app.game.yard.crates[cell])
@@ -73,7 +73,7 @@ fn a_push(runner: &AppRunner<Sokoban>) -> (usize, Vec<(usize, String)>) {
 }
 
 /// Pushes the last crates of a level along its stored solution.
-fn solve(runner: &mut AppRunner<Sokoban>) {
+fn solve(runner: &mut AppRunner<CratePusher>) {
     let app = runner.app_mut();
     for leg in yard::legs(app.levels[app.game.level].solution) {
         assert!(app.game.take(leg.to_owned(), &app.levels));
@@ -433,7 +433,7 @@ fn a_record_brings_back_the_floor_the_history_and_the_results() {
 fn a_record_from_another_version_keeps_results_for_levels_not_here() {
     let levels = levels::pack();
     let bytes = format!(
-        r#"{{"schema":"sokoban.game","version":1,"payload":{{"level":"{}","turns":"","shown":false,"solved":"8-1=30 8-2=shown"}}}}"#,
+        r#"{{"schema":"cratepusher.game","version":1,"payload":{{"level":"{}","turns":"","shown":false,"solved":"8-1=30 8-2=shown"}}}}"#,
         levels[4].key
     );
     let game = saved::decode(bytes.as_bytes(), &levels).unwrap();
@@ -472,7 +472,7 @@ fn damaged_and_newer_records_are_refused_and_damaged_set_aside_levels_dropped() 
 
 #[test]
 fn an_unreadable_record_is_never_written_over() {
-    let mut runner = AppRunner::new(Sokoban::default());
+    let mut runner = AppRunner::new(CratePusher::default());
     runner.start();
     let commands = runner.store_result(loaded(Some(b"damaged".to_vec())));
     assert!(!commands
@@ -527,7 +527,7 @@ fn every_screen_fits_every_panel_at_every_text_size() {
         for scale in TextScale::STEPS {
             let mut runner = on_panel(width, height, ppi, scale);
             let metrics = runner.context().metrics();
-            let check = |runner: &AppRunner<Sokoban>, what: &str| {
+            let check = |runner: &AppRunner<CratePusher>, what: &str| {
                 let screen = runner.app().screen(&runner.context());
                 let found = screen.diagnostics(&metrics, &Chrome::measuring(true));
                 assert!(

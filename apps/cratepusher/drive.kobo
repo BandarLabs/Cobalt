@@ -1,7 +1,7 @@
 # Every main screen, from the first level to the list, the rules, a restart and
 # the solution.
 wait-for-id game-more
-expect Sokoban
+expect Crate Pusher
 expect Easy 1
 expect Pushes 0 · Fewest 5
 expect Microban, level 21. Push every crate onto a ring.

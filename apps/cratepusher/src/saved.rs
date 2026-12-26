@@ -11,7 +11,7 @@ pub const KEY: &str = "game";
 pub const LIMIT: usize = 192 * 1024;
 
 fn schema() -> Schema {
-    Schema::new("sokoban.game", 1, LIMIT).expect("fixed schema")
+    Schema::new("cratepusher.game", 1, LIMIT).expect("fixed schema")
 }
 
 fn play_value(level: &Level, play: &Play) -> ObjectBuilder {

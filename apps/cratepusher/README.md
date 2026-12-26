@@ -1,4 +1,4 @@
-# Sokoban
+# Crate Pusher
 
 Push every crate onto a mark. 314 levels, all bundled, from five pushes to
 seventy-six.

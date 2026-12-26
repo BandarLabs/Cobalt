@@ -1315,6 +1315,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-cratepusher"
+version = "0.3.89"
+dependencies = [
+ "fontdue",
+ "kobo-json",
+ "kobo-sdk",
+ "kobo-state",
+ "kobo-text",
+ "kobo-ui",
+]
+
+[[package]]
 name = "kobo-crossstitch"
 version = "0.3.89"
 dependencies = [
@@ -2317,18 +2329,6 @@ name = "kobo-smoke"
 version = "0.3.89"
 dependencies = [
  "kobo-hal",
-]
-
-[[package]]
-name = "kobo-sokoban"
-version = "0.3.89"
-dependencies = [
- "fontdue",
- "kobo-json",
- "kobo-sdk",
- "kobo-state",
- "kobo-text",
- "kobo-ui",
 ]
 
 [[package]]

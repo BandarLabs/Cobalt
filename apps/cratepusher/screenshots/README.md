@@ -1,4 +1,4 @@
-# Sokoban screenshots
+# Crate Pusher screenshots
 
 Taken in the Clara BW simulator, not on a reader. They come from the `drive*.kobo` scripts beside the app.
 

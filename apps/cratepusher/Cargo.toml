@@ -1,5 +1,5 @@
 [package]
-name = "kobo-sokoban"
+name = "kobo-cratepusher"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -125,7 +125,7 @@ change, and the copy keeps both licences.
 | `pictureschedule` | Mulberry Symbols, listed in its `THIRD-PARTY.md` | Creative Commons Attribution-ShareAlike 4.0 |
 | `reference` | 51 articles about knots from the English Wikipedia, shortened | Creative Commons Attribution-ShareAlike 4.0; every article ends with a link to its original |
 | `solitaire`, `mahjong` (`kobo-pieces`) | Court cards by Dmitry Fomin from Wikimedia Commons, and tile faces from riichi-mahjong-tiles by FluffyStuff, both redrawn in greys | CC0 1.0 |
-| `sokoban` | Levels from Microban I to IV by David W. Skinner | May be freely distributed provided they remain properly credited; the app names him |
+| `cratepusher` | Levels from Microban I to IV by David W. Skinner | May be freely distributed provided they remain properly credited; the app names him |
 | `starchart` | Stars, deep sky objects, constellation figures and places, listed in its `THIRD-PARTY.md` | Creative Commons Attribution-ShareAlike 4.0, BSD 3-Clause and public domain, as listed there |
 | `calendar`, `dayboard` (`kobo-ics`) | Time zone rules from the tz database, release 2026f, shortened (`crates/kobo-ics/src/zones.txt`) | Public domain |
 | Runtime (`kobo-ui`) | Desk wallpaper photographs and artwork, [credits and feed terms](licenses/WALLPAPERS.md#desk-editions) | The Met Open Access (CC0), US National Archives, NASA and mission partner media terms |

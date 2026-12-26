@@ -46,6 +46,7 @@
         "backgammon",
         "chessbooks",
         "chessclock",
+        "cratepusher",
         "crossword",
         "cryptograms",
         "go",
@@ -59,7 +60,6 @@
         "parser",
         "pubquiz",
         "slidingblocks",
-        "sokoban",
         "solitaire",
         "starbattle",
         "sudoku",
@@ -391,6 +391,32 @@
       {
         "name": "chessclock/above-dials.png",
         "caption": "Two dials instead of figures",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "cratepusher": [
+      {
+        "name": "cratepusher.png",
+        "caption": "A level",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "cratepusher/levels.png",
+        "caption": "The levels",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "cratepusher/expert.png",
+        "caption": "A harder level",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "cratepusher/solved.png",
+        "caption": "A level finished",
         "width": 1072,
         "height": 1448
       }
@@ -1853,32 +1879,6 @@
       {
         "name": "slidingblocks/out.png",
         "caption": "The black block out of the box",
-        "width": 1072,
-        "height": 1448
-      }
-    ],
-    "sokoban": [
-      {
-        "name": "sokoban.png",
-        "caption": "A level",
-        "width": 1072,
-        "height": 1448
-      },
-      {
-        "name": "sokoban/levels.png",
-        "caption": "The levels",
-        "width": 1072,
-        "height": 1448
-      },
-      {
-        "name": "sokoban/expert.png",
-        "caption": "A harder level",
-        "width": 1072,
-        "height": 1448
-      },
-      {
-        "name": "sokoban/solved.png",
-        "caption": "A level finished",
         "width": 1072,
         "height": 1448
       }

@@ -1,4 +1,4 @@
-//! Sokoban: push every crate onto a mark.
+//! Crate Pusher: push every crate onto a mark.
 //!
 //! The floor is a picture this app draws, with a tap area over each square.
 //! A tap says where the keeper or a crate should end up and the panel goes
@@ -33,7 +33,7 @@ use std::cell::Cell;
 use std::process::ExitCode;
 use yard::Yard;
 
-const TITLE: &str = "Sokoban";
+const TITLE: &str = "Crate Pusher";
 const FLOOR: PictureHandle = PictureHandle(1);
 const SHEET: PictureHandle = PictureHandle(2);
 /// Taller than any panel, so that the picture is held to the room there is.
@@ -65,7 +65,7 @@ enum View {
 /// The room for the floor, and what it was worked out for.
 type FloorRoom = (DisplayMetrics, [bool; 3], (i32, i32));
 
-struct Sokoban {
+struct CratePusher {
     levels: Vec<Level>,
     game: Game,
     view: View,
@@ -90,7 +90,7 @@ struct Sokoban {
     room: Cell<Option<FloorRoom>>,
 }
 
-impl Default for Sokoban {
+impl Default for CratePusher {
     fn default() -> Self {
         let levels = levels::pack();
         Self {
@@ -136,7 +136,7 @@ fn picture((width, height): (i32, i32), handle: PictureHandle) -> TilePicture {
     )
 }
 
-impl Sokoban {
+impl CratePusher {
     fn save(&mut self, context: &mut Context) {
         let bytes =
             saved::encode(&self.game, &self.levels).expect("a bounded game fits its record");
@@ -189,7 +189,7 @@ impl Sokoban {
 
     fn play_screen(&self, picture: TilePicture, plan: Option<Plan>, line: &str) -> Screen {
         let done = self.is_done();
-        let mut screen = ScreenBuilder::new("sokoban").game_top_bar(
+        let mut screen = ScreenBuilder::new("cratepusher").game_top_bar(
             TITLE,
             self.menu,
             [("solution", "Show solution")],
@@ -323,7 +323,7 @@ impl Sokoban {
             .take(leg)
             .map(yard::pushes_in)
             .sum();
-        let screen = ScreenBuilder::new("sokoban-solution")
+        let screen = ScreenBuilder::new("cratepusher-solution")
             .top_bar("Solution")
             .owns_back(true)
             .section_with_value(level.name(), format!("Pushes {pushed} of {}", level.fewest))
@@ -421,7 +421,7 @@ impl Sokoban {
             .iter()
             .position(|grade| *grade == self.grade)
             .unwrap_or(0);
-        let screen = ScreenBuilder::new("sokoban-list")
+        let screen = ScreenBuilder::new("cratepusher-list")
             .top_bar("Levels")
             .owns_back(true)
             .segmented(
@@ -462,7 +462,7 @@ The {} levels are by David W. Skinner, from his Microban sets. They run from the
     fn rules_screen(&self, context: &Context) -> Screen {
         let pages = self.rules_pages(context);
         let page = self.rules_page.min(pages.len().saturating_sub(1));
-        let screen = ScreenBuilder::new("sokoban-rules")
+        let screen = ScreenBuilder::new("cratepusher-rules")
             .top_bar(chrome::RULES_LABEL)
             .owns_back(true);
         let screen = pages[page].iter().fold(screen, ScreenBuilder::text);
@@ -471,7 +471,7 @@ The {} levels are by David W. Skinner, from his Microban sets. They run from the
 
     fn screen(&self, context: &Context) -> Screen {
         if !self.loaded {
-            let head = || ScreenBuilder::new("sokoban").top_bar(TITLE);
+            let head = || ScreenBuilder::new("cratepusher").top_bar(TITLE);
             return match &self.load_error {
                 Some(error) => self.set_aside.screen(
                     head,
@@ -480,7 +480,7 @@ The {} levels are by David W. Skinner, from his Microban sets. They run from the
                     &recover::Wording {
                         title: "Cannot open your levels",
                         kept: "What was saved has been kept.",
-                        explain: "What was saved stays on the Kobo as a separate copy, and Sokoban starts again with nothing solved.",
+                        explain: "What was saved stays on the Kobo as a separate copy, and Crate Pusher starts again with nothing solved.",
                     },
                 ),
                 None => head().text("Opening your level…").build(),
@@ -704,7 +704,7 @@ fn paged(screen: ScreenBuilder, page: usize, pages: usize) -> ScreenBuilder {
         )
 }
 
-impl KoboApp for Sokoban {
+impl KoboApp for CratePusher {
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(saved::KEY);
         self.show(context);
@@ -830,10 +830,10 @@ impl KoboApp for Sokoban {
 }
 
 fn main() -> ExitCode {
-    match kobo_sdk::run("sokoban", Sokoban::default()) {
+    match kobo_sdk::run("cratepusher", CratePusher::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("kobo-sokoban: {error}");
+            eprintln!("kobo-cratepusher: {error}");
             ExitCode::FAILURE
         }
     }
