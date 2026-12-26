@@ -188,3 +188,47 @@ fn update_tasks_enforce_existing_body_and_header_bounds() {
     assert!(!work.is_sendable());
     assert!(encoded_task_len(&work).is_err());
 }
+
+#[test]
+fn only_a_request_written_out_in_full_may_have_the_longer_address() {
+    let address = |length: usize| {
+        let mut url = "https://example.org/?q=".to_owned();
+        url.extend(std::iter::repeat_n('x', length - url.len()));
+        url
+    };
+    let post = |length, header: &str| Task::Post {
+        url: address(length),
+        body: String::new(),
+        content_type: "text/plain".into(),
+        credential: None,
+        headers: vec![Header::new(header, "framed")],
+        max_bytes: 1024,
+    };
+    let arrives = |work: &Task| {
+        let sent = encode(&Frame {
+            version: VERSION,
+            request_id: 1,
+            message: Message::Spawn {
+                task: TaskId(1),
+                work: work.clone(),
+            },
+        })
+        .expect("strings of this length can be written");
+        let whole = decode(&sent).is_ok();
+        assert_eq!(whole, work.is_sendable(), "both ends must agree");
+        whole
+    };
+    for name in ["x-cobalt-exchange", "X-Cobalt-Exchange"] {
+        assert!(arrives(&post(MAX_EXCHANGE_URL_LEN, name)));
+        assert!(!arrives(&post(MAX_EXCHANGE_URL_LEN + 1, name)));
+    }
+    assert!(arrives(&post(MAX_URL_LEN, "accept")));
+    assert!(!arrives(&post(MAX_URL_LEN + 1, "accept")));
+
+    let mut change = update(UpdateMethod::Put);
+    if let Task::Update { url, headers, .. } = &mut change {
+        *url = address(MAX_URL_LEN + 1);
+        *headers = vec![Header::new(EXCHANGE_HEADER, "framed")];
+    }
+    assert!(!arrives(&change));
+}
