@@ -7405,6 +7405,143 @@ fn export_reader_reuses_the_open_page_and_saves_an_offline_article() {
     assert!(fetches(&r.action(action_id("download-retry"))).is_empty());
 }
 
+/// Lets everything that Browse has asked for be answered, pictures with
+/// `picture`, until nothing is left but the wait for them.
+fn read_on(
+    r: &mut AppRunner<Browser>,
+    mut commands: Vec<kobo_sdk::Command>,
+    picture: Option<&[u8]>,
+) -> usize {
+    let mut fetched = 0;
+    for _ in 0..200 {
+        if r.app().downloads.book.is_open() {
+            break;
+        }
+        let mut next = Vec::new();
+        for command in commands {
+            let kobo_sdk::Command::Spawn { task, work } = command else {
+                continue;
+            };
+            let outcome = match (&work, picture) {
+                (Task::Sleep { seconds: 0 }, _) => TaskOutcome::Completed(Vec::new()),
+                (Task::Fetch { .. }, Some(bytes)) => {
+                    fetched += 1;
+                    TaskOutcome::Completed(bytes.to_vec())
+                }
+                (Task::Fetch { .. }, None) => TaskOutcome::Failed(kobo_sdk::TaskError::Unreachable),
+                _ => continue,
+            };
+            next.extend(r.task_outcome(task, outcome));
+        }
+        commands = next;
+        if commands.is_empty() {
+            break;
+        }
+    }
+    fetched
+}
+
+#[test]
+fn reader_mode_opens_the_article_as_a_book_and_back_returns_to_the_page() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    let html = article_for_export().replacen(
+        "</p>",
+        "</p><figure><img src=\"/crab.png\" width=640 height=480></figure>",
+        1,
+    );
+    let commands = open_web_page(&mut r, &html);
+    store.pump(&mut r, commands);
+    let before = title(&r);
+    r.action(action_id("browser-more"));
+    let commands = r.action(action_id("reader-mode"));
+    assert!(!r.app().downloads.book.is_open());
+    let photo = {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_luma8(640, 480)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    };
+    assert_eq!(read_on(&mut r, commands, Some(&photo)), 1);
+    let downloads = &r.app().downloads;
+    assert!(downloads.book.is_open());
+    // Nothing was saved, and so there is nothing to say about a file.
+    assert!(downloads.transfer.is_none());
+    assert!(store.shelf.keys().all(|key| !key.starts_with("download-")));
+    r.action(ActionId::BACK);
+    assert!(!r.app().downloads.visible);
+    assert_eq!(title(&r), before);
+}
+
+#[test]
+fn an_article_in_reader_mode_opens_again_where_it_was_left() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    let commands = open_web_page(&mut r, &article_for_export());
+    store.pump(&mut r, commands);
+    let mut places = Vec::new();
+    for _ in 0..2 {
+        r.action(action_id("browser-more"));
+        let commands = r.action(action_id("reader-mode"));
+        read_on(&mut r, commands, None);
+        let book = &r.app().downloads.book;
+        places.push(book.memory().map(|m| (m.at, m.within)));
+        r.page_turn(true);
+        let book = &r.app().downloads.book;
+        places.push(book.memory().map(|m| (m.at, m.within)));
+        r.action(ActionId::BACK);
+    }
+    assert_ne!(places[0], places[1]);
+    assert_eq!(places[1], places[2]);
+}
+
+#[test]
+fn reader_mode_is_only_offered_where_there_is_something_to_read() {
+    let listing: String = (0..60)
+        .map(|n| format!("<p><a href='/{n}'>Story {n}</a> and one line about it.</p>"))
+        .collect();
+    for (html, offered) in [
+        (article_for_export(), true),
+        (format!("<title>News</title><h1>News</h1>{listing}"), false),
+    ] {
+        let mut r = runner(TextScale::Default);
+        open_web_page(&mut r, &html);
+        r.action(action_id("browser-more"));
+        let metrics = kobo_ui::CLARA_BW_METRICS;
+        let layout = r
+            .app()
+            .screen(&metrics)
+            .build()
+            .layout_with(&metrics, &Chrome::measuring(true));
+        let shown = layout.rect_of_action(action_id("reader-mode")).is_some();
+        assert_eq!(shown, offered);
+    }
+    let html = article_for_export();
+    let page = |address: &str| {
+        let url = Url::parse(address).unwrap();
+        let limits = kobo_web_document::Limits::default();
+        let document = kobo_web_document::parse_document(html.as_bytes(), &url, &limits);
+        reader_mode::is_worth_offering(&document, &url)
+    };
+    assert!(page("https://example.com/a-story"));
+    assert!(page("https://example.com/?p=12"));
+    assert!(!page("https://example.com/"));
+}
+
+#[test]
+fn a_page_without_an_article_says_so_in_reader_mode_and_leads_back() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(&mut r, "<title>Welcome</title><nav>Sign in</nav>");
+    r.action(action_id("browser-more"));
+    let commands = r.action(action_id("reader-mode"));
+    read_on(&mut r, commands, None);
+    assert!(!r.app().downloads.book.is_open());
+    assert!(r.app().downloads.visible);
+    r.action(action_id("leave-reader-mode"));
+    assert!(!r.app().downloads.visible);
+}
+
 #[test]
 fn export_reader_never_refetches_missing_or_empty_content() {
     for missing in [false, true] {

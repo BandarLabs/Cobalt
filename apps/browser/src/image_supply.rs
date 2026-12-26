@@ -136,8 +136,7 @@ impl ImageSupply {
         };
     }
 
-    /// Smaller limits, for tests that must reach a budget the runtime's four-task ceiling would otherwise hide.
-    #[cfg(test)]
+    /// Other limits than those of a page.
     #[must_use]
     pub fn with_limits(images: usize, image_bytes: usize, total_bytes: usize) -> Self {
         Self {
@@ -154,6 +153,14 @@ impl ImageSupply {
     #[must_use]
     pub fn outcome(&self) -> Option<&External> {
         self.settled.then_some(&self.bodies)
+    }
+
+    /// Hands over what has arrived, by the source it was asked for as, and
+    /// gives up on the rest.
+    pub fn take(&mut self, context: &mut Context) -> Vec<(String, Vec<u8>)> {
+        let bodies = std::mem::take(&mut self.bodies);
+        self.clear(context);
+        bodies.into_iter().collect()
     }
 
     #[must_use]

@@ -47,6 +47,7 @@ mod page_mode;
 #[allow(dead_code)] // Page view compiles ahead of the view switch that installs it.
 mod page_view;
 mod pictures;
+mod reader_mode;
 mod renderer;
 #[cfg(test)]
 mod s0_native;
@@ -3158,6 +3159,25 @@ impl Browser {
         None
     }
 
+    /// Opens the article of the page as a book, from the page as its scripts
+    /// have left it, or as it came when it has none.
+    fn open_reader_mode(&mut self, context: &mut Context) {
+        let Some(loaded) = &self.loaded else {
+            return;
+        };
+        let html = match &mut self.scripted {
+            Some(page) => page.html(),
+            None => loaded
+                .page_source
+                .as_deref()
+                .and_then(|bytes| kobo_article::page_text(bytes).ok())
+                .unwrap_or_default(),
+        };
+        let colour = self.pictures.colour();
+        self.downloads
+            .read_article(context, &loaded.url, html, colour);
+    }
+
     fn pdf_source(&self) -> Option<&Url> {
         self.downloads
             .pdf_source()
@@ -4273,6 +4293,15 @@ impl Browser {
             && self.pending.is_none()
             && !self.downloads.busy()
         {
+            let menu = if self
+                .loaded
+                .as_ref()
+                .is_some_and(|page| reader_mode::is_worth_offering(&page.document, &page.url))
+            {
+                menu.button("reader-mode", "Reader mode")
+            } else {
+                menu
+            };
             menu.button("export-reader", "Export to Reader")
         } else {
             menu
@@ -4716,11 +4745,12 @@ impl KoboApp for Browser {
                 return;
             }
             if self.downloads.visible {
+                self.downloads.leave_article(context);
                 self.downloads.book.close(context);
                 if let Some(pdf) = self.downloads.pdf.take() {
                     pdf.close(context);
                 }
-                self.downloads = downloads::Downloads::default();
+                self.downloads = std::mem::take(&mut self.downloads).anew();
             }
             self.address.close();
             self.form_entry.close();
@@ -4805,6 +4835,14 @@ impl KoboApp for Browser {
                 self.end_live(context);
             }
             self.show(context);
+            return;
+        }
+        if action == action_id("reader-mode") {
+            if self.menu_open && matches!(self.view, View::Page) && self.pending.is_none() {
+                self.menu_open = false;
+                self.open_reader_mode(context);
+                self.show(context);
+            }
             return;
         }
         if action == action_id("export-reader") {

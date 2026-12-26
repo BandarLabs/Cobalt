@@ -911,6 +911,11 @@ impl Scripted {
         Some(self.wants_to_leave().unwrap_or(News::Nothing))
     }
 
+    /// The document as it is now.
+    pub(crate) fn html(&mut self) -> String {
+        self.live.html()
+    }
+
     /// The page as it is to be painted, if it can be.
     pub(crate) fn glass(&mut self, metrics: &DisplayMetrics, zoom: u16) -> Option<Glass> {
         let scene = self.scene()?;
