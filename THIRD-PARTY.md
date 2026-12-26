@@ -20,7 +20,7 @@ cargo metadata --format-version 1 --all-features
 | MIT | `bytes`, `byteorder-lite`, `derive_more`, `dom_query`, `dom_smoothie`, `extended`, `gjson`, `html-escape`, `memchr`, `memoffset`, `new_debug_unreachable`, `nix`, `nom`, `phf`, `phf_shared`, `precomputed-hash`, `pulldown-cmark`, `pulldown-cmark-escape`, `qrcodegen`, `rustbus`, `simd-adler32`, `vt100`, `zip` |
 | Apache-2.0 and ISC | `ring` |
 | ISC | `rustls-webpki`, `untrusted` |
-| BSD-3-Clause | `rusty-opus`, `subtle` |
+| BSD-3-Clause | `alloc-no-stdlib`, `alloc-stdlib`, `brotli-decompressor`, `rusty-opus`, `subtle` |
 | MPL-2.0 | `symphonia` and its `symphonia-*` crates; `cssparser`, `selectors`, `dtoa-short` |
 | CDLA-Permissive-2.0 | `webpki-roots` |
 | Apache-2.0 and Unicode-3.0 | `idna_mapping`, whose tables are made from the Unicode data files |
@@ -58,6 +58,15 @@ pure Rust port of libopus whose notice carries the Xiph.Org copyright; it is
 behind the `opus` feature of `kobo-audio`, on by default, so a build can leave
 it out. The `minimp3` C decoder, and the `slice-ring-buffer` advisory it
 carried, are gone.
+
+## Network dependencies
+
+The runtime unpacks answers that a server sent with Brotli with
+`brotli-decompressor` 6.4.2 (offered under BSD-3-Clause or MIT; BSD-3-Clause is
+selected) and the `alloc-no-stdlib` 3.0.0 and `alloc-stdlib` 0.3.0 crates it
+takes its memory through (BSD-3-Clause). They are built without their `unsafe`
+features. The `brotli` 9.1.5 encoder (BSD-3-Clause and MIT) packs what the tests
+unpack and is in no binary.
 
 ## QR code dependency
 

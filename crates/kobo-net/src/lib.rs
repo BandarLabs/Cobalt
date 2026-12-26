@@ -24,6 +24,7 @@
 //! requests and Kobo-specific TLS roots stay visible, while Rustls uses its
 //! maintained ring provider instead of an experimental provider.
 
+mod brotli;
 pub mod exchanged;
 #[cfg(debug_assertions)]
 pub mod fixture;
@@ -433,11 +434,13 @@ enum Taken {
 ///
 /// The same as [`split_response`].
 fn take_response(mut response: Vec<u8>, max_bytes: u32) -> Result<Taken, TaskError> {
-    if let Some((start, packed)) = chunked_body(&response)? {
+    if let Some((start, coding)) = chunked_body(&response)? {
         let length = join_chunks(&mut response[start..])?;
         response.truncate(start + length);
-        if packed {
-            return gzip::expand(&response[start..], max_bytes).map(Taken::Body);
+        if coding != Coding::Identity {
+            return coding
+                .expand(&response[start..], max_bytes)
+                .map(Taken::Body);
         }
         response.drain(..start);
         response.shrink_to_fit();
@@ -456,13 +459,13 @@ fn take_response(mut response: Vec<u8>, max_bytes: u32) -> Result<Taken, TaskErr
     Ok(Taken::Body(response))
 }
 
-/// Where the body of an answer that came in chunks starts, and whether it is
+/// Where the body of an answer that came in chunks starts, and how it is
 /// packed. `None` for every other answer, which [`split_response`] reads.
 ///
 /// # Errors
 ///
 /// The same as [`split_response`] for the framing and the coding.
-fn chunked_body(response: &[u8]) -> Result<Option<(usize, bool)>, TaskError> {
+fn chunked_body(response: &[u8]) -> Result<Option<(usize, Coding)>, TaskError> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
     let mut parsed = httparse::Response::new(&mut headers);
     let Ok(httparse::Status::Complete(end)) = parsed.parse(response) else {
@@ -477,12 +480,41 @@ fn chunked_body(response: &[u8]) -> Result<Option<(usize, bool)>, TaskError> {
     if content_length(parsed.headers)?.is_some() {
         return Err(TaskError::Unreachable);
     }
-    let packed = match header(parsed.headers, "content-encoding") {
-        Some(encoding) if gzip::is_gzip(encoding) => true,
-        Some(encoding) if !gzip::is_identity(encoding) => return Err(TaskError::Unreachable),
-        _ => false,
-    };
-    Ok(Some((end, packed)))
+    Ok(Some((end, Coding::of(parsed.headers)?)))
+}
+
+/// How a server packed a body, of the ways that it is offered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Coding {
+    /// Not at all.
+    Identity,
+    Gzip,
+    Brotli,
+}
+
+impl Coding {
+    /// # Errors
+    ///
+    /// Anything else is a coding the runtime never offered to read. Rather
+    /// than hand a caller bytes that look like a truncated document, it is
+    /// refused the way any unreadable reply is.
+    fn of(headers: &[httparse::Header<'_>]) -> Result<Self, TaskError> {
+        match header(headers, "content-encoding") {
+            None => Ok(Self::Identity),
+            Some(encoding) if gzip::is_identity(encoding) => Ok(Self::Identity),
+            Some(encoding) if gzip::is_gzip(encoding) => Ok(Self::Gzip),
+            Some(encoding) if brotli::is_brotli(encoding) => Ok(Self::Brotli),
+            Some(_) => Err(TaskError::Unreachable),
+        }
+    }
+
+    fn expand(self, body: &[u8], max_bytes: u32) -> Result<Vec<u8>, TaskError> {
+        match self {
+            Self::Identity => Ok(body.to_vec()),
+            Self::Gzip => gzip::expand(body, max_bytes),
+            Self::Brotli => brotli::expand(body, max_bytes),
+        }
+    }
 }
 
 /// Reads either Retry-After form and bounds hostile values to one hour.
@@ -505,24 +537,16 @@ fn retry_after_seconds(headers: &[httparse::Header<'_>]) -> u32 {
 /// Undoes the content coding the server applied, if it applied one.
 ///
 /// A body with no `Content-Encoding`, or one that says `identity`, is handed
-/// straight back and never copied. Anything other than gzip is a coding the
-/// runtime never offered to read: rather than hand a caller bytes that look
-/// like a truncated document, it is refused the way any unreadable reply is.
+/// straight back and never copied.
 fn expanded<'a>(
     headers: &[httparse::Header<'_>],
     body: Cow<'a, [u8]>,
     max_bytes: u32,
 ) -> Result<Cow<'a, [u8]>, TaskError> {
-    let Some(encoding) = header(headers, "content-encoding") else {
-        return Ok(body);
-    };
-    if gzip::is_identity(encoding) {
-        return Ok(body);
+    match Coding::of(headers)? {
+        Coding::Identity => Ok(body),
+        coding => coding.expand(&body, max_bytes).map(Cow::Owned),
     }
-    if !gzip::is_gzip(encoding) {
-        return Err(TaskError::Unreachable);
-    }
-    gzip::expand(&body, max_bytes).map(Cow::Owned)
 }
 
 /// Reads one ASCII header value, matching the name case insensitively.
@@ -1585,7 +1609,8 @@ fn request_head(
     // a document in pieces is counting the bytes it asked for, too. So the
     // reader that pages through a book keeps asking for the bytes as written,
     // and everything else, which is every JSON API here, takes the fifth of
-    // the bytes that gzip costs instead.
+    // the bytes that Brotli or gzip costs instead. Brotli is named first
+    // because it is the smaller of the two, and either is a server's to pick.
     let encoding = match method {
         Method::Get {
             offset: Some(_), ..
@@ -1599,7 +1624,7 @@ fn request_head(
             ..
         }
         | Method::Body { .. }
-        | Method::Framed(_) => "gzip",
+        | Method::Framed(_) => "br, gzip",
     };
     // Ordinary POSTs hang up after their answer so they can never be replayed
     // on a stale pooled connection. A retained POST is itself the resource:
@@ -4044,8 +4069,8 @@ mod tests {
             512 * 1024,
         );
         assert!(
-            request.contains("\r\nAccept-Encoding: gzip\r\n"),
-            "a plain fetch did not ask for gzip: {request}"
+            request.contains("\r\nAccept-Encoding: br, gzip\r\n"),
+            "a plain fetch did not ask for it packed: {request}"
         );
 
         let posted = head(
@@ -4060,8 +4085,8 @@ mod tests {
             512 * 1024,
         );
         assert!(
-            posted.contains("\r\nAccept-Encoding: gzip\r\n"),
-            "a post did not ask for gzip: {posted}"
+            posted.contains("\r\nAccept-Encoding: br, gzip\r\n"),
+            "a post did not ask for it packed: {posted}"
         );
     }
 
@@ -4083,7 +4108,7 @@ mod tests {
         // expanded without the ones before it.
         assert!(
             request.contains("\r\nAccept-Encoding: identity\r\n"),
-            "a ranged request asked for gzip: {request}"
+            "a ranged request asked for it packed: {request}"
         );
     }
 
@@ -4126,13 +4151,19 @@ mod tests {
 
     #[test]
     fn a_reply_in_a_coding_that_was_never_asked_for_is_not_handed_on_as_a_body() {
-        // Brotli, which some servers send whatever they were offered. Half a
-        // brotli stream read as text is worse than an honest failure.
-        let response = b"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: 3\r\n\r\nabc";
-        assert_eq!(
-            split_response(response, CEILING),
-            Err(TaskError::Unreachable)
-        );
+        // Some servers send a coding whatever they were offered. One of those
+        // read as text is worse than an honest failure, and so is text that
+        // claims to be packed.
+        for coding in ["zstd", "deflate", "br, gzip", "br"] {
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: {coding}\r\nContent-Length: 3\r\n\r\nabc"
+            );
+            assert_eq!(
+                split_response(response.as_bytes(), CEILING),
+                Err(TaskError::Unreachable),
+                "{coding}"
+            );
+        }
     }
 
     #[test]
@@ -4244,6 +4275,7 @@ mod tests {
         };
         let length = page.len();
         let zipped = gzipped(page.as_bytes());
+        let smaller = crate::brotli::tests::packed(page.as_bytes(), 22, usize::MAX);
         let chunked = format!("{length:x}\r\n{page}\r\n0\r\n\r\n");
         let responses = [
             framed(
@@ -4254,7 +4286,17 @@ mod tests {
             framed("200 OK\r\nContent-Length: 0", b""),
             framed("200 OK\r\nContent-Encoding: identity", page.as_bytes()),
             framed("200 OK\r\nContent-Encoding: gzip", &zipped),
-            framed("200 OK\r\nContent-Encoding: br", page.as_bytes()),
+            framed("200 OK\r\nContent-Encoding: br", &smaller),
+            framed("200 OK\r\nContent-Encoding: zstd", page.as_bytes()),
+            framed(
+                "200 OK\r\nContent-Encoding: br\r\nTransfer-Encoding: chunked",
+                &[
+                    format!("{:x}\r\n", smaller.len()).as_bytes(),
+                    &smaller,
+                    b"\r\n0\r\n\r\n",
+                ]
+                .concat(),
+            ),
             framed("200 OK\r\nTransfer-Encoding: chunked", chunked.as_bytes()),
             framed("200 OK\r\nTransfer-Encoding: chunked", b"5\r\nshort"),
             framed("200 OK\r\nContent-Length: 9", page.as_bytes()),

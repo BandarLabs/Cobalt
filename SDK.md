@@ -1136,11 +1136,11 @@ The application says what it wants. Everything below is the runtime's, and
 none of it can be set from a manifest or a header, because getting any of it
 wrong is a way to be slow or to be unsafe.
 
-- **Replies arrive compressed.** The runtime asks for gzip and expands what
-  comes back, so a feed search that is 153 KB of JSON crosses the radio as
-  15 KB. `max_bytes` is measured against the **expanded** size, which is the
-  size the application has to hold, and is also what stops a small reply
-  expanding into a large one.
+- **Replies arrive compressed.** The runtime asks for Brotli or gzip and
+  expands what comes back, so a feed search that is 153 KB of JSON crosses the
+  radio as 15 KB. `max_bytes` is measured against the **expanded** size, which
+  is the size the application has to hold, and is also what stops a small
+  reply expanding into a large one.
 - **A ranged read is the exception.** `offset` names bytes as the server
   stores them, and a window into a compressed stream cannot be expanded on its
   own, so a piece of a document is asked for uncompressed. The bytes counted
