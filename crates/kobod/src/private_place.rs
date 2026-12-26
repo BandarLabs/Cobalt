@@ -8,6 +8,7 @@
 use std::io;
 use std::path::Path;
 
+use kobo_policy::offers::SITE_PREFIX;
 use kobo_policy::private::PrivatePlace;
 use kobo_policy::store::Store;
 
@@ -17,6 +18,9 @@ const HOME: &str = "/usr/local/cobalt/private";
 /// The key Browse keeps its cookies under. Any other application that uses
 /// this name has an ordinary value in its own folder on the card.
 pub const KEY: &str = "cookies";
+
+// What sites keep for their own scripts lies beside it, one value for each site
+// under a name that begins with `SITE_PREFIX`. It can be as good as a cookie.
 
 /// The place of the Browse that came with Cobalt or from the Store.
 const SHIPPED: &str = kobo_protocol::WEB_BROWSER;
@@ -82,7 +86,9 @@ fn store_in(root: &Path, home: &Path, name: &str, path: &Path) -> Store {
     } else {
         TRIAL
     };
-    store.with_private(KEY, settled(root, home, which).ok())
+    store
+        .with_private(KEY, settled(root, home, which).ok())
+        .with_private_prefix(SITE_PREFIX)
 }
 
 #[cfg(all(test, unix))]

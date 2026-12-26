@@ -26,7 +26,7 @@ mod suspend;
 
 /// What the runtime does beyond what every one does, for tests that stand in
 /// for one.
-pub use kobo_policy::offers::Offers;
+pub use kobo_policy::offers::{Offers, SITE_PREFIX};
 use kobo_protocol::channel;
 pub use kobo_protocol::is_web_url;
 pub use kobo_protocol::printed;
@@ -1951,6 +1951,15 @@ impl Context {
         self.offers.address
     }
 
+    /// Whether the runtime keeps what an application saves under
+    /// [`SITE_PREFIX`] sealed and off the
+    /// card. It does so for the web browser and for no other application, and
+    /// an older one puts it on the card like everything else.
+    #[must_use]
+    pub const fn keeps_sites_apart(&self) -> bool {
+        self.offers.sites
+    }
+
     /// Whether the runtime takes this task at all, now or once there is a
     /// place for it.
     ///
@@ -3576,6 +3585,7 @@ fn offers_for(app: &impl KoboApp, all: Offers) -> Offers {
     } else {
         Offers {
             address: all.address,
+            sites: all.sites,
             ..Offers::default()
         }
     }

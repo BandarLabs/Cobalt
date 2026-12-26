@@ -1,4 +1,4 @@
-//! A second place for one value that must not leave the reader with its card.
+//! A second place for values that must not leave the reader with its card.
 //!
 //! # Why the card will not do
 //!
@@ -389,21 +389,11 @@ impl PrivatePlace {
     /// that is also what a card that dropped out looks like, and it comes
     /// back. [`Self::settle`] clears it at the next start if it does not.
     pub(crate) fn load(&self, key: &str) -> io::Result<Option<Vec<u8>>> {
-        let kept = self.folder.join(key);
-        if !folder_stands(&self.home)? || !folder_stands(&self.folder)? || !file_stands(&kept)? {
+        let Some(found) = self.read(key)? else {
             return Ok(None);
-        }
-        if let Some(with) = self.key()? {
-            let longest = MAX_STORE_VALUE + SEALING;
-            let mut sealed = Vec::new();
-            fs::File::open(&kept)?
-                .take(longest as u64 + 1)
-                .read_to_end(&mut sealed)?;
-            if sealed.len() <= longest {
-                if let Some(value) = self.unseal(&with, key, sealed)? {
-                    return Ok(Some(value));
-                }
-            }
+        };
+        if found.is_some() {
+            return Ok(found);
         }
         if self.mark.parent().is_some_and(Path::is_dir) {
             // A clearing that fails changes nothing here. It is tried again
@@ -411,6 +401,92 @@ impl PrivatePlace {
             let _ignored = self.clear();
         }
         Ok(None)
+    }
+
+    /// The same for a value that is one of many. One of them that is damaged
+    /// goes alone, as it says nothing about the others.
+    pub(crate) fn load_one(&self, key: &str) -> io::Result<Option<Vec<u8>>> {
+        let Some(found) = self.read(key)? else {
+            return Ok(None);
+        };
+        if found.is_none() && self.key()?.is_some() {
+            let _ignored = self.forget_one(key);
+        }
+        Ok(found)
+    }
+
+    /// What is kept under `key`: `None` when there is no such file, and
+    /// `Some(None)` when there is one that does not open.
+    fn read(&self, key: &str) -> io::Result<Option<Option<Vec<u8>>>> {
+        let kept = self.folder.join(key);
+        if !folder_stands(&self.home)? || !folder_stands(&self.folder)? || !file_stands(&kept)? {
+            return Ok(None);
+        }
+        let Some(with) = self.key()? else {
+            return Ok(Some(None));
+        };
+        let longest = MAX_STORE_VALUE + SEALING;
+        let mut sealed = Vec::new();
+        fs::File::open(&kept)?
+            .take(longest as u64 + 1)
+            .read_to_end(&mut sealed)?;
+        if sealed.len() > longest {
+            return Ok(Some(None));
+        }
+        self.unseal(&with, key, sealed).map(Some)
+    }
+
+    /// Takes one value away and leaves the others.
+    pub(crate) fn forget_one(&self, key: &str) -> io::Result<()> {
+        if !folder_stands(&self.home)? || !folder_stands(&self.folder)? {
+            return Ok(());
+        }
+        if remove_whatever(&self.folder.join(key))? {
+            crate::persistence::sync_directory(&self.folder)?;
+        }
+        Ok(())
+    }
+
+    /// Takes away the values written longest ago among those whose names begin
+    /// with `prefix`, until there are no more than `count` and they take no
+    /// more than `room` bytes. The one called `new` stays whatever it takes.
+    pub(crate) fn make_room(
+        &self,
+        prefix: &str,
+        new: &str,
+        count: usize,
+        room: u64,
+    ) -> io::Result<()> {
+        let mut others = Vec::new();
+        let mut taken = 0;
+        for entry in fs::read_dir(&self.folder)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !name.starts_with(prefix) {
+                continue;
+            }
+            let data = entry.metadata()?;
+            taken += data.len();
+            if name != new {
+                // One whose age cannot be read goes first, so that a clock
+                // that ran backwards does not keep it for ever.
+                let written = data.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                others.push((written, name, data.len()));
+            }
+        }
+        others.sort();
+        let mut left = others.len() + 1;
+        for (_, name, size) in others {
+            if left <= count && taken <= room {
+                break;
+            }
+            remove_whatever(&self.folder.join(name))?;
+            left -= 1;
+            taken -= size;
+        }
+        Ok(())
     }
 
     /// Empties the place and takes it away, folder, mark and all.
@@ -1092,5 +1168,102 @@ mod tests {
         fs::create_dir(reader.home().join("another")).unwrap();
         reader.place().clear().unwrap();
         assert_eq!(Reader::names(&reader.home()), ["another"]);
+    }
+
+    /// The store of an application that keeps a value for each of many sites.
+    fn of_many(reader: &Reader) -> Store {
+        reader.store().with_private_prefix("site.")
+    }
+    fn value_of(store: &Store, key: &str) -> Option<Vec<u8>> {
+        match store.handle(&StoreRequest::Load { key: key.into() }) {
+            StoreResult::Loaded { value, .. } => value,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn what_many_sites_left_is_sealed_off_the_card_and_not_listed() {
+        let reader = Reader::new("many");
+        let store = of_many(&reader);
+        save(&store, KEY, b"jar");
+        save(&store, "site.a", b"a-secret-word");
+        save(&store, "plain", b"on the card");
+        assert_eq!(value_of(&store, "site.a").unwrap(), b"a-secret-word");
+        for below in ["card", "own"] {
+            let all = reader.all_bytes(below);
+            assert!(!all.windows(13).any(|w| w == b"a-secret-word"), "{below}");
+        }
+        assert_eq!(
+            store.handle(&StoreRequest::List),
+            StoreResult::Keys(vec![KEY.into(), "plain".into()])
+        );
+        // One goes alone, and all of them with the place.
+        save(&store, "site.b", b"b");
+        let _ = store.handle(&StoreRequest::Forget {
+            key: "site.a".into(),
+        });
+        assert_eq!(value_of(&store, "site.a"), None);
+        assert_eq!(value_of(&store, "site.b").unwrap(), b"b");
+        let _ = store.handle(&StoreRequest::Forget { key: KEY.into() });
+        assert_eq!(value_of(&store, "site.b"), None);
+        assert!(!reader.folder().exists());
+    }
+
+    #[test]
+    fn a_damaged_value_of_one_site_does_not_take_the_others_with_it() {
+        let reader = Reader::new("damaged-one");
+        let store = of_many(&reader);
+        save(&store, KEY, b"jar");
+        save(&store, "site.a", b"a");
+        save(&store, "site.b", b"b");
+        fs::write(reader.folder().join("site.a"), b"not what was sealed").unwrap();
+        assert_eq!(value_of(&store, "site.a"), None);
+        assert!(!reader.folder().join("site.a").exists());
+        assert_eq!(value_of(&store, "site.b").unwrap(), b"b");
+        assert_eq!(value_of(&store, KEY).unwrap(), b"jar");
+        // Neither does one that was sealed for another site open.
+        let of_b = fs::read(reader.folder().join("site.b")).unwrap();
+        fs::write(reader.folder().join("site.c"), of_b).unwrap();
+        assert_eq!(value_of(&store, "site.c"), None);
+    }
+
+    #[test]
+    fn the_sites_written_longest_ago_make_room_for_a_new_one() {
+        let reader = Reader::new("room");
+        let place = reader.place();
+        place.save(KEY, &[0; 500]).unwrap();
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        for (n, name) in ["site.a", "site.b", "site.c", "site.d"].iter().enumerate() {
+            place.save(name, &[0; 100]).unwrap();
+            let written = std::time::SystemTime::now() - day * (9 - n as u32);
+            let file = fs::File::options()
+                .write(true)
+                .open(reader.folder().join(name))
+                .unwrap();
+            file.set_modified(written).unwrap();
+        }
+        let left = |count, room| {
+            place.make_room("site.", "site.b", count, room).unwrap();
+            Reader::names(&reader.folder())
+        };
+        assert_eq!(left(4, 4000).len(), 5);
+        // The new one stays although it is among the oldest.
+        assert_eq!(left(3, 4000), [KEY, "site.b", "site.c", "site.d"]);
+        assert_eq!(left(3, 300), [KEY, "site.b", "site.d"]);
+        assert_eq!(left(3, 0), [KEY, "site.b"]);
+    }
+
+    #[test]
+    fn without_a_place_what_a_site_left_is_refused_and_never_put_on_the_card() {
+        let reader = Reader::new("many-nowhere");
+        let store = Store::new(reader.state())
+            .with_private(KEY, None)
+            .with_private_prefix("site.");
+        assert_eq!(
+            save(&store, "site.a", b"a"),
+            StoreResult::Denied(StoreError::Unwritable)
+        );
+        assert_eq!(value_of(&store, "site.a"), None);
+        assert!(Reader::names(&reader.state()).is_empty());
     }
 }
