@@ -5930,7 +5930,7 @@ fn host_applications(
                     // Followed from here, ahead of everything that may take
                     // the event for itself, so that a lift is never measured
                     // from where some earlier finger landed.
-                    let swiped = travels.observe(
+                    let mut swiped = travels.observe(
                         front,
                         event,
                         kobod::swipe::tap_drift(&crate::device_metrics()),
@@ -5951,6 +5951,9 @@ fn host_applications(
                             continue;
                         }
                         event = TouchEvent::Cancel;
+                        // A swipe that ends as the reader is put down turns
+                        // no page behind the sleep screen.
+                        swiped = None;
                     } else if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
                         apply_power_effect(&mut apps, effect)?;
                         swallow_gesture = true;
