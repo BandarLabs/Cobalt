@@ -31,6 +31,7 @@ pub mod fixture;
 pub mod flow;
 pub mod gzip;
 mod lines;
+mod moment;
 mod names;
 pub mod pem;
 pub mod refusal;
@@ -42,6 +43,7 @@ pub use lines::{LineStreamAction, LineStreamOwner, LineStreams, MAX_RETAINED_STR
 pub use refusal::Refusal;
 
 use kobo_protocol::{TaskError, MAX_TASK_URL_LEN};
+use moment::Moment;
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
@@ -50,7 +52,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// How long opening a connection may take before the host is called
 /// unreachable.
@@ -1869,18 +1871,12 @@ struct Kept {
     host: String,
     port: u16,
     held: Held,
-    since: Instant,
-    /// The same moment by the clock on the wall. The other one stands still
-    /// while the reader sleeps, and a connection from before a night looked
-    /// as if it had been used a second ago.
-    noted: SystemTime,
+    since: Moment,
 }
 
 impl Kept {
     fn is_fresh(&self) -> bool {
-        // A clock that was set back says nothing. The other one still counts.
-        let by_the_wall = self.noted.elapsed().unwrap_or_default();
-        self.since.elapsed().max(by_the_wall) <= IDLE_LIMIT
+        self.since.age() <= IDLE_LIMIT
     }
 }
 
@@ -1932,7 +1928,7 @@ fn take_idle(address: &Address, reach: Reach) -> Option<(Held, Duration)> {
         })?;
         let kept = idle.remove(at);
         if is_open(&kept.held) {
-            let patience = if kept.since.elapsed() < JUST_USED {
+            let patience = if kept.since.age() < JUST_USED {
                 RESPONSE_TIMEOUT
             } else {
                 KEPT_PATIENCE
@@ -1954,8 +1950,7 @@ fn keep_idle(address: &Address, held: Held) {
             host: address.host.clone(),
             port: address.port,
             held,
-            since: Instant::now(),
-            noted: SystemTime::now(),
+            since: Moment::now(),
         });
     }
 }
