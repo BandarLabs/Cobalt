@@ -11,9 +11,12 @@ name = "kobo-launcher"
 path = "src/main.rs"
 
 [dependencies]
+kobo-bundles = { path = "../../crates/kobo-bundles" }
 kobo-sdk = { path = "../../crates/kobo-sdk" }
 
 [dev-dependencies]
+kobo-image = { path = "../../crates/kobo-image" }
+kobo-text = { path = "../../crates/kobo-text" }
 kobo-profile = { path = "../../crates/kobo-profile" }
 kobo-ui = { path = "../../crates/kobo-ui" }
 

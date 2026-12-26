@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/kobo-bundles",
     "crates/kobo-browser",
     "crates/kobo-web-document",
     "crates/kobo-web-layout",
@@ -136,6 +137,22 @@ opt-level = 1
 opt-level = 1
 
 [profile.dev.package.fontdue]
+opt-level = 1
+
+[profile.dev.package.kobo-bundles]
+opt-level = 1
+
+# A walk of every welcome screen unpacks each picture many hundred times.
+[profile.dev.package.kobo-image]
+opt-level = 1
+
+[profile.dev.package.image]
+opt-level = 1
+
+[profile.dev.package.png]
+opt-level = 1
+
+[profile.dev.package.fdeflate]
 opt-level = 1
 
 [profile.release]

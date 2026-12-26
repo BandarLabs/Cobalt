@@ -22,6 +22,9 @@ use kobo_sdk::{
 use std::process::ExitCode;
 
 mod notices;
+mod welcome;
+#[cfg(test)]
+mod welcome_tests;
 mod whats_new;
 
 /// One entry in the launcher.
@@ -122,6 +125,8 @@ enum View {
     /// visible answer reads as a tap that was missed.
     Starting(usize),
     Leaving,
+    /// The welcome a new owner sees once, before the grid.
+    Welcome,
     /// The Notifications list, on this page, perhaps asking whether to clear
     /// it.
     Notices {
@@ -143,6 +148,26 @@ fn opening(name: &str) -> String {
 struct Startup {
     catalogue: bool,
     order: bool,
+}
+
+/// The key that says the welcome has been seen or skipped.
+const WELCOMED: &str = "welcome";
+
+/// Working out whether this is somebody's first look at Cobalt.
+///
+/// An owner who has opened an app has an order of recent apps, so every
+/// start but the first few is settled by the one key the launcher reads
+/// anyway. Only a reader without one is asked the rest, one key at a time.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Newcomer {
+    #[default]
+    Unsettled,
+    /// No recent apps. Asked whether the welcome was already seen.
+    AskedWelcomed,
+    /// Nor that. Asked whether an earlier release's notes were put away,
+    /// which only somebody who has used Cobalt before can have done.
+    AskedNotes,
+    Settled,
 }
 
 #[derive(Default)]
@@ -194,6 +219,9 @@ struct Launcher {
     /// no room for them between the bars. Only a sheet that is up can be
     /// put away, and only putting it away says the notes were seen.
     sheet_up: bool,
+    newcomer: Newcomer,
+    /// The welcome, while it is showing.
+    welcome: Option<Box<welcome::Welcome>>,
 }
 
 impl Launcher {
@@ -210,6 +238,10 @@ impl Launcher {
             View::Home => self.home(context),
             View::Starting(index) => self.starting(index),
             View::Leaving => Self::leaving(),
+            View::Welcome => match &mut self.welcome {
+                Some(welcome) => welcome.screen(context),
+                None => self.home(context),
+            },
             View::Notices { page, asking } => notices::screen(
                 context,
                 self.notices
@@ -530,6 +562,18 @@ impl KoboApp for Launcher {
     /// being put away would come back at every start.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         if key == RECENT {
+            // Nothing recent and a store that can say so: perhaps a new
+            // owner. The first paint waits for one or two more small reads
+            // rather than drawing the grid and taking it away again.
+            if self.startup.is_some()
+                && self.newcomer == Newcomer::Unsettled
+                && matches!(result, StoreResult::Loaded { value: None, .. })
+            {
+                self.newcomer = Newcomer::AskedWelcomed;
+                context.store().load(WELCOMED);
+                return;
+            }
+            self.newcomer = Newcomer::Settled;
             if let Some(startup) = &mut self.startup {
                 startup.order = true;
             }
@@ -553,8 +597,27 @@ impl KoboApp for Launcher {
             }
             return;
         }
+        if key == WELCOMED {
+            if self.newcomer != Newcomer::AskedWelcomed {
+                return;
+            }
+            if matches!(result, StoreResult::Loaded { value: None, .. }) {
+                self.newcomer = Newcomer::AskedNotes;
+                context.store().load(whats_new::SEEN);
+            } else {
+                self.settle(context, false);
+            }
+            return;
+        }
         if key != whats_new::SEEN {
             return;
+        }
+        if self.newcomer == Newcomer::AskedNotes {
+            let new = matches!(result, StoreResult::Loaded { value: None, .. });
+            self.settle(context, new);
+            if new {
+                return;
+            }
         }
         let StoreResult::Loaded { value, .. } = result else {
             return;
@@ -611,8 +674,11 @@ impl KoboApp for Launcher {
     /// The catalogue can have changed while the panel was elsewhere: the Store
     /// is one of the applications the owner can leave for, and it installs.
     fn on_foreground(&mut self, context: &mut Context) {
-        if !matches!(self.view, View::Home | View::Notices { .. }) {
+        if !matches!(self.view, View::Home | View::Notices { .. } | View::Welcome) {
             self.view = View::Home;
+        }
+        if let Some(welcome) = &mut self.welcome {
+            welcome.returned(context);
         }
         context.applications().installed();
         context.device().read_identity();
@@ -620,6 +686,11 @@ impl KoboApp for Launcher {
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if let Some(welcome) = &mut self.welcome {
+            let outcome = welcome.act(context, action);
+            self.welcomed(context, outcome);
+            return;
+        }
         if self.sheet_action(context, action) {
             return;
         }
@@ -692,6 +763,9 @@ impl KoboApp for Launcher {
     fn on_notices(&mut self, context: &mut Context, list: kobo_sdk::NoticeList) {
         let open = list.open;
         self.notices = Some(list);
+        if self.welcome.is_some() {
+            return;
+        }
         if open {
             self.open_notices(context);
             return;
@@ -714,6 +788,10 @@ impl KoboApp for Launcher {
             self.show(context);
             return;
         }
+        if let Some(welcome) = &mut self.welcome {
+            let outcome = welcome.answered(context, &request, &result);
+            self.welcomed(context, outcome);
+        }
         if request == DeviceRequest::ListInstalledApps {
             if let Some(startup) = &mut self.startup {
                 startup.catalogue = true;
@@ -732,6 +810,9 @@ impl KoboApp for Launcher {
                         .then_with(|| left.id.cmp(&right.id))
                 });
                 self.installed = entries;
+                if let Some(welcome) = &mut self.welcome {
+                    welcome.has(&self.installed);
+                }
                 self.page = self.page.min(self.pages(context).len() - 1);
                 self.show(context);
             }
@@ -745,6 +826,51 @@ impl KoboApp for Launcher {
 }
 
 impl Launcher {
+    /// Decides between the welcome and the grid, and draws whichever it is.
+    fn settle(&mut self, context: &mut Context, new: bool) {
+        self.newcomer = Newcomer::Settled;
+        if let Some(startup) = &mut self.startup {
+            startup.order = true;
+        }
+        if new {
+            let mut welcome = Box::<welcome::Welcome>::default();
+            welcome.has(&self.installed);
+            welcome.begin(context);
+            self.welcome = Some(welcome);
+            self.view = View::Welcome;
+        }
+        self.show(context);
+    }
+
+    /// Does what the welcome asked for after a tap or an answer.
+    fn welcomed(&mut self, context: &mut Context, outcome: welcome::Outcome) {
+        match outcome {
+            welcome::Outcome::Stay => {}
+            welcome::Outcome::Show => self.show(context),
+            welcome::Outcome::Settings => context.launch(ENTRIES[SETTINGS].name),
+            welcome::Outcome::Finished(installed) => {
+                self.welcome = None;
+                context.store().save(WELCOMED, "done");
+                // The notes tell somebody what changed since they last
+                // looked. Everything here is new to a new owner.
+                self.unseen = None;
+                if let Some(notes) = self.release.notes() {
+                    context.store().save(whats_new::SEEN, notes.version.clone());
+                }
+                // What was just chosen is what they will look for first.
+                if !installed.is_empty() {
+                    self.recent = installed;
+                    self.recent.truncate(RECENT_KEPT);
+                    context.store().save(RECENT, self.recent.join("\n"));
+                }
+                self.view = View::Home;
+                self.page = 0;
+                context.applications().installed();
+                self.show(context);
+            }
+        }
+    }
+
     /// Puts the sheet away for good. Returns whether `action` was its own.
     ///
     /// Its button and the runtime's Back both close it, and either is the

@@ -10102,14 +10102,16 @@ fn system_request_allowed(app: &str, request: &kobo_protocol::DeviceRequest) -> 
         | kobo_protocol::DeviceRequest::ReadTimeZone
         | kobo_protocol::DeviceRequest::SetTimeZone { .. }
         | kobo_protocol::DeviceRequest::ReturnToReader => app == "settings",
-        kobo_protocol::DeviceRequest::ListInstalledApps => matches!(app, "launcher" | "store"),
+        // The launcher's welcome offers a new owner their first apps, so it
+        // may read the list and install from it. It may not remove anything.
+        kobo_protocol::DeviceRequest::ListInstalledApps
+        | kobo_protocol::DeviceRequest::RefreshAppCatalog
+        | kobo_protocol::DeviceRequest::InstallApp { .. } => matches!(app, "launcher" | "store"),
         kobo_protocol::DeviceRequest::MarkNoticesRead
         | kobo_protocol::DeviceRequest::ClearNotices
         | kobo_protocol::DeviceRequest::OpenNotice { .. } => app == "launcher",
         kobo_protocol::DeviceRequest::RemoveArticle { .. } => app == "books",
         kobo_protocol::DeviceRequest::ReadAppCatalog
-        | kobo_protocol::DeviceRequest::RefreshAppCatalog
-        | kobo_protocol::DeviceRequest::InstallApp { .. }
         | kobo_protocol::DeviceRequest::UninstallApp { .. }
         | kobo_protocol::DeviceRequest::ReadAppLink
         | kobo_protocol::DeviceRequest::BeginAppLink
