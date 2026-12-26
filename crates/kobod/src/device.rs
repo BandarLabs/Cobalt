@@ -5015,8 +5015,8 @@ fn host_applications(
                 ceiling = now + limits.ceiling;
             }
             // Closing a cover can ask for sleep in place, never a restart.
-            // Retry a refusal because a finger still on the glass when the
-            // cover closed would otherwise leave the reader awake inside it.
+            // Retry a refusal, because one that passes in a moment would
+            // otherwise leave the reader awake inside it.
             if kernel_sleep.is_none()
                 || in_place_spent
                 || power.state() != kobod::power::State::Awake
@@ -5034,6 +5034,9 @@ fn host_applications(
                         cover_sleep.clear();
                         say("the cover was closed; going to sleep");
                         apply_power_effect(&mut apps, effect)?;
+                        if finger_down {
+                            let _ = sender.send(Event::Touch(TouchEvent::Cancel));
+                        }
                     }
                     Err(reason) if since.elapsed() >= COVER_ASKS_FOR => {
                         cover_sleep.clear();
@@ -5128,6 +5131,13 @@ fn host_applications(
                 && !writing_update
                 && power.state() == kobod::power::State::Awake
             {
+                // Nothing has come from the panel for the whole idle limit,
+                // so whatever it is still said to be touched by is no finger.
+                // Left alone it would keep the reader awake until its
+                // battery ran out.
+                if touch.1.forget() {
+                    say("forgot a touch that never ended");
+                }
                 match begin_power(
                     &mut power,
                     &apps,
@@ -5851,6 +5861,13 @@ fn host_applications(
                                         Ok(effect) => {
                                             cover_sleep.clear();
                                             apply_power_effect(&mut apps, effect)?;
+                                            // What the finger was doing ends
+                                            // here, so nothing stays pressed
+                                            // or held across the sleep.
+                                            if finger_down {
+                                                let _ =
+                                                    sender.send(Event::Touch(TouchEvent::Cancel));
+                                            }
                                         }
                                         Err(reason) => {
                                             say(&format!("power handback deferred: {reason:?}"));
@@ -5925,11 +5942,20 @@ fn host_applications(
                     );
                     ceiling = last_activity + limits.ceiling;
                     wake_watch.owner();
-                    if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
+                    if power.put_down_by_hand() {
+                        // The owner has put the reader down, and a finger on
+                        // the glass does not call that off. The application
+                        // in front hears that the gesture is over, once, and
+                        // nothing of the rest of it.
+                        if std::mem::replace(&mut swallow_gesture, finger_down) {
+                            continue;
+                        }
+                        event = TouchEvent::Cancel;
+                    } else if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
                         apply_power_effect(&mut apps, effect)?;
                         swallow_gesture = true;
                     }
-                    if swallow_gesture {
+                    if swallow_gesture && !power.put_down_by_hand() {
                         if matches!(
                             event,
                             TouchEvent::Up { .. } | TouchEvent::Pinch { .. } | TouchEvent::Cancel
@@ -7922,6 +7948,13 @@ fn host_applications(
                                 ended => break ended,
                             }
                         };
+                        // A finger that lifted while the reader slept is never
+                        // reported. Kept, it would refuse every sleep from here
+                        // to the next touch. One that is still down is reported
+                        // again while the screen comes back.
+                        if touch.1.forget() {
+                            say("forgot a touch from before the sleep");
+                        }
                         // Remove the sleeping image before the light comes back.
                         // This is outside the paint loop and the clock's alarm loop.
                         if clear_on_wake(&slept_here, display.profile()) {
@@ -7974,9 +8007,8 @@ fn host_applications(
                                 say(&format!("could not confirm the wake redraw: {why}"));
                             }
                             blind = input_waiting(&events, &sender);
-                            if !touch.1.is_quiet() {
-                                swallow_gesture = true;
-                            }
+                            finger_down = !touch.1.is_quiet();
+                            swallow_gesture = finger_down;
                         }
                         match slept_here {
                             Slept::Woke(asleep, owner) => {
@@ -9305,8 +9337,8 @@ fn audio_library_source(id: &str) -> Option<kobo_hal::audio::Source> {
 /// reasons to ignore the button: this host only ever hands the reader back,
 /// which a cable does not get in the way of, and a press that did nothing on
 /// a reader that was charging, or that had a shell left open behind another
-/// application, gave no sign of why. The applications still save first, and
-/// a touch in the middle of the press still holds it off.
+/// application, gave no sign of why. The applications still save first. What
+/// a finger on the glass does to it is [`kobod::power::Power::poll`]'s to say.
 fn power_conditions(
     apps: &[Hosted],
     touch: &TouchSink,
