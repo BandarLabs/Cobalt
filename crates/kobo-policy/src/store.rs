@@ -56,10 +56,12 @@ pub struct Store {
     private: Option<Private>,
 }
 
-/// The one key that is kept somewhere else than on the card.
+/// What is kept somewhere else than on the card.
 #[derive(Clone, Debug)]
 struct Private {
     key: String,
+    /// How the keys begin that are kept there besides that one.
+    many: Option<String>,
     /// `None` when the key is set apart and there is nowhere to keep it.
     place: Option<PrivatePlace>,
 }
@@ -88,8 +90,23 @@ impl Store {
     pub fn with_private(mut self, key: &str, place: Option<PrivatePlace>) -> Self {
         self.private = Some(Private {
             key: key.to_owned(),
+            many: None,
             place,
         });
+        self
+    }
+
+    /// Keeps every key that begins with `prefix` in the same private place.
+    ///
+    /// These are many and each can be done without, so there is an allowance
+    /// for all of them together, and what was written longest ago makes room
+    /// for what is new. They do not count as the application's other keys do,
+    /// and a list of those does not name them.
+    #[must_use]
+    pub fn with_private_prefix(mut self, prefix: &str) -> Self {
+        if let Some(private) = &mut self.private {
+            private.many = Some(prefix.to_owned());
+        }
         self
     }
 
@@ -129,6 +146,15 @@ impl Store {
                 StoreRequest::Load { key } if *key == private.key => return private.load(),
                 StoreRequest::Forget { key } if *key == private.key => {
                     return private.forget(root);
+                }
+                StoreRequest::Save { key, value } if private.is_one_of_many(key) => {
+                    return private.save_one(key, value, fault);
+                }
+                StoreRequest::Load { key } if private.is_one_of_many(key) => {
+                    return private.load_one(key);
+                }
+                StoreRequest::Forget { key } if private.is_one_of_many(key) => {
+                    return private.forget_one(key);
                 }
                 StoreRequest::List => return private.list(root),
                 _ => {}
@@ -364,10 +390,61 @@ impl Private {
         }
     }
 
+    fn is_one_of_many(&self, key: &str) -> bool {
+        self.many.as_ref().is_some_and(|many| key.starts_with(many))
+    }
+
+    /// Saves one of the many, and lets the oldest go when there is no more
+    /// room for it. This one is written first: if that fails, nothing is lost.
+    fn save_one(&self, key: &str, value: &[u8], fault: Option<crate::WriteFault>) -> StoreResult {
+        if !is_valid_key(key) {
+            return StoreResult::Denied(StoreError::BadKey);
+        }
+        if value.len() > MAX_STORE_VALUE {
+            return StoreResult::Denied(StoreError::TooFull);
+        }
+        if let Some(fault) = fault {
+            return StoreResult::Denied(fault.error());
+        }
+        let (Some(place), Some(many)) = (&self.place, &self.many) else {
+            return StoreResult::Denied(StoreError::Unwritable);
+        };
+        let saved = place
+            .save(key, value)
+            .and_then(|()| place.make_room(many, key, PRIVATE_COUNT, PRIVATE_ROOM));
+        match saved {
+            Ok(()) => StoreResult::Saved { key: key.into() },
+            Err(error) => StoreResult::Denied(crate::persistence::store_error(&error)),
+        }
+    }
+
+    fn load_one(&self, key: &str) -> StoreResult {
+        if !is_valid_key(key) {
+            return StoreResult::Denied(StoreError::BadKey);
+        }
+        match self.place.as_ref().map_or(Ok(None), |p| p.load_one(key)) {
+            Ok(value) => StoreResult::Loaded {
+                key: key.into(),
+                value,
+            },
+            Err(_) => StoreResult::Denied(StoreError::Unwritable),
+        }
+    }
+
+    fn forget_one(&self, key: &str) -> StoreResult {
+        if !is_valid_key(key) {
+            return StoreResult::Denied(StoreError::BadKey);
+        }
+        match self.place.as_ref().map(|place| place.forget_one(key)) {
+            Some(Ok(())) => StoreResult::Forgotten { key: key.into() },
+            _ => StoreResult::Denied(StoreError::Unwritable),
+        }
+    }
+
     /// Every key, this one from where it is kept and not from the card.
     fn list(&self, root: &Path) -> StoreResult {
         let mut names = Store::names(root);
-        names.retain(|name| *name != self.key);
+        names.retain(|name| *name != self.key && !self.is_one_of_many(name));
         if self
             .place
             .as_ref()
@@ -379,6 +456,12 @@ impl Private {
         Store::listed(names)
     }
 }
+
+/// How many of the many private values there may be, and how much room all of
+/// them may take. The partition they are on also holds the reader's own
+/// software, and on some models little of it is free.
+const PRIVATE_COUNT: usize = 64;
+const PRIVATE_ROOM: u64 = 8 * 1024 * 1024;
 
 /// How many cache entries make room for the ones that follow.
 const EVICTED_TOGETHER: usize = 16;

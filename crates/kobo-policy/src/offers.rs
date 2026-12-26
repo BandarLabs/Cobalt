@@ -12,6 +12,9 @@ use kobo_protocol::{MAX_LARGE_ANSWER, MAX_TASK_BYTES_U32, MAX_TASK_URL_LEN, MAX_
 /// The variable an application finds the offers in.
 pub const VARIABLE: &str = "KOBO_OFFERS";
 
+/// How the keys begin that a browser keeps what one site left under.
+pub const SITE_PREFIX: &str = "site.";
+
 /// What one application may ask for, and how much of it at the same time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Offers {
@@ -23,6 +26,9 @@ pub struct Offers {
     pub answer: u32,
     /// The longest address a task may go to, in bytes.
     pub address: usize,
+    /// Whether what a browser keeps for each site stays off the card, under
+    /// [`SITE_PREFIX`]. A runtime that does not say so would put it there.
+    pub sites: bool,
 }
 
 /// What every runtime does, also one that offers nothing.
@@ -33,6 +39,7 @@ impl Default for Offers {
             timers: 0,
             answer: MAX_TASK_BYTES_U32,
             address: MAX_URL_LEN,
+            sites: false,
         }
     }
 }
@@ -46,14 +53,19 @@ impl Offers {
         timers: 4,
         answer: MAX_LARGE_ANSWER,
         address: MAX_TASK_URL_LEN,
+        sites: true,
     };
 
     /// The offers as the variable carries them.
     #[must_use]
     pub fn to_words(self) -> String {
         format!(
-            "tasks={} timers={} answer={} address={}",
-            self.tasks, self.timers, self.answer, self.address
+            "tasks={} timers={} answer={} address={} sites={}",
+            self.tasks,
+            self.timers,
+            self.answer,
+            self.address,
+            u8::from(self.sites)
         )
     }
 
@@ -76,6 +88,7 @@ impl Offers {
                 "timers" => offers.timers = count.min(Self::HERE.timers),
                 "answer" => offers.answer = value.clamp(offers.answer, Self::HERE.answer),
                 "address" => offers.address = count.clamp(offers.address, Self::HERE.address),
+                "sites" => offers.sites = value != 0,
                 _ => {}
             }
         }
@@ -117,8 +130,9 @@ mod tests {
 
     #[test]
     fn an_offer_is_kept_between_what_every_runtime_does_and_what_is_understood_here() {
-        let offers =
-            Offers::from_words("later=1 tasks=900 timers=900 answer=4000000000 address=99999");
+        let offers = Offers::from_words(
+            "later=1 tasks=900 timers=900 answer=4000000000 address=99999 sites=1",
+        );
         assert_eq!(offers, Offers::HERE);
         assert_eq!(
             Offers::from_words("tasks=0 answer=1 timers=0 address=9"),
