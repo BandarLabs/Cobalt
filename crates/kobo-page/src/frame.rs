@@ -1520,7 +1520,10 @@ pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) ->
         in_realm_of(vm, from, |vm| crate::task::queue(vm, run, job));
         return Ok(());
     }
-    if matches!(goal, Goal::Other) && to.download.is_none() && page(vm).options.popups {
+    // One that knows nothing of this page is a page like any other for a
+    // program that shows them.
+    let apart = to.alone && page(vm).options.shows_windows;
+    if matches!(goal, Goal::Other) && to.download.is_none() && page(vm).options.popups && !apart {
         let r = own.map_or(MAIN, |n| ensure(vm, n).unwrap_or(MAIN));
         let (name, alone) = (to.target.clone(), to.alone);
         popup::open(vm, r, Some(to), &name, &popup::Features::read(""), alone);

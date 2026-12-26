@@ -77,6 +77,10 @@ pub struct Options {
     /// and that the page's scripts can use. Otherwise the program is asked to
     /// go there and scripts get nothing.
     pub popups: bool,
+    /// The program shows such a window over the page, as large as that is. Only
+    /// what the reader does opens one then, and one that has nothing to do with
+    /// the page is still asked for as another page.
+    pub shows_windows: bool,
     /// The program asks [`LivePage::first_screen`] after each step, so nothing
     /// that can wait comes before the first screen: scripts that are `async`, or
     /// wait for the end of the document, run after it.
@@ -133,6 +137,7 @@ impl Default for Options {
             small_screen: false,
             frames: Frames::default(),
             popups: false,
+            shows_windows: false,
             early: false,
             ahead: 0,
         }
@@ -339,12 +344,12 @@ impl LivePage {
         let mark = vm.mark();
         install(&mut vm);
         vm.on_import = Some(crate::modules::on_import);
+        vm.on_text = Some(crate::csp::may_make);
         vm.on_meta = Some(crate::modules::on_meta);
         reader::begin(&mut vm, doc, false);
         vm.release(mark);
         LivePage {
             vm,
-        vm.on_text = Some(crate::csp::may_make);
             news: Vec::new(),
             stopped: false,
             in_a_row: 0,
@@ -927,12 +932,6 @@ impl LivePage {
         }
         self.on_node(node, false, move |vm, n| crate::fill::fill(vm, n, &entry))
     }
-    /// Sends the form this button or field belongs to, or presses Return in a
-    /// field that belongs to none.
-    pub fn send(&mut self, node: u32) -> bool {
-        self.on_node(node, false, crate::fill::send)
-    }
-    /// Does something to a page whose scripts are off. It is told as ever, as
     /// What the control with this number is, and what it says. `None` when it
     /// takes nothing but taps.
     pub fn control(&mut self, node: u32) -> Option<crate::control::Control> {
@@ -961,12 +960,18 @@ impl LivePage {
             crate::validity::message(vm, n).to_str()
         })
     }
-    /// that is what changes the page in the end, but there is nobody to listen.
-    fn unheard(
-        &mut self,
+    /// Sends the form this button or field belongs to, or presses Return in a
+    /// field that belongs to none.
+    pub fn send(&mut self, node: u32) -> bool {
         if self.stopped {
             return self.unheard(node, |vm, n| crate::fill::send(vm, n).map(|()| true));
         }
+        self.on_node(node, false, crate::fill::send)
+    }
+    /// Does something to a page whose scripts are off. It is told as ever, as
+    /// that is what changes the page in the end, but there is nobody to listen.
+    fn unheard(
+        &mut self,
         node: u32,
         what: impl FnOnce(&mut Vm, kobo_dom::NodeId) -> Res<bool>,
     ) -> bool {
@@ -1136,6 +1141,33 @@ impl LivePage {
     /// The faces the scene was laid out with.
     pub fn fonts(&mut self) -> std::rc::Rc<kobo_paint::FontBook> {
         self.page().options.book.clone().unwrap_or_default()
+    }
+    /// What the page that is asked for next may hear of this one, which leads
+    /// there.
+    pub fn referrer(&mut self, to: &crate::ask::Navigation) -> Option<String> {
+        let url = crate::url::Url::parse(&to.url, None)?;
+        self.silently(|vm| {
+            let own = crate::handler::page_url(vm);
+            // A frame in it speaks for itself, and is not what the reader saw.
+            if !to.referrer || to.from != crate::url::origin(&own) {
+                return None;
+            }
+            let policy = crate::fetch::policy::of_page(vm);
+            crate::fetch::policy::referrer(policy, &own, &url)
+        })
+    }
+    /// The address and the title of the window that lies over the page, if
+    /// there is one.
+    pub fn window(&mut self) -> Option<(String, String)> {
+        let p = self.page();
+        crate::frame::popup::front(p)?;
+        let doc = crate::frame::popup::front_doc(p);
+        let address = p.dom.document(doc).map_or("", |d| &d.url).to_string();
+        Some((address, crate::document::title_of(p, doc)))
+    }
+    /// Closes that window. False when there is none.
+    pub fn close_window(&mut self) -> bool {
+        self.turn(|vm| Ok(crate::frame::popup::close_front(vm))) == Some(true)
     }
     /// The page is shown in a window of another size, or enlarged.
     pub fn resize(&mut self, width: u32, height: u32, scale: f64) {

@@ -293,7 +293,15 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
         ..Navigation::get(url)
     };
     let alone = features.is_alone();
-    if matches!(goal, Goal::Other) && page(vm).options.popups {
+    // A program that shows windows has nothing but the reader's own wish to go
+    // by: a page that opens one by itself wants to show something nobody asked
+    // for.
+    let own_idea = page(vm).options.shows_windows && !crate::ui::activation(page(vm)).1;
+    if matches!(goal, Goal::Other) && own_idea {
+        return Ok(Value::NULL);
+    }
+    let apart = alone && page(vm).options.shows_windows;
+    if matches!(goal, Goal::Other) && page(vm).options.popups && !apart {
         let to = Some(nav).filter(|_| !empty);
         let n = popup::open(vm, from, to, &target, &features, alone);
         let window = n.filter(|_| !alone).and_then(|n| frame::window_of(vm, n));

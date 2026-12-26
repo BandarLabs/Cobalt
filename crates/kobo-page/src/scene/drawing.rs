@@ -115,7 +115,7 @@ pub fn write(vm: &mut Vm, root: NodeId, size: [f32; 2]) -> String {
     }
     let mut inner = String::new();
     for f in files {
-        let doc = page(vm).main_doc();
+        let doc = crate::frame::popup::front_doc(page(vm));
         let base = crate::document::base_url(vm, doc);
         let Some(url) = crate::url::Url::parse(&f, crate::url::Url::parse(&base, None).as_ref())
         else {

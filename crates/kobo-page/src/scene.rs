@@ -107,7 +107,7 @@ impl<'a, 'v> Painter<'a, 'v> {
         size: [f32; 2],
         depth: u32,
     ) -> Self {
-        let doc = page(vm).main_doc();
+        let doc = crate::frame::popup::front_doc(page(vm));
         Painter {
             vm,
             tree,

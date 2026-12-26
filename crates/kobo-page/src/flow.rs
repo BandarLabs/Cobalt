@@ -56,13 +56,13 @@ pub fn lay_out(vm: &mut Vm) -> Option<[f32; 2]> {
         boxes::refresh(vm);
     }
     let p = page(vm);
-    let doc = p.main_doc();
+    let doc = crate::frame::popup::front_doc(p);
     p.part::<Boxes>().whole(doc)
 }
 /// Shows the boxes, while styles can still be asked for.
 pub fn read<R>(vm: &mut Vm, see: impl FnOnce(&mut Vm, &Tree) -> R) -> Option<R> {
     lay_out(vm)?;
-    let main = page(vm).main_doc();
+    let main = crate::frame::popup::front_doc(page(vm));
     let tree = Tree {
         boxes: std::mem::take(page(vm).part::<Boxes>()),
         main,
