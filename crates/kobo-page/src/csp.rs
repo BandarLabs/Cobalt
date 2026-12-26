@@ -175,6 +175,10 @@ fn goes_for(named: &str, is: &str) -> bool {
         || matches!((named, is), ("http", "ws" | "wss") | ("https", "wss"))
 }
 fn is_own(own: &Url, url: &Url) -> bool {
+    // What a page has made itself has no server, though its address names one.
+    if matches!(&*url.scheme, "blob" | "filesystem") {
+        return false;
+    }
     own.origin() == url.origin()
         || own.hostname() == url.hostname()
             && own.port.is_none()

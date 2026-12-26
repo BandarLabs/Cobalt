@@ -481,6 +481,31 @@ mod tests {
     }
 
     #[test]
+    fn a_control_inside_its_label_is_pressed_itself() {
+        for control in [
+            "<input>",
+            "<input type=range>",
+            "<select><option>One</select>",
+            "<textarea></textarea>",
+        ] {
+            let mut p = page_of(&format!(
+                "<!DOCTYPE html><style>label{{display:block}}input{{width:100%}}</style>
+                <form><label>Name {control}</label></form>"
+            ));
+            let s = p.scene().expect("a page");
+            let page = p.page();
+            let doc = page.doc();
+            let is_control = |&n: &kobo_dom::NodeId| crate::forms::is_labelable(&page.dom, n);
+            let own = page.dom.descendants(doc).find(is_control);
+            let own = own.expect("a control").raw();
+            let all: Vec<_> = s.targets.iter().map(|t| (t.node, t.kind, t.rect)).collect();
+            assert!(
+                all.iter().any(|t| t.0 == own),
+                "{control}: {own} of {all:?}"
+            );
+        }
+    }
+    #[test]
     fn who_waits_for_a_long_page_can_have_something_else_first() {
         let html = "<!DOCTYPE html><p>".to_string() + &"some <b>words</b> ".repeat(2000);
         let whole = scene_of(&html);

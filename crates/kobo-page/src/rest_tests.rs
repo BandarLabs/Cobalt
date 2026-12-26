@@ -428,7 +428,7 @@ fn a_page_without_its_scripts_can_still_be_filled_in_and_opened() {
         assert!(p.fill(n, &entry), "{entry:?}");
     }
     assert!(p.tap(l) && p.tap(i));
-    assert!(!p.tap(b) && !p.tap(h) && !p.tap(none) && !p.send(b));
+    assert!(!p.tap(b) && !p.tap(h) && !p.tap(none));
     assert_eq!(p.link(h), Some(("https://a.test/there".into(), false)));
     let id = |n: u32| kobo_dom::NodeId::from_raw(n).expect("it is there");
     let value = |p: &mut LivePage, n| crate::forms::value_of(p.page(), id(n)).to_str().to_string();
@@ -442,4 +442,9 @@ fn a_page_without_its_scripts_can_still_be_filled_in_and_opened() {
     let open = |p: &mut LivePage| p.page().dom.has_attr(id(d), &kobo_dom::local_name!("open"));
     assert!(open(&mut p));
     assert!(p.tap(i) && !open(&mut p));
+    // The form still goes off, as nobody else knows all that is in it.
+    assert!(p.send(b));
+    finish(&mut p);
+    let goes = |ask: &crate::ask::Ask| matches!(ask, crate::ask::Ask::Go(_));
+    assert!(p.asks().iter().any(goes));
 }

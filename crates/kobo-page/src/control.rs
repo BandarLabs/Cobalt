@@ -9,7 +9,7 @@ use crate::choice;
 use crate::focus;
 use crate::forms::{self, Limits, Type};
 use crate::page::{page, Page, Part};
-use kobo_dom::{local_name, LocalName, NodeId, Text};
+use kobo_dom::{local_name, Data, LocalName, NodeId, Text};
 use kobo_js::Vm;
 use std::any::Any;
 use std::collections::HashSet;
@@ -116,9 +116,13 @@ pub fn wipe(text: &mut String) {
 }
 
 /// The control with this node, or `None` when it is none that takes anything
-/// but a tap.
+/// but a tap. A label stands for the control that it is for.
 pub fn describe(vm: &mut Vm, n: NodeId) -> Option<Control> {
     let p = page(vm);
+    let n = match p.dom.is_html(n, &local_name!("label")) {
+        true => forms::controlled(&p.dom, n)?,
+        false => n,
+    };
     if forms::is_disabled(&p.dom, n) {
         return None;
     }
@@ -277,8 +281,8 @@ fn words(p: &Page, label: NodeId) -> String {
             at = dom.after(n, label);
             continue;
         }
-        if dom.is_text(n) {
-            all.push(&dom.text_of(n));
+        if let Data::Text(text) = &dom.node(n).data {
+            all.push(text);
             all.push_str(" ");
         }
         at = dom.following(n, label);
@@ -360,8 +364,8 @@ pub fn written(p: &Page, host: NodeId) -> String {
             if last.is_some() {
                 out.push('\n');
             }
-        } else if dom.is_text(n) {
-            let text = dom.text_of(n).to_str();
+        } else if let Data::Text(text) = &dom.node(n).data {
+            let text = text.to_str();
             let own = crate::editing::block_of(dom, n, host);
             if own != block {
                 due |= !out.is_empty();
