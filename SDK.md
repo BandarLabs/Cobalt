@@ -1189,6 +1189,81 @@ application that tries again later asks `context.can_send(&task)` first, or
 compares with `context.longest_address()`. The addresses of audio streams stay
 at 2 KB (`MAX_URL_LEN`).
 
+### Connections that stay open
+
+A chat, a board that several people move pieces on or a page that reports a
+match speaks over a `WebSocket`: one connection over which both sides say
+something whenever they like. The application never has the connection. It names
+it, and hears what becomes of it in `on_socket`:
+
+```rust
+fn on_action(&mut self, context: &mut Context, _action: ActionId) {
+    let headers = [("Origin", "https://example.org"), ("Sec-WebSocket-Protocol", "chat")];
+    self.chat = context.open_socket("wss://example.org/chat", &headers, None);
+}
+
+fn on_socket(&mut self, context: &mut Context, socket: SocketId, news: SocketNews) {
+    match news {
+        // The server's answer to the greeting, for its status and cookies.
+        SocketNews::Answered(answer) => self.keep_cookies(&answer),
+        SocketNews::Opened { .. } => {
+            context.say(socket, SocketMessage::Text("hello".into()));
+        }
+        SocketNews::Text(text) => self.lines.push(text),
+        SocketNews::Bytes(_) | SocketNews::Sent(_) => {}
+        SocketNews::Closed { .. } => self.chat = None,
+    }
+}
+```
+
+`open_socket` returns `None` on an older Cobalt, where
+`context.sockets_at_once()` says none, and when there are six already. A message
+may be 1 MB long on its way in and 256 KB on its way out. `say` returns `false`
+when it did not take a message: close the connection then, because a server that
+misses one may misunderstand the next.
+
+- **A slow application makes the server wait.** What has arrived is given over
+  when the application has dealt with what came before. Half a megabyte waits in
+  the runtime, and then nothing more is read.
+- **Everything closes when nobody looks.** Putting the application away, sleep,
+  and Wi-Fi going each end every connection, and `Closed` arrives with 1006. An
+  application in the background opens none. Open it again in `on_foreground` or
+  `on_resume` if it is still wanted.
+- **Wait before trying again,** longer each time. Nothing here does that for
+  you, and a server that has just gone is not back at once.
+- **Nothing is sent to keep a connection alive.** The runtime answers when the
+  server asks whether anybody is there. A connection that was lost without a
+  word is noticed when something is said over it, at most half a minute later.
+
+A connection costs no task and does not keep the reader awake. A message does
+wake it for a moment, so prefer a server that sends a summary every minute to one
+that sends each change.
+
+### Sending files and other bytes
+
+The body of a `Task` is text. A request that is written out in full, with
+`Asking`, can carry any bytes, up to `context.longest_body()` (16 MB, and none on
+an older Cobalt, which takes only text):
+
+```rust
+let asking = Asking { verb: Verb::Post, headers: vec![("Content-Type", "image/png")], body: "" };
+let work = Task::Post {
+    url: "https://example.org/upload".into(),
+    body: asking.framed()?,
+    content_type: REQUEST_TYPE.into(),
+    credential: None,
+    headers: vec![Header::new(EXCHANGE_HEADER, "framed")],
+    max_bytes: 64 * 1024,
+};
+let task = context.spawn_with_body(work, picture)?;   // picture: Arc<Vec<u8>>
+```
+
+The answer arrives in `on_task` like any other, as `Exchanged::parse` reads it. A
+long body leaves the application in pieces while it is being sent, so there is
+no second copy of it anywhere. It is sent once. If the connection breaks in the
+middle, whether the server has it is not known, and asking the owner is better
+than sending it again.
+
 ### Work that takes minutes
 
 A bar that sits at thirty percent for ninety seconds is indistinguishable from
@@ -1236,6 +1311,16 @@ proxy.
 A value already stored by the runtime is never in the application's memory,
 logs, or crash dump, and it cannot be sent anywhere the application did not
 name: the request is not replayed across a redirect.
+
+There is one exception, and it is only for the web browser. A site that answers
+with 401 and `WWW-Authenticate: Basic` wants the name and the password of
+whoever opened it, which nobody could have installed beforehand. Where
+`context.may_sign_in()` is true, `SignIn::basic(url, name, password)` holds what
+the owner typed for that one site, and `Asking::framed_as(&sign_in)` or
+`open_socket(.., Some(&sign_in))` sends it. The runtime sends it to that host and
+port and to no other, only over HTTPS, and keeps and logs none of it. A redirect
+is not followed, so where it leads the browser asks again, without it. Every other
+application is refused.
 
 `Failure::of(error)` turns a task failure into a state, a sentence and a
 clear answer about whether a Retry control would help. `Failure::naming(secret)`

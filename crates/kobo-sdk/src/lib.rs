@@ -28,14 +28,16 @@ mod suspend;
 pub use sockets::{SocketId, SocketMessage, SocketNews, MAX_SOCKET_ANSWER, MAX_SOCKET_MESSAGE};
 
 /// A request written out in full, its answer, and what the owner typed for a
-/// site.
-pub use kobo_net::{Asking, Exchanged, SignIn, Verb};
+/// site. The task that carries one is a `Post` of [`REQUEST_TYPE`] whose
+/// [`EXCHANGE_HEADER`] says `framed`.
+pub use kobo_net::{exchanged::REQUEST_TYPE, Asking, Exchanged, SignIn, Verb};
 /// What the runtime does beyond what every one does, for tests that stand in
 /// for one.
 pub use kobo_policy::offers::{Offers, SITE_PREFIX};
 use kobo_protocol::channel;
 pub use kobo_protocol::is_web_url;
 pub use kobo_protocol::printed;
+pub use kobo_protocol::EXCHANGE_HEADER;
 pub use kobo_protocol::LARGE_ANSWER_HEADER;
 use kobo_protocol::MAX_TASK_BYTES_U32;
 pub use kobo_protocol::{
