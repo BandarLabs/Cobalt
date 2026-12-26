@@ -85,6 +85,19 @@ impl Conditions {
     }
 }
 
+impl SleepReason {
+    /// Whether the owner put the reader down with their own hand: the power
+    /// button, or closing the cover.
+    ///
+    /// A finger on the glass argues with nothing then. It is the thumb that
+    /// holds the reader while the other hand finds the button, and a press
+    /// refused for it looked like a power button that did not work.
+    #[must_use]
+    pub const fn by_hand(self) -> bool {
+        matches!(self, Self::PowerButton | Self::Cover)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Effect {
     Prepare { generation: u64 },
@@ -149,7 +162,9 @@ impl Power {
         {
             Some(Refusal::InvalidApps)
         } else {
-            conditions.refusal(now)
+            conditions
+                .refusal(now)
+                .filter(|refusal| !(reason.by_hand() && *refusal == Refusal::Input))
         };
         if let Some(refusal) = refusal {
             self.last_refusal = Some(refusal);
@@ -202,8 +217,20 @@ impl Power {
         self.waiting.contains(&app)
     }
 
+    /// Whether a sleep the owner asked for by hand is on its way, which a
+    /// touch does not call off.
+    #[must_use]
+    pub fn put_down_by_hand(&self) -> bool {
+        self.state == State::Preparing && self.reason.is_some_and(SleepReason::by_hand)
+    }
+
     /// The host calls this after draining results and refreshing observations.
     /// Unverified kernel suspend support selects normal reader handback.
+    ///
+    /// A finger on the glass does not hold up a sleep in place that was asked
+    /// for by hand. A handback waits for it to lift, because the stock reader
+    /// takes the panel over and would be left with a contact it never sees
+    /// end.
     pub fn poll(
         &mut self,
         now: u64,
@@ -213,19 +240,23 @@ impl Power {
         if self.state != State::Preparing {
             return None;
         }
-        if let Some(refusal) = conditions.refusal(now) {
-            return self.abort(refusal);
+        let mut lifted = true;
+        match conditions.refusal(now) {
+            Some(Refusal::Input) if self.put_down_by_hand() => lifted = suspend_supported,
+            Some(refusal) => return self.abort(refusal),
+            None => {}
         }
-        let settled = conditions.tasks_idle && conditions.panel_idle;
+        let settled = conditions.tasks_idle && conditions.panel_idle && lifted;
         let owner_waited = suspend_supported
-            && matches!(
-                self.reason,
-                Some(SleepReason::PowerButton | SleepReason::Cover)
-            )
+            && self.put_down_by_hand()
             && now >= self.began.saturating_add(OWNER_PATIENCE_MILLIS);
         if !(settled && (self.waiting.is_empty() || owner_waited)) {
             if now >= self.deadline {
-                return self.abort(Refusal::Deadline);
+                return self.abort(if lifted {
+                    Refusal::Deadline
+                } else {
+                    Refusal::Input
+                });
             }
             return None;
         }
@@ -692,6 +723,78 @@ mod tests {
         let mut power = Power::default();
         power.begin(&[7], 10, SleepReason::Idle, quiet).unwrap();
         assert_eq!(power.poll(after, quiet, true), None);
+    }
+
+    #[test]
+    fn a_finger_on_the_glass_does_not_hold_up_a_sleep_the_owner_asked_for() {
+        let touched = Conditions {
+            input_quiet: false,
+            ..quiet()
+        };
+        for reason in [SleepReason::PowerButton, SleepReason::Cover] {
+            let mut power = Power::default();
+            assert!(!power.put_down_by_hand());
+            assert_eq!(
+                power.begin(&[7], 10, reason, touched),
+                Ok(Effect::Prepare { generation: 1 })
+            );
+            assert!(power.put_down_by_hand());
+            assert_eq!(power.poll(11, touched, true), None);
+            power.acknowledge(7, 1, true);
+            assert_eq!(
+                power.poll(12, touched, true),
+                Some(Effect::Enter { generation: 1 })
+            );
+        }
+    }
+
+    #[test]
+    fn a_handback_waits_for_the_finger_to_lift_and_gives_up_if_it_does_not() {
+        let touched = Conditions {
+            input_quiet: false,
+            ..quiet()
+        };
+        let mut power = Power::default();
+        power
+            .begin(&[7], 10, SleepReason::PowerButton, touched)
+            .unwrap();
+        power.acknowledge(7, 1, true);
+        assert_eq!(power.poll(11, touched, false), None);
+        assert_eq!(
+            power.poll(12, quiet(), false),
+            Some(Effect::Handback { generation: 1 })
+        );
+
+        let mut power = Power::default();
+        power
+            .begin(&[7], 10, SleepReason::PowerButton, touched)
+            .unwrap();
+        power.acknowledge(7, 1, true);
+        assert!(matches!(
+            power.poll(10 + PREPARE_TIMEOUT_MILLIS, touched, false),
+            Some(Effect::Resume { .. })
+        ));
+        assert_eq!(power.last_refusal(), Some(Refusal::Input));
+    }
+
+    #[test]
+    fn a_finger_on_the_glass_still_keeps_an_idle_reader_awake() {
+        let touched = Conditions {
+            input_quiet: false,
+            ..quiet()
+        };
+        let mut power = Power::default();
+        assert_eq!(
+            power.begin(&[7], 10, SleepReason::Idle, touched),
+            Err(Refusal::Input)
+        );
+        power.begin(&[7], 10, SleepReason::Idle, quiet()).unwrap();
+        assert!(!power.put_down_by_hand());
+        assert!(matches!(
+            power.poll(11, touched, true),
+            Some(Effect::Resume { .. })
+        ));
+        assert_eq!(power.last_refusal(), Some(Refusal::Input));
     }
 
     #[test]
