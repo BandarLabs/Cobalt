@@ -3129,6 +3129,15 @@ impl AppSession {
             .map_err(|_| io::Error::other("app state lock poisoned"))?;
         state.lifecycle = lifecycle;
         state.record(format!("lifecycle: {lifecycle:?}"));
+        let tasks = state.tasks.clone();
+        // Whoever delivers outcomes takes the two locks the other way round.
+        drop(state);
+        if let Some(tasks) = tasks {
+            tasks
+                .lock()
+                .map_err(|_| io::Error::other("task lock poisoned"))?
+                .put_away(lifecycle == Lifecycle::Background);
+        }
         Ok(())
     }
 
@@ -3159,6 +3168,20 @@ impl AppSession {
         state.record(format!("scenario: {}", scenario.name()));
         state.update_chrome();
         state.commit_frame();
+        let tasks = state.tasks.clone();
+        drop(state);
+        // Requests are refused as they come. What is open already has to be
+        // ended here, as it is when a reader loses its network.
+        let is_cut_off = matches!(
+            scenario,
+            Scenario::Offline | Scenario::HostDown | Scenario::PermissionDenied
+        );
+        if let Some(tasks) = tasks.filter(|_| is_cut_off) {
+            tasks
+                .lock()
+                .map_err(|_| io::Error::other("task lock poisoned"))?
+                .close_sockets();
+        }
         Ok(())
     }
 
@@ -4731,8 +4754,9 @@ fn submit_simulated_task(
         .lock()
         .map_err(|_| io::Error::other("simulator task lock poisoned"))?;
     let kind = activity::Kind::from(&work);
+    let is_beside = kobo_policy::tasks::is_beside(&work);
     let admitted = tasks.submit_with_fault(task, work, fault);
-    {
+    if !is_beside {
         let mut activity = writer
             .activity
             .lock()
@@ -5029,7 +5053,9 @@ fn deliver_task_outcomes(
             kobo_protocol::TaskOutcome::Failed(error) => format!("failed: {error:?}"),
             kobo_protocol::TaskOutcome::Cancelled => "cancelled".into(),
         };
-        note(state, &format!("task {} -> {summary}", finished.task.0))?;
+        if !finished.is_beside {
+            note(state, &format!("task {} -> {summary}", finished.task.0))?;
+        }
         write_shared(
             writer,
             &Frame {
@@ -5147,7 +5173,8 @@ fn simulated_tasks(name: &str, declared: &kobo_policy::Declared) -> TaskRunner {
     let fixture_ready = prepare_simulated_network();
     let runner = TaskRunner::simulated(simulated_data_root(name))
         .with_pdf_roots(simulated_library_roots())
-        .with_app_secrets(simulated_secrets_root(), name);
+        .with_app_secrets(simulated_secrets_root(), name)
+        .for_app(name);
     if std::env::var_os(OFFLINE).is_some() {
         // A reader with no network, not an application without permission.
         // Left without its grants, the runner refused every request as
@@ -5161,6 +5188,8 @@ fn simulated_tasks(name: &str, declared: &kobo_policy::Declared) -> TaskRunner {
             .with_updates(Arc::new(|_, _, _, _, _, _, _, _, _| {
                 Err(TaskError::Offline)
             }))
+            .with_exchanges(Arc::new(|_, _, _, _, _| Err(TaskError::Offline)))
+            .with_sockets(Arc::new(|_, _, _| Err(TaskError::Offline)))
             .with_capabilities(declared.iter());
     }
     if !fixture_ready {
@@ -5176,6 +5205,8 @@ fn simulated_tasks(name: &str, declared: &kobo_policy::Declared) -> TaskRunner {
         .with_fetch(Arc::new(kobo_net::fetch_from_controlled))
         .with_post(Arc::new(kobo_net::post_controlled))
         .with_updates(Arc::new(kobo_net::write_controlled))
+        .with_exchanges(Arc::new(kobo_net::exchange_framed))
+        .with_sockets(Arc::new(kobo_net::sockets::greet))
         .with_line_streams(Arc::new(kobo_net::LineStreams::default()))
         .with_credential_policy(Arc::new(
             move |credential, url, usage, body, content_type, server| {
@@ -7409,6 +7440,64 @@ mod tests {
             session.state.lock().expect("state lock").lifecycle,
             Lifecycle::Background
         );
+    }
+
+    #[test]
+    fn an_application_that_is_put_away_opens_no_connection_and_listening_is_no_work() {
+        use kobo_protocol::sockets::{SOCKET_ADDRESS, SOCKET_HEADER};
+        use kobo_protocol::{Header, Task, TaskError, TaskId, TaskOutcome};
+        let (mut client, server) = channel::pair().expect("socket pair");
+        let session = AppSession {
+            state: Arc::new(Mutex::new(AppState::default())),
+            writer: AppWriter::spawn_for(server, kobo_protocol::VERSION),
+        };
+        let tasks = Arc::new(Mutex::new(
+            TaskRunner::simulated(private_temp_dir())
+                .with_capabilities([kobo_policy::Capability::Network])
+                .with_sockets(Arc::new(|_, _, _| Err(TaskError::Unreachable))),
+        ));
+        session.state.lock().unwrap().tasks = Some(Arc::clone(&tasks));
+        let about = |url: &str, says: &str, body: &str| Task::Post {
+            url: url.into(),
+            body: body.into(),
+            content_type: kobo_net::exchanged::REQUEST_TYPE.into(),
+            credential: None,
+            headers: vec![Header::new(SOCKET_HEADER, says)],
+            max_bytes: 0,
+        };
+        let mut ended = |work: Task| {
+            submit_simulated_task(
+                &tasks,
+                &session.writer,
+                &session.state,
+                TaskId(1),
+                work,
+                None,
+            )
+            .unwrap();
+            let activity = session.writer.activity.lock().unwrap().json();
+            assert!(activity.contains("\"activeWork\":0"), "{activity}");
+            std::thread::sleep(Duration::from_millis(100));
+            deliver_task_outcomes(&tasks, &session.writer, &session.state).unwrap();
+            loop {
+                let message = read_protocol_frame(&mut client).unwrap().message;
+                if let Message::TaskOutcome { outcome, .. } = message {
+                    return outcome;
+                }
+            }
+        };
+        let greeting = "\0Cobalt-Request GET\n\n";
+        let open = || about("https://a.example/", "open", greeting);
+        let unreachable = TaskOutcome::Failed(TaskError::Unreachable);
+        assert_eq!(ended(open()), unreachable);
+        session.send_lifecycle(Lifecycle::Background).unwrap();
+        assert_eq!(ended(open()), TaskOutcome::Cancelled);
+        assert_eq!(
+            ended(about(SOCKET_ADDRESS, "hear", "")),
+            TaskOutcome::Completed(Vec::new())
+        );
+        session.send_lifecycle(Lifecycle::Foreground).unwrap();
+        assert_eq!(ended(open()), unreachable);
     }
 
     #[test]

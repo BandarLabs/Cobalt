@@ -1031,24 +1031,30 @@ fn a_named_zone_is_read_from_the_zone_directory_and_cannot_climb_out_of_it() {
 #[test]
 fn every_application_is_started_with_the_readers_offset_the_offers_and_nothing_else_of_ours() {
     let socket = std::path::Path::new("/tmp/kobo-session-test.sock");
-    let mut command = super::application_command(std::path::Path::new("/usr/bin/env"), socket, 330);
-    command.stdout(std::process::Stdio::piped());
-    let output = command.output().expect("run env as an application");
-    assert!(output.status.success());
-    let mut seen = String::from_utf8(output.stdout)
-        .expect("env prints text")
-        .lines()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    seen.sort();
-    assert_eq!(
-        seen,
-        [
-            "KOBO_OFFERS=tasks=12 timers=4 answer=16777216 address=16384 sites=1".to_owned(),
-            format!("KOBO_SOCKET={}", socket.display()),
-            format!("{}=330", kobo_policy::clock::READER_OFFSET_VARIABLE),
-        ]
-    );
+    for (name, signs_in) in [("rss", 0), (kobo_protocol::WEB_BROWSER, 1)] {
+        let env = std::path::Path::new("/usr/bin/env");
+        let mut command = super::application_command(name, env, socket, 330);
+        command.stdout(std::process::Stdio::piped());
+        let output = command.output().expect("run env as an application");
+        assert!(output.status.success());
+        let mut seen = String::from_utf8(output.stdout)
+            .expect("env prints text")
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        seen.sort();
+        assert_eq!(
+            seen,
+            [
+                format!(
+                    "KOBO_OFFERS=tasks=12 timers=4 answer=16777216 address=16384 sites=1 \
+                     sockets=6 body=16777216 signin={signs_in}"
+                ),
+                format!("KOBO_SOCKET={}", socket.display()),
+                format!("{}=330", kobo_policy::clock::READER_OFFSET_VARIABLE),
+            ]
+        );
+    }
 }
 
 #[test]
