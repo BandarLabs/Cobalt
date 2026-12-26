@@ -218,7 +218,7 @@ fn an_application_opens_talks_listens_and_is_told_when_it_is_put_away() {
         assert!(runner.wait(Duration::from_millis(200)).is_none());
         assert_eq!(runner.in_flight(), 0);
         if round == 0 {
-            runner.close_sockets();
+            runner.put_away(true);
         } else {
             runner.pause();
         }
@@ -228,10 +228,12 @@ fn an_application_opens_talks_listens_and_is_told_when_it_is_put_away() {
         let late = say_to(socket, &[Said::Text("late".into())]);
         assert_eq!(finish(&mut runner, socket + 4, late), GONE);
         assert!(heard(finish(&mut runner, socket + 5, listen())).is_empty());
+        // Until it is in front again it opens none either.
+        let again = finish(&mut runner, socket + 6, open(&url));
+        assert_eq!(again, TaskOutcome::Cancelled);
+        runner.put_away(false);
     }
     assert!(runner.is_quiescent());
-    let cancelled = finish(&mut runner, 90, open(&url));
-    assert_eq!(cancelled, TaskOutcome::Cancelled);
     for all in server.join().unwrap() {
         let wanted = [
             (0x81, b"a".to_vec()),

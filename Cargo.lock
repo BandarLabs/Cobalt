@@ -2122,6 +2122,8 @@ dependencies = [
  "kobo-state",
  "kobo-text",
  "kobo-ui",
+ "ring",
+ "rustls",
  "unicode-width",
 ]
 

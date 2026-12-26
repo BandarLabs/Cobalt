@@ -38,6 +38,9 @@ kobo-text = { version = "0.3.2", path = "../kobo-text", optional = true }
 kobo-ui = { version = "0.3.2", path = "../kobo-ui" }
 
 [dev-dependencies]
+# The server that a test talks to through all of the layers.
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 kobo-profile = { path = "../kobo-profile" }
 unicode-width = "0.2.2"
 
