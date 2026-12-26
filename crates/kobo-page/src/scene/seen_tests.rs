@@ -248,7 +248,7 @@ fn a_box_is_cut_by_a_shape_or_a_mask_of_a_drawing_and_stays_whole_without_one() 
 fn a_part_of_a_drawing_is_masked_and_html_in_one_can_be_read() {
     let all = drawings(
         "<svg><mask id=m><path d='M1 2h3'/></mask><rect width=4 height=4 mask='url(#m)'/></svg>
-         <svg><foreignObject x=5 y=6 width=200 height=40><div>Some <b>bold</b> words</div>
+         <svg><foreignObject x=5 y=6 width=200 height=40><div style='background:#abcdef'>Some <b>bold</b> words</div>
          </foreignObject></svg>",
     );
     assert!(all[0].contains("mask=\"url(#m)\""), "{}", all[0]);
@@ -258,6 +258,15 @@ fn a_part_of_a_drawing_is_masked_and_html_in_one_can_be_read() {
         all[1]
     );
     assert!(!all[1].contains("foreignObject"), "{}", all[1]);
+    // What is behind the words hides the lines of the drawing there.
+    let ground = "width=\"200\"";
+    let at = all[1].find("rgb(171,205,239)");
+    assert!(
+        all[1].contains(ground) && at < all[1].find("<text"),
+        "{}",
+        all[1]
+    );
+    assert!(at.is_some(), "{}", all[1]);
 }
 #[test]
 fn what_moves_in_a_drawing_is_shown_as_it_ends() {

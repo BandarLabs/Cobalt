@@ -603,6 +603,9 @@ impl<const N: usize> Job<'_, N> {
             let alpha = top.alpha.as_ref().map(|a| &a[at..at + count]);
             let color = &mut top.color[at..at + count];
             if layer.blend != Blend::Normal && y >= under.area.top && y < under.area.bottom {
+                // Most pixels are as the one before them, and the sums are long.
+                let mut last = ([0; N], 0, [0; N], 0);
+                let mut mixed = last.0;
                 for (i, c) in color.iter_mut().enumerate() {
                     let x = left + i as i32;
                     if x < under.area.left || x >= under.area.right {
@@ -611,7 +614,12 @@ impl<const N: usize> Job<'_, N> {
                     let n = under.at(x, y);
                     let back = under.alpha.as_ref().map_or(255, |b| b[n]);
                     let own = alpha.map_or(255, |a| a[i]);
-                    *c = layer.blend.over(*c, own, under.color[n], back);
+                    let now = (*c, own, under.color[n], back);
+                    if now != last {
+                        last = now;
+                        mixed = layer.blend.over(*c, own, under.color[n], back);
+                    }
+                    *c = mixed;
                 }
             }
             under.lay(

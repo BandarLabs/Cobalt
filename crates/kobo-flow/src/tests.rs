@@ -782,6 +782,28 @@ fn lines_go_along_the_edge_of_a_shape_at_the_side() {
 }
 
 #[test]
+fn a_shape_higher_than_any_page_is_passed_in_a_few_steps() {
+    let mut p = Page::new(block());
+    let mut tall = sized(40.0, 1e9);
+    tall.float = Float::Left;
+    tall.around = Some(Rc::new(Around {
+        shape: AroundShape::Box,
+        within: 0,
+        margin: 0.0,
+    }));
+    p.add(p.root, tall);
+    // Neither this nor the word has room beside it.
+    let mut wide = sized(90.0, 10.0);
+    wide.float = Float::Left;
+    let wide = p.add(p.root, wide);
+    let t = p.text(p.root, "aaaaaaaaaa");
+    let begun = std::time::Instant::now();
+    assert!(p.at(wide)[1] > 9e6, "{:?}", p.at(wide));
+    assert!(p.lines(t)[0][1] > 9e6, "{:?}", p.lines(t));
+    assert!(begun.elapsed().as_secs() < 5);
+}
+
+#[test]
 fn how_far_the_contents_reach_leaves_out_what_is_cut_off() {
     let mut p = Page::new(block());
     let mut s = sized(20.0, 20.0);

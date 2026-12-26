@@ -1553,7 +1553,13 @@ fn put_element(m: &mut Run, o: Value, k: Value, v: Value) -> Option<()> {
         return None;
     }
     let o = Obj(o.object_place() as u32);
-    let place = heap.elem_mut(o, i as usize)?;
+    let Some(place) = heap.elem_mut(o, i as usize) else {
+        // Lists are filled in loops, so one more is as usual as another value.
+        let bars = flag::EXOTIC | flag::FROZEN_ELEMS | NO_NEW;
+        return heap
+            .add_behind(o.0 as usize, i as usize, v, bars)
+            .then_some(());
+    };
     if !place.is_empty() {
         *place = v;
         return Some(());

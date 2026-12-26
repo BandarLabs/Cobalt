@@ -97,14 +97,28 @@ impl Floats {
         let r = self.right.iter().filter(hits).map(|s| edge(s, false));
         (l.fold(left, f32::max), r.fold(right, f32::min))
     }
-    /// The next place further down where there is more room.
+    /// The next place further down where there is more room for a line.
     pub fn next(&self, y: f32) -> Option<f32> {
-        /// So far down a line is tried again beside a slope.
+        self.after(y, true)
+    }
+    fn after(&self, y: f32, formed: bool) -> Option<f32> {
+        /// So far down a line is tried again beside a slope, and not more often
+        /// than so many times beside one, however high it is.
         const STEP: f32 = 4.0;
+        const TIMES: f32 = 200.0;
         let all = self.left.iter().chain(&self.right).filter(|s| s.bottom > y);
-        let next = |s: &Shape| match s.form {
-            Some(_) => s.bottom.min(y.max(s.top - STEP) + STEP),
-            None => s.bottom,
+        let next = |s: &Shape| {
+            if !formed || s.form.is_none() {
+                return s.bottom;
+            }
+            let step = STEP.max((s.bottom - s.top) / TIMES);
+            let next = s.bottom.min(y.max(s.top - step) + step);
+            // Far down a page a step may be too small to be counted.
+            if next > y {
+                next
+            } else {
+                s.bottom
+            }
         };
         all.map(next).reduce(f32::min)
     }
@@ -131,7 +145,7 @@ impl Floats {
             // Those at the side go around each other as boxes.
             let (l, r) = self.room(y, height, [left, right], false);
             let fits = r - l >= width - 0.01 || (l <= left && r >= right);
-            match self.next(y).filter(|_| !fits) {
+            match self.after(y, false).filter(|_| !fits) {
                 Some(next) => y = next,
                 None => {
                     let x = if side == Float::Right { r - width } else { l };
