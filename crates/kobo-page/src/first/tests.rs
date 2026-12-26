@@ -463,3 +463,16 @@ fn what_looks_lay_out_twice_is_no_more_than_a_tenth_of_the_time() {
     assert!(!f.may_look(now + ms(240)));
     assert!(f.may_look(now + ms(260)));
 }
+
+#[test]
+fn a_picture_that_is_there_does_not_wait_until_all_scripts_have_run() {
+    let script = "<p>more<script>{ const t = Date.now(); while (Date.now() < t + 8); }</script>";
+    let html = "<img id=a src=photo.svg>".to_string() + &paragraphs(300) + &script.repeat(40);
+    let (mut p, net) = open(&html);
+    assert!(shows(&mut p));
+    let photo = b"<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'/>";
+    net.answer("photo.svg", "image/svg+xml", photo);
+    while p.eval("a.naturalWidth").expect("runs") != "2" {
+        assert!(p.step(Duration::ZERO) == Status::Busy && !p.loading().read);
+    }
+}

@@ -129,11 +129,15 @@ impl Painter<'_, '_> {
             self.add_target(n, kind, r);
         }
     }
+    /// What the clips in force leave of a place.
+    pub(super) fn in_sight(&self, rect: Rect) -> Rect {
+        let clips = self.open.iter();
+        clips.fold(rect, |r, c| {
+            common(r, self.clips[*c as usize - 1].shape.rect)
+        })
+    }
     fn add_target(&mut self, n: NodeId, kind: TargetKind, rect: Rect) {
-        let mut rect = rect;
-        for c in &self.open {
-            rect = common(rect, self.clips[*c as usize - 1].shape.rect);
-        }
+        let rect = self.in_sight(rect);
         if rect.size.iter().any(|x| *x <= 0.0) {
             return;
         }

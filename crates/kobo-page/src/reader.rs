@@ -70,6 +70,8 @@ pub struct Readers {
     /// Constructors of custom elements that run on behalf of the parser,
     /// which must not write.
     pub no_writing: Vec<NodeId>,
+    /// The page's scripts are off, so whatever is one is passed over.
+    is_silent: bool,
 }
 impl Part for Readers {
     fn weigh(&self) -> usize {
@@ -195,6 +197,22 @@ pub fn push(vm: &mut Vm, doc: NodeId, mut text: &str) {
         }
         r.waiting.push_back(text[..cut].to_string());
         text = &text[cut..];
+    }
+}
+/// The page's scripts are off, wherever the one was that ended them. What is
+/// left of the document is read all the same with [`advance`].
+pub fn go_silent(vm: &mut Vm) {
+    let p = page(vm);
+    p.scripting = false;
+    p.scripts.drop_parsed();
+    let all = readers(vm);
+    all.is_silent = true;
+    for r in &mut all.list {
+        r.due = None;
+        let Some(p) = &mut r.parser else { continue };
+        while p.depth() > 0 {
+            p.end_script();
+        }
     }
 }
 /// Nothing more will come from outside.
@@ -328,6 +346,9 @@ fn read(vm: &mut Vm, doc: NodeId) -> Res<()> {
         r.parser = Some(parser);
     }
     if let Step::Custom(n) = step {
+        if readers(vm).is_silent {
+            return Ok(());
+        }
         return crate::custom::from_parser(vm, doc, n);
     }
     let done = crate::css::sheets::from_parser(vm);
@@ -338,6 +359,9 @@ fn read(vm: &mut Vm, doc: NodeId) -> Res<()> {
 }
 /// The parser has come to a script. `done` is how all before it went.
 fn script(vm: &mut Vm, doc: NodeId, done: Res<()>, n: NodeId, line: u32) -> Res<()> {
+    if readers(vm).is_silent {
+        return Ok(());
+    }
     let ours = rest::takes(vm);
     let keep = page(vm).held.len();
     page(vm).held.push(n);
@@ -373,8 +397,15 @@ fn finish(vm: &mut Vm, doc: NodeId) -> Res<()> {
     if page(vm).document != Some(doc) {
         return done;
     }
-    readers(vm).stage = Stage::Read;
     crate::ahead::end(vm);
+    if readers(vm).is_silent {
+        // Nobody is left to be told.
+        readers(vm).stage = Stage::Loaded;
+        page(vm).ready_state = "complete";
+        crate::fonts::look(vm);
+        return Ok(());
+    }
+    readers(vm).stage = Stage::Read;
     crate::cut::then(vm, done, |vm, _| ready(vm, "interactive"), Value::UNDEFINED)
 }
 fn ready(vm: &mut Vm, state: &'static str) -> Res<()> {

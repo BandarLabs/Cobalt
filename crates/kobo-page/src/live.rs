@@ -187,6 +187,8 @@ pub struct LivePage {
     overlong: u32,
     /// How many steps went by without a look at the network and at frames.
     in_a_row: u32,
+    /// When there was nothing from the network, or the last of an answer.
+    heard: Option<Instant>,
     /// How long the last frame took, or nothing when somebody has done
     /// something since then and waits for the page to follow.
     frame_took: Duration,
@@ -203,6 +205,10 @@ type Due = Box<dyn FnOnce(&mut LivePage)>;
 /// So many steps for tasks and timers in a row are enough, see
 /// [`LivePage::step`].
 const MANY: u32 = 32;
+/// Once somebody sees the page, an answer lies here no longer than this while
+/// there is more to read and to run: it may be the picture that is looked at.
+/// Turns can be so long that [`MANY`] of them take many seconds.
+const LIES: Duration = Duration::from_millis(100);
 /// After a frame a page does other things for so many times as long, if there
 /// are any. While it loads it changes all the time and nobody sees most of its
 /// frames, but each has to be laid out if a script watches where things are.
@@ -341,6 +347,7 @@ impl LivePage {
             news: Vec::new(),
             stopped: false,
             in_a_row: 0,
+            heard: None,
             frame_took: Duration::ZERO,
             in_frame: false,
             cut: false,
@@ -538,6 +545,9 @@ impl LivePage {
         self.page().aside = None;
         self.due.clear();
         workers::end_all(self.page(), "the page's scripts are off");
+        reader::go_silent(&mut self.vm);
+        let sheets = crate::css::sheets::asked(&mut self.vm);
+        self.page().wire.borrow_mut().keep_only(&sheets);
         // Laying the page out still takes memory.
         self.vm.collect_garbage();
     }
@@ -635,7 +645,33 @@ impl LivePage {
             }
         }
     }
+    /// Reads a little further in a page whose scripts are off. False at the end
+    /// of what is there, or when the document is too large for the reader.
+    fn read_silently(&mut self) -> bool {
+        let most = self.vm.beside_limit + crate::budget::LEEWAY;
+        if self.vm.heap.beside >= most || self.page().dom.is_cut {
+            return false;
+        }
+        self.silently(|vm| {
+            let doc = page(vm).doc();
+            let more = reader::advance(vm, doc);
+            crate::image::without_scripts(vm);
+            more
+        }) == Ok(true)
+    }
+    /// Does something for which no script gets any time.
+    fn silently<T>(&mut self, run: impl FnOnce(&mut Vm) -> T) -> T {
+        let mark = self.vm.mark();
+        self.vm.set_deadline(Some(clock::now()));
+        let out = run(&mut self.vm);
+        self.vm.set_deadline(None);
+        self.vm.release(mark);
+        out
+    }
     fn advance(&mut self) -> bool {
+        if self.stopped {
+            return self.read_silently();
+        }
         if self.is_aside() || !self.due.is_empty() {
             return false;
         }
@@ -700,6 +736,7 @@ impl LivePage {
         if self.stopped {
             // Its pictures and styles still come: it is there to be read.
             return match () {
+                () if self.read_silently() => Status::Busy,
                 () if !page(&mut self.vm).wire.borrow().busy() => Status::Stopped,
                 () if self.arrive(wait) => Status::Busy,
                 () => Status::Waiting,
@@ -712,7 +749,7 @@ impl LivePage {
         // A page may give itself something to do without end. What it has asked
         // for comes all the same, and it is drawn.
         self.in_a_row += 1;
-        if self.in_a_row == MANY && self.arrive(Duration::ZERO) {
+        if (self.in_a_row == MANY || self.is_late()) && self.arrive(Duration::ZERO) {
             return Status::Busy;
         }
         if self.in_a_row >= MANY * 2 {
@@ -795,9 +832,18 @@ impl LivePage {
         }
         is_due
     }
+    /// Whether it is time to see what has come from the network.
+    fn is_late(&mut self) -> bool {
+        let now = self.now();
+        let is_seen = crate::first::is_told(self.page());
+        is_seen && self.heard.is_none_or(|t| now >= t + LIES)
+    }
     fn arrive(&mut self, wait: Duration) -> bool {
         let wire = page(&mut self.vm).wire.clone();
         let got = wire.borrow_mut().poll(wait);
+        if !matches!(&got, Some((_, Arrival::Head(_) | Arrival::Data(_)))) {
+            self.heard = Some(self.now());
+        }
         let Some((id, what)) = got else { return false };
         let whose = wire.borrow().whose(id);
         if matches!(what, Arrival::Done | Arrival::Failed(_)) {
@@ -811,12 +857,7 @@ impl LivePage {
         };
         let take = |vm: &mut Vm| vm.in_realm(whose, |vm| take(vm, id, &what));
         if self.stopped {
-            // No script gets any time for it.
-            let mark = self.vm.mark();
-            self.vm.set_deadline(Some(clock::now()));
-            let _ = take(&mut self.vm);
-            self.vm.set_deadline(None);
-            self.vm.release(mark);
+            _ = self.silently(take);
         } else {
             self.long_turn(|vm| rest::closed(vm, take));
         }
@@ -990,6 +1031,10 @@ impl LivePage {
         let scene = crate::scene::scene(&mut self.vm, &fonts)?;
         let targets = scene.targets.iter().map(|t| t.node);
         crate::first::keep_targets(self.page(), targets);
+        // No frame looks for those that wait once the scripts are off.
+        if self.stopped {
+            self.silently(|vm| _ = crate::image::look_near(vm));
+        }
         // Scripts may have put other pictures there since the last one.
         crate::image::hurry(&mut self.vm);
         Some(std::rc::Rc::new(scene))

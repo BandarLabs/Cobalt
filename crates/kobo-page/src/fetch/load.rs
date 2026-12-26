@@ -415,6 +415,7 @@ impl Load {
             credentials,
             rank: self.ask.rank,
             sent_on: self.was_elsewhere(),
+            report: self.ask.keepalive,
             ..Exchange::default()
         }
     }

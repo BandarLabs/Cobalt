@@ -39,7 +39,9 @@ pub(crate) fn is_left_out(page: &Url, to: &Url) -> bool {
     is_on(LIST, page.host(), to.host()) || (is_telling(to.path()) && !is_same_owner(page, to))
 }
 
-fn is_same_owner(page: &Url, to: &Url) -> bool {
+/// Whether both addresses belong to one site. What a page tells others about
+/// its reader without waiting for an answer goes to its own site only.
+pub(crate) fn is_same_owner(page: &Url, to: &Url) -> bool {
     let owner = |url: &Url| Owner::at(&url.upgraded().to_string());
     owner(page) == owner(to)
 }

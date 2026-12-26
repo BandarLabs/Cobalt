@@ -17,7 +17,7 @@ use kobo_js::heap::Heap;
 pub const BESIDE: usize = 60 << 20;
 /// How far one step, such as copying a tree, may go over that before what is
 /// left over from earlier can be collected.
-const LEEWAY: usize = 16 << 20;
+pub const LEEWAY: usize = 16 << 20;
 
 /// Bytes for everything beside the heap and for text that is laid out. Each has
 /// a limit of its own, but a page that comes to both would take more than there

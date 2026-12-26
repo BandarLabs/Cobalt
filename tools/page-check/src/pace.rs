@@ -67,6 +67,12 @@ pub fn slice() -> Option<Duration> {
 const ENOUGH: Duration = Duration::from_secs(900);
 /// Steps that take longer there are told one by one.
 const LONG: Duration = Duration::from_secs(4);
+/// Or longer than so many seconds, when LIST says it.
+static LIST: OnceLock<Duration> = OnceLock::new();
+fn list() -> Duration {
+    let said = std::env::var("LIST").ok().and_then(|s| s.parse().ok());
+    said.map_or(LONG, Duration::from_secs_f64)
+}
 
 #[derive(Default)]
 struct Count {
@@ -95,8 +101,8 @@ impl Run<'_> {
         if took > self.longest.0 {
             self.longest = (took, at, format!("{kind} {more}"));
         }
-        if took > LONG {
-            println!("  at {at:.0} s: {kind}, {:.1} s {more}", took.as_secs_f64());
+        if took > *LIST.get_or_init(list) {
+            println!("  at {at:.1} s: {kind}, {:.2} s {more}", took.as_secs_f64());
         }
     }
     fn show(&mut self) {
@@ -134,6 +140,7 @@ pub fn run(p: &mut LivePage, text: &str, seen: &Rc<RefCell<Seen>>) {
     r.note("read", "", began);
     let (mut first, mut rested) = (None, None);
     let mut told = 0;
+    let mut after_stop = None;
     let end = loop {
         let from = clock::now();
         if from - began > ENOUGH {
@@ -156,6 +163,10 @@ pub fn run(p: &mut LivePage, text: &str, seen: &Rc<RefCell<Seen>>) {
                 let line: String = line.chars().take(200).collect();
                 println!("  at {:.0} s it says: {line}", since(clock::now()));
             }
+        }
+        let mut new = r.p.page().console[told..].iter();
+        if new.any(|line| line.contains("scripts were stopped")) {
+            after_stop = Some(seen.borrow().sent());
         }
         told = r.p.page().console.len();
         if first.is_none() {
@@ -226,6 +237,10 @@ pub fn run(p: &mut LivePage, text: &str, seen: &Rc<RefCell<Seen>>) {
         if rested.is_some_and(|r| r.1) { "at rest" } else { "out of patience" },
         r.slept.as_secs_f64()
     );
+    if let Some(before) = after_stop {
+        let all = seen.borrow().sent_after(before);
+        println!("asked for after its scripts were stopped: {all}");
+    }
     let work = worked().as_secs_f64();
     let there = work * f64::from(TIMES.load(Ordering::Relaxed));
     let heap = r.p.vm.heap_bytes() >> 20;

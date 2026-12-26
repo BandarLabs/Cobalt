@@ -649,6 +649,19 @@ mod tests {
     }
 
     #[test]
+    fn words_that_a_box_cuts_off_do_not_move_the_end_of_a_screen() {
+        let hidden = "position:absolute;width:1px;height:1px;overflow:hidden";
+        let s = scene_of(&format!(
+            "<!DOCTYPE html><body style='margin:0'><p style='margin:0;height:300px'>Seen
+             <h3 style='{hidden}'>Heading for those who listen</h3>
+             <p style='margin:0'>Also seen</p>
+             <div style='width:50px;overflow:hidden'><p style='margin-left:90px'>Beside</div>"
+        ));
+        assert_eq!(s.whole.len(), 2, "{:?}", s.whole);
+        assert!(s.whole.iter().all(|w| w[1] - w[0] < 40.0), "{:?}", s.whole);
+    }
+
+    #[test]
     fn a_page_whose_scripts_were_stopped_still_gets_its_pictures() {
         let options = Options {
             patience: std::time::Duration::from_millis(5),

@@ -773,9 +773,13 @@ fn a_page_goes_without_what_counts_its_readers_and_is_shown_all_the_same() {
         <script src='https://www.googletagmanager.com/gtag/js'></script>\
         <script src='https://cdn.example.org/words.js'></script>\
         <script>fetch('https://other.example/g/collect?x=1')\
-        .catch(() => document.body.append('went on'));</script>";
+        .catch(() => document.body.append('went on'));\
+        navigator.sendBeacon('https://stats.example.org/seen', 'x');\
+        navigator.sendBeacon('https://api.example.com/seen', 'x');</script>";
     let mut reader = Reader::with_shelf(&[
         ("https://example.com/", page),
+        ("https://stats.example.org/seen", "ok"),
+        ("https://api.example.com/seen", "ok"),
         (
             "https://www.googletagmanager.com/gtag/js",
             "document.body.append('counted')",
@@ -794,9 +798,10 @@ fn a_page_goes_without_what_counts_its_readers_and_is_shown_all_the_same() {
     );
     assert!(!text.contains("counted"), "{text}");
     let asked = |part: &str| reader.asked.iter().any(|url| url.contains(part));
-    assert!(asked("words.js"));
+    // Its own site may hear that it was read, others may not.
+    assert!(asked("words.js") && asked("api.example.com/seen"));
     assert!(
-        !asked("googletagmanager") && !asked("collect"),
+        !asked("googletagmanager") && !asked("collect") && !asked("stats.example.org"),
         "{:?}",
         reader.asked
     );

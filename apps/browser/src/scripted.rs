@@ -785,7 +785,9 @@ impl Scripted {
                 return;
             };
             let allowed = Url::parse(&request.url).is_ok_and(|to| {
-                let is_left_out = self.blocks.get() && left_out::is_left_out(&self.url, &to);
+                let is_left_out = self.blocks.get()
+                    && (left_out::is_left_out(&self.url, &to)
+                        || (request.report && !left_out::is_same_owner(&self.url, &to)));
                 !is_nearby(to.host()) && !is_left_out
             });
             let Some(task) = task(&request).filter(|t| allowed && t.is_sendable()) else {

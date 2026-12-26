@@ -145,3 +145,18 @@ fn a_script_that_says_it_is_none_does_not_run_when_its_site_means_it() {
     });
     assert_eq!(out, "no-strict lax");
 }
+
+#[test]
+fn what_is_sent_only_to_tell_somebody_says_so() {
+    let script = "fetch('/news').then(() => {
+        navigator.sendBeacon('https://b.test/seen', 'x');
+        fetch('https://b.test/gone', {keepalive: true, mode: 'no-cors'}) })";
+    let (_, asked) = after(script, |r| head(200, &r.url, &[]));
+    let all: Vec<_> = asked.iter().map(|r| (r.url.as_str(), r.report)).collect();
+    let is = |a: &str| all.iter().find(|r| r.0.ends_with(a)).map(|r| r.1);
+    assert_eq!(
+        ["/news", "/seen", "/gone"].map(is),
+        [false, true, true].map(Some),
+        "{all:?}"
+    );
+}

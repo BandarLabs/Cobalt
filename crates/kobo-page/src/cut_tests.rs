@@ -3,6 +3,8 @@
 use crate::live::Status;
 use crate::net::{Arrival, Head, Net, Request};
 use crate::{LivePage, Options};
+use kobo_dom::Data;
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
@@ -292,6 +294,111 @@ fn a_script_that_takes_all_memory_is_the_last_one() {
     let mut p = page(options, html);
     assert_eq!(said(&mut p), [""; 0]);
     assert_eq!(p.step(Duration::ZERO), Status::Stopped);
+}
+
+/// What is said on a page, and what it has asked for.
+fn told_and_asked(options: Options, html: &str) -> (String, Vec<String>) {
+    struct Heard(Scripts, Rc<RefCell<Vec<String>>>);
+    impl Net for Heard {
+        fn start(&mut self, id: u64, request: Request) {
+            let name = request.url.rsplit('/').next().unwrap_or("").to_string();
+            self.1.borrow_mut().push(name);
+            self.0.start(id, request);
+        }
+        fn cancel(&mut self, id: u64) {
+            self.0.cancel(id);
+        }
+        fn poll(&mut self, wait: Duration) -> Option<(u64, Arrival)> {
+            self.0.poll(wait)
+        }
+        fn busy(&self) -> bool {
+            self.0.busy()
+        }
+    }
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let net = Heard(Scripts::default(), asked.clone());
+    let mut p = LivePage::new("https://example.com/", options, Box::new(net));
+    // It comes in parts, the later ones when the scripts are off already.
+    let (one, two) = html.split_once("<!-- -->").unwrap_or((html, ""));
+    p.read(one);
+    rest(&mut p);
+    p.read(two);
+    p.end();
+    rest(&mut p);
+    assert_eq!(p.step(Duration::ZERO), Status::Stopped);
+    assert!(p.loading().loaded);
+    let page = p.page();
+    let body = page.dom.body(page.doc()).unwrap();
+    let mut text = String::new();
+    for n in page.dom.descendants(body) {
+        let is_script = page
+            .dom
+            .parent(n)
+            .map(|p| page.dom.is_html(p, &"script".into()));
+        if let (Data::Text(t), Some(false)) = (&page.dom.node(n).data, is_script) {
+            text += t.to_string().trim();
+        }
+    }
+    let asked = asked.borrow().clone();
+    (text, asked)
+}
+const FILLS: &str = "var l = []; for (;;) l.push({ a: [1] })";
+
+#[test]
+fn what_comes_after_the_script_that_took_all_memory_can_be_read() {
+    let options = || Options {
+        heap: 12 << 20,
+        patience: Duration::from_secs(600),
+        early: true,
+        ..Options::default()
+    };
+    let rest = "<p>b</p><script>console.log('next')</script><p>c</p>
+        <x-a><p>d</p></x-a><script src=never.js></script><script src=late.js async></script>
+        <img src=e.png><!-- --><p>f</p><link rel=stylesheet href=g.css><p>h</p>
+        <script>console.log('last')</script><p>i";
+    let html = format!("<!doctype html><body><p>a</p><script>{FILLS}</script>{rest}");
+    let (text, asked) = told_and_asked(options(), &html);
+    assert_eq!(text, "abcdfhi");
+    // Not even those that were asked for ahead run now.
+    let new: Vec<&str> = asked.iter().map(|a| &**a).collect();
+    assert!(new.contains(&"e.png") && new.contains(&"g.css"), "{new:?}");
+    assert!(new.iter().filter(|a| **a == "never.js").count() <= 1);
+    // The same within text that a script writes.
+    let written = format!("document.write('<p>j</p><script>{FILLS}</' + 'script><p>k</p>')");
+    let html = format!("<!doctype html><body><p>a</p><script>{written}</script>{rest}");
+    let (text, _) = told_and_asked(options(), &html);
+    assert_eq!(text, "ajkbcdfhi");
+}
+
+#[test]
+fn what_comes_after_the_third_endless_script_can_be_read() {
+    let html = format!(
+        "<!doctype html><body>{}<p>b</p><!-- --><p>c</p>",
+        "<script>for (;;);</script><p>a</p>".repeat(4)
+    );
+    assert_eq!(told_and_asked(hasty(20), &html).0, "aaaabc");
+}
+
+#[test]
+fn a_document_in_xml_is_read_on_as_well() {
+    let html = format!("<html xmlns='http://www.w3.org/1999/xhtml'><body><p>a</p><script>{FILLS}</script><p>b</p><script>console.log('next')</script><p>c</p></body></html>");
+    let options = Options {
+        heap: 12 << 20,
+        patience: Duration::from_secs(600),
+        ..Options::default()
+    };
+    let mut p = LivePage::new(
+        "https://example.com/",
+        options,
+        Box::new(Scripts::default()),
+    );
+    p.set_type("application/xhtml+xml");
+    p.read(&html);
+    p.end();
+    rest(&mut p);
+    let page = p.page();
+    let text = page.dom.text_of(page.doc()).to_string();
+    assert!(text.starts_with('a') && text.ends_with('c'), "{text}");
 }
 
 // ---- Layouts that are broken off ----

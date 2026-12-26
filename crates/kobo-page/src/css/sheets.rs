@@ -11,7 +11,7 @@ use kobo_dom::{local_name, LocalName, NodeId, Text};
 use kobo_js::{Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// A sheet on its way, with all it imports.
@@ -684,6 +684,10 @@ fn own_charset(body: &[u8]) -> Option<String> {
     })
 }
 
+/// The requests whose answers are sheets, or what sheets bring in.
+pub fn asked(vm: &mut Vm) -> HashSet<u64> {
+    sheets(vm).loading.keys().copied().collect()
+}
 /// Takes what came from the network, if it was asked for here.
 pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
     let loading = &mut sheets(vm).loading;

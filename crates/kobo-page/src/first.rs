@@ -270,6 +270,10 @@ pub fn ask(vm: &mut Vm) -> bool {
 }
 fn tell(vm: &mut Vm) -> bool {
     page(vm).part::<First>().how = How::Told;
+    // Where its pictures go is known by now. Those that wait to be near would
+    // else do so until the next frame, which is far off while there are
+    // scripts to run.
+    let _ = crate::image::look_near(vm);
     crate::image::hurry(vm);
     let_scripts_run(vm);
     true
@@ -300,10 +304,10 @@ fn rests(p: &Page) -> bool {
     let now = p.tasks.now();
     let begun = p.part_ref::<First>().and_then(|f| f.begun);
     let is_far = |t: Instant| t > now + SOON;
-    let is_done = p.scripts.count() == 0
-        && !p.wire.borrow().is_wanted()
-        && !p.tasks.has_ready()
-        && p.tasks.next_timer().is_none_or(is_far);
+    // One whose scripts are off does nothing of what they still had to do.
+    let has_run =
+        p.scripts.count() == 0 && !p.tasks.has_ready() && p.tasks.next_timer().is_none_or(is_far);
+    let is_done = (has_run || !p.scripting) && !p.wire.borrow().is_wanted();
     is_done || begun.is_some_and(|b| now >= b + HELD)
 }
 /// Whether the first screen is there, and if not, how much larger the tree

@@ -6,6 +6,7 @@
 //! status. It never says who is asking and keeps to the public network.
 
 use crate::Settings;
+use kobo_js::clock;
 use kobo_js::date::Zone;
 use kobo_page::live::{LivePage, Options, Status};
 use kobo_page::net::{Arrival, Head, Net, Rank, Request};
@@ -310,6 +311,22 @@ impl Seen {
             .take()
             .map(|id| self.names.get(&id).cloned().unwrap_or_default())
     }
+    /// How many requests have gone out.
+    pub fn sent(&self) -> usize {
+        self.order.len()
+    }
+    /// Those that went out after that many, by what they were for.
+    pub fn sent_after(&self, before: usize) -> String {
+        let mut all: Vec<(Rank, usize)> = Vec::new();
+        for (_, rank) in self.order.iter().skip(before) {
+            match all.iter_mut().find(|a| a.0 == *rank) {
+                Some(a) => a.1 += 1,
+                None => all.push((*rank, 1)),
+            }
+        }
+        all.sort();
+        format!("{all:?}")
+    }
     /// Which requests brought the pictures that are on the first screen.
     fn tell_pictures(&self) {
         let all = self.order.iter().enumerate();
@@ -335,8 +352,11 @@ struct Web {
     /// All pictures are fetched last, to be compared with.
     last: bool,
     /// How long a saved page's answers take, as they do from a real host. What
-    /// comes first and what last can be told only so.
+    /// comes first and what last can be told only so. By the clock of the page:
+    /// that of a slow computer goes on faster while something is worked out.
     delay: Option<Duration>,
+    /// Those that are on their way for so long, and when each is there.
+    late: Vec<(Instant, u64, Result<Answer, String>)>,
     wanted: VecDeque<(u64, Request)>,
     /// What was asked, and whether a style sheet was wanted.
     open: HashMap<u64, (String, bool)>,
@@ -361,6 +381,7 @@ impl Web {
                 .ok()
                 .and_then(|ms| ms.parse().ok())
                 .map(Duration::from_millis),
+            late: Vec::new(),
             wanted: VecDeque::new(),
             open: HashMap::new(),
             came: VecDeque::new(),
@@ -370,7 +391,8 @@ impl Web {
             seen,
         }
     }
-    fn send(&mut self) {
+    /// `from` is when there was room.
+    fn send(&mut self, from: Instant) {
         while self.open.len() < AT_ONCE {
             let rank = |r: &Request| match r.rank {
                 Rank::Seen if self.last => Rank::Picture,
@@ -393,10 +415,7 @@ impl Web {
             if let Some(s) = &self.saved {
                 let answer = s.answer(&r);
                 match self.delay {
-                    Some(delay) => drop(std::thread::spawn(move || {
-                        std::thread::sleep(delay);
-                        let _ = into.send((id, answer));
-                    })),
+                    Some(delay) => self.late.push((from + delay, id, answer)),
                     None => drop(into.send((id, answer))),
                 }
                 continue;
@@ -421,9 +440,22 @@ impl Web {
             headers,
         })
     }
-    fn took(&mut self, id: u64, got: Result<Answer, String>) {
+    /// Those that are there by now, in turn, each of which makes room for one
+    /// more. `None` when all that are left come later.
+    fn late(&mut self) -> Option<Instant> {
+        loop {
+            let first = self.late.iter().enumerate().min_by_key(|(_, l)| l.0);
+            let (at, due) = first.map(|(at, l)| (at, l.0))?;
+            if due > clock::now() {
+                return Some(due);
+            }
+            let (due, id, got) = self.late.swap_remove(at);
+            self.took(id, got, due);
+        }
+    }
+    fn took(&mut self, id: u64, got: Result<Answer, String>, at: Instant) {
         let (what, styles) = self.open.remove(&id).unwrap_or_default();
-        self.send();
+        self.send(at);
         if self.dropped.remove(&id) {
             return;
         }
@@ -518,7 +550,7 @@ impl Net for Web {
         }
         drop(seen);
         self.wanted.push_back((id, r));
-        self.send();
+        self.send(clock::now());
     }
     fn hurry(&mut self, id: u64, rank: Rank) {
         for w in self.wanted.iter_mut().filter(|w| w.0 == id) {
@@ -538,11 +570,16 @@ impl Net for Web {
     }
     fn poll(&mut self, wait: Duration) -> Option<(u64, Arrival)> {
         while let Ok((id, got)) = self.from.try_recv() {
-            self.took(id, got);
+            self.took(id, got, clock::now());
         }
+        let due = self.late();
         if self.came.is_empty() && !wait.is_zero() {
-            if let Ok((id, got)) = self.from.recv_timeout(wait) {
-                self.took(id, got);
+            if let Some(due) = due {
+                let left = due.saturating_duration_since(clock::now());
+                std::thread::sleep(wait.min(left));
+                self.late();
+            } else if let Ok((id, got)) = self.from.recv_timeout(wait) {
+                self.took(id, got, clock::now());
             }
         }
         let next = self.came.pop_front();
@@ -976,6 +1013,9 @@ pub fn paint(s: &Settings) {
             l.p.develop(&mut scene, top, top + SCREEN as f32);
         }
         let developed = used() - before;
+        if std::env::var_os("WHOLE").is_some() {
+            println!("whole {:?}", scene.whole);
+        }
         if std::env::var_os("LAYERS").is_some() {
             for i in &scene.items {
                 if let kobo_paint::scene::Item::Push(l) = i {

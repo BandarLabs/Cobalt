@@ -78,6 +78,23 @@ struct Image {
     holds: Option<RealmId>,
     /// Promises of `decode()`.
     decoding: Vec<Obj>,
+    /// What it shows until the next one is there.
+    before: Option<(String, f64, Size)>,
+}
+impl Image {
+    /// What is to be seen of it now: its address, density and size. It stays when the address changes, as the
+    /// next picture can take long to come. Pages often want another size of
+    /// the same one as soon as their scripts run.
+    fn shown(&self) -> Option<(&str, f64, Size)> {
+        match self.phase {
+            Phase::Done => Some((&self.url, self.density, self.size)),
+            Phase::Looking | Phase::Waiting | Phase::Loading => {
+                let (url, density, size) = self.before.as_ref()?;
+                Some((url, *density, *size))
+            }
+            Phase::Empty | Phase::Broken => None,
+        }
+    }
 }
 struct Coming {
     url: String,
@@ -168,7 +185,8 @@ pub fn install(vm: &mut Vm) {
             }),
             ro("currentSrc", |vm, c| {
                 let n = this_is(vm, c, &IMAGE)?;
-                let url = images(vm).all.get(&n).map(|i| i.url.clone());
+                let i = images(vm).all.get(&n);
+                let url = i.map(|i| i.shown().map_or(&*i.url, |s| s.0).to_string());
                 Ok(vm.new_str(&url.unwrap_or_default()))
             }),
             ro("x", |vm, c| {
@@ -209,23 +227,21 @@ fn image_of(p: &Page, n: NodeId) -> Option<&Image> {
     p.part_ref::<Images>()?.all.get(&n)
 }
 fn size_of(p: &Page, n: NodeId) -> (u32, u32) {
-    match image_of(p, n) {
-        Some(i) if i.phase == Phase::Done => {
-            let side = |s: usize| {
-                let x = f64::from(i.size.sides[s]);
-                let d = if i.size.from_file[s] { i.density } else { 1.0 };
-                (x / d).round() as u32
-            };
-            (side(0), side(1))
-        }
-        _ => (0, 0),
-    }
+    let Some((_, density, size)) = image_of(p, n).and_then(Image::shown) else {
+        return (0, 0);
+    };
+    let side = |s: usize| {
+        let x = f64::from(size.sides[s]);
+        let d = if size.from_file[s] { density } else { 1.0 };
+        (x / d).round() as u32
+    };
+    (side(0), side(1))
 }
 /// The size of a picture that has come, and whether it has a shape to keep.
 pub fn natural_size(p: &Page, n: NodeId) -> Option<([u32; 2], bool)> {
-    let i = image_of(p, n).filter(|i| i.phase == Phase::Done)?;
+    let (_, _, size) = image_of(p, n)?.shown()?;
     let (w, h) = size_of(p, n);
-    Some(([w, h], i.size.shaped))
+    Some(([w, h], size.shaped))
 }
 /// The elements that show this picture hear that it cannot be shown after all.
 /// False if there are none.
@@ -269,8 +285,7 @@ pub fn poster(vm: &mut Vm, n: NodeId) -> Option<String> {
 }
 /// The address of the picture an element shows.
 pub fn address(p: &Page, n: NodeId) -> Option<&str> {
-    let i = image_of(p, n).filter(|i| i.phase == Phase::Done)?;
-    Some(&i.url)
+    Some(image_of(p, n)?.shown()?.0)
 }
 /// Whether scripts of the document may read the pixels of a picture in it: it
 /// comes from the same place, or the place it is from allows it.
@@ -481,6 +496,7 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
                     let i = images(vm).all.entry(n).or_default();
                     i.turn += 1;
                     (i.phase, i.url, i.size, i.density) = (Phase::Done, url, size, density);
+                    i.before = None;
                     release(vm, n);
                     tell_later(vm, n, true);
                     return Ok(());
@@ -491,6 +507,7 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
     let i = images(vm).all.entry(n).or_default();
     i.turn += 1;
     let turn = i.turn;
+    i.before = i.shown().map(|(url, d, size)| (url.to_string(), d, size));
     i.phase = Phase::Looking;
     hold(vm, n);
     let node = wrap(vm, n);
@@ -529,9 +546,25 @@ fn look_again(vm: &mut Vm, job: Value) -> Res<()> {
     if images(vm).all.get(&n).is_none_or(|i| i.turn != turn) {
         return Ok(());
     }
+    begin(vm, n)
+}
+/// Does without its microtask what [`look_again`] does, as none of them has a
+/// turn once the scripts of the page are off.
+pub fn without_scripts(vm: &mut Vm) {
+    let all = images(vm).all.iter();
+    let found = all.filter(|(_, i)| i.phase == Phase::Looking);
+    let mut found: Vec<NodeId> = found.map(|(n, _)| *n).collect();
+    found.sort_unstable();
+    for n in found {
+        let _ = crate::windows::in_realm_of(vm, n, |vm| begin(vm, n));
+    }
+}
+fn begin(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
-    // Before there are boxes nobody can tell what is near.
-    if is_lazy(&p.dom, n) && p.dom.node(n).connected && crate::layout::is_there(p) {
+    // Before there are boxes nobody can tell what is near. When this one has
+    // been in sight there is no use in waiting for the next frame.
+    let is_far = is_lazy(&p.dom, n) && p.dom.node(n).connected && !is_near(p, n, 0.0);
+    if is_far && crate::layout::is_there(p) {
         let s = images(vm);
         s.all.entry(n).or_default().phase = Phase::Waiting;
         if !s.waiting.contains(&n) {
@@ -779,6 +812,7 @@ fn arrived_at(vm: &mut Vm, url: &str, size: Option<Size>) {
                 Phase::Broken
             };
             i.size = size.unwrap_or_default();
+            i.before = None;
         }
         crate::windows::in_realm_of(vm, n, |vm| {
             crate::boxes::resized(page(vm), n);
@@ -892,8 +926,87 @@ fn drop_decoding(vm: &mut Vm, n: NodeId) {
 #[cfg(test)]
 mod tests {
     use crate::live::{LivePage, Options};
+    use crate::net::{Arrival, Net, Rank, Request};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
     use std::rc::Rc;
     use std::time::Duration;
+
+    /// What has been asked for, and answers that somebody else puts in.
+    #[derive(Default)]
+    struct Desk {
+        asked: Vec<(u64, String, Rank)>,
+        came: VecDeque<(u64, Arrival)>,
+    }
+    struct Slow(Rc<RefCell<Desk>>);
+    impl Net for Slow {
+        fn start(&mut self, id: u64, r: Request) {
+            self.0.borrow_mut().asked.push((id, r.url, r.rank));
+        }
+        fn cancel(&mut self, _: u64) {}
+        fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
+            self.0.borrow_mut().came.pop_front()
+        }
+        fn busy(&self) -> bool {
+            !self.0.borrow().came.is_empty()
+        }
+    }
+    /// A page that draws one frame and no other, and its desk.
+    fn slow(html: &str) -> (LivePage, Rc<RefCell<Desk>>) {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            frame: Duration::from_secs(600),
+            early: true,
+            ..Options::default()
+        };
+        let desk = Rc::new(RefCell::new(Desk::default()));
+        let mut p = LivePage::new("https://a.test/", options, Box::new(Slow(desk.clone())));
+        p.read(html);
+        p.end();
+        (p, desk)
+    }
+
+    #[test]
+    fn a_picture_stays_until_the_one_a_script_puts_in_its_place_is_there() {
+        let html = "<!DOCTYPE html><img id=a style='display:block' loading=lazy src=/one>";
+        let (mut p, desk) = slow(html);
+        let come = |p: &mut LivePage, name: &str, w, h| {
+            p.run(Duration::from_millis(100));
+            let mut desk = desk.borrow_mut();
+            let asked: Vec<_> = desk.asked.iter().map(|a| a.1.clone()).collect();
+            let found = desk.asked.iter().find(|a| a.1.ends_with(name));
+            let id = found
+                .unwrap_or_else(|| panic!("{name} is not in {asked:?}"))
+                .0;
+            desk.came.push_back((id, Arrival::Picture(w, h)));
+            drop(desk);
+            p.run(Duration::from_millis(100));
+        };
+        let ask = "[a.currentSrc.split('/').pop(), a.naturalWidth, a.offsetHeight, a.complete]";
+        come(&mut p, "/one", 40, 30);
+        assert_eq!(p.eval(ask).unwrap(), "one,40,30,true");
+        p.eval("a.src = '/two'").unwrap();
+        p.run(Duration::from_millis(100));
+        assert_eq!(p.eval(ask).unwrap(), "one,40,30,false");
+        // It was asked for though no frame was drawn since.
+        come(&mut p, "/two", 80, 60);
+        assert_eq!(p.eval(ask).unwrap(), "two,80,60,true");
+        p.eval("a.src = '/none'; a.removeAttribute('src')").unwrap();
+        p.run(Duration::from_millis(100));
+        assert_eq!(p.eval("a.naturalWidth + a.currentSrc").unwrap(), "0");
+    }
+    #[test]
+    fn a_lazy_picture_of_the_first_screen_is_asked_for_as_soon_as_that_is_there() {
+        let html = "<!DOCTYPE html><img loading=lazy src=/one><p>a<p>b<p>c<p>d<p>e<p>f
+            <img loading=lazy src=/two style='position:absolute;top:9000px'>";
+        let (mut p, desk) = slow(html);
+        while !p.first_screen() {
+            p.step(Duration::ZERO);
+        }
+        let desk = desk.borrow();
+        let asked: Vec<_> = desk.asked.iter().map(|a| (&*a.1, a.2)).collect();
+        assert_eq!(asked, [("https://a.test/one", Rank::Seen)]);
+    }
 
     #[test]
     fn a_lazy_picture_is_fetched_once_it_is_near_and_then_by_the_width_it_is_drawn_at() {

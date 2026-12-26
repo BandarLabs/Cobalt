@@ -52,6 +52,9 @@ pub struct Request {
     pub step: Step,
     /// Another site has sent it on already.
     pub sent_on: bool,
+    /// Sent to tell somebody something, also when the page is left before there
+    /// is an answer. Hardly a page needs that one to be read.
+    pub report: bool,
 }
 impl Request {
     /// Which cookies go with it, and whether those of the answer are kept.
@@ -336,6 +339,15 @@ impl Wire {
     fn note(&mut self, id: u64, rank: Rank) {
         if !matches!(rank, Rank::Font | Rank::Seen | Rank::Picture) {
             self.wanted.insert(id);
+        }
+    }
+    /// Lets go of all that only scripts could make use of: of what may change
+    /// the page, nothing but `these` is still wanted.
+    pub fn keep_only(&mut self, these: &HashSet<u64>) {
+        self.drop_ahead();
+        let all: Vec<u64> = self.wanted.difference(these).copied().collect();
+        for id in all {
+            self.cancel(id);
         }
     }
     /// Whether an answer is on its way that may change what the page says.

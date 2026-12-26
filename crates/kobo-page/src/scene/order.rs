@@ -554,8 +554,11 @@ impl Painter<'_, '_> {
         };
         self.replaced(id, n, &skin, &f);
     }
+    /// Headings for those who listen are often words in a box of one point that
+    /// cuts them off. What nobody sees must not move the end of a screen.
     pub(super) fn keep_whole(&mut self, r: Rect) {
-        if self.on == 0 && r.size[1] > 0.0 {
+        let r = self.in_sight(r);
+        if self.on == 0 && r.size.iter().all(|x| *x > 1.0) {
             self.whole.push([r.at[1], r.at[1] + r.size[1]]);
         }
     }
