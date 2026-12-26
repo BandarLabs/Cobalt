@@ -1,21 +1,22 @@
-# sweep: needs https://tile.loc.gov/image-services/iiif/service:ndnp:khi:batch_khi_bender_ver01:data:sn82016014:00295870060:1918070301:0018/full/200,/0/default.jpg
-# Today's page from the Library of Congress, and a sharp part of it. The
-# Library makes a page's picture when somebody asks for it, which has taken it
-# over 45 seconds, so each wait here ends when the fetch does.
-wait-idle 60000
-wait-for-id pages
+# sweep: offline
+# The first run, away from a network and with no page kept. The app knows
+# which papers were printed on every day without asking anybody, so choosing
+# one works, and only the page itself has to wait.
+wait-for This reader is not on Wi-Fi
+expect Join Wi-Fi
 clean
-shot oldnews-live-page
-tap-at 536,900
-wait-for-id whole
-wait-idle 60000
+shot oldnews-first-run
+tap-id retry
+wait-for Getting the page
+wait-for This reader is not on Wi-Fi
+tap-id papers
+wait-for Printed on
 clean
-shot oldnews-live-part
-tap-at 536,1250
-wait-idle 60000
-clean
-shot oldnews-live-next-part
-restart
-wait-idle 60000
-clean
-shot oldnews-live-returned
+shot oldnews-first-papers
+tap-id another-day
+wait-for 28,708 issues of 54 papers
+tap-id month-7
+wait-for July
+tap-id day-30
+wait-for Printed on 30 July
+expect The Ogden Standard-Examiner
