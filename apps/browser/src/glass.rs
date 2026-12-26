@@ -271,10 +271,11 @@ impl Glass {
                 height: bottom - y,
             });
         }
-        // The smallest first: a button within a card that can be tapped as a
-        // whole is what was meant when it is hit.
-        links.sort_by_key(|link| link.width * link.height);
-        links.truncate(kobo_ui::MAX_PICTURE_LINKS);
+        // The smallest last, as a finger hits the last of those that lie on
+        // each other: a button within a card that can be tapped as a whole is
+        // what was meant then, and so is a field within its label.
+        links.sort_by_key(|link| std::cmp::Reverse(link.width * link.height));
+        links.drain(..links.len().saturating_sub(kobo_ui::MAX_PICTURE_LINKS));
         pad_link_targets(
             &mut links,
             self.room.0,
@@ -293,7 +294,7 @@ impl Glass {
         let holds = |l: &&PictureLink| {
             (l.x..l.x + l.width).contains(&x) && (l.y..l.y + l.height).contains(&y)
         };
-        let hit = links.iter().find(holds)?.action;
+        let hit = links.iter().rfind(holds)?.action;
         let targets = self.scene.targets.iter();
         { targets }
             .find(|t| target_action(t.node) == hit)
