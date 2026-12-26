@@ -5913,7 +5913,6 @@ fn javascript_menu_sends_an_address_with_a_query_to_the_paired_computer() {
         format!("{}\n192.168.1.9:9331", "x".repeat(44)).as_bytes(),
     ));
     r.action(action_id("browser-more"));
-    button(&r, "render-js");
     let loading = r.action(action_id("render-js"));
     assert!(live_post(&loading).is_none());
     let commands = pairing_reply(&mut r, MAC);
@@ -5958,7 +5957,6 @@ fn javascript_menu_retries_a_page_that_failed_to_load() {
     r.app_mut().view = View::Failed(url.clone(), Failure::Refused);
     button(&r, "browser-more");
     r.action(action_id("browser-more"));
-    button(&r, "render-js");
     r.action(action_id("render-js"));
     pairing_reply(&mut r, MAC);
     assert_eq!(r.app().pending.as_ref().unwrap().url, url);
@@ -6267,7 +6265,7 @@ fn javascript_actions_fit_on_small_and_large_screens() {
             let mut r = AppRunner::with_metrics(Browser::default(), m);
             r.start();
             local_page(&mut r, "https://example.org/");
-            for (press, target) in [("browser-more", "render-js"), ("render-js", "dismiss-js")] {
+            for (press, target) in [("browser-more", "scripts"), ("render-js", "dismiss-js")] {
                 r.action(action_id(press));
                 if press == "render-js" {
                     pairing_reply(&mut r, "");

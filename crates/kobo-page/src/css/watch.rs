@@ -38,6 +38,7 @@ pub fn screen(vm: &mut Vm) -> Screen {
         height: f64::from(o.height),
         scale: o.scale,
         dark: false,
+        scripts: o.scripting,
         grey: o.grey,
     }
 }

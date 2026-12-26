@@ -68,6 +68,9 @@ pub struct Options {
     /// of a line, and nothing for a language that is not known. It is asked
     /// once for each word, for pages that want `hyphens: auto`.
     pub hyphens: Option<kobo_flow::Hyphens>,
+    /// Whether scripts of the page run at all. Without them it is read as by a
+    /// browser that knows none, with what stands in its `noscript`.
+    pub scripting: bool,
     /// `<meta name=viewport>` has its say: a page made for a wide window gets
     /// one, and [`LivePage::zoom`] says how much smaller it is shown.
     pub small_screen: bool,
@@ -130,6 +133,7 @@ impl Default for Options {
             fonts: None,
             book: None,
             hyphens: None,
+            scripting: true,
             small_screen: false,
             frames: Frames::default(),
             popups: false,
@@ -316,10 +320,11 @@ impl LivePage {
         if let Some(language) = options.languages.first() {
             vm.locale = language.as_str().into();
         }
+        let scripting = options.scripting;
         let mut p = Page::new(&mut vm, options, net);
         crate::boxes::set(&mut p, fonts);
         let doc = p.dom.make_document(kobo_dom::DocumentData {
-            has_window: true,
+            has_window: scripting,
             registry: kobo_dom::PAGE_REGISTRY,
             declarative_shadows: true,
             ..crate::document::blank_html(url)

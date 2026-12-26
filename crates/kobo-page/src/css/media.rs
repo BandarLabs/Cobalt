@@ -15,6 +15,7 @@ pub struct Screen {
     /// Device pixels in one of CSS.
     pub scale: f64,
     pub dark: bool,
+    pub scripts: bool,
     /// Bits of grey of a panel without colours, or 0.
     pub grey: u32,
 }
@@ -455,7 +456,8 @@ impl Screen {
             | "prefers-reduced-data"
             | "prefers-contrast"
             | "prefers-bold-text" => "no-preference",
-            "scripting" => "enabled",
+            "scripting" if self.scripts => "enabled",
+            "scripting" => "none",
             "display-mode" => "browser",
             _ => return None,
         })
@@ -886,6 +888,7 @@ mod tests {
         height: 800.0,
         scale: 2.0,
         dark: false,
+        scripts: true,
         grey: 0,
     };
     fn is(q: &str) -> bool {

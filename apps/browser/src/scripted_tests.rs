@@ -17,6 +17,8 @@ pub(super) struct Reader {
     /// A file that is not sent before [`Reader::send_late`].
     pub(super) late: Option<&'static str>,
     on_their_way: Vec<kobo_sdk::TaskId>,
+    /// One that nobody ever answers for.
+    pub(super) never: Option<&'static str>,
     /// How often a page has let Browse see to its events and wanted to go on
     /// at once.
     pauses: usize,
@@ -41,6 +43,7 @@ impl Reader {
             asleep: std::collections::HashSet::new(),
             late: None,
             on_their_way: Vec::new(),
+            never: None,
             pauses: 0,
             interrupts: false,
         }
@@ -120,6 +123,7 @@ impl Reader {
                     continue;
                 }
                 Task::Fetch { .. } if self.offline => TaskOutcome::Failed(TaskError::Offline),
+                Task::Fetch { url, .. } if self.never == Some(url.as_str()) => continue,
                 Task::Fetch { url, .. } if self.late == Some(url.as_str()) => {
                     self.on_their_way.push(task);
                     continue;

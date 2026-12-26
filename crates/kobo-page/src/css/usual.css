@@ -3,7 +3,8 @@ area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, 
 [hidden]:not([hidden=until-found i], embed), dialog:not([open], :popover-open) { display: none; }
 [hidden=until-found i], details:not([open]) > :not(summary:first-of-type) { content-visibility: hidden; }
 [popover]:not(:popover-open):not(dialog[open]) { display: none; }
-noscript, input[type=hidden i], audio:not([controls]) { display: none !important; }
+@media (scripting) { noscript { display: none !important; } }
+input[type=hidden i], audio:not([controls]) { display: none !important; }
 slot { display: contents; }
 html { color: canvastext; }
 body { margin: 8px; }

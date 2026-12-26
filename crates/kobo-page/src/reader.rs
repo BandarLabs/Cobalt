@@ -158,9 +158,9 @@ pub fn stands(vm: &mut Vm) -> bool {
 
 /// Begins to read a document.
 pub fn begin(vm: &mut Vm, doc: NodeId, by_script: bool) {
-    let scripting = page(vm).document == Some(doc);
+    let is_shown = page(vm).document == Some(doc);
     let how = Reading {
-        scripting,
+        scripting: is_shown && page(vm).scripting,
         ..Reading::default()
     };
     let html = page(vm).dom.is_html_doc(doc);
@@ -178,7 +178,7 @@ pub fn begin(vm: &mut Vm, doc: NodeId, by_script: bool) {
     };
     all.list.retain(|r| r.doc != doc);
     all.list.push(reader);
-    if scripting {
+    if is_shown {
         all.stage = Stage::Reading;
         let p = page(vm);
         p.scripts.drop_parsed();

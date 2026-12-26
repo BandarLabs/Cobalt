@@ -299,6 +299,7 @@ impl Scripted {
         color: bool,
         kept: Kept,
         blocks: Rc<Cell<bool>>,
+        scripting: bool,
     ) -> Self {
         let size = glass::size(metrics, zoom);
         let desk = Rc::new(RefCell::new(Desk::default()));
@@ -318,6 +319,7 @@ impl Scripted {
             pulse: Some(Rc::new(move || {
                 since.get().elapsed() > GIVES_WAY && owner_is_waiting()
             })),
+            scripting,
             // A page made for a desk is shown whole, as phones do it.
             small_screen: true,
             zone: Rc::new(Zone::system()),

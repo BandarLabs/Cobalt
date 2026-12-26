@@ -53,6 +53,33 @@ fn a_page_without_scripts_is_painted_too_with_its_own_sheet() {
 }
 
 #[test]
+fn a_page_can_be_shown_without_its_scripts_and_then_with_them_again() {
+    let page = "<!doctype html><p id=p>As it came</p><noscript><p>Made for paper</p></noscript>
+        <script>document.getElementById('p').textContent = 'As scripts left it'</script>";
+    let next = "https://example.com/next";
+    let mut reader = painted(&[(HOME, page), (next, page)]);
+    let offers = |reader: &Reader, label: &str| reader.text().contains(label);
+    let choose = |reader: &mut Reader| {
+        reader.act("browser-more");
+        reader.act("scripts");
+    };
+    assert!(offers(&reader, "As scripts left it") && !offers(&reader, "Made for paper"));
+    choose(&mut reader);
+    assert!(reader.runner.app().on_glass());
+    assert!(offers(&reader, "As it came") && offers(&reader, "Made for paper"));
+    assert!(!offers(&reader, "<p>"), "{}", reader.text());
+    // It is about this page, and stays so until it is asked for again.
+    reader.act("reload");
+    assert!(offers(&reader, "Made for paper"));
+    reader.open(next);
+    assert!(offers(&reader, "As scripts left it"));
+    reader.open(HOME);
+    assert!(offers(&reader, "Made for paper"));
+    choose(&mut reader);
+    assert!(offers(&reader, "As scripts left it"));
+}
+
+#[test]
 fn a_long_word_in_a_narrow_column_is_broken_only_where_its_page_asks_for_it() {
     let lines = |hyphens: &str, language: &str| {
         let page = format!(
@@ -459,16 +486,13 @@ fn a_picture_that_comes_after_the_page_has_settled_is_shown_without_a_tap() {
 fn a_picture_is_shown_while_the_page_still_works_on_other_things() {
     let page = "<!doctype html><img src=/late.svg width=50 height=50>
         <p>One line</p><p>and another</p><p>and another</p><p>and another</p><p>and another</p>
-        <script>const more = () => setTimeout(() => {
-            const until = performance.now() + 30;
-            while (performance.now() < until);
-            more();
-        }, 0); more();</script>";
+        <script>fetch('/never').then(() => 0);</script>";
     let drawing = "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'>\
          <path d='M0 0h50v50z'/></svg>";
     let mut reader = Reader::new(&[(HOME, page), ("https://example.com/late.svg", drawing)]);
     reader.runner.app_mut().plain = false;
     reader.late = Some("https://example.com/late.svg");
+    reader.never = Some("https://example.com/never");
     reader.open(HOME);
     let drawn = |reader: &Reader| {
         use kobo_paint::scene::Item;
@@ -478,7 +502,6 @@ fn a_picture_is_shown_while_the_page_still_works_on_other_things() {
             .any(|item| matches!(item, Item::Drawing { .. } | Item::Image { .. }))
     };
     assert!(!drawn(&reader));
-    reader.interrupts = true;
     reader.send_late();
     assert!(drawn(&reader), "the picture waits for the scripts");
     let page = reader.runner.app_mut().scripted.as_mut();
