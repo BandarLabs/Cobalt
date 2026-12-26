@@ -57,6 +57,9 @@ Fanshelf is a personal reading tool, not a crawler.
 - AO3 currently offers HTML files and no EPUBs. Fanshelf turns the HTML into an
   EPUB on the reader, with a contents list of its chapters. When AO3 offers an
   EPUB again, Fanshelf takes that instead.
+- The HTML holds the addresses of a work's pictures and not the pictures, so
+  Fanshelf fetches them from the sites their author put them on and saves them
+  with the work. Those sites see your reader ask, as they would a browser.
 
 If the Organization for Transformative Works asks for this behaviour to change
 or stop, it will.
@@ -67,10 +70,11 @@ or stop, it will.
   may break when AO3 changes them.
 - No sign-in, so locked works, bookmarks, subscriptions, kudos, comments and
   Marked for Later are not available.
-- Pictures inside a work are missing while AO3 offers only HTML, because the
-  file holds their addresses and not the pictures.
+- A work keeps up to 32 JPEG and PNG pictures of 2 MB each, and 8 MB in all.
+  Other formats, larger pictures and ones their site no longer has are left
+  out.
 - No free-text search, recommendations or automatic update checks.
-- Not yet tested on a physical Kobo.
+- Tested on a Kobo Clara BW only.
 
 ## Permissions
 

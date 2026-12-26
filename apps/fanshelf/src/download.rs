@@ -7,11 +7,16 @@
 //! the same way whichever AO3 sent: chapters start a page, the contents list
 //! names them, and a reading place is kept the way it always was.
 //!
+//! The HTML names its pictures by the address of the site each author put them
+//! on. They are fetched and packed in with the words, because a work is saved
+//! to be read away from Wi-Fi. One that will not come is left out.
+//!
 //! Anything else is refused. When AO3 will not make a file it answers with the
 //! work's own page instead, and that page must never replace a good copy.
 
 use crate::library::{plain, Work};
-use kobo_doc::epub::{write_publication, Page, Publication};
+use kobo_doc::epub::{write_publication, Page, Publication, Resource};
+use std::collections::VecDeque;
 
 const PREFACE: &str = "<div id=\"preface\"";
 const CHAPTERS: &str = "<div id=\"chapters\"";
@@ -23,13 +28,133 @@ const CHAPTER: &str = "<div class=\"meta group\"";
 const CHAPTER_ENDS: &str = "<!--/chapter content-->";
 const TITLE_MAX: usize = 180;
 
+/// The most pictures fetched for one work. They come one at a time, so this is
+/// also what a download may add in waiting.
+const MAX_PICTURES: usize = 32;
+/// The largest picture a book here can show, and the most of them together.
+/// Both are what `kobo_doc` reads out of an EPUB; more would only fill the
+/// shelf.
+pub const PICTURE_BYTES: u32 = 2 * 1024 * 1024;
+const ALL_PICTURES_BYTES: usize = 8 * 1024 * 1024;
+const ADDRESS_MAX: usize = 2048;
+
 /// The rules AO3's own page carries for its front matter.
 const STYLE: &str = "p.message, .meta h1, .meta h2, .meta .byline { text-align: center; }";
 
-/// The EPUB to keep for `work`, or `None` when `bytes` are not the work.
-pub fn as_epub(work: &Work, bytes: Vec<u8>) -> Option<Vec<u8>> {
+/// A work as AO3 sent it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Sent {
+    /// Ready to keep.
+    Epub(Vec<u8>),
+    /// To be kept once its pictures have been asked for.
+    Html(Box<Draft>),
+}
+
+/// A work made from AO3's HTML, waiting for its pictures.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Draft {
+    publication: Publication,
+    /// Addresses not asked for yet.
+    wanted: VecDeque<String>,
+    /// The address each packed picture came from, in the order of the
+    /// publication's resources.
+    packed: Vec<String>,
+}
+
+impl Draft {
+    /// The address of the next picture to ask for.
+    pub fn next_picture(&self) -> Option<&str> {
+        self.wanted.front().map(String::as_str)
+    }
+
+    /// Packs what came back for [`Self::next_picture`]. Anything but a picture
+    /// a reader can draw is left out, as is one there is no room for.
+    pub fn answer(&mut self, bytes: Vec<u8>) {
+        let Some(address) = self.wanted.pop_front() else {
+            return;
+        };
+        let (ending, media_type) = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            ("png", "image/png")
+        } else if bytes.starts_with(b"\xff\xd8\xff") {
+            ("jpg", "image/jpeg")
+        } else {
+            return;
+        };
+        let resources = &mut self.publication.resources;
+        let held: usize = resources.iter().map(|picture| picture.bytes.len()).sum();
+        if bytes.len() > PICTURE_BYTES as usize || held + bytes.len() > ALL_PICTURES_BYTES {
+            return;
+        }
+        resources.push(Resource {
+            name: format!("images/{}.{ending}", resources.len() + 1),
+            media_type: media_type.to_owned(),
+            bytes,
+            cover: false,
+        });
+        self.packed.push(address);
+    }
+
+    /// The EPUB to keep.
+    pub fn finish(mut self) -> Option<Vec<u8>> {
+        for page in &mut self.publication.pages {
+            page.body = with_picture_sources(&page.body, |source| {
+                let address = picture_address(source)?;
+                let at = self.packed.iter().position(|known| *known == address)?;
+                Some(self.publication.resources[at].name.clone())
+            });
+        }
+        write_publication(&self.publication).ok()
+    }
+}
+
+/// `body` with the address of each picture put through `name`, which says
+/// what to write in its place or leaves it alone.
+fn with_picture_sources(body: &str, mut name: impl FnMut(&str) -> Option<String>) -> String {
+    const PICTURE: &str = "<img ";
+    const SOURCE: &str = " src=\"";
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(at) = rest.find(PICTURE) {
+        let tag = &rest[at..];
+        let end = tag.find('>').unwrap_or(tag.len());
+        let source = tag[..end].find(SOURCE).and_then(|found| {
+            let from = found + SOURCE.len();
+            Some((from, from + tag[from..end].find('"')?))
+        });
+        if let Some((from, to)) = source {
+            out.push_str(&rest[..at + from]);
+            let written = &tag[from..to];
+            out.push_str(name(written).as_deref().unwrap_or(written));
+            rest = &tag[to..];
+        } else {
+            out.push_str(&rest[..at + end]);
+            rest = &tag[end..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Where a picture is fetched from. The reader only fetches over TLS, and
+/// nearly every site that still has an old `http` picture serves it so too.
+fn picture_address(source: &str) -> Option<String> {
+    if source.len() > ADDRESS_MAX {
+        return None;
+    }
+    let source = plain(source, ADDRESS_MAX);
+    if source.starts_with("https://") {
+        return Some(source);
+    }
+    let rest = source
+        .strip_prefix("http://")
+        .or_else(|| source.strip_prefix("//"))?;
+    Some(format!("https://{rest}"))
+}
+
+/// Reads what was sent for `work`, or `None` when it is not the work.
+pub fn read(work: &Work, bytes: Vec<u8>) -> Option<Sent> {
     if bytes.starts_with(b"PK\x03\x04") {
-        return Some(bytes);
+        return Some(Sent::Epub(bytes));
     }
     let html = String::from_utf8_lossy(&bytes);
     let publication = Publication {
@@ -41,7 +166,21 @@ pub fn as_epub(work: &Work, bytes: Vec<u8>) -> Option<Vec<u8>> {
         pages: pages(&html, &work.title)?,
         ..Publication::default()
     };
-    write_publication(&publication).ok()
+    let mut wanted = VecDeque::new();
+    for page in &publication.pages {
+        with_picture_sources(&page.body, |source| {
+            let address = picture_address(source)?;
+            if wanted.len() < MAX_PICTURES && !wanted.contains(&address) {
+                wanted.push_back(address);
+            }
+            None
+        });
+    }
+    Some(Sent::Html(Box::new(Draft {
+        publication,
+        wanted,
+        packed: Vec::new(),
+    })))
 }
 
 /// The preface, each chapter and the afterword, or `None` unless all three
@@ -185,8 +324,25 @@ pub(crate) mod tests {
     }
 
     fn read(bytes: Vec<u8>) -> kobo_doc::Document {
-        let epub = as_epub(&work(), bytes).expect("a download AO3 makes");
+        read_with(bytes, |_| Vec::new())
+    }
+
+    /// The document a download opens as, with each picture answered by `site`.
+    fn read_with(bytes: Vec<u8>, site: impl Fn(&str) -> Vec<u8>) -> kobo_doc::Document {
+        let Some(Sent::Html(mut draft)) = super::read(&work(), bytes) else {
+            panic!("not a download AO3 makes");
+        };
+        while let Some(address) = draft.next_picture().map(str::to_owned) {
+            draft.answer(site(&address));
+        }
+        let epub = draft.finish().expect("an EPUB");
         kobo_doc::read("work-42.epub", &epub).expect("an EPUB that opens")
+    }
+
+    fn png(bytes: usize) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.resize(bytes, 0);
+        png
     }
 
     fn contents(document: &kobo_doc::Document) -> Vec<&str> {
@@ -287,18 +443,110 @@ pub(crate) mod tests {
     #[test]
     fn an_epub_is_kept_exactly_as_it_came() {
         let epub = b"PK\x03\x04 the rest".to_vec();
-        assert_eq!(as_epub(&work(), epub.clone()), Some(epub));
+        assert_eq!(super::read(&work(), epub.clone()), Some(Sent::Epub(epub)));
     }
 
     #[test]
     fn a_page_that_is_not_the_work_and_a_work_cut_short_are_refused() {
         let page = b"<html><body><h2>A safe synthetic work</h2><p>We were not able to render \
                      this work.</p></body></html>";
-        assert_eq!(as_epub(&work(), page.to_vec()), None);
-        assert_eq!(as_epub(&work(), Vec::new()), None);
+        assert_eq!(super::read(&work(), page.to_vec()), None);
+        assert_eq!(super::read(&work(), Vec::new()), None);
         let whole = downloaded(&[("One", "<p>1</p>"), ("Two", "<p>2</p>")]);
         let half = whole[..whole.len() * 2 / 3].to_vec();
-        assert_eq!(as_epub(&work(), half), None);
+        assert_eq!(super::read(&work(), half), None);
+    }
+
+    #[test]
+    fn a_works_pictures_are_packed_in_and_the_missing_ones_left_out() {
+        let html = downloaded(&[
+            (
+                "One",
+                "<p>Before.</p><p><img alt=\"A gate\" src=\"https://art.example/gate.png\" /></p>\
+                 <p><img src=\"http://old.example/key.jpg?a=1&amp;b=2\" alt=\"\" /></p>\
+                 <p><img src=\"https://gone.example/lost.png\" /></p>",
+            ),
+            (
+                "Two",
+                "<p><img src=\"https://art.example/gate.png\" /></p><p>After.</p>",
+            ),
+        ]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let document = read_with(html, |address| {
+            asked.borrow_mut().push(address.to_owned());
+            match address {
+                "https://art.example/gate.png" => png(64),
+                "https://old.example/key.jpg?a=1&b=2" => b"\xff\xd8\xff\xe0 a photograph".to_vec(),
+                _ => b"<html>Not here</html>".to_vec(),
+            }
+        });
+        assert_eq!(
+            asked.into_inner(),
+            [
+                "https://art.example/gate.png",
+                "https://old.example/key.jpg?a=1&b=2",
+                "https://gone.example/lost.png",
+            ],
+            "each picture is asked for once, over TLS"
+        );
+        assert_eq!(document.images.len(), 2);
+        let shown = document
+            .blocks
+            .iter()
+            .filter(|block| {
+                matches!(block, kobo_doc::Block::Picture { name, .. }
+                    if document.images.contains_key(name))
+            })
+            .count();
+        assert_eq!(shown, 3, "one of the two is shown in both chapters");
+        let words = words(&document);
+        assert!(words.contains("Before.") && words.contains("After."));
+    }
+
+    #[test]
+    fn pictures_stop_at_what_a_book_here_can_hold() {
+        use std::fmt::Write as _;
+        let mut prose = String::from("<p>Words.</p>");
+        for at in 0..MAX_PICTURES + 8 {
+            let _ = write!(prose, "<p><img src=\"https://art.example/{at}.png\" /></p>");
+        }
+        let html = downloaded(&[("One", &prose), ("Two", "<p>More.</p>")]);
+        let asked = std::cell::Cell::new(0);
+        let document = read_with(html, |address| {
+            asked.set(asked.get() + 1);
+            // The first is over the limit for one, and the rest pass the limit
+            // for all of them at the fifth.
+            png(if address.ends_with("/0.png") {
+                PICTURE_BYTES as usize + 1
+            } else {
+                PICTURE_BYTES as usize
+            })
+        });
+        assert_eq!(asked.get(), MAX_PICTURES);
+        assert_eq!(
+            document.images.len(),
+            ALL_PICTURES_BYTES / PICTURE_BYTES as usize
+        );
+    }
+
+    #[test]
+    fn a_picture_with_no_address_a_reader_can_use_is_not_asked_for() {
+        for source in [
+            "",
+            "lamp.png",
+            "data:image/png;base64,AAAA",
+            "ftp://a.example/1.png",
+        ] {
+            let html = downloaded(&[("One", &format!("<p>Words.<img src=\"{source}\" /></p>"))]);
+            let Some(Sent::Html(draft)) = super::read(&work(), html) else {
+                panic!("not a download AO3 makes");
+            };
+            assert_eq!(draft.next_picture(), None, "{source}");
+        }
+        assert_eq!(
+            picture_address("//art.example/1.png").as_deref(),
+            Some("https://art.example/1.png")
+        );
     }
 
     #[test]

@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
+use download::{Draft, Sent};
 use library::{
     decode_reading, decode_tags, decode_works, encode_reading, encode_tags, encode_works, feed_url,
     parse_feed, parse_tag, parse_work_page, place_key, shelf_name, tag_feed_id, tag_page_url,
@@ -94,6 +95,11 @@ enum Request {
         work: usize,
         offset: u32,
     },
+    /// A picture inside a work that came as HTML.
+    Picture {
+        work: usize,
+        url: String,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -164,6 +170,8 @@ struct Fanshelf {
     rate_attempt: u8,
     adult: Option<AdultPurpose>,
     bytes: Vec<u8>,
+    /// The work being downloaded, while its pictures are fetched.
+    draft: Option<Draft>,
     /// Works waiting for their EPUB, in the order they were asked for.
     ///
     /// One at a time, because the chunks of one download are gathered in
@@ -241,6 +249,7 @@ impl Default for Fanshelf {
             rate_attempt: 0,
             adult: None,
             bytes: Vec::new(),
+            draft: None,
             downloads: VecDeque::new(),
             downloading: None,
             sweep: None,
@@ -280,14 +289,14 @@ impl Default for Fanshelf {
     }
 }
 
-fn headers() -> Vec<Header> {
-    vec![
-        Header::new("User-Agent", UA),
-        Header::new(
-            "Accept",
-            "text/html,application/atom+xml;q=0.9,application/epub+zip;q=0.8",
-        ),
-    ]
+fn headers(request: &Request) -> Vec<Header> {
+    let accept = match request {
+        // Many sites send a newer format, which no reader here draws, to
+        // whoever does not say otherwise.
+        Request::Picture { .. } => "image/jpeg,image/png",
+        _ => "text/html,application/atom+xml;q=0.9,application/epub+zip;q=0.8",
+    };
+    vec![Header::new("User-Agent", UA), Header::new("Accept", accept)]
 }
 
 fn fetch(request: &Request, works: &[Work], tags: &[FollowedTag]) -> Option<Task> {
@@ -297,13 +306,15 @@ fn fetch(request: &Request, works: &[Work], tags: &[FollowedTag]) -> Option<Task
         Request::TagPage { tag } => (tag_page_url(tags.get(*tag)?), 0, PAGE_BYTES),
         Request::Feed { tag } => (feed_url(tags.get(*tag)?)?, 0, FEED_BYTES),
         Request::Epub { work, offset } => (works.get(*work)?.epub.clone(), *offset, CHUNK),
+        // One byte over, so a picture that was cut short can be told apart.
+        Request::Picture { url, .. } => (url.clone(), 0, download::PICTURE_BYTES + 1),
     };
     Some(Task::Fetch {
         url,
         offset,
         max_bytes,
         credential: None,
-        headers: headers(),
+        headers: headers(request),
     })
 }
 
@@ -1264,6 +1275,7 @@ impl Fanshelf {
     fn download_ended(&mut self, context: &mut Context) {
         self.downloading = None;
         self.bytes.clear();
+        self.draft = None;
         self.next_download(context);
     }
 
@@ -1522,7 +1534,9 @@ impl Fanshelf {
     fn request_failed(&mut self, context: &mut Context, request: &Request) {
         match request {
             Request::Update { work, .. } => self.checked(*work, false),
-            Request::Epub { work, .. } if self.downloading == Some(*work) => {
+            Request::Epub { work, .. } | Request::Picture { work, .. }
+                if self.downloading == Some(*work) =>
+            {
                 self.download_ended(context);
             }
             _ => {}
@@ -1582,11 +1596,46 @@ impl Fanshelf {
             self.download_ended(context);
             return;
         };
-        let Some(epub) = download::as_epub(item, std::mem::take(&mut self.bytes)) else {
-            if !self.ask_for_html(context, work) {
-                self.message = Some(NOT_SENT.into());
-                self.download_ended(context);
+        match download::read(item, std::mem::take(&mut self.bytes)) {
+            Some(Sent::Epub(epub)) => self.save_epub(context, work, epub),
+            Some(Sent::Html(draft)) => {
+                self.draft = Some(*draft);
+                self.next_picture(context, work);
             }
+            None => {
+                if !self.ask_for_html(context, work) {
+                    self.message = Some(NOT_SENT.into());
+                    self.download_ended(context);
+                }
+            }
+        }
+    }
+
+    /// Asks for the next picture in a work, or saves the work once it has been
+    /// through them all.
+    fn next_picture(&mut self, context: &mut Context, work: usize) {
+        if let Some(url) = self.draft.as_ref().and_then(Draft::next_picture) {
+            let url = url.to_owned();
+            self.queued.push_front(Request::Picture { work, url });
+            self.start_next(context);
+        } else if let Some(epub) = self.draft.take().and_then(Draft::finish) {
+            self.save_epub(context, work, epub);
+        } else {
+            self.message = Some(NOT_SENT.into());
+            self.download_ended(context);
+        }
+    }
+
+    fn finish_picture(&mut self, context: &mut Context, work: usize, bytes: Vec<u8>) {
+        if let Some(draft) = &mut self.draft {
+            draft.answer(bytes);
+            self.next_picture(context, work);
+        }
+    }
+
+    fn save_epub(&mut self, context: &mut Context, work: usize, epub: Vec<u8>) {
+        let Some(item) = self.works.get(work) else {
+            self.download_ended(context);
             return;
         };
         let mut upload = ShelfUpload::new(shelf_name(&item.id), epub);
@@ -2212,6 +2261,20 @@ impl KoboApp for Fanshelf {
                         Request::TagPage { tag } => self.finish_tag_page(context, tag, &body),
                         Request::Feed { .. } => self.finish_feed(&body),
                         Request::Epub { work, .. } => self.finish_epub(context, work, &body),
+                        Request::Picture { work, .. } => self.finish_picture(context, work, body),
+                    }
+                    self.start_next(context);
+                }
+                // The words are what was asked for. A picture its own site
+                // will not send is left out, whatever the reason, unless the
+                // reader is off Wi-Fi: then none would come, and the download
+                // can be tried again whole.
+                TaskOutcome::Failed(error)
+                    if error != TaskError::Offline
+                        && matches!(request, Request::Picture { .. }) =>
+                {
+                    if let Request::Picture { work, .. } = request {
+                        self.finish_picture(context, work, Vec::new());
                     }
                     self.start_next(context);
                 }
@@ -2232,7 +2295,7 @@ impl KoboApp for Fanshelf {
                     }
                     self.message = Some(match request {
                         Request::Update { work, .. } => self.taken_down(context, work).into(),
-                        Request::Epub { .. } => NOT_SENT.into(),
+                        Request::Epub { .. } | Request::Picture { .. } => NOT_SENT.into(),
                         Request::TagPage { .. } | Request::Feed { .. } => NO_TAG.into(),
                         Request::Lookup { .. } => NOT_FOUND.into(),
                     });
@@ -2802,6 +2865,87 @@ mod tests {
         assert_eq!(app.works[0].download, DownloadState::Downloaded);
         assert_eq!(app.downloading, None);
         assert!(app.fresh.contains("42"), "new chapters lost their mark");
+    }
+
+    /// A one pixel PNG.
+    const PIXEL: &[u8] =
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0\x3a\x7e\x9b\x55\
+        \0\0\0\nIDATx\x9cc\xf8\x0f\0\x01\x01\x01\0\x1b\xb6\xee\x56\0\0\0\0IEND\xaeB`\x82";
+
+    /// Runs a download whose work names two pictures, answering the pictures
+    /// with `answers`.
+    fn download_with_pictures(answers: Vec<TaskOutcome>) -> AppRunner<Fanshelf> {
+        let mut runner = AppRunner::new(Fanshelf::default());
+        runner.start();
+        runner.app_mut().works = vec![Work {
+            epub: "https://archiveofourown.org/downloads/42/work.html".into(),
+            ..work()
+        }];
+        runner.app_mut().open = Some(0);
+        runner.app_mut().view = View::Work;
+        runner.action(action_id("download"));
+        run_until(&mut runner, &Request::Epub { work: 0, offset: 0 });
+        answer(
+            &mut runner,
+            download::tests::downloaded(&[(
+                "One",
+                "<p>Words.<img src=\"https://art.example/1.png\" /></p>\
+                 <p><img src=\"http://art.example/2.png?a=1&amp;b=2\" /></p>",
+            )]),
+        );
+        let addresses = [
+            "https://art.example/1.png",
+            "https://art.example/2.png?a=1&b=2",
+        ];
+        for (url, outcome) in addresses.into_iter().zip(answers) {
+            run_until(
+                &mut runner,
+                &Request::Picture {
+                    work: 0,
+                    url: url.into(),
+                },
+            );
+            assert!(runner.app().upload.is_none(), "saved before its pictures");
+            let task = runner.app().task.as_ref().unwrap().0;
+            runner.task_outcome(task, outcome);
+        }
+        runner
+    }
+
+    #[test]
+    fn a_work_is_saved_after_its_pictures_have_been_asked_for() {
+        let runner = download_with_pictures(vec![
+            TaskOutcome::Completed(PIXEL.to_vec()),
+            TaskOutcome::Completed(PIXEL.to_vec()),
+        ]);
+        assert!(runner.app().upload.is_some(), "the work was not saved");
+        assert_eq!(runner.app().draft, None);
+    }
+
+    #[test]
+    fn a_picture_that_will_not_come_does_not_cost_the_work() {
+        for error in [
+            TaskError::NotFound,
+            TaskError::Unauthorized,
+            TaskError::RateLimited(3600),
+            TaskError::TooLarge,
+        ] {
+            let runner = download_with_pictures(vec![
+                TaskOutcome::Failed(error),
+                TaskOutcome::Completed(b"<html>Sign in</html>".to_vec()),
+            ]);
+            assert!(runner.app().upload.is_some(), "{error:?} lost the work");
+        }
+    }
+
+    #[test]
+    fn losing_wifi_among_the_pictures_ends_the_download_and_says_why() {
+        let runner = download_with_pictures(vec![TaskOutcome::Failed(TaskError::Offline)]);
+        let app = runner.app();
+        assert!(app.upload.is_none());
+        assert_eq!(app.draft, None);
+        assert_eq!(app.downloading, None);
+        assert_eq!(app.message.as_deref(), Some(OFFLINE));
     }
 
     /// A work saved while AO3 made EPUBs still carries an EPUB's address, and

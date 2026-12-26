@@ -90,8 +90,12 @@ HTML_WORK = """<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "">
 """
 
 
-def html_work(chapters):
-    """A made-up work of `chapters` chapters, as AO3's HTML download."""
+PICTURE = ROOT / "apps/frame/sample-photo.jpg"
+
+
+def html_work(chapters, site):
+    """A made-up work of `chapters` chapters, as AO3's HTML download. Its first
+    chapter opens with a picture `site` has and one it has lost."""
     prose = "".join(
         f"<p>Mara turned the key and the {word} lamp answered. She read until the "
         "window went grey, set the ribbon between the pages, and listened to the "
@@ -99,7 +103,9 @@ def html_work(chapters):
         for word in ("first", "second", "third", "green", "last") * 3)
     prose += '<p align="center">* * *</p><p><em>The door was open.</em></p>'
     names = "First Second Third Fourth Fifth Sixth Seventh Eighth Ninth Tenth Eleventh Twelfth Last"
-    parts = [CHAPTER.format(number=n + 1, ordinal=name, prose=prose)
+    pictures = "".join(f'<p><img src="{site}/pictures/{name}" alt="" /></p>'
+                       for name in ("window.jpg", "lost.jpg"))
+    parts = [CHAPTER.format(number=n + 1, ordinal=name, prose=prose if n else pictures + prose)
              for n, name in enumerate(names.split()[:chapters])]
     return HTML_WORK.format(count=chapters, chapters="".join(parts)).encode()
 
@@ -110,6 +116,7 @@ class Archive:
     def __init__(self):
         self.pages = 0
         self.downloads = 0
+        self.pictures = []
         self.chapters = 12
 
 
@@ -141,8 +148,14 @@ def handler_for(archive, epub, kind):
                 # AO3 makes the file as it is asked for and sends all of it,
                 # whatever range was asked for.
                 archive.downloads += 1
-                self._send(200, html_work(archive.chapters), "text/html; charset=utf-8")
+                site = f"https://{self.headers['Host']}"
+                self._send(200, html_work(archive.chapters, site), "text/html; charset=utf-8")
                 return
+            if path.startswith("/pictures/"):
+                archive.pictures.append(path)
+                if path == "/pictures/window.jpg":
+                    self._send(200, PICTURE.read_bytes(), "image/jpeg")
+                    return
             if kind == "epub" and path == "/downloads/4242/The_Lantern_Library.epub":
                 offset = 0
                 header = self.headers.get("Range")
@@ -266,10 +279,15 @@ def main():
                 # The frozen evidence clock also paces the one-second request
                 # spacing; advance it so the download fetch fires. A download
                 # started from the work screen opens the reader when it lands.
-                drive("tap-id download", "clock advance 1500",
+                # The pictures in the HTML are two requests more, a second
+                # apart like the rest.
+                pictures = ["clock advance 1500", "wait-idle"] * 2 if args.kind == "html" else []
+                drive("tap-id download", "clock advance 1500", "wait-idle", *pictures,
                       "wait-for " + opened, "wait-idle", timeout=300)
                 capture("fanshelf-epub-reading")
                 assert archive.downloads == 1, "the work was downloaded once"
+                assert len(archive.pictures) == (2 if args.kind == "html" else 0), \
+                    "each picture was asked for once"
                 result["checks"].append(dict(
                     name="EPUB download opens in the reader", status="passed",
                     detail="the relative download link resolved against the archive "
@@ -307,7 +325,7 @@ def main():
                 archive.chapters = 13
                 drive("tap-id work-0", "wait-for-id more", "tap-id more",
                       "tap Check for new chapters", "clock advance 1500", "wait-idle",
-                      "clock advance 1500", "wait-idle", "clock advance 1500",
+                      "clock advance 1500", "wait-idle", *pictures, "clock advance 1500",
                       "wait-for New chapters downloaded.", "wait-idle",
                       "expect-missing No new chapters as of", timeout=300)
                 capture("fanshelf-epub-check-downloads")
