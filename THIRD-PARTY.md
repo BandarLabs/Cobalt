@@ -16,7 +16,7 @@ cargo metadata --format-version 1 --all-features
 
 | Selected licence | Crates |
 | --- | --- |
-| Apache-2.0 | dependencies that offer Apache-2.0 as an alternative, including `image`, `jpeg-decoder`, `http`, `rustls`, `libc`, `png`, `flate2`, `ttf-parser`, and their transitive dependencies |
+| Apache-2.0 | dependencies that offer Apache-2.0 as an alternative, including `image`, `jpeg-decoder`, `http`, `rustls`, `rustix`, `errno`, `linux-raw-sys`, `libc`, `png`, `flate2`, `ttf-parser`, and their transitive dependencies |
 | MIT | `bytes`, `byteorder-lite`, `derive_more`, `dom_query`, `dom_smoothie`, `extended`, `gjson`, `h2`, `html-escape`, `memchr`, `memoffset`, `new_debug_unreachable`, `nix`, `nom`, `phf`, `phf_shared`, `precomputed-hash`, `pulldown-cmark`, `pulldown-cmark-escape`, `qrcodegen`, `rustbus`, `simd-adler32`, `slab`, `tokio`, `tokio-util`, `tracing`, `tracing-core`, `vt100`, `zip` |
 | Apache-2.0 and ISC | `ring` |
 | ISC | `rustls-webpki`, `untrusted` |
@@ -75,6 +75,12 @@ Requests that share a connection speak HTTP/2 with `h2` 0.4.19 (MIT). It brings
 0.3.34 (MIT or Apache-2.0; Apache-2.0 is selected). Of `tokio` only the traits
 for reading and writing are built. There is no async runtime, and `tracing` is
 compiled out of release builds.
+
+Connections that stay open are waited for with `poll`, which the standard library
+does not have, through `rustix` 1.1.6 with `linux-raw-sys` 0.12.1 (offered under
+Apache-2.0 with the LLVM exception, Apache-2.0 or MIT) and `errno` 0.3.15 (MIT or
+Apache-2.0). Apache-2.0 is selected for all three. What is said over such
+connections is read and written by Cobalt's own code.
 
 ## QR code dependency
 

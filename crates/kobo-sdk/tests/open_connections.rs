@@ -5,7 +5,8 @@
 use kobo_policy::{Capability, TaskRunner};
 use kobo_sdk::{
     ActionId, AppRunner, Asking, Command, Context, Exchanged, Header, KoboApp, Offers, SignIn,
-    SocketId, SocketMessage, SocketNews, Task, TaskId, TaskOutcome, Verb,
+    SocketId, SocketMessage, SocketNews, Task, TaskId, TaskOutcome, Verb, EXCHANGE_HEADER,
+    REQUEST_TYPE,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -282,9 +283,9 @@ impl Sender {
         let work = Task::Post {
             url: format!("https://{}/count", self.host),
             body: framed.unwrap(),
-            content_type: kobo_net::exchanged::REQUEST_TYPE.into(),
+            content_type: REQUEST_TYPE.into(),
             credential: None,
-            headers: vec![Header::new("x-cobalt-exchange", "framed")],
+            headers: vec![Header::new(EXCHANGE_HEADER, "framed")],
             max_bytes: 1000,
         };
         self.task = context.spawn_with_body(work, Arc::clone(&self.body));
