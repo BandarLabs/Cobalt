@@ -1084,6 +1084,7 @@ pub fn remove_payload(volume: &Path) -> Result<Removal, String> {
         volume.join(PREVIOUS_FOLDER),
         volume.join(OWNER_HOLD_FOLDER),
     ];
+    remove_private_marks(volume, &folders)?;
     let mut outcome = Removal::default();
     for installed in folders {
         if preserve_owner_folders(&installed, &adds, &mut outcome.recoveries)? {
@@ -1128,6 +1129,29 @@ pub fn remove_payload(volume: &Path) -> Result<Removal, String> {
         }
     }
     Ok(outcome)
+}
+
+/// Takes the keys to what apps keep off the card out of every installation
+/// on it, before anything is moved.
+///
+/// What they open is on a partition a cable does not reach. Without its key
+/// nobody can read it again, so this is where an owner is signed out. It is
+/// done first and fails the whole removal: owner folders in a recovery folder
+/// with a key among them would leave somebody signed in to a Cobalt that is
+/// gone. The folders set aside earlier are gone through for the same reason.
+fn remove_private_marks(volume: &Path, installed: &[PathBuf]) -> Result<(), String> {
+    let set_aside = std::iter::once(".adds/cobalt.unusable".to_owned())
+        .chain((0..8).map(|index| format!(".adds/cobalt.unusable.{index}")))
+        .chain((0..32).map(|index| format!("{RECOVERY_PREFIX}{index}")))
+        .map(|relative| volume.join(relative));
+    for tree in installed.iter().cloned().chain(set_aside) {
+        // A link is refused or reported further on, and never followed.
+        if fs::symlink_metadata(&tree).is_ok_and(|found| found.is_dir()) {
+            kobo_policy::private::remove_every_mark(&tree)
+                .map_err(|error| format!("sign out apps in {}: {error}", tree.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn preserve_owner_folders(
@@ -2770,6 +2794,48 @@ mod tests {
                 .expect("quarantine"),
             "quarantined"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The key to what Browse keeps off the card is the one thing among the
+    /// owner's folders that an undo does not keep, wherever a copy may lie.
+    #[test]
+    fn undo_takes_the_private_marks_and_keeps_the_rest_of_the_state() {
+        let root = std::env::temp_dir().join(format!("kobo-undo-marks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let trees = [
+            ".adds/cobalt",
+            ".adds/cobalt.prev",
+            ".adds/cobalt.owner",
+            ".adds/cobalt.unusable.0",
+            ".adds/cobalt.recovery.4",
+        ];
+        for tree in trees {
+            let state = root.join(tree).join("state/browser");
+            std::fs::create_dir_all(&state).expect("state");
+            std::fs::write(state.join("history"), b"pages").expect("history");
+            for mark in [".private-browser", ".private-browser-development"] {
+                std::fs::write(state.join(mark), b"needle").expect("mark");
+            }
+        }
+        let removal = super::remove_payload(&root).expect("undo");
+        assert_eq!(removal.recoveries.len(), 4);
+
+        let mut pending = vec![root.clone()];
+        let (mut histories, mut others) = (0, Vec::new());
+        while let Some(folder) = pending.pop() {
+            for entry in std::fs::read_dir(folder).expect("folder").flatten() {
+                if entry.path().is_dir() {
+                    pending.push(entry.path());
+                } else if entry.file_name() == "history" {
+                    histories += 1;
+                } else {
+                    others.push(entry.path());
+                }
+            }
+        }
+        assert_eq!(histories, trees.len(), "the rest of the state is kept");
+        assert!(others.is_empty(), "left on the card: {others:?}");
         let _ = std::fs::remove_dir_all(root);
     }
 

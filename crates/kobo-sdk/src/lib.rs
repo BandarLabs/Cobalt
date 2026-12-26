@@ -1875,8 +1875,10 @@ impl Context {
     /// and a reader watching a spinner is owed an answer rather than a loop.
     /// `Task::Update` is always sent once, even through this helper: a lost
     /// reply can follow an applied change. Reconcile state before retrying it.
+    /// A `Post` that carries a framed request goes by the method in its frame:
+    /// only `GET`, `HEAD` and `OPTIONS` are tried again.
     pub fn spawn_retrying(&mut self, work: Task) -> Option<TaskId> {
-        if matches!(work, Task::Update { .. }) {
+        if !kobo_policy::tasks::may_repeat(&work) {
             return self.spawn(work);
         }
         let task = self.spawn(work.clone())?;
@@ -5857,6 +5859,117 @@ mod task_tests {
             assert_eq!(runner.app().outcomes, vec![outcome]);
         }
     }
+
+    /// Starts one request through `spawn_retrying`, fails it, and answers what
+    /// the runtime was asked for next and how much was reported.
+    fn failed_once(work: &Task) -> (Vec<(TaskId, Task)>, usize) {
+        struct Asker {
+            work: Option<Task>,
+            reported: usize,
+        }
+        impl KoboApp for Asker {
+            fn on_start(&mut self, context: &mut Context) {
+                context.spawn_retrying(self.work.take().expect("one request"));
+            }
+            fn on_action(&mut self, _: &mut Context, _: ActionId) {}
+            fn on_task(&mut self, _: &mut Context, _: TaskId, _: TaskOutcome) {
+                self.reported += 1;
+            }
+        }
+        let mut runner = AppRunner::new(Asker {
+            work: Some(work.clone()),
+            reported: 0,
+        });
+        let first = spawned_work(&runner.start());
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].1, *work);
+        let next = spawned_work(
+            &runner.task_outcome(first[0].0, TaskOutcome::Failed(TaskError::Unreachable)),
+        );
+        (next, runner.app().reported)
+    }
+
+    fn framed(header: &str, body: String) -> Task {
+        Task::Post {
+            url: "https://example.invalid/sign-in".into(),
+            body,
+            content_type: kobo_net::exchanged::REQUEST_TYPE.into(),
+            credential: None,
+            headers: vec![Header {
+                name: header.into(),
+                value: "framed".into(),
+            }],
+            max_bytes: 1024,
+        }
+    }
+
+    #[test]
+    fn a_framed_request_is_tried_again_only_when_its_method_may_repeat() {
+        for (verb, repeats) in [
+            (kobo_net::Verb::Get, true),
+            (kobo_net::Verb::Head, true),
+            (kobo_net::Verb::Options, true),
+            (kobo_net::Verb::Post, false),
+            (kobo_net::Verb::Put, false),
+            (kobo_net::Verb::Patch, false),
+            (kobo_net::Verb::Delete, false),
+        ] {
+            let frame = kobo_net::Asking {
+                verb,
+                headers: Vec::new(),
+                body: "",
+            }
+            .framed()
+            .expect("a frame");
+            for header in ["x-cobalt-exchange", "X-Cobalt-Exchange"] {
+                let work = framed(header, frame.clone());
+                let (next, reported) = failed_once(&work);
+                if repeats {
+                    assert!(matches!(next[..], [(_, Task::Sleep { .. })]), "{verb:?}");
+                    assert_eq!(reported, 0, "{verb:?} was reported too early");
+                } else {
+                    assert!(next.is_empty(), "{verb:?} was sent again");
+                    assert_eq!(reported, 1, "{verb:?} was not reported");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_read_is_not_tried_again() {
+        for body in ["", "GET / HTTP/1.1", "\0Cobalt-Request get\n\n"] {
+            let (next, reported) = failed_once(&framed("x-cobalt-exchange", body.into()));
+            assert!(next.is_empty(), "{body:?} was sent again");
+            assert_eq!(reported, 1);
+        }
+    }
+
+    #[test]
+    fn a_plain_post_is_still_tried_again() {
+        // What applications send this way today asks a question. Taking the
+        // second attempt from them would bring back the failure this is for.
+        let Task::Post {
+            url,
+            body,
+            credential,
+            max_bytes,
+            ..
+        } = framed("x", "{}".into())
+        else {
+            unreachable!()
+        };
+        let (next, reported) = failed_once(&Task::Post {
+            url,
+            body,
+            content_type: "application/json".into(),
+            credential,
+            headers: Vec::new(),
+            max_bytes,
+        });
+        assert!(matches!(next[..], [(_, Task::Sleep { .. })]));
+        assert_eq!(reported, 0);
+    }
+
     #[test]
     fn a_retryable_failure_naps_and_tries_again_without_telling_the_application() {
         // The radio powers down when idle. The first request after a while
