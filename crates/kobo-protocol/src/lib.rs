@@ -553,6 +553,37 @@ pub const MAX_TASK_BYTES_U32: u32 = 4 * 1024 * 1024;
 /// Declaring the wire width first means the conversion only ever widens.
 pub const MAX_TASK_BYTES: usize = MAX_TASK_BYTES_U32 as usize;
 
+/// The most a `Fetch` may hand back that asks for it with
+/// [`LARGE_ANSWER_HEADER`].
+///
+/// Some web pages come as a single script: one of the most visited sites
+/// sends 9.6 megabytes in one. An application that reads such pages needs
+/// all of it or none.
+pub const MAX_LARGE_ANSWER: u32 = 16 * 1024 * 1024;
+
+/// The control header by which a `Fetch` says that whoever asks can take an
+/// answer longer than [`MAX_TASK_BYTES`], and wants all of it or none. It
+/// never leaves the reader.
+///
+/// An application built before there were such answers ends its session at one,
+/// so the runtime sends none unasked. A runtime from before then refuses the
+/// header, so an application asks only where the runtime has offered it when
+/// it started the application.
+pub const LARGE_ANSWER_HEADER: &str = "x-cobalt-large-answer";
+
+/// How much a `Fetch` with these headers may ask for.
+#[must_use]
+pub fn answer_limit(headers: &[Header]) -> u32 {
+    if headers
+        .iter()
+        .any(|header| header.name.eq_ignore_ascii_case(LARGE_ANSWER_HEADER))
+    {
+        MAX_LARGE_ANSWER
+    } else {
+        MAX_TASK_BYTES_U32
+    }
+}
+
 /// The most an application may send in one request body.
 ///
 /// A body is not a label. It carries a document, a research digest, a batch of
@@ -3753,15 +3784,32 @@ fn suspend_layout(
     Ok((tag, bytes))
 }
 
+/// What a completed task's payload has in front of its bytes: which task, that
+/// it was completed, and how many there are.
+const ANSWER_HEAD: usize = 9;
+
+/// The tag of the frame that carries a task's outcome.
+const TASK_OUTCOME: u8 = 11;
+
+/// The most the payload of a frame with this tag may hold.
+const fn payload_limit(tag: u8) -> usize {
+    if tag == TASK_OUTCOME {
+        ANSWER_HEAD + MAX_LARGE_ANSWER as usize
+    } else {
+        MAX_FRAME_LEN
+    }
+}
+
 fn task_outcome_len(outcome: &TaskOutcome) -> Result<usize, ProtocolError> {
     let mut length = 5;
     match outcome {
         TaskOutcome::Completed(bytes) => {
-            if bytes.len() > MAX_TASK_BYTES {
+            // Longer than any other frame may be. The runtime sends more than
+            // `MAX_TASK_BYTES` only to an application that has asked for it.
+            if bytes.len() > MAX_LARGE_ANSWER as usize {
                 return Err(ProtocolError::FrameTooLarge);
             }
-            add_encoded_len(&mut length, 4)?;
-            add_encoded_len(&mut length, bytes.len())?;
+            return Ok(ANSWER_HEAD + bytes.len());
         }
         TaskOutcome::Failed(error) => {
             add_encoded_len(&mut length, encoded_task_error_len(*error))?;
@@ -6343,7 +6391,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
         return Err(ProtocolError::UnsupportedVersion(bytes[4]));
     }
     let payload_len = u32::from_be_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]) as usize;
-    if payload_len > MAX_FRAME_LEN {
+    if payload_len > payload_limit(bytes[5]) {
         return Err(ProtocolError::FrameTooLarge);
     }
     if bytes.len() != HEADER_LEN + payload_len {
@@ -6438,7 +6486,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                     // Clamped here rather than trusted, so a task cannot
                     // declare a ceiling larger than the transport can carry
                     // and then be surprised when the answer will not fit.
-                    let max_bytes = min(reader.u32()?, MAX_TASK_BYTES_U32);
+                    let max_bytes = reader.u32()?;
                     let credential = take_credential(&mut reader)?;
                     let count = usize::from(reader.u8()?);
                     if count > MAX_HEADERS {
@@ -6455,7 +6503,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                     Task::Fetch {
                         url,
                         offset,
-                        max_bytes,
+                        max_bytes: min(max_bytes, answer_limit(&headers)),
                         credential,
                         headers,
                     }
@@ -6547,7 +6595,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
             let outcome = match reader.u8()? {
                 0 => {
                     let length = reader.u32()? as usize;
-                    if length > MAX_TASK_BYTES {
+                    if length > MAX_LARGE_ANSWER as usize {
                         return Err(ProtocolError::FrameTooLarge);
                     }
                     TaskOutcome::Completed(reader.take(length)?.to_vec())
@@ -6869,10 +6917,67 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
 /// Returns a protocol error for an invalid frame or an I/O error from the
 /// destination.
 pub fn write_to<W: Write>(writer: &mut W, frame: &Frame) -> Result<(), StreamError> {
+    // The bytes of an answer go out from where they are. Put into a frame
+    // first, a script of ten megabytes was in memory twice.
+    if let Message::TaskOutcome {
+        task,
+        outcome: TaskOutcome::Completed(bytes),
+    } = &frame.message
+    {
+        if !accepted_version(frame.version) {
+            return Err(ProtocolError::UnsupportedVersion(frame.version).into());
+        }
+        let payload = task_outcome_len(&TaskOutcome::Completed(Vec::new()))? + bytes.len();
+        if payload > payload_limit(TASK_OUTCOME) {
+            return Err(ProtocolError::FrameTooLarge.into());
+        }
+        let mut head = Vec::with_capacity(HEADER_LEN + ANSWER_HEAD);
+        head.extend_from_slice(&MAGIC);
+        head.extend_from_slice(&[frame.version, TASK_OUTCOME]);
+        push_u32(&mut head, wire_len(payload)?);
+        push_u32(&mut head, frame.request_id);
+        push_u32(&mut head, task.0);
+        head.push(0);
+        push_u32(&mut head, wire_len(bytes.len())?);
+        writer.write_all(&head)?;
+        writer.write_all(bytes)?;
+        writer.flush()?;
+        return Ok(());
+    }
     let bytes = encode(frame)?;
     writer.write_all(&bytes)?;
     writer.flush()?;
     Ok(())
+}
+
+fn wire_len(length: usize) -> Result<u32, ProtocolError> {
+    u32::try_from(length).map_err(|_| ProtocolError::FrameTooLarge)
+}
+
+/// Reads a completed task's payload into the memory its bytes will stay in.
+/// `None`, with what was read put into `bytes`, when it is something else.
+fn read_answer<R: Read>(
+    reader: &mut R,
+    payload_len: usize,
+    bytes: &mut Vec<u8>,
+) -> Result<Option<Message>, StreamError> {
+    let mut head = [0_u8; ANSWER_HEAD];
+    if payload_len < ANSWER_HEAD {
+        return Ok(None);
+    }
+    reader.read_exact(&mut head)?;
+    let mut fields = Reader::new(&head);
+    let task = TaskId(fields.u32()?);
+    if fields.u8()? != 0 || fields.u32()? as usize != payload_len - ANSWER_HEAD {
+        bytes.extend_from_slice(&head);
+        return Ok(None);
+    }
+    let mut answer = vec![0; payload_len - ANSWER_HEAD];
+    reader.read_exact(&mut answer)?;
+    Ok(Some(Message::TaskOutcome {
+        task,
+        outcome: TaskOutcome::Completed(answer),
+    }))
 }
 
 /// Reads one bounded frame from a reliable byte stream.
@@ -6891,13 +6996,22 @@ pub fn read_from<R: Read>(reader: &mut R) -> Result<Frame, StreamError> {
         return Err(ProtocolError::UnsupportedVersion(header[4]).into());
     }
     let payload_len = u32::from_be_bytes([header[6], header[7], header[8], header[9]]) as usize;
-    if payload_len > MAX_FRAME_LEN {
+    if payload_len > payload_limit(header[5]) {
         return Err(ProtocolError::FrameTooLarge.into());
     }
-    let mut bytes = Vec::with_capacity(HEADER_LEN + payload_len);
-    bytes.extend_from_slice(&header);
+    let mut bytes = header.to_vec();
+    if header[5] == TASK_OUTCOME {
+        if let Some(message) = read_answer(reader, payload_len, &mut bytes)? {
+            return Ok(Frame {
+                version: header[4],
+                request_id: u32::from_be_bytes([header[10], header[11], header[12], header[13]]),
+                message,
+            });
+        }
+    }
+    let read = bytes.len();
     bytes.resize(HEADER_LEN + payload_len, 0);
-    reader.read_exact(&mut bytes[HEADER_LEN..])?;
+    reader.read_exact(&mut bytes[read..])?;
     Ok(decode(&bytes)?)
 }
 
@@ -10171,6 +10285,8 @@ mod library_range_tests;
 
 #[cfg(test)]
 mod accent_wire_tests;
+#[cfg(test)]
+mod answer_frame_tests;
 #[cfg(test)]
 mod bottom_pair_tests;
 #[cfg(test)]
