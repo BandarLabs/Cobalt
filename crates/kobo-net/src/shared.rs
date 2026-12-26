@@ -967,7 +967,9 @@ fn written(address: &Address, method: &Method<'_>, max_bytes: u32) -> Option<htt
         .uri(format!("https://{}{}", address.authority, address.path));
     let secret = match method {
         Method::Get { credential, .. } | Method::Body { credential, .. } => *credential,
-        Method::Framed(exchange) => exchange.sign_in.map(|sign_in| ("authorization", sign_in.pair)),
+        Method::Framed(exchange) => exchange
+            .sign_in
+            .map(|sign_in| ("authorization", sign_in.pair)),
     };
     let mut accepted: &[u8] = &[];
     let mut has_priority = false;
@@ -979,7 +981,9 @@ fn written(address: &Address, method: &Method<'_>, max_bytes: u32) -> Option<htt
         }
         let mut value = http::HeaderValue::from_bytes(header.value).ok()?;
         // Not to be kept in the table that shortens headers which repeat.
-        value.set_sensitive(secret.is_some_and(|(secret, _)| secret.eq_ignore_ascii_case(name.as_str())));
+        value.set_sensitive(
+            secret.is_some_and(|(secret, _)| secret.eq_ignore_ascii_case(name.as_str())),
+        );
         if name == http::header::ACCEPT {
             accepted = header.value;
         }

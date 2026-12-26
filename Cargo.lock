@@ -2003,6 +2003,7 @@ dependencies = [
  "kobo-state",
  "ring",
  "rusqlite",
+ "rustls",
 ]
 
 [[package]]

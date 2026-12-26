@@ -116,7 +116,10 @@ fn bytes_that_are_no_text_arrive_as_they_are() {
         let head = head(&mut stream);
         let mut body = vec![0; length(&head)];
         stream.read_exact(&mut body).unwrap();
-        say(&mut stream, "HTTP/1.1 201 Made\r\nContent-Length: 2\r\n\r\nok");
+        say(
+            &mut stream,
+            "HTTP/1.1 201 Made\r\nContent-Length: 2\r\n\r\nok",
+        );
         (head, body)
     });
     let sent = bytes(40_000);
@@ -161,7 +164,10 @@ fn a_long_body_is_sent_while_it_arrives_and_waits_for_a_slow_server() {
 #[test]
 fn an_answer_that_comes_before_the_end_is_heard_and_the_rest_is_not_sent() {
     for (answer, goes_on) in [
-        ("HTTP/1.1 413 Too long\r\nContent-Length: 4\r\nConnection: close\r\n\r\nlong", false),
+        (
+            "HTTP/1.1 413 Too long\r\nContent-Length: 4\r\nConnection: close\r\n\r\nlong",
+            false,
+        ),
         ("HTTP/1.1 100 Continue\r\n\r\n", true),
     ] {
         let (url, server) = serve(move |mut stream| {
@@ -190,7 +196,10 @@ fn an_answer_that_comes_before_the_end_is_heard_and_the_rest_is_not_sent() {
         let bringing = thread::spawn(move || {
             for piece in body.chunks(224 * 1024) {
                 let (tell, told) = mpsc::channel();
-                slowly.bring(piece.to_vec(), Reply::new(move |answer| tell.send(answer).unwrap()));
+                slowly.bring(
+                    piece.to_vec(),
+                    Reply::new(move |answer| tell.send(answer).unwrap()),
+                );
                 if told.recv().unwrap().is_err() {
                     return;
                 }
@@ -259,7 +268,10 @@ fn an_upload_ends_when_its_server_dies_and_when_it_is_cancelled() {
 fn pieces_that_do_not_fit_are_refused_and_every_one_is_answered() {
     let bring = |upload: &Upload, length: usize| {
         let (tell, told) = mpsc::channel();
-        upload.bring(vec![1; length], Reply::new(move |answer| tell.send(answer).unwrap()));
+        upload.bring(
+            vec![1; length],
+            Reply::new(move |answer| tell.send(answer).unwrap()),
+        );
         told
     };
     let upload = Upload::new(10);

@@ -8,9 +8,9 @@
 //! # How one is opened
 //!
 //! The greeting is an HTTP request like any other, so it goes through what
-//! every framed one goes through: the address is `https`, a page that names a
-//! machine in the house is refused, the certificate is checked, and the same
-//! headers are the application's to set. The answer comes back framed too,
+//! every framed one goes through: the address is `https`, a name from outside
+//! that leads into the house is refused, the certificate is checked, and the
+//! same headers are the application's to set. The answer comes back framed too,
 //! whatever it is, because a server may set a cookie with it.
 //!
 //! # Who does the work
@@ -436,6 +436,12 @@ impl Sockets {
         give(ready);
     }
 
+    /// Gives up whoever waits for news. What comes later is kept for the next.
+    pub fn hush(&self) {
+        let waiting = self.shared.state().hearing.take();
+        drop(waiting);
+    }
+
     /// Ends every connection, and one that is being opened as soon as it is.
     /// The application hears of each that was open.
     ///
@@ -604,7 +610,11 @@ fn look_after(shared: &Shared, mut bell: &channel::Stream) {
         let mut fresh = Vec::new();
         for line in &mut lines {
             line.work(&mut left);
-            fresh.push((line.serial, std::mem::take(&mut line.heard), line.end.take()));
+            fresh.push((
+                line.serial,
+                std::mem::take(&mut line.heard),
+                line.end.take(),
+            ));
         }
         let ready = {
             let mut state = shared.state();
@@ -628,6 +638,10 @@ fn look_after(shared: &Shared, mut bell: &channel::Stream) {
             continue;
         }
         lines.retain(|line| !line.is_over);
+        if lines.is_empty() {
+            // Which may be the end of this thread.
+            continue;
+        }
         wait(&lines, bell, left > 0);
         let mut rings = [0; 64];
         while bell.read(&mut rings).is_ok_and(|read| read == rings.len()) {}
@@ -788,10 +802,13 @@ impl Line {
         if self.is_over {
             return;
         }
-        let worked = self.send().and_then(|()| self.receive(room)).and_then(|()| {
-            // What was heard may have to be answered.
-            self.send()
-        });
+        let worked = self
+            .send()
+            .and_then(|()| self.receive(room))
+            .and_then(|()| {
+                // What was heard may have to be answered.
+                self.send()
+            });
         let is_late = self
             .deadline()
             .is_some_and(|deadline| Instant::now() >= deadline);
@@ -874,9 +891,7 @@ impl Line {
             turns += 1;
             match self.held.connection.read_tls(&mut self.held.socket) {
                 // What the server says at the end is still in there.
-                Ok(0) if self.held.connection.process_new_packets().is_err() => {
-                    return Err(Broken)
-                }
+                Ok(0) if self.held.connection.process_new_packets().is_err() => return Err(Broken),
                 Ok(_) => {
                     if self.held.connection.process_new_packets().is_err() {
                         return Err(Broken);

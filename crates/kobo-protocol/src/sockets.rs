@@ -26,8 +26,8 @@ use std::fmt;
 /// the reader.
 pub const SOCKET_HEADER: &str = "x-cobalt-socket";
 
-/// Where a task goes that is about connections and not about an address. No
-/// such host exists or can.
+/// Where a task goes that has no address of its own: one that is about
+/// connections, or that brings a piece of a body. No such host exists or can.
 pub const SOCKET_ADDRESS: &str = "https://socket.invalid/";
 
 /// How many connections one application may have at once.
@@ -171,7 +171,10 @@ pub fn read_said(body: &str) -> Option<Vec<Said>> {
         (message, rest) = match *kind {
             TEXT => {
                 let (text, after) = take(after)?;
-                (Said::Text(std::str::from_utf8(text).ok()?.to_owned()), after)
+                (
+                    Said::Text(std::str::from_utf8(text).ok()?.to_owned()),
+                    after,
+                )
             }
             BYTES => {
                 let (bytes, after) = take(after)?;
@@ -234,7 +237,10 @@ pub fn news(bytes: &[u8]) -> Option<Vec<(u32, News)>> {
         (news, rest) = match *kind {
             TEXT => {
                 let (text, after) = take(after)?;
-                (News::Text(std::str::from_utf8(text).ok()?.to_owned()), after)
+                (
+                    News::Text(std::str::from_utf8(text).ok()?.to_owned()),
+                    after,
+                )
             }
             BYTES => {
                 let (bytes, after) = take(after)?;

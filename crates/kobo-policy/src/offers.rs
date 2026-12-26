@@ -7,7 +7,10 @@
 //! application with, and an application that finds nothing there, or a word it
 //! does not know, goes on as it would have before.
 
-use kobo_protocol::{MAX_LARGE_ANSWER, MAX_TASK_BYTES_U32, MAX_TASK_URL_LEN, MAX_URL_LEN};
+use kobo_protocol::sockets::MAX_SOCKETS;
+use kobo_protocol::{
+    MAX_LARGE_ANSWER, MAX_PIECED_BODY, MAX_TASK_BYTES_U32, MAX_TASK_URL_LEN, MAX_URL_LEN,
+};
 
 /// The variable an application finds the offers in.
 pub const VARIABLE: &str = "KOBO_OFFERS";
@@ -29,6 +32,14 @@ pub struct Offers {
     /// Whether what a browser keeps for each site stays off the card, under
     /// [`SITE_PREFIX`]. A runtime that does not say so would put it there.
     pub sites: bool,
+    /// Connections that stay open, at once. None before there were any.
+    pub sockets: usize,
+    /// The longest body of a framed request that is not the text in its frame,
+    /// in bytes. Nothing for a runtime that takes only text.
+    pub body: u32,
+    /// Whether a name and a password that the owner has typed may go with a
+    /// framed request.
+    pub sign_in: bool,
 }
 
 /// What every runtime does, also one that offers nothing.
@@ -40,6 +51,9 @@ impl Default for Offers {
             answer: MAX_TASK_BYTES_U32,
             address: MAX_URL_LEN,
             sites: false,
+            sockets: 0,
+            body: 0,
+            sign_in: false,
         }
     }
 }
@@ -48,24 +62,41 @@ impl Offers {
     /// What this runtime does. An application asks for no more timers than
     /// this; the runtime has room for more, because each request that failed
     /// for the moment waits on a timer before it is made again.
+    ///
+    /// Not every application is offered all of it: see [`Self::for_app`].
     pub const HERE: Self = Self {
         tasks: crate::MAX_TASKS_IN_FLIGHT,
         timers: 4,
         answer: MAX_LARGE_ANSWER,
         address: MAX_TASK_URL_LEN,
         sites: true,
+        sockets: MAX_SOCKETS,
+        body: MAX_PIECED_BODY,
+        sign_in: true,
     };
+
+    /// What this runtime does for the application called `name`.
+    #[must_use]
+    pub fn for_app(name: &str) -> Self {
+        Self {
+            sign_in: name == kobo_protocol::WEB_BROWSER,
+            ..Self::HERE
+        }
+    }
 
     /// The offers as the variable carries them.
     #[must_use]
     pub fn to_words(self) -> String {
         format!(
-            "tasks={} timers={} answer={} address={} sites={}",
+            "tasks={} timers={} answer={} address={} sites={} sockets={} body={} signin={}",
             self.tasks,
             self.timers,
             self.answer,
             self.address,
-            u8::from(self.sites)
+            u8::from(self.sites),
+            self.sockets,
+            self.body,
+            u8::from(self.sign_in)
         )
     }
 
@@ -89,6 +120,9 @@ impl Offers {
                 "answer" => offers.answer = value.clamp(offers.answer, Self::HERE.answer),
                 "address" => offers.address = count.clamp(offers.address, Self::HERE.address),
                 "sites" => offers.sites = value != 0,
+                "sockets" => offers.sockets = count.min(Self::HERE.sockets),
+                "body" => offers.body = value.min(Self::HERE.body),
+                "signin" => offers.sign_in = value != 0,
                 _ => {}
             }
         }
@@ -112,6 +146,14 @@ mod tests {
     }
 
     #[test]
+    fn only_the_browser_is_offered_to_send_what_was_typed_for_a_site() {
+        assert_eq!(Offers::for_app(kobo_protocol::WEB_BROWSER), Offers::HERE);
+        let other = Offers::for_app("rss");
+        assert!(!other.sign_in && other.sockets == 6);
+        assert_eq!(Offers::from_words(&other.to_words()), other);
+    }
+
+    #[test]
     fn a_runtime_that_offers_nothing_does_what_every_runtime_does() {
         let plain = Offers::default();
         assert_eq!((plain.tasks, plain.timers, plain.address), (4, 0, 2048));
@@ -131,7 +173,8 @@ mod tests {
     #[test]
     fn an_offer_is_kept_between_what_every_runtime_does_and_what_is_understood_here() {
         let offers = Offers::from_words(
-            "later=1 tasks=900 timers=900 answer=4000000000 address=99999 sites=1",
+            "later=1 tasks=900 timers=900 answer=4000000000 address=99999 sites=1 \
+             sockets=900 body=4000000000 signin=1",
         );
         assert_eq!(offers, Offers::HERE);
         assert_eq!(

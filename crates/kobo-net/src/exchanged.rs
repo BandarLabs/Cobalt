@@ -886,9 +886,7 @@ mod tests {
             );
         }
         let odd = asked("GET\nx-cobalt-sign-in: nowhere YTpi\n\n");
-        assert!(!Exchange::parse(&odd)
-            .unwrap()
-            .may_go_to("https://nowhere/"));
+        assert!(!Exchange::parse(&odd).unwrap().may_go_to("https://nowhere/"));
     }
 
     #[test]
@@ -901,7 +899,10 @@ mod tests {
             })
         };
         let sent = ask(Verb::Put, "").with_bytes(vec![0, 255]).unwrap();
-        assert_eq!((sent.bytes(), sent.length()), (Some(&[0, 255][..]), Some(2)));
+        assert_eq!(
+            (sent.bytes(), sent.length()),
+            (Some(&[0, 255][..]), Some(2))
+        );
         assert!(sent.with_bytes(vec![1]).is_none());
         assert!(ask(Verb::Get, "").with_bytes(vec![1]).is_none());
         assert!(ask(Verb::Post, "text").with_bytes(vec![1]).is_none());

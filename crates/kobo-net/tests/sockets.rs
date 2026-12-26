@@ -56,10 +56,8 @@ fn serve<T: Send + 'static>(
                 let (socket, _) = listener.accept().unwrap();
                 socket.set_read_timeout(Some(PATIENCE)).unwrap();
                 socket.set_write_timeout(Some(PATIENCE)).unwrap();
-                let tls = StreamOwned::new(
-                    ServerConnection::new(Arc::clone(&config)).unwrap(),
-                    socket,
-                );
+                let tls =
+                    StreamOwned::new(ServerConnection::new(Arc::clone(&config)).unwrap(), socket);
                 let script = Arc::clone(&script);
                 thread::spawn(move || script(tls))
             })
@@ -352,7 +350,10 @@ fn a_server_that_agrees_to_something_else_is_not_talked_to() {
 fn an_answer_that_is_no_welcome_comes_back_with_its_cookies_and_is_not_followed() {
     for (status, more) in [
         ("302 Found", "Location: https://elsewhere.example/\r\n"),
-        ("401 Unauthorized", "WWW-Authenticate: Basic realm=\"x\"\r\n"),
+        (
+            "401 Unauthorized",
+            "WWW-Authenticate: Basic realm=\"x\"\r\n",
+        ),
         ("200 OK", ""),
         ("503 Busy", ""),
     ] {
@@ -383,7 +384,11 @@ fn what_may_not_be_asked_is_refused_before_anybody_is_called() {
         let refused = greet_with("https://localhost:1/", &[(name, "x")]);
         assert_eq!(refused.err(), Some(TaskError::Denied), "{name}");
     }
-    for url in ["http://localhost:1/", "wss://localhost:1/", "ws://a.example/"] {
+    for url in [
+        "http://localhost:1/",
+        "wss://localhost:1/",
+        "ws://a.example/",
+    ] {
         assert!(greet_with(url, &[]).is_err(), "{url}");
     }
     let asking = |verb| Asking {
@@ -664,7 +669,10 @@ fn an_application_may_say_goodbye_first() {
         ]
     };
     open(&sockets, 1, &url);
-    send(&sockets, 1, bye(Some(1000), "bye")).recv().unwrap().unwrap();
+    send(&sockets, 1, bye(Some(1000), "bye"))
+        .recv()
+        .unwrap()
+        .unwrap();
     assert!(hear_out(&sockets) == [closed(true, 1000, "so long")]);
     open(&sockets, 2, &url);
     let began = Instant::now();
@@ -687,7 +695,10 @@ fn a_server_that_dies_or_talks_nonsense_ends_its_own_connection_only() {
     open(&sockets, 1000, &steady);
     for round in 0..40_u32 {
         let (url, server) = serve(1, move |mut stream| {
-            welcome(&mut stream, "Sec-WebSocket-Extensions: permessage-deflate\r\n");
+            welcome(
+                &mut stream,
+                "Sec-WebSocket-Extensions: permessage-deflate\r\n",
+            );
             let mut seed = round.wrapping_mul(2_654_435_761) | 1;
             let noise: Vec<u8> = (0..round * 7)
                 .map(|_| {
