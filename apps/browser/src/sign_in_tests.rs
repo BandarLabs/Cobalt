@@ -201,6 +201,13 @@ pub(super) fn site(asking: &Asking<'_>, url: &str) -> Option<(u16, Vec<String>, 
                 <label>Field {field}</label><p>That is all</p>"
             ))
         }
+        // Only the server says in which letters it is written.
+        ("GET", "https://shop.example/letters") => (
+            200,
+            vec!["Content-Type: text/html; charset=windows-1251".into()],
+            "<title>Письма</title><p>Добрый день</p><script>document.body.append('!')</script>"
+                .into(),
+        ),
         ("GET", "https://shop.example/short") => to("/", &["sid=7; Max-Age=1; Secure"]),
         _ => return None,
     })
@@ -424,6 +431,17 @@ fn only_the_scripts_run_that_the_site_vouches_for_also_in_a_kept_copy() {
         let text = reader.text();
         assert!(text.contains("Safe and sound"), "{offline}: {text}");
         assert!(!text.contains("robbed"), "{offline}: {text}");
+    }
+}
+
+#[test]
+fn a_page_is_read_in_the_letters_that_only_its_server_names_also_from_a_kept_copy() {
+    let mut reader = reader();
+    for offline in [false, true] {
+        reader.offline = offline;
+        go(&mut reader, "letters");
+        let text = reader.text();
+        assert!(text.contains("Добрый день"), "{offline}: {text}");
     }
 }
 

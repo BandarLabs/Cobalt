@@ -828,7 +828,14 @@ pub(crate) mod tests {
             out.push_str(&h);
             out.push('\n');
         }
-        TaskOutcome::Completed(format!("{out}\n{text}").into_bytes())
+        let cyrillic = out.contains("charset=windows-1251");
+        out.push('\n');
+        let mut out = out.into_bytes();
+        out.extend(text.chars().flat_map(|c| match u32::from(c) {
+            n @ 0x410..=0x44F if cyrillic => vec![u8::try_from(n - 0x410 + 0xC0).unwrap()],
+            _ => c.to_string().into_bytes(),
+        }));
+        TaskOutcome::Completed(out)
     }
     fn send(cookies: &mut Cookies, log: &Log, request: Request) -> Result<Answer, TaskError> {
         let mut errand = Errand::new(cookies, request).ok_or(TaskError::NotFound)?;

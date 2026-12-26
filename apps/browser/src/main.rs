@@ -1647,8 +1647,14 @@ impl Browser {
             .plain
             .then(|| wikipedia::article(&pending.url, body))
             .flatten();
-        let body = adapted.as_deref().or(article.as_deref()).unwrap_or(body);
-        self.rules.clone_from(&pending.rules);
+        let remade = adapted.as_deref().or(article.as_deref());
+        // What Browse has written itself is in no other encoding than its own.
+        let rules = match remade {
+            Some(_) => rules::without_encoding(&pending.rules),
+            None => pending.rules.clone(),
+        };
+        let body = remade.unwrap_or(body);
+        self.rules.clone_from(&rules);
         if self.display(
             context,
             pending.url.clone(),
@@ -1657,7 +1663,7 @@ impl Browser {
             None,
         ) && !pending.leaves_no_copy
         {
-            if let Some(copy) = rules::behind(body, &pending.rules) {
+            if let Some(copy) = rules::behind(body, &rules) {
                 self.saved.keep(context, &cache_key(&pending.url), &copy);
             }
         }

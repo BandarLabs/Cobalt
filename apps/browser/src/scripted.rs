@@ -356,6 +356,7 @@ impl Scripted {
         said: crate::rules::Rules,
     ) -> Self {
         let size = glass::size(metrics, zoom);
+        let encoding = crate::rules::encoding(&said);
         let desk = Rc::new(RefCell::new(Desk::default()));
         let began = Rc::new(Cell::new(Instant::now()));
         let since = Rc::clone(&began);
@@ -398,6 +399,9 @@ impl Scripted {
         );
         set_shell(&mut live.vm, Box::new(kept.clone()));
         live.set_decoder(Box::new(Files));
+        if let Some(named) = encoding {
+            live.set_type(&named);
+        }
         let now = Instant::now();
         Self {
             url: url.clone(),

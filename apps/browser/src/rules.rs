@@ -1,13 +1,15 @@
 //! What a server has said about its page besides the page: which scripts may
-//! run in it, where its forms may go, and whom it tells that it was
-//! read.
+//! run in it, where its forms may go, whom it tells that it was read, and in
+//! which letters it is written.
 //!
 //! A copy that is kept for later has to keep to the same rules, so they are
 //! written behind it, in a comment that no page shows. Nobody gains by writing
 //! such a comment into a page of their own: rules only ever take away.
 
 /// Those that still count when a page is shown again.
-const KEPT: [&str; 2] = ["content-security-policy", "referrer-policy"];
+const KEPT: [&str; 3] = ["content-security-policy", "referrer-policy", TYPE];
+/// Only for the encoding in it, as Browse sees for itself what a page is.
+const TYPE: &str = "content-type";
 const MARK: &str = "<!--cobalt-rules ";
 /// Longer than this no rules of a site are, and a page is not made much larger
 /// by them.
@@ -17,8 +19,22 @@ pub(crate) type Rules = Vec<(String, String)>;
 
 /// The rules among the headers of an answer.
 pub(crate) fn among(headers: &[(String, String)]) -> Rules {
-    let counts = |h: &&(String, String)| KEPT.contains(&&*h.0.to_ascii_lowercase());
+    let counts = |(name, value): &&(String, String)| {
+        let name = name.to_ascii_lowercase();
+        KEPT.contains(&&*name) && (name != TYPE || value.to_ascii_lowercase().contains("charset="))
+    };
     headers.iter().filter(counts).cloned().collect()
+}
+pub(crate) fn without_encoding(rules: &Rules) -> Rules {
+    let stays = |h: &&(String, String)| !h.0.eq_ignore_ascii_case(TYPE);
+    rules.iter().filter(stays).cloned().collect()
+}
+/// The type of the page with the encoding that the server names, which counts
+/// before what the page says of itself.
+pub(crate) fn encoding(rules: &Rules) -> Option<String> {
+    let named = rules.iter().rfind(|h| h.0.eq_ignore_ascii_case(TYPE))?;
+    let (_, rest) = named.1.split_once(';')?;
+    Some(format!("text/html;{rest}"))
 }
 
 /// The page with its rules behind it. `None` when they are too long to keep,
@@ -91,6 +107,16 @@ mod tests {
         assert!(page.starts_with(b"<p>Hello</p><!--"));
         assert_eq!(of_kept(&page), rules);
         assert!(!String::from_utf8_lossy(&page).contains("made"));
+    }
+
+    #[test]
+    fn of_the_type_of_a_page_only_its_encoding_is_kept() {
+        let said = |value: &str| among(&[("Content-Type".to_owned(), value.to_owned())]);
+        assert!(said("text/html").is_empty());
+        assert_eq!(encoding(&said("text/html")), None);
+        let kept = behind(b"<p>", &said("application/xhtml+xml; Charset=GBK")).expect("short");
+        let kept = encoding(&of_kept(&kept));
+        assert_eq!(kept.as_deref(), Some("text/html; Charset=GBK"));
     }
 
     #[test]
