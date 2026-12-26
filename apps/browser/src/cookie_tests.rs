@@ -157,7 +157,13 @@ fn an_address_too_long_for_an_older_cobalt_is_never_handed_to_it() {
     let files = [(long, "<p>Long"), (PAGE, "<p>Short")];
     for (on, refuses) in [(false, false), (true, true), (true, false)] {
         with_cookies(on, || {
-            let mut reader = Reader::new(&files);
+            // One that sends exchanges takes long addresses too, and says so.
+            let offers = if on && !refuses {
+                kobo_sdk::Offers::HERE
+            } else {
+                kobo_sdk::Offers::default()
+            };
+            let mut reader = scripted_tests::reader_offered(offers, &files);
             reader.refuses_exchanges = refuses;
             // Before anything is known, and after.
             for _ in 0..2 {

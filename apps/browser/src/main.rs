@@ -571,7 +571,7 @@ fn page_response<'a>(url: &mut Url, body: &'a [u8]) -> Option<&'a [u8]> {
     };
     let end = framed.iter().position(|&b| b == b'\n')?;
     let target = std::str::from_utf8(&framed[..end]).ok()?;
-    if !target.starts_with("https://") || target.len() > 4096 {
+    if !target.starts_with("https://") || target.len() > kobo_web_document::url::MAX_URL_LEN {
         return None;
     }
     let final_url = Url::parse(target).ok()?;
@@ -881,7 +881,8 @@ impl Browser {
     fn send_on(&mut self, context: &mut Context, mut pending: Pending) {
         let errand = pending.errand.as_ref();
         let task = errand.and_then(|e| e.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES));
-        let Some(task) = task else {
+        // One that this runtime does not take would wait for a place for ever.
+        let Some(task) = task.filter(|task| context.can_send(task)) else {
             self.clock.stop(context);
             if pending.post {
                 self.view = View::PostFailed(Failure::Unreachable);
@@ -913,13 +914,13 @@ impl Browser {
         }
         if let Some(errand) = self.with_cookies(url, form) {
             let task = errand.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES);
-            if let Some(task) = task {
+            if let Some(task) = task.filter(|task| context.can_send(task)) {
                 let task = context.spawn(task).ok_or(Held::ForNow)?;
                 return Ok((task, Some(errand)));
             }
         }
         let is_kept = archive::Page::for_url(url).is_some();
-        if !is_kept && url.to_string().len() > kobo_sdk::MAX_URL_LEN {
+        if !is_kept && url.without_fragment().to_string().len() > context.longest_address() {
             return Err(Held::ForGood);
         }
         let task = match form {
@@ -934,7 +935,7 @@ impl Browser {
                     headers: vec![Header::new("Accept", fetch::ACCEPT)],
                     max_bytes: fetch::MAX_PAGE_BYTES,
                 };
-                if !post.is_sendable() {
+                if !context.can_send(&post) {
                     return Err(Held::ForGood);
                 }
                 context.spawn(post)
@@ -1141,7 +1142,12 @@ impl Browser {
     }
 
     /// Hands an answer to the page's scripts if it is one of theirs.
-    fn page_task(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> bool {
+    fn page_task(
+        &mut self,
+        context: &mut Context,
+        task: TaskId,
+        outcome: &mut TaskOutcome,
+    ) -> bool {
         if let Some(news) = self
             .scripted
             .as_mut()
@@ -5106,6 +5112,10 @@ impl Browser {
 }
 
 impl KoboApp for Browser {
+    fn fetches_many_files(&self) -> bool {
+        true
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         Saved::start(context);
         context.store().load("browser-library");
@@ -5592,7 +5602,7 @@ impl KoboApp for Browser {
     }
 
     #[expect(clippy::too_many_lines, reason = "one question for each that asked")]
-    fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+    fn on_task(&mut self, context: &mut Context, task: TaskId, mut outcome: TaskOutcome) {
         self.keep_cookies(context);
         // Whatever has ended made room for one more.
         self.ask_for_next(context);
@@ -5603,7 +5613,7 @@ impl KoboApp for Browser {
             self.fetch_pictures(context);
         }
         if self.pdf_result(context, task, &outcome)
-            || self.page_task(context, task, &outcome)
+            || self.page_task(context, task, &mut outcome)
             || self.letter_goes(context, task)
         {
             return;

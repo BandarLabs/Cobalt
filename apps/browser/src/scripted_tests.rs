@@ -248,6 +248,161 @@ impl Reader {
 
 const HOME: &str = "https://example.com/";
 
+/// How many files a page has asked for of either host before any of them has
+/// come, with what the runtime offers and with cookies or without.
+fn open_at_once(offers: kobo_sdk::Offers, cookies: bool) -> (usize, usize) {
+    let mut page = String::from("<title>Files</title><p>Many files");
+    for n in 0..20 {
+        for host in ["", "https://other.example"] {
+            page.push_str(&format!("<script async src={host}/{n}.js></script>"));
+        }
+    }
+    let mut runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+    runner = runner.offered(offers);
+    runner.start();
+    let app = runner.app_mut();
+    app.kept = if cookies {
+        scripted::Kept::default()
+    } else {
+        scripted::Kept::of_an_older_cobalt()
+    };
+    app.kept.cookies().opened(None);
+    app.retry = Some(Url::parse(HOME).unwrap());
+    let mut queue: std::collections::VecDeque<_> = runner.action(action_id("retry")).into();
+    let (mut here, mut there) = (0, 0);
+    for _ in 0..500 {
+        // In the order they were given: a page that waits wants to go on
+        // again and again, and that must not keep the others waiting.
+        let Some(command) = queue.pop_front() else {
+            break;
+        };
+        let (task, work) = match command {
+            Command::Spawn { task, work } => (task, work),
+            // It keeps its place until the runtime says that it is over.
+            Command::Cancel(task) => {
+                queue.extend(runner.task_outcome(task, TaskOutcome::Cancelled));
+                continue;
+            }
+            _ => continue,
+        };
+        let outcome = match &work {
+            Task::Sleep { seconds: 0 } => TaskOutcome::Completed(Vec::new()),
+            Task::Fetch { url, .. } | Task::Post { url, .. } if url == HOME => {
+                jar::tests::answer(&work, Some(page.as_bytes()))
+            }
+            Task::Fetch { url, .. } | Task::Post { url, .. } => {
+                assert_eq!(matches!(work, Task::Post { .. }), cookies);
+                here += usize::from(url.starts_with(HOME));
+                there += usize::from(url.starts_with("https://other.example/"));
+                continue;
+            }
+            _ => continue,
+        };
+        queue.extend(runner.task_outcome(task, outcome));
+    }
+    (here, there)
+}
+
+#[test]
+fn a_page_asks_each_host_for_six_files_at_once_and_an_older_runtime_for_three_in_all() {
+    for cookies in [true, false] {
+        let (here, there) = open_at_once(kobo_sdk::Offers::HERE, cookies);
+        assert_eq!((here, here + there), (6, 11));
+        let (here, there) = open_at_once(kobo_sdk::Offers::default(), cookies);
+        assert_eq!(here + there, 3);
+    }
+}
+
+#[test]
+fn a_script_past_the_ordinary_length_is_asked_for_again_where_more_can_be_sent() {
+    let script = format!(
+        "document.getElementById('place').textContent = 'It ran';/*{}*/",
+        "x".repeat(5 << 20)
+    );
+    let program = "https://example.com/program.js";
+    let page = "<title>P</title><p id=place>Not yet</p><script src=/program.js></script>";
+    for (offers, cookies, says, times) in [
+        (kobo_sdk::Offers::HERE, true, "It ran", 2),
+        (kobo_sdk::Offers::HERE, false, "It ran", 2),
+        (kobo_sdk::Offers::default(), true, "Not yet", 1),
+    ] {
+        let mut reader = reader_offered(offers, &[(HOME, page), (program, &script)]);
+        if !cookies {
+            reader.runner.app_mut().kept = scripted::Kept::of_an_older_cobalt();
+        }
+        reader.open(HOME);
+        assert!(reader.text().contains(says), "{}", reader.text());
+        let asked = reader.asked.iter().filter(|url| *url == program);
+        assert_eq!(asked.count(), times);
+        // Only a runtime that knows it is told that all of it is wanted.
+        let whole = |header: &Header| header.name == kobo_sdk::LARGE_ANSWER_HEADER;
+        let mut to_it = reader.sent.iter().filter_map(|work| match work {
+            Task::Fetch { url, headers, .. } | Task::Post { url, headers, .. } => {
+                (url == program).then(|| headers.iter().any(whole))
+            }
+            _ => None,
+        });
+        assert!(to_it.all(|is_told| is_told == (offers == kobo_sdk::Offers::HERE)));
+    }
+}
+
+/// A reader with a runtime that offers this much. The one that offers nothing
+/// more knows no exchanges either.
+pub(super) fn reader_offered(offers: kobo_sdk::Offers, files: &[(&'static str, &str)]) -> Reader {
+    let mut reader = Reader::new(files);
+    reader.refuses_exchanges = offers == kobo_sdk::Offers::default();
+    reader.runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+    reader.runner = reader.runner.offered(offers);
+    reader.runner.start();
+    let kept = scripted::Kept::default();
+    kept.cookies().opened(None);
+    reader.runner.app_mut().kept = kept;
+    reader
+}
+
+/// An address with so many letters after the name of its host.
+fn long_address(letters: usize) -> &'static str {
+    Box::leak(format!("{HOME}{}", "a".repeat(letters)).into_boxed_str())
+}
+
+#[test]
+fn a_script_with_a_long_address_runs_where_the_runtime_takes_one() {
+    for letters in [3_000, 9_000] {
+        let program = long_address(letters);
+        let page = format!(
+            "<title>P</title><p id=place>Not yet</p><script src={program}></script>
+            <script>document.title = 'After'</script><p>The end</p>"
+        );
+        let script = "document.getElementById('place').textContent = 'It ran'";
+        for (offers, says, times) in [
+            (kobo_sdk::Offers::HERE, "It ran", 1),
+            (kobo_sdk::Offers::default(), "Not yet", 0),
+        ] {
+            // It panics when the page never comes to rest.
+            let mut reader = reader_offered(offers, &[(HOME, &page), (program, script)]);
+            reader.open(HOME);
+            assert!(reader.text().contains(says), "{}", reader.text());
+            assert!(reader.text().contains("The end"));
+            let asked = reader.asked.iter().filter(|url| *url == program);
+            assert_eq!(asked.count(), times);
+        }
+    }
+}
+
+#[test]
+fn a_page_with_an_address_that_the_runtime_does_not_take_is_not_waited_for() {
+    let long = long_address(3_000);
+    let files = [(long, "<title>P</title><p>Here it is")];
+    let mut reader = reader_offered(kobo_sdk::Offers::HERE, &files);
+    reader.open(long);
+    assert!(reader.text().contains("Here it is"));
+    let mut reader = reader_offered(kobo_sdk::Offers::default(), &files);
+    reader.open(long);
+    assert!(reader.asked.is_empty());
+    let app = reader.runner.app();
+    assert!(app.next.is_none() && matches!(app.view, View::Failed(_, Failure::Unreachable)));
+}
+
 #[test]
 fn a_page_that_is_nothing_without_its_scripts_is_shown_as_they_made_it() {
     let mut reader = Reader::new(&[

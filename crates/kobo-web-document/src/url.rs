@@ -9,7 +9,10 @@ use std::fmt;
 
 /// Longest URL accepted, in bytes. Longer ones are refused, not truncated,
 /// because a truncated URL is a different address.
-pub const MAX_URL_LEN: usize = 4096;
+///
+/// As long as a runtime takes them today. Large sites name all the parts of a
+/// script in its address, and that comes to thousands of bytes.
+pub const MAX_URL_LEN: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Scheme {

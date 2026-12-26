@@ -721,7 +721,7 @@ mod tests {
             urlencoded: true,
             fields: vec![Field::Text {
                 name: "q".into(),
-                value: "x".repeat(4096),
+                value: "x".repeat(kobo_web_document::url::MAX_URL_LEN),
                 label: "Search".into(),
                 search: true,
                 maxlength: None,
