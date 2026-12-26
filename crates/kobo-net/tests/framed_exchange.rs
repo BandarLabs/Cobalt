@@ -189,7 +189,7 @@ fn a_framed_request_is_sent_as_written_and_no_redirect_is_followed() {
         assert!(
             heard
                 == format!(
-                    "POST /item HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept-Encoding: gzip\r\nCookie: {cookie}\r\nOrigin: https://localhost\r\nSec-Fetch-Site: same-origin\r\nUser-Agent: Browse\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 11\r\n\r\nname=reader"
+                    "POST /item HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept-Encoding: br, gzip\r\nCookie: {cookie}\r\nOrigin: https://localhost\r\nSec-Fetch-Site: same-origin\r\nUser-Agent: Browse\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 11\r\n\r\nname=reader"
                 )
         );
         assert!(alone, "a redirect was followed");

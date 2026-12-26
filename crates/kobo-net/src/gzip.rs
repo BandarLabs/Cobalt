@@ -75,8 +75,9 @@ pub fn is_gzip(encoding: &str) -> bool {
 
 /// Whether a header names no encoding at all.
 ///
-/// Anything that is neither this nor [`is_gzip`] is something the runtime
-/// never asked for and cannot read, which is a failure rather than a body.
+/// Anything that is neither this, [`is_gzip`] nor Brotli is something the
+/// runtime never asked for and cannot read, which is a failure rather than a
+/// body.
 #[must_use]
 pub fn is_identity(encoding: &str) -> bool {
     let encoding = encoding.trim();
@@ -292,7 +293,7 @@ fn after_terminator(body: &[u8], from: usize) -> Result<usize, TaskError> {
 }
 
 #[cfg(test)]
-mod prose_tests {
+pub(crate) mod prose_tests {
     use super::{
         expand, expanded_length, is_gzip, is_identity, Expander, DEFLATE, FCOMMENT, FEXTRA, FHCRC,
         FNAME, MAGIC,
@@ -363,7 +364,7 @@ mod prose_tests {
 
     /// Words and runs and noise, so the stream has blocks of every kind and
     /// matches that reach back across the history that is kept.
-    fn varied(length: usize) -> Vec<u8> {
+    pub(crate) fn varied(length: usize) -> Vec<u8> {
         let mut seed = 7_u32;
         let mut out = Vec::with_capacity(length + 64);
         while out.len() < length {

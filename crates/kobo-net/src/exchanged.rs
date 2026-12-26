@@ -755,7 +755,7 @@ mod tests {
             &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab"[..],
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\n",
             b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nshort",
-            b"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: 1\r\n\r\nx",
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: zstd\r\nContent-Length: 1\r\n\r\nx",
         ] {
             assert_eq!(framed(broken), Err(TaskError::Unreachable));
         }
@@ -764,7 +764,7 @@ mod tests {
     #[test]
     fn a_redirect_keeps_its_cookies_when_its_body_cannot_be_read() {
         let bytes = framed(
-            b"HTTP/1.1 302 Found\r\nLocation: /home\r\nSet-Cookie: s=1\r\nContent-Encoding: br\r\nContent-Length: 1\r\n\r\nx",
+            b"HTTP/1.1 302 Found\r\nLocation: /home\r\nSet-Cookie: s=1\r\nContent-Encoding: zstd\r\nContent-Length: 1\r\n\r\nx",
         )
         .unwrap();
         let seen = Exchanged::parse(&bytes).unwrap();

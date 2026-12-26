@@ -37,7 +37,9 @@ use crate::Capability;
 pub const MAX_TASKS_IN_FLIGHT: usize = 12;
 
 /// How many of them may be at work with one host, which is what browsers keep
-/// to and servers expect. The others wait here for their turn.
+/// to and servers expect. The others wait here for their turn. A host whose
+/// requests share one connection has no such limit, because it opens nothing
+/// more for them and says itself how many it takes.
 const MAX_WITH_ONE_HOST: usize = 6;
 
 /// How many answers past [`MAX_TASK_BYTES`] may be on their way at once. A
@@ -530,6 +532,8 @@ pub struct TaskRunner {
     running: HashMap<TaskId, Running>,
     /// Among `running` too, so that they hold their place and identifier.
     queued: VecDeque<Queued>,
+    /// Whether requests to a host and port share one connection.
+    shares: fn(&str, u16) -> bool,
     sender: Sender<Finished>,
     receiver: Receiver<Finished>,
     fetch: Option<Arc<Fetcher>>,
@@ -594,6 +598,7 @@ impl TaskRunner {
             granted: Vec::new(),
             running: HashMap::new(),
             queued: VecDeque::new(),
+            shares: kobo_net::is_shared,
             sender,
             receiver,
             fetch: None,
@@ -813,7 +818,7 @@ impl TaskRunner {
     fn has_room(&self, share: &Share) -> bool {
         let shares = || self.running.values().filter_map(|r| r.share.as_ref());
         let there = shares().filter(|s| s.host == share.host && s.port == share.port);
-        there.count() < MAX_WITH_ONE_HOST
+        (there.count() < MAX_WITH_ONE_HOST || (self.shares)(&share.host, share.port))
             && (!share.is_large || shares().filter(|s| s.is_large).count() < MAX_LARGE)
     }
 
@@ -2289,6 +2294,27 @@ mod tests {
         let urls = started(&asked, 11);
         assert!(!urls.iter().any(|url| url.ends_with("/8")));
         assert_eq!(runner.in_flight(), 0);
+    }
+
+    #[test]
+    fn a_host_whose_requests_share_a_connection_is_asked_everything_at_once() {
+        let (mut runner, asked, answers) = waiting_fetches("shared-host");
+        runner.shares = |host, port| (host, port) == ("a.example", 443);
+        for n in 1..=10 {
+            let work = fetch_of(format!("https://A.example/{n}"));
+            runner.submit(TaskId(n), work).expect("submitted");
+        }
+        started(&asked, 10);
+        answers.store(true, Ordering::SeqCst);
+        assert_eq!(collect(&mut runner, 10).len(), 10);
+        // The same name at another port is another server.
+        answers.store(false, Ordering::SeqCst);
+        for n in 11..=20 {
+            let work = fetch_of(format!("https://a.example:444/{n}"));
+            runner.submit(TaskId(n), work).expect("submitted");
+        }
+        started(&asked, 16);
+        runner.shutdown();
     }
 
     #[test]
