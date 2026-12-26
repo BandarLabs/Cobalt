@@ -48,9 +48,9 @@ pub use lines::{LineStreamAction, LineStreamOwner, LineStreams, MAX_RETAINED_STR
 pub use refusal::Refusal;
 pub use reply::Reply;
 pub use shared::is_shared;
+use shared::Lost;
 pub use sockets::Sockets;
 pub use upload::Upload;
-use shared::Lost;
 
 use kobo_protocol::{TaskError, MAX_TASK_URL_LEN};
 use moment::Moment;

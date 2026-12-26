@@ -461,10 +461,7 @@ mod tests {
         assert_eq!(unpacked(&mut unpacker, packed).err(), Some(TOO_LONG));
         let packed = miniz_oxide::deflate::compress_to_vec(&vec![0; MAX_HEARD], 9);
         let mut unpacker = InflateState::new_boxed(DataFormat::Raw);
-        assert_eq!(
-            unpacked(&mut unpacker, packed).unwrap().len(),
-            MAX_HEARD
-        );
+        assert_eq!(unpacked(&mut unpacker, packed).unwrap().len(), MAX_HEARD);
     }
 
     #[test]
@@ -504,6 +501,9 @@ mod tests {
         let mut out = Vec::new();
         write_frame(&mut out, TEXT, b"ab", [0; 4]);
         write_frame(&mut out, CLOSE, b"", [0; 4]);
-        assert_eq!(out, [0x81, 0x82, 0, 0, 0, 0, b'a', b'b', 0x88, 0x80, 0, 0, 0, 0]);
+        assert_eq!(
+            out,
+            [0x81, 0x82, 0, 0, 0, 0, b'a', b'b', 0x88, 0x80, 0, 0, 0, 0]
+        );
     }
 }
