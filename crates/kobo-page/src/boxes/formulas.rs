@@ -218,7 +218,19 @@ fn form(dom: &Dom, n: NodeId) -> Form {
             break;
         };
         let tag = dom.local(up).map(|t| t.to_string()).unwrap_or_default();
-        let all = kids(dom, up);
+        // Only those next to it are looked at, as a row may be of any length.
+        let beside = |go: fn(&Dom, NodeId) -> Option<NodeId>, rooms_too: bool| {
+            let mut k = go(dom, at);
+            while let Some(n) = k {
+                let is_room = dom.local(n).is_some_and(|t| &**t == "mspace");
+                if dom.element(n).is_some() && (rooms_too || !is_room) {
+                    return true;
+                }
+                k = go(dom, n);
+            }
+            false
+        };
+        let (before, after) = (|d: &Dom, n| d.node(n).prev, |d: &Dom, n| d.node(n).next);
         let is_row = !matches!(
             &*tag,
             "mfrac"
@@ -234,22 +246,19 @@ fn form(dom: &Dom, n: NodeId) -> Form {
                 | "maction"
         );
         if !is_row {
-            if all.first() != Some(&at) {
+            if beside(before, true) {
                 return Form::Between;
             }
             at = up;
             continue;
         }
-        let is_room = |k: &NodeId| dom.local(*k).is_some_and(|t| &**t == "mspace");
-        let rest: Vec<_> = all.into_iter().filter(|k| !is_room(k)).collect();
-        if rest.len() == 1 && &*tag != "math" && &*tag != "mtd" {
-            at = up;
-            continue;
-        }
-        return match rest.len() {
-            0 | 1 => Form::Between,
-            _ if rest.first() == Some(&at) => Form::Before,
-            _ if rest.last() == Some(&at) => Form::After,
+        return match (beside(before, false), beside(after, false)) {
+            (false, false) if !matches!(&*tag, "math" | "mtd") => {
+                at = up;
+                continue;
+            }
+            (false, true) => Form::Before,
+            (true, false) => Form::After,
             _ => Form::Between,
         };
     }
@@ -833,6 +842,17 @@ mod tests {
         let deep = "<msqrt><mrow><mfrac>".repeat(4000);
         let mut p = page_of(&format!("<math>{deep}<mi>x</mi>"));
         p.scene().expect("a page");
+    }
+    #[test]
+    fn a_sign_knows_where_it_stands_whatever_room_is_beside_it() {
+        // Before one thing it has no room around it, and between two it has.
+        let mut p = page_of(
+            "<math><mspace width=5px /><mo id=a>-</mo><mi id=x>x</mi><mo id=b>-</mo>
+             <mi id=y>y</mi></math>",
+        );
+        let [a, x, b, y] = ["a", "x", "b", "y"].map(|e| sides(&mut p, e));
+        assert!(x[0] - a[2] < 0.5, "{a:?} {x:?}");
+        assert!(b[0] - x[2] > 3.0 && y[0] - b[2] > 3.0, "{x:?} {b:?} {y:?}");
     }
     #[test]
     fn styles_hold_in_formulas() {
