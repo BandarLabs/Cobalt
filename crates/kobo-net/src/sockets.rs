@@ -616,7 +616,7 @@ fn look_after(shared: &Shared, mut bell: &channel::Stream) {
                 line.end.take(),
             ));
         }
-        let ready = {
+        let (ready, has_room) = {
             let mut state = shared.state();
             for (serial, heard, end) in fresh {
                 let Some(socket) = state.slot(serial).map(|slot| slot.socket) else {
@@ -629,12 +629,15 @@ fn look_after(shared: &Shared, mut bell: &channel::Stream) {
                     state.slots.retain(|slot| slot.serial != serial);
                 }
             }
-            state.ready()
+            let ready = state.ready();
+            // Looked at with the same lock and in the same way as by whoever
+            // makes room, so that one of the two always notices.
+            (ready, state.news.len() < ROOM)
         };
-        let is_heard = ready.is_some();
         give(ready);
-        if is_heard && left == 0 {
-            // There is room again.
+        if left == 0 && has_room {
+            // What was left unread is not in the socket any more, so waiting
+            // for that would not find it.
             continue;
         }
         lines.retain(|line| !line.is_over);
@@ -642,7 +645,7 @@ fn look_after(shared: &Shared, mut bell: &channel::Stream) {
             // Which may be the end of this thread.
             continue;
         }
-        wait(&lines, bell, left > 0);
+        wait(&lines, bell, has_room);
         let mut rings = [0; 64];
         while bell.read(&mut rings).is_ok_and(|read| read == rings.len()) {}
     }
@@ -701,8 +704,8 @@ struct Line {
     /// What is on its way out, and how much of it is encrypted already.
     out: Vec<u8>,
     sent: usize,
-    /// When any of it last left.
-    moved: Instant,
+    /// Since when nothing of it has left.
+    stuck: Option<Instant>,
     /// Told when all of it has.
     reply: Option<Reply>,
     /// Only the last question of the server needs an answer.
@@ -728,7 +731,7 @@ impl Line {
             random: SystemRandom::new(),
             out: Vec::new(),
             sent: 0,
-            moved: Instant::now(),
+            stuck: None,
             reply: None,
             pong: None,
             parted: None,
@@ -740,12 +743,8 @@ impl Line {
 
     fn deadline(&self) -> Option<Instant> {
         let farewell = self.parted.map(|parted| parted + FAREWELL);
-        let stalled = self.is_sending().then(|| self.moved + STALLED);
+        let stalled = self.stuck.map(|stuck| stuck + STALLED);
         farewell.into_iter().chain(stalled).min()
-    }
-
-    fn is_sending(&self) -> bool {
-        self.sent < self.out.len() || self.held.connection.wants_write()
     }
 
     fn take(&mut self, messages: Vec<Said>, reply: Reply) {
@@ -782,9 +781,6 @@ impl Line {
         let mut mask = [0; 4];
         if self.random.fill(&mut mask).is_err() {
             return self.finish(lost());
-        }
-        if !self.is_sending() {
-            self.moved = Instant::now();
         }
         write_frame(&mut self.out, opcode, content, mask);
     }
@@ -834,9 +830,12 @@ impl Line {
             if self.held.connection.wants_write() {
                 match self.held.connection.write_tls(&mut self.held.socket) {
                     Ok(0) => return Err(Broken),
-                    Ok(_) => self.moved = Instant::now(),
+                    Ok(_) => self.stuck = None,
                     Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                    Err(error) if is_a_pause(&error) => return Ok(()),
+                    Err(error) if is_a_pause(&error) => {
+                        self.stuck.get_or_insert_with(Instant::now);
+                        return Ok(());
+                    }
                     Err(_) => return Err(Broken),
                 }
             } else if self.sent == self.out.len() {
