@@ -25,6 +25,7 @@ members = [
     "crates/kobo-image",
     "crates/kobo-dom",
     "crates/kobo-js",
+    "crates/kobo-faces",
     "crates/kobo-flow",
     "crates/kobo-page",
     "crates/kobo-paint",

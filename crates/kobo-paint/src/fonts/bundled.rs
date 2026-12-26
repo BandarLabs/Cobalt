@@ -15,11 +15,6 @@ const fn face(bytes: &'static [u8], weight: f32, italic: bool) -> Bundled {
         italic,
     }
 }
-macro_rules! file {
-    ($name:literal) => {
-        include_bytes!(concat!("../../../kobo-text/fonts/", $name))
-    };
-}
 macro_rules! sans {
     ($name:literal) => {
         include_bytes!(concat!("../../fonts/LiberationSans-", $name, ".ttf"))
@@ -32,28 +27,28 @@ pub static FILES: [Bundled; 21] = [
     face(sans!("Italic"), 400.0, true),
     face(sans!("Bold"), 700.0, false),
     face(sans!("BoldItalic"), 700.0, true),
-    face(file!("Literata-Regular.ttf"), 400.0, false),
-    face(file!("Literata-Italic.ttf"), 400.0, true),
-    face(file!("Literata-SemiBold.ttf"), 600.0, false),
-    face(file!("DejaVuSansMono.ttf"), 400.0, false),
-    face(file!("DejaVuSansMono-Bold.ttf"), 700.0, false),
-    face(file!("KoboPage-arabic.ttf"), 400.0, false),
-    face(file!("KoboPage-arabic-bold.ttf"), 700.0, false),
-    face(file!("KoboPage-hebrew.ttf"), 400.0, false),
-    face(file!("KoboPage-hebrew-bold.ttf"), 700.0, false),
-    face(file!("NotoSansDevanagari.ttf"), 400.0, false),
-    face(file!("KoboPage-devanagari-bold.ttf"), 700.0, false),
-    face(file!("indic/NotoSansBengali-Regular.ttf"), 400.0, false),
-    face(file!("indic/NotoSansGurmukhi-Regular.ttf"), 400.0, false),
-    face(file!("indic/NotoSansGujarati-Regular.ttf"), 400.0, false),
-    face(file!("indic/NotoSansTamil-Regular.ttf"), 400.0, false),
-    face(file!("indic/NotoSansTelugu-Regular.ttf"), 400.0, false),
-    face(file!("indic/NotoSansKannada-Regular.ttf"), 400.0, false),
+    face(kobo_faces::LITERATA_REGULAR, 400.0, false),
+    face(kobo_faces::LITERATA_ITALIC, 400.0, true),
+    face(kobo_faces::LITERATA_SEMI_BOLD, 600.0, false),
+    face(kobo_faces::DEJA_VU_SANS_MONO, 400.0, false),
+    face(kobo_faces::DEJA_VU_SANS_MONO_BOLD, 700.0, false),
+    face(kobo_faces::KOBO_PAGE_ARABIC, 400.0, false),
+    face(kobo_faces::KOBO_PAGE_ARABIC_BOLD, 700.0, false),
+    face(kobo_faces::KOBO_PAGE_HEBREW, 400.0, false),
+    face(kobo_faces::KOBO_PAGE_HEBREW_BOLD, 700.0, false),
+    face(kobo_faces::NOTO_SANS_DEVANAGARI, 400.0, false),
+    face(kobo_faces::KOBO_PAGE_DEVANAGARI_BOLD, 700.0, false),
+    face(kobo_faces::NOTO_SANS_BENGALI_REGULAR, 400.0, false),
+    face(kobo_faces::NOTO_SANS_GURMUKHI_REGULAR, 400.0, false),
+    face(kobo_faces::NOTO_SANS_GUJARATI_REGULAR, 400.0, false),
+    face(kobo_faces::NOTO_SANS_TAMIL_REGULAR, 400.0, false),
+    face(kobo_faces::NOTO_SANS_TELUGU_REGULAR, 400.0, false),
+    face(kobo_faces::NOTO_SANS_KANNADA_REGULAR, 400.0, false),
 ];
 /// Two that come last, as they are looked at only for their own letters.
 pub static LATE: [Bundled; 2] = [
-    face(file!("indic/NotoSansMalayalam-Regular.ttf"), 400.0, false),
-    face(file!("CobaltHan-Regular.ttf"), 400.0, false),
+    face(kobo_faces::NOTO_SANS_MALAYALAM_REGULAR, 400.0, false),
+    face(kobo_faces::COBALT_HAN_REGULAR, 400.0, false),
 ];
 pub fn file(n: usize) -> &'static Bundled {
     FILES.get(n).unwrap_or_else(|| &LATE[n - FILES.len()])

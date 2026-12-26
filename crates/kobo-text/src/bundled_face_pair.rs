@@ -30,7 +30,7 @@ use crate::diagnostic_font_session::{
 use std::cell::Cell;
 
 /// Licensed bold face bytes (OFL 1.1).
-pub const BOLD_FONT: &[u8] = include_bytes!("../fonts/AtkinsonHyperlegible-Bold.ttf");
+pub const BOLD_FONT: &[u8] = kobo_faces::ATKINSON_HYPERLEGIBLE_BOLD;
 
 pub struct BundledFacePair {
     regular: NativeFontSession,

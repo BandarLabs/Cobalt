@@ -1283,6 +1283,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-faces"
+version = "0.1.0"
+
+[[package]]
 name = "kobo-fanshelf"
 version = "0.3.88"
 dependencies = [
@@ -1670,6 +1674,7 @@ dependencies = [
  "gif",
  "image",
  "image-webp",
+ "kobo-faces",
  "kobo-flow",
  "miniz_oxide 0.9.1",
  "png 0.18.1",
@@ -2051,6 +2056,7 @@ name = "kobo-text"
 version = "0.3.88"
 dependencies = [
  "fontdue",
+ "kobo-faces",
  "kobo-ui",
  "rustybuzz",
  "unicode-linebreak",

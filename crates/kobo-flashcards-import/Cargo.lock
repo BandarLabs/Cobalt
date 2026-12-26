@@ -1614,6 +1614,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-faces"
+version = "0.1.0"
+
+[[package]]
 name = "kobo-flashcards-format"
 version = "0.3.88"
 dependencies = [
@@ -1680,6 +1684,7 @@ name = "kobo-text"
 version = "0.3.88"
 dependencies = [
  "fontdue",
+ "kobo-faces",
  "kobo-ui",
  "rustybuzz",
  "unicode-linebreak",

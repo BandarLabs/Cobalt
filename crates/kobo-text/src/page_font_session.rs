@@ -51,41 +51,17 @@ impl PageFontSession {
     /// Returns the font parser's error if bundled bytes are damaged.
     pub fn bundled() -> Result<Self, &'static str> {
         let mut session = Self::from_bytes(crate::TEXT_FONT, crate::DISPLAY_FONT)?;
-        session.add_fallback(include_bytes!("../fonts/NotoSans-Cyrillic.ttf"))?;
-        session.add_fallback(include_bytes!("../fonts/CobaltHeadphones.ttf"))?;
-        session.add_fallback(include_bytes!("../fonts/NotoSansDevanagari.ttf"))?;
-        session.add_fallback(include_bytes!("../fonts/KoboPage-arabic.ttf"))?;
-        session.add_fallback(include_bytes!("../fonts/KoboPage-hebrew.ttf"))?;
-        session.add_styled_fallback(
-            include_bytes!("../fonts/KoboPage-arabic-bold.ttf"),
-            true,
-            false,
-        )?;
-        session.add_styled_fallback(
-            include_bytes!("../fonts/KoboPage-hebrew-bold.ttf"),
-            true,
-            false,
-        )?;
-        session.add_styled_fallback(
-            include_bytes!("../fonts/KoboPage-cyrillic-bold.ttf"),
-            true,
-            false,
-        )?;
-        session.add_styled_fallback(
-            include_bytes!("../fonts/KoboPage-cyrillic-italic.ttf"),
-            false,
-            true,
-        )?;
-        session.add_styled_fallback(
-            include_bytes!("../fonts/KoboPage-cyrillic-bolditalic.ttf"),
-            true,
-            true,
-        )?;
-        session.add_styled_fallback(
-            include_bytes!("../fonts/KoboPage-devanagari-bold.ttf"),
-            true,
-            false,
-        )?;
+        session.add_fallback(kobo_faces::NOTO_SANS_CYRILLIC)?;
+        session.add_fallback(kobo_faces::COBALT_HEADPHONES)?;
+        session.add_fallback(kobo_faces::NOTO_SANS_DEVANAGARI)?;
+        session.add_fallback(kobo_faces::KOBO_PAGE_ARABIC)?;
+        session.add_fallback(kobo_faces::KOBO_PAGE_HEBREW)?;
+        session.add_styled_fallback(kobo_faces::KOBO_PAGE_ARABIC_BOLD, true, false)?;
+        session.add_styled_fallback(kobo_faces::KOBO_PAGE_HEBREW_BOLD, true, false)?;
+        session.add_styled_fallback(kobo_faces::KOBO_PAGE_CYRILLIC_BOLD, true, false)?;
+        session.add_styled_fallback(kobo_faces::KOBO_PAGE_CYRILLIC_ITALIC, false, true)?;
+        session.add_styled_fallback(kobo_faces::KOBO_PAGE_CYRILLIC_BOLDITALIC, true, true)?;
+        session.add_styled_fallback(kobo_faces::KOBO_PAGE_DEVANAGARI_BOLD, true, false)?;
         Ok(session)
     }
 
@@ -163,38 +139,14 @@ impl PageFontSession {
     /// together with their vowel signs using the selected face's OpenType tables.
     pub fn add_indic_fallbacks(&mut self, text: &str) {
         for (start, face) in [
-            (
-                0x900,
-                include_bytes!("../fonts/NotoSansDevanagari.ttf") as &[u8],
-            ),
-            (
-                0x980,
-                include_bytes!("../fonts/indic/NotoSansBengali-Regular.ttf") as &[u8],
-            ),
-            (
-                0xa00,
-                include_bytes!("../fonts/indic/NotoSansGurmukhi-Regular.ttf") as &[u8],
-            ),
-            (
-                0xa80,
-                include_bytes!("../fonts/indic/NotoSansGujarati-Regular.ttf") as &[u8],
-            ),
-            (
-                0xb80,
-                include_bytes!("../fonts/indic/NotoSansTamil-Regular.ttf") as &[u8],
-            ),
-            (
-                0xc00,
-                include_bytes!("../fonts/indic/NotoSansTelugu-Regular.ttf") as &[u8],
-            ),
-            (
-                0xc80,
-                include_bytes!("../fonts/indic/NotoSansKannada-Regular.ttf") as &[u8],
-            ),
-            (
-                0xd00,
-                include_bytes!("../fonts/indic/NotoSansMalayalam-Regular.ttf") as &[u8],
-            ),
+            (0x900, kobo_faces::NOTO_SANS_DEVANAGARI),
+            (0x980, kobo_faces::NOTO_SANS_BENGALI_REGULAR),
+            (0xa00, kobo_faces::NOTO_SANS_GURMUKHI_REGULAR),
+            (0xa80, kobo_faces::NOTO_SANS_GUJARATI_REGULAR),
+            (0xb80, kobo_faces::NOTO_SANS_TAMIL_REGULAR),
+            (0xc00, kobo_faces::NOTO_SANS_TELUGU_REGULAR),
+            (0xc80, kobo_faces::NOTO_SANS_KANNADA_REGULAR),
+            (0xd00, kobo_faces::NOTO_SANS_MALAYALAM_REGULAR),
         ] {
             if text
                 .chars()

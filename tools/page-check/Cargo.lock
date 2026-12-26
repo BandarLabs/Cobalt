@@ -173,8 +173,6 @@ dependencies = [
 [[package]]
 name = "html5ever"
 version = "0.40.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "456a1a377e608e555d22ddab27ac0114bc7a7b4199078108e34c2aeae6c9b130"
 dependencies = [
  "log",
  "markup5ever",
@@ -224,6 +222,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-faces"
+version = "0.1.0"
+
+[[package]]
 name = "kobo-flow"
 version = "0.1.0"
 dependencies = [
@@ -232,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-js"
-version = "0.3.86"
+version = "0.3.88"
 dependencies = [
  "miniz_oxide 0.9.1",
  "regex-syntax",
@@ -257,8 +259,14 @@ dependencies = [
 name = "kobo-paint"
 version = "0.1.0"
 dependencies = [
+ "gif",
+ "image",
+ "image-webp",
+ "kobo-faces",
  "kobo-flow",
  "miniz_oxide 0.9.1",
+ "png 0.18.1",
+ "resvg",
  "rustybuzz",
  "tiny-skia",
  "ttf-parser",
@@ -382,7 +390,6 @@ dependencies = [
 name = "page-check"
 version = "0.1.0"
 dependencies = [
- "image",
  "kobo-dom",
  "kobo-flow",
  "kobo-js",
@@ -740,8 +747,6 @@ dependencies = [
 [[package]]
 name = "tiny-skia-path"
 version = "0.11.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c9e7fc0c2e86a30b117d0462aa261b72b7a99b7ebd7deb3a14ceda95c5bdc93"
 dependencies = [
  "arrayref",
  "bytemuck",

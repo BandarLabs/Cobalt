@@ -8,6 +8,7 @@ publish = false
 description = "Paints a laid out page: the fonts, the scene and the pixels."
 
 [dependencies]
+kobo-faces = { path = "../kobo-faces" }
 kobo-flow = { path = "../kobo-flow" }
 rustybuzz = "0.20.1"
 # Already in the tree through rustybuzz. Fonts with many masters need `gvar-alloc`.
