@@ -10381,15 +10381,20 @@ fn coldest(seen: &[(u64, Instant, bool)], front: u64) -> Option<usize> {
 /// The process an application runs as, before any sandbox is applied.
 ///
 /// The environment is emptied so nothing of the runtime's own leaks into an
-/// application, which leaves it two things: the socket to talk on, and the
-/// reader's offset from UTC. The offset is passed as a number rather than as
-/// `TZ` because an application cannot read the firmware's zone files from
-/// inside its jail, and one number cannot be resolved two different ways.
+/// application, which leaves it three things: the socket to talk on, what this
+/// runtime does beyond what every one does, and the reader's offset from UTC.
+/// The offset is passed as a number rather than as `TZ` because an application
+/// cannot read the firmware's zone files from inside its jail, and one number
+/// cannot be resolved two different ways.
 fn application_command(program: &Path, socket: &Path, offset_minutes: i16) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()
         .env("KOBO_SOCKET", socket)
+        .env(
+            kobo_policy::offers::VARIABLE,
+            kobo_policy::offers::Offers::HERE.to_words(),
+        )
         .env(
             kobo_policy::clock::READER_OFFSET_VARIABLE,
             offset_minutes.to_string(),

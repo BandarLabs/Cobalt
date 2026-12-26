@@ -8,10 +8,10 @@
 
 use kobo_net::{LineStreamAction, LineStreamOwner, LineStreams, RequestOptions, WriteMethod};
 use kobo_protocol::{
-    Credential, CredentialUse, SecretHeader, Task, TaskError, TaskId, TaskOutcome, UpdateMethod,
-    MAX_TASK_BYTES, MAX_TASK_BYTES_U32,
+    answer_limit, Credential, CredentialUse, SecretHeader, Task, TaskError, TaskId, TaskOutcome,
+    UpdateMethod, LARGE_ANSWER_HEADER, MAX_TASK_BYTES, MAX_TASK_BYTES_U32,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +26,33 @@ use crate::Capability;
 ///
 /// Each task is a real thread and a real connection or file handle, and an
 /// unbounded queue is an unbounded amount of radio time.
-pub const MAX_TASKS_IN_FLIGHT: usize = 4;
+///
+/// It was four, which is what every application is still held to that does not
+/// ask for more: see [`crate::offers`]. A web page is some seventy files, and
+/// with four at once most of the time was spent waiting for the next answer to
+/// begin. By a model of 64 saved pages, twelve bring everything in a third
+/// less time than four, and sixteen are hardly better than twelve. A task that
+/// waits for its answer holds a few pages of memory and no processor time.
+pub const MAX_TASKS_IN_FLIGHT: usize = 12;
+
+/// How many of them may be at work with one host, which is what browsers keep
+/// to and servers expect. The others wait here for their turn.
+const MAX_WITH_ONE_HOST: usize = 6;
+
+/// How many answers past [`MAX_TASK_BYTES`] may be on their way at once. A
+/// reader has 500 MB for everything, and a dozen of the longest would be 192.
+const MAX_LARGE: usize = 2;
+
+/// Timers have places of their own. They cost next to nothing, and an
+/// application that waits for something should not have to stop reading to do
+/// it. There is one for each request that waits to be made again, and four for
+/// the application.
+const MAX_TIMERS: usize = MAX_TASKS_IN_FLIGHT + 4;
+
+/// How far a task lets the rest of the reader go first: see
+/// [`kobo_abi::give_way`]. It keeps about a quarter of the processor beside
+/// one other thread that wants all of it.
+const NICENESS: i32 = 5;
 
 /// The longest any single task may run before it is abandoned.
 ///
@@ -127,12 +153,18 @@ struct Running {
     /// Refused before anything ran: the result is already queued, and the
     /// entry only keeps the identifier and the slot until it is drained.
     settled: bool,
+    /// A timer, which has a place of its own.
+    is_timer: bool,
+    /// What it takes a place from while it works.
+    share: Option<Share>,
 }
 
 impl Running {
     /// Work that is under way, with nothing but its cancel flag yet.
     fn new(cancel: Arc<Cancel>) -> Self {
         Self {
+            is_timer: false,
+            share: None,
             cancel,
             handle: None,
             stream: None,
@@ -237,6 +269,46 @@ const LINE_STREAM_HEADER: &str = "x-cobalt-line-stream";
 const WAIT_HEADER: &str = "x-cobalt-wait-until-cancelled";
 const RATE_LIMIT_HEADER: &str = "x-cobalt-rate-limit";
 
+/// What a request shares with others, of which only so many go at once.
+#[derive(Clone, Eq, PartialEq)]
+struct Share {
+    host: String,
+    port: u16,
+    is_large: bool,
+}
+
+/// Something that waits until another request has been answered.
+struct Queued {
+    task: TaskId,
+    work: Task,
+    fault: Option<TaskError>,
+    share: Share,
+}
+
+/// Whom a task has to talk to, and whether it may bring much.
+fn share_of(work: &Task) -> Option<Share> {
+    let (url, is_large) = match work {
+        Task::Fetch {
+            url,
+            headers,
+            max_bytes,
+            ..
+        } => {
+            let most = answer_limit(headers).min(*max_bytes);
+            (url, most > MAX_TASK_BYTES_U32)
+        }
+        Task::Post { url, .. } | Task::Update { url, .. } => (url, false),
+        _ => return None,
+    };
+    // One that cannot be read is refused where it is used.
+    let address = kobo_net::parse(url).ok()?;
+    Some(Share {
+        host: address.host.to_ascii_lowercase(),
+        port: address.port,
+        is_large,
+    })
+}
+
 /// Whether an application may set this header itself.
 #[must_use]
 pub fn header_is_the_applications_to_set(name: &str) -> bool {
@@ -325,12 +397,17 @@ fn credential_is_authorized(
     }
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is one runtime control that an application asks for by itself"
+)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct Controls {
     report_address: bool,
     stream: Option<LineStreamAction>,
     wait_until_cancelled: bool,
     report_rate_limit: bool,
+    large_answer: bool,
 }
 
 struct PreparedHeaders<'a> {
@@ -380,6 +457,12 @@ fn own_headers(headers: &[kobo_protocol::Header]) -> Result<PreparedHeaders<'_>,
                 }
                 controls.report_rate_limit = true;
             }
+            LARGE_ANSWER_HEADER => {
+                if controls.large_answer || header.value != "1" {
+                    return Err(TaskError::Denied);
+                }
+                controls.large_answer = true;
+            }
             _ if name.starts_with("x-cobalt-")
                 || !header_is_the_applications_to_set(&header.name) =>
             {
@@ -428,6 +511,8 @@ pub struct TaskRunner {
     root: PathBuf,
     granted: Vec<Capability>,
     running: HashMap<TaskId, Running>,
+    /// Among `running` too, so that they hold their place and identifier.
+    queued: VecDeque<Queued>,
     sender: Sender<Finished>,
     receiver: Receiver<Finished>,
     fetch: Option<Arc<Fetcher>>,
@@ -491,6 +576,7 @@ impl TaskRunner {
             pdf_roots: Vec::new(),
             granted: Vec::new(),
             running: HashMap::new(),
+            queued: VecDeque::new(),
             sender,
             receiver,
             fetch: None,
@@ -650,7 +736,14 @@ impl TaskRunner {
         if self.running.contains_key(&task) {
             return Err(RejectReason::DuplicateId);
         }
-        if self.running.len() >= MAX_TASKS_IN_FLIGHT {
+        let is_timer = matches!(work, Task::Sleep { .. });
+        let places = if is_timer {
+            MAX_TIMERS
+        } else {
+            MAX_TASKS_IN_FLIGHT
+        };
+        let taken = self.running.values().filter(|r| r.is_timer == is_timer);
+        if taken.count() >= places {
             return Err(RejectReason::AtCapacity);
         }
 
@@ -677,12 +770,59 @@ impl TaskRunner {
                 task,
                 Running {
                     manual_deadline: Some(deadline),
+                    is_timer,
                     ..Running::new(Arc::default())
                 },
             );
             return Ok(());
         }
 
+        if let Some(share) = share_of(&work) {
+            if !self.has_room(&share) {
+                self.running.insert(task, Running::new(Arc::default()));
+                self.queued.push_back(Queued {
+                    task,
+                    work,
+                    fault,
+                    share,
+                });
+                return Ok(());
+            }
+        }
+        self.start(task, work, fault)
+    }
+
+    /// Whether another task like this may be at work.
+    fn has_room(&self, share: &Share) -> bool {
+        let shares = || self.running.values().filter_map(|r| r.share.as_ref());
+        let there = shares().filter(|s| s.host == share.host && s.port == share.port);
+        there.count() < MAX_WITH_ONE_HOST
+            && (!share.is_large || shares().filter(|s| s.is_large).count() < MAX_LARGE)
+    }
+
+    /// Starts what has waited longest for a host that has room now.
+    fn start_queued(&mut self) {
+        while let Some(at) = self.queued.iter().position(|q| self.has_room(&q.share)) {
+            let Some(next) = self.queued.remove(at) else {
+                return;
+            };
+            if self.start(next.task, next.work, next.fault).is_err() {
+                // It had been taken on, so it has to hear how it ended.
+                self.finish_without_worker(next.task, TaskOutcome::Failed(TaskError::Unreachable));
+            }
+        }
+    }
+
+    /// Gives a task that has been let in its thread.
+    fn start(
+        &mut self,
+        task: TaskId,
+        work: Task,
+        fault: Option<TaskError>,
+    ) -> Result<(), RejectReason> {
+        let is_timer = matches!(work, Task::Sleep { .. });
+        let share = share_of(&work);
+        let gives_way = share.is_some();
         let cancel = Arc::<Cancel>::default();
         let stream = line_stream_url(&work).map(|url| RunningStream {
             url,
@@ -707,6 +847,9 @@ impl TaskRunner {
         let handle = thread::Builder::new()
             .name(format!("kobo-task-{}", task.0))
             .spawn(move || {
+                if gives_way {
+                    kobo_abi::give_way(NICENESS);
+                }
                 let outcome = if matches!(work, Task::PdfPage { .. }) {
                     crate::pdf::render(&work, &root, &pdf_roots, &flag.asked)
                 } else {
@@ -749,6 +892,8 @@ impl TaskRunner {
             Running {
                 handle: Some(handle),
                 stream,
+                is_timer,
+                share,
                 ..Running::new(cancel)
             },
         );
@@ -776,6 +921,11 @@ impl TaskRunner {
     /// The task still reports back, so an application never has to guess
     /// whether a cancellation took effect.
     pub fn cancel(&mut self, task: TaskId) {
+        if let Some(at) = self.queued.iter().position(|queued| queued.task == task) {
+            self.queued.remove(at);
+            self.finish_without_worker(task, TaskOutcome::Cancelled);
+            return;
+        }
         if let Some(running) = self.running.get(&task) {
             running.cancel.ask();
             if let (Some(streams), Some(stream)) =
@@ -888,6 +1038,7 @@ impl TaskRunner {
                 let _ = handle.join();
             }
         }
+        self.start_queued();
     }
 
     /// Cancels everything and waits for it to stop.
@@ -896,6 +1047,7 @@ impl TaskRunner {
     /// application would keep the radio or the file handle it was using, with
     /// nothing left to report to.
     pub fn shutdown(&mut self) {
+        self.queued.clear();
         for running in self.running.values() {
             running.cancel.ask();
         }
@@ -1165,6 +1317,7 @@ fn run_fetch(
     };
     let (extra, controls) = (prepared.forwarded, prepared.controls);
     if controls.wait_until_cancelled
+        || (controls.large_answer && controls.stream.is_some())
         || (controls.report_address
             && (offset != 0
                 || wanted.is_some()
@@ -1199,7 +1352,7 @@ fn run_fetch(
                     RequestOptions {
                         report_address: controls.report_address,
                         report_rate_limit: controls.report_rate_limit,
-                        whole: false,
+                        whole: controls.large_answer,
                         wait_until_cancelled: false,
                     },
                     cancel,
@@ -1249,7 +1402,7 @@ fn run_fetch(
             RequestOptions {
                 report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
-                whole: false,
+                whole: controls.large_answer,
                 wait_until_cancelled: false,
             },
             cancel,
@@ -1279,7 +1432,7 @@ fn run_fetch(
     match fetch(
         url,
         offset,
-        max_bytes.min(MAX_TASK_BYTES_U32),
+        max_bytes.min(answer_limit(headers)),
         resolved
             .as_ref()
             .map(|(name, value)| (name.as_str(), value.as_str())),
@@ -1287,7 +1440,7 @@ fn run_fetch(
         RequestOptions {
             report_address: controls.report_address,
             report_rate_limit: controls.report_rate_limit,
-            whole: false,
+            whole: controls.large_answer,
             wait_until_cancelled: false,
         },
         cancel,
@@ -1323,6 +1476,7 @@ fn run_body(
     };
     let (extra, controls) = (prepared.forwarded, prepared.controls);
     if controls.report_address
+        || controls.large_answer
         || controls.stream.is_some()
         || (controls.wait_until_cancelled && (wanted.is_none() || method != WriteMethod::Post))
     {
@@ -1529,20 +1683,24 @@ mod tests {
     #[test]
     fn fault_injection_keeps_admission_and_pending_refusal_ownership() {
         let mut runner = TaskRunner::simulated(temp_root("fault-admission"));
-        for id in 1..=4 {
+        for id in 1..=12 {
             runner.submit(TaskId(id), fault_fetch()).unwrap();
         }
-        assert_eq!(runner.in_flight(), 4, "queued refusals still own their IDs");
+        assert_eq!(
+            runner.in_flight(),
+            12,
+            "queued refusals still own their IDs"
+        );
         assert_eq!(
             runner.submit_with_fault(TaskId(1), fault_fetch(), Some(TaskError::Offline)),
             Err(RejectReason::DuplicateId)
         );
         assert_eq!(
-            runner.submit_with_fault(TaskId(5), fault_fetch(), Some(TaskError::Offline)),
+            runner.submit_with_fault(TaskId(13), fault_fetch(), Some(TaskError::Offline)),
             Err(RejectReason::AtCapacity)
         );
         let results = runner.drain();
-        assert_eq!(results.len(), 4);
+        assert_eq!(results.len(), 12);
         assert!(results
             .iter()
             .all(|item| item.outcome == TaskOutcome::Failed(TaskError::Denied)));
@@ -1816,10 +1974,19 @@ mod tests {
         for (id, seconds) in [(3, 2), (1, 2), (2, 1), (4, 300)] {
             runner.submit(TaskId(id), Task::Sleep { seconds }).unwrap();
         }
+        let others = 101..101 + u32::try_from(MAX_TIMERS - 4).unwrap();
+        for id in others.clone() {
+            let work = Task::Sleep { seconds: 300 };
+            runner.submit(TaskId(id), work).unwrap();
+        }
         assert_eq!(
             runner.submit(TaskId(5), Task::Sleep { seconds: 0 }),
             Err(RejectReason::AtCapacity)
         );
+        for id in others.clone() {
+            runner.cancel(TaskId(id));
+        }
+        assert_eq!(runner.drain().len(), others.len());
         assert_eq!(
             runner.submit(TaskId(1), Task::Sleep { seconds: 0 }),
             Err(RejectReason::DuplicateId)
@@ -1950,7 +2117,7 @@ mod tests {
     #[test]
     fn capacity_is_bounded_rather_than_queued_without_limit() {
         let mut runner = TaskRunner::simulated(temp_root("capacity"));
-        for index in 0..MAX_TASKS_IN_FLIGHT {
+        for index in 0..MAX_TIMERS {
             runner
                 .submit(
                     TaskId(u32::try_from(index).expect("a small index") + 1),
@@ -1962,7 +2129,175 @@ mod tests {
             runner.submit(TaskId(99), Task::Sleep { seconds: 1 }),
             Err(RejectReason::AtCapacity)
         );
+        // None of them has taken a place from work of another kind.
+        let read = |n: usize| {
+            (
+                TaskId(200 + u32::try_from(n).expect("a small index")),
+                Task::ReadFile {
+                    path: "missing".into(),
+                },
+            )
+        };
+        for index in 0..MAX_TASKS_IN_FLIGHT {
+            let (task, work) = read(index);
+            runner.submit(task, work).expect("submitted");
+        }
+        let (task, work) = read(MAX_TASKS_IN_FLIGHT);
+        assert_eq!(runner.submit(task, work), Err(RejectReason::AtCapacity));
         runner.shutdown();
+    }
+
+    /// A runner whose fetches answer when told to, and who is asked meanwhile.
+    fn waiting_fetches(name: &str) -> (TaskRunner, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let answers = Arc::new(AtomicBool::new(false));
+        let (seen, go) = (Arc::clone(&asked), Arc::clone(&answers));
+        let runner = TaskRunner::simulated(temp_root(name))
+            .with_capabilities([Capability::Network])
+            .with_fetch(Arc::new(move |url, _, max_bytes, _, _, _, cancel| {
+                seen.lock().expect("the list").push(url.to_owned());
+                while !go.load(Ordering::SeqCst) {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(TaskError::TimedOut);
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Ok(max_bytes.to_be_bytes().to_vec())
+            }));
+        (runner, asked, answers)
+    }
+
+    fn fetch_of(url: String) -> Task {
+        Task::Fetch {
+            url,
+            offset: 0,
+            max_bytes: 16,
+            credential: None,
+            headers: Vec::new(),
+        }
+    }
+
+    fn started(asked: &Mutex<Vec<String>>, count: usize) -> Vec<String> {
+        let until = Instant::now() + Duration::from_secs(20);
+        while asked.lock().expect("the list").len() < count && Instant::now() < until {
+            thread::sleep(Duration::from_millis(2));
+        }
+        // Long enough for one too many to show itself.
+        thread::sleep(Duration::from_millis(50));
+        let asked = asked.lock().expect("the list").clone();
+        assert_eq!(asked.len(), count, "{asked:?}");
+        asked
+    }
+
+    #[test]
+    fn a_host_is_asked_six_things_at_once_and_the_others_wait_their_turn() {
+        let (mut runner, asked, answers) = waiting_fetches("one-host");
+        for n in 1..=9 {
+            let work = fetch_of(format!("https://a.example/{n}"));
+            runner.submit(TaskId(n), work).expect("submitted");
+        }
+        // Another host is not kept waiting for the first.
+        for n in 10..=12 {
+            let work = fetch_of(format!("https://b.example/{n}"));
+            runner.submit(TaskId(n), work).expect("submitted");
+        }
+        let asked_of =
+            |host: &str, urls: &[String]| urls.iter().filter(|url| url.contains(host)).count();
+        let urls = started(&asked, 9);
+        assert_eq!((asked_of("//a.", &urls), asked_of("//b.", &urls)), (6, 3));
+        assert_eq!(runner.in_flight(), 12);
+        assert_eq!(
+            runner.submit(TaskId(13), fetch_of("https://c.example/".into())),
+            Err(RejectReason::AtCapacity)
+        );
+        assert_eq!(
+            runner.submit(TaskId(9), fetch_of("https://c.example/".into())),
+            Err(RejectReason::DuplicateId)
+        );
+        // One that waits is cancelled like any other, and is never asked for.
+        runner.cancel(TaskId(8));
+        answers.store(true, Ordering::SeqCst);
+        let mut finished = collect(&mut runner, 12);
+        finished.sort_by_key(|f| f.task);
+        for (n, one) in (1..=12).zip(&finished) {
+            assert_eq!(one.task, TaskId(n));
+            let was_cancelled = one.outcome == TaskOutcome::Cancelled;
+            assert_eq!(was_cancelled, n == 8, "{one:?}");
+        }
+        assert_eq!(finished.len(), 12);
+        let urls = started(&asked, 11);
+        assert!(!urls.iter().any(|url| url.ends_with("/8")));
+        assert_eq!(runner.in_flight(), 0);
+    }
+
+    #[test]
+    fn work_that_waits_for_its_host_ends_with_a_pause_and_with_the_application() {
+        let (mut runner, asked, _answers) = waiting_fetches("pause-queued");
+        for n in 1..=9 {
+            let work = fetch_of(format!("https://a.example/{n}"));
+            runner.submit(TaskId(n), work).expect("submitted");
+        }
+        started(&asked, 6);
+        runner.pause();
+        let finished = collect(&mut runner, 9);
+        assert_eq!(finished.len(), 9);
+        assert!(finished.iter().all(|f| f.outcome == TaskOutcome::Cancelled));
+        assert!(runner.is_quiescent());
+        runner.resume();
+        for n in 11..=19 {
+            let work = fetch_of(format!("https://a.example/{n}"));
+            runner.submit(TaskId(n), work).expect("submitted");
+        }
+        started(&asked, 12);
+        runner.shutdown();
+        assert_eq!(runner.in_flight(), 0);
+        started(&asked, 12);
+    }
+
+    #[test]
+    fn an_answer_past_the_old_limit_goes_only_to_an_application_that_asked_for_one() {
+        let (mut runner, _asked, answers) = waiting_fetches("large");
+        answers.store(true, Ordering::SeqCst);
+        let mut limit = |headers: Vec<kobo_protocol::Header>| {
+            let work = Task::Fetch {
+                url: "https://a.example/program.js".into(),
+                offset: 0,
+                max_bytes: u32::MAX,
+                credential: None,
+                headers,
+            };
+            runner.submit(TaskId(1), work).expect("submitted");
+            match collect(&mut runner, 1).remove(0).outcome {
+                TaskOutcome::Completed(bytes) => {
+                    u32::from_be_bytes(bytes.try_into().expect("four bytes"))
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(limit(Vec::new()), MAX_TASK_BYTES_U32);
+        let asks = kobo_protocol::Header::new("X-Cobalt-Large-Answer", "1");
+        assert_eq!(limit(vec![asks]), kobo_protocol::MAX_LARGE_ANSWER);
+    }
+
+    #[test]
+    fn no_more_than_two_of_the_longest_answers_are_on_their_way_at_once() {
+        let (mut runner, asked, answers) = waiting_fetches("large-at-once");
+        for n in 1..=4 {
+            let work = Task::Fetch {
+                url: format!("https://host{n}.example/large"),
+                offset: 0,
+                max_bytes: u32::MAX,
+                credential: None,
+                headers: vec![Header::new("X-Cobalt-Large-Answer", "1")],
+            };
+            runner.submit(TaskId(n), work).expect("submitted");
+        }
+        let small = fetch_of("https://host5.example/small".into());
+        runner.submit(TaskId(5), small).expect("submitted");
+        let urls = started(&asked, 3);
+        assert_eq!(urls.iter().filter(|url| url.ends_with("large")).count(), 2);
+        answers.store(true, Ordering::SeqCst);
+        assert_eq!(collect(&mut runner, 5).len(), 5);
     }
 
     #[test]

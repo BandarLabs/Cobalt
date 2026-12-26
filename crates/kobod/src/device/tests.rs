@@ -1027,7 +1027,7 @@ fn a_named_zone_is_read_from_the_zone_directory_and_cannot_climb_out_of_it() {
 }
 
 #[test]
-fn every_application_is_started_with_the_readers_offset_and_nothing_else_of_ours() {
+fn every_application_is_started_with_the_readers_offset_the_offers_and_nothing_else_of_ours() {
     let socket = std::path::Path::new("/tmp/kobo-session-test.sock");
     let mut command = super::application_command(std::path::Path::new("/usr/bin/env"), socket, 330);
     command.stdout(std::process::Stdio::piped());
@@ -1042,6 +1042,7 @@ fn every_application_is_started_with_the_readers_offset_and_nothing_else_of_ours
     assert_eq!(
         seen,
         [
+            "KOBO_OFFERS=tasks=12 timers=4 answer=16777216".to_owned(),
             format!("KOBO_SOCKET={}", socket.display()),
             format!("{}=330", kobo_policy::clock::READER_OFFSET_VARIABLE),
         ]

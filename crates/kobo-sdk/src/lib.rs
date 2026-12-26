@@ -24,9 +24,14 @@ mod segmented_tests;
 mod selected_grid_tests;
 mod suspend;
 
+/// What the runtime does beyond what every one does, for tests that stand in
+/// for one.
+pub use kobo_policy::offers::Offers;
 use kobo_protocol::channel;
 pub use kobo_protocol::is_web_url;
 pub use kobo_protocol::printed;
+pub use kobo_protocol::LARGE_ANSWER_HEADER;
+use kobo_protocol::MAX_TASK_BYTES_U32;
 pub use kobo_protocol::{
     is_valid_key, AppInfo, AppLinkState, AudioChapter, AudioDetail, AudioEntry, AudioPlaybackState,
     AudioSource, BatteryDetail, BluetoothDevice, BluetoothDeviceKind, Credential, DenyReason,
@@ -79,8 +84,8 @@ pub use kobo_ui::{with_room_given_up, Typography};
 /// small to show it.
 pub use kobo_ui::{DeskData, DeskPlace, DeskWeather, NewsEdition, SleepMoment, SleepScene};
 pub use kobo_ui::{PencilBoard, PencilEdge, PencilMark, PencilMarkKind};
-use std::collections::BTreeMap;
 use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::time::Duration;
@@ -606,6 +611,9 @@ pub struct Context {
     commands: Vec<Command>,
     next_task: u32,
     in_flight: usize,
+    /// Timers under way, where they take no place from other work.
+    timers: BTreeSet<TaskId>,
+    offers: Offers,
     metrics: DisplayMetrics,
     /// Whether the reader's panel shows colour, as the runtime said when this
     /// application connected. False under a runner that never connected, so
@@ -1843,13 +1851,21 @@ impl Context {
     /// name printed at a terminal nobody on a reader is looking at. A request
     /// too large to send is the application's problem to show, not the
     /// runtime's problem to die of.
+    ///
+    /// How many may be in flight is [`Self::tasks_at_once`].
     pub fn spawn(&mut self, work: Task) -> Option<TaskId> {
-        if self.in_flight >= MAX_TASKS_IN_FLIGHT || !work.is_sendable() {
+        let is_free = matches!(work, Task::Sleep { .. }) && self.timers.len() < self.offers.timers;
+        if !(is_free || self.in_flight < self.offers.tasks) || !work.is_sendable() {
             return None;
         }
+        let work = within(self.offers.answer, work);
         self.next_task = self.next_task.saturating_add(1);
         let task = TaskId(self.next_task);
-        self.in_flight += 1;
+        if is_free {
+            self.timers.insert(task);
+        } else {
+            self.in_flight += 1;
+        }
         self.commands.push(Command::Spawn { task, work });
         Some(task)
     }
@@ -1891,13 +1907,38 @@ impl Context {
     }
 
     /// Records that a task has reported back, freeing one slot.
-    pub(crate) fn settle(&mut self) {
-        self.in_flight = self.in_flight.saturating_sub(1);
+    pub(crate) fn settle(&mut self, task: TaskId) {
+        if !self.timers.remove(&task) {
+            self.in_flight = self.in_flight.saturating_sub(1);
+        }
     }
 
+    /// The tasks that have not reported back, without the timers that take no
+    /// place.
     #[must_use]
     pub const fn tasks_in_flight(&self) -> usize {
         self.in_flight
+    }
+
+    /// How many tasks this application may have in flight:
+    /// [`MAX_TASKS_IN_FLIGHT`], or more if it said that it
+    /// [`has many files to fetch`](KoboApp::fetches_many_files) and the
+    /// runtime that started it does more.
+    #[must_use]
+    pub const fn tasks_at_once(&self) -> usize {
+        self.offers.tasks
+    }
+
+    /// The longest answer that a [`Task::Fetch`] of this application can
+    /// bring. One that asks for more is held to this.
+    ///
+    /// No more than two answers past [`MAX_TASK_BYTES`] are on their way at
+    /// once, so it is quicker to ask for that much first, with
+    /// [`LARGE_ANSWER_HEADER`] to be told when there is more, and for the few
+    /// files that need it again.
+    #[must_use]
+    pub const fn longest_answer(&self) -> u32 {
+        self.offers.answer
     }
 
     /// Hardware operations, expressed as intent rather than device access.
@@ -3318,6 +3359,19 @@ pub trait KoboApp {
         None
     }
 
+    /// Whether this application fetches many files at once, as a web page
+    /// asks for.
+    ///
+    /// One that does may have as many tasks in flight as the runtime offers,
+    /// with four timers beside them, and answers longer than
+    /// [`MAX_TASK_BYTES`]. It learns how many and how long from
+    /// [`Context::tasks_at_once`] and [`Context::longest_answer`], and has to
+    /// work with four of 4 MB as well: a reader that has not been updated does
+    /// no more. Asked once, when the application starts.
+    fn fetches_many_files(&self) -> bool {
+        false
+    }
+
     /// Receives a held word in stable application text coordinates. A tap
     /// on a tinted highlight on a sweep-enabled page also picks out a word.
     /// Applications that have not opted into selection retain the historical
@@ -3492,7 +3546,30 @@ pub trait KoboApp {
 /// reader's only remaining option would be a hard power cycle.
 pub const CALLBACK_DEADLINE: Duration = Duration::from_millis(250);
 
-/// The ceiling on tasks in flight for one application at once.
+/// A fetch that asks for no more than the runtime brings, and that says so
+/// when it can take a long answer: one that did not would be sent none.
+fn within(longest: u32, mut work: Task) -> Task {
+    if let Task::Fetch {
+        max_bytes, headers, ..
+    } = &mut work
+    {
+        *max_bytes = (*max_bytes).min(longest);
+        let says_so = headers
+            .iter()
+            .any(|header| header.name.eq_ignore_ascii_case(LARGE_ANSWER_HEADER));
+        if *max_bytes > MAX_TASK_BYTES_U32 && !says_so {
+            if headers.len() < MAX_HEADERS {
+                headers.push(Header::new(LARGE_ANSWER_HEADER, "1"));
+            } else {
+                *max_bytes = MAX_TASK_BYTES_U32;
+            }
+        }
+    }
+    work
+}
+
+/// The ceiling on tasks in flight for one application at once, unless it asks
+/// for more: see [`KoboApp::fetches_many_files`].
 ///
 /// Each task is a real connection or file handle, and an unbounded queue is an
 /// unbounded amount of radio time.
@@ -3529,7 +3606,9 @@ pub struct AppRunner<A> {
     /// report back as one.
     next_task: u32,
     in_flight: usize,
-    settled: bool,
+    timers: BTreeSet<TaskId>,
+    offers: Offers,
+    settled: Option<TaskId>,
     /// Work handed over by [`Context::spawn_retrying`] that has not yet been
     /// given its second chance, keyed by the identifier the application holds.
     retrying: BTreeMap<TaskId, Task>,
@@ -3575,7 +3654,14 @@ impl<A: KoboApp> AppRunner<A> {
         // uppercase fallback nothing ever draws with.
         #[cfg(feature = "text")]
         let _ = kobo_text::install(DisplayMetrics::default());
+        let offers = if app.fetches_many_files() {
+            Offers::of_the_runtime()
+        } else {
+            Offers::default()
+        };
         Self {
+            timers: BTreeSet::new(),
+            offers,
             app,
             metrics: DisplayMetrics::default(),
             colour_panel: false,
@@ -3585,7 +3671,7 @@ impl<A: KoboApp> AppRunner<A> {
             pending_stores: VecDeque::new(),
             next_task: 0,
             in_flight: 0,
-            settled: false,
+            settled: None,
             retrying: BTreeMap::new(),
             napping: BTreeMap::new(),
             attempts: BTreeMap::new(),
@@ -3595,6 +3681,13 @@ impl<A: KoboApp> AppRunner<A> {
             suspend_generation: 0,
             scheduled_occurrence: 0,
         }
+    }
+
+    /// Runs an application as if the runtime offered this much, for its tests.
+    #[must_use]
+    pub fn offered(mut self, offers: Offers) -> Self {
+        self.offers = offers;
+        self
     }
 
     /// Runs an application against a specific panel.
@@ -3632,6 +3725,8 @@ impl<A: KoboApp> AppRunner<A> {
             commands: Vec::new(),
             next_task: self.next_task,
             in_flight: self.in_flight,
+            timers: self.timers.clone(),
+            offers: self.offers,
             metrics: self.metrics,
             colour_panel: self.colour_panel,
             retrying: Vec::new(),
@@ -3870,7 +3965,7 @@ impl<A: KoboApp> AppRunner<A> {
         if let Some((waiting_on, work)) = self.napping.remove(&task) {
             if matches!(outcome, TaskOutcome::Cancelled) || self.suspend_barrier.is_some() {
                 self.settle_refused(waiting_on);
-                self.settled = true;
+                self.settled = Some(waiting_on);
                 return self.dispatch(|app, context| {
                     app.on_task(context, waiting_on, TaskOutcome::Cancelled);
                 });
@@ -3895,18 +3990,19 @@ impl<A: KoboApp> AppRunner<A> {
         }
         self.retrying.remove(&task);
         self.settle_refused(task);
-        self.settled = true;
+        self.settled = Some(task);
         self.dispatch(|app, context| app.on_task(context, task, outcome))
     }
 
     /// Starts work the application did not ask for directly.
     ///
     /// One task has just settled and one is starting in its place, so the
-    /// count of tasks in flight does not move and `settled` stays false: there
+    /// count of tasks in flight does not move and `settled` stays empty: there
     /// is no callback coming that would settle it.
     fn hand_over(&mut self, work: Task) -> (TaskId, Command) {
         self.next_task = self.next_task.saturating_add(1);
         let task = TaskId(self.next_task);
+        let work = within(self.offers.answer, work);
         (task, Command::Spawn { task, work })
     }
 
@@ -4002,12 +4098,14 @@ impl<A: KoboApp> AppRunner<A> {
             commands: Vec::new(),
             next_task: self.next_task,
             in_flight: self.in_flight,
+            timers: self.timers.clone(),
+            offers: self.offers,
             metrics: self.metrics,
             colour_panel: self.colour_panel,
             retrying: Vec::new(),
         };
-        if std::mem::take(&mut self.settled) {
-            context.settle();
+        if let Some(task) = self.settled.take() {
+            context.settle(task);
         }
         let started = std::time::Instant::now();
         // Measurement inside app callbacks uses the same interface scale as
@@ -4022,6 +4120,7 @@ impl<A: KoboApp> AppRunner<A> {
         let elapsed = started.elapsed();
         self.next_task = context.next_task;
         self.in_flight = context.in_flight;
+        self.timers = std::mem::take(&mut context.timers);
         for (task, work) in std::mem::take(&mut context.retrying) {
             self.retrying.insert(task, work);
         }
@@ -4957,6 +5056,8 @@ mod tests {
             commands: Vec::new(),
             next_task: 1,
             in_flight: 0,
+            timers: BTreeSet::new(),
+            offers: Offers::default(),
             metrics: DisplayMetrics::default(),
             colour_panel: false,
             retrying: Vec::new(),
@@ -5705,6 +5806,8 @@ mod tests {
             commands: Vec::new(),
             next_task: 1,
             in_flight: 0,
+            timers: BTreeSet::new(),
+            offers: Offers::default(),
             metrics: CLARA_BW_METRICS,
             colour_panel: false,
             retrying: Vec::new(),
@@ -6095,6 +6198,120 @@ mod task_tests {
         let commands = runner.start();
         assert_eq!(spawned(&commands).len(), MAX_TASKS_IN_FLIGHT);
         assert_eq!(runner.app().0, MAX_TASKS_IN_FLIGHT);
+    }
+
+    /// Starts whatever it is told to, and keeps what became of it.
+    struct Reader {
+        many: bool,
+        works: Vec<Task>,
+        started: Vec<Option<TaskId>>,
+        ended: Vec<TaskId>,
+    }
+
+    impl KoboApp for Reader {
+        fn fetches_many_files(&self) -> bool {
+            self.many
+        }
+        fn on_start(&mut self, _context: &mut Context) {}
+        fn on_action(&mut self, context: &mut Context, _action: ActionId) {
+            for work in self.works.drain(..) {
+                self.started.push(context.spawn_retrying(work));
+            }
+        }
+        fn on_task(&mut self, _context: &mut Context, task: TaskId, _outcome: TaskOutcome) {
+            self.ended.push(task);
+        }
+    }
+
+    fn file(max_bytes: u32) -> Task {
+        Task::Fetch {
+            url: "https://example.org/program.js".into(),
+            offset: 0,
+            max_bytes,
+            credential: None,
+            headers: Vec::new(),
+        }
+    }
+
+    fn reader(offers: Offers) -> AppRunner<Reader> {
+        let app = Reader {
+            many: true,
+            works: Vec::new(),
+            started: Vec::new(),
+            ended: Vec::new(),
+        };
+        AppRunner::new(app).offered(offers)
+    }
+
+    #[test]
+    fn an_application_with_many_files_gets_what_the_runtime_offers_and_timers_beside_it() {
+        let mut runner = reader(Offers::HERE);
+        let nap = || Task::Sleep { seconds: 1 };
+        runner.app_mut().works = [vec![nap(); 4], vec![file(100); 12]].concat();
+        let commands = runner.action(ActionId(1));
+        assert_eq!(spawned(&commands).len(), 16);
+        assert_eq!(runner.tasks_in_flight(), 12);
+        // No fifth timer without a place, and no place is left.
+        runner.app_mut().works = vec![nap(), file(100)];
+        assert!(spawned(&runner.action(ActionId(1))).is_empty());
+        // A timer that ends leaves room for a timer and not for a file.
+        let timer = runner.app().started[0].expect("started");
+        runner.task_outcome(timer, TaskOutcome::Completed(Vec::new()));
+        assert_eq!(runner.tasks_in_flight(), 12);
+        runner.app_mut().works = vec![file(100), nap()];
+        assert_eq!(spawned(&runner.action(ActionId(1))).len(), 1);
+        // A file that ends leaves room for a file.
+        let first = runner.app().started[4].expect("started");
+        runner.task_outcome(first, TaskOutcome::Completed(Vec::new()));
+        assert_eq!(runner.tasks_in_flight(), 11);
+        assert_eq!(runner.app().ended, [timer, first]);
+    }
+
+    #[test]
+    fn a_runtime_that_offers_nothing_is_asked_for_nothing_new() {
+        let mut runner = reader(Offers::default());
+        let mut works = vec![Task::Sleep { seconds: 1 }];
+        works.extend(vec![file(10_000_000); 9]);
+        runner.app_mut().works = works;
+        let commands = runner.action(ActionId(1));
+        let works = spawned_work(&commands);
+        assert_eq!(works.len(), MAX_TASKS_IN_FLIGHT);
+        for (_, work) in &works[1..] {
+            let Task::Fetch {
+                max_bytes, headers, ..
+            } = work
+            else {
+                panic!("not a fetch: {work:?}");
+            };
+            assert_eq!(*max_bytes, MAX_TASK_BYTES_U32);
+            assert!(headers.is_empty(), "an older runtime refuses {headers:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_answer_is_asked_for_by_name_also_the_second_time() {
+        let mut runner = reader(Offers::HERE);
+        runner.app_mut().works = vec![file(u32::MAX), file(100)];
+        let commands = runner.action(ActionId(1));
+        let check = |work: &Task, large: bool| {
+            let Task::Fetch {
+                max_bytes, headers, ..
+            } = work
+            else {
+                panic!("not a fetch: {work:?}");
+            };
+            assert_eq!(headers.len(), usize::from(large));
+            assert_eq!(*max_bytes, if large { Offers::HERE.answer } else { 100 });
+        };
+        let works = spawned_work(&commands);
+        check(&works[0].1, true);
+        check(&works[1].1, false);
+        let first = runner.app().started[0].expect("started");
+        let failed = TaskOutcome::Failed(TaskError::Unreachable);
+        let nap = spawned(&runner.task_outcome(first, failed))[0];
+        let again = runner.task_outcome(nap, TaskOutcome::Completed(Vec::new()));
+        check(&spawned_work(&again)[0].1, true);
+        assert_eq!(runner.tasks_in_flight(), 2);
     }
 
     #[test]

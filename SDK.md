@@ -1147,12 +1147,35 @@ wrong is a way to be slow or to be unsafe.
   are the bytes asked for.
 - **The connection is kept.** A screen of Hacker News comments is two dozen
   requests to one host, and each used to pay for its own TCP connection and
-  TLS handshake. The runtime holds the last connection open and asks the next
-  question on it, which on a slow link roughly halves the time to fill that
-  screen. Only a `Fetch` does this: a `Post` may have been acted on by the far
-  end, so it is never the request that gets repeated.
+  TLS handshake. The runtime holds up to twelve connections open for a minute
+  and asks the next question on one of them, which on a slow link roughly halves
+  the time to fill that screen. Only a `Fetch` does this: a `Post` may have been
+  acted on by the far end, so it is never the request that gets repeated.
+- **One host is asked six things at a time.** A seventh waits in the runtime
+  until one of them is answered. It has its place and its `TaskId` meanwhile,
+  and can be cancelled like any other.
 
 None of this changes what `on_task` receives. It is the same bytes, sooner.
+
+### Many files at once
+
+An application may have four tasks in flight, timers included, and an answer
+may be 4 MB long. That suits nearly every application. One that loads what
+others have made, as a web page with its seventy files, can ask for more:
+
+```rust
+fn fetches_many_files(&self) -> bool {
+    true
+}
+```
+
+`context.tasks_at_once()` then says how many tasks it may have (twelve today,
+with four timers beside them), and `context.longest_answer()` how long an answer
+to a `Fetch` may be (16 MB). On a reader whose Cobalt is older they say four and
+4 MB, so read them where you decide and never write the numbers down.
+
+A dozen answers can arrive together, so keep only what you need of them: they
+count towards the memory of the application.
 
 ### Work that takes minutes
 
