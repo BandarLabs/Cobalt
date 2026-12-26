@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use kobo_article::{Draft, Options, Refusal};
 use kobo_sdk::{Context, ScreenBuilder, Task, TaskId, TaskOutcome};
-use kobo_ui::{PictureHandle, TilePicture};
+use kobo_ui::{FontSize, PictureHandle, Rect, TilePicture};
 use kobo_web_document::{Block, Document, Inline, Url};
 
 use crate::downloads::Book;
@@ -98,6 +98,9 @@ fn count(content: &[Inline], in_link: bool, all: &mut usize, linked: &mut usize)
     }
 }
 
+/// What it says under the dots.
+const SAID: &str = "Processing";
+
 /// Three dots that turn black one after another, as those under the logo do
 /// while Cobalt starts. A still page would look as if Browse had stopped.
 struct Dots {
@@ -132,29 +135,42 @@ impl Dots {
         // The dots go by the width of the panel, so they are drawn on one of
         // that width and cut out.
         let width = context.metrics().width.max(1);
-        let height = width / 20;
+        let (wide, line) = kobo_ui::measure_text(SAID, FontSize::Caption);
+        let dots = width / 20;
+        let height = dots + line;
         let (Ok(across), Ok(down)) = (usize::try_from(width), usize::try_from(height)) else {
             return;
         };
         let mut surface = kobo_ui::Surface::new(across, down);
-        let whole = kobo_ui::Rect {
+        let area = |y, height| Rect {
             x: 0,
-            y: 0,
+            y,
             width,
             height,
         };
-        let row = kobo_ui::draw_loading(&mut surface, whole, self.black);
-        // Some paper around them, so that no edge of a dot is cut.
+        let row = kobo_ui::draw_loading(&mut surface, area(0, dots), self.black);
+        kobo_ui::draw_text(
+            &mut surface,
+            SAID,
+            (width - wide) / 2,
+            dots,
+            FontSize::Caption,
+            kobo_ui::tone::MUTED,
+            area(dots, line),
+        );
+        // Some paper around it, so that no edge of a dot or a letter is cut.
         let around = row.height;
-        let left = (row.x - around).max(0).unsigned_abs() as usize;
-        let right = left + (row.width + around * 2).unsigned_abs() as usize;
+        let left = (row.x.min((width - wide) / 2) - around)
+            .max(0)
+            .unsigned_abs() as usize;
+        let right = across - left;
         let grey: Vec<u8> = surface
             .pixels
             .chunks(across)
-            .flat_map(|line| &line[left..right.min(across)])
+            .flat_map(|line| &line[left..right])
             .copied()
             .collect();
-        let cut = u32::try_from(right.min(across) - left).unwrap_or(1);
+        let cut = u32::try_from(right - left).unwrap_or(1);
         self.picture = context.put_picture(Self::HANDLE, cut, height.unsigned_abs(), grey);
     }
 }
@@ -340,8 +356,8 @@ impl ReaderMode {
         }
         let screen = screen.fill();
         match self.dots.picture {
-            Some(dots) => screen.unframed_picture(dots, 10),
-            None => screen.secondary("Preparing article…"),
+            Some(dots) => screen.unframed_picture(dots, 15),
+            None => screen.secondary(SAID),
         }
         .fill()
     }
