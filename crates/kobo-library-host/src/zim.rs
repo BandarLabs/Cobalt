@@ -228,8 +228,12 @@ impl Zim {
                 }
             }
             5 => {
-                let decoder = ruzstd::decoding::StreamingDecoder::new(source)
-                    .map_err(|_| DAMAGED.to_owned())?;
+                // It hands over a block of 128 KB at a time and refuses a
+                // window over 128 MB, so what a damaged file claims to hold
+                // is never made room for. One frame is one cluster.
+                let decoder = zstd::stream::read::Decoder::with_buffer(source)
+                    .map_err(|_| DAMAGED.to_owned())?
+                    .single_frame();
                 copy(decoder, &mut out)?;
             }
             _ => {
@@ -478,10 +482,9 @@ pub(crate) mod fixture {
             }
             Packing::Zstd => {
                 out.push(5);
-                out.extend_from_slice(&ruzstd::encoding::compress_to_vec(
-                    raw.as_slice(),
-                    ruzstd::encoding::CompressionLevel::Fastest,
-                ));
+                let packed =
+                    zstd::stream::encode_all(raw.as_slice(), 1).expect("memory is writable");
+                out.extend_from_slice(&packed);
             }
         }
         let table_at = out.len() as u64;
@@ -552,6 +555,26 @@ mod tests {
             assert_eq!(cluster.blob(0), Some(&b"<p>A loop.</p>"[..]), "{name}");
             assert_eq!(cluster.blob(1), Some(&b"Knots"[..]), "{name}");
             assert_eq!(cluster.blob(2), None);
+        }
+    }
+
+    /// A frame says how much memory its unpacking needs, and a made-up file
+    /// can ask for any amount.
+    #[test]
+    fn a_cluster_that_asks_for_a_quarter_of_a_gigabyte_is_refused() {
+        let mut bytes = zim(1, 0, Packing::Zstd, &items());
+        let frame = bytes
+            .windows(4)
+            .position(|four| four == [0x28, 0xb5, 0x2f, 0xfd])
+            .expect("the cluster is a zstd frame");
+        // The flags and one byte of size, which become no flags and a window.
+        assert_eq!(bytes[frame + 4] & 0xe0, 0x20, "a short frame");
+        bytes[frame + 4] = 0;
+        for (window, unpacks) in [(0, true), (18 << 3, false)] {
+            bytes[frame + 5] = window;
+            let path = on_disk(&format!("window-{window}.zim"), &bytes);
+            let mut file = Zim::open(&path).expect("the rest of the file is whole");
+            assert_eq!(file.cluster(0).is_ok(), unpacks, "{window}");
         }
     }
 
