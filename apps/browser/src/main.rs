@@ -54,6 +54,7 @@ mod page_view;
 mod pictures;
 mod reader_mode;
 mod renderer;
+mod room;
 mod rules;
 #[cfg(test)]
 mod s0_native;

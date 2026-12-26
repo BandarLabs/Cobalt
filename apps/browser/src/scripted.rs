@@ -16,6 +16,7 @@ use crate::decoder::Files;
 use crate::glass::{self, Glass};
 use crate::jar::{is_at_home, Cookies, Errand, Led};
 use crate::left_out;
+use crate::room::{Room, Watch};
 use std::cell::{Cell, RefCell, RefMut};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
@@ -310,6 +311,7 @@ impl std::fmt::Debug for News {
 pub(crate) struct Scripted {
     pub(crate) url: Url,
     live: LivePage,
+    room: Watch,
     /// The document as it came, until there is time to read it.
     unread: Option<Vec<u8>>,
     desk: Rc<RefCell<Desk>>,
@@ -462,6 +464,7 @@ impl Scripted {
         Self {
             url: url.clone(),
             live,
+            room: Watch::default(),
             unread: Some(bytes.to_vec()),
             desk,
             asked: BTreeMap::new(),
@@ -549,6 +552,18 @@ impl Scripted {
         self.sleep(context, Status::Busy);
     }
 
+    /// Has the page make do with less when there is little memory left.
+    fn see_to_room(&mut self) {
+        let mut room = self.room.look();
+        if room == Room::Little {
+            self.live.give_back();
+            room = self.room.look();
+        }
+        if room == Room::None {
+            self.live.stop_for_memory();
+        }
+    }
+
     /// Gives the page a slice of time.
     #[expect(
         clippy::too_many_lines,
@@ -559,6 +574,8 @@ impl Scripted {
         self.began.set(start);
         self.crowded = false;
         if let Some(bytes) = self.unread.take() {
+            // Reading it runs the first scripts already.
+            self.see_to_room();
             self.live.read_bytes(&bytes);
             self.live.end();
         }
@@ -574,6 +591,7 @@ impl Scripted {
                 self.live.end_aside();
                 self.waits = None;
             }
+            self.see_to_room();
             status = self.live.step(Duration::ZERO);
             // The rest of a long page takes many seconds more to be read.
             if self.shown == 0 {

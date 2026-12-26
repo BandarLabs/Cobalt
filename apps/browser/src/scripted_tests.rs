@@ -1064,3 +1064,27 @@ fn the_settings_fit_at_every_text_size_and_lead_back_to_where_they_were_opened()
     // Nothing was changed, so nothing is asked for again.
     assert_eq!(reader.asked.len(), asked);
 }
+
+#[test]
+fn a_page_for_which_there_is_no_memory_loses_its_scripts_and_can_still_be_read() {
+    let page = "<body><p>Something to read</p><p id=a></p>
+        <script>a.textContent = 'Scripts ran'</script>";
+    let mut reader = Reader::new(&[("https://example.com/", page)]);
+    reader.open("https://example.com/");
+    assert!(reader.text().contains("Scripts ran"), "{}", reader.text());
+
+    room::LEFT.set(Some(50 << 20));
+    let mut reader = Reader::new(&[("https://example.com/", page)]);
+    reader.open("https://example.com/");
+    assert!(reader.text().contains("Scripts ran"), "{}", reader.text());
+
+    room::LEFT.set(Some(10 << 20));
+    let mut reader = Reader::new(&[("https://example.com/", page)]);
+    reader.open("https://example.com/");
+    assert!(
+        reader.text().contains("Something to read"),
+        "{}",
+        reader.text()
+    );
+    assert!(!reader.text().contains("Scripts ran"));
+}

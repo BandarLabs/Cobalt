@@ -562,6 +562,27 @@ impl LivePage {
     pub fn news(&mut self) -> Vec<Cut> {
         std::mem::take(&mut self.news)
     }
+    /// The program that shows the page has little memory left. Lets go of what
+    /// can be had again: pictures that are not on the screen, and what scripts
+    /// have dropped.
+    pub fn give_back(&mut self) {
+        crate::scene::pictures::give_back(&mut self.vm);
+        if !self.is_aside() {
+            self.vm.collect_garbage();
+        }
+    }
+    /// That was not enough. Ends the scripts as if they had filled their heap.
+    /// What is there stays and can be read.
+    pub fn stop_for_memory(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.end_aside();
+        if !self.stopped {
+            self.give_up(Cut::OffForMemory);
+        }
+        self.vm.collect_garbage();
+    }
     fn give_up(&mut self, cut: Cut) {
         let why = match &cut {
             Cut::OffForMemory => "they need too much memory",

@@ -159,6 +159,8 @@ pub struct Pictures {
     screen: u64,
     /// The bytes that are in the scene itself.
     held: usize,
+    /// Memory was short once, so less is kept from then on.
+    is_short: bool,
     /// Whether nothing but greys can be shown.
     greys: bool,
     /// Those that turned out to be broken after their size was known. Words
@@ -181,6 +183,7 @@ impl Default for Pictures {
             // One that was on none is further back than the last one.
             screen: 1,
             held: 0,
+            is_short: false,
             greys: false,
             lost: Vec::new(),
             news: false,
@@ -261,7 +264,8 @@ impl Pictures {
     /// Makes room for so many bytes of files. For one that is waited for on
     /// this screen all others may go, else only those that were seen before.
     fn has_room(&mut self, more: usize, wanted: bool) -> bool {
-        while self.size + more > FILES {
+        let most = if self.is_short { FILES / 4 } else { FILES };
+        while self.size + more > most {
             let old = self.files.iter().filter(|(_, e)| {
                 let is_free = e.screen < self.screen && (wanted || e.screen > 0);
                 is_free && matches!(e.file, File::Here(_))
@@ -688,6 +692,25 @@ pub fn renewed(vm: &mut Vm) {
     pictures(vm).news = true;
 }
 
+/// Lets go of all that is not on the screen, and keeps less from now on. Says
+/// how many bytes that gave.
+pub fn give_back(vm: &mut Vm) -> usize {
+    let p = pictures(vm);
+    let before = p.size + p.pixels_of(|_| true);
+    p.is_short = true;
+    let (since, screen) = (p.since, p.screen);
+    p.made.retain(|_, m| m.0 >= since);
+    let mut less = 0;
+    for e in p.files.values_mut().filter(|e| e.screen < screen) {
+        if matches!(e.file, File::Here(_)) {
+            let was = e.weight();
+            e.file = File::Left;
+            less += was - e.weight();
+        }
+    }
+    p.size -= less;
+    before - (p.size + p.pixels_of(|_| true))
+}
 /// A scene is about to be made of what is there now.
 pub fn seen(vm: &mut Vm) {
     let p = pictures(vm);
@@ -811,6 +834,51 @@ mod tests {
                 rgba: one.repeat((need[0] * need[1]) as usize).into(),
             })
         }
+    }
+
+    #[test]
+    fn pictures_that_are_not_seen_go_when_memory_is_short_and_come_back_when_they_are() {
+        let options = crate::Options {
+            width: 536,
+            height: 635,
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..crate::Options::default()
+        };
+        let net = Shelf::default();
+        let mut p = crate::LivePage::new("https://a.test/", options, Box::new(net));
+        p.set_decoder(Box::new(Numbers));
+        let img = |n: usize| format!("<img src=/{n} style='display:block;width:536px'>");
+        let all: String = (0..9).map(img).collect();
+        p.read(&format!("<!DOCTYPE html><body style='margin:0'>{all}"));
+        p.end();
+        let long = std::time::Duration::from_millis(100);
+        // Whether the picture at the top of this screen is shown in the end.
+        let look = |p: &mut crate::LivePage, top: f32| {
+            (0..20).any(|_| {
+                p.run(long);
+                let mut s = p.scene().unwrap();
+                p.develop(&mut s, top, top + 635.0);
+                let mut images = s.items.iter().filter_map(|i| match i {
+                    Item::Image { image, to, .. } => Some((image, to)),
+                    _ => None,
+                });
+                images.any(|(i, to)| {
+                    to.at[1] <= top && top < to.at[1] + to.size[1] && !i.rgba.is_empty()
+                })
+            })
+        };
+        assert!(look(&mut p, 0.0));
+        assert!(look(&mut p, 1600.0));
+        let before = p.picture_bytes();
+        p.give_back();
+        assert!(p.picture_bytes() < before, "{before}");
+        // What is in front has not gone.
+        assert!(look(&mut p, 1600.0));
+        assert!(look(&mut p, 0.0));
+        p.stop_for_memory();
+        assert_eq!(p.news(), [crate::Cut::OffForMemory]);
+        assert!(p.eval("1").is_err());
+        assert!(look(&mut p, 1600.0));
     }
 
     #[test]
