@@ -1,4 +1,6 @@
-use super::{hand_to, input_waiting, Applied, Event, HeldAnswers};
+use super::{
+    called_back, hand_to, input_waiting, Applied, CoverWatch, Event, HeldAnswers, STOPPING,
+};
 use kobo_hal::touch::TouchEvent;
 use kobo_protocol::{Frame, Message, UpdateChannel};
 use std::io::Read;
@@ -90,6 +92,42 @@ fn looking_for_input_spends_touches_and_keeps_everything_else_for_the_loop() {
 }
 
 #[test]
+fn only_the_button_the_cover_or_a_stop_calls_off_a_sleep_that_has_begun() {
+    use kobo_hal::gpio::{Button, GpioEvent};
+    let (sender, events) = mpsc::channel();
+    let mut cover = CoverWatch {
+        sensor: None,
+        last: None,
+    };
+    let press = |button, pressed| Event::Gpio(GpioEvent::Button { button, pressed });
+    // A thumb on the glass, the touch controller letting go of it as it is
+    // told to sleep, a page button, and the release of the press that asked.
+    for ignored in [
+        Event::Touch(TouchEvent::Down { x: 40, y: 900 }),
+        Event::Touch(TouchEvent::Cancel),
+        press(Button::Page193, true),
+        press(Button::Power, false),
+    ] {
+        sender.send(ignored).expect("an open queue");
+    }
+    sender.send(Event::TaskReady).expect("an open queue");
+    assert_eq!(called_back(&events, &sender, &mut cover), None);
+    // They are gone, and what was for the loop is still there for it.
+    assert!(matches!(events.try_recv(), Ok(Event::TaskReady)));
+    assert!(events.try_recv().is_err());
+
+    sender
+        .send(press(Button::Power, true))
+        .expect("an open queue");
+    assert!(called_back(&events, &sender, &mut cover).is_some());
+    assert_eq!(called_back(&events, &sender, &mut cover), None);
+
+    sender.send(Event::Stopping(15)).expect("an open queue");
+    assert_eq!(called_back(&events, &sender, &mut cover), Some(STOPPING));
+    assert!(matches!(events.try_recv(), Ok(Event::Stopping(15))));
+}
+
+#[test]
 fn a_quick_answer_waits_behind_a_slow_one_and_they_go_out_in_the_order_asked() {
     use kobo_protocol::{DenyReason, DeviceResult};
     let quick = || DeviceResult::Done;
@@ -114,17 +152,50 @@ fn a_quick_answer_waits_behind_a_slow_one_and_they_go_out_in_the_order_asked() {
 }
 
 #[test]
+fn reading_the_card_is_done_beside_the_loop_and_is_not_counted_as_waiting_on_the_network() {
+    use super::Beside;
+    use kobo_protocol::{DeviceRequest, DeviceResult, UpdateChannel};
+    let lookup = DeviceRequest::LookupWord {
+        word: "Lantern".to_owned(),
+        language: Some("en".to_owned()),
+    };
+    for request in [DeviceRequest::ListLibrary, lookup] {
+        assert_eq!(Beside::of(&request), Beside::Card);
+        let work = super::answered_later(&request, UpdateChannel::Stable).expect("work");
+        // This computer has no card and no dictionaries, and is told so in
+        // the same words the services would use.
+        let (answer, refreshed, stop) = work();
+        assert!(refreshed.is_none() && stop.is_none());
+        match answer {
+            DeviceResult::Library { entries, truncated } => {
+                assert!(entries.is_empty() && !truncated);
+            }
+            DeviceResult::Dictionary { word, entries } => {
+                assert_eq!(word, "Lantern");
+                assert!(entries.is_empty());
+            }
+            other => panic!("answered with {other:?}"),
+        }
+    }
+    assert_eq!(Beside::of(&DeviceRequest::ReadAppLink), Beside::Network);
+    assert_eq!(Beside::of(&DeviceRequest::ReadAppCatalog), Beside::Card);
+    assert!(super::answered_later(&DeviceRequest::ReadAppCatalog, UpdateChannel::Stable).is_some());
+    // Its answers have to be the state as it is when they are asked for.
+    assert!(super::answered_later(&DeviceRequest::ListAudio, UpdateChannel::Stable).is_none());
+}
+
+#[test]
 fn a_check_that_is_asked_for_is_made_at_once_and_one_that_is_not_waits_until_it_is_due() {
     // Asked on the third look: the wait ends there, long before it is due.
     let mut looks = 0;
     let started = Instant::now();
     let asked = super::wait_for_a_check(
-        started + Duration::from_secs(3600),
         Duration::from_millis(2),
         || {
             looks += 1;
             looks == 3
         },
+        || false,
     );
     assert!(asked);
     assert_eq!(looks, 3);
@@ -132,7 +203,8 @@ fn a_check_that_is_asked_for_is_made_at_once_and_one_that_is_not_waits_until_it_
 
     // Never asked: the wait ends when the check is due, and says so.
     let due = Instant::now() + Duration::from_millis(30);
-    let asked = super::wait_for_a_check(due, Duration::from_millis(2), || false);
+    let asked =
+        super::wait_for_a_check(Duration::from_millis(2), || false, || Instant::now() >= due);
     assert!(!asked);
     assert!(Instant::now() >= due);
 }
@@ -227,4 +299,29 @@ fn reopening_during_a_save_cancels_entry_before_the_wallpaper() {
     assert_eq!(power.poll(25, conditions, true), None);
     assert_eq!(power.state(), State::Awake);
     assert_eq!(cover.ready(now + super::STATUS_POLL), None);
+}
+
+#[test]
+fn only_returning_from_a_clara_bw_wallpaper_gets_a_clear() {
+    use super::{clear_on_wake, Slept};
+    use kobo_profile::{CLARA_BW_391, CLARA_BW_395, CLARA_COLOUR_393};
+
+    let elapsed = Duration::from_secs(60);
+    for wake in [
+        Slept::Woke(elapsed, false),
+        Slept::Woke(elapsed, true),
+        Slept::Rested(elapsed),
+    ] {
+        assert!(clear_on_wake(&wake, &CLARA_BW_391));
+        assert!(clear_on_wake(&wake, &CLARA_BW_395));
+        assert!(!clear_on_wake(&wake, &CLARA_COLOUR_393));
+    }
+    for other in [
+        Slept::Refresh,
+        Slept::Wanted(""),
+        Slept::Cannot(String::new()),
+        Slept::Failed(String::new()),
+    ] {
+        assert!(!clear_on_wake(&other, &CLARA_BW_391));
+    }
 }

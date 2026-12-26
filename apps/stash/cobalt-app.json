@@ -1,0 +1,39 @@
+{
+  "id": "stash",
+  "display_name": "Stash",
+  "short_label": "Stash",
+  "summary": "Read and tag Web Clipper articles. Sync changes from your computer.",
+  "page_description": "Send your Web Clipper folder to your Kobo and sync read status and new tags back to your notes.",
+  "version": "0.1.2",
+  "release_notes": "Stash no longer adds Stash sync text files to My Books. kobo stash sync is the way to collect changes.",
+  "glyph": "note",
+  "capabilities": [],
+  "setup": {
+    "steps": [
+      {
+        "text": "Clip articles into your vault with Obsidian Web Clipper.",
+        "link": {
+          "label": "Obsidian Web Clipper",
+          "url": "https://obsidian.md/clipper"
+        }
+      },
+      {
+        "text": "Use Cobalt 0.3.83 or later on your reader and computer. Set up the reader over USB once.",
+        "command": "kobo setup"
+      },
+      {
+        "text": "Preview the sync. Replace ~/Vault/Clippings with your Web Clipper folder.",
+        "command": "kobo stash sync ~/Vault/Clippings --dry-run"
+      },
+      {
+        "text": "Send the folder. Run this again to save read status and new tags to unchanged notes, then reopen Stash. This replaces the reader’s Stash list with this folder.",
+        "command": "kobo stash sync ~/Vault/Clippings"
+      },
+      {
+        "text": "To send notes without editing them on your computer, use push instead.",
+        "command": "kobo stash push ~/Vault/Clippings"
+      }
+    ]
+  },
+  "minimum_cobalt_version": "0.3.83"
+}

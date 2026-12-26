@@ -97,6 +97,13 @@ crates, and `kobo-cli` and the Browse app depend on that, so the Browse
 package on a reader links them; `cargo tree -i dom_smoothie --workspace`
 shows both paths. Their notices are in `licenses/LICENSE-Rust-dependencies.txt`.
 
+## JPEG decoder
+
+`jpeg-decoder` 0.3.2 (MIT or Apache-2.0) is built from a copy in
+`vendor/jpeg-decoder` that decodes on one thread, because an application on a
+reader may not start another. `vendor/jpeg-decoder/COBALT-CHANGES.md` lists the
+change, and the copy keeps both licences.
+
 ## Bundled content
 
 | Application | Content | Terms |

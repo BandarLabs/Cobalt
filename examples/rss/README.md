@@ -79,6 +79,7 @@ account, use [Digest](../../apps/rss-miniflux/).
 ## Permissions
 
 - `network`: fetches feeds, articles and images.
+- `frontlight-control`: the light button on a reading page.
 
 ## Development
 

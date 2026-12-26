@@ -27,7 +27,9 @@ def stop_group(process):
         return
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # Already over. A Mac says "not permitted" for a group whose last
+        # process has ended and not yet been waited for.
         pass
     try:
         process.wait(timeout=5)
@@ -62,6 +64,8 @@ def seed(app, state, kobo, env, log):
         run('fieldbook', 'push', str(ROOT / 'scripts/fixtures/fieldbook/packs.v1'), '--sim')
     elif app == 'vault':
         run('vault', 'push', str(ROOT / 'scripts/fixtures/vault'), '--sim')
+    elif app == 'stash':
+        run('stash', 'push', str(ROOT / 'scripts/fixtures/stash'), '--sim')
     elif app == 'chat':
         store = Path(state) / 'cobalt-sim-state' / 'chat'
         store.mkdir(parents=True, exist_ok=True)

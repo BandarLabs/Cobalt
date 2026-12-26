@@ -1,18 +1,29 @@
 //! Generated, checked-in SRD corpus reader. See `tools/build_corpus.py`.
 
+use std::borrow::Cow;
+
+/// One reference, borrowed from the corpus compiled into the app.
+///
+/// The words are already in memory with the program, and copying a megabyte
+/// and a half of them into strings of their own cost the reader that much
+/// again, and the start of the app the time to do it, for entries nobody had
+/// opened. A field is copied only when it holds an escape to take out.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {
     pub edition: u16,
-    pub kind: String,
-    pub name: String,
-    pub subtitle: String,
-    pub body: String,
-    pub tags: String,
+    pub kind: &'static str,
+    pub name: Cow<'static, str>,
+    pub subtitle: Cow<'static, str>,
+    pub body: Cow<'static, str>,
+    pub tags: Cow<'static, str>,
 }
 
 const RAW: &str = include_str!("../data/corpus.tsv");
 
-fn unescape(value: &str) -> String {
+fn unescape(value: &str) -> Cow<'_, str> {
+    if !value.contains('\\') {
+        return Cow::Borrowed(value);
+    }
     let mut out = String::with_capacity(value.len());
     let mut escaped = false;
     for character in value.chars() {
@@ -35,7 +46,7 @@ fn unescape(value: &str) -> String {
     if escaped {
         out.push('\\');
     }
-    out
+    Cow::Owned(out)
 }
 
 #[must_use]
@@ -46,7 +57,7 @@ pub fn load() -> Vec<Entry> {
             let mut fields = line.split('\t');
             Some(Entry {
                 edition: fields.next()?.parse().ok()?,
-                kind: fields.next()?.to_owned(),
+                kind: fields.next()?,
                 name: unescape(fields.next()?),
                 subtitle: unescape(fields.next()?),
                 body: unescape(fields.next()?),
@@ -58,7 +69,40 @@ pub fn load() -> Vec<Entry> {
 
 #[cfg(test)]
 mod tests {
-    use super::load;
+    use super::{load, unescape, RAW};
+    use std::borrow::Cow;
+
+    #[test]
+    fn an_escape_is_taken_out_and_words_without_one_are_not_copied() {
+        for (written, read) in [
+            ("One\\nTwo", "One\nTwo"),
+            ("A back\\\\slash", "A back\\slash"),
+            ("Kept \\t as written", "Kept \\t as written"),
+            ("Ends in \\", "Ends in \\"),
+        ] {
+            assert_eq!(unescape(written), read);
+            assert!(matches!(unescape(written), Cow::Owned(_)));
+        }
+        assert!(matches!(unescape("Plain words"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn every_entry_says_what_its_line_of_the_corpus_says() {
+        let corpus = load();
+        let lines: Vec<&str> = RAW.lines().skip(1).collect();
+        assert_eq!(corpus.len(), lines.len());
+        for (entry, line) in corpus.iter().zip(lines) {
+            let fields: Vec<&str> = line.split('\t').collect();
+            assert_eq!(entry.edition.to_string(), fields[0]);
+            assert_eq!(entry.kind, fields[1]);
+            let words = [&entry.name, &entry.subtitle, &entry.body, &entry.tags];
+            for (index, value) in words.into_iter().enumerate() {
+                let written = fields.get(index + 2).copied().unwrap_or_default();
+                assert_eq!(*value, unescape(written), "{line}");
+                assert!(matches!(value, Cow::Borrowed(_)), "{line}");
+            }
+        }
+    }
 
     #[test]
     fn generated_corpus_is_sorted_complete_and_bounded() {

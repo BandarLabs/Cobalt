@@ -68,6 +68,7 @@ For feeds without a Miniflux account, use Feeds, in `examples/rss`.
 ## Permissions
 
 - `network`: syncs with your Miniflux server.
+- `frontlight-control`: the light button on a reading page.
 
 ## Development
 

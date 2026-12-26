@@ -355,3 +355,13 @@ public struct PadDraft: Identifiable {
         ["--detail", detail, "--icon", icon] + ["--" + kind, value, confirm ? "--confirm" : "--no-confirm"]
     }
 }
+
+public enum StashAction: Sendable {
+    case preview, sync, push
+
+    public func command(folder: URL, reader: String) -> ToolCommand {
+        var words = ["stash", self == .push ? "push" : "sync", folder.path]
+        if self == .preview { words.append("--dry-run") }
+        return ToolCommand(words, reader: reader)
+    }
+}

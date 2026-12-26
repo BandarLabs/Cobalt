@@ -108,6 +108,17 @@ export const panels = [
     ],
   },
   {
+    id: "stash",
+    title: "Stash",
+    tasks: [
+      actions("stash-preview", "Preview sync", { folder }),
+      actions("stash-sync", "Sync clippings", { folder },
+        "Save read status and new tags to unchanged notes on this computer and replace the Stash list on the reader. Reopen Stash after syncing."),
+      actions("stash-push", "Send only", { folder },
+        "Replace the Stash list on the reader with this folder. Notes on this computer stay unchanged."),
+    ],
+  },
+  {
     id: "flashcards",
     title: "Flashcards",
     tasks: [

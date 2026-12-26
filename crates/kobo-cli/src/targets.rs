@@ -676,6 +676,7 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
     ),
     ReaderCommand::sends("timezone", &["status", "set", "clear"]),
     ReaderCommand::sends("vault", &["init", "push", "plan", "ingest", "ls", "rm"]),
+    ReaderCommand::sends("stash", &["push", "sync"]),
     ReaderCommand::sends("fieldbook", &["push", "ls"]),
     ReaderCommand::receives("fieldbook", &["export"]),
     ReaderCommand::sends("flashcards", &["push"]),
@@ -1372,6 +1373,26 @@ mod tests {
             )
             .unwrap(),
             words("vault push notes --device addr-of-study")
+        );
+        assert_eq!(
+            with_reader(
+                &words("stash push clips --reader study"),
+                default_or_why(None, &[]),
+                resolve,
+                |_| {}
+            )
+            .unwrap(),
+            words("stash push clips --device addr-of-study")
+        );
+        assert_eq!(
+            with_reader(
+                &words("stash sync clips --dry-run"),
+                default_or_why(None, &["study"]),
+                resolve,
+                |_| {}
+            )
+            .unwrap(),
+            words("stash sync clips --dry-run --device addr-of-study")
         );
         for kept in [
             "frame push p --sim",

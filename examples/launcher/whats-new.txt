@@ -8,6 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.82
-Windows: import Anki decks from Reader tools in your browser.
-Flashcards: keep your review history when you add a deck.
+0.3.88
+Power button: a press puts the reader to sleep even if the screen is touched.
+Speed: Cobalt opens sooner, and pages, covers and comics appear faster.
+Updates: a failed automatic update is tried again after a minute, not six hours.
+Waking: the sleep picture no longer shows through after the reader wakes.
+Drawings: a faulty drawing in a book no longer closes Books.

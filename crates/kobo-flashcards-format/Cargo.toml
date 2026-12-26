@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 flate2 = "1.1.5"
 kobo-image = { path = "../kobo-image" }
+kobo-svg = { path = "../kobo-svg" }
 kobo-text = { path = "../kobo-text" }
 resvg = { version = "0.45.1", default-features = false, features = ["text"] }
 roxmltree = "0.20"

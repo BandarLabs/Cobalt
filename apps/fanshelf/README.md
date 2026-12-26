@@ -51,8 +51,15 @@ Fanshelf is a personal reading tool, not a crawler.
 - One request at a time, at least one second apart, identified as
   `kobo-fanshelf/0.2.0 (+https://github.com/BandarLabs/Cobalt)`.
 - When AO3 asks it to slow down, it waits as long as AO3 says, up to an hour.
-- EPUBs over 12 MiB are refused. A new copy replaces the old one only after it
-  has fully downloaded.
+- Downloads over 4 MiB are refused. A new copy replaces the old one only after
+  it has fully downloaded, and only if it is the work: when AO3 sends a web
+  page instead, the old copy stays.
+- AO3 currently offers HTML files and no EPUBs. Fanshelf turns the HTML into an
+  EPUB on the reader, with a contents list of its chapters. When AO3 offers an
+  EPUB again, Fanshelf takes that instead.
+- The HTML holds the addresses of a work's pictures and not the pictures, so
+  Fanshelf fetches them from the sites their author put them on and saves them
+  with the work. Those sites see your reader ask, as they would a browser.
 
 If the Organization for Transformative Works asks for this behaviour to change
 or stop, it will.
@@ -63,12 +70,16 @@ or stop, it will.
   may break when AO3 changes them.
 - No sign-in, so locked works, bookmarks, subscriptions, kudos, comments and
   Marked for Later are not available.
+- A work keeps up to 32 JPEG and PNG pictures of 2 MB each, and 8 MB in all.
+  Other formats, larger pictures and ones their site no longer has are left
+  out.
 - No free-text search, recommendations or automatic update checks.
-- Not yet tested on a physical Kobo.
+- Tested on a Kobo Clara BW only.
 
 ## Permissions
 
-- `network`: fetches works, feeds and EPUBs from AO3.
+- `network`: fetches works, feeds and downloads from AO3.
+- `frontlight-control`: the light button on a reading page.
 
 ## Development
 

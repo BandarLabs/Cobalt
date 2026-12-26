@@ -84,7 +84,7 @@ fn failure_record(cobalt: &Path) -> std::path::PathBuf {
     cobalt.join("state").join("last-update-error")
 }
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path};
 
 /// Where an update may write, as recorded inside the archive. The same
@@ -113,15 +113,16 @@ const ADDS: &str = "/mnt/onboard/.adds";
 #[cfg(feature = "device-write")]
 const ARCHIVE_LIMIT: u32 = 64 * 1024 * 1024;
 
-/// The most the archive may expand to. The device has half a gigabyte of
-/// memory in total, so the unpacked tree is held to a fraction of it.
+/// The most the archive may expand to. The staging copy is written beside the
+/// installation it will replace, so the unpacked tree is held to a size that
+/// a book partition can be expected to have room for twice.
 ///
 /// Deliberately not raised alongside the ceiling above. 0.3.7 expands to
-/// 63.0 MiB against this 128 MiB, so this is not what refuses a release today,
-/// and raising it would only license a larger tree on a device whose memory is
-/// the real constraint: `install` holds the whole archive and the whole
-/// expanded tar at once, and the expansion doubles its output buffer to get
-/// there. The payload is the thing to make smaller, not this number.
+/// 63.0 MiB against this 128 MiB, so this is not what refuses a release today.
+/// `install` no longer holds the expanded tar in memory, which was the first
+/// reason for this number, but readers on older releases still do, and they
+/// have to take the same archive. The payload is the thing to make smaller,
+/// not this number.
 const EXPANDED_LIMIT: u32 = 128 * 1024 * 1024;
 
 /// One tar header or payload block.
@@ -240,12 +241,13 @@ fn install(archive: &[u8], sha256: &str, adds: &Path) -> Result<(), DeviceError>
     // failure past this point means the release itself is malformed, which is
     // an input problem, not a transport or a disk problem.
     //
-    // Or the reader ran out of room to expand it in: this holds the archive
-    // and the whole expanded tree at once, and the decompressor doubles its
-    // output buffer to get there, on a device with a single core and half a
-    // gigabyte of memory. Both arrive here as one code, so the size is traced
-    // to tell them apart afterwards.
-    let tar = kobo_net::gzip::expand(archive, EXPANDED_LIMIT).map_err(|_| {
+    // It is expanded twice, once to find that all of it can be and how long
+    // it is, and once to write it out. Expanded whole it is several times the
+    // archive's size, and it used to be held that way beside the archive,
+    // with the decompressor doubling its buffer to get there, on a device
+    // with a single core and half a gigabyte of memory. The first pass is
+    // what keeps a malformed release from touching the staging folder at all.
+    let length = kobo_net::gzip::expanded_length(archive, EXPANDED_LIMIT).map_err(|_| {
         let reason = format!(
             "could not expand the {} byte archive, ceiling {EXPANDED_LIMIT}",
             archive.len()
@@ -255,14 +257,15 @@ fn install(archive: &[u8], sha256: &str, adds: &Path) -> Result<(), DeviceError>
         DeviceError::InvalidInput
     })?;
     trace(&format!(
-        "platform update: expanded to {} bytes, writing staging copy",
-        tar.len()
+        "platform update: expanded to {length} bytes, writing staging copy"
     ));
+    let tar = kobo_net::gzip::Expander::new(archive, EXPANDED_LIMIT)
+        .map_err(|_| DeviceError::InvalidInput)?;
     ensure_launch_bootstrap(adds)?;
     recover_interrupted_update(adds)?;
     let staging = adds.join("cobalt.next");
     discard_staging(&staging)?;
-    let unpacked = unpack(&tar, &staging);
+    let unpacked = unpack(tar, length, &staging);
     if unpacked.is_err() {
         // A half-written staging folder is not left behind to be mistaken
         // for progress by the next attempt.
@@ -461,10 +464,11 @@ fn is_executable(_metadata: &fs::Metadata) -> bool {
     true
 }
 
-/// Writes every member of `tar` under `staging`, refusing anything that is
-/// not a plain file or folder inside the installation prefix.
-fn unpack(tar: &[u8], staging: &Path) -> Result<(), DeviceError> {
-    unpack_with_bootstrap(tar, staging, true)
+/// Writes every member of the `length` bytes of `tar` under `staging`,
+/// refusing anything that is not a plain file or folder inside the
+/// installation prefix.
+fn unpack(tar: impl Read, length: usize, staging: &Path) -> Result<(), DeviceError> {
+    unpack_with_bootstrap(tar, length, staging, true)
 }
 
 /// `allow_bootstrap = false` is the exact path policy used by f49b32c: every
@@ -487,15 +491,20 @@ fn unpack(tar: &[u8], staging: &Path) -> Result<(), DeviceError> {
 /// directory can move, so the member was only ever a second copy of what the
 /// updater already installs itself.
 fn unpack_with_bootstrap(
-    tar: &[u8],
+    tar: impl Read,
+    length: usize,
     staging: &Path,
     allow_bootstrap: bool,
 ) -> Result<(), DeviceError> {
+    let mut tar = Members { tar, at: 0 };
     let mut members = 0usize;
     let mut launch_bootstrap = false;
     let mut offset = 0usize;
-    while offset + BLOCK <= tar.len() {
-        let block = &tar[offset..offset + BLOCK];
+    let mut block = [0u8; BLOCK];
+    while offset + BLOCK <= length {
+        tar.skip_to(offset)?;
+        tar.fill(&mut block)?;
+        let block = &block;
         if block.iter().all(|&byte| byte == 0) {
             break;
         }
@@ -530,13 +539,17 @@ fn unpack_with_bootstrap(
             .checked_add(BLOCK)
             .and_then(|start| start.checked_add(payload))
             .ok_or(DeviceError::InvalidInput)?;
-        if end > tar.len() {
+        if end > length {
             return Err(DeviceError::InvalidInput);
         }
         if standalone_bootstrap {
-            if launch_bootstrap
-                || &tar[offset + BLOCK..end] != launch_bootstrap_content().as_bytes()
-            {
+            let expected = launch_bootstrap_content().as_bytes();
+            if launch_bootstrap || payload != expected.len() {
+                return Err(DeviceError::InvalidInput);
+            }
+            let mut sent = vec![0; payload];
+            tar.fill(&mut sent)?;
+            if sent != expected {
                 return Err(DeviceError::InvalidInput);
             }
             launch_bootstrap = true;
@@ -551,7 +564,8 @@ fn unpack_with_bootstrap(
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent).map_err(|_| DeviceError::Backend)?;
             }
-            fs::write(&destination, &tar[offset + BLOCK..end]).map_err(|_| DeviceError::Backend)?;
+            let mut file = fs::File::create(&destination).map_err(|_| DeviceError::Backend)?;
+            tar.write_out(payload, &mut file)?;
             set_mode(&destination, &block[100..108]);
         }
         members += 1;
@@ -562,6 +576,48 @@ fn unpack_with_bootstrap(
     }
     sync_tree(staging)?;
     Ok(())
+}
+
+/// An archive read from its beginning to its end, keeping count of where.
+struct Members<R> {
+    tar: R,
+    at: usize,
+}
+
+impl<R: Read> Members<R> {
+    /// Fills `out` with what comes next. Nothing is asked for past the length
+    /// the archive was measured at, so running short means it is malformed.
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), DeviceError> {
+        self.tar
+            .read_exact(out)
+            .map_err(|_| DeviceError::InvalidInput)?;
+        self.at += out.len();
+        Ok(())
+    }
+
+    /// Steps over the padding between one member and the next.
+    fn skip_to(&mut self, offset: usize) -> Result<(), DeviceError> {
+        let mut padding = [0; BLOCK];
+        while self.at < offset {
+            let step = (offset - self.at).min(BLOCK);
+            self.fill(&mut padding[..step])?;
+        }
+        Ok(())
+    }
+
+    /// Copies the next `size` bytes to `file`, a piece at a time.
+    fn write_out(&mut self, size: usize, file: &mut fs::File) -> Result<(), DeviceError> {
+        let mut piece = vec![0; size.min(64 * 1024)];
+        let mut left = size;
+        while left > 0 {
+            let step = left.min(piece.len());
+            self.fill(&mut piece[..step])?;
+            file.write_all(&piece[..step])
+                .map_err(|_| DeviceError::Backend)?;
+            left -= step;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1925,7 +1981,7 @@ mod tests {
         // This is the f49b32c order: fully unpack and validate, remove failed
         // staging, and only then (on success) call swap. It cannot recognize
         // the new standalone member, so the existing release remains active.
-        let result = super::unpack_with_bootstrap(&tar, &staging, false);
+        let result = super::unpack_with_bootstrap(tar.as_slice(), tar.len(), &staging, false);
         if result.is_err() {
             let _ = fs::remove_dir_all(&staging);
         }
@@ -1954,7 +2010,7 @@ mod tests {
         let tar = kobo_net::gzip::expand(&archive, super::EXPANDED_LIMIT).expect("published gzip");
         let staging = adds.join("cobalt.next");
 
-        super::unpack_with_bootstrap(&tar, &staging, false)
+        super::unpack_with_bootstrap(tar.as_slice(), tar.len(), &staging, false)
             .expect("the policy on 0.3.0 to 0.3.5 takes a release without the launcher");
 
         assert_eq!(
@@ -2824,6 +2880,72 @@ mod tests {
         let _ignored = fs::remove_dir_all(&adds);
     }
 
+    fn unpack_all(tar: &[u8], staging: &std::path::Path) -> Result<(), DeviceError> {
+        super::unpack(tar, tar.len(), staging)
+    }
+
+    #[test]
+    fn files_of_every_size_are_written_whole_from_an_archive_that_is_never_held_whole() {
+        // Around a tar block and around the piece the unpacking copies by.
+        let sizes = [0, 1, 511, 512, 513, 65_535, 65_536, 65_537, 200_001];
+        let bytes = (0..200_001_u32)
+            .map(|number| (number.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect::<Vec<_>>();
+        let names = sizes.map(|size| format!("share/{size}.bin"));
+        let mut members = sizes
+            .iter()
+            .zip(&names)
+            .map(|(&size, name)| file_mode(name, &bytes[..size], 0o644))
+            .collect::<Vec<_>>();
+        members.push(file("bin/kobod", b"runtime"));
+        members.push(file("bin/kobo-launcher", b"launcher"));
+        members.push(file("start.sh", b"release"));
+        let (archive, digest) = published(&members);
+        let adds = scratch("sizes");
+        assert_eq!(install(&archive, &digest, &adds), Ok(()));
+        for (size, name) in sizes.into_iter().zip(&names) {
+            assert_eq!(
+                fs::read(adds.join("cobalt.next").join(name)).expect("a staged file"),
+                &bytes[..size],
+                "{name}"
+            );
+        }
+        let _ignored = fs::remove_dir_all(adds);
+    }
+
+    #[test]
+    fn a_member_longer_than_the_archive_is_refused_before_any_of_it_is_written() {
+        let adds = scratch("short-tar");
+        let whole = tar(&[file("start.sh", b"release"), file("bin/kobod", &[7; 5_000])]);
+        let staging = adds.join("cobalt.next");
+        assert_eq!(
+            unpack_all(&whole[..512 * 3 + 4_999], &staging),
+            Err(DeviceError::InvalidInput)
+        );
+        assert!(staging.join("start.sh").is_file());
+        assert!(!staging.join("bin/kobod").exists());
+        let _ignored = fs::remove_dir_all(adds);
+    }
+
+    #[test]
+    fn a_release_that_cannot_be_expanded_leaves_an_earlier_staging_copy_alone() {
+        // Whole up to its last deflate block, so the fault is only found
+        // after most of the tree has been read past.
+        let adds = scratch("broken-stream");
+        let payload = vec![7; 100_000];
+        let (archive, _) = published(&[file("start.sh", b"release"), file("large", &payload)]);
+        let archive = &archive[..archive.len() - 4_000];
+        fs::create_dir_all(adds.join("cobalt.next")).expect("an earlier copy");
+        fs::write(adds.join("cobalt.next/earlier"), b"kept").expect("an earlier file");
+        assert_eq!(
+            install(archive, &kobo_net::sha256::hex_digest(archive), &adds),
+            Err(DeviceError::InvalidInput)
+        );
+        assert!(adds.join("cobalt.next/earlier").is_file());
+        assert!(!adds.join("cobalt.next/start.sh").exists());
+        let _ignored = fs::remove_dir_all(adds);
+    }
+
     #[test]
     fn a_standalone_bootstrap_member_has_to_be_the_exact_regular_file() {
         // An archive without the member is a release in the layout that
@@ -2852,7 +2974,7 @@ mod tests {
         ] {
             let adds = scratch("bootstrap-member");
             assert_eq!(
-                super::unpack(&tar(&members), &adds.join("cobalt.next")),
+                unpack_all(&tar(&members), &adds.join("cobalt.next")),
                 Err(DeviceError::InvalidInput)
             );
             let _ignored = fs::remove_dir_all(adds);

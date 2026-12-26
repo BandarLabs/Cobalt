@@ -19,6 +19,8 @@ httpdate = "1"
 # Raw deflate, which is the hard half of reading a gzip-encoded reply. Already
 # in this workspace for reading EPUBs, and pinned to the same version.
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+# The same `ring` rustls uses, named here for its SHA-256.
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 kobo-protocol = { path = "../kobo-protocol" }

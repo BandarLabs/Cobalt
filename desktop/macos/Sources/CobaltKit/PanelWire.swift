@@ -467,6 +467,7 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
     case frame
     case musicstand
     case vault
+    case stash
     case flashcards
     case birds
     case paperterm
@@ -490,6 +491,7 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
         case .frame: return "Frame"
         case .musicstand: return "Music Stand"
         case .vault: return "Vault"
+        case .stash: return "Stash"
         case .flashcards: return "Flashcards"
         case .birds: return "Birds"
         case .paperterm: return "Paperterm"
@@ -513,6 +515,7 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
         case .frame: return "photo.on.rectangle"
         case .musicstand: return "music.note.list"
         case .vault: return "doc.text"
+        case .stash: return "text.book.closed.fill"
         case .flashcards: return "rectangle.on.rectangle"
         case .birds: return "bird"
         case .paperterm: return "terminal"
