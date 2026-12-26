@@ -1069,6 +1069,7 @@ dependencies = [
  "kobo-profile",
  "kobo-read",
  "kobo-sdk",
+ "kobo-svg",
  "kobo-text",
  "kobo-ui",
  "png 0.18.1",
@@ -1104,6 +1105,7 @@ dependencies = [
  "kobo-profile",
  "kobo-read",
  "kobo-sdk",
+ "kobo-svg",
  "kobo-text",
  "kobo-ui",
  "kobo-web-document",
@@ -1310,6 +1312,7 @@ version = "0.3.87"
 dependencies = [
  "flate2",
  "kobo-image",
+ "kobo-svg",
  "kobo-text",
  "resvg",
  "roxmltree",
@@ -1931,6 +1934,14 @@ dependencies = [
  "kobo-sdk",
  "kobo-state",
  "kobo-ui",
+]
+
+[[package]]
+name = "kobo-svg"
+version = "0.3.87"
+dependencies = [
+ "roxmltree",
+ "simplecss",
 ]
 
 [[package]]
