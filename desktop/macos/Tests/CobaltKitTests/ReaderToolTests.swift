@@ -65,7 +65,7 @@ struct ReaderToolTests {
         store.settlePanels()
         store.panels.installed.value = ["parser", "frame"]
         #expect(store.readerTools == [.receive, .frame, .parser, .access])
-        #expect(PanelApp.exportSources(installed: ["draft", "fieldbook", "deck", "inkling"]) == ["books", "draft", "inkling"])
+        #expect(PanelApp.exportSources(installed: ["draft", "fieldbook", "deck", "inkling", "stash"]) == ["books", "draft", "inkling"])
     }
 
     @Test("A new pad asks for confirmation and keeps a command in one argument")
