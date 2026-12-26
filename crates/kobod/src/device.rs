@@ -4527,6 +4527,7 @@ fn host_applications(
         // set when its grace expires, the launcher is shown regardless.
         let navigation_started = Instant::now();
         let mut back_offered = kobod::navigation::BackOffer::default();
+        let mut home_restarts = kobod::navigation::HomeRestarts::default();
         // The rectangle currently drawn inverted because a finger is on it.
         // The rectangle a finger is resting on, with the metrics its mark was
         // drawn against. Both, because the mark is undone by drawing it again
@@ -5526,6 +5527,41 @@ fn host_applications(
                         "{} exited after {} screens",
                         gone.name, gone.painted
                     ));
+                    // The home screen did not close itself, which it says
+                    // beforehand and which ends the session elsewhere. It was
+                    // killed or it crashed, and the other applications and
+                    // the reader are as they were, so it is started again.
+                    if gone.path == home && gone.name == "launcher" {
+                        stop_hosted(gone);
+                        if home_restarts.allow(navigation_millis) {
+                            match start_application(
+                                &mut apps,
+                                &mut next_id,
+                                &home,
+                                whole_screen,
+                                &sender,
+                            ) {
+                                Ok(again) => {
+                                    say("the home screen ended by itself; it was started again");
+                                    if id == front {
+                                        back_offered.clear();
+                                        front = again;
+                                    }
+                                    continue;
+                                }
+                                Err(error) => say(&format!(
+                                    "the home screen ended and did not start again: {error}"
+                                )),
+                            }
+                        }
+                        if id == front {
+                            return Ok(finish(&apps, &visited, "the launcher exited"));
+                        }
+                        // What is on the panel goes on without it. The way
+                        // back to a home screen that is not there ends the
+                        // session, as it always did.
+                        continue;
+                    }
                     if id == front {
                         // The first application ending ends the session: there
                         // is nothing behind it but the reader.
