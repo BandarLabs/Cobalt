@@ -51,7 +51,7 @@ fn bookmark_id(id: &str) -> bool {
 }
 
 fn read_route(route: &str) -> bool {
-    if route == "/api/bookmarks?limit=50&offset=0&is_archived=false&read_status=unread&read_status=reading&type=article&type=photo&sort=-created" {
+    if list_route(route) {
         return true;
     }
     if route
@@ -62,6 +62,18 @@ fn read_route(route: &str) -> bool {
         return true;
     }
     search_route(route)
+}
+
+// The three lists a read-later queue reads: what is unread, what is marked,
+// and what is archived. Each is one exact address; the offset, the filters and
+// the sort are the app's own and are not free parameters.
+fn list_route(route: &str) -> bool {
+    matches!(
+        route,
+        "/api/bookmarks?limit=50&offset=0&is_archived=false&read_status=unread&read_status=reading&type=article&type=photo&sort=-created"
+            | "/api/bookmarks?limit=50&offset=0&is_archived=false&is_marked=true&type=article&type=photo&sort=-created"
+            | "/api/bookmarks?limit=50&offset=0&is_archived=true&type=article&type=photo&sort=-created"
+    )
 }
 
 // Only the app's bounded, canonical UTF-8 search format. Escaped characters
@@ -343,6 +355,26 @@ mod tests {
             None
         ));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_three_lists_a_read_later_queue_reads_are_the_ones_allowed() {
+        for route in [
+            "/api/bookmarks?limit=50&offset=0&is_archived=false&read_status=unread&read_status=reading&type=article&type=photo&sort=-created",
+            "/api/bookmarks?limit=50&offset=0&is_archived=false&is_marked=true&type=article&type=photo&sort=-created",
+            "/api/bookmarks?limit=50&offset=0&is_archived=true&type=article&type=photo&sort=-created",
+        ] {
+            assert!(request(route, CredentialUse::Fetch, None, None), "{route}");
+        }
+        for route in [
+            "/api/bookmarks?limit=50&offset=0&is_archived=false&is_marked=true&type=article&type=photo&sort=-created&extra=1",
+            "/api/bookmarks?limit=50&offset=50&is_archived=true&type=article&type=photo&sort=-created",
+            "/api/bookmarks?limit=100&offset=0&is_archived=true&type=article&type=photo&sort=-created",
+            "/api/bookmarks?limit=50&offset=0&is_archived=true&sort=-created",
+            "/api/bookmarks?limit=50&offset=0&is_archived=true&is_marked=true&type=article&type=photo&sort=-created",
+        ] {
+            assert!(!request(route, CredentialUse::Fetch, None, None), "{route}");
+        }
     }
 
     #[test]
