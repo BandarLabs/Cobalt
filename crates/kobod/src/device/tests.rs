@@ -400,7 +400,7 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         jail: None,
         identity_slot: None,
         child: ApplicationChild::ordinary(child),
-        stream: runtime,
+        outbox: super::outbox(runtime),
         store: kobo_policy::store::Store::new(root.join("state")),
         shelf: kobo_policy::shelf::Shelf::new(root.join("shelf")),
         tasks: TaskRunner::simulated(root.join("data")),
@@ -480,10 +480,11 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
 
 #[test]
 fn cancelled_touch_cannot_activate_an_app_control() {
-    let (mut writer, mut reader) = kobo_protocol::channel::pair().unwrap();
+    let (writer, mut reader) = kobo_protocol::channel::pair().unwrap();
+    let writer = super::outbox(writer);
     reader.set_nonblocking(true).unwrap();
     let result = super::deliver_touch(
-        &mut writer,
+        &writer,
         kobo_hal::touch::TouchEvent::Cancel,
         None,
         &kobo_ui::Chrome::default(),
@@ -554,7 +555,7 @@ fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, 
         jail: None,
         identity_slot: None,
         child: ApplicationChild::ordinary(child),
-        stream: runtime,
+        outbox: super::outbox(runtime),
         store: kobo_policy::store::Store::new(root.join("state")),
         shelf: kobo_policy::shelf::Shelf::new(root.join("shelf")),
         tasks: TaskRunner::simulated(root.join("data")),
@@ -675,12 +676,13 @@ fn runtime_keeps_protocol_on_tap_and_hold(protocol: u8) {
     let tap = content_tap(&screen);
     let words = selectable_page();
     let word_tap = text_tap(&words);
-    let (mut runtime, mut app) = kobo_protocol::channel::pair().expect("a pair of sockets");
+    let (runtime, mut app) = kobo_protocol::channel::pair().expect("a pair of sockets");
+    let runtime = super::outbox(runtime);
     app.set_read_timeout(Some(Duration::from_secs(1)))
         .expect("read timeout");
     assert_eq!(
         super::deliver_touch(
-            &mut runtime,
+            &runtime,
             tap,
             Some(&screen),
             &chrome,
@@ -705,7 +707,7 @@ fn runtime_keeps_protocol_on_tap_and_hold(protocol: u8) {
 
     assert_eq!(
         super::deliver_touch(
-            &mut runtime,
+            &runtime,
             word_tap,
             Some(&words),
             &chrome,
@@ -830,7 +832,7 @@ fn a_greeted_protocol_13_app_survives_the_first_runtime_frame() {
     assert_eq!(name, "todo");
     assert_eq!(version, kobo_protocol::SELECTED_GRID_VERSION);
     let (mut hosted, _unused, root) = hosted_peer(version);
-    hosted.stream = stream;
+    hosted.outbox = super::outbox(stream);
     hosted
         .send(Message::Lifecycle(kobo_protocol::Lifecycle::Foreground))
         .expect("foreground");
@@ -1670,10 +1672,11 @@ fn a_screen_that_asked_for_back_is_given_it_and_one_that_did_not_is_left() {
         y: u32::try_from(back.y + back.height / 2).expect("inside the panel"),
     };
 
-    let (mut runtime, mut app) = kobo_protocol::channel::pair().expect("a pair of sockets");
+    let (runtime, mut app) = kobo_protocol::channel::pair().expect("a pair of sockets");
+    let runtime = super::outbox(runtime);
     assert_eq!(
         deliver_touch(
-            &mut runtime,
+            &runtime,
             tap,
             Some(&screen),
             &chrome,
@@ -1691,7 +1694,7 @@ fn a_screen_that_asked_for_back_is_given_it_and_one_that_did_not_is_left() {
     let owning = screen.clone().with_own_back(true);
     assert_eq!(
         deliver_touch(
-            &mut runtime,
+            &runtime,
             tap,
             Some(&owning),
             &chrome,
@@ -1722,7 +1725,8 @@ fn overlay_close_is_delivered_before_a_root_back_leaves() {
         "Settings",
         vec![],
     ));
-    let (mut runtime, mut app) = kobo_protocol::channel::pair().unwrap();
+    let (runtime, mut app) = kobo_protocol::channel::pair().unwrap();
+    let runtime = super::outbox(runtime);
     app.set_read_timeout(Some(Duration::from_millis(20)))
         .unwrap();
     for (screen, kind, expected) in [
@@ -1746,7 +1750,7 @@ fn overlay_close_is_delivered_before_a_root_back_leaves() {
         };
         assert_eq!(
             deliver_touch(
-                &mut runtime,
+                &runtime,
                 tap,
                 Some(screen),
                 &chrome,
@@ -1925,7 +1929,8 @@ fn a_tap_on_each_protocol_16_control_reaches_the_application_as_its_action() {
     let chrome = kobo_ui::Chrome::default();
     let metrics = super::metrics_for(&screen);
     let layout = screen.layout_with(&metrics, &chrome);
-    let (mut runtime, mut app) = std::os::unix::net::UnixStream::pair().expect("a pair of sockets");
+    let (runtime, mut app) = std::os::unix::net::UnixStream::pair().expect("a pair of sockets");
+    let runtime = super::outbox(runtime);
     app.set_read_timeout(Some(Duration::from_secs(1)))
         .expect("read timeout");
     for action in [30, 31, 32, 33, 35].map(kobo_ui::ActionId) {
@@ -1941,7 +1946,7 @@ fn a_tap_on_each_protocol_16_control_reaches_the_application_as_its_action() {
         };
         assert_eq!(
             super::deliver_touch(
-                &mut runtime,
+                &runtime,
                 tap,
                 Some(&screen),
                 &chrome,

@@ -52,6 +52,7 @@ use kobo_ui::{
     ActionId, Appearance, CellStyle, Chrome, Layout, LayoutKind, PictureCache, Screen, Surface,
 };
 use kobo_wifi_trace::{Lifecycle as WifiTraceEvent, TraceClient};
+use kobod::outbox::Outbox;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -3442,7 +3443,7 @@ struct Hosted {
     /// is using.
     identity_slot: Option<u32>,
     child: ApplicationChild,
-    stream: kobo_protocol::channel::Stream,
+    outbox: Outbox,
     store: kobo_policy::store::Store,
     shelf: kobo_policy::shelf::Shelf,
     tasks: TaskRunner,
@@ -4250,9 +4251,8 @@ impl Hosted {
     )]
     fn send(&mut self, message: Message) -> Result<(), String> {
         hand_to(
-            &mut self.stream,
-            &self.name,
-            &Frame {
+            &self.outbox,
+            Frame {
                 version: self.protocol,
                 request_id: 0,
                 message,
@@ -4277,7 +4277,7 @@ impl Hosted {
 /// inside the watchdog's minute.
 const APP_WRITE_LIMIT: Duration = Duration::from_secs(20);
 
-/// Writes one frame to an application, and never ends the session over it.
+/// Gives one frame to an application, and never ends the session over it.
 ///
 /// A write fails when the application has exited, or has stopped reading for
 /// longer than [`APP_WRITE_LIMIT`]. That failure used to travel up through
@@ -4295,13 +4295,11 @@ const APP_WRITE_LIMIT: Duration = Duration::from_secs(20);
 /// the reading thread sees the end of the stream and reports the application
 /// gone, and the loop clears it away in its turn, in front or behind, the way
 /// it does for one that exited by itself.
-fn hand_to(stream: &mut kobo_protocol::channel::Stream, name: &str, frame: &Frame) {
-    if let Err(error) = kobo_protocol::write_to(stream, frame) {
-        say(&format!(
-            "{name} did not take a message ({error}); it is closed"
-        ));
-        let _ = stream.shutdown(std::net::Shutdown::Both);
-    }
+///
+/// All of that happens on a thread of the application's own, so the loop
+/// never waits for it: see [`Outbox`].
+fn hand_to(outbox: &Outbox, frame: Frame) {
+    outbox.send(frame);
 }
 
 /// Hosts applications on a panel that is already owned.
@@ -6060,11 +6058,7 @@ fn host_applications(
                                     request_id: 0,
                                     message,
                                 };
-                                hand_to(
-                                    &mut apps[index].stream,
-                                    "the application in front",
-                                    &frame,
-                                );
+                                hand_to(&apps[index].outbox, frame);
                                 wash_due = Some(Instant::now() + WASH_GRACE);
                             }
                             continue;
@@ -6302,7 +6296,7 @@ fn host_applications(
                         )?
                     } else {
                         deliver_touch(
-                            &mut apps[index].stream,
+                            &apps[index].outbox,
                             event,
                             screen.as_ref(),
                             &chrome,
@@ -9417,9 +9411,8 @@ fn id_of_path(apps: &[Hosted], path: &Path) -> Option<u64> {
 )]
 fn reply(app: &mut Hosted, request_id: u32, message: Message) -> Result<(), String> {
     hand_to(
-        &mut app.stream,
-        &app.name,
-        &Frame {
+        &app.outbox,
+        Frame {
             version: app.protocol,
             request_id,
             message,
@@ -10536,14 +10529,21 @@ fn start_application(
     };
     let id = *next_id;
     *next_id += 1;
-    if let Err(error) = pump_application(&stream, sender, id, version) {
-        stop_application(&mut child, jail.as_deref());
-        let error = with_trace_failure(error, &child);
-        if let Some(root) = &jail {
-            let _ignored = fs::remove_dir_all(root);
+    let started = pump_application(&stream, sender, id, version).and_then(|()| {
+        Outbox::new(stream, name.clone(), say)
+            .map_err(|error| format!("start writing to {name}: {error}"))
+    });
+    let outbox = match started {
+        Ok(outbox) => outbox,
+        Err(error) => {
+            stop_application(&mut child, jail.as_deref());
+            let error = with_trace_failure(error, &child);
+            if let Some(root) = &jail {
+                let _ignored = fs::remove_dir_all(root);
+            }
+            return Err(error);
         }
-        return Err(error);
-    }
+    };
     let waker = sender.clone();
     let credential_app = name.clone();
     let app_data_root = app_data_root(&name);
@@ -10633,7 +10633,7 @@ fn start_application(
         jail,
         identity_slot,
         child,
-        stream,
+        outbox,
         tasks,
         declared,
         screen: None,
@@ -11887,7 +11887,7 @@ fn step_field(
     reason = "touch delivery needs the negotiated protocol, retained screen, and physical pose"
 )]
 fn deliver_touch(
-    stream: &mut kobo_protocol::channel::Stream,
+    outbox: &Outbox,
     event: TouchEvent,
     current: Option<&Screen>,
     chrome: &Chrome,
@@ -11947,9 +11947,8 @@ fn deliver_touch(
         text_hold_for_oriented(logical_event, current, chrome, held, orientation)
     {
         hand_to(
-            stream,
-            "the application in front",
-            &Frame {
+            outbox,
+            Frame {
                 version: protocol,
                 request_id: 0,
                 message: Message::TextHold {
@@ -11976,9 +11975,8 @@ fn deliver_touch(
         return Ok(Tap::Leave);
     }
     hand_to(
-        stream,
-        "the application in front",
-        &Frame {
+        outbox,
+        Frame {
             version: protocol,
             request_id: 0,
             message: Message::Action { action },
@@ -12733,6 +12731,12 @@ fn pump_application(
         }
     });
     Ok(())
+}
+
+/// The way to a stand-in application.
+#[cfg(test)]
+fn outbox(stream: kobo_protocol::channel::Stream) -> Outbox {
+    Outbox::new(stream, "a test".into(), say).expect("a thread")
 }
 
 #[cfg(test)]
