@@ -149,6 +149,18 @@ impl Head {
             .find(|h| h.0.eq_ignore_ascii_case(name))
             .map(|h| h.1.as_str())
     }
+    /// What the body is said to be. A server that says so more than once means
+    /// the last of it.
+    pub fn kind(&self) -> Option<String> {
+        let of = |h: &&(String, String)| h.0.eq_ignore_ascii_case("content-type");
+        let all: Vec<&str> = self.headers.iter().filter(of).map(|h| &*h.1).collect();
+        if let [one] = all[..] {
+            return Some(one.into());
+        }
+        let read = crate::fetch::mime::of_header(Some(&all.join(",")));
+        read.map(|m| m.write())
+            .or_else(|| all.last().map(|&s| s.into()))
+    }
 }
 
 #[derive(Clone)]
@@ -576,5 +588,28 @@ impl Wire {
                 None => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn of_many_kinds_the_last_one_counts() {
+        let of = |all: &[&str]| {
+            let line = |k: &&str| ("Content-Type".to_string(), k.to_string());
+            let headers = all.iter().map(line).collect();
+            Head {
+                headers,
+                ..Head::default()
+            }
+            .kind()
+        };
+        let read = of(&["application/json", "text/html; charset=utf-8"]);
+        assert_eq!(read.as_deref(), Some("text/html;charset=utf-8"));
+        assert_eq!(of(&["text/plain", ""]).as_deref(), Some("text/plain"));
+        assert_eq!(of(&["a word"]).as_deref(), Some("a word"));
+        assert_eq!(of(&[]), None);
     }
 }

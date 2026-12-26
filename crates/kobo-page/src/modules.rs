@@ -22,13 +22,13 @@ pub enum Type {
 }
 impl Type {
     /// What the `type` of an import asks for. `None` when there is no such
-    /// thing.
-    fn of(attributes: &[(String, String)]) -> Option<Type> {
+    /// thing. A worker has no style sheets.
+    fn of(vm: &mut Vm, attributes: &[(String, String)]) -> Option<Type> {
         match attributes.iter().find(|a| a.0 == "type") {
             None => Some(Type::JavaScript),
             Some((_, t)) => match t.as_str() {
                 "json" => Some(Type::Json),
-                "css" => Some(Type::Css),
+                "css" if !crate::workers::is_worker(vm) => Some(Type::Css),
                 "text" => Some(Type::Text),
                 _ => None,
             },
@@ -162,7 +162,7 @@ fn read(vm: &mut Vm, script: Script) -> Result<ModuleId, Throw> {
             return Err(vm.syntax_error(&format!("Import attribute '{key}' is not supported")));
         }
         let url = resolve(vm, &base, &specifier)?;
-        let Some(kind) = Type::of(&attributes) else {
+        let Some(kind) = Type::of(vm, &attributes) else {
             return Err(vm.type_error("There are no modules of this type"));
         };
         needs.push((url, kind));
@@ -306,7 +306,7 @@ pub fn arrived(vm: &mut Vm, key: Key, got: Result<(Head, Vec<u8>), String>) -> R
     let mut cut = Ok(());
     let entry = match got {
         Ok((head, body)) => {
-            let mime = crate::script::essence(head.header("content-type").unwrap_or(""));
+            let mime = crate::script::essence(&head.kind().unwrap_or_default());
             if (200..300).contains(&head.status)
                 && key.1.accepts(&mime)
                 && crate::script::may_read(vm, &key.0, &head)
@@ -495,7 +495,7 @@ pub fn on_import(vm: &mut Vm, import: Import) -> Res<()> {
             crate::document::base_url(vm, doc)
         };
         let url = resolve(vm, &base, &import.specifier)?;
-        match Type::of(&import.attributes) {
+        match Type::of(vm, &import.attributes) {
             Some(kind) => Ok((url, kind)),
             None => Err(vm.type_error("There are no modules of this type")),
         }

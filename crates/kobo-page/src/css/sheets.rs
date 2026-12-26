@@ -766,7 +766,7 @@ fn finish(vm: &mut Vm, mut l: Load, failed: bool) -> Res<()> {
 }
 /// Makes a sheet of an answer, unless it is none.
 fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
-    let kind = l.head.header("content-type").map(str::to_string);
+    let kind = l.head.kind();
     let own = crate::handler::page_origin(vm);
     let same = l.head.url.starts_with("data:") || crate::url::origin(&l.head.url) == own;
     let doc = page(vm).dom.node(n).doc;

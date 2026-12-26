@@ -314,6 +314,26 @@ fn an_error_in_a_worker_is_heard_of_by_its_owner() {
     assert!(said[0].starts_with("inside: Uncaught TypeError"));
 }
 #[test]
+fn all_who_listen_for_an_error_of_a_worker_hear_of_it_before_any_microtask_runs() {
+    let inside = "
+        var log = [];
+        for (const name of ['one', 'two']) addEventListener('error', e => {
+            log.push(name);
+            Promise.resolve().then(() => log.push('after ' + name));
+            e.preventDefault();
+        });
+        setTimeout(() => postMessage(log.join()));
+        queueMicrotask(() => log.push('first'));
+        throw 1;";
+    assert_eq!(talk(LISTEN, inside), ["one,two,first,after one,after two"]);
+}
+#[test]
+fn a_worker_gets_no_style_sheets_as_modules() {
+    let inside = "import('./a.css', { with: { type: 'css' } })
+        .catch(e => postMessage(e.name));";
+    assert_eq!(talk(LISTEN, inside), ["TypeError"]);
+}
+#[test]
 fn a_worker_without_a_script_gives_a_plain_error_event() {
     let page = "
         var w = new Worker('none.js');
@@ -351,6 +371,30 @@ fn a_worker_that_never_ends_is_ended_and_the_page_goes_on() {
         let ended = all.iter().any(|l| l.contains("too long") || l.contains("ran for more than"));
         assert!(ended, "{worker}: {all:?}");
     }
+    // The body of a module is put aside in the same way.
+    let page = page.replace("name: 'helper'", "type: 'module'");
+    let files = [
+        ("w.js", "import './a.js'; postMessage('b'); for (;;);"),
+        ("a.js", "postMessage('a')"),
+    ];
+    let (mut p, _) = start(hasty(), &page, &files);
+    let all = said(&mut p);
+    for what in ["a", "b", "five"] {
+        assert!(all.contains(&what.into()), "{what}: {all:?}");
+    }
+    let ended = all
+        .iter()
+        .any(|l| l.contains("too long") || l.contains("ran for more than"));
+    assert!(ended, "{all:?}");
+}
+#[test]
+fn a_worker_that_is_a_module_gets_what_it_imports_when_it_is_the_only_one() {
+    let page = LISTEN.replace("name: 'helper'", "type: 'module'");
+    let files = [
+        ("w.js", "import { x } from './a.js'; postMessage(x)"),
+        ("a.js", "export const x = 'x'"),
+    ];
+    assert_eq!(run(&page, &files), ["x"]);
 }
 #[test]
 fn a_long_script_of_a_worker_takes_turns_with_the_page() {

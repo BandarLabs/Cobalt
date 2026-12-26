@@ -90,6 +90,8 @@ pub struct Frame {
     turn: u32,
     /// The page on its way takes the place of this one in the history.
     replaces: bool,
+    /// It is that page itself which wants to be loaded once more.
+    again: bool,
     /// The first page for a new frame is on its way.
     begins: bool,
     /// Its page is being told to go, and may not send it elsewhere now.
@@ -342,6 +344,7 @@ fn begin_empty(vm: &mut Vm, n: NodeId, hollow: bool, popup: Option<Box<popup::Po
         goes: false,
         turn: 0,
         replaces: true,
+        again: false,
         begins: true,
         leaving: false,
         referrer: String::new(),
@@ -1031,7 +1034,9 @@ fn go_as(vm: &mut Vm, n: NodeId, to: Navigation, from: Option<RealmId>, stand: O
     if let Some(own) = &own {
         request.headers.push(("Referer".into(), own.clone()));
     }
-    let request = page(vm).sign_step(n, from, request);
+    // Whoever may have led there first, the page asks for itself now.
+    let itself = frame(page(vm), n).filter(|f| f.again).and_then(|f| f.realm);
+    let request = page(vm).sign_step(n, itself.unwrap_or(from), request);
     let id = page(vm).wire.borrow_mut().start(request);
     // Whoever is left by it must not take it along.
     page(vm).wire.borrow_mut().of_page(id);
@@ -1207,7 +1212,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
                 release(vm, n);
                 return true;
             }
-            c.kind = h.header("content-type").unwrap_or("text/html").to_string();
+            c.kind = h.kind().unwrap_or_else(|| "text/html".into());
             c.missing = h.status >= 400;
             c.bytes.label = of_type(&c.kind);
             // A page that does not say reads like the one around it, if that is
@@ -1540,7 +1545,13 @@ pub fn reload(vm: &mut Vm, n: NodeId) -> Res<()> {
     match url {
         Some(u) if !u.starts_with("about:") => {
             let u = u.split('#').next().unwrap_or_default().to_string();
+            if let Some(f) = frames(vm).of.get_mut(&n) {
+                f.again = true;
+            }
             show_again(vm, n, &u, None);
+            if let Some(f) = frames(vm).of.get_mut(&n) {
+                f.again = false;
+            }
             Ok(())
         }
         Some(u) if u.starts_with("about:blank") && frame(page(vm), n).is_some_and(|f| !f.first) => {

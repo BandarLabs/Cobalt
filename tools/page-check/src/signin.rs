@@ -59,10 +59,10 @@ fn answer(method: &str, at: &str, cookies: &str) -> (String, String) {
         // form that sends itself.
         ("GET", "door.test/ask") => to(302, "http://door.test/form", "\r\nSet-Cookie: door=1"),
         ("GET", "door.test/form") => html(
-            "<form method=post action=http://www.home.test/back><input name=yes value=1></form>
+            "<form action=http://www.home.test/back><input name=yes value=1></form>
             <script>document.forms[0].submit()</script>",
         ),
-        ("POST", "www.home.test/back") => {
+        ("GET", "www.home.test/back?yes=1") => {
             let word = if cookies.contains("began=1") { "/enter-now" } else { "/lost" };
             to(303, word, "")
         }
@@ -318,7 +318,7 @@ fn signing_in_by_way_of_another_site_works() {
     );
     let heard = r.heard();
     assert!(
-        heard.contains(&"POST www.home.test/back began=1".into()),
+        heard.contains(&"GET www.home.test/back?yes=1 began=1".into()),
         "{heard:?}"
     );
     assert!(
@@ -351,11 +351,8 @@ fn a_page_in_a_frame_of_another_site_has_no_cookies_either() {
     assert_eq!(r.says("got"), "[]");
 }
 #[test]
-fn a_forged_form_carries_nothing_once_the_cookie_is_older_than_two_minutes() {
+fn a_forged_form_carries_nothing_even_right_after_signing_in() {
     let mut r = signed_in();
-    // What was kept counts as older.
-    let kept = r.jar.lock().expect("no thread panics").write();
-    *r.jar.lock().expect("no thread panics") = Jar::read(&kept);
     r.heard();
     r.open(&format!("{EVIL}/forge"));
     assert_eq!(r.heard(), ["GET evil.test/forge", "POST www.home.test/pay"]);

@@ -28,10 +28,6 @@ const MOST_IN_ALL: usize = 256 << 10;
 /// One that is only for a session goes before the others when it was not used
 /// for so many seconds.
 const IDLE: i64 = 24 * 3600;
-/// A cookie that says nothing about other sites goes along for so many seconds
-/// with a form that is sent from one: where somebody has just signed in, the
-/// last step back is such a form.
-const YOUNG: i64 = 120;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SameSite {
@@ -56,15 +52,20 @@ pub struct Cookie {
     pub same_site: SameSite,
     /// Which was first, for the order they are sent in.
     pub turn: u64,
-    /// When it was set, in seconds since 1970.
-    pub made: i64,
-    /// When it was last sent or set.
+    /// When it was last sent or set, in seconds since 1970.
     pub used: i64,
 }
 impl Cookie {
     /// The bytes of its line in [`Jar::write`], or a few more.
     fn weigh(&self) -> usize {
         50 + self.name.len() + self.value.len() + self.domain.len() + self.path.len()
+    }
+    /// Whether one takes the place of the other.
+    fn is_same(&self, x: &Cookie) -> bool {
+        self.name == x.name
+            && self.domain == x.domain
+            && self.host_only == x.host_only
+            && self.path == x.path
     }
     /// Whether it says the same as an older one, so that nobody has to keep it
     /// anew. Many sites set theirs again with every answer, only to last a
@@ -212,7 +213,7 @@ impl Why {
     fn keeps(&self, url: &Url) -> bool {
         !self.without && (self.step == Step::Page || !self.is_foreign(&Some(url.clone())))
     }
-    fn lets(&self, url: &Url, c: &Cookie, now: i64) -> bool {
+    fn lets(&self, url: &Url, c: &Cookie) -> bool {
         if self.without {
             return false;
         }
@@ -223,8 +224,9 @@ impl Why {
             && match c.same_site {
                 SameSite::Strict => false,
                 SameSite::None => true,
-                SameSite::Lax => self.safe,
-                SameSite::Default => self.safe || (0..YOUNG).contains(&(now - c.made)),
+                // A form that somebody else has made up may do harm in the name
+                // of whoever is signed in. A site that wants such forms says so.
+                SameSite::Lax | SameSite::Default => self.safe,
             }
     }
 }
@@ -288,10 +290,10 @@ impl Jar {
         std::mem::take(&mut self.changed)
     }
 
-    /// The cookies that go with a request.
+    /// The cookies that go with a request. As in all headers, each character
+    /// stands for one byte.
     pub fn for_request(&mut self, url: &str, why: &Why) -> String {
-        let time = now();
-        self.find(url, |url, c| why.lets(url, c, time))
+        self.find(url, |url, c| why.lets(url, c))
     }
     /// Takes what an answer says about cookies, in all of its headers.
     pub fn answered(&mut self, url: &str, headers: &[(String, String)], why: &Why) {
@@ -350,11 +352,9 @@ impl Jar {
             ];
             out.push_str(&String::from_iter(flags));
             let expires = c.expires.map_or(String::new(), |t| t.to_string());
-            let (made, used) = (c.made.to_string(), c.used.to_string());
+            let used = c.used.to_string();
             // None of these can hold the sign in between, see `read`.
-            for x in [
-                &made, &used, &expires, &c.domain, &c.path, &c.name, &c.value,
-            ] {
+            for x in [&used, &expires, &c.domain, &c.path, &c.name, &c.value] {
                 out.push(BETWEEN);
                 out.push_str(x);
             }
@@ -383,11 +383,38 @@ impl Jar {
         jar
     }
 
+    /// Puts what was kept under what has come since. Where both have the same
+    /// cookie, the newer one stays, unless only the server may touch the older
+    /// one and the newer may be from a script: nobody knew then that it was not
+    /// free.
+    pub fn add_older(&mut self, older: Jar) {
+        let newer = std::mem::replace(&mut self.all, older.all);
+        for c in newer {
+            let is_taken = |x: &Cookie| x.http_only && !c.http_only && x.is_same(&c);
+            if self.all.iter().any(is_taken) {
+                continue;
+            }
+            self.all.retain(|x| !x.is_same(&c));
+            let turn = older.turn + c.turn;
+            self.all.push(Cookie { turn, ..c });
+        }
+        self.turn += older.turn;
+        self.keep_within();
+    }
+
     /// Takes a line as in a `Set-Cookie` header. What is not allowed is let go
     /// without a word, as the standard asks.
     pub fn set(&mut self, url: &str, line: &str, by_script: bool) {
         let Some(url) = Url::parse(url, None) else {
             return;
+        };
+        // Scripts write text and servers bytes, and what is kept is bytes.
+        let bytes: String;
+        let line = if by_script {
+            bytes = line.bytes().map(char::from).collect();
+            &bytes
+        } else {
+            line
         };
         if url.host.is_none() || matches!(url.scheme.as_str(), "file") {
             return;
@@ -411,25 +438,15 @@ impl Jar {
                 return;
             }
         }
-        let same = |x: &Cookie| {
-            x.name == c.name
-                && x.domain == c.domain
-                && x.host_only == c.host_only
-                && x.path == c.path
-        };
         self.turn += 1;
         c.turn = self.turn;
         let mut is_new = false;
-        if let Some(i) = self.all.iter().position(same) {
+        if let Some(i) = self.all.iter().position(|x| x.is_same(&c)) {
             if by_script && self.all[i].http_only {
                 return;
             }
             let old = self.all.remove(i);
             c.turn = old.turn;
-            if c.value == old.value {
-                // Whoever signs in once more gets a new one, and that is young.
-                c.made = old.made;
-            }
             self.changed |= !c.is_like(&old, now());
         } else {
             is_new = true;
@@ -472,7 +489,12 @@ impl Jar {
     }
     /// What is sent to an address, or shown to a script there.
     pub fn get(&mut self, url: &str, by_script: bool) -> String {
-        self.find(url, |_, c| !(by_script && c.http_only))
+        let all = self.find(url, |_, c| !(by_script && c.http_only));
+        if !by_script || all.is_ascii() {
+            return all;
+        }
+        let bytes: Vec<u8> = all.chars().map(|c| c as u8).collect();
+        String::from_utf8_lossy(&bytes).into_owned()
     }
     fn find(&mut self, url: &str, lets: impl Fn(&Url, &Cookie) -> bool) -> String {
         let Some(url) = Url::parse(url, None) else {
@@ -525,7 +547,9 @@ fn read(url: &Url, line: &str, by_script: bool) -> Option<Cookie> {
     let pair = parts.next().unwrap_or("");
     let (name, value) = pair.split_once('=').unwrap_or(("", pair));
     let (name, value) = (name.trim_matches(is_space), value.trim_matches(is_space));
-    if (name.is_empty() && value.is_empty()) || name.len() + value.len() > MOST_BYTES {
+    if (name.is_empty() && value.is_empty())
+        || name.chars().chain(value.chars()).count() > MOST_BYTES
+    {
         return None;
     }
     let host = url.hostname();
@@ -540,7 +564,6 @@ fn read(url: &Url, line: &str, by_script: bool) -> Option<Cookie> {
         http_only: false,
         same_site: SameSite::Default,
         turn: 0,
-        made: now(),
         used: now(),
     };
     let (mut max_age, mut expires, mut domain, mut has_path) = (None, None, None, false);
@@ -569,6 +592,8 @@ fn read(url: &Url, line: &str, by_script: bool) -> Option<Cookie> {
                     });
                 }
             }
+            // Nobody means anything by it.
+            "domain" if v == "." => return None,
             "domain" => domain = Some(v.strip_prefix('.').unwrap_or(v).to_ascii_lowercase()),
             "path" => {
                 has_path = v.starts_with('/');
@@ -639,7 +664,7 @@ fn keeps_its_word(c: &Cookie, has_path: bool) -> bool {
 /// Reads a line of what was kept, which somebody may have changed or cut off.
 fn read_kept(line: &str) -> Option<Cookie> {
     let parts: Vec<&str> = line.split(BETWEEN).collect();
-    let &[flags, made, used, expires, domain, path, name, value] = &parts[..] else {
+    let &[flags, used, expires, domain, path, name, value] = &parts[..] else {
         return None;
     };
     let &[host_only, secure, http_only, site] = flags.as_bytes() else {
@@ -674,8 +699,6 @@ fn read_kept(line: &str) -> Option<Cookie> {
             _ => return None,
         },
         turn: 0,
-        // Nothing that was kept is young, whatever it says.
-        made: past(made)?.min(time.saturating_sub(YOUNG)),
         used: past(used)?,
     };
     let signs = |s: &str| s.chars().any(|c| (c < ' ' && c != '\t') || c == '\u{7F}');
@@ -771,6 +794,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_domain_that_is_only_a_dot_is_refused() {
+        let mut jar = Jar::new();
+        jar.set("https://a.com/", "a=1; Domain=.", false);
+        assert!(jar.all().is_empty());
+        jar.set("https://a.com/", "a=1; Domain=", false);
+        assert_eq!(jar.get("https://a.com/", false), "a=1");
+    }
+    #[test]
     fn a_cookie_goes_back_where_it_belongs_and_nowhere_else() {
         let mut j = Jar::new();
         j.set("https://a.b.test/x/y", "one=1", true);
@@ -790,6 +821,45 @@ mod tests {
         assert_eq!(j.get("https://a.test/", false), "id=1");
     }
 
+    #[test]
+    fn scripts_see_text_where_servers_see_bytes() {
+        let at = "https://a.com/";
+        let mut jar = Jar::new();
+        jar.set(at, "caf\u{C3}\u{A9}=\u{E6}\u{98}\u{A5}", false);
+        assert_eq!(jar.get(at, true), "caf\u{E9}=\u{6625}");
+        jar.set(at, "caf\u{E9}=\u{E9}", true);
+        assert_eq!(jar.get(at, false), "caf\u{C3}\u{A9}=\u{C3}\u{A9}");
+        let mut again = Jar::read(&jar.write());
+        assert_eq!(again.get(at, true), "caf\u{E9}=\u{E9}");
+    }
+    #[test]
+    fn what_was_kept_goes_under_what_has_come_since() {
+        let at = "https://a.com/";
+        let mut older = Jar::new();
+        older.set(at, "a=1; Max-Age=99", false);
+        older.set(at, "b=1; Max-Age=99", false);
+        let mut jar = Jar::new();
+        jar.set(at, "b=2", false);
+        jar.set(at, "c=2", false);
+        jar.add_older(Jar::read(&older.write()));
+        assert_eq!(jar.get(at, false), "a=1; b=2; c=2");
+        jar.set(at, "d=3", false);
+        assert_eq!(jar.get(at, false), "a=1; b=2; c=2; d=3");
+        assert!(jar.take_changed());
+    }
+    #[test]
+    fn a_script_does_not_replace_what_only_the_server_may_before_it_was_read() {
+        let at = "https://a.com/";
+        let mut older = Jar::new();
+        older.set(at, "id=1; Max-Age=99; HttpOnly", false);
+        older.set(at, "both=1; Max-Age=99; HttpOnly", false);
+        let mut jar = Jar::new();
+        jar.set(at, "id=2; Max-Age=99", true);
+        jar.set(at, "both=2; Max-Age=99; HttpOnly", false);
+        jar.add_older(older);
+        assert_eq!(jar.get(at, false), "id=1; both=2");
+        assert_eq!(jar.get(at, true), "");
+    }
     #[test]
     fn a_date_that_has_passed_takes_the_cookie_away() {
         let mut j = Jar::new();
@@ -882,14 +952,27 @@ mod tests {
             &Why::asked(twin, twin, Step::Page, "GET"),
             "lax=1; none=1; unsaid=1",
         );
-        sends(
-            &Why::asked(AWAY, AWAY, Step::Page, "POST"),
-            "none=1; unsaid=1",
-        );
-        let mut old = signed_in();
-        old.all.iter_mut().for_each(|c| c.made -= YOUNG);
-        let forged = Why::asked(AWAY, AWAY, Step::Page, "POST");
-        assert_eq!(old.for_request(HOME, &forged), "none=1");
+        sends(&Why::asked(AWAY, AWAY, Step::Page, "POST"), "none=1");
+    }
+    #[test]
+    fn a_form_of_another_site_takes_along_only_what_its_owner_lets_go_there() {
+        // Some sites are told in this way that somebody has signed in at
+        // another one. They say so with the cookie they wait with.
+        let mut j = Jar::new();
+        j.set(HOME, "wait=1; SameSite=None; Secure", false);
+        j.set(HOME, "unsaid=1; Secure", false);
+        j.set(HOME, "odd=1; SameSite=Sometimes; Secure", false);
+        j.set(HOME, "lax=1; SameSite=Lax; Secure", false);
+        j.set(HOME, "strict=1; SameSite=Strict; Secure", false);
+        let form = |step| Why::asked(AWAY, AWAY, step, "POST");
+        assert_eq!(j.for_request(HOME, &form(Step::Page)), "wait=1");
+        assert_eq!(j.for_request(HOME, &form(Step::Frame)), "");
+        // Nor without a cipher.
+        let plain = HOME.replace("https:", "http:");
+        assert_eq!(j.for_request(&plain, &form(Step::Page)), "");
+        // One that leaves the site on the way back is no longer its own.
+        let round = Why::asked(HOME, HOME, Step::Page, "POST").through(AWAY, "POST");
+        assert_eq!(j.for_request(HOME, &round), "wait=1");
     }
     #[test]
     fn somebody_else_on_the_way_counts_for_the_rest_of_it() {
@@ -960,17 +1043,9 @@ mod tests {
         assert!(!back.take_changed());
         let plain = |j: &Jar| {
             let all = j.all().iter().cloned();
-            all.map(|c| Cookie {
-                made: 0,
-                turn: 0,
-                ..c
-            })
-            .collect::<Vec<_>>()
+            all.map(|c| Cookie { turn: 0, ..c }).collect::<Vec<_>>()
         };
         assert_eq!(plain(&back), plain(&j));
-        // Nothing that was kept is young.
-        let forged = Why::asked(AWAY, AWAY, Step::Page, "POST");
-        assert_eq!(back.for_request(HOME, &forged), "none=1");
     }
     #[test]
     fn what_is_wrong_in_a_kept_jar_is_left_out() {
@@ -990,18 +1065,18 @@ mod tests {
                 .all()
                 .len()
         };
-        assert_eq!(line("h--d|1|1||a.test|/|a|1"), 1);
+        assert_eq!(line("h--d|1||a.test|/|a|1"), 1);
         // An end that belongs to all, a time that is over, a path that is none,
         // a promise that is not kept, and a cookie that ends in the middle.
-        assert_eq!(line("---d|1|1||co.uk|/|a|1"), 0);
-        assert_eq!(line("h--d|1|1|2|a.test|/|a|1"), 0);
-        assert_eq!(line("h--d|1|1||a.test|x|a|1"), 0);
-        assert_eq!(line("h--d|1|1||a.test|/|__Host-a|1"), 0);
-        assert_eq!(line("h--n|1|1||a.test|/|a|1"), 0);
-        assert_eq!(line("h--d|1|1||a.test|/|a|1; b=2"), 0);
-        assert_eq!(line("h--d|1|1||a.test|/|a"), 0);
+        assert_eq!(line("---d|1||co.uk|/|a|1"), 0);
+        assert_eq!(line("h--d|1|2|a.test|/|a|1"), 0);
+        assert_eq!(line("h--d|1||a.test|x|a|1"), 0);
+        assert_eq!(line("h--d|1||a.test|/|__Host-a|1"), 0);
+        assert_eq!(line("h--n|1||a.test|/|a|1"), 0);
+        assert_eq!(line("h--d|1||a.test|/|a|1; b=2"), 0);
+        assert_eq!(line("h--d|1||a.test|/|a"), 0);
         assert_eq!(
-            line("h--d|9223372036854775807|1|9223372036854775807|a.test|/|a|1"),
+            line("h--d|9223372036854775807|9223372036854775807|a.test|/|a|1"),
             1
         );
     }

@@ -1,11 +1,12 @@
 //! Running tests: each in a page of its own, many pages one after the other in
 //! a few processes, so that one that hangs or crashes takes nothing with it.
 
-use crate::files::{Files, ORIGIN};
+use crate::files::{Files, ORIGIN, SAFE_ORIGIN};
 use crate::sockets::Lines;
 use crate::Settings;
 use kobo_js::{Call, Res, Value, Vm};
 use kobo_page::ask::Ask;
+use kobo_page::cookies::Why;
 use kobo_page::page::page as state;
 use kobo_page::{LivePage, Options, Status};
 use std::collections::BTreeMap;
@@ -128,7 +129,16 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
     };
     let clock = files.clock.clone();
     let jar = files.jar.clone();
-    let mut p = LivePage::new(&format!("{ORIGIN}{path}"), options, Box::new(files));
+    let origin = if file.contains(".https.") {
+        SAFE_ORIGIN
+    } else {
+        ORIGIN
+    };
+    let url = format!("{origin}{path}");
+    jar.lock()
+        .expect("no thread panics")
+        .answered(&url, &options.headers, &Why::by_hand(&url));
+    let mut p = LivePage::new(&url, options, Box::new(files));
     crate::driver::share_cookies(&mut p.vm, jar.clone());
     let mut lines = Lines::new(port(), jar);
     let global = p.vm.global;
@@ -264,7 +274,7 @@ fn spawn(s: &Settings) -> Worker {
 }
 
 /// Whether a file is a test that says for itself how it went.
-fn is_test(suite: &Path, path: &str, workers: bool) -> bool {
+fn is_test(suite: &Path, path: &str, workers: bool, https: bool) -> bool {
     let name = path.rsplit('/').next().unwrap_or("");
     if [
         "/resources/",
@@ -277,7 +287,7 @@ fn is_test(suite: &Path, path: &str, workers: bool) -> bool {
     .any(|d| path.contains(d))
         || name.contains("-manual.")
         || name.contains("-ref.")
-        || name.contains(".https.")
+        || name.contains(".https.") != https
         || name.contains(".tentative.")
     {
         return false;
@@ -335,7 +345,8 @@ fn kinds(text: &str, workers: bool) -> Vec<&'static str> {
     }
     out
 }
-fn collect(suite: &Path, path: &str, workers: bool, out: &mut Vec<String>) {
+fn collect(s: &Settings, path: &str, out: &mut Vec<String>) {
+    let (suite, workers) = (&*s.suite, s.workers);
     let full = suite.join(path.trim_matches('/'));
     if full.is_dir() {
         let mut names: Vec<String> = std::fs::read_dir(&full)
@@ -347,9 +358,9 @@ fn collect(suite: &Path, path: &str, workers: bool, out: &mut Vec<String>) {
         names.sort();
         for n in names {
             let path = format!("/{}/{n}", path.trim_matches('/'));
-            collect(suite, &path, workers, out);
+            collect(s, &path, out);
         }
-    } else if is_test(suite, path, workers) {
+    } else if is_test(suite, path, workers, s.https) {
         let text = std::fs::read_to_string(&full).unwrap_or_default();
         let pages = match path.strip_suffix(".js") {
             Some(p) if p.ends_with(".any") => {
@@ -392,7 +403,7 @@ pub fn all(s: Settings) {
         {
             tests.push(p);
         } else {
-            collect(&s.suite, &p, s.workers, &mut tests);
+            collect(&s, &p, &mut tests);
         }
     }
     let started = Instant::now();

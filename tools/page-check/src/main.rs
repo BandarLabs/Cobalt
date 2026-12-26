@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! page-check wpt [--suite DIR] [--jobs N] [--time-limit SECONDS]
-//!                [--list-failures FILE] [--server HOST:PORT] [--workers] PATH...
+//!                [--list-failures FILE] [--server HOST:PORT] [--workers] [--https] PATH...
 //!                                         with --workers only what runs in one
 //! page-check show [--suite DIR] PATH      one test with every subtest
 //! page-check page [--width PIXELS] FILE   a page of your own: console and HTML
@@ -62,6 +62,8 @@ pub struct Settings {
     pub server: Option<String>,
     /// Run the tests in workers that can be, and no others.
     pub workers: bool,
+    /// Run the tests that ask for a safe address, and no others.
+    pub https: bool,
     /// Where answers of live sites are kept.
     pub kept: Option<PathBuf>,
     /// One page that was saved with all it loads.
@@ -106,6 +108,7 @@ fn main() {
         failures: None,
         server: None,
         workers: false,
+        https: false,
         kept: None,
         saved: None,
         html: false,
@@ -149,6 +152,7 @@ fn main() {
             "--height" => s.height = value().parse().unwrap_or(724),
             "--html" => s.html = true,
             "--workers" => s.workers = true,
+            "--https" => s.https = true,
             "--data" => s.data = value().into(),
             "--stack" => s.stack = value().parse().unwrap_or(0),
             "--from" => s.from = value().parse().unwrap_or(0),

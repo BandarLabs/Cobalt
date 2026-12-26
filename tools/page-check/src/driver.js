@@ -161,7 +161,9 @@
   // These two look for the element on the screen first, which cannot be done.
   driver.click = inTurn(click);
   driver.send_keys = inTurn(sendKeys);
-  driver.delete_all_cookies = inTurn(() => act("forget cookies"));
+  driver.delete_all_cookies = inTurn(async () => {
+    await fetch("/resources/testdriver-vendor.js?forget", { mode: "no-cors" });
+  });
   inner.click = driver.click;
   inner.send_keys = driver.send_keys;
   inner.action_sequence = inTurn(actionSequence);
