@@ -1199,6 +1199,7 @@ fn run_fetch(
                     RequestOptions {
                         report_address: controls.report_address,
                         report_rate_limit: controls.report_rate_limit,
+                        whole: false,
                         wait_until_cancelled: false,
                     },
                     cancel,
@@ -1248,6 +1249,7 @@ fn run_fetch(
             RequestOptions {
                 report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
+                whole: false,
                 wait_until_cancelled: false,
             },
             cancel,
@@ -1285,6 +1287,7 @@ fn run_fetch(
         RequestOptions {
             report_address: controls.report_address,
             report_rate_limit: controls.report_rate_limit,
+            whole: false,
             wait_until_cancelled: false,
         },
         cancel,
@@ -1357,6 +1360,7 @@ fn run_body(
             RequestOptions {
                 report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
+                whole: false,
                 wait_until_cancelled: controls.wait_until_cancelled,
             },
             cancel,
@@ -1375,6 +1379,7 @@ fn run_body(
             RequestOptions {
                 report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
+                whole: false,
                 wait_until_cancelled: controls.wait_until_cancelled,
             },
             cancel,

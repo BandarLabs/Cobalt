@@ -113,10 +113,17 @@ const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_RETRY_AFTER_SECONDS: u32 = 60 * 60;
 
 /// Runtime-only behavior layered on the existing protocol-11 request shape.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is one thing that a caller asks for by itself"
+)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RequestOptions {
     /// Prefix an uncredentialed page with the transport's final HTTPS address.
     pub report_address: bool,
+    /// Refuse a page longer than asked for instead of cutting it short. Half
+    /// an article can be read, and half a script does nothing.
+    pub whole: bool,
     /// Return a small status envelope for HTTP 429 instead of flattening it
     /// into `NotFound`, so an opted-in application can honor `Retry-After`.
     pub report_rate_limit: bool,
@@ -403,6 +410,16 @@ enum Taken {
 ///
 /// The same as [`split_response`].
 fn take_response(mut response: Vec<u8>, max_bytes: u32) -> Result<Taken, TaskError> {
+    if let Some((start, packed)) = chunked_body(&response)? {
+        let length = join_chunks(&mut response[start..])?;
+        response.truncate(start + length);
+        if packed {
+            return gzip::expand(&response[start..], max_bytes).map(Taken::Body);
+        }
+        response.drain(..start);
+        response.shrink_to_fit();
+        return Ok(Taken::Body(response));
+    }
     let tail = match split_response(&response, max_bytes)? {
         Response::Redirect(location) => return Ok(Taken::Redirect(location)),
         Response::Body(Cow::Owned(mut body)) => {
@@ -414,6 +431,35 @@ fn take_response(mut response: Vec<u8>, max_bytes: u32) -> Result<Taken, TaskErr
     response.drain(..response.len() - tail);
     response.shrink_to_fit();
     Ok(Taken::Body(response))
+}
+
+/// Where the body of an answer that came in chunks starts, and whether it is
+/// packed. `None` for every other answer, which [`split_response`] reads.
+///
+/// # Errors
+///
+/// The same as [`split_response`] for the framing and the coding.
+fn chunked_body(response: &[u8]) -> Result<Option<(usize, bool)>, TaskError> {
+    let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
+    let mut parsed = httparse::Response::new(&mut headers);
+    let Ok(httparse::Status::Complete(end)) = parsed.parse(response) else {
+        return Ok(None);
+    };
+    if end > MAX_HEADER_BYTES || !matches!(parsed.code, Some(200..=299)) {
+        return Ok(None);
+    }
+    if !transfer_is_chunked(parsed.headers)? {
+        return Ok(None);
+    }
+    if content_length(parsed.headers)?.is_some() {
+        return Err(TaskError::Unreachable);
+    }
+    let packed = match header(parsed.headers, "content-encoding") {
+        Some(encoding) if gzip::is_gzip(encoding) => true,
+        Some(encoding) if !gzip::is_identity(encoding) => return Err(TaskError::Unreachable),
+        _ => false,
+    };
+    Ok(Some((end, packed)))
 }
 
 /// Reads either Retry-After form and bounds hostile values to one hour.
@@ -564,36 +610,46 @@ pub fn resolve_redirect(from: &Address, location: &str) -> Result<String, TaskEr
 /// that ends mid-chunk. A partial body is not returned as if it were complete,
 /// because a caller cannot tell truncated JSON from malformed JSON and would
 /// report the wrong thing to the reader.
-fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, TaskError> {
-    let mut out = Vec::with_capacity(body.len());
+fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, TaskError> {
+    let mut out = body.to_vec();
+    let length = join_chunks(&mut out)?;
+    out.truncate(length);
+    Ok(out)
+}
+
+/// [`decode_chunked`] in the memory the body is already in: moves the chunks
+/// together at its start and answers how long they are.
+fn join_chunks(body: &mut [u8]) -> Result<usize, TaskError> {
+    let mut at = 0;
+    let mut joined = 0;
     loop {
-        let (line_end, size) = match httparse::parse_chunk_size(body) {
+        let rest = body.get(at..).ok_or(TaskError::Unreachable)?;
+        let (line_end, size) = match httparse::parse_chunk_size(rest) {
             Ok(httparse::Status::Complete(parsed)) => parsed,
             Ok(httparse::Status::Partial) | Err(_) => return Err(TaskError::Unreachable),
         };
         let size = usize::try_from(size).map_err(|_| TaskError::Unreachable)?;
-        body = &body[line_end..];
+        let rest = &rest[line_end..];
         if size == 0 {
             let mut trailers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
-            let end = match httparse::parse_headers(body, &mut trailers) {
+            let end = match httparse::parse_headers(rest, &mut trailers) {
                 Ok(httparse::Status::Complete((end, _))) => end,
                 Ok(httparse::Status::Partial) | Err(_) => return Err(TaskError::Unreachable),
             };
-            return if end == body.len() {
-                Ok(out)
+            return if end == rest.len() {
+                Ok(joined)
             } else {
                 Err(TaskError::Unreachable)
             };
         }
         let framed = size.checked_add(2).ok_or(TaskError::Unreachable)?;
-        if body.len() < framed {
+        if rest.len() < framed || &rest[size..framed] != b"\r\n" {
             return Err(TaskError::Unreachable);
         }
-        out.extend_from_slice(&body[..size]);
-        if &body[size..size + 2] != b"\r\n" {
-            return Err(TaskError::Unreachable);
-        }
-        body = &body[framed..];
+        let start = at + line_end;
+        body.copy_within(start..start + size, joined);
+        joined += size;
+        at = start + framed;
     }
 }
 
@@ -685,22 +741,39 @@ pub fn fetch_from_controlled(
     options: RequestOptions,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, TaskError> {
-    let fetched = fetch_checked(
-        url,
-        offset,
-        max_bytes,
-        credential,
-        headers,
-        options,
-        FetchMode::Normal,
-        cancel,
-    )?;
-    if options.report_address {
-        addressed_page(fetched, max_bytes)
-    } else {
-        Ok(fetched.body)
+    let ask = |offset| {
+        fetch_checked(
+            url,
+            offset,
+            max_bytes,
+            credential,
+            headers,
+            options,
+            FetchMode::Normal,
+            cancel,
+        )
+    };
+    if !options.report_address {
+        return ask(Some(offset)).map(|fetched| fetched.body);
     }
+    let fetched = match ask((offset > 0).then_some(offset)) {
+        // A page, a sheet or a script is wanted from its beginning, and
+        // nobody counts its bytes, so it is asked for as browsers ask: whole,
+        // and packed. Text is a quarter of its size that way, and over Wi-Fi
+        // that is worth more than anything else done here. Only one too long
+        // for the caller is asked for as a piece, which opens it cut short.
+        Err(TaskError::TooLarge) if !options.whole => ask(Some(offset))?,
+        fetched => fetched?,
+    };
+    let room = (max_bytes as usize).saturating_sub(fetched.address.len() + ADDRESS_FRAME);
+    if options.whole && fetched.body.len() > room {
+        return Err(TaskError::TooLarge);
+    }
+    addressed_page(fetched, max_bytes)
 }
+
+/// What stands around the address in front of a page.
+const ADDRESS_FRAME: usize = "\0Cobalt-URL \n".len();
 
 // Always frame opted-in responses, including unchanged destinations. A
 // server-supplied body must never be able to claim another site's address.
@@ -758,7 +831,7 @@ pub fn fetch_from_controlled_at(
 ) -> Result<Fetched, TaskError> {
     fetch_checked(
         url,
-        offset,
+        Some(offset),
         max_bytes,
         credential,
         headers,
@@ -782,7 +855,7 @@ pub fn fetch_public_at(
 ) -> Result<Fetched, TaskError> {
     fetch_checked(
         url,
-        0,
+        Some(0),
         max_bytes,
         None,
         headers,
@@ -821,7 +894,7 @@ pub fn fetch_from_with_refusals(
 ) -> Result<Vec<u8>, TaskError> {
     fetch_checked(
         url,
-        offset,
+        Some(offset),
         max_bytes,
         credential,
         headers,
@@ -839,7 +912,7 @@ pub fn fetch_from_with_refusals(
 )]
 fn fetch_checked(
     url: &str,
-    offset: u32,
+    offset: Option<u32>,
     max_bytes: u32,
     credential: Option<(&str, &str)>,
     headers: &[(&str, &str)],
@@ -864,14 +937,7 @@ fn fetch_checked(
         return Err(TaskError::Denied);
     }
     get(
-        url,
-        Some(offset),
-        max_bytes,
-        credential,
-        headers,
-        options,
-        mode,
-        cancel,
+        url, offset, max_bytes, credential, headers, options, mode, cancel,
     )
 }
 
@@ -2199,7 +2265,9 @@ fn exchange(
     // that never stops sending cannot fill memory before the body is examined.
     let ceiling = (max_bytes as usize).saturating_add(MAX_HEADER_BYTES);
     let mut response = Vec::new();
-    let mut buffer = [0_u8; 8192];
+    let mut framing = Framing::default();
+    // As much as one piece of a TLS stream can hold.
+    let mut buffer = [0_u8; 16 * 1024];
     let mut last_progress = Instant::now();
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -2209,7 +2277,7 @@ fn exchange(
         // already complete never waits on a socket that has nothing more to
         // send. Reading to the end of the socket is what made every request
         // need its own connection.
-        match message_end(&response) {
+        match framing.end(&response) {
             Ok(Some(end)) => {
                 response.truncate(end);
                 let again = stays_open(&response);
@@ -2217,6 +2285,17 @@ fn exchange(
             }
             Ok(None) => {}
             Err(error) => return Err(Failed::Real(error)),
+        }
+        if let Some(whole) = framing.announced() {
+            // Known before it is sent, so nobody waits for what is refused.
+            if whole > ceiling {
+                return Err(Failed::Real(TaskError::TooLarge));
+            }
+            // Room that grows by itself is doubled each time, and a script of
+            // ten megabytes took sixteen, and more while it was moved.
+            if response.capacity() < whole {
+                response.reserve_exact(whole - response.len());
+            }
         }
         match tls.read(&mut buffer) {
             // The far end hung up. If it had already sent a whole response
@@ -2252,13 +2331,64 @@ fn exchange(
     }
 }
 
-/// Where this response ends, if enough of it has arrived to say.
+/// Finds out where a response ends while it arrives.
 ///
-/// `Ok(None)` means the answer is not yet knowable and more bytes are needed.
-/// A response the server frames by closing the connection is never knowable,
-/// so it stays `Ok(None)` until the socket ends, which is the old behaviour
-/// kept for the servers that still do that.
+/// It keeps what it has found. Reading the head and every chunk again for each
+/// packet took longer than the network for a script of several megabytes.
+#[derive(Default)]
+struct Framing {
+    head: Option<(usize, Body)>,
+}
+
+/// How the end of a body is known.
+enum Body {
+    Length(usize),
+    /// Up to here its chunks have all been seen.
+    Chunked(usize),
+    /// By the server hanging up.
+    UntilClosed,
+}
+
+impl Framing {
+    /// Where this response ends, if enough of it has arrived to say.
+    ///
+    /// `Ok(None)` means the answer is not yet knowable and more bytes are
+    /// needed. A response the server frames by closing the connection is never
+    /// knowable, so it stays `Ok(None)` until the socket ends, which is the old
+    /// behaviour kept for the servers that still do that.
+    fn end(&mut self, response: &[u8]) -> Result<Option<usize>, TaskError> {
+        if self.head.is_none() {
+            self.head = body_framing(response)?;
+        }
+        let Some((start, body)) = &mut self.head else {
+            return Ok(None);
+        };
+        Ok(match body {
+            Body::Length(length) => start
+                .checked_add(*length)
+                .filter(|end| *end <= response.len()),
+            Body::Chunked(seen) => chunked_end(&response[*start..], seen)?.map(|end| *start + end),
+            Body::UntilClosed => None,
+        })
+    }
+
+    /// How long the whole response is to be, where the server has said it.
+    fn announced(&self) -> Option<usize> {
+        match self.head {
+            Some((start, Body::Length(length))) => Some(start.saturating_add(length)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
 fn message_end(response: &[u8]) -> Result<Option<usize>, TaskError> {
+    Framing::default().end(response)
+}
+
+/// Where the body of a response starts and how it is framed, once its head has
+/// arrived.
+fn body_framing(response: &[u8]) -> Result<Option<(usize, Body)>, TaskError> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
     let mut parsed = httparse::Response::new(&mut headers);
     let head_end = match parsed.parse(response) {
@@ -2269,53 +2399,46 @@ fn message_end(response: &[u8]) -> Result<Option<usize>, TaskError> {
     let status = parsed.code.ok_or(TaskError::Unreachable)?;
     // Two statuses are defined to carry no body at all, whatever their headers
     // say. Waiting for one is waiting for something nobody is sending.
-    if matches!(status, 204 | 304) {
-        return Ok(Some(head_end));
-    }
-    let body = &response[head_end..];
-    if transfer_is_chunked(parsed.headers)? {
-        return Ok(chunked_end(body)?.map(|end| head_end + end));
-    }
-    match content_length(parsed.headers)? {
-        Some(length) => Ok(head_end
-            .checked_add(length)
-            .filter(|end| *end <= response.len())),
-        None => Ok(None),
-    }
+    let body = if matches!(status, 204 | 304) {
+        Body::Length(0)
+    } else if transfer_is_chunked(parsed.headers)? {
+        Body::Chunked(0)
+    } else {
+        content_length(parsed.headers)?.map_or(Body::UntilClosed, Body::Length)
+    };
+    Ok(Some((head_end, body)))
 }
 
-/// Where a chunked body ends, if its last chunk has arrived.
+/// Where a chunked body ends, if its last chunk has arrived. `at` is how far
+/// its chunks had all been seen, and is moved on.
 ///
 /// This walks the same framing [`decode_chunked`] walks, without copying any
 /// of it. Anything incomplete is `None` rather than an error: a body arrives a
 /// packet at a time, and every one of those packets ends mid-chunk.
-fn chunked_end(body: &[u8]) -> Result<Option<usize>, TaskError> {
-    let mut at = 0_usize;
+fn chunked_end(body: &[u8], at: &mut usize) -> Result<Option<usize>, TaskError> {
     loop {
-        let rest = body.get(at..).ok_or(TaskError::Unreachable)?;
+        let Some(rest) = body.get(*at..) else {
+            return Ok(None);
+        };
         let (line_end, size) = match httparse::parse_chunk_size(rest) {
             Ok(httparse::Status::Complete(parsed)) => parsed,
             Ok(httparse::Status::Partial) => return Ok(None),
             Err(_) => return Err(TaskError::Unreachable),
         };
         let size = usize::try_from(size).map_err(|_| TaskError::Unreachable)?;
-        at = at.checked_add(line_end).ok_or(TaskError::Unreachable)?;
         if size == 0 {
-            let rest = body.get(at..).ok_or(TaskError::Unreachable)?;
             let mut trailers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
-            return match httparse::parse_headers(rest, &mut trailers) {
-                Ok(httparse::Status::Complete((end, _))) => Ok(Some(at + end)),
+            return match httparse::parse_headers(&rest[line_end..], &mut trailers) {
+                Ok(httparse::Status::Complete((end, _))) => Ok(Some(*at + line_end + end)),
                 Ok(httparse::Status::Partial) => Ok(None),
                 Err(_) => Err(TaskError::Unreachable),
             };
         }
-        at = at
-            .checked_add(size)
+        *at = at
+            .checked_add(line_end)
+            .and_then(|at| at.checked_add(size))
             .and_then(|at| at.checked_add(2))
             .ok_or(TaskError::Unreachable)?;
-        if at > body.len() {
-            return Ok(None);
-        }
     }
 }
 

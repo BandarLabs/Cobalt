@@ -34,9 +34,12 @@
 
 use kobo_protocol::TaskError;
 use miniz_oxide::inflate::stream::{inflate, InflateState};
-use miniz_oxide::inflate::{decompress_to_vec_with_limit, TINFLStatus};
+use miniz_oxide::inflate::{
+    decompress_slice_iter_to_slice, decompress_to_vec_with_limit, TINFLStatus,
+};
 use miniz_oxide::{DataFormat, MZFlush, MZStatus};
 use std::io::{self, Read};
+use std::iter;
 
 /// The two bytes every gzip member begins with.
 const MAGIC: [u8; 2] = [0x1f, 0x8b];
@@ -97,12 +100,36 @@ pub fn expand(body: &[u8], limit: u32) -> Result<Vec<u8>, TaskError> {
     let deflate = body
         .get(header_length(body)?..)
         .ok_or(TaskError::Unreachable)?;
+    if let Some(whole) = expand_to_its_length(body, deflate, limit as usize) {
+        return Ok(whole);
+    }
     decompress_to_vec_with_limit(deflate, limit as usize).map_err(|error| match error.status {
         // The one failure that is not the server's fault, and the one the
         // caller has a different sentence for.
         TINFLStatus::HasMoreOutput => TaskError::TooLarge,
         _ => TaskError::Unreachable,
     })
+}
+
+/// Expands into room of exactly the length that the trailer names.
+///
+/// Room that grows as it fills is twice as large in the end as what is in it,
+/// and is copied on the way: a script of ten megabytes took thirty for a
+/// moment. The length comes from the far end like everything else, so it is
+/// only a guess here. `None` when it was wrong, and the body is then expanded
+/// without it.
+fn expand_to_its_length(body: &[u8], deflate: &[u8], limit: usize) -> Option<Vec<u8>> {
+    let trailer = body.last_chunk::<4>()?;
+    let length = usize::try_from(u32::from_le_bytes(*trailer)).ok()?;
+    // Deflate makes nothing larger than a thousandth of what goes in, and
+    // four bytes that are no length would ask for memory for nothing.
+    if length == 0 || length > limit || length / 1032 > deflate.len() {
+        return None;
+    }
+    let mut out = vec![0; length];
+    let written =
+        decompress_slice_iter_to_slice(&mut out, iter::once(deflate), false, true).ok()?;
+    (written == length).then_some(out)
 }
 
 /// One gzip member, expanded as it is read.
@@ -314,6 +341,24 @@ mod prose_tests {
             expand(&member(&content, 0, &[]), 1024),
             Err(TaskError::TooLarge)
         );
+    }
+
+    #[test]
+    fn a_length_in_the_trailer_is_used_when_right_and_changes_nothing_when_wrong() {
+        let content = b"what the page says".repeat(500);
+        let length = u32::try_from(content.len()).expect("a length");
+        for said in [length, length - 1, length + 1, 0, u32::MAX] {
+            let mut body = member(&content, 0, &[]);
+            let at = body.len() - 4;
+            body[at..].copy_from_slice(&said.to_le_bytes());
+            let whole = expand(&body, 64 * 1024).expect("a gzip body");
+            assert_eq!(whole, content, "with {said} in the trailer");
+            assert!(said != length || whole.capacity() == content.len());
+            assert_eq!(expand(&body, length - 1), Err(TaskError::TooLarge));
+        }
+        let mut cut = member(&content, 0, &[]);
+        cut.truncate(cut.len() / 2);
+        assert_eq!(expand(&cut, 64 * 1024), Err(TaskError::Unreachable));
     }
 
     /// Words and runs and noise, so the stream has blocks of every kind and
