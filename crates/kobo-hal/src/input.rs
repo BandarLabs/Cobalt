@@ -24,10 +24,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex, PoisonError,
-};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -38,6 +35,10 @@ const READ_CHUNK_EVENTS: usize = 64;
 const QUIESCENT_WINDOW: Duration = Duration::from_millis(250);
 /// How long to wait for the panel to become quiescent before giving up.
 const QUIESCENT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long [`Quiescence::forget`] waits for reports the kernel already holds
+/// to be read. The reader thread takes them as soon as it runs, so this only
+/// ends the wait on a panel that never stops reporting.
+const UNREAD_LIMIT: Duration = Duration::from_millis(250);
 
 #[derive(Debug)]
 pub enum InputError {
@@ -80,19 +81,75 @@ impl From<io::Error> for InputError {
     }
 }
 
-/// A read-only view of the input decoder's latest contact state.
+/// The one input decoder, and whether anything still reads the panel for it.
+#[derive(Default)]
+struct Contacts {
+    decoder: TouchDecoder,
+    reading: bool,
+}
+
+/// The input decoder's latest contact state, shared with the thread that
+/// feeds it.
 #[derive(Clone, Default)]
-pub struct Quiescence(Arc<AtomicBool>);
+pub struct Quiescence {
+    contacts: Arc<Mutex<Contacts>>,
+    /// The panel the decoder is fed from, to see whether the kernel holds
+    /// reports that have not been read yet.
+    device: Option<Arc<File>>,
+}
+
 impl Quiescence {
+    /// Whether no finger is on the panel. A panel nobody reads any more is
+    /// not quiet: what is on it is unknown.
     #[must_use]
     pub fn is_quiet(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        let contacts = self.contacts();
+        contacts.reading && contacts.decoder.is_quiescent()
+    }
+
+    /// Lets go of any contact the panel was left holding, and returns whether
+    /// there was one. For a reader that has just been asleep, where a finger
+    /// that lifted meanwhile is never reported. See
+    /// [`TouchDecoder::forget_contacts`].
+    ///
+    /// Reports from before the sleep may still be waiting to be read, and one
+    /// of them would bring the contact straight back. So they are read first.
+    /// The thread takes what it reads and decodes it under the same lock, so
+    /// once nothing is waiting here, nothing older is on its way either.
+    #[must_use]
+    pub fn forget(&self) -> bool {
+        let deadline = Instant::now() + UNREAD_LIMIT;
+        loop {
+            let mut contacts = self.contacts();
+            let unread = self.device.as_ref().is_some_and(|device| {
+                input::readable(device, Some(Duration::ZERO)).unwrap_or(false)
+            });
+            if !unread || !contacts.reading || Instant::now() >= deadline {
+                let held = !contacts.decoder.is_quiescent();
+                contacts.decoder.forget_contacts();
+                return held;
+            }
+            drop(contacts);
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn contacts(&self) -> MutexGuard<'_, Contacts> {
+        self.contacts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
-struct DecoderLifetime(Arc<AtomicBool>);
+
+/// Marks the panel as read for as long as the thread reading it runs.
+struct DecoderLifetime(Quiescence);
+impl DecoderLifetime {
+    fn new(quiet: Quiescence) -> Self {
+        quiet.contacts().reading = true;
+        Self(quiet)
+    }
+}
 impl Drop for DecoderLifetime {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0.contacts().reading = false;
     }
 }
 
@@ -102,7 +159,7 @@ pub struct TouchSession {
     events: Option<Receiver<TouchEvent>>,
     released: bool,
     grabbed: bool,
-    quiet: Arc<AtomicBool>,
+    quiet: Quiescence,
     /// The pose the reader thread maps every contact through.
     ///
     /// Shared rather than moved into the thread so that a reader calibrated
@@ -140,17 +197,30 @@ impl TouchSession {
         let shared_pose = Arc::new(Mutex::new(pose));
         let decoder_pose = Arc::clone(&shared_pose);
         let (sender, events) = mpsc::channel();
-        let quiescent = Arc::new(AtomicBool::new(true));
-        let decoder_quiescent = Arc::clone(&quiescent);
+        let quiescent = Quiescence {
+            contacts: Arc::new(Mutex::new(Contacts {
+                decoder: TouchDecoder::new(reporting).with_pinches(),
+                reading: false,
+            })),
+            device: Some(Arc::new(device.try_clone()?)),
+        };
+        let health = DecoderLifetime::new(quiescent.clone());
         // Raw tracing is opt-in because it is the only way to tell a device
         // that reports nothing from a decoder that discards everything.
         let trace = std::env::var_os("KOBO_TOUCH_TRACE").is_some();
         thread::spawn(move || {
-            let _health = DecoderLifetime(Arc::clone(&decoder_quiescent));
+            let health = health;
             let mut reader = reader;
-            let mut decoder = TouchDecoder::new(reporting).with_pinches();
             let mut buffer = [0_u8; EVENT_BYTES * READ_CHUNK_EVENTS];
             loop {
+                // Waited for before the lock is taken, and read under it, so
+                // that nothing is ever read and not yet decoded while
+                // somebody else holds the decoder.
+                if input::readable(&reader, None).is_err() {
+                    return;
+                }
+                let mut contacts = health.0.contacts();
+                let decoder = &mut contacts.decoder;
                 let Ok(read) = reader.read(&mut buffer) else {
                     return;
                 };
@@ -168,13 +238,7 @@ impl TouchSession {
                         );
                     }
                     let pose = *decoder_pose.lock().unwrap_or_else(PoisonError::into_inner);
-                    let touch = decoder.push(event, &pose);
-                    if event.kind == input::EV_SYN
-                        && matches!(event.code, input::SYN_REPORT | input::SYN_DROPPED)
-                    {
-                        decoder_quiescent.store(decoder.is_quiescent(), Ordering::Release);
-                    }
-                    if let Some(touch) = touch {
+                    if let Some(touch) = decoder.push(event, &pose) {
                         if sender.send(touch).is_err() {
                             return;
                         }
@@ -185,11 +249,6 @@ impl TouchSession {
                             println!("touch resynchronization: {snapshot:?}");
                         }
                         decoder.resynchronize(snapshot.ok());
-                    }
-                    if event.kind == input::EV_SYN
-                        && matches!(event.code, input::SYN_REPORT | input::SYN_DROPPED)
-                    {
-                        decoder_quiescent.store(decoder.is_quiescent(), Ordering::Release);
                     }
                 }
             }
@@ -247,7 +306,7 @@ impl TouchSession {
     /// resynchronization. Hosts must treat false as an outstanding contact.
     #[must_use]
     pub fn quiescence(&self) -> Quiescence {
-        Quiescence(Arc::clone(&self.quiet))
+        self.quiet.clone()
     }
 
     /// Waits up to `timeout` for the next touch.
@@ -296,21 +355,21 @@ impl TouchSession {
 /// Blocks until no touch has been reported for [`QUIESCENT_WINDOW`].
 fn wait_for_quiescence(
     events: &Receiver<TouchEvent>,
-    quiescent: &AtomicBool,
+    quiescent: &Quiescence,
 ) -> Result<(), InputError> {
     wait_for_quiescence_for(events, quiescent, QUIESCENT_WINDOW, QUIESCENT_TIMEOUT)
 }
 
 fn wait_for_quiescence_for(
     events: &Receiver<TouchEvent>,
-    quiescent: &AtomicBool,
+    quiescent: &Quiescence,
     window: Duration,
     timeout: Duration,
 ) -> Result<(), InputError> {
     let deadline = Instant::now() + timeout;
     loop {
         match events.recv_timeout(window) {
-            Err(RecvTimeoutError::Timeout) if quiescent.load(Ordering::Acquire) => return Ok(()),
+            Err(RecvTimeoutError::Timeout) if quiescent.is_quiet() => return Ok(()),
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(InputError::Io(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -334,11 +393,73 @@ mod tests {
     fn a_disconnected_decoder_never_reports_safe_input() {
         let quiet = super::Quiescence::default();
         assert!(!quiet.is_quiet());
-        quiet.0.store(true, std::sync::atomic::Ordering::Release);
-        let reader = super::DecoderLifetime(std::sync::Arc::clone(&quiet.0));
+        let reader = super::DecoderLifetime::new(quiet.clone());
         assert!(quiet.is_quiet());
         drop(reader);
         assert!(!quiet.is_quiet());
+        // Forgetting what was on it does not make an unread panel known.
+        assert!(!quiet.forget());
+        assert!(!quiet.is_quiet());
+    }
+
+    /// Presses the panel at one place, the way the Clara BW reports it.
+    fn press(quiet: &super::Quiescence) -> Option<crate::touch::TouchEvent> {
+        let pose = kobo_profile::PanelPose::reference(&kobo_profile::CLARA_BW_391);
+        let mut contacts = quiet.contacts();
+        [(3, 57, 0), (3, 53, 374), (3, 54, 267), (0, 2, 0), (0, 0, 0)]
+            .into_iter()
+            .filter_map(|(kind, code, value)| {
+                let event = crate::touch::InputEvent32 { kind, code, value };
+                contacts.decoder.push(event, &pose)
+            })
+            .last()
+    }
+
+    #[test]
+    fn a_finger_that_lifted_while_the_reader_slept_is_forgotten_once_it_is_awake() {
+        let quiet = super::Quiescence::default();
+        let _reader = super::DecoderLifetime::new(quiet.clone());
+        assert!(!quiet.forget(), "nothing was held");
+        assert!(press(&quiet).is_some());
+        assert!(!quiet.is_quiet());
+        assert!(quiet.forget());
+        assert!(quiet.is_quiet());
+        // The next touch is a press like any other.
+        assert!(matches!(
+            press(&quiet),
+            Some(crate::touch::TouchEvent::Down { .. })
+        ));
+        assert!(!quiet.is_quiet());
+    }
+
+    /// The kernel can still hold the press itself when the reader wakes, and
+    /// forgetting before it is read would leave the finger down for good.
+    #[cfg(unix)]
+    #[test]
+    fn a_press_the_kernel_still_holds_is_read_before_the_finger_is_forgotten() {
+        use std::io::{Read, Write};
+
+        let (theirs, mut ours) = std::os::unix::net::UnixStream::pair().expect("a pair");
+        let file = |stream: std::os::unix::net::UnixStream| {
+            std::fs::File::from(std::os::fd::OwnedFd::from(stream))
+        };
+        let mut panel = file(theirs);
+        let quiet = super::Quiescence {
+            device: Some(std::sync::Arc::new(panel.try_clone().expect("a handle"))),
+            ..super::Quiescence::default()
+        };
+        let reading = super::DecoderLifetime::new(quiet.clone());
+        ours.write_all(&[1]).expect("a report");
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            assert!(kobo_abi::input::readable(&panel, None).expect("a panel"));
+            panel.read_exact(&mut [0]).expect("the report");
+            press(&reading.0);
+            reading
+        });
+        assert!(quiet.forget(), "the press was read and then let go of");
+        let _reading = late.join().expect("the reader thread");
+        assert!(quiet.is_quiet());
     }
 
     #[test]
@@ -385,7 +506,7 @@ mod tests {
     #[test]
     fn silence_during_lost_input_does_not_count_as_quiescence() {
         let (_sender, receiver) = std::sync::mpsc::channel();
-        let unknown = std::sync::atomic::AtomicBool::new(false);
+        let unknown = super::Quiescence::default();
         let result = super::wait_for_quiescence_for(
             &receiver,
             &unknown,
@@ -399,7 +520,8 @@ mod tests {
     fn a_stopped_input_reader_is_not_a_quiet_panel() {
         let (sender, receiver) = std::sync::mpsc::channel();
         drop(sender);
-        let quiet = std::sync::atomic::AtomicBool::new(true);
+        let quiet = super::Quiescence::default();
+        let _reading = super::DecoderLifetime::new(quiet.clone());
         assert!(matches!(
             super::wait_for_quiescence(&receiver, &quiet),
             Err(InputError::Io(_))
