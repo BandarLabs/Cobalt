@@ -245,6 +245,9 @@ deleting anything, it moves your `secrets`, `trust`, `state`, `data`, `apps` and
 `.adds/cobalt.unusable` folders. Check those before deleting them. SSH is
 turned off again.
 
+Uninstalling Browse, or Cobalt, signs you out of the sites you signed in to
+with Browse.
+
 To remove the `kobo` command, delete the `binary` path listed in
 `~/.local/share/kobo/install-state`, then `~/.local/share/kobo`, then the
 `Cobalt kobo installer` block the installer added to your shell startup file.

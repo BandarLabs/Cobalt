@@ -96,17 +96,14 @@ fn frame_timing_wanted() -> bool {
     *WANTED.get_or_init(|| std::env::var(FRAME_TIMING).ok().as_deref() == Some("1"))
 }
 
-/// Where each application's own keyed state lives, one directory per name.
-const STATE_ROOT: &str = "/mnt/onboard/.adds/cobalt/state";
-
 /// Where large application data lives.
 ///
-/// Beside the state and for the same reasons, but kept apart from it so the
-/// two can be reasoned about separately: state is small, permanent and cheap
-/// to keep, while a shelf holds books that can be fetched again and is the
-/// first thing to clear when the card is tight. A single directory holding
-/// both would make "delete the downloads" indistinguishable from "forget where
-/// I was".
+/// Beside the state, which has one directory for each name too, and for the
+/// same reasons, but kept apart from it so the two can be reasoned about
+/// separately: state is small, permanent and cheap to keep, while a shelf
+/// holds books that can be fetched again and is the first thing to clear when
+/// the card is tight. A single directory holding both would make "delete the
+/// downloads" indistinguishable from "forget where I was".
 ///
 /// This is the USER partition -- the one that appears when the reader is
 /// plugged in -- not one of the internal partitions the firmware lives on.
@@ -1724,6 +1721,8 @@ pub fn present(
     // found out beside them, and the launcher is answered from what that left
     // in memory.
     thread::spawn(|| crate::app_store::installed(Path::new(COBALT_ROOT)));
+    // Browse or Cobalt may have been removed by a computer since last time.
+    crate::finish_removal(Path::new(COBALT_ROOT));
 
     // Owner-installed trust roots, before the first request could build the
     // TLS configuration without them. Zero on almost every reader.
@@ -5453,6 +5452,9 @@ fn host_applications(
                     }
                     if let Some(id) = answer.stop.as_deref() {
                         stop_named_application(&mut apps, id);
+                        // Once it has stopped, so that it cannot save again
+                        // behind its own removal.
+                        crate::finish_removal(Path::new(COBALT_ROOT));
                     }
                     // An application that has gone in the meantime has no
                     // use for the answer.
@@ -10605,7 +10607,9 @@ fn start_application(
         // because that is the one place a Kobo is guaranteed to have room and
         // the one place a reinstall does not wipe. An application that never
         // saves creates nothing here.
-        store: kobo_policy::store::Store::new(Path::new(STATE_ROOT).join(&name)),
+        // The one exception is set apart by the name and the program it was
+        // started as, and by nothing the application says.
+        store: crate::private_place::store(Path::new(COBALT_ROOT), &name, path),
         shelf: if name == "settings" {
             // Settings offers Frame's photos and the pictures Cobalt ships
             // as the sleeping picture, so it reads both, and only reads them.

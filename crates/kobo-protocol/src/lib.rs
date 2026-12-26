@@ -538,6 +538,28 @@ pub struct Frame {
 /// frame budget on its own.
 pub const MAX_URL_LEN: usize = 2048;
 
+/// The control header of a `Post` whose body is a request written out in
+/// full. It never leaves the reader.
+pub const EXCHANGE_HEADER: &str = "x-cobalt-exchange";
+
+/// The longest a URL may be in such a `Post`. Its address is not one an
+/// application's author wrote but one a site handed out, and a sign-in or a
+/// search puts several thousand characters in one. Servers commonly refuse
+/// longer ones than this themselves.
+pub const MAX_EXCHANGE_URL_LEN: usize = 8192;
+
+/// How long the URL of a `Post` with these headers may be.
+fn post_url_limit(headers: &[Header]) -> usize {
+    if headers
+        .iter()
+        .any(|header| header.name.eq_ignore_ascii_case(EXCHANGE_HEADER))
+    {
+        MAX_EXCHANGE_URL_LEN
+    } else {
+        MAX_URL_LEN
+    }
+}
+
 /// The most a single task may hand back in one frame.
 ///
 /// Half a megabyte, until it met a minute of narrated speech: at 128 kbps
@@ -937,7 +959,12 @@ impl Task {
                 headers,
                 ..
             } => {
-                url.len() <= MAX_URL_LEN
+                let limit = if matches!(self, Self::Post { .. }) {
+                    post_url_limit(headers)
+                } else {
+                    MAX_URL_LEN
+                };
+                url.len() <= limit
                     && body.len() <= MAX_POST_BODY_LEN
                     && content_type.len() <= MAX_STRING_LEN
                     && headers.len() <= MAX_HEADERS
@@ -6495,7 +6522,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                         None
                     };
                     let url = reader.string()?;
-                    if url.len() > MAX_URL_LEN {
+                    if url.len() > MAX_EXCHANGE_URL_LEN {
                         return Err(ProtocolError::StringTooLarge);
                     }
                     let body = reader.long_string()?;
@@ -6512,6 +6539,15 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                             return Err(ProtocolError::InvalidValue("request header"));
                         }
                         headers.push(header);
+                    }
+                    // Only now is it known which of the two limits it has.
+                    let limit = if method.is_some() {
+                        MAX_URL_LEN
+                    } else {
+                        post_url_limit(&headers)
+                    };
+                    if url.len() > limit {
+                        return Err(ProtocolError::StringTooLarge);
                     }
                     let max_bytes = min(reader.u32()?, MAX_TASK_BYTES_U32);
                     if let Some(method) = method {

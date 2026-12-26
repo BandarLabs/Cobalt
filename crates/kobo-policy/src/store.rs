@@ -43,6 +43,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::private::PrivatePlace;
 use kobo_protocol::{
     is_cache_key, is_valid_key, StoreError, StoreRequest, StoreResult, MAX_CACHE_KEYS,
     MAX_LISTED_KEYS, MAX_STORE_KEYS, MAX_STORE_VALUE,
@@ -52,6 +53,15 @@ use kobo_protocol::{
 #[derive(Clone, Debug)]
 pub struct Store {
     root: Option<PathBuf>,
+    private: Option<Private>,
+}
+
+/// The one key that is kept somewhere else than on the card.
+#[derive(Clone, Debug)]
+struct Private {
+    key: String,
+    /// `None` when the key is set apart and there is nowhere to keep it.
+    place: Option<PrivatePlace>,
 }
 
 impl Store {
@@ -63,7 +73,24 @@ impl Store {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: Some(root.into()),
+            private: None,
         }
+    }
+
+    /// Sets `key` apart, to be kept in `place` and never beside the others.
+    ///
+    /// The runtime says so for the application it has just identified. There
+    /// is nothing in a request that could ask for it, so in every other
+    /// application the same key is an ordinary one, in that application's own
+    /// folder. With no `place` a save is refused and nothing is found: the
+    /// card is not an answer, see [`crate::private`].
+    #[must_use]
+    pub fn with_private(mut self, key: &str, place: Option<PrivatePlace>) -> Self {
+        self.private = Some(Private {
+            key: key.to_owned(),
+            place,
+        });
+        self
     }
 
     /// A store that refuses everything, for a session with nowhere to write.
@@ -72,7 +99,10 @@ impl Store {
     /// leave an application believing it had saved.
     #[must_use]
     pub const fn unavailable() -> Self {
-        Self { root: None }
+        Self {
+            root: None,
+            private: None,
+        }
     }
 
     /// Answers exactly one request.
@@ -91,6 +121,19 @@ impl Store {
         let Some(root) = self.root.as_deref() else {
             return StoreResult::Denied(StoreError::Unwritable);
         };
+        if let Some(private) = &self.private {
+            match request {
+                StoreRequest::Save { key, value } if *key == private.key => {
+                    return private.save(value, fault);
+                }
+                StoreRequest::Load { key } if *key == private.key => return private.load(),
+                StoreRequest::Forget { key } if *key == private.key => {
+                    return private.forget(root);
+                }
+                StoreRequest::List => return private.list(root),
+                _ => {}
+            }
+        }
         match request {
             StoreRequest::Save { key, value } => Self::save(root, key, value, fault),
             StoreRequest::Load { key } => Self::load(root, key),
@@ -186,11 +229,14 @@ impl Store {
     }
 
     fn list(root: &Path) -> StoreResult {
+        Self::listed(Self::names(root))
+    }
+
+    fn listed(names: Vec<String>) -> StoreResult {
         // A cache key is one an application already knows how to do without,
         // so where there is not room for every name it is those that go.
-        let (cached, mut keys): (Vec<_>, Vec<_>) = Self::names(root)
-            .into_iter()
-            .partition(|key| is_cache_key(key));
+        let (cached, mut keys): (Vec<_>, Vec<_>) =
+            names.into_iter().partition(|key| is_cache_key(key));
         let left = MAX_LISTED_KEYS.saturating_sub(keys.len());
         keys.extend(cached.into_iter().take(left));
         keys.truncate(MAX_LISTED_KEYS);
@@ -262,6 +308,75 @@ impl Store {
             }
         }
         Ok(())
+    }
+}
+
+impl Private {
+    /// The checks an ordinary save makes, in the same order. The number of
+    /// keys is not among them: there is one, and it takes no room on the card.
+    fn save(&self, value: &[u8], fault: Option<crate::WriteFault>) -> StoreResult {
+        if !is_valid_key(&self.key) {
+            return StoreResult::Denied(StoreError::BadKey);
+        }
+        if value.len() > MAX_STORE_VALUE {
+            return StoreResult::Denied(StoreError::TooFull);
+        }
+        if let Some(fault) = fault {
+            return StoreResult::Denied(fault.error());
+        }
+        let Some(place) = &self.place else {
+            return StoreResult::Denied(StoreError::Unwritable);
+        };
+        match place.save(&self.key, value) {
+            Ok(()) => StoreResult::Saved {
+                key: self.key.clone(),
+            },
+            Err(error) => StoreResult::Denied(crate::persistence::store_error(&error)),
+        }
+    }
+
+    fn load(&self) -> StoreResult {
+        match self
+            .place
+            .as_ref()
+            .map_or(Ok(None), |place| place.load(&self.key))
+        {
+            Ok(value) => StoreResult::Loaded {
+                key: self.key.clone(),
+                value,
+            },
+            Err(_) => StoreResult::Denied(StoreError::Unwritable),
+        }
+    }
+
+    /// Clears the private place, and a file of the same name on the card too.
+    /// The runtime never puts one there, but somebody asking for this to be
+    /// gone means all of it, whoever copied it where.
+    fn forget(&self, root: &Path) -> StoreResult {
+        let cleared = self.place.as_ref().map_or(
+            // Nothing can be said about a place that cannot be reached.
+            Err(StoreError::Unwritable),
+            |place| place.clear().map_err(|_| StoreError::Unwritable),
+        );
+        match (cleared, Store::forget(root, &self.key)) {
+            (Ok(()), on_the_card) => on_the_card,
+            (Err(error), _) => StoreResult::Denied(error),
+        }
+    }
+
+    /// Every key, this one from where it is kept and not from the card.
+    fn list(&self, root: &Path) -> StoreResult {
+        let mut names = Store::names(root);
+        names.retain(|name| *name != self.key);
+        if self
+            .place
+            .as_ref()
+            .is_some_and(|place| place.has(&self.key))
+        {
+            names.push(self.key.clone());
+            names.sort();
+        }
+        Store::listed(names)
     }
 }
 
