@@ -292,6 +292,7 @@ mod tests {
         height: 800.0,
         scale: 1.0,
         dark: false,
+        scripts: true,
         grey: 0,
     };
 

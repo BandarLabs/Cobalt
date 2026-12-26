@@ -10,9 +10,10 @@
 use crate::site::{self, Seen};
 use crate::Settings;
 use kobo_js::clock;
+use kobo_js::watch::Pulse;
 use kobo_page::live::{LivePage, Status};
 use nix::time::{clock_gettime, ClockId};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -63,6 +64,58 @@ const HOLDS: Duration = Duration::from_secs(3);
 pub fn slice() -> Option<Duration> {
     site::PACED.load(Ordering::Relaxed).then_some(SLICE)
 }
+/// When somebody taps the page the next time, in microseconds since the start.
+/// With `TAPS` they do so again and again, soon after each answer.
+static TAP: AtomicU64 = AtomicU64::new(u64::MAX);
+static START: OnceLock<Instant> = OnceLock::new();
+fn tap_at() -> Option<Instant> {
+    let at = TAP.load(Ordering::Relaxed);
+    let start = START.get()?;
+    (at != u64::MAX).then(|| *start + Duration::from_micros(at))
+}
+/// What the page is told by whoever has it run: that somebody wants it.
+pub fn pulse() -> Option<Pulse> {
+    std::env::var_os("TAPS")?;
+    START.get_or_init(clock::now);
+    TAP.store(0, Ordering::Relaxed);
+    pulse_now()
+}
+fn pulse_now() -> Option<Pulse> {
+    START.get()?;
+    Some(Rc::new(|| tap_at().is_some_and(|t| clock::now() >= t)))
+}
+/// How long a tap waits before anybody could have a look at it.
+#[derive(Default)]
+struct Taps {
+    waits: Vec<(Duration, String)>,
+    seed: u64,
+}
+impl Taps {
+    /// The page has done something and can be asked again.
+    fn answer(&mut self, from: Instant, kind: &str, more: &str) {
+        let (Some(at), Some(start), now) = (tap_at(), START.get(), clock::now()) else {
+            return;
+        };
+        // Whoever only waits for something has a look at once.
+        let at = at.max(from);
+        if now < at {
+            return;
+        }
+        let since = (at - *start).as_secs_f64();
+        self.waits
+            .push((now - at, format!("{kind} {more} at {since:.1} s")));
+        self.seed = (self.seed + 1) * 48_271 % 2_147_483_647;
+        let next = now - *start + Duration::from_millis(50 + self.seed % 500);
+        TAP.store(next.as_micros() as u64, Ordering::Relaxed);
+    }
+    fn tell(&mut self) {
+        self.waits.sort_by(|a, b| b.0.cmp(&a.0));
+        println!("{} taps, those that waited the longest:", self.waits.len());
+        for (took, kind) in self.waits.iter().take(8) {
+            println!("  {:.2} s: {kind}", took.as_secs_f64());
+        }
+    }
+}
 /// Nobody looks at a page for longer without doing anything.
 const ENOUGH: Duration = Duration::from_secs(900);
 /// Steps that take longer there are told one by one.
@@ -89,10 +142,12 @@ struct Run<'a> {
     /// The tree and the time when the page was last shown.
     shown: (u64, Instant),
     slept: Duration,
+    taps: Taps,
 }
 impl Run<'_> {
     fn note(&mut self, kind: &'static str, more: &str, from: Instant) {
         let took = clock::now() - from;
+        self.taps.answer(from, kind, more);
         let c = self.kinds.entry(kind).or_default();
         c.times += 1;
         c.took += took;
@@ -106,9 +161,27 @@ impl Run<'_> {
         }
     }
     fn show(&mut self) {
-        let from = clock::now();
-        drop(self.p.scene());
-        self.note("laid out to be shown", "", from);
+        // Whoever taps meanwhile has their answer first, and then it goes on.
+        let mut is_there = false;
+        while !is_there {
+            let from = clock::now();
+            is_there = match pulse_now() {
+                Some(over) => {
+                    let said = Rc::new(Cell::new(false));
+                    let says = said.clone();
+                    let ask = move || {
+                        says.set(says.get() || over());
+                        says.get()
+                    };
+                    self.p.scene_unless(Rc::new(ask)).is_some() || !said.get()
+                }
+                None => {
+                    drop(self.p.scene());
+                    true
+                }
+            };
+            self.note("laid out to be shown", "", from);
+        }
         let from = clock::now();
         drop(self.p.snapshot());
         self.note("copied to be shown", "", from);
@@ -133,6 +206,7 @@ pub fn run(p: &mut LivePage, text: &str, seen: &Rc<RefCell<Seen>>) {
         longest: (Duration::ZERO, 0.0, String::new()),
         shown: (0, began),
         slept: Duration::ZERO,
+        taps: Taps::default(),
     };
     let since = |t: Instant| (t - began).as_secs_f64();
     r.p.read(text);
@@ -240,6 +314,9 @@ pub fn run(p: &mut LivePage, text: &str, seen: &Rc<RefCell<Seen>>) {
     if let Some(before) = after_stop {
         let all = seen.borrow().sent_after(before);
         println!("asked for after its scripts were stopped: {all}");
+    }
+    if !r.taps.waits.is_empty() {
+        r.taps.tell();
     }
     let work = worked().as_secs_f64();
     let there = work * f64::from(TIMES.load(Ordering::Relaxed));

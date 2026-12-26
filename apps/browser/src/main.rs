@@ -415,6 +415,8 @@ struct Browser {
     /// and where the page was before.
     window: Option<(String, String)>,
     under_window: f32,
+    /// The page whose scripts are not to run, as its reader has asked.
+    without_scripts: Option<Url>,
     opening_home: bool,
     zoom: u16,
     scroll_places: std::collections::BTreeMap<String, (u16, u32)>,
@@ -516,6 +518,7 @@ impl Default for Browser {
             rules: rules::Rules::new(),
             window: None,
             under_window: 0.0,
+            without_scripts: None,
             opening_home: !samples_enabled(),
             zoom: 100,
             scroll_places: BTreeMap::default(),
@@ -1014,7 +1017,8 @@ impl Browser {
             return;
         }
         // Plain text needs the engine only for what scripts put there.
-        if sample(url).is_some() || (self.plain && !scripted::wanted(bytes)) {
+        let runs = self.runs_scripts_of(url);
+        if sample(url).is_some() || (self.plain && !(runs && scripted::wanted(bytes))) {
             return;
         }
         let mut page = scripted::Scripted::new(
@@ -1026,6 +1030,7 @@ impl Browser {
             self.kept.clone(),
             std::rc::Rc::clone(&self.blocks_ads),
             said,
+            runs,
         );
         self.page_blocks_ads = self.blocks_ads.get();
         if let Some(note) = kept {
@@ -1046,6 +1051,10 @@ impl Browser {
             self.view = View::Loading(url.clone());
             self.clock.start(context);
         }
+    }
+
+    fn runs_scripts_of(&self, url: &Url) -> bool {
+        self.without_scripts != Some(url.without_fragment())
     }
 
     /// Brings what a form says now to the page's own controls, whose scripts
@@ -4651,17 +4660,18 @@ impl Browser {
             self.view,
             View::Failed(..) | View::Unsupported(..) | View::Loading(_)
         ) {
-            let menu = if matches!(self.view, View::Failed(..)) {
-                menu.button("render-js", "Render with JavaScript")
-            } else {
-                menu
-            };
             return menu
                 .button("edit-address", "Edit address")
                 .button("go-home", "Home")
                 .button("home", "Bookmarks, history and downloads");
         }
-        let menu = menu.button("render-js", "Render with JavaScript");
+        let menu = match &self.loaded {
+            Some(page) if self.runs_scripts_of(&page.url) => {
+                menu.button("scripts", "Render without JavaScript")
+            }
+            Some(_) => menu.button("scripts", "Render with JavaScript"),
+            None => menu,
+        };
         let menu = if matches!(self.view, View::Page)
             && self.loaded.is_some()
             && self.pending.is_none()
@@ -4948,11 +4958,6 @@ impl Browser {
                     .heading(heading)
                     .text(sentence)
                     .secondary(url.to_string());
-                if self.render_target().is_some()
-                    && (*failure == Failure::Refused || self.companion.can_interact(url))
-                {
-                    builder = builder.button("retry-with-js", "Render with JavaScript");
-                }
                 if failure.worth_retrying() {
                     builder = builder.button("retry", "Try again");
                 }
@@ -5270,6 +5275,17 @@ impl KoboApp for Browser {
             }
             return;
         }
+        if action == action_id("scripts") {
+            if self.menu_open && matches!(self.view, View::Page) && self.pending.is_none() {
+                self.menu_open = false;
+                let page = self.loaded.as_ref().map(|page| page.url.without_fragment());
+                self.without_scripts = page.filter(|page| self.runs_scripts_of(page));
+                self.browser_toolbar_action(context, action_id("reload"));
+            }
+            return;
+        }
+        // Nothing on the screen asks a computer for a page any more, since
+        // pages run their scripts here.
         if ((action == action_id("render-js")
             && self.menu_open
             && matches!(self.view, View::Page | View::Failed(..)))

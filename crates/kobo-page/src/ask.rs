@@ -81,7 +81,7 @@ impl Navigation {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     Go(Navigation),
     Reload,
@@ -106,6 +106,9 @@ pub enum Ask {
     /// Something about a connection that stays open. Only a program is asked
     /// that has said it can; see [`crate::shell::Shell::sockets`].
     Socket(Socket),
+    /// Something about what is to be heard. Only a program is asked that has
+    /// said it can; see [`crate::shell::Shell::sound`].
+    Sound(crate::sound::Sound),
 }
 /// What a script wants of a `WebSocket`. The answers go to
 /// [`crate::sockets::tell`].
@@ -186,6 +189,7 @@ impl Part for Asked {
             .iter()
             .filter_map(|a| match a {
                 Ask::Picker(n) | Ask::Show(n) | Ask::Correct(n) => Some(*n),
+                Ask::Sound(s) => Some(s.node()),
                 _ => None,
             })
             .collect()

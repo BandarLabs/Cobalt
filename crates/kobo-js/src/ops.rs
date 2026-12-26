@@ -399,7 +399,10 @@ impl Vm {
                     _ => true,
                 };
                 if !plain {
-                    return self.lookup(start, key, v).map(Got::Value);
+                    self.reads = true;
+                    let r = self.lookup(start, key, v);
+                    self.reads = false;
+                    return r.map(Got::Value);
                 }
             }
             if lazy {

@@ -27,6 +27,7 @@ pub fn kind(vm: &mut Vm, n: NodeId) -> Option<TargetKind> {
         "html" | "body" | "form" | "option" => return None,
         "button" | "summary" => return usable(TargetKind::Press),
         "textarea" => return usable(TargetKind::Entry),
+        "audio" if crate::media::has_bar(p, n) => return Some(TargetKind::Press),
         "select" => return usable(TargetKind::Choice),
         "input" => {
             return match forms::input_type(&p.dom, n) {

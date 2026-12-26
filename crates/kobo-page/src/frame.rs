@@ -1007,6 +1007,12 @@ fn go_as(vm: &mut Vm, n: NodeId, to: Navigation, from: Option<RealmId>, stand: O
         Some(_) => Which::All,
         None => page(vm).options.frames,
     };
+    if popup::of(page(vm), n).is_none() {
+        if let Some(film) = crate::film::embedded(&to.url) {
+            show_made(vm, n, &to.url, Rules::FREE, &film.html());
+            return;
+        }
+    }
     let rules = rules_for(page(vm), n);
     if to.url.starts_with("about:") || which == Which::None {
         let origin = origin_for(vm, n, &to.url, from, rules);
@@ -1084,6 +1090,11 @@ fn is_near(p: &Page, n: NodeId, url: &str) -> bool {
 }
 /// An empty page in place of one that is not fetched.
 fn show_nothing(vm: &mut Vm, n: NodeId, url: &str, rules: Rules) {
+    show_made(vm, n, url, rules, "");
+}
+/// A page of our own in place of the one at an address. It has no scripts, and
+/// to those around it, it is that other one.
+fn show_made(vm: &mut Vm, n: NodeId, url: &str, rules: Rules, html: &str) {
     let origin = origin_for(vm, n, url, None, rules);
     let doc = make(vm, n, url, "text/html", None);
     let rules = Rules {
@@ -1091,7 +1102,7 @@ fn show_nothing(vm: &mut Vm, n: NodeId, url: &str, rules: Rules) {
         ..rules
     };
     put(vm, n, doc, origin, rules);
-    crate::parsing::read_html(vm, doc, "");
+    crate::parsing::read_html(vm, doc, html);
     shown(vm, n);
 }
 fn page_url_of(p: &Page, doc: NodeId) -> Option<String> {

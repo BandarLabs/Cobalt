@@ -46,14 +46,17 @@ pub struct Mark {
 }
 
 /// Lays out what has changed, and tells how large the whole page is. `None`
-/// without fonts to measure text by.
+/// without fonts to measure text by, or when it was broken off.
 pub fn lay_out(vm: &mut Vm) -> Option<[f32; 2]> {
     if !boxes::is_on(page(vm)) {
         return None;
     }
     boxes::refresh(vm);
-    if crate::viewport::needs_more(page(vm)) {
+    if !boxes::is_half_done(page(vm)) && crate::viewport::needs_more(page(vm)) {
         boxes::refresh(vm);
+    }
+    if boxes::is_half_done(page(vm)) {
+        return None;
     }
     let p = page(vm);
     let doc = crate::frame::popup::front_doc(p);
@@ -588,6 +591,15 @@ pub(crate) mod tests {
             b.remove();
             [moved, circle, hidden.closed].join('|')";
         assert_eq!(p.eval(script).unwrap(), "false,,true|,0,|true");
+    }
+    #[test]
+    fn a_drawing_in_a_link_is_as_wide_as_the_height_around_the_link_makes_it() {
+        let mut p = page_of(
+            "<!DOCTYPE html><style>figure { margin: 0 } figure, svg { height: 100% }</style>
+             <div style='display: flex'><div id=d style='height: 60px'><a><figure>
+             <svg viewBox='0 0 166 60'></svg></figure></a></div></div>",
+        );
+        assert_eq!(p.eval("d.offsetWidth").unwrap(), "166");
     }
     #[test]
     fn what_is_in_a_column_is_not_shown_even_if_it_was_before() {

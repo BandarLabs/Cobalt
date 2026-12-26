@@ -785,6 +785,7 @@ impl Flow {
             };
             if !flow.cut {
                 flow.node_mut(id).is_done(Done::InFlow(told, out));
+                flow.gain();
             }
             out
         })
@@ -932,6 +933,7 @@ impl Flow {
         let got = self.lines_seen(id, &ask, got);
         if !self.cut {
             self.node_mut(id).is_done(Done::ByItself(ask, got));
+            self.gain();
         }
         got
     }
@@ -1003,6 +1005,7 @@ impl Flow {
         // Most boxes are only ever asked once.
         asked.reserve_exact(1);
         asked.push((ask, got));
+        self.gain();
         got
     }
     /// The size of the border box along an axis, as far as it is known before

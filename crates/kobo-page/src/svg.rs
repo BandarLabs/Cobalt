@@ -577,6 +577,7 @@ static MORE: &[More] = &[
         ],
         &[
             op("getBBox", 0, |vm, c| {
+                crate::layout::wait_for(vm, crate::layout::What::Boxes)?;
                 let n = this(vm, c)?;
                 let r = shape::bounds(vm, n);
                 Ok(rect::object(vm, r.unwrap_or_default()))

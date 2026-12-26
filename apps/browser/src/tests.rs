@@ -796,7 +796,15 @@ fn a_png(width: u32, height: u32) -> Vec<u8> {
 
 /// Opens a web page with `body` and returns the commands its arrival made.
 fn open_web_page(runner: &mut AppRunner<Browser>, body: &str) -> Vec<kobo_sdk::Command> {
-    runner.app_mut().retry = Some(Url::parse("https://example.com/").unwrap());
+    open_web_page_at(runner, "https://example.com/", body)
+}
+
+fn open_web_page_at(
+    runner: &mut AppRunner<Browser>,
+    address: &str,
+    body: &str,
+) -> Vec<kobo_sdk::Command> {
+    runner.app_mut().retry = Some(Url::parse(address).unwrap());
     runner.action(action_id("retry"));
     runner.task_outcome(
         pending_task(runner),
@@ -5882,30 +5890,13 @@ fn back_preserves_a_short_last_screen_below_the_scroll_limit() {
 }
 
 #[test]
-fn javascript_menu_sends_an_address_with_a_query_to_the_paired_computer() {
+fn the_paired_computer_is_sent_an_address_with_its_query() {
     let mut r = runner(TextScale::Default);
-    let m = r.context().metrics();
-    let button = |r: &AppRunner<Browser>, name: &str| {
-        let l = r
-            .app()
-            .screen(&m)
-            .build()
-            .layout_with(&m, &Chrome::measuring(true));
-        let id = action_id(name);
-        let rect = l
-            .rect_of_action(id)
-            .unwrap_or_else(|| panic!("missing {name}"));
-        assert_eq!(
-            l.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
-            Some(id)
-        );
-    };
     local_page(&mut r, "https://example.org/watch?v=private");
     r.app_mut().companion.configure(Some(
         format!("{}\n192.168.1.9:9331", "x".repeat(44)).as_bytes(),
     ));
     r.action(action_id("browser-more"));
-    button(&r, "render-js");
     let loading = r.action(action_id("render-js"));
     assert!(live_post(&loading).is_none());
     let commands = pairing_reply(&mut r, MAC);
@@ -5924,7 +5915,7 @@ fn javascript_menu_sends_an_address_with_a_query_to_the_paired_computer() {
 }
 
 #[test]
-fn javascript_menu_retries_a_page_that_failed_to_load() {
+fn the_paired_computer_can_be_asked_for_a_page_that_failed_to_load() {
     let mut r = runner(TextScale::Default);
     let m = r.context().metrics();
     let button = |r: &AppRunner<Browser>, name: &str| {
@@ -5950,7 +5941,6 @@ fn javascript_menu_retries_a_page_that_failed_to_load() {
     r.app_mut().view = View::Failed(url.clone(), Failure::Refused);
     button(&r, "browser-more");
     r.action(action_id("browser-more"));
-    button(&r, "render-js");
     r.action(action_id("render-js"));
     pairing_reply(&mut r, MAC);
     assert_eq!(r.app().pending.as_ref().unwrap().url, url);
@@ -6259,7 +6249,7 @@ fn javascript_actions_fit_on_small_and_large_screens() {
             let mut r = AppRunner::with_metrics(Browser::default(), m);
             r.start();
             local_page(&mut r, "https://example.org/");
-            for (press, target) in [("browser-more", "render-js"), ("render-js", "dismiss-js")] {
+            for (press, target) in [("browser-more", "scripts"), ("render-js", "dismiss-js")] {
                 r.action(action_id(press));
                 if press == "render-js" {
                     pairing_reply(&mut r, "");
@@ -7475,6 +7465,39 @@ fn reader_mode_opens_the_article_as_a_book_and_back_returns_to_the_page() {
 }
 
 #[test]
+fn an_article_in_reader_mode_is_saved_when_its_reader_asks_and_not_said_to_be_when_it_is_not() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    let commands = open_web_page(&mut r, &article_for_export());
+    store.pump(&mut r, commands);
+    r.action(action_id("browser-more"));
+    let commands = r.action(action_id("reader-mode"));
+    read_on(&mut r, commands, None);
+    r.action(action_id(kobo_read::action::CONTROLS));
+    let offers = |r: &AppRunner<Browser>, words: &str| {
+        let shown = r.app().downloads.screen(false);
+        format!("{shown:?}").contains(words)
+    };
+    let keep = action_id(kobo_read::action::KEEP);
+    let saved = |store: &Store| {
+        let mut names = store.shelf.keys();
+        names.any(|name| name.starts_with("download-a-season-at-the-shore-"))
+    };
+    assert!(offers(&r, "Save article"));
+    store.full = true;
+    let commands = r.action(keep);
+    store.pump(&mut r, commands);
+    assert!(!saved(&store));
+    assert!(offers(&r, "Could not save this article."));
+    store.full = false;
+    let commands = r.action(keep);
+    store.pump(&mut r, commands);
+    assert!(saved(&store));
+    assert!(offers(&r, "In library"));
+    assert!(r.app().downloads.book.is_open());
+}
+
+#[test]
 fn an_article_in_reader_mode_opens_again_where_it_was_left() {
     let mut store = Store::default();
     let mut r = runner_with(&mut store);
@@ -7506,7 +7529,7 @@ fn reader_mode_is_only_offered_where_there_is_something_to_read() {
         (format!("<title>News</title><h1>News</h1>{listing}"), false),
     ] {
         let mut r = runner(TextScale::Default);
-        open_web_page(&mut r, &html);
+        open_web_page_at(&mut r, "https://example.com/a-story", &html);
         r.action(action_id("browser-more"));
         let metrics = kobo_ui::CLARA_BW_METRICS;
         let layout = r

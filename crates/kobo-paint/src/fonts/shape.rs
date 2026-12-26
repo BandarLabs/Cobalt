@@ -1,14 +1,18 @@
 //! From letters to the shapes of a font, word by word.
 
 use super::matching::holds;
+use super::matching::Span;
 use super::{bundled, signs, Bytes, Shelf, Style, WORDS};
+use kobo_flow::clusters::{self, is_emoji, is_half_flag};
 use kobo_flow::text::draw_near;
 use rustybuzz::script::COMMON;
 use rustybuzz::ttf_parser::Tag;
 use rustybuzz::{Direction, Script, ShapePlan, UnicodeBuffer};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 use unicode_bidi::{BidiInfo, Level};
+use unicode_normalization::UnicodeNormalization;
 use unicode_script::{Script as Of, UnicodeScript};
 
 /// A word as its faces draw it. Lengths are in units of the em.
@@ -64,6 +68,23 @@ struct Item {
     missing: bool,
     /// Small capitals are to be shown.
     small: bool,
+    kind: Kind,
+}
+/// What has to be done to a text before a face gets it.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Plain,
+    /// The face has not all marks of its letters as they are written.
+    Marked,
+    Picture,
+}
+/// Where a sign comes from.
+#[derive(Clone, Copy)]
+struct Choice {
+    candidate: usize,
+    hidden: bool,
+    missing: bool,
+    kind: Kind,
 }
 /// How large capitals are that stand for small ones, in faces that have none.
 /// Their size is in whole pixels of the panel, as all sizes that nobody chose.
@@ -157,6 +178,55 @@ fn is_unseen(c: char) -> bool {
 /// Letters that do not choose a face, as they belong to the one before.
 fn follows(c: char) -> bool {
     matches!(c.script(), Of::Inherited) || is_unseen(c) || matches!(c, '\u{1f3fb}'..='\u{1f3ff}')
+}
+/// Says that a sign is to be a picture as others show it in color, or that it
+/// is to be a plain one like the letters around it.
+const AS_PICTURE: char = '\u{fe0f}';
+const AS_LETTER: char = '\u{fe0e}';
+/// Goes around the number before it and makes a key of it.
+const KEY: char = '\u{20e3}';
+/// Whether a sign is shown as a picture.
+fn is_picture(sign: &str) -> bool {
+    let mut chars = sign.chars();
+    let (first, second) = (chars.next().unwrap_or(' '), chars.next());
+    if second == Some(AS_LETTER) {
+        return false;
+    }
+    if first.is_ascii() {
+        return second == Some(AS_PICTURE) && chars.next() == Some(KEY);
+    }
+    is_emoji(first) || matches!(second, Some(AS_PICTURE | '\u{1f3fb}'..='\u{1f3ff}'))
+}
+/// What is drawn of pictures: all skins have one color here, and the face knows
+/// joined pictures without the signs that only say that they are pictures.
+fn plain_pictures(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let end = at + clusters::end(&text[at..]);
+        let is_left_out = |n: usize, c: char| {
+            matches!(c, AS_PICTURE | AS_LETTER) || (n > 0 && matches!(c, '\u{1f3fb}'..='\u{1f3ff}'))
+        };
+        let all = text[at..end].char_indices();
+        out.extend(all.filter(|c| !is_left_out(c.0, c.1)).map(|c| c.1));
+        at = end;
+    }
+    out
+}
+/// Whether a face can draw a sign with all its marks, written as it is or with
+/// letter and mark in one.
+fn holds_all(letters: &[Span], sign: &str) -> bool {
+    let is_there = |c: char| is_unseen(c) || holds(letters, c.into());
+    sign.chars().all(is_there) || sign.nfc().all(is_there) || sign.nfd().all(is_there)
+}
+/// A text without the marks that a face does not have. One without a shape
+/// would leave a gap behind the letter it goes on.
+fn without_lost_marks(letters: &[Span], text: &str) -> String {
+    let is_there = |c: char| {
+        let is_mark = clusters::extends(c) && !is_unseen(c);
+        !is_mark || holds(letters, c.into()) || c.nfd().all(|p| holds(letters, p.into()))
+    };
+    text.nfc().filter(|&c| is_there(c)).collect()
 }
 /// Scripts written from right to left.
 fn is_leftward_script(s: Script) -> bool {
@@ -325,23 +395,35 @@ impl Shelf {
                 hidden: false,
                 missing: false,
                 small: false,
+                kind: Kind::Plain,
             }];
         }
         let mut items: Vec<Item> = Vec::new();
         // The script of the item, when a letter has told it yet.
         let mut known = false;
-        for (at, c) in text.char_indices() {
-            let end = at + c.len_utf8();
-            if let (true, Some(last)) = (follows(c), items.last_mut()) {
+        let mut at = 0;
+        while at < text.len() {
+            let sign = &text[at..at + clusters::end(&text[at..])];
+            let (from, end) = (at, at + sign.len());
+            at = end;
+            let c = sign.chars().next().unwrap_or(' ');
+            if let (true, Some(last)) = (follows(c) && !is_emoji(c), items.last_mut()) {
                 last.to = end;
                 continue;
             }
             let script = script_of(c);
-            let (candidate, hidden, missing) = self.choose(style, c.into());
+            let choice = self.choose_for(style, sign);
             if let Some(last) = items.last_mut() {
-                let of_last = (last.candidate, last.hidden, last.missing);
-                let is_same = of_last == (candidate, hidden, missing);
+                let is_same = (last.candidate, last.hidden, last.missing)
+                    == (choice.candidate, choice.hidden, choice.missing)
+                    && (last.kind == Kind::Picture) == (choice.kind == Kind::Picture)
+                    // The second letter of one flag and the first of the next
+                    // may look like a flag too.
+                    && !is_half_flag(c);
                 if is_same && script.is_none_or(|s| !known || s == last.script) {
+                    if choice.kind == Kind::Marked {
+                        last.kind = Kind::Marked;
+                    }
                     if let (false, Some(s)) = (known, script) {
                         last.script = s;
                         known = true;
@@ -352,20 +434,93 @@ impl Shelf {
             }
             known = script.is_some();
             items.push(Item {
-                candidate,
+                candidate: choice.candidate,
                 script: script.unwrap_or(COMMON),
-                from: at,
+                from,
                 to: end,
-                hidden,
-                missing,
+                hidden: choice.hidden,
+                missing: choice.missing,
                 small: false,
+                kind: choice.kind,
             });
         }
         items
     }
+    /// The face for a letter with all its marks, or for a picture with all it
+    /// is made of.
+    fn choose_for(&mut self, style: &Style, sign: &str) -> Choice {
+        let c = sign.chars().next().unwrap_or(' ');
+        if is_picture(sign) {
+            if let Some((candidate, hidden)) = self.choose_picture(style, c.into()) {
+                return Choice {
+                    candidate,
+                    hidden,
+                    missing: false,
+                    kind: Kind::Picture,
+                };
+            }
+        }
+        let is = |(candidate, hidden, missing), kind| Choice {
+            candidate,
+            hidden,
+            missing,
+            kind,
+        };
+        let has_marks = sign.chars().skip(1).any(|c| !is_unseen(c));
+        if !has_marks {
+            let one = self.choose(style, c, |l| holds(l, c.into()));
+            // One that no face has may be there in parts.
+            if !one.2 || c < '\u{c0}' || c.nfd().eq([c]) {
+                return is(one, Kind::Plain);
+            }
+        }
+        let all = self.choose(style, c, |l| holds_all(l, sign));
+        if !all.2 {
+            return is(all, Kind::Marked);
+        }
+        // Without its marks a letter still says most of it.
+        let base = c.nfd().next().unwrap_or(c);
+        is(
+            self.choose(style, c, |l| holds(l, c.into()) || holds(l, base.into())),
+            Kind::Marked,
+        )
+    }
+    /// The face for a picture: one that the page brought for it, or ours.
+    fn choose_picture(&mut self, style: &Style, c: u32) -> Option<(usize, bool)> {
+        let mut hidden = false;
+        for (n, x) in style.candidates.iter().enumerate() {
+            let is_for = x.only.as_deref().is_none_or(|o| holds(o, c));
+            if x.stands_in || !is_for {
+                continue;
+            }
+            if let Some(url) = &x.waits {
+                hidden |= x.hides;
+                if !self.trying {
+                    self.want(url);
+                }
+                break;
+            }
+            let file = &self.files[x.file];
+            // The colors of others are not drawn here, and without them their
+            // pictures are empty.
+            let is_of_page = matches!(file.bytes, Bytes::Web(_)) && !file.is_colored;
+            if is_of_page && holds(&file.letters, c) {
+                return Some((n, hidden));
+            }
+        }
+        let file = style.candidates[style.pictures].file;
+        self.wake(file);
+        holds(&self.files[file].letters, c).then_some((style.pictures, hidden))
+    }
     /// The first face that has a letter, and whether it is not to be seen
     /// since one before it is still on its way, and whether no face has it.
-    fn choose(&mut self, style: &Style, c: u32) -> (usize, bool, bool) {
+    fn choose(
+        &mut self,
+        style: &Style,
+        letter: char,
+        has: impl Fn(&[Span]) -> bool,
+    ) -> (usize, bool, bool) {
+        let c = u32::from(letter);
         let (mut hidden, mut waits) = (false, false);
         let mut there = None;
         for (n, x) in style.candidates.iter().enumerate() {
@@ -383,12 +538,16 @@ impl Shelf {
                 continue;
             }
             there = there.or(Some(n));
-            if holds(&self.files[x.file].letters, c) {
+            if n >= style.after_signs && signs::number(letter).is_some() {
+                break;
+            }
+            self.wake(x.file);
+            if has(&self.files[x.file].letters) {
                 return (n, hidden, false);
             }
             // A face further down would give a space the width of its own
             // letters, as one with letters that are all equally wide does.
-            if char::from_u32(c).is_some_and(is_wide_space) {
+            if is_wide_space(letter) {
                 return (n, hidden, true);
             }
         }
@@ -423,11 +582,12 @@ impl Shelf {
             }
         }
         let style = self.styles[n].clone();
-        let bytes: Vec<Bytes> = style
-            .candidates
-            .iter()
-            .map(|c| self.files[c.file].bytes.clone())
-            .collect();
+        // Files of the page are held on to while their faces are open.
+        let of_page = |c: &super::Candidate| match &self.files[c.file].bytes {
+            Bytes::Fixed(_) => None,
+            Bytes::Web(b) => Some(b.clone()),
+        };
+        let bytes: Vec<Option<Rc<[u8]>>> = style.candidates.iter().map(of_page).collect();
         let mut opened: Vec<Option<rustybuzz::Face>> = bytes.iter().map(|_| None).collect();
         for text in words {
             let mut items = self.itemize(&style, text);
@@ -459,24 +619,31 @@ impl Shelf {
                     });
                     continue;
                 }
-                let id = style.candidates[i.candidate].face.0.into();
-                let face: &rustybuzz::Face = match &bytes[i.candidate] {
-                    Bytes::Fixed(b) => {
-                        &*(self.shaper.fixed.entry(id)).or_insert_with(|| open(b, &[]))
-                    }
-                    Bytes::Web(b) => {
+                let from = &style.candidates[i.candidate];
+                let id = usize::from(from.face.0);
+                let file = &self.files[from.file];
+                let face: &rustybuzz::Face = match (&bytes[i.candidate], &file.bytes) {
+                    (Some(b), _) => {
                         let axes = &self.faces[id].axes;
                         &*opened[i.candidate].get_or_insert_with(|| open(b, axes))
                     }
+                    (None, Bytes::Fixed(b)) => {
+                        &*(self.shaper.fixed.entry(id)).or_insert_with(|| open(b, &[]))
+                    }
+                    (None, Bytes::Web(_)) => unreachable!("it was held on to"),
                 };
                 let mut glyphs = Vec::new();
                 let key = (n, id, i.script, leftward, is_forced);
-                let mut text = &text[i.from..i.to];
-                let larger;
+                let mut text = Cow::from(&text[i.from..i.to]);
+                match i.kind {
+                    Kind::Plain => {}
+                    Kind::Marked => text = without_lost_marks(&file.letters, &text).into(),
+                    Kind::Picture => text = plain_pictures(&text).into(),
+                }
                 let mut shrink = 1.0;
                 if i.small && !has_feature(face, b"smcp") {
-                    larger = text.to_uppercase();
-                    (text, shrink) = (&larger, style.small_by);
+                    text = text.to_uppercase().into();
+                    shrink = style.small_by;
                 }
                 let plans = &mut self.shaper.plans;
                 let buffer = &mut self.shaper.buffer;
@@ -486,7 +653,7 @@ impl Shelf {
                     buffer,
                     key,
                     &style,
-                    text,
+                    &text,
                     i,
                     shrink,
                     x,
@@ -513,7 +680,6 @@ impl Shelf {
 /// A box for each letter that no face has. Signs that are put together from
 /// several letters, as many pictures and all flags are, have one box.
 fn boxes(text: &str, usual: f32, mut x: f32, out: &mut Vec<Mark>) -> f32 {
-    let is_half_flag = |c: char| matches!(c, '\u{1f1e6}'..='\u{1f1ff}');
     let (mut joined, mut half) = (false, false);
     for c in text.chars() {
         let goes_on = out.last().is_some() && (follows(c) || joined || (half && is_half_flag(c)));
@@ -580,8 +746,8 @@ fn shape(
     for (k, (info, p)) in infos.iter().zip(shaped.glyph_positions()).enumerate() {
         let next = infos.get(k + 1).map(|i| i.cluster);
         let first = text[info.cluster as usize..].chars().next();
-        // A mark that goes with a letter, and that the face does not have. It
-        // is as if it were not there.
+        // Something that is not seen, and that the face does not have. It is
+        // as if it were not there.
         let is_lost = info.glyph_id == 0 && first.is_some_and(follows);
         // A number stands in the middle of its room.
         let numbers = style.candidates[item.candidate].numbers * shrink;

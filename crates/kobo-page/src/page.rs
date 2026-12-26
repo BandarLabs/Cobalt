@@ -264,7 +264,7 @@ impl Page {
             document: None,
             global: vm.global,
             origin: Origin::Opaque(0),
-            scripting: true,
+            scripting: options.scripting,
             wrappers: Vec::new(),
             lists: crate::lists::Lists::default(),
             token_lists: Vec::new(),

@@ -632,6 +632,10 @@ pub struct Downloads {
     pdf_tail: Vec<u8>,
     /// The article of the page in front, while it is shown as a book.
     article: Option<ReaderMode>,
+    /// The book made of it, for as long as it is open and not saved.
+    unsaved: Option<Book>,
+    /// Its way to the shelf, under this name.
+    saving: Option<(String, kobo_sdk::ShelfUpload)>,
     places: Places,
 }
 enum Deletion {
@@ -687,7 +691,56 @@ impl Downloads {
         }
         article.end(c);
         self.book.close(c);
+        self.unsaved = None;
         self.visible = false;
+        true
+    }
+
+    /// Puts the open article on the shelf, where Books finds it too. It goes
+    /// there piece by piece while its reader reads on.
+    fn keep_article(&mut self, c: &mut kobo_sdk::Context) {
+        let Some(article) = &self.article else {
+            return;
+        };
+        if self.saving.is_some() {
+            return;
+        }
+        let Some(book) = &self.unsaved else {
+            return;
+        };
+        let key = shelf_name(article.address(), &book.title);
+        let mut upload = kobo_sdk::ShelfUpload::new(key.clone(), book.epub.clone());
+        upload.start(c);
+        self.saving = Some((key, upload));
+        self.book.offer_keeping(true);
+    }
+
+    /// Hears how far that is. False when the answer is about something else.
+    fn article_saved(
+        &mut self,
+        c: &mut kobo_sdk::Context,
+        name: &str,
+        result: &kobo_sdk::StoreResult,
+    ) -> bool {
+        let Some((key, upload)) = &mut self.saving else {
+            return false;
+        };
+        if name != key {
+            return false;
+        }
+        match upload.advance(c, result) {
+            kobo_sdk::ShelfProgress::Done => {
+                self.saving = None;
+                self.unsaved = None;
+            }
+            kobo_sdk::ShelfProgress::Failed(_) => {
+                self.saving = None;
+                self.book.offer_keeping(false);
+                self.book
+                    .say("Could not save this article. Check the available space.");
+            }
+            _ => {}
+        }
         true
     }
 
@@ -703,14 +756,16 @@ impl Downloads {
         match article.task(c, id, outcome) {
             Step::Elsewhere => return false,
             Step::Waiting => {}
-            Step::Ready(epub) => {
+            Step::Ready(made) => {
                 let memory = self.places.of(article.address());
                 if self
                     .book
-                    .open_bytes(c, "article.epub", &epub, memory)
+                    .open_bytes(c, "article.epub", &made.epub, memory)
                     .is_ok()
                 {
                     self.book.set_web_source(&article.address().to_string());
+                    self.book.offer_keeping(false);
+                    self.unsaved = Some(made);
                 } else {
                     article.refuse("Cobalt could not open this article.");
                 }
@@ -794,21 +849,7 @@ impl Downloads {
         let url = address.without_fragment();
         match book {
             Ok(book) => {
-                let id = kobo_article::identifier(&url.to_string(), None);
-                let stem: String = book
-                    .title
-                    .split_whitespace()
-                    .flat_map(|word| {
-                        word.chars()
-                            .filter(char::is_ascii_alphanumeric)
-                            .map(|c| c.to_ascii_lowercase())
-                            .chain(std::iter::once('-'))
-                    })
-                    .take(23)
-                    .collect();
-                let stem = stem.trim_matches('-');
-                let label = if stem.is_empty() { "article" } else { stem };
-                t.key = format!("download-{label}-{}.epub", &id[id.len() - 16..]);
+                t.key = shelf_name(&url, &book.title);
                 t.article = Some(book.title);
                 t.phase = Phase::Saving;
                 let mut upload = kobo_sdk::ShelfUpload::new(t.key.clone(), book.epub);
@@ -1151,6 +1192,10 @@ impl Downloads {
             return true;
         }
         if self.book.is_open() {
+            if a == action_id(kobo_read::action::KEEP) {
+                self.keep_article(c);
+                return true;
+            }
             if a == action_id("download-cancel") && self.book.preparing_cover() {
                 self.book.close(c);
                 return true;
@@ -1306,7 +1351,7 @@ impl Downloads {
         name: &str,
         result: &kobo_sdk::StoreResult,
     ) -> bool {
-        if self.deleted(c, name, result) {
+        if self.deleted(c, name, result) || self.article_saved(c, name, result) {
             return true;
         }
         let Some(t) = &self.transfer else {
@@ -1586,9 +1631,28 @@ const UNAVAILABLE: &str =
     "The complete page is unavailable. Use Send to Kobo on your computer for this article.";
 
 /// An article made into a book, here or on the paired computer.
-struct Book {
-    title: String,
-    epub: Vec<u8>,
+pub(crate) struct Book {
+    pub(crate) title: String,
+    pub(crate) epub: Vec<u8>,
+}
+
+/// The name an article has on the shelf. The same page always has the same, so
+/// that saving it again replaces it.
+fn shelf_name(address: &Url, title: &str) -> String {
+    let id = kobo_article::identifier(&address.without_fragment().to_string(), None);
+    let stem: String = title
+        .split_whitespace()
+        .flat_map(|word| {
+            word.chars()
+                .filter(char::is_ascii_alphanumeric)
+                .map(|c| c.to_ascii_lowercase())
+                .chain(std::iter::once('-'))
+        })
+        .take(23)
+        .collect();
+    let stem = stem.trim_matches('-');
+    let label = if stem.is_empty() { "article" } else { stem };
+    format!("download-{label}-{}.epub", &id[id.len() - 16..])
 }
 
 fn article(page: &super::Loaded, colour: bool) -> Result<Book, String> {

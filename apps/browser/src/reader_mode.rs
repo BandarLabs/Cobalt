@@ -4,8 +4,8 @@
 //! article is found in the page, its pictures are fitted to the panel, and the
 //! two are bound into an EPUB that Cobalt's reader opens. So an article reads
 //! the same whether the computer sent it or not, with the reader's type, its
-//! sizes, its contents and its marks. Nothing is saved: that is what Export to
-//! Reader is for.
+//! sizes, its contents and its marks. Nothing is saved until its reader asks for
+//! it, and then the very book that is open is.
 //!
 //! The page is taken as its scripts have left it, since many put the article
 //! there. Finding the article and fitting a picture each keep the processor
@@ -17,8 +17,10 @@ use std::time::{Duration, Instant};
 
 use kobo_article::{Draft, Options, Refusal};
 use kobo_sdk::{Context, ScreenBuilder, Task, TaskId, TaskOutcome};
+use kobo_ui::{FontSize, PictureHandle, Rect, TilePicture};
 use kobo_web_document::{Block, Document, Inline, Url};
 
+use crate::downloads::Book;
 use crate::image_supply::ImageSupply;
 
 /// The most pictures one article is given.
@@ -29,6 +31,9 @@ const ALL_PICTURES: usize = 8 * 1024 * 1024;
 /// How long the article waits for its pictures. Whoever asked for it wants to
 /// read, and it is whole without those that are late.
 const PATIENCE: Duration = Duration::from_secs(12);
+/// How long one dot stays black while an article is made. Faster than this and
+/// the panel is still drawing the last one.
+const BEAT: Duration = Duration::from_millis(800);
 /// For how many articles the place is remembered while Browse is open.
 const PLACES: usize = 32;
 
@@ -93,6 +98,83 @@ fn count(content: &[Inline], in_link: bool, all: &mut usize, linked: &mut usize)
     }
 }
 
+/// What it says under the dots.
+const SAID: &str = "Processing";
+
+/// Three dots that turn black one after another, as those under the logo do
+/// while Cobalt starts. A still page would look as if Browse had stopped.
+struct Dots {
+    picture: Option<TilePicture>,
+    black: usize,
+    since: Instant,
+}
+
+impl Dots {
+    const HANDLE: PictureHandle = PictureHandle(0x7fff_0005);
+
+    fn new(context: &mut Context) -> Self {
+        let mut this = Self {
+            picture: None,
+            black: 0,
+            since: Instant::now(),
+        };
+        this.draw(context);
+        this
+    }
+
+    /// Goes on to the next dot when this one has been black long enough.
+    fn beat(&mut self, context: &mut Context) {
+        if self.since.elapsed() >= BEAT {
+            self.black = (self.black + 1) % kobo_ui::LOADING_DOTS;
+            self.since = Instant::now();
+            self.draw(context);
+        }
+    }
+
+    fn draw(&mut self, context: &mut Context) {
+        // The dots go by the width of the panel, so they are drawn on one of
+        // that width and cut out.
+        let width = context.metrics().width.max(1);
+        let (wide, line) = kobo_ui::measure_text(SAID, FontSize::Caption);
+        let dots = width / 20;
+        let height = dots + line;
+        let (Ok(across), Ok(down)) = (usize::try_from(width), usize::try_from(height)) else {
+            return;
+        };
+        let mut surface = kobo_ui::Surface::new(across, down);
+        let area = |y, height| Rect {
+            x: 0,
+            y,
+            width,
+            height,
+        };
+        let row = kobo_ui::draw_loading(&mut surface, area(0, dots), self.black);
+        kobo_ui::draw_text(
+            &mut surface,
+            SAID,
+            (width - wide) / 2,
+            dots,
+            FontSize::Caption,
+            kobo_ui::tone::MUTED,
+            area(dots, line),
+        );
+        // Some paper around it, so that no edge of a dot or a letter is cut.
+        let around = row.height;
+        let left = (row.x.min((width - wide) / 2) - around)
+            .max(0)
+            .unsigned_abs() as usize;
+        let right = across - left;
+        let grey: Vec<u8> = surface
+            .pixels
+            .chunks(across)
+            .flat_map(|line| &line[left..right])
+            .copied()
+            .collect();
+        let cut = u32::try_from(right - left).unwrap_or(1);
+        self.picture = context.put_picture(Self::HANDLE, cut, height.unsigned_abs(), grey);
+    }
+}
+
 /// How far an article has come.
 enum Stage {
     /// The page has yet to be searched for it.
@@ -113,7 +195,7 @@ pub(crate) enum Step {
     Elsewhere,
     Waiting,
     /// This is it, for the reader to open.
-    Ready(Vec<u8>),
+    Ready(Book),
 }
 
 pub(crate) struct ReaderMode {
@@ -124,6 +206,7 @@ pub(crate) struct ReaderMode {
     /// A moment for the panel between two pieces of work, or the wait for
     /// pictures that are late.
     rest: Option<TaskId>,
+    dots: Dots,
     until: Instant,
 }
 
@@ -143,6 +226,7 @@ impl ReaderMode {
             },
             pictures: ImageSupply::with_limits(PICTURES, PICTURE_BYTES, ALL_PICTURES),
             rest: None,
+            dots: Dots::new(context),
             until: Instant::now(),
         };
         this.rest_for(context, 0);
@@ -197,6 +281,7 @@ impl ReaderMode {
     }
 
     fn go_on(&mut self, context: &mut Context, rested: bool) -> Step {
+        self.dots.beat(context);
         match std::mem::replace(&mut self.stage, Stage::Open) {
             Stage::Page(html) if rested => {
                 match kobo_article::draft(&html, &self.url.to_string()) {
@@ -217,9 +302,7 @@ impl ReaderMode {
                 } else {
                     self.stage = Stage::Fetching(draft);
                     if self.rest.is_none() {
-                        let left = self.until.saturating_duration_since(Instant::now());
-                        let left = u32::try_from(left.as_secs()).unwrap_or(0);
-                        self.rest_for(context, left + 1);
+                        self.rest_for(context, 1);
                     }
                 }
             }
@@ -232,7 +315,12 @@ impl ReaderMode {
                     self.rest_for(context, 0);
                 } else {
                     match draft.finish(&self.options) {
-                        Ok(book) => return Step::Ready(book.epub),
+                        Ok(book) => {
+                            return Step::Ready(Book {
+                                title: book.title,
+                                epub: book.epub,
+                            })
+                        }
                         Err(refusal) => self.refuse(&said(&refusal)),
                     }
                 }
@@ -266,10 +354,12 @@ impl ReaderMode {
                 .text(reason)
                 .button("leave-reader-mode", "Back to page");
         }
-        screen
-            .heading("Preparing article")
-            .secondary(self.url.host())
-            .button("leave-reader-mode", "Cancel")
+        let screen = screen.fill();
+        match self.dots.picture {
+            Some(dots) => screen.unframed_picture(dots, 15),
+            None => screen.secondary(SAID),
+        }
+        .fill()
     }
 }
 

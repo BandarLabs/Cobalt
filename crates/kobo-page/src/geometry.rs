@@ -10,7 +10,7 @@ use crate::conv::{self, this_document, this_element};
 use crate::idl::{
     self, illegal_this, need, op, ro, rw, single, this_single, Attr, Interface, Method, INTERFACE,
 };
-use crate::layout;
+use crate::layout::{self, What};
 use crate::page::{page, wrap, wrap_or_null, Page};
 use crate::rect::Rect;
 use crate::ui::{self, Ui};
@@ -119,6 +119,7 @@ const ATTRS: &[Attr] = &[
 ];
 const METHODS: &[Method] = &[
     op("getClientRects", 0, |vm, c| {
+        layout::wait_for(vm, What::Boxes)?;
         let n = this_element(vm, c)?;
         let own = ask(vm, |b, p| b.has_box(n).then(|| b.rects(p, n)));
         let all = match own.flatten() {
@@ -128,12 +129,14 @@ const METHODS: &[Method] = &[
         Ok(rect_list(vm, &all))
     }),
     op("getBoundingClientRect", 0, |vm, c| {
+        layout::wait_for(vm, What::Boxes)?;
         let n = this_element(vm, c)?;
         let r = box_of(vm, n).unwrap_or_default();
         Ok(crate::rect::object(vm, r))
     }),
     op("checkVisibility", 0, is_visible),
     op("scrollIntoView", 0, |vm, c| {
+        layout::wait_for(vm, What::Boxes)?;
         idl::promised(vm, |vm| {
             let n = this_element(vm, c)?;
             let (rest, only_nearest) = scroll::wanted_rest(vm, c)?;
@@ -145,6 +148,7 @@ const METHODS: &[Method] = &[
         })
     }),
     op("scrollIntoViewIfNeeded", 0, |vm, c| {
+        layout::wait_for(vm, What::Boxes)?;
         let n = this_element(vm, c)?;
         let v = c.arg(vm, 0);
         let rest = match c.argc == 0 || vm.truthy(v) {
@@ -164,6 +168,7 @@ const METHODS: &[Method] = &[
 /// `checkVisibility()`: whether there is a box, and if asked for, whether it
 /// can be seen.
 fn is_visible(vm: &mut Vm, c: &Call) -> Res<Value> {
+    layout::wait_for(vm, What::Styles)?;
     let n = this_element(vm, c)?;
     let options = c.arg(vm, 0);
     let mut flag = |names: [&str; 2]| -> Res<bool> {
@@ -196,12 +201,14 @@ fn is_visible(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 /// Without a layout only the page itself is ever scrolled.
 fn scroll(vm: &mut Vm, c: &Call) -> Res<Value> {
+    layout::wait_for(vm, What::Boxes)?;
     idl::promised(vm, |vm| {
         scroll_now(vm, c)?;
         Ok(scroll::done(vm))
     })
 }
 fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
+    layout::wait_for(vm, What::Boxes)?;
     let n = this_element(vm, c)?;
     if !layout::is_there(page(vm)) {
         if root(page(vm)) == Some(n) {
@@ -219,6 +226,7 @@ fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
     Ok(())
 }
 fn scrolled(vm: &mut Vm, c: &Call) -> Res<Value> {
+    layout::wait_for(vm, What::Boxes)?;
     let n = this_element(vm, c)?;
     layout::refresh_for_script(vm);
     let p = page(vm);
@@ -230,6 +238,7 @@ fn scrolled(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(Value::num(if c.data == 0 { at.0 } else { at.1 }))
 }
 fn scroll_to_side(vm: &mut Vm, c: &Call) -> Res<Value> {
+    layout::wait_for(vm, What::Boxes)?;
     let n = this_element(vm, c)?;
     let v = c.arg(vm, 0);
     let x = vm.to_number(v)?;
@@ -252,12 +261,14 @@ fn scroll_to_side(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 fn edge(vm: &mut Vm, c: &Call) -> Res<Value> {
+    layout::wait_for(vm, What::Boxes)?;
     let n = this_element(vm, c)?;
     let r = ask(vm, |b, p| b.client(p, n)).unwrap_or_default();
     Ok(Value::num(r[c.data as usize].round()))
 }
 /// Width and height of what is seen of an element, and of all that is in it.
 fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
+    layout::wait_for(vm, What::Boxes)?;
     let n = this_element(vm, c)?;
     let is_page = matches!(scroll::pane_of(page(vm), n), Some(Pane::Window(_)));
     let doc = page(vm).dom.node(n).doc;
@@ -351,6 +362,7 @@ fn offset_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
         })
 }
 fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
+    layout::wait_for(vm, What::Boxes)?;
     let n = this_element(vm, c)?;
     if layout::own(page(vm)).is_none() {
         let r = box_of(vm, n).unwrap_or_default();
@@ -395,6 +407,7 @@ pub static VISUAL_VIEWPORT: Interface = Interface {
     ..INTERFACE
 };
 fn in_view(vm: &mut Vm, c: &Call) -> Res<Value> {
+    layout::wait_for(vm, What::Boxes)?;
     this_single(vm, c, &VISUAL_VIEWPORT)?;
     let p = page(vm);
     let (view, at) = (layout::viewport(p), p.part::<Ui>().scroll);
@@ -443,6 +456,7 @@ pub fn is_over(vm: &mut Vm, n: NodeId, (x, y): (f64, f64)) -> bool {
 }
 /// The elements at a place in view, the topmost first.
 fn at_point(vm: &mut Vm, c: &Call) -> Res<Vec<NodeId>> {
+    layout::wait_for(vm, What::Boxes)?;
     let root = crate::conv::this_node(vm, c)?;
     let doc = page(vm).dom.node(root).doc;
     need(vm, c, 2)?;
@@ -516,11 +530,13 @@ fn seen_from(vm: &mut Vm, root: NodeId, all: Vec<NodeId>) -> Vec<NodeId> {
 
 const RANGE_METHODS: &[Method] = &[
     op("getClientRects", 0, |vm, c| {
+        layout::wait_for(vm, What::Boxes)?;
         let r = crate::range::this(vm, c)?.get();
         let all = range_rects(vm, r);
         Ok(rect_list(vm, &all))
     }),
     op("getBoundingClientRect", 0, |vm, c| {
+        layout::wait_for(vm, What::Boxes)?;
         let r = crate::range::this(vm, c)?.get();
         let all = range_rects(vm, r);
         let r = crate::boxes::query::joined(&all);

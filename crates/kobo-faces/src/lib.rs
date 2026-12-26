@@ -38,3 +38,24 @@ faces! {
     NOTO_SANS_TAMIL_REGULAR = "indic/NotoSansTamil-Regular.ttf",
     NOTO_SANS_TELUGU_REGULAR = "indic/NotoSansTelugu-Regular.ttf",
 }
+/// Faces for emoji, signs and the scripts that few pages need, in the packed
+/// form of the web (WOFF 2). They are unpacked when a page first has a letter
+/// of theirs; `NOTO-SUBSETS.md` beside them says what is in each.
+pub mod packed {
+    faces! {
+        EMOJI = "world/CobaltEmoji.woff2",
+        ETHIOPIC = "world/CobaltEthiopic.woff2",
+        HANGUL = "world/CobaltHangul.woff2",
+        HANZI = "world/CobaltHanzi.woff2",
+        KHMER = "world/CobaltKhmer.woff2",
+        MATHS = "world/CobaltMaths.woff2",
+        MYANMAR = "world/CobaltMyanmar.woff2",
+        ODIA = "world/CobaltOdia.woff2",
+        SIGNS = "world/CobaltSigns.woff2",
+        SINHALA = "world/CobaltSinhala.woff2",
+        SYRIAC = "world/CobaltSyriac.woff2",
+        TEXT = "world/CobaltText.woff2",
+        THAI = "world/CobaltThai.woff2",
+        TIBETAN = "world/CobaltTibetan.woff2",
+    }
+}

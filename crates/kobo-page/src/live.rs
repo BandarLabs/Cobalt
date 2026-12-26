@@ -68,6 +68,9 @@ pub struct Options {
     /// of a line, and nothing for a language that is not known. It is asked
     /// once for each word, for pages that want `hyphens: auto`.
     pub hyphens: Option<kobo_flow::Hyphens>,
+    /// Whether scripts of the page run at all. Without them it is read as by a
+    /// browser that knows none, with what stands in its `noscript`.
+    pub scripting: bool,
     /// `<meta name=viewport>` has its say: a page made for a wide window gets
     /// one, and [`LivePage::zoom`] says how much smaller it is shown.
     pub small_screen: bool,
@@ -134,6 +137,7 @@ impl Default for Options {
             fonts: None,
             book: None,
             hyphens: None,
+            scripting: true,
             small_screen: false,
             frames: Frames::default(),
             popups: false,
@@ -321,10 +325,11 @@ impl LivePage {
         if let Some(language) = options.languages.first() {
             vm.locale = language.as_str().into();
         }
+        let scripting = options.scripting;
         let mut p = Page::new(&mut vm, options, net);
         crate::boxes::set(&mut p, fonts);
         let doc = p.dom.make_document(kobo_dom::DocumentData {
-            has_window: true,
+            has_window: scripting,
             registry: kobo_dom::PAGE_REGISTRY,
             declarative_shadows: true,
             ..crate::document::blank_html(url)
@@ -413,7 +418,9 @@ impl LivePage {
     fn go_on(&mut self) -> bool {
         if self.is_aside() {
             let slice = self.page().options.slice;
-            self.go_on_for(slice);
+            if !self.goes_on_with_layout(slice) {
+                self.go_on_for(slice);
+            }
             return true;
         }
         let Some(next) = self.due.pop_front() else {
@@ -424,6 +431,23 @@ impl LivePage {
         next(self);
         let new = std::mem::replace(&mut self.due, after);
         self.due.extend(new);
+        true
+    }
+    /// Does more of what the script that was put aside waits for, if that is
+    /// the layout of the page.
+    fn goes_on_with_layout(&mut self, slice: Option<Duration>) -> bool {
+        if !crate::layout::is_begun(&mut self.vm) {
+            return false;
+        }
+        let from = clock::now();
+        crate::layout::step(&mut self.vm, slice.map(|s| from + s));
+        // The script would have to answer for that time as well if it had
+        // waited for it.
+        let took = clock::now() - from;
+        self.used += took;
+        if self.in_frame {
+            self.frame_took += took;
+        }
         true
     }
     fn go_on_for(&mut self, slice: Option<Duration>) {
@@ -483,6 +507,7 @@ impl LivePage {
     ) -> Option<T> {
         let mark = self.vm.mark();
         let start = clock::now();
+        crate::layout::wait_no_more(&mut self.vm);
         let patience = page(&mut self.vm).options.patience;
         let left = (patience * PIECES).saturating_sub(used).min(patience);
         self.vm.set_deadline(Some(start + left));
@@ -922,6 +947,25 @@ impl LivePage {
         }
         self.on_node(node, true, |vm, n| crate::ui::tap(vm, n, (0.0, 0.0)))
     }
+    /// How the sound is doing that the page asked for in
+    /// [`crate::ask::Ask::Sound`]. What the element is that plays it need not
+    /// be in the document.
+    pub fn heard(&mut self, node: u32, how: crate::sound::Heard) {
+        let Some(n) = kobo_dom::NodeId::from_raw(node) else {
+            return;
+        };
+        self.later(move |p| {
+            if p.stopped || p.page().dom.is_free(node) {
+                return;
+            }
+            _ = p.turn(|vm| {
+                crate::windows::in_realm_of(vm, n, |vm| {
+                    crate::media::heard(vm, n, how);
+                    Ok(())
+                })
+            });
+        });
+    }
     /// Somebody entered this in the control with this number.
     pub fn fill(&mut self, node: u32, entry: &crate::fill::Entry) -> bool {
         let entry = entry.clone();
@@ -1076,6 +1120,7 @@ impl LivePage {
         if self.stopped {
             self.silently(|vm| _ = crate::image::look_near(vm));
         }
+        crate::image::seen(&mut self.vm);
         // Scripts may have put other pictures there since the last one.
         crate::image::hurry(&mut self.vm);
         Some(std::rc::Rc::new(scene))
@@ -1133,6 +1178,15 @@ impl LivePage {
     pub fn pictures(&mut self) -> (bool, usize) {
         let news = crate::scene::pictures::has_news(&mut self.vm);
         (news, crate::scene::pictures::waiting(&mut self.vm))
+    }
+    /// Whether the last scene has a hole on the screen in front that a picture
+    /// can fill by now: when `all` is asked for, only once no other picture is
+    /// on its way there.
+    pub fn can_fill_the_screen(&mut self, all: bool) -> bool {
+        match all {
+            true => crate::image::has_filled_the_screen(&mut self.vm),
+            false => crate::image::has_filled(&mut self.vm),
+        }
     }
     /// The bytes of the files and the pixels that are kept of pictures.
     pub fn picture_bytes(&mut self) -> usize {

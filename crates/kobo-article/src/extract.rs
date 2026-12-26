@@ -845,6 +845,33 @@ fn keep_video_stills(document: &Document) {
     }
 }
 
+/// Raises the marks of footnotes that a page raises with its style sheet only.
+///
+/// Such a mark is a bare number in a link to a place further down, and without
+/// the sheet it reads as part of the word before it. The number at the note
+/// itself has no text before it and stays as it is.
+fn raise_footnote_marks(document: &Document) {
+    for link in document.select(r##"a[href*="#"]"##).nodes() {
+        let mark = link.text();
+        let mark = mark.trim().trim_matches(['[', ']']);
+        let is_mark = !mark.is_empty()
+            && mark.len() <= 3
+            && (mark.bytes().all(|b| b.is_ascii_digit()) || matches!(mark, "*" | "†" | "‡"));
+        let follows_text = link
+            .prev_sibling()
+            .is_some_and(|before| !before.text().trim().is_empty());
+        let named = link.attr("class").is_some_and(|c| c.contains("footnote"))
+            || link.attr("id").is_some_and(|id| id.contains("fn"));
+        let is_raised = !link.element_children().is_empty()
+            || link
+                .parent()
+                .is_some_and(|parent| parent.node_name().as_deref() == Some("sup"));
+        if is_mark && follows_text && named && !is_raised {
+            link.wrap_html("<sup></sup>");
+        }
+    }
+}
+
 /// Gives an `img` that names no source of its own the list its `picture`
 /// offers.
 ///
@@ -1563,6 +1590,7 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     part_at_double_breaks(&document);
     adopt_picture_sources(&document);
     keep_video_stills(&document);
+    raise_footnote_marks(&document);
     let deks = find_deks(&document);
     let headlines = find_headlines(&document);
     drop_named_notes(&document);
@@ -1965,6 +1993,24 @@ mod tests {
         );
         assert_eq!(images[0].attr("alt").as_deref(), Some("A harbour at dawn"));
         assert_eq!(document.select("video").length(), 2);
+    }
+
+    #[test]
+    fn a_footnote_mark_is_raised_and_the_number_at_its_note_is_not() {
+        let html = r##"<html><body><p id="a">Carbon<a class="footnote-anchor" href="#footnote-1">1</a>. It <a id="fnref2" href="#fn2">[2]</a> and <sup><a class="footnote" href="#n3">3</a></sup> in <a href="#1984">19</a>.</p><div><a class="footnote-number" href="#footnote-anchor-1">1</a><p>A note.</p></div></body></html>"##;
+        let document = Document::from(html);
+        raise_footnote_marks(&document);
+        let raised: Vec<String> = document
+            .select("sup")
+            .nodes()
+            .iter()
+            .map(|mark| mark.text().to_string())
+            .collect();
+        assert_eq!(raised, ["1", "[2]", "3"]);
+        assert_eq!(
+            document.select("#a").text().as_ref(),
+            "Carbon1. It [2] and 3 in 19."
+        );
     }
 
     #[test]

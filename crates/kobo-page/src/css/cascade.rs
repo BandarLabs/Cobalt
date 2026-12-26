@@ -150,6 +150,8 @@ pub struct Styles {
     pub(super) trees: HashMap<NodeId, Tree>,
     pub(super) usual: Option<Rc<Index>>,
     pub(super) in_quirks: Option<Rc<Index>>,
+    /// Rules for single sites, by their numbers in [`crate::mending`].
+    pub(super) mended: Vec<(usize, Rc<Index>)>,
     /// What is known of the elements that are in a document.
     pub(super) kept: QuickMap<NodeId, Kept>,
     /// The same of others, which any change forgets.
@@ -176,6 +178,8 @@ pub struct Styles {
     read: HashMap<(Prop, String), Option<Rc<decl::Set>>>,
     /// Work that a script was ended in.
     pub(super) owed: Option<Owed>,
+    /// Set while somebody looks at the page as it was a moment ago.
+    pub(super) glance: Option<Glance>,
     pub(super) questions: Option<Rc<QuickMap<usize, Question>>>,
     /// What lies over the page.
     pub(super) top: Vec<NodeId>,
@@ -731,10 +735,58 @@ pub fn plain(vm: &mut Vm, k: Key, p: u16) -> Option<Rc<str>> {
         _ => None,
     }
 }
+/// A look at the page as it was, which ends with it as it is now. A change to
+/// the outermost element may give all others new rules, twice in such a look,
+/// though only a few are asked for. The rest keep theirs, as those are right
+/// again by the end.
+pub(super) struct Glance {
+    asked: HashSet<NodeId>,
+    /// Elements that may have had other rules then, and nobody asked.
+    spared: HashSet<NodeId>,
+    is_over: bool,
+}
+impl Glance {
+    /// Leaves out those whose rules need not be looked for.
+    pub fn sift(&mut self, suspects: &mut Vec<NodeId>) {
+        if self.is_over {
+            // An element of which nothing was known came to its rules on the
+            // way, so it is not among the spared and gets new ones here.
+            return suspects.retain(|n| !self.spared.contains(n));
+        }
+        suspects.retain(|n| {
+            let is_asked = self.asked.contains(n);
+            if !is_asked {
+                self.spared.insert(*n);
+            }
+            is_asked
+        });
+    }
+}
+/// The tree is about to be what it was, and only these elements will be asked
+/// for their styles until [`looked_back`]. All has to be up to date.
+pub(super) fn look_back(vm: &mut Vm, of: impl Iterator<Item = NodeId>) {
+    let mut asked = HashSet::new();
+    for n in of {
+        // What they inherit comes from those around them.
+        let mut at = Some((n, 0));
+        while let Some(k) = at.filter(|k| asked.insert(k.0)) {
+            at = above(vm, k);
+        }
+    }
+    styles(vm).glance = Some(Glance {
+        asked,
+        spared: HashSet::new(),
+        is_over: false,
+    });
+}
 /// The tree is again what it was at this version, after somebody has looked at
 /// what styles it had before.
 pub(super) fn looked_back(vm: &mut Vm, version: u64) {
+    if let Some(g) = &mut styles(vm).glance {
+        g.is_over = true;
+    }
     fresh(vm);
+    styles(vm).glance = None;
     page(vm).dom.version = version;
     styles(vm).of.0 = version;
 }
@@ -888,7 +940,7 @@ fn customs(vm: &mut Vm, k: Key) -> Rc<Customs> {
             let (outer, env) = outer_env(vm, k);
             let said = customs_in(vm, &d.group);
             let known = registered(vm, k);
-            if known.list.is_empty() {
+            if says_none_of(&said.hits, &known) {
                 let own = by_rules(vm, &said, up.as_ref(), &known, &env);
                 d.customs.replace(Some(own.clone()));
                 return own;
@@ -926,6 +978,15 @@ pub(super) struct Made {
 /// So many different places are told apart for each group of rules.
 const RECIPES: usize = 16;
 
+/// Whether none of the custom properties in these rules has a type.
+fn says_none_of(hits: &[Hit], known: &Known) -> bool {
+    let is_free = |d: &Decl| match &d.name {
+        Name::Custom(n) => known.find(n).is_none(),
+        _ => true,
+    };
+    let mut hits = hits.iter();
+    known.list.is_empty() || hits.all(|h| h.source.with(|b| b.list.iter().all(is_free)))
+}
 /// The custom properties of an element where none has a type. Many pages say
 /// hundreds of them anew for every element by one rule, so what that comes to
 /// is worked out once for all that agree in what it hangs on.
@@ -981,7 +1042,8 @@ fn by_steady(
             return own.clone();
         }
     }
-    let further = |n: &str| up.and_then(|u| u.get(n));
+    let bare = Customs::within(up, known);
+    let further = |n: &str| bare.get(n);
     let s = styles(vm);
     let recipes = s.made.get(&Rc::as_ptr(said)).map(|m| &m.recipes);
     let fits = |r: &&Recipe| r.asked.iter().all(|(n, v)| further(n) == *v);
@@ -1764,28 +1826,37 @@ mod tests {
         // of what it asks for, and by elements that add their own.
         let css = ".s{--w:var(--u);--v:calc(var(--w) + 1px);--k:7px;--n:inherit;--c:var(--d);--d:var(--e,3px)}
             p{width:var(--w);height:var(--v);margin-left:var(--n,9px);padding-left:var(--c)}";
-        let html = format!(
-            "<!DOCTYPE html><style>{css}</style>
+        // Some of the others have a type, or one that is asked for has.
+        let types = [
+            "",
+            "@property --other{syntax:'*';inherits:true}",
+            "@property --u{syntax:'<length>';inherits:true;initial-value:0px}",
+            "@property --e{syntax:'<length>';inherits:false;initial-value:3px}",
+        ];
+        for (typed, last) in types.iter().zip(["4px", "4px", "4px", "3px"]) {
+            let html = format!(
+            "<!DOCTYPE html><style>{typed}{css}</style>
              <div style='--u:10px;--n:1px'><p class=s id=a>a</p><p class=s id=b style='--u:50px'>b</p></div>
              <div style='--u:20px;--e:4px'><p class=s id=c>c</p><p class=s id=d style='--k:1px;--z:2px'>d</p></div>
              <div style='--u:10px;--n:1px;--other:2px'><p class=s id=e>e</p>
              <p class=s id=f style='--z:var(--w);width:var(--z)'>f</p>
              <p class=s id=g style='--e:var(--c)'>g</p><p class=s id=h style='--W:1px;--w:5px'>h</p></div>"
         );
-        for (id, want) in [
-            ("a", ["10px", "11px", "1px", "3px"]),
-            ("b", ["50px", "51px", "1px", "3px"]),
-            ("c", ["20px", "21px", "9px", "4px"]),
-            ("d", ["20px", "21px", "9px", "4px"]),
-            ("e", ["10px", "11px", "1px", "3px"]),
-            ("f", ["10px", "11px", "1px", "3px"]),
-            // A ring of names, none of which has a value then.
-            ("g", ["10px", "11px", "1px", "0px"]),
-            ("h", ["5px", "6px", "1px", "3px"]),
-        ] {
-            let names = ["width", "height", "margin-left", "padding-left"];
-            let got = names.map(|n| said(&html, id, n));
-            assert_eq!(got, want.map(String::from), "{id}");
+            for (id, want) in [
+                ("a", ["10px", "11px", "1px", "3px"]),
+                ("b", ["50px", "51px", "1px", "3px"]),
+                ("c", ["20px", "21px", "9px", last]),
+                ("d", ["20px", "21px", "9px", last]),
+                ("e", ["10px", "11px", "1px", "3px"]),
+                ("f", ["10px", "11px", "1px", "3px"]),
+                // A ring of names, none of which has a value then.
+                ("g", ["10px", "11px", "1px", "0px"]),
+                ("h", ["5px", "6px", "1px", "3px"]),
+            ] {
+                let names = ["width", "height", "margin-left", "padding-left"];
+                let got = names.map(|n| said(&html, id, n));
+                assert_eq!(got, want.map(String::from), "{id} {typed}");
+            }
         }
     }
 }

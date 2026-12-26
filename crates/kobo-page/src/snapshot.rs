@@ -53,9 +53,10 @@ fn marked(href: Option<&str>, n: NodeId) -> String {
     }
 }
 
-/// Elements that say nothing to a page without scripts.
-fn left_out(local: &str) -> bool {
-    matches!(local, "script" | "noscript" | "template")
+/// Elements that say nothing. What is written for browsers that run no
+/// scripts counts only when none are run.
+fn left_out(local: &str, scripting: bool) -> bool {
+    matches!(local, "script" | "template") || (scripting && local == "noscript")
 }
 
 /// Whether a tap on this element would mean something to the page's scripts,
@@ -456,7 +457,7 @@ fn element(vm: &mut Vm, n: NodeId, work: &mut Vec<Work>, out: &mut String) {
     let name = shown_name(&qualified);
     let local = &*qualified.local;
     let html = p.dom.is_html(n, &qualified.local);
-    if html && left_out(local) {
+    if html && left_out(local, p.options.scripting) {
         return;
     }
     if html && matches!(local, "label" | "span") && is_said_by_box(vm, n) {
@@ -607,11 +608,14 @@ mod tests {
     use crate::net::Offline;
 
     fn shown(html: &str) -> String {
-        let mut page = LivePage::new(
-            "https://example.com/",
-            Options::default(),
-            Box::new(Offline::new()),
-        );
+        shown_with(true, html)
+    }
+    fn shown_with(scripting: bool, html: &str) -> String {
+        let options = Options {
+            scripting,
+            ..Options::default()
+        };
+        let mut page = LivePage::new("https://example.com/", options, Box::new(Offline::new()));
         page.read(html);
         page.end();
         page.run(std::time::Duration::from_secs(1));
@@ -650,6 +654,18 @@ mod tests {
         assert!(html.contains("1 &lt; 2"));
         assert!(!html.contains("script"));
         assert!(!html.contains("Turn it on"));
+    }
+
+    #[test]
+    fn without_scripts_a_page_is_what_it_is_for_browsers_that_run_none() {
+        let html = shown_with(
+            false,
+            "<div id=a onload='this.textContent = 1'>As it came</div>\
+             <noscript><p>Turn it on</p></noscript><img src=x onerror='a.remove()'>\
+             <script>document.getElementById('a').textContent = 'changed'</script>",
+        );
+        assert!(html.contains("As it came") && html.contains("<p>Turn it on</p>"));
+        assert!(!html.contains("changed"));
     }
 
     #[test]

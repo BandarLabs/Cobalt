@@ -218,6 +218,9 @@ impl Vm {
     #[cold]
     #[inline(never)]
     pub(crate) fn across(&mut self, f: Obj, run: impl FnOnce(&mut Vm) -> Res<Value>) -> Res<Value> {
+        // A script is put aside in the realm that runs. In there it would go on
+        // in the wrong one, so whoever reads by this has to do without.
+        self.reads = false;
         self.in_realm(self.realm_of(f), run)
     }
 

@@ -10,6 +10,14 @@ description = "Works out where the boxes of a page are, from styles that are wor
 [dependencies]
 # The order of text that is written from both sides.
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
+# Finds words in Thai, Lao, Khmer and Burmese. Newer versions need a newer
+# compiler. Only its lists of words for these four are taken into a program.
+icu_segmenter = { version = "=2.1.2", default-features = false, features = ["compiled_data"] }
+icu_collections = { version = "=2.1.1", default-features = false }
+icu_provider = { version = "=2.1.1", default-features = false, features = ["baked"] }
+# What kind of sign each is for the end of a line, and what one sign is.
+unicode-linebreak = "0.1.5"
+unicode-segmentation = "1.12"
 
 [lints.rust]
 unsafe_code = "forbid"

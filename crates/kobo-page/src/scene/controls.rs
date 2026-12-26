@@ -31,6 +31,9 @@ const TRACK_EDGE: Color = Color([178, 178, 178, 255]);
 /// would leave the tick in it hard to see.
 const FULL: Color = Color([0, 117, 255, 255]);
 const WHITE: Color = Color([255, 255, 255, 255]);
+/// The ground of the bar of a sound, and what is drawn on it.
+const BAR: Color = Color([238, 238, 238, 255]);
+const INK: Color = Color([32, 32, 32, 255]);
 const HINT: Color = Color([117, 117, 117, 255]);
 const CHOSEN: Color = Color([206, 206, 206, 255]);
 
@@ -250,6 +253,47 @@ impl Painter<'_, '_> {
             Kind::Progress | Kind::Meter => self.styled_gauge(n, kind, skin, f),
             Kind::Input(Type::Range) => self.styled_range(n, f),
             _ => {}
+        }
+    }
+
+    /// The bar of a sound: a sign that says whether it is heard, and beside it
+    /// what it is or how far it has come.
+    pub(super) fn player(&mut self, id: Id, n: NodeId, r: Rect) {
+        let Some(bar) = crate::media::bar(self.vm, n) else {
+            return;
+        };
+        self.keep_whole(r);
+        self.fill(round(r, 27.0), BAR);
+        let sign = rect(
+            r.at[0] + 16.0,
+            r.at[1] + (r.size[1] - 24.0) / 2.0,
+            24.0,
+            24.0,
+        );
+        if bar.is_on {
+            // Nothing stands for pausing here, as a tap leads to the player.
+            for (i, high) in [10.0, 18.0, 13.0].into_iter().enumerate() {
+                let x = sign.at[0] + 3.0 + 7.0 * i as f32;
+                let line = rect(x, sign.at[1] + 21.0 - high, 4.0, high);
+                self.fill(plain(line), INK);
+            }
+        } else {
+            let ink = INK.0.map(|c| format!("{c:02x}"));
+            let svg = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"><path d=\"M7 4v16l13-8z\" fill=\"#{}\"/></svg>",
+                ink[..3].concat()
+            );
+            let svg = self.keep_text(svg);
+            self.push(Item::Drawing {
+                svg,
+                to: sign,
+                shown: plain(sign),
+            });
+        }
+        let left = sign.at[0] + 36.0;
+        let room = rect(left, r.at[1], r.at[0] + r.size[0] - 20.0 - left, r.size[1]);
+        if room.size[0] > 20.0 {
+            self.written(id, &bar.words, room, INK, 0.0);
         }
     }
 

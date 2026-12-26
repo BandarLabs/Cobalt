@@ -4,7 +4,7 @@ use crate::block::{shows_all, Ended, Run, Strut};
 use crate::ends::Limit;
 use crate::held::MARK;
 use crate::order::Levels;
-use crate::style::{Breaks, Display, Stands, TextAlign, VerticalAlign};
+use crate::style::{Breaks, Clear, Display, Stands, TextAlign, VerticalAlign};
 use crate::text::{self, Kind as Piece_, Piece};
 use crate::{Ask, Edges, End, Flow, Fragment, Got, Id, Kind, Len, Room};
 use std::rc::Rc;
@@ -131,6 +131,70 @@ pub(crate) struct Chance {
     pub solid: bool,
 }
 
+/// A long paragraph whose layout was broken off, right before one of its lines.
+/// It goes on from there, as it may take longer than anybody is ready to wait.
+pub(crate) struct Halfway {
+    /// Where it began and how many items there were, by which it is known.
+    from: Stand,
+    count: usize,
+    now: Stand,
+    /// Boxes out of the flow that stand in the lines there are.
+    stood: Vec<Id>,
+    ends: Vec<Ended>,
+    line: Line,
+    indent: f32,
+    item: usize,
+    cut: u32,
+    done_until: usize,
+}
+/// What there is of a [`Run`] when a line begins, where nothing floats.
+#[derive(Clone, Copy, PartialEq)]
+struct Stand {
+    owner: Id,
+    line: f32,
+    base: Option<f32>,
+    left: f32,
+    top: f32,
+    y: f32,
+    strut: Strut,
+    lead: bool,
+    near: Clear,
+    cleared: bool,
+    first: Option<f32>,
+    last: Option<f32>,
+    mixed: bool,
+    high: f32,
+    lined: f32,
+    placed: usize,
+}
+impl Stand {
+    fn of(run: &Run) -> Stand {
+        Stand {
+            owner: run.owner,
+            line: run.line,
+            base: run.base,
+            left: run.left,
+            top: run.top,
+            y: run.y,
+            strut: run.strut,
+            lead: run.lead,
+            near: run.near,
+            cleared: run.cleared,
+            first: run.first,
+            last: run.last,
+            mixed: run.mixed,
+            high: run.high,
+            lined: run.lined,
+            placed: run.placed.len(),
+        }
+    }
+    fn put(self, run: &mut Run) {
+        (run.y, run.strut, run.lead, run.near) = (self.y, self.strut, self.lead, self.near);
+        (run.cleared, run.first, run.last) = (self.cleared, self.first, self.last);
+        (run.mixed, run.high, run.lined) = (self.mixed, self.high, self.lined);
+    }
+}
+
 const SLACK: f32 = 0.01;
 /// So many boxes that neither begin nor end on a line have a place on it.
 const THROUGH: usize = 64;
@@ -140,6 +204,11 @@ const ALL_THROUGH: usize = 200_000;
 /// A line ends after so many words and spaces even where it may not. All of a
 /// long text on one line would take several times the memory it takes else.
 const LONGEST: usize = 100_000;
+/// So many lines have to be there before it is worth to keep them apart from
+/// the rest of the box.
+const WORTH: usize = if cfg!(test) { 1 } else { 16 };
+/// So many items without the end of a line are too long to wait for it.
+const ENDLESS: u32 = 4096;
 
 impl Flow {
     pub(crate) fn pieces(&mut self, id: Id) -> Rc<Vec<Piece>> {
@@ -273,9 +342,18 @@ impl Flow {
     /// Fills lines with these boxes, below what is there. Lines may be kept
     /// shorter than there is room.
     pub(crate) fn fill(&mut self, run: &mut Run, items: &[Item], limit: Limit) {
+        let from = Stand::of(run);
+        // Only the last one that was broken off is kept, and only its lines are
+        // still as they were left.
+        let halfway = self.halfway.take_if(|h| h.from.owner == run.owner);
+        let known = |h: &Halfway| h.from == from && h.count == items.len();
+        let is_plain = matches!(limit, Limit::None);
+        let halfway = halfway.filter(|h| is_plain && run.floats.is_empty() && known(h));
         for i in items {
             if let Item::Open(id) | Item::Text(id, 0) | Item::Break(id) = i {
-                self.node_mut(*id).place.fragments.clear();
+                if halfway.is_none() {
+                    self.node_mut(*id).place.fragments.clear();
+                }
                 run.placed.push(*id);
             }
         }
@@ -291,6 +369,8 @@ impl Flow {
             ..Line::default()
         };
         let mut chance: Option<Chance> = None;
+        // The one before the space that the line ends with so far.
+        let mut spaced: Option<Chance> = None;
         // The same place right after the last text, for when what comes next
         // shows that a line may end there.
         let mut after: Option<Chance> = None;
@@ -309,6 +389,17 @@ impl Flow {
         let mut cut = 0;
         // Room below floats that a wide word had to go to.
         let mut below: Option<f32> = None;
+        // How many lines there are, and how many items since the last of them.
+        let (mut lines, mut since) = (0, 0);
+        let listed = run.placed.len();
+        if let Some(h) = halfway {
+            h.now.put(run);
+            run.placed.extend(h.stood);
+            run.ends = h.ends;
+            let levels = line.levels.take();
+            line = Line { levels, ..h.line };
+            (indent, i, cut, done_until) = (h.indent, h.item, h.cut, h.done_until);
+        }
         // The line is over before this item.
         macro_rules! end {
             ($last:expr) => {{
@@ -317,6 +408,7 @@ impl Flow {
                     indent = 0.0;
                 }
                 chance = None;
+                spaced = None;
                 after = None;
                 loose = None;
                 let mut boxes: Vec<Open> = Vec::new();
@@ -348,12 +440,40 @@ impl Flow {
                     let y = run.next_y();
                     self.float(run, f, y);
                 }
+                (lines, since) = (lines + 1, 0);
+                // A block ends the line before it once more.
+                let is_block = matches!(items.get(i), Some(Item::Block(_)));
+                // What is in a line may have been broken off itself.
+                let is_whole = is_plain && !is_block && !self.cut;
+                if lines % WORTH == 0 && is_whole && run.floats.is_empty() {
+                    if self.may_end_here(WORTH as u32) {
+                        self.halfway = Some(Box::new(Halfway {
+                            from,
+                            count: items.len(),
+                            now: Stand::of(run),
+                            stood: run.placed[listed..].to_vec(),
+                            ends: run.ends.clone(),
+                            line: Line {
+                                levels: None,
+                                ..line
+                            },
+                            indent,
+                            item: i,
+                            cut,
+                            done_until,
+                        }));
+                        return;
+                    }
+                }
             }};
         }
         let mut steps = 0_u32;
         while i < items.len() {
             steps += 1;
-            if steps % 8 == 0 && self.is_over() {
+            since += 1;
+            // Better between two lines, unless one has no end.
+            let waits = is_plain && run.floats.is_empty() && since < ENDLESS;
+            if self.cut || steps % 8 == 0 && !waits && self.is_over() {
                 return;
             }
             if run.ends.len() > crate::held::LINES {
@@ -432,9 +552,19 @@ impl Flow {
                     let edge = run.mode.sides(e.inner()).end;
                     let margin = run.mode.sides(e.margin).end;
                     line.x += edge;
-                    // Its edge has to go in with the last word.
-                    if edge > 0.0 && line.x > room + SLACK {
-                        if let Some(c) = chance.filter(|c| c.parts > 0) {
+                    // Its edge has to go in with the last word. A space before
+                    // it is gone when the line ends here.
+                    if edge > 0.0 && line.x - line.loose() > room + SLACK {
+                        // The line may end after the space, but the edge would
+                        // not go along with what comes next: it stays, or if
+                        // nothing comes the last word goes with it.
+                        let is_spaced =
+                            line.ends_loose() && chance.is_some_and(|c| c.item == i && c.cut == 0);
+                        let back = match is_spaced {
+                            false => chance,
+                            true => spaced.filter(|_| self.is_closing(&items[i + 1..])),
+                        };
+                        if let Some(c) = back.filter(|c| c.parts > 0) {
                             line.x -= edge;
                             take_back(&mut line, c, &mut i, &mut cut);
                             end!(false);
@@ -495,6 +625,7 @@ impl Flow {
                                 !line.parts.iter().any(|p| !matches!(p.what, What::Mark));
                             let skip = goes && (is_first || line.ends_loose());
                             if !skip {
+                                spaced = chance;
                                 line.parts.push(Part {
                                     inside: line.inside(),
                                     at: line.place(i, 0),
@@ -858,6 +989,14 @@ impl Flow {
     fn is_end(&mut self, items: &[Item]) -> bool {
         items.iter().all(|i| match *i {
             Item::Text(id, at) => self.pieces(id)[at as usize].kind == Piece_::Space,
+            _ => false,
+        })
+    }
+    /// Whether only the ends of boxes come there, and white space.
+    fn is_closing(&mut self, items: &[Item]) -> bool {
+        items.iter().all(|i| match *i {
+            Item::Text(id, at) => self.pieces(id)[at as usize].kind == Piece_::Space,
+            Item::Close(_) => true,
             _ => false,
         })
     }

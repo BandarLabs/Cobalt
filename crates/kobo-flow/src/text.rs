@@ -1,6 +1,9 @@
 //! Text: how wide it is, and where a line may end in it.
 
+use crate::clusters;
 use crate::style::{Breaks, Font, Look, Space, Style};
+use crate::words;
+use unicode_linebreak::{break_property, BreakClass as Class};
 
 /// How high the letters of a font are.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -89,35 +92,76 @@ pub(crate) fn is_wide(c: char) -> bool {
         | '\u{f900}'..='\u{faff}' | '\u{fe30}'..='\u{fe4f}' | '\u{ff00}'..='\u{ff60}'
         | '\u{ffe0}'..='\u{ffe6}' | '\u{1f300}'..='\u{1faff}' | '\u{20000}'..='\u{3fffd}')
 }
+/// Letters of Chinese and Japanese, but not of Korean, which has spaces.
+fn is_wide_without_spaces(c: char) -> bool {
+    let is_korean =
+        matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7a3}');
+    is_wide(c) && !is_korean && c < '\u{1f000}'
+}
+/// What kind of sign it is for the end of a line, in the words of Unicode.
+/// Those of ASCII go by a table of their own.
+fn kind(c: char) -> Option<Class> {
+    (!c.is_ascii()).then(|| break_property(c.into()))
+}
+/// Letters and pictures that stand for themselves, so that a line may end
+/// before and after each.
+fn stands_alone(c: char) -> bool {
+    use Class::{
+        ConditionalJapaneseStarter as SmallKana, EmojiBase, EmojiModifier, HangulLJamo,
+        HangulLvSyllable, HangulLvtSyllable, Ideographic, RegionalIndicator,
+    };
+    let is_letter = matches!(
+        kind(c),
+        Some(
+            Ideographic
+                | SmallKana
+                | HangulLJamo
+                | HangulLvSyllable
+                | HangulLvtSyllable
+                | EmojiBase
+                | EmojiModifier
+                | RegionalIndicator
+        )
+    );
+    // A bracket that takes the room of a letter has it before it.
+    is_letter || c >= '\u{3000}' && kind(c) == Some(Class::OpenPunctuation)
+}
 /// Closing marks, which do not begin a line.
 fn sticks_to_last(c: char) -> bool {
+    use Class::{
+        After, CloseParenthesis, ClosePunctuation, Exclamation, InfixSeparator, Inseparable,
+        NonBreakingGlue, NonStarter, Quotation, WordJoiner,
+    };
     matches!(
-        c,
-        '\u{3001}'
-            | '\u{3002}'
-            | '\u{3005}'
-            | '\u{3009}'
-            | '\u{300b}'
-            | '\u{300d}'
-            | '\u{300f}'
-            | '\u{3011}'
-            | '\u{3015}'
-            | '\u{30fb}'
-            | '\u{ff01}'
-            | '\u{ff09}'
-            | '\u{ff0c}'
-            | '\u{ff0e}'
-            | '\u{ff1a}'
-            | '\u{ff1b}'
-            | '\u{ff1f}'
+        kind(c),
+        Some(
+            After
+                | ClosePunctuation
+                | CloseParenthesis
+                | Exclamation
+                | InfixSeparator
+                | Inseparable
+                | NonBreakingGlue
+                | NonStarter
+                | Quotation
+                | WordJoiner
+        )
     )
 }
 /// Opening marks, which do not end one.
 fn sticks_to_next(c: char) -> bool {
+    use Class::{Before, NonBreakingGlue, OpenPunctuation, Quotation, WordJoiner};
     matches!(
-        c,
-        '\u{3008}' | '\u{300a}' | '\u{300c}' | '\u{300e}' | '\u{3010}' | '\u{3014}' | '\u{ff08}'
+        kind(c),
+        Some(Before | NonBreakingGlue | OpenPunctuation | Quotation | WordJoiner)
     )
+}
+/// Quotation marks that begin or end something, in most languages.
+fn opens_quote(c: char) -> bool {
+    matches!(c, '\u{ab}' | '\u{2018}' | '\u{201a}'..='\u{201c}' | '\u{201e}'..='\u{201f}' | '\u{2039}')
+}
+fn closes_quote(c: char) -> bool {
+    matches!(c, '\u{bb}' | '\u{2019}' | '\u{201d}' | '\u{203a}')
 }
 
 /// Whether the first of two signs gives up the empty half that it has, as each
@@ -294,6 +338,9 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
     } = style.space;
     let font = &*style.font;
     let mut prepared = 0;
+    // Where words end in letters that have no spaces between them, and how far
+    // that is known.
+    let (mut unspaced, mut ends) = (0, Vec::new());
     let space = width(fonts, font, " ");
     let mut chars = text.char_indices().peekable();
     let mut last: Option<char> = None;
@@ -344,8 +391,8 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
             // Between two wide letters the end of a line in the markup is
             // nothing.
             let joins = collapse
-                && last.is_some_and(is_wide)
-                && chars.peek().is_some_and(|x| is_wide(x.1))
+                && last.is_some_and(is_wide_without_spaces)
+                && chars.peek().is_some_and(|x| is_wide_without_spaces(x.1))
                 && text[from..to].contains('\n');
             last = None;
             if (collapse && had_break) || joins {
@@ -366,13 +413,37 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
                 last = None;
                 break;
             }
-            if at > from && may_split(style, [first, last], c) {
-                break;
+            if at > from {
+                let is_within = at < unspaced && style.breaks != Breaks::All;
+                let splits = match is_within {
+                    true => ends.binary_search(&at).is_ok(),
+                    false => {
+                        let inner = text[at + c.len_utf8()..].chars().next();
+                        may_split(style, [first, last], c)
+                            && !(opens_quote(c) && inner.is_some_and(|c| !is_wide(c)))
+                    }
+                };
+                if splits {
+                    break;
+                }
+            }
+            if at >= unspaced && words::is_unspaced(c) {
+                let (long, found) = words::ends(&text[at..]);
+                unspaced = at + long;
+                ends = found;
+                ends.iter_mut().for_each(|e| *e += at);
             }
             first = last;
             last = Some(c);
-            chars.next();
-            to = at + c.len_utf8();
+            to = at + clusters::end(&text[at..]);
+            let mut end = c;
+            while let Some((_, mark)) = chars.next_if(|x| x.0 < to) {
+                end = mark;
+            }
+            // What joins to the next letter counts, and other marks do not.
+            if end == '\u{200d}' {
+                last = Some(end);
+            }
         }
         let mut w = width(fonts, font, &text[from..to]);
         if let (Some(a), Some(&(_, b))) = (last, chars.peek()) {
@@ -419,7 +490,9 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
 }
 /// Whether a line may end between two letters.
 ///
-/// The two before are told, the nearer one second.
+/// The two before are told, the nearer one second. Letters of ASCII go by what
+/// the usual browser does, which has a table of its own for them, and all
+/// others by the rules of Unicode.
 pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) -> bool {
     let [first, Some(last)] = before else {
         return false;
@@ -431,38 +504,40 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
     if last == '\u{200b}' {
         return true;
     }
-    if is_mark(next) {
+    if is_mark(next) || clusters::extends(next) || last == '\u{200d}' {
         return false;
     }
     if breaks == Breaks::All {
         return true;
     }
+    if words::is_unspaced(last) && words::is_unspaced(next) {
+        // Two texts meet here, of which one is a link or the like. Those begin
+        // and end where words do.
+        return true;
+    }
     let is_opening = |c: char| matches!(c, '(' | '<' | '[' | '{');
-    let holds_on = matches!(
-        last,
-        '\'' | '('
-            | '['
-            | '{'
-            | '\u{a0}'
-            | '\u{a1}'
-            | '\u{ab}'
-            | '\u{bb}'
-            | '\u{bf}'
-            | '\u{2011}'
-            | '\u{2018}'..='\u{201f}' | '\u{2060}' | '\u{feff}'
-    );
-    let is_held = matches!(
-        next,
-        '!' | '"' | '\'' | ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}' | '\u{a0}' | '\u{ab}'
-            | '\u{bb}' | '\u{2010}'..='\u{2013}' | '\u{2018}'..='\u{201f}' | '\u{2026}' | '\u{2060}'
-            | '\u{feff}'
-    );
-    if holds_on || is_held || sticks_to_next(last) || sticks_to_last(next) {
+    let holds_on = matches!(last, '\'' | '(' | '[' | '{') || sticks_to_next(last);
+    let is_held = sticks_to_last(next)
+        || matches!(
+            next,
+            '!' | '"' | '\'' | ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}'
+        );
+    // Between letters of Chinese and Japanese a quotation has no spaces around
+    // it, so lines end where it begins and where it is over.
+    if is_wide(last) && opens_quote(next) {
+        return !sticks_to_next(last);
+    }
+    if is_wide(next) && closes_quote(last) && first.is_some_and(is_wide) {
+        return !sticks_to_last(next);
+    }
+    if holds_on || is_held {
         return false;
     }
-    if is_wide(last) || is_wide(next) {
-        let is_sum =
-            matches!(last, '$' | '+' | '\\' | '\u{20ac}') || (is_wide(last) && next == '%');
+    if stands_alone(last) || stands_alone(next) {
+        let is_sum = matches!(last, '$' | '+' | '\\')
+            || (is_wide(last) && next == '%')
+            || kind(last) == Some(Class::Prefix)
+            || kind(next) == Some(Class::Postfix);
         // Words that are kept whole still end at signs between them.
         let is_sign = |c| {
             matches!(c, '\u{3000}'..='\u{3004}' | '\u{3008}'..='\u{301f}' | '\u{30fb}')
@@ -480,12 +555,22 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
         // Before a number it may be a minus, but not right after a letter.
         '-' if next.is_ascii_digit() => first.is_some_and(|c| c.is_ascii_alphanumeric()),
         '-' => next != '$',
-        '\u{2010}' | '\u{2013}' => next.is_ascii_digit() || before_sums,
         '\u{b0}' | '\u{20ac}' => before_sums,
         '!' | '}' | '|' => is_opening(next) || !next.is_ascii(),
         '"' | '#' | '&' | '*' | '=' | '>' | '~' | '%' | ')' | ',' | '.' | ':' | ';' | ']' | '+'
         | '\\' => is_opening(next),
-        _ => false,
+        // Hyphens and dashes, and what ends words and sentences elsewhere.
+        _ if kind(next) == Some(Class::Before) => true,
+        _ => matches!(
+            kind(last),
+            Some(
+                Class::Inseparable
+                    | Class::After
+                    | Class::ClosePunctuation
+                    | Class::Exclamation
+                    | Class::NonStarter
+            )
+        ),
     }
 }
 /// Pieces of a text from its start on, each twice as long as the one before,
@@ -499,21 +584,20 @@ fn ahead(text: &str) -> impl Iterator<Item = usize> + '_ {
             return None;
         }
         let mut end = long.min(text.len());
-        while !text.is_char_boundary(end) {
-            end += 1;
-        }
+        // Not between a letter and its marks.
+        end = clusters::edge(text, end);
         long *= 2;
         done = end == text.len();
         Some(end)
     })
 }
-/// How much of a word, in bytes and at least one letter, goes into so much
-/// room.
+/// How much of a word, in bytes and at least one letter with its marks, goes
+/// into so much room.
 pub(crate) fn cut(fonts: &dyn Fonts, font: &Font, text: &str, room: f32) -> (usize, f32) {
-    let first = text.chars().next().map_or(0, char::len_utf8);
+    let first = clusters::end(text);
     let mut good = (first, width(fonts, font, &text[..first]));
     let mut most = text.len();
-    for end in ahead(text) {
+    for end in ahead(text).skip_while(|&e| e <= first) {
         let w = width(fonts, font, &text[..end]);
         if w > room {
             most = end;
@@ -522,12 +606,13 @@ pub(crate) fn cut(fonts: &dyn Fonts, font: &Font, text: &str, room: f32) -> (usi
         good = (end, w);
     }
     // Letters are measured by the group, halving where the end is.
-    let from = good.0;
-    let ends: Vec<usize> = text[from..most]
-        .char_indices()
-        .skip(1)
-        .map(|x| from + x.0)
-        .collect();
+    let mut from = good.0;
+    let mut ends: Vec<usize> = Vec::new();
+    while from < most {
+        from += clusters::end(&text[from..]);
+        ends.push(from);
+    }
+    ends.pop();
     let (mut low, mut high) = (0, ends.len());
     while low < high {
         let mid = (low + high) / 2;

@@ -190,6 +190,12 @@ pub fn activation(p: &mut Page) -> (bool, bool) {
         at.is_some_and(|t| now.saturating_duration_since(t) < ACTIVE),
     )
 }
+/// Whether the person has touched the window in the last while.
+pub fn touched_within(p: &mut Page, long: Duration) -> bool {
+    let (now, top) = (p.tasks.now(), top(p));
+    let at = p.part::<Ui>().touched.get(&top).copied();
+    at.is_some_and(|t| now.saturating_duration_since(t) < long)
+}
 /// Uses up the recent touch, as opening a window does.
 pub fn consume_activation(p: &mut Page) {
     let (now, top) = (p.tasks.now(), top(p));
@@ -1139,7 +1145,10 @@ pub fn tap_alone(vm: &mut Vm, n: NodeId) -> Res<bool> {
 }
 /// Links, labels and summaries; form controls are in `forms`.
 pub fn can_activate(p: &Page, n: NodeId) -> bool {
-    is_link(p, n) || p.dom.is_html(n, &LABEL) || focus::is_details_summary(p, n)
+    is_link(p, n)
+        || p.dom.is_html(n, &LABEL)
+        || focus::is_details_summary(p, n)
+        || crate::media::has_bar(p, n)
 }
 pub fn activate(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
     let p = page(vm);
@@ -1168,6 +1177,9 @@ pub fn activate(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
     }
     if p.dom.is_html(n, &LABEL) {
         return through_label(vm, n, e);
+    }
+    if crate::media::has_bar(p, n) {
+        crate::media::bar_pressed(vm, n);
     }
     Ok(())
 }

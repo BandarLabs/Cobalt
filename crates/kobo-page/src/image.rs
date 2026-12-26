@@ -21,7 +21,7 @@ use crate::url::Url;
 use kobo_dom::{local_name, Dom, LocalName, NodeId, Text};
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum Phase {
@@ -105,6 +105,8 @@ struct Coming {
 }
 #[derive(Default)]
 struct Images {
+    /// One has come that somebody looks at, since the last scene.
+    has_filled: bool,
     all: HashMap<NodeId, Image>,
     /// Files on their way.
     coming: HashMap<u64, Coming>,
@@ -635,6 +637,35 @@ pub fn hurry(vm: &mut Vm) {
         }
     }
 }
+/// A scene has been made with what has come by now.
+pub fn seen(vm: &mut Vm) {
+    images(vm).has_filled = false;
+}
+/// Whether a picture has come since the last scene that goes where somebody
+/// looks, and no other is on its way there.
+pub fn has_filled_the_screen(vm: &mut Vm) -> bool {
+    images(vm).has_filled && !awaits_in_sight(vm)
+}
+/// The same, though others may be on their way.
+pub fn has_filled(vm: &mut Vm) -> bool {
+    images(vm).has_filled
+}
+fn awaits_in_sight(vm: &mut Vm) -> bool {
+    let s = images(vm);
+    let coming: HashSet<&str> = s.coming.values().map(|c| &*c.url).collect();
+    if coming.is_empty() {
+        return false;
+    }
+    let is_coming = |i: &Image| i.phase == Phase::Loading && coming.contains(&*i.url);
+    let all: Vec<NodeId> = s
+        .all
+        .iter()
+        .filter(|(_, i)| is_coming(i))
+        .map(|(n, _)| *n)
+        .collect();
+    let p = page(vm);
+    all.into_iter().any(|n| is_near(p, n, 0.0))
+}
 /// Within so many screens of what is in sight, with which the next page is
 /// there when it is turned to. One that has no box is nowhere.
 fn is_near(p: &Page, n: NodeId, far: f64) -> bool {
@@ -775,7 +806,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         }
         Arrival::Done | Arrival::Failed(_) => None,
     };
-    let Some(Coming { url, body, .. }) = images(vm).coming.remove(&id) else {
+    let Some(Coming { url, body, is_seen }) = images(vm).coming.remove(&id) else {
         return true;
     };
     if !matches!(what, Arrival::Done | Arrival::Failed(_)) {
@@ -789,6 +820,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         }
     }
     arrived_at(vm, &url, size);
+    images(vm).has_filled |= is_seen;
     true
 }
 fn arrived_at(vm: &mut Vm, url: &str, size: Option<Size>) {

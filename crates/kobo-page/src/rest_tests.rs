@@ -448,3 +448,95 @@ fn a_page_without_its_scripts_can_still_be_filled_in_and_opened() {
     let goes = |ask: &crate::ask::Ask| matches!(ask, crate::ask::Ask::Go(_));
     assert!(p.asks().iter().any(goes));
 }
+#[test]
+fn a_script_that_asks_how_large_something_is_waits_for_the_layout_in_pieces() {
+    let html = "<style>.b { width: 50% } .c::before { content: counter(x); counter-increment: x }
+            i { display: inline-block; container-type: inline-size; width: 40px }
+            @container (width > 30px) { b { padding-left: 3px } }</style>
+        <div id=d></div><script>
+        const make = n => { for (let k = 0; k < n; k++) {
+            const p = document.createElement('p');
+            p.className = 'abc'[k % 3];
+            p.innerHTML = 'some words <i><b>and</b></i> others '.repeat(k % 7);
+            d.append(p) } };
+        const p = Promise.resolve();
+        make(60);
+        log.push(d.offsetHeight, getComputedStyle(d.children[7]).width);
+        log.push(getComputedStyle(d.querySelector('b')).paddingLeft);
+        p.then(() => { make(5); log.push(d.getBoundingClientRect().height) });
+        [3, 9, 14].forEach(k => log.push(d.children[k].offsetTop));
+        d.style.width = '120px';
+        log.push(d['scrollHeight']);
+        requestAnimationFrame(() => { d.style.fontSize = '20px'; log.push(d.clientHeight) });
+        </script>";
+    let mut logs = Vec::new();
+    let mut aside = 0;
+    for options in [Options::default(), in_pieces()] {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..options
+        };
+        let mut p = page(options, html);
+        aside = finish(&mut p);
+        logs.push(log_of(&mut p));
+    }
+    assert_eq!(logs[0], logs[1]);
+    assert!(aside > 200, "{aside}");
+}
+#[test]
+fn observers_that_take_long_are_put_aside_and_told_in_the_same_order() {
+    let html = "<div id=d><b id=b></b></div><script>
+        const told = (name, more) => (list, o) => {
+            queueMicrotask(() => say('job of ' + name));
+            say(name + list.length + (o instanceof self[more]));
+            if (name === 'two' && !b.firstChild) { b.append('y'); throw 'thrown' }
+        };
+        onerror = m => { log.push(m); return true };
+        const watch = (name, on) => new MutationObserver(told(name, 'MutationObserver'))
+            .observe(on, { childList: true, subtree: true, attributes: true });
+        watch('one', d); watch('two', d); watch('three', b);
+        const host = document.createElement('p');
+        host.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+        host.shadowRoot.firstChild.addEventListener('slotchange', () => say('slot'));
+        Promise.resolve().then(() => say('before'));
+        d.append(host); host.append('x'); d.title = 't';
+        Promise.resolve().then(() => say('after'));
+        setTimeout(() => { b.title = 'later'; say('timer') });
+        for (const name of ['first', 'second'])
+            new IntersectionObserver(told(name, 'IntersectionObserver')).observe(d);
+        </script>";
+    let aside = same(html);
+    assert!(aside > 50, "{aside}");
+    let mut p = page(in_pieces(), html);
+    finish(&mut p);
+    let log = log_of(&mut p);
+    let all = "before one3true two3true Uncaught thrown slot after job of one job of two one1true";
+    assert!(log.contains(all), "{log}");
+}
+#[test]
+fn a_script_that_measures_in_the_page_of_a_frame_goes_on_as_itself() {
+    let html = "<iframe id=f width=100></iframe><script>
+        const doc = f.contentDocument, name = 'offsetWidth';
+        doc.body.innerHTML = '<p>some words</p>'.repeat(50);
+        doc.body.style.margin = 0;
+        const own = () => { log.push(self === top, f.offsetWidth > 99) };
+        for (let i = 0; i < 9; i++) {
+            f.width = 100 + i;
+            log.push(doc.body.offsetWidth, doc.body[name], doc.body.firstChild.clientWidth);
+            own();
+        }
+        </script>";
+    let mut logs = Vec::new();
+    for options in [Options::default(), in_pieces()] {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..options
+        };
+        let mut p = page(options, html);
+        finish(&mut p);
+        logs.push(log_of(&mut p));
+    }
+    assert_eq!(logs[0], logs[1]);
+    let all = logs[0].split(' ').count();
+    assert_eq!(all, 45, "{}", logs[0]);
+}

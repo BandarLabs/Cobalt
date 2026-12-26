@@ -412,3 +412,50 @@ fn whoever_wants_the_page_back_gets_it_while_quotes_are_counted_too() {
     assert!(most < 30, "{most}");
     assert!(p.scene().is_some());
 }
+#[test]
+fn what_is_moved_into_something_hidden_has_no_box_though_the_window_changes_too() {
+    let moves = [
+        "none.moveBefore(it, null)",
+        "around.moveBefore(it, null); it.offsetTop; none.moveBefore(around, null)",
+        "around.moveBefore(it, null); none.moveBefore(around, null)",
+        "none.moveBefore(around, null); around.moveBefore(it, null)",
+        "field.moveBefore(it, null)",
+        "host.attachShadow({ mode: 'open' }); host.style.display = 'none'",
+        "host.attachShadow({ mode: 'open' }); host.parentNode.style.display = 'none'",
+    ];
+    for how in moves {
+        for resizes in [false, true] {
+            let mut p = page(
+                "<style>@media (width > 600px) { p { color: red } }</style>
+                 <div id=none style='display:none'></div><select id=field></select>
+                 <div><div id=around></div><div id=host><p id=it>text</p></div></div>",
+            );
+            let look = "it.getClientRects().length";
+            assert_eq!(says(&mut p, look), "1");
+            says(&mut p, how);
+            if resizes {
+                p.resize(700, 600, 1.0);
+            }
+            assert_eq!(says(&mut p, look), "0", "{how}, {resizes}");
+        }
+    }
+}
+#[test]
+fn what_goes_to_a_slot_that_is_hidden_has_no_box() {
+    for resizes in [false, true] {
+        let mut p = page(
+            "<style>@media (width > 600px) { p { color: red } }</style><div id=host>
+             <template shadowrootmode=open><slot name=a></slot><div style='display:none'>
+             <slot name=b></slot></div></template><p id=it slot=a>text</p></div>",
+        );
+        let look = "it.getClientRects().length";
+        assert_eq!(says(&mut p, look), "1");
+        says(&mut p, "it.slot = 'b'");
+        if resizes {
+            p.resize(700, 600, 1.0);
+        }
+        assert_eq!(says(&mut p, look), "0", "{resizes}");
+        says(&mut p, "it.slot = 'a'");
+        assert_eq!(says(&mut p, look), "1", "{resizes}");
+    }
+}

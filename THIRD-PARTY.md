@@ -25,6 +25,7 @@ cargo metadata --format-version 1 --all-features
 | CDLA-Permissive-2.0 | `webpki-roots` |
 | GPL-3.0-or-later | `shakmaty`, `kobo-stockfish` |
 | Zlib | `foldhash` |
+| Unicode-3.0 | `icu_collections`, `icu_locale`, `icu_locale_core`, `icu_locale_data`, `icu_provider`, `icu_segmenter`, `icu_segmenter_data`, `litemap`, `potential_utf`, `tinystr`, `writeable`, `yoke`, `zerofrom`, `zerotrie`, `zerovec` |
 
 Proc-macro and build-script crates (`unicode-ident` and its dependents, `cc`,
 and similar) run at compile time only; no code from them ships in a binary, so
@@ -189,6 +190,14 @@ Browse paints web pages with Liberation Sans, whose letters are as wide as
 those of the faces most pages ask for. It is under the SIL Open Font License
 1.1, see `licenses/LICENSE-LiberationSans.txt`; the files are in
 `crates/kobo-paint/fonts`.
+
+For emoji, signs, mathematics and scripts that Liberation Sans lacks, among
+them Korean, Thai, Khmer, Burmese and Tibetan, it has fourteen subsets of the
+Noto fonts under the same licence, see `crates/kobo-text/fonts/world/OFL.txt`.
+What each has and how it is made is in `crates/kobo-text/fonts/NOTO-SUBSETS.md`.
+
+Where a line of Thai, Lao, Khmer or Burmese may end is found with the word
+lists of `icu_segmenter`, under the Unicode License v3.
 
 The script engine (`crates/kobo-js`) carries names of months, units, eras,
 currencies and languages, and patterns for numbers and dates, taken from the

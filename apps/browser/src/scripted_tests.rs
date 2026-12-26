@@ -23,6 +23,8 @@ pub(super) struct Reader {
     pub(super) refuses_exchanges: bool,
     /// Every request that Browse has handed to Cobalt.
     pub(super) sent: Vec<Task>,
+    /// One that nobody ever answers for.
+    pub(super) never: Option<&'static str>,
     /// How often a page has let Browse see to its events and wanted to go on
     /// at once.
     pauses: usize,
@@ -54,6 +56,7 @@ impl Reader {
             sites: None,
             refuses_exchanges: false,
             sent: Vec::new(),
+            never: None,
             pauses: 0,
             interrupts: false,
         }
@@ -141,6 +144,11 @@ impl Reader {
                     TaskOutcome::Failed(TaskError::Denied)
                 }
                 Task::Fetch { .. } if self.offline => TaskOutcome::Failed(TaskError::Offline),
+                Task::Fetch { ref url, .. } | Task::Post { ref url, .. }
+                    if self.never == Some(url.as_str()) =>
+                {
+                    continue;
+                }
                 Task::Post { ref headers, .. }
                     if self.offline && headers.iter().any(jar::tests::is_exchange) =>
                 {

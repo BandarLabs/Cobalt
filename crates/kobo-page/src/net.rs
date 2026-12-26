@@ -441,6 +441,9 @@ impl Wire {
     }
     /// The answer to what needs no network.
     fn at_hand(&self, request: &Request) -> Option<Result<(Head, Vec<u8>), String>> {
+        if crate::film::is_part(&request.url) {
+            return Some(Err("films are not played".into()));
+        }
         match request.url.split_once(':')?.0 {
             "blob" => Some(self.blob(request)),
             "data" => {

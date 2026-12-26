@@ -6,10 +6,11 @@ use crate::idl::{illegal_this, need, op, ro, Interface, INTERFACE};
 use crate::layout;
 use crate::page::{page, wrap, Page, Part};
 use crate::rect::{self, Rect};
+use crate::rest;
 use kobo_dom::token::{Token, Tokenizer};
 use kobo_dom::NodeId;
 use kobo_js::data::{HostData, Kind};
-use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
+use kobo_js::{Call, Marker, Obj, Res, Throw, Value, Vm};
 use std::any::Any;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -601,12 +602,16 @@ fn entry(vm: &mut Vm, now: f64, s: &Sight, shared: Rect, how: (f64, bool), n: No
 }
 /// The standard's "notify intersection observers".
 fn tell(vm: &mut Vm, _: Value) -> Res<()> {
+    let ours = rest::takes_turn(vm);
     let mut list = std::mem::take(&mut page(vm).part::<Sights>().waiting);
     list.dedup();
     for &o in &list {
         vm.root(o.into());
     }
-    for (i, &o) in list.iter().enumerate() {
+    tell_all(vm, ours, list.into_iter())
+}
+fn tell_all(vm: &mut Vm, ours: bool, mut list: std::vec::IntoIter<Obj>) -> Res<()> {
+    while let Some(o) = list.next() {
         let records = take(vm, o);
         let Some(f) = vm.host_data::<Observer>(o.into()).map(|o| o.callback) else {
             continue;
@@ -617,20 +622,39 @@ fn tell(vm: &mut Vm, _: Value) -> Res<()> {
         let mark = vm.mark();
         let records = vm.new_array(records);
         vm.root(records.into());
-        let done = match vm.call(f, o.into(), &[records.into(), o.into()]) {
-            Err(t) if t.is_stopped() => Err(t),
-            Err(t) => crate::script::report(vm, t.value()),
-            Ok(_) => crate::script::checkpoint(vm),
-        };
-        if done.is_err() {
-            let waiting = &mut page(vm).part::<Sights>().waiting;
-            waiting.splice(0..0, list[i + 1..].iter().copied());
-            crate::task::queue(vm, tell, Value::UNDEFINED);
-            return done;
+        let args = [records.into(), o.into()];
+        let call = |vm: &mut Vm| rest::script(vm, ours, |vm| vm.call(f, o.into(), &args));
+        let done = rest::then(vm, ours, &[], call, |vm, r, _| {
+            let ours = rest::takes(vm);
+            match r {
+                Err(t) if !t.is_stopped() => crate::script::report(vm, t.value())?,
+                r => _ = r?,
+            }
+            rest::nothing(rest::opened(vm, ours, crate::script::checkpoint))
+        });
+        if vm.is_parked() {
+            let left: Vec<Value> = list.as_slice().iter().map(|&o| o.into()).collect();
+            rest::later(vm, &left, move |vm, done, _| {
+                let ours = rest::takes(vm);
+                rest::nothing(match done {
+                    Ok(_) => tell_all(vm, ours, list),
+                    Err(t) => put_off(vm, list, t),
+                })
+            });
+            return done.map(|_| ());
+        }
+        if let Err(t) = done {
+            return put_off(vm, list, t);
         }
         vm.release(mark);
     }
     Ok(())
+}
+/// One was ended; the others hear of theirs next time.
+fn put_off(vm: &mut Vm, left: std::vec::IntoIter<Obj>, why: Throw) -> Res<()> {
+    page(vm).part::<Sights>().waiting.splice(0..0, left);
+    crate::task::queue(vm, tell, Value::UNDEFINED);
+    Err(why)
 }
 
 // ---- Entries ----

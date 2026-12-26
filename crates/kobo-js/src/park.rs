@@ -150,7 +150,7 @@ impl Vm {
         match op {
             Some(Op::GetElem { .. } | Op::GetElemMethod { .. }) => reads,
             Some(Op::GetField { .. } | Op::GetMethod { .. } | Op::GetLength { .. }) => {
-                by_script && argc == 0 && at >= f.base as usize + f.regs as usize
+                reads || argc == 0 && at >= f.base as usize + f.regs as usize
             }
             // `f.call(x)` has moved its arguments by then, so what is there now
             // has to be what the instruction says.
@@ -462,6 +462,7 @@ mod tests {
             ("try { o.size.x.y } catch (e) { e.name }", "TypeError", 0),
             ("new Proxy(o, {}).size", "40", 1),
             ("new Proxy({}, { get: slow }).size", "43", 1),
+            ("new Proxy({}, { get: () => o.size }).size", "40", 1),
         ] {
             let mut vm = vm();
             let g = vm.global;

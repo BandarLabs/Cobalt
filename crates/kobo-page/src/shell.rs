@@ -44,6 +44,11 @@ pub trait Shell {
         false
     }
 
+    /// Whether this program plays what [`crate::ask::Ask::Sound`] asks for.
+    fn sound(&mut self) -> bool {
+        false
+    }
+
     /// The databases of an origin with their plans, which are bytes that mean
     /// something only to the page. Asked for once, and nothing else before it.
     fn databases(&mut self, _origin: &str) -> Vec<(Text, Vec<u8>)> {

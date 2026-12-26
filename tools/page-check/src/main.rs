@@ -17,6 +17,10 @@
 //!                                         its long steps and when it comes to rest
 //! page-check use --saved DIR OUT STEPS PAGE.js
 //!                                         a page after each of a list of steps
+//! page-check pieces MILLISECONDS [--saved DIR | FILE...]
+//!                                         pages laid out in steps, how long the
+//!                                         longest takes, and whether all comes
+//!                                         out as in one go
 //! page-check random [--suite DIR] SEED SECONDS [DIR]
 //!                                         pages that call everything there is, or
 //!                                         are made of pieces of the test files;
@@ -38,6 +42,7 @@ mod fonts;
 mod leaves;
 mod pace;
 mod pictures;
+mod pieces;
 mod random;
 mod remote;
 mod run;
@@ -189,6 +194,7 @@ fn main() {
         "texts" => texts::all(&s),
         "random" => random::random(&s.suite, &s.paths),
         "use" => steps::take(&s),
+        "pieces" => pieces::pieces(&s),
         "speed" => speed::all(&s.data, &s.paths),
         "speed-repeat" => {
             let word = |i| s.paths.get(i).map_or("", String::as_str);
@@ -197,7 +203,7 @@ fn main() {
         "speed-one" => speed::one(&s.data, &s.paths[0]),
         _ => {
             eprintln!(
-                "usage: page-check wpt|show|page|site|paint|pace|use|random|deep|speed|leaves|texts [options] PATH..."
+                "usage: page-check wpt|show|page|site|paint|pace|use|pieces|random|deep|speed|leaves|texts [options] PATH..."
             );
             std::process::exit(2);
         }
